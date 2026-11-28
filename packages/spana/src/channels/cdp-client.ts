@@ -1598,6 +1598,30 @@ export class CdpDomChannel implements DomChannel {
     throw new Error(`Iframe matching ${JSON.stringify(frameSelector)} not found`);
   }
 
+  /**
+   * The attached OOPIF session that holds `selector` right now, when the main frame has no match.
+   * Lets a waiting call go straight to that frame instead of first waiting out its whole timeout
+   * in the main frame, which cannot see into a cross-origin iframe.
+   */
+  private async childSessionHolding(selector: Selector): Promise<CdpChildSessionInfo | undefined> {
+    if (this.childSessions.size === 0 || this.hasExplicitFrame(selector)) return undefined;
+    const inMain = await this.invokeDom<DomElementMatch[]>(undefined, "query", [selector], () =>
+      buildDomQueryScript(selector),
+    ).catch(() => []);
+    if (Array.isArray(inMain) && inMain.length > 0) return undefined;
+    const innerSel = this.stripFrameFromSelector(selector);
+    for (const child of await this.resolveMatchingChildSessions(selector)) {
+      const inChild = await this.invokeDom<DomElementMatch[]>(
+        child.sessionId,
+        "query",
+        [innerSel],
+        () => buildDomQueryScript(innerSel),
+      ).catch(() => []);
+      if (Array.isArray(inChild) && inChild.length > 0) return child;
+    }
+    return undefined;
+  }
+
   async query(selector: Selector): Promise<DomElementMatch[]> {
     const fallback = () => buildDomQueryScript(selector);
     const result = await this.invokeDom<DomElementMatch[]>(
@@ -1959,6 +1983,16 @@ export class CdpDomChannel implements DomChannel {
       }
     }
 
+    const holder = await this.childSessionHolding(selector);
+    if (holder) {
+      return this.invokeDom<DomWaitForMatchResult>(
+        holder.sessionId,
+        "waitForMatch",
+        [innerSel, opts],
+        () => childFallback(opts),
+        rpcTimeout,
+      ).catch(() => ({ matched: false }));
+    }
     const result = await this.invokeDom<DomWaitForMatchResult>(
       undefined,
       "waitForMatch",
@@ -2006,6 +2040,18 @@ export class CdpDomChannel implements DomChannel {
         }
         return false;
       }
+    }
+    const holder = await this.childSessionHolding(selector);
+    if (holder) {
+      return Boolean(
+        await this.invokeDom<boolean>(
+          holder.sessionId,
+          "fill",
+          [innerSel, value, opts ?? {}],
+          childFallback,
+          rpcTimeout,
+        ).catch(() => false),
+      );
     }
     const mainFilled = Boolean(
       await this.invokeDom<boolean>(

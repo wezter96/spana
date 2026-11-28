@@ -2,7 +2,7 @@
 
 ## 0.19.1
 
-Fixes two regressions that 0.17.0 / 0.18.0 brought in.
+Fixes regressions from 0.17.0 / 0.18.0 that broke suites moving up from 0.15.0, and an OOPIF wait stall.
 
 - **`byRole(role, { name })` with flex/grid children.** Name-from-content put a space only between
   children whose tag is a block element (`div`, `p`, …), so a flex button made of `<span>`s
@@ -25,3 +25,6 @@ Fixes two regressions that 0.17.0 / 0.18.0 brought in.
   the line boundary, so a click put the caret at the end of line 1 instead of line 2. Spana now tries
   the exact center first, as 0.15.0 and Playwright do, and the rounded points only after that.
   Broken since 0.17.0.
+- **No 5 s stall per step in a cross-origin iframe.** `fill` and text/value assertions on an element
+  inside an OOPIF first waited their whole timeout in the main frame, which cannot see into it, and
+  only then tried the iframe. They now go straight to the iframe that holds the element.
