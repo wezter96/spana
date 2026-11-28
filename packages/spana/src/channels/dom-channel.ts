@@ -563,6 +563,15 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     HGROUP: 1, HR: 1, LI: 1, MAIN: 1, NAV: 1, OL: 1, P: 1, PRE: 1, SECTION: 1,
     SUMMARY: 1, TABLE: 1, TD: 1, TH: 1, TR: 1, UL: 1,
   };
+  // Name-from-content separates any child that is not laid out as plain inline
+  // (Chrome/Playwright parity): flex/grid items are blockified, so sibling
+  // <span>s in a flex button still read as separate words.
+  function isSpacedNameChild(child, cTag) {
+    var cwin = (child.ownerDocument && child.ownerDocument.defaultView) || window;
+    var cst = cwin && cwin.getComputedStyle ? cwin.getComputedStyle(child) : null;
+    if (cst && cst.display) return cst.display !== "inline";
+    return Boolean(BLOCK_TAGS[cTag]);
+  }
   function visibleTextOf(node, allowHiddenRoot, skipControl) {
     if (!node) return "";
     if (node.nodeType === 3) return node.nodeValue || "";
@@ -608,7 +617,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       var k = visibleTextOf(child, false, skipControl);
       if (!k) continue;
       var cTag = child && child.nodeType === 1 && child.tagName ? child.tagName.toUpperCase() : "";
-      if (cTag && BLOCK_TAGS[cTag]) {
+      if (cTag && isSpacedNameChild(child, cTag)) {
         out.push(" ", k, " ");
       } else {
         out.push(k);
@@ -1065,6 +1074,12 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (!h.el || !h.el.getBoundingClientRect) return false;
     return isVisible(h.el, h.el.getBoundingClientRect());
   }
+  // Only a button-like <input> shows its value as its text; an <option>'s or a field's value is data.
+  function buttonInputValue(el) {
+    if (!el || !el.tagName || el.tagName.toUpperCase() !== "INPUT") return "";
+    var bt = (el.getAttribute("type") || "").toLowerCase();
+    return bt === "button" || bt === "submit" || bt === "reset" ? el.value || "" : "";
+  }
   function applyModifiersAndSlice(hits, sel, preferVisible) {
     if (!sel || typeof sel !== "object" || "point" in sel) return hits;
     var filtered = hits;
@@ -1072,7 +1087,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       filtered = filtered.filter(function(h) {
         var normTc = normWs(h.el.textContent || "");
         var innerT = normWs(h.el.innerText || "");
-        var fallbackTxt = normWs(h.el.value || getAccessibleName(h.el) || "");
+        var fallbackTxt = normWs(buttonInputValue(h.el) || getAccessibleName(h.el) || "");
         return matchSpec(normTc, sel.hasText, false) || matchSpec(innerT, sel.hasText, false) || matchSpec(fallbackTxt, sel.hasText, false);
       });
     }
@@ -1080,7 +1095,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       filtered = filtered.filter(function(h) {
         var normTc = normWs(h.el.textContent || "");
         var innerT = normWs(h.el.innerText || "");
-        var fallbackTxt = normWs(h.el.value || getAccessibleName(h.el) || "");
+        var fallbackTxt = normWs(buttonInputValue(h.el) || getAccessibleName(h.el) || "");
         return !matchSpec(normTc, sel.hasNotText, false) && !matchSpec(innerT, sel.hasNotText, false) && !matchSpec(fallbackTxt, sel.hasNotText, false);
       });
     }
@@ -1623,8 +1638,11 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     var bottom = hit.offsetY + (rect.top + rect.height) * sy;
     // Intersect with clipping ancestors (overflow: hidden/clip/scroll/auto) so half-clipped buttons
     // target their visible region rather than clicking a clipped-out center onto the parent container.
+    // Stop at a position: fixed box (incl. a modal <dialog>/popover in the top layer): its own
+    // overflow clips the target, but the ancestors it escapes do not.
     var cur = el.parentElement;
     var guard = 0;
+    if (styleForRect && styleForRect.position === "fixed") cur = null;
     while (cur && guard++ < 32) {
       var cs = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(cur) : null;
       if (cs) {
@@ -1648,6 +1666,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
             }
           }
         }
+        if (cs.position === "fixed") break;
       }
       cur = cur.parentElement;
     }
@@ -1681,7 +1700,10 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       if (!topEl || isSameOrDescendant(el, topEl)) return { x: px, y: py };
       return null;
     };
-    // 1. Fast path: unclipped rounded center (matches 99.9% of elements in 1 hit-test call)
+    // 1. Fast path: the exact center, as Playwright clicks it (rounding moves the point up to
+    //    0.5px, e.g. across a line boundary in a textarea, which moves the caret), then rounded.
+    var rExact = tryPt(rawCx, rawCy);
+    if (rExact) return rExact;
     var rRaw = tryPt(Math.round(rawCx), Math.round(rawCy));
     if (rRaw) return rRaw;
     // 2. Clipped visible center (rounded, then fractional)
