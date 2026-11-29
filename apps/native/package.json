@@ -13,7 +13,7 @@
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
     "@spana/env": "workspace:*",
-    "@tanstack/react-query": "^5.85.5",
+    "@tanstack/react-query": "^5.108.4",
     "dotenv": "catalog:",
     "expo": "^58.0.26",
     "expo-build-properties": "~58.0.12",
@@ -42,7 +42,7 @@
   "devDependencies": {
     "@babel/core": "^7.26.10",
     "@spana/config": "workspace:*",
-    "@types/react": "~19.3.0",
+    "@types/react": "~19.3.3",
     "typescript": "^7.0.2"
   }
 }

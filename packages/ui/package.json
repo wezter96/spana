@@ -14,13 +14,13 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
-    "@base-ui/react": "^1.0.0",
+    "@base-ui/react": "^1.9.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "catalog:",
     "next-themes": "catalog:",
-    "react": "^19.2.3",
-    "react-dom": "^19.2.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "shadcn": "^4.23.1",
     "sonner": "catalog:",
     "tailwind-merge": "^3.3.1",
@@ -29,7 +29,7 @@
   "devDependencies": {
     "@spana/config": "workspace:*",
     "@types/bun": "^1.2.0",
-    "@types/react": "^19.2.10",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "catalog:",
     "tailwindcss": "catalog:",
     "typescript": "^7.0.2"
