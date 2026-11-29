@@ -144,14 +144,20 @@ const PAGES: Record<string, () => string> = {
     </script>
   </body></html>`,
   // A client-side route: the title renders 500 ms after a click, long after the load (2.39).
+  // A new click cancels the pending render, as a router does: else an older render replaces the
+  // input after the fill typed into it.
   "/oopif-spa": () => `<!doctype html><html><body>
     <button id="go">Go</button><div id="main"></div>
     <iframe src="http://localhost:${port}/oopif-inner" style="width:300px;height:150px"></iframe>
     <script>
-      document.getElementById("go").addEventListener("click", () => setTimeout(() => {
-        document.getElementById("main").innerHTML =
-          '<h1 data-testid="title">Main title</h1><input data-testid="name">';
-      }, 500));
+      let pending;
+      document.getElementById("go").addEventListener("click", () => {
+        clearTimeout(pending);
+        pending = setTimeout(() => {
+          document.getElementById("main").innerHTML =
+            '<h1 data-testid="title">Main title</h1><input data-testid="name">';
+        }, 500);
+      });
     </script>
   </body></html>`,
   "/oopif-inner": () => `<!doctype html><html><body>
