@@ -60,4 +60,15 @@ describe("FlowTimer", () => {
     expect(t.userCodeMs).toBeGreaterThanOrEqual(25);
     expect(t.userCodeMs).toBeLessThan(t.bodyMs);
   });
+
+  test("a read-only, non-configurable property is returned as it is (Proxy invariant)", () => {
+    const timer = new FlowTimer();
+    const not = { toHaveURL: async () => {} };
+    const fn = Object.defineProperty((_s: unknown) => ({}), "not", {
+      value: not,
+      enumerable: true,
+    });
+    const wrapped = timer.instrument(fn, "expect") as unknown as { not: unknown };
+    expect(wrapped.not).toBe(not);
+  });
 });

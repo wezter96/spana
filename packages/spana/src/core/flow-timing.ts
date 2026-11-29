@@ -79,6 +79,10 @@ export class FlowTimer {
       get: (obj, prop, receiver) => {
         const member = Reflect.get(obj, prop, receiver);
         if (typeof prop !== "string" || prop === "constructor") return member;
+        // A proxy must return a read-only, non-configurable property as it is (0.26.0 threw
+        // "'get' on proxy: property 'not' is a read-only and non-configurable data property").
+        const own = Object.getOwnPropertyDescriptor(obj, prop);
+        if (own && !own.configurable && !own.writable && "value" in own) return member;
         const name = `${prefix}.${prop}`;
         if (typeof member === "function") {
           return (...args: unknown[]) =>

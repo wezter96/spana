@@ -961,6 +961,8 @@ export function createPromiseExpect<T extends string = string, R extends string 
 
   Object.defineProperty(expectFn, "not", {
     enumerable: true,
+    // Configurable, so the per-flow call timing can wrap it (and count expect.not.* calls).
+    configurable: true,
     value: {
       toHaveURL: (expected: UrlExpectation, opts?: WaitOptions) => {
         const label = `expect.not.toHaveURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
