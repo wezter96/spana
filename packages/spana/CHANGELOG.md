@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.23.0
+
+Fixes for the 0.22 review of the team porting ~500 Playwright tests. Item numbers match their
+list; each fix has a browser test in `src/drivers/v0230-client-feedback.browser.test.ts` that
+fails on 0.22.
+
+### Fixed
+
+- **`route.fetch()` goes through the browser on Direct CDP (2.40).** It used Node's `fetch`: no
+  browser cookies, Node's TLS trust and proxy, bodies read as text. It now continues the request
+  with response interception and reads the response at the response stage, as Playwright does;
+  a later `route.continue()` hands that very response to the page untouched. New:
+  `BrowserResponseInfo.bodyBytes()`, and `bodyBase64` in a fulfill / mock response.
+- **Network cassettes record what the page really gets (2.40).** The record path uses the above:
+  the page keeps its cookies, gets Set-Cookie and the exact bytes; credential headers are
+  stripped only from the file; binary bodies are saved as base64. A cookie-session API recorded
+  401 on 0.22.
+- **`app.snapshot` works with passkeys and pages opened by the flow (2.41).** The virtual
+  authenticator's credentials are saved and re-added, so a step-up works after a restore.
+  Snapshots are keyed by name and keep the origin setup ended on; a restore from `about:blank` or
+  another app opens that page first (0.22 threw "the page is on null"). New:
+  `app.snapshot(name, setup, { validate })`: when `validate` throws after a restore (signed out,
+  expired), setup runs again and replaces the snapshot.
+- **The main frame keeps an un-framed check until it settles (2.39).** A main page that has
+  settled (load done, no DOM change for 500 ms, none of its own requests in flight) gets a short
+  first look; one still loading keeps the wait until it settles, capped at half the timeout,
+  and the main frame looks again after each iframe slice. A fill on a page whose input renders
+  after a 2.5 s fetch went into a cross-site iframe's copy on 0.22. A timer that renders later
+  than the page settles is not seen.
+- **`failFastWhenIdle` ends early on pages with a cross-site iframe.** The iframe's document
+  request starts in the page's own session and never ends there, so the page stayed "busy"
+  forever. Document requests are no longer counted (their load is waited for through
+  `readyState`).
+- **`failFastWhenIdle` sees EventSource and WebSocket streams on the Playwright engine (1.22).**
+  On Chromium over a CDP session (stream messages too, so `idleStreams` works as on Direct CDP);
+  on Firefox and WebKit through Playwright's events, where an EventSource stays busy.
+- **The impact map fails open for scripts it cannot read (3.37).** An unfetchable script is
+  recorded as `url:<path>` with a warning, and a flow with any `url:` entry (unknown sources)
+  runs on every relevant change.
+
+### New
+
+- `NetworkCassetteConfig` is exported.
+- Docs: `idleStreams: "quiet-after-message"` makes UI that a later push brings fail early.
+
+### Can break flows written for 0.22
+
+- `route.fetch()` on Direct CDP now sends the request from the page (with its cookies, once)
+  instead of from Node; `route.continue()` after it passes the fetched response on rather than
+  sending the request again.
+- `app.snapshot` names are global per run (no longer per origin): two apps that use the same
+  name share one snapshot.
+- An un-framed check on a page that is still loading keeps the main frame up to half its
+  timeout before a cross-site iframe may answer.
+
 ## 0.22.1
 
 Fixes for feedback from a 0.20.0 upgrade, and faster accessibility audits. Measured on the new
