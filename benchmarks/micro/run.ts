@@ -8,7 +8,7 @@
 // (`packages/spana/dist`, run `bun run build` there first) as "main".
 // Env: MICRO_REPEATS (default 5), MICRO_ENGINES (default "cdp,playwright"),
 // MICRO_SCENARIOS (default all), MICRO_EXTRA_WEB (JSON merged into execution.web),
-// MICRO_VERBOSE=1 (print the CLI output of every run).
+// MICRO_VERBOSE=1 (print the CLI output of every run), MICRO_RUNTIME (bun or node).
 //
 // Prints, per version × engine × scenario, the median CLI wall time and the median flow time
 // the CLI reported (summed over the flows when a scenario has several).
@@ -22,6 +22,8 @@ const here = import.meta.dir;
 const repo = resolve(here, "../..");
 const REPEATS = Number(process.env["MICRO_REPEATS"] ?? 5);
 const ENGINES = (process.env["MICRO_ENGINES"] ?? "cdp,playwright").split(",");
+// The runtime the CLI runs under: "bun" (default) or "node".
+const RUNTIME = process.env["MICRO_RUNTIME"] ?? "bun";
 const EXTRA_WEB = JSON.parse(process.env["MICRO_EXTRA_WEB"] ?? "{}") as Record<string, unknown>;
 
 type Scenario = { name: string; flows: string; args?: string[]; web?: Record<string, unknown> };
@@ -78,7 +80,7 @@ const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.leng
 function runCli(cwd: string, args: string[], env: Record<string, string>) {
   return new Promise<{ status: number | null; out: string; ms: number }>((done) => {
     const started = performance.now();
-    const child = spawn("bun", [join(cwd, "node_modules/spana-test/dist/cli.js"), ...args], {
+    const child = spawn(RUNTIME, [join(cwd, "node_modules/spana-test/dist/cli.js"), ...args], {
       cwd,
       env: { ...process.env, CI: "", NODE_ENV: "", ...env },
     });
@@ -108,6 +110,8 @@ for (const [name, dir] of versions) {
         execution: { web: { engine, headless: true, warmBrowser: false, ...s.web, ...EXTRA_WEB } },
       };
       writeFileSync(join(work, "spana.config.mjs"), `export default ${JSON.stringify(config)};`);
+      // Node loads the .ts flows as ES modules only under "type": "module".
+      writeFileSync(join(work, "package.json"), '{"type":"module"}');
       const walls: number[] = [];
       const flows: number[] = [];
       for (let i = 0; i < REPEATS; i++) {

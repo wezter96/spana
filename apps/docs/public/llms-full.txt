@@ -3689,6 +3689,21 @@ Events emitted:
 {"event":"runComplete","total":2,"passed":1,"failed":1,"skipped":0,"flaky":0,"durationMs":3891}
 ```
 
+Since 0.26, `flowPass` and `flowFail` also carry `timings`: where the flow's time went.
+
+```json
+"timings": {
+  "setupMs": 4.1, "hooksMs": 0, "bodyMs": 1180.5, "artifactsMs": 0.6, "userCodeMs": 212.3,
+  "calls": { "app.tap": { "count": 20, "ms": 410.2 }, "app.evaluate": { "count": 25, "ms": 30.8 } }
+}
+```
+
+`setupMs` is spana's per-flow reset and setup, `calls` counts every `app` / `expect` call by name
+(steps and non-step calls such as `evaluate`, `isVisible` or `count`), and `userCodeMs` is the
+body time outside those calls: the flow's own code and waits. Each step in `steps` has its own
+`timings` too (`wait`, split into `mainFrame` / `frames` when iframes are searched, and for taps
+`dispatch`, `guard`, `settle` and `attempts`), also on a failed step.
+
 **When to use:** piping results into other tools, custom dashboards, or CI scripts that parse structured output.
 
 ---

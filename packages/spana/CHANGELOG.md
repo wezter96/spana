@@ -1,6 +1,54 @@
 # Changelog
 
-## Unreleased (0.26 candidate): fewer third-party dependencies
+## 0.26.0
+
+### Where a flow's time goes (1.33, 3.38)
+
+The 0.25 report found that the time _between_ steps grew from 0.19 to 0.22, not the steps.
+We could not reproduce that here: on `benchmarks/micro/` scenarios built from that report
+(untimed helper calls between steps, 8 and 30 same-site iframes, negative checks, 4 workers,
+12 origins per flow, a noisy page with requests, console logs and pushes) 0.19, 0.22 and 0.25 take
+the same time within noise. So 0.26 measures it in your suite instead:
+
+- **`FlowResult.timings`** (in `flowPass` / `flowFail` events): `setupMs` (spana's per-flow
+  reset and setup), `hooksMs`, `bodyMs`, `artifactsMs`, and `calls`: every `app` / `expect` call
+  by name with its count and total ms, non-step calls such as `evaluate`, `isVisible`,
+  `getAttribute` and `count` included. `userCodeMs` is the body time outside those calls: your
+  own code and waits. Compare two versions' `calls` to see which one grew.
+- **Every step that waits records a `wait` phase** (fill, check, hover, asserts, not only taps),
+  split into `mainFrame` and `frames` when iframes are searched; a retried tap records `attempts`;
+  a failed step keeps its timings.
+
+### Fixes
+
+- **2.38 A tap whose target a re-render replaced passed with no click when the page stopped the
+  press event** (`stopPropagation()` in `mousedown`, as React's `onMouseDown` does). A
+  `MutationObserver`, which the page cannot stop, now records whether the target was removed
+  during the press (a tap) or later (a re-render: retried). Reproduced and fixed; the keyed-list
+  insertion from the report passes 72 of 72 taps.
+- **2.42 `app.snapshot` restore:** storage is written on an empty page of the saved origin (one
+  load answered by spana), then the saved page opens once, so the app boots once and with its
+  state. A failed `validate` clears cookies, the origin's storage and the virtual passkeys before
+  setup runs again. Snapshots are kept per name and base URL; `scope: "global"` shares one by name.
+- **3.39 A pinned `executablePath` launches as given:** `--site-per-process` is added only to a
+  shell spana picked. In Playwright's cache, the revision of the installed `playwright-core`
+  (its `browsers.json`) comes before the newest one. (Measured here: the flag adds no time to a
+  new context, so the slower `newContext` in the report has another cause; `timings` will show it.)
+- **3.40 Impact map:** a script without a source map from another site than the app is recorded
+  as `vendor:<url>` and never makes a flow run on every change; the app's own (same-site)
+  map-less scripts still do. `artifacts.impactIgnoreScripts` leaves scripts out.
+- A 2.39 test was racy on `main` (two pending re-render timers); fixed.
+
+### What can change on upgrade from 0.25
+
+- Electron runs use Direct CDP by default; set `apps.electron.engine: "playwright"` for the old driver.
+- `engine: "auto"` with `artifacts.har` now runs on Direct CDP (it used to switch to Playwright).
+- `app.snapshot` names are kept per base URL; pass `scope: "global"` to share across base URLs.
+- An explicit `executablePath` to a headless shell no longer gets `--site-per-process`, so
+  cross-site iframes stay in the page's process there, as under Playwright.
+- `auto` may pick an older shell revision: the one the installed `playwright-core` uses.
+
+### Fewer third-party dependencies
 
 `playwright-core` is now needed only for Firefox, WebKit, `engine: "playwright"`, a remote
 `wsEndpoint` or a branded `channel`. Chromium and Electron runs need nothing but spana.
@@ -19,11 +67,11 @@
   YAML as Playwright 1.59 (a port of its role, name and snapshot rules; byte-identical on the
   test fixtures and on 25 public sites), so one baseline works on both engines.
 - **`setOrientation()` on Direct CDP:** swaps the viewport and sets `screen.orientation`.
-- **Electron over Direct CDP (new default):** spana starts Electron with
+- **Electron over Direct CDP (new default; may change Electron runs):** spana starts Electron with
   `--remote-debugging-port` and drives the first window with the Direct CDP engine. The binary
   comes from `apps.electron.executablePath` or the app's `electron` package. Set
-  `apps.electron.engine: "playwright"` to keep `_electron.launch()`. Checked with a real Electron app on macOS arm64 and on bare `ubuntu:24.04`
-  x64 (xvfb, `args: ["--no-sandbox"]` as root), for launch, attach (http and browser `ws://` URL),
+  `apps.electron.engine: "playwright"` to keep `_electron.launch()`. Checked with a real
+  Electron app on macOS arm64 and on bare `ubuntu:24.04` x64 (xvfb, `args: ["--no-sandbox"]` as root), for launch, attach (http and browser `ws://` URL),
   two flows in one app, `resetFast` and `killApp`.
 
 ## 0.25.0
