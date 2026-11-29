@@ -19,6 +19,7 @@ export interface ResolvedArtifactConfig {
   jsCoverage: boolean;
   /** Also map each flow's coverage to the app sources it ran (`--record-impact`). */
   recordImpact: boolean;
+  impactIgnoreScripts?: string[];
   video: "off" | "on" | "retain-on-failure";
   playback: boolean;
   trace: boolean;

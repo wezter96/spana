@@ -409,6 +409,12 @@ export interface ArtifactConfig {
   jsCoverage?: boolean;
   /** With jsCoverage: record which app sources each flow ran, for `coverageImpactFilter` (`--record-impact`). */
   recordImpact?: boolean;
+  /**
+   * With recordImpact: scripts to leave out of the impact map (URL substrings, `*` as a
+   * wildcard), e.g. an analytics tag. A script from another origin than the app is already
+   * treated as third-party and never makes a flow run on every change.
+   */
+  impactIgnoreScripts?: string[];
   /** Video / screencast recording mode: "off" (default), "on", or "retain-on-failure". */
   video?: VideoRecordingMode;
   /** Embed interactive step-by-step visual playback timeline inside report.html (auto-enabled when video !== "off"). */
@@ -839,6 +845,7 @@ const artifactConfigSchema = z
     har: z.boolean().optional(),
     jsCoverage: z.boolean().optional(),
     recordImpact: z.boolean().optional(),
+    impactIgnoreScripts: z.array(z.string()).optional(),
     video: z.enum(["off", "on", "retain-on-failure"]).optional(),
     playback: z.boolean().optional(),
     trace: z.boolean().optional(),

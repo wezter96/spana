@@ -294,7 +294,13 @@ export async function executeFlow(
       attachments.push({ name: "js-coverage", contentType: "application/json", path });
       if (artifactConfig.recordImpact) {
         // Mapped now, while the app server that serves the scripts and source maps is up.
-        const files = await executedSourceFiles(entries as CoverageEntry[], impactScriptCache);
+        const appOrigin = /^https?:\/\//.test(effectiveAppId)
+          ? new URL(effectiveAppId).origin
+          : undefined;
+        const files = await executedSourceFiles(entries as CoverageEntry[], impactScriptCache, {
+          ...(appOrigin ? { appOrigins: [appOrigin] } : {}),
+          ignoreScripts: artifactConfig.impactIgnoreScripts,
+        });
         const impactPath = join(dir, "impact-sources.json");
         writeFileSync(impactPath, JSON.stringify({ files }), "utf8");
         attachments.push({
