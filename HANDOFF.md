@@ -1,6 +1,7 @@
 # Handoff — client canary, stable release CI, Playwright parity (branch `wip/canary-ci-parity`)
 
-Stopped mid-task because jarvis-linux and minipc go offline. Nothing was released, tagged or merged;
+Stopped mid-task because jarvis-linux and minipc go offline. The Mac session below fixed the stress
+failures; the jarvis steps are still open. Nothing was released, tagged or merged;
 `main` is untouched (still `df7a242`, 0.25.0). Version in `packages/spana/package.json` is still
 `0.25.0`; the 0.26.0 CHANGELOG section is a draft.
 
@@ -51,40 +52,44 @@ optionally pinned to 4 cores like a GitHub runner.
 for i in $(seq 1 20); do bun run test > /tmp/stress-$i.log 2>&1; echo "run $i rc=$? $(grep -E '^ *[0-9]+ (pass|fail)$' /tmp/stress-$i.log | tr -s ' ' | tr '\n' ' ') $(grep '^(fail)' /tmp/stress-$i.log | cut -c1-140 | tr '\n' '|')"; done
 ```
 
-## Open bug: framed tap in a same-site iframe below the fold (test 1.32) — clicked = 0
+## Mac session (2026-11-29): stress failures fixed
 
-`src/drivers/v0210-client-feedback.browser.test.ts`, "a tap and a focus inside a same-site
-cross-origin iframe below the fold act at once (1.32)" (page `/frame-below-xo`: `a.localhost` page,
-`b.localhost` iframe after a 200vh spacer). Also failed the 0.21.0 release run in CI. Locally 1/30
-alone on 4 cores, 1/7 in the loop.
+Repro tool: 8 `bun test <file> -t <name> --rerun-each=N` processes at once (load like a 4-core
+runner). Not usable for files with fixed ports (v013: they collide with each other).
 
-What I learned:
+| failure                                                                           | cause                                                                                                                                                                                                                                                                                                                                                                                                                                               | fix                                                                                                                                                                                                                                                                                                                                                                                                                        | old → new                                                           |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| 1.32 framed tap, clicked = 0 (`0af4670`)                                          | **The b.localhost iframe IS an OOPIF** (it has a child session; the earlier "not an OOPIF" was wrong). The scroll was done long before the press; the press went to the parent's `<iframe>` element (DIAG: `pointerdown … target IFRAME`): the browser's hit test still had the frame at its old place. The OOPIF 2-rAF sync already ran. The tap guard never armed: its arm script runs in the top document and cannot reach a cross-origin frame. | For a framed tap whose target the top document cannot reach, arm a guard in the top document: any trusted press there is a miss → stop it, retry (`FRAME_TAP_MISS_GUARD_SCRIPT`, `dom-channel.ts`). New test "a framed tap whose press lands on the parent page retries into the frame" fails on old code. A 2-rAF wait in the main frame, and one inside the frame, did **not** fix it (1/2400, 4/2400) and were dropped. | 3/1200 → 0/4800; 5 misses caught and retried, all landed            |
+| v0.16 "OOPIF Clicked"                                                             | same as 1.32                                                                                                                                                                                                                                                                                                                                                                                                                                        | same                                                                                                                                                                                                                                                                                                                                                                                                                       | 1/480 → 0/960                                                       |
+| 2.39 fill went to an empty input (`4bd39a9`)                                      | Test page race: the 2nd click's render timer was never cancelled; it added the input, fill typed, then the 3rd click's render replaced it.                                                                                                                                                                                                                                                                                                          | `/oopif-spa` cancels the pending render on a new click (as a router does).                                                                                                                                                                                                                                                                                                                                                 | 43/160 → 0/400                                                      |
+| appium-server "exited early with code 1" (`748551e`, new in stress run 13)        | `findFreePort` closes its probe before the child listens; a client socket took the port ("Is port N in use?").                                                                                                                                                                                                                                                                                                                                      | Retry on a new port (3×) when the exit output says the port is in use; listen on `close` so the output is read. New test with a fake that is busy once.                                                                                                                                                                                                                                                                    | 1/300 alone, 3/1500 under load → new test passes; old code fails it |
+| warm-launch-lock "all connect" / 2 pids (`88de8e7`, stress loop 2 runs 3, 11, 18) | The holder creates the lock file ("wx"), then writes its pid. A waiter reading in between got "" → pid 0 → "holder dead": it deleted the live lock and launched a 2nd browser; registering that killed the 1st (others then saw ECONNRESET / could not connect).                                                                                                                                                                                    | An empty lock is stale only by age. New test in `daemon-manager.test.ts` (empty lock, future mtime) fails on the old code. Not fixed, rarer: two waiters that both see a really dead holder can both `rmSync` and one can delete the other's fresh lock.                                                                                                                                                                   | 3/100 (4 copies at once) → 0/200                                    |
+| 3.35 "probeLeft is not a function" (`49c3ac9`, stress loop 3 runs 18–20)          | `openLink` returns at DOMContentLoaded (by design); the cross-origin iframe could still show its initial empty document. It began to fail when the disk was almost full (loads got slower), then failed 10/10 alone.                                                                                                                                                                                                                                | The test calls `app.waitForLoadState("load")` before the probes.                                                                                                                                                                                                                                                                                                                                                           | 267/320 → 0/320                                                     |
+| v0.13 mega-test 5 s timeout                                                       | not reproduced: 40/40 under 10× `yes` load, median 0.6 s, max 0.72 s. The jarvis run was under the canary's own load.                                                                                                                                                                                                                                                                                                                               | none                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                                   |
 
-- The tap returns success in ~90 ms but the iframe's `window.clicked` stays 0: the click went
-  somewhere else, and no tap-guard miss was reported.
-- `a.localhost` / `b.localhost` are same-site, so the iframe is **not** an OOPIF: there is no child
-  session, and `CdpDomChannel.applyChildOffset`'s 2-rAF compositor sync (0.25, `compositorSyncNeeded`,
-  `frameLayoutChangedAt`, `cdp-client.ts` ~1235 and ~2104) never runs for it.
-- `waitForSelectorOnce` (`cdp-client.ts` ~2075) calls `revealFrameElement`, which scrolls the main
-  page to bring the iframe into view, then the click point is computed and clicked. The likely race:
-  the click is dispatched before the main frame painted after that scroll, so the browser's hit
-  test still uses the pre-scroll layer positions.
-- Fix to try first: when `revealFrameElement` (or the follow-up `scrollIntoView`) actually scrolled
-  and the frame is not an OOPIF, wait 2 animation frames in the **main** frame before resolving the
-  click point (`evaluateOnSessionWithTimeout(undefined, "new Promise(r => requestAnimationFrame(() =>
-requestAnimationFrame(r)))", 1000)`), mirroring the OOPIF sync. Then loop that test 50× pinned to
-  4 cores; it must reach 0 failures. Also check why the tap guard did not flag the miss.
+Stress loops (`bun run test` × 20, Mac, 12 cores, none of my other jobs running; other sessions on the Mac were busy during loop 4; 883–885 tests):
 
-The other three run-1 failures (2.39 main-frame slice, the v0.16 OOPIF click, the v0.13 mega-test
-timeout) need the same treatment once the machine is quiet: reproduce alone in a loop, then fix.
-Mega-tests that do 20+ steps in one 5 s test are a CI risk by themselves (no raising timeouts:
-split them per feature if they stay near the budget).
+- loop 1 on `4bd39a9`: 19/20 green; run 13 = the Appium port race (fixed in `748551e`).
+- loop 2 on `748551e`: 17/20 green; runs 3, 11, 18 = the warm-launch-lock race (fixed in `88de8e7`).
+- loop 3 on `88de8e7`: 17/20 green; runs 18–20 = 3.35 (fixed in `49c3ac9`), and in run 20 also
+  ENOSPC: the Mac disk was full (1.1 GB free). I removed 614 leaked `spana-cdp-*` Chrome profiles
+  (701 MB) from `$TMPDIR`. Note: a Chromium from another session (`/tmp/spana-cdp-JXYdA3`, pid 44351) is still running; I left it.
+- loop 4 on `49c3ac9`: **17/20 green; runs 11–20 green in a row.** Failures, not fixed (not
+  reproduced on purpose; the Mac had load average ~7 from other work and 0.4–2.2 GB free disk):
+  - runs 1 and 10: the shared browser died mid-run ("CDP error: Session with given id not found",
+    "WebSocket … Failed to connect"), then every later test on it failed (4 and 14 fails). No
+    Chrome crash report in `~/Library/Logs/DiagnosticReports`. Loop 3 ran the same spana code with
+    17 clean runs. Suspect disk/memory pressure; re-check on a quiet host with free disk.
+  - run 7: `v0221-sokhem-feedback.browser.test.ts:98` — "a failure on a 40,000-element page fails
+    fast on the Playwright engine": no `failed-hierarchy` attachment (capture budget under load?).
+- Each full run leaks 3 `spana-cdp-*` Chrome profiles in `$TMPDIR` (about 1 MB each). Not fixed.
 
 ## Remaining steps
 
-1. (any machine) Re-run `warm-launch-lock.browser.test.ts` and the full suite on this branch.
-2. (any machine) Fix the 1.32 framed-tap race (above) and the other stress failures; reach 20 green
-   full-suite runs in a row; commit.
+1. Done on the Mac: the stress fixes above (`0af4670` … `49c3ac9`); lint 0, `CI=1 check-types` 0.
+2. Not done: 20 green in a row. Re-run the loop on a quiet host with free disk (or pinned to 4 cores
+   with `taskset -c 0-3` on Linux); if the browser-death cascade or the 40,000-element capture
+   repeats, debug them. Optional: stop the profile leak.
 3. **(jarvis)** Canary on this branch: `bun run canary --allow-dirty --no-build --only=wez-outreach-studio,lingo-web`
    to confirm the two fixed clients, then a full clean run (`bun run canary` on a committed tree).
    Needs everything listed under "jarvis-only" below.
