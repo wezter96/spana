@@ -2290,13 +2290,24 @@ export function buildDomTapScript(selector: Selector): string {
  *      `instantAnimations` style is active).
  * Retries seamlessly inside the page via `MutationObserver` + `rAF` in ONE single round trip!
  */
-function defaultActionStableFrames(): number {
+/**
+ * Delay before a fill checks that the value stuck (a controlled input that re-renders resets it).
+ * 1 ms since 0.25 (was 12): still one tick later, so a reset on the next tick is caught.
+ * `defaults.fillVerifyMs` overrides it (12 = the old rule, 0 = check synchronously).
+ */
+export const DEFAULT_FILL_VERIFY_MS = 1;
+
+/**
+ * Stable frames before a pointer action: 1 since 0.25 (was 2; -17 ms per tap at 60 fps).
+ * `SPANA_ACTION_STABLE_FRAMES` or `defaults.actionStableFrames` override it (2 = the old rule).
+ */
+export function defaultActionStableFrames(): number {
   const envVal = process.env["SPANA_ACTION_STABLE_FRAMES"];
   if (envVal !== undefined) {
     const parsed = Number.parseInt(envVal, 10);
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
-  return 2;
+  return 1;
 }
 
 export function buildDomWaitForSelectorScript(
@@ -2356,6 +2367,23 @@ export function buildDomWaitForSelectorScript(
           if (el.isConnected && !window.__spanaTapMissed) {
             var ur = el.getBoundingClientRect();
             if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              window.__spanaTapMissed = true;
+            }
+          } else if (!el.isConnected && !window.__spanaTapMissed) {
+            // Detached at release: removed by the press itself is an activation, but replaced by a
+            // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
+            // text) exists, and the click reaches neither node (2.38).
+            var replaced = false;
+            try {
+              var now = findAcrossRoots(sel);
+              for (var ri = 0; ri < now.length && !replaced; ri++) {
+                var cand = now[ri].el;
+                if (cand && cand !== el && cand.tagName === el.tagName && (cand.textContent || "").trim() === (el.textContent || "").trim()) replaced = true;
+              }
+            } catch (re) {}
+            if (replaced) {
               e.stopImmediatePropagation();
               e.preventDefault();
               window.__spanaTapMissed = true;
@@ -2957,7 +2985,9 @@ export function buildDomFillScript(
   const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
   const checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : true;
   const verifyDelayMs =
-    opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : 12;
+    opts.verifyDelayMs !== undefined
+      ? Math.max(0, Math.round(opts.verifyDelayMs))
+      : DEFAULT_FILL_VERIFY_MS;
 
   return `(function(sel, val, timeoutMs, checkHitTest, verifyDelayMs) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
@@ -3206,6 +3236,23 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
           if (el.isConnected && !window.__spanaTapMissed) {
             var ur = el.getBoundingClientRect();
             if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              window.__spanaTapMissed = true;
+            }
+          } else if (!el.isConnected && !window.__spanaTapMissed) {
+            // Detached at release: removed by the press itself is an activation, but replaced by a
+            // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
+            // text) exists, and the click reaches neither node (2.38).
+            var replaced = false;
+            try {
+              var now = findAcrossRoots(sel);
+              for (var ri = 0; ri < now.length && !replaced; ri++) {
+                var cand = now[ri].el;
+                if (cand && cand !== el && cand.tagName === el.tagName && (cand.textContent || "").trim() === (el.textContent || "").trim()) replaced = true;
+              }
+            } catch (re) {}
+            if (replaced) {
               e.stopImmediatePropagation();
               e.preventDefault();
               window.__spanaTapMissed = true;
@@ -3711,7 +3758,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     opts = opts || {};
     var timeoutMs = Math.max(10, Math.round(opts.timeoutMs != null ? opts.timeoutMs : 5000));
     var checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : true;
-    var verifyDelayMs = opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : 12;
+    var verifyDelayMs = opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : ${DEFAULT_FILL_VERIFY_MS};
     function writeValue(el) {
       if (el.isContentEditable) return false;
       if (typeof el.focus === "function") { try { el.focus(); } catch (e) {} }
@@ -3976,6 +4023,23 @@ export function buildDomArmTapGuardBySelectorScript(selector: Selector): string 
         if (el.isConnected && !window.__spanaTapMissed) {
           var ur = el.getBoundingClientRect();
           if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            window.__spanaTapMissed = true;
+          }
+        } else if (!el.isConnected && !window.__spanaTapMissed) {
+          // Detached at release: removed by the press itself is an activation, but replaced by a
+          // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
+          // text) exists, and the click reaches neither node (2.38).
+          var replaced = false;
+          try {
+            var now = findAcrossRoots(sel);
+            for (var ri = 0; ri < now.length && !replaced; ri++) {
+              var cand = now[ri].el;
+                if (cand && cand !== el && cand.tagName === el.tagName && (cand.textContent || "").trim() === (el.textContent || "").trim()) replaced = true;
+            }
+          } catch (re) {}
+          if (replaced) {
             e.stopImmediatePropagation();
             e.preventDefault();
             window.__spanaTapMissed = true;

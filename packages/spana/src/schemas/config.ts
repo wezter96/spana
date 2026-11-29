@@ -479,9 +479,16 @@ export interface ProvConfig {
      * On Firefox / WebKit (Playwright) an EventSource's messages are not seen: it stays busy.
      */
     idleStreams?: "busy" | "quiet-after-message";
-    /** Consecutive stable animation frames required before pointer actions on web. Default: 2. Set 0 to disable. */
+    /**
+     * Consecutive stable animation frames required before pointer actions on web. Default: 1
+     * (2 before 0.25; set 2 to keep that). 0 disables the check (faster, but a tap can land on an
+     * element that is still moving).
+     */
     actionStableFrames?: number;
-    /** Post-fill remount verification delay in ms (default: 12). Set 0 to verify synchronously for faster static-form runs. */
+    /**
+     * Post-fill remount verification delay in ms. Default: 1 (12 before 0.25; set 12 to keep
+     * that). 0 verifies synchronously and misses a reset on the next tick.
+     */
     fillVerifyMs?: number;
     /** Path to a portable JSON timings file (or directory of shard timing files) for duration-balanced `--shard` & longest-first scheduling. */
     timingsFile?: string;

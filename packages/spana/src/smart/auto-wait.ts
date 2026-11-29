@@ -16,7 +16,11 @@ import {
   resolveElementAcrossChannels,
   type ResolvedElementResult,
 } from "./channel-resolver.js";
-import { buildDomActionabilityDiagScript, domMatchToElement } from "../channels/dom-channel.js";
+import {
+  buildDomActionabilityDiagScript,
+  defaultActionStableFrames,
+  domMatchToElement,
+} from "../channels/dom-channel.js";
 
 export interface WaitOptions {
   timeout?: number; // default 5000ms
@@ -154,9 +158,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               idleStreams: opts?.idleStreams,
               ...(opts?.force
                 ? { stableFrames: 0 }
-                : opts?.actionStableFrames !== undefined
-                  ? { stableFrames: opts.actionStableFrames }
-                  : {}),
+                : { stableFrames: opts?.actionStableFrames ?? defaultActionStableFrames() }),
               ...(opts?.armTapGuard && !opts?.force ? { armTapGuard: true } : {}),
             }),
           catch: (err) => {
@@ -328,9 +330,8 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
                 failFastWhenIdle: opts?.failFastWhenIdle,
                 idleQuietMs: opts?.idleQuietMs,
                 idleStreams: opts?.idleStreams,
-                ...(opts?.actionStableFrames !== undefined
-                  ? { stableFrames: opts.actionStableFrames }
-                  : {}),
+                // Always sent: the in-page runtime has no env, so it would otherwise use its own 2.
+                stableFrames: opts?.actionStableFrames ?? defaultActionStableFrames(),
                 ...(opts?.armTapGuard && !opts?.force ? { armTapGuard: true } : {}),
               }),
             catch: (err) => {
