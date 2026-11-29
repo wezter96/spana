@@ -1,5 +1,87 @@
 # Changelog
 
+## 0.21.0
+
+Fixes for the 0.20 review of a team porting ~500 Playwright tests to Direct CDP. Item numbers
+match their list. The tests are in `src/drivers/v0210-client-feedback.browser.test.ts`; each one
+fails on 0.20 except 3.36's, whose fallback path the test does not reach. 2.30 (text below the
+fold) was already fixed: the 0.20 test for it passes.
+
+### Fixed
+
+- **A tap or focus inside an iframe below the fold acts (1.32).** The in-frame actionability check
+  saw only the frame's own viewport, so the click went to a point outside the screen, and the step
+  "passed" after the wait timeout without acting (a same-site cross-origin iframe also stalled the
+  full timeout: Chrome throttles animation frames in an off-screen cross-origin frame). Before a
+  frame action spana now scrolls an iframe that is fully off-screen into view, checks the target's
+  click point against the top viewport, scrolls the target into view when it is outside, and fails
+  when it stays outside. `frame(...).focus()` focuses inside cross-origin frames too, and fails
+  instead of tapping a guessed point. `frame(...).expect(...).toBeFocused()` reads the frame's own
+  `activeElement` (and follows open shadow roots).
+- **A tap whose release lands on content inserted during the press is retried (2.38).** When the
+  page inserts content above the target between the press and the release (a late banner), the
+  release lands elsewhere and Chrome sends the click to a common ancestor: the target's handler
+  never ran, and the tap passed. The tap guard now checks the release: when the target is still
+  attached but no longer under the point, the click is stopped and the tap retried ("Element moved
+  before tap could land" when it keeps missing). A target that the press removed, or that the
+  press covered (a menu opening over it), still counts as tapped.
+- **A selector without a frame waits in the main frame first (2.39).** 0.20 sent an assertion or a
+  fill to an out-of-process iframe as soon as the main frame had no match at that instant, so an
+  embedded preview with the same test ids answered for a main page that was still rendering. Until
+  the main page has been loaded for 1 s, it is waited in alone first; only then can an iframe
+  answer. Negated checks
+  (`not.*`, `toHaveCount(0)`) are answered by the main frame while it has the element.
+- **`grantPermission` adds to the origin's grants (3.34).** Chrome's `Browser.grantPermissions`
+  replaces an origin's grants, so `grantPermission("camera")` then `("microphone")` left only the
+  microphone. Spana now sends everything granted so far for that origin (also for the clipboard
+  grants of `getClipboard`/`setClipboard`); a name Chrome rejects is not kept.
+  `"local-network-access"` maps to Chrome's `localNetworkAccess`, `localNetwork` and
+  `loopbackNetwork`.
+- **Accessible names keep an inline child's leading space (2.37).** Whitespace is collapsed once
+  over the joined name: `<button>Filters<span> (1)</span></button>` is "Filters (1)" (was
+  "Filters(1)"), `<a>Open<b> details</b></a>` is "Open details".
+- **`app.evaluate()` leaves no global behind (3.35).** The binding that tells whether the code had
+  started is now added for each call under its own name, deleted by the probe as the code starts
+  (also in same-origin child frames), and removed after the call. It exists only while a call
+  starts. Concurrent `app.evaluate()` calls no longer share one binding.
+- **A scroll no longer closes a popover that a toast covers for a moment (1.18).** A target fully
+  inside the viewport whose hit test is blocked is scrolled only after it stayed blocked for
+  150 ms. When the target goes away after such a scroll, the error says so ("element went away
+  after spana scrolled to unobscure it").
+- **The `toBeInViewport` fallback uses the page's current viewport (3.36)**, not the configured
+  screen size, so it is right after `app.setViewport()`.
+
+### New
+
+- **`defaults.idleStreams: "busy" | "quiet-after-message"` (1.22).** With `failFastWhenIdle` on
+  Direct CDP, an open `EventSource` or `WebSocket` kept the page busy for as long as it was open, so
+  on an app with a live push channel the option never ended a wait early. `"quiet-after-message"`
+  counts a stream as quiet once it delivered a message and then stayed silent for `idleQuietMs`.
+  Default `"busy"` (unchanged).
+- **`app.grantPermission([...names], { origin })`** takes a list.
+- **The npm package ships this changelog.**
+
+### Can break flows written for 0.20
+
+- Accessible names gain a space before an inline child that starts with one. An exact
+  `{ role, name }` or `toHaveAccessibleName` written against 0.20's output ("Filters(1)") stops
+  matching.
+- With an out-of-process iframe attached, an assertion or fill whose target is only inside that
+  iframe and has no `frame` can take up to 1 s longer right after a page load. Use
+  `app.frame(...)` for such targets.
+- `grantPermission` no longer revokes earlier grants for the origin. A flow that relied on a second
+  grant revoking the first must call `denyPermission`.
+- A frame action whose target cannot be brought on screen now fails instead of passing without
+  acting. A frame `focus()` that cannot focus fails instead of tapping.
+- A tap whose release lands outside its (still attached) target is retried; on a page that keeps
+  moving the target it fails with "Element moved before tap could land".
+
+### Still open
+
+- 1.22: the Playwright engine counts fetch/XHR only (no stream tracking); a timer later than
+  `idleQuietMs` is not waited for (documented).
+- 3.17: WebKit and Firefox need the Playwright engine (by design).
+
 ## 0.20.0
 
 Feedback from a team porting ~500 Playwright tests, and bugs found by wez-outreach on 0.17.0.
