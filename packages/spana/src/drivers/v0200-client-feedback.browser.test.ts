@@ -36,8 +36,8 @@ const PAGES: Record<string, string> = {
 
   // Taller than the viewport; one random box sits below the fold.
   "/tall": `<!doctype html><html><head><meta charset="utf-8"><style>
-    body { margin: 0; background: linear-gradient(#fff, #9cf); }
-    .t { position: absolute; left: 20px; top: 1500px; width: 120px; height: 40px; }
+    body { margin: 0; background: #9cf; }
+    .t { position: absolute; left: 20px; top: 1500px; width: 200px; height: 100px; }
   </style></head><body><div style="height:2000px"></div><span class="t"></span>${RANDOM_BOXES}</body></html>`,
 
   // UI that appears after a server-sent event, well after the 250 ms quiet window.
@@ -308,13 +308,16 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
     bunExpect(pngSize(join(dir, "baselines", "page-web", "viewport.png")).height).toBe(720);
 
     // The masked box is below the fold; with the page scrolled the mask still lands on it.
+    // A full-page capture is stitched from tiles; allow a few pixels, far below the 20,000 of an
+    // unmasked or misplaced box.
+    const full = { fullPage: true, mask: [byCss(".t")], maxDiffPixelRatio: 0.001 };
     await app.evaluate("window.scrollTo(0, 900)");
-    await expect.toMatchScreenshot("full", { fullPage: true, mask: [byCss(".t")] });
+    await expect.toMatchScreenshot("full", full);
     bunExpect(pngSize(join(dir, "baselines", "page-web", "full.png")).height).toBe(2000);
 
     await app.reload();
     await app.evaluate("window.scrollTo(0, 400)");
-    await expect.toMatchScreenshot("full", { fullPage: true, mask: [byCss(".t")] });
+    await expect.toMatchScreenshot("full", full);
   });
 
   test("failFastWhenIdle waits for a server-sent event while the stream is open (1.22)", async () => {
