@@ -37,6 +37,7 @@ import { DriverError } from "../errors.js";
 import { NetworkIdleTracker } from "../channels/network-idle-tracker.js";
 import {
   buildDirectChromiumLaunchArgs,
+  FILE_CHOOSER_TIMEOUT_MS,
   mapPermissionToCdpDescriptor,
   resolveDirectCdpExecutable,
 } from "./cdp-browser.js";
@@ -525,6 +526,10 @@ function resolvePlaywrightLocator(
       ...(selector.exact !== undefined ? { exact: selector.exact } : {}),
       ...(selector.level !== undefined ? { level: selector.level } : {}),
       ...(selector.pressed !== undefined ? { pressed: selector.pressed } : {}),
+      ...(selector.checked !== undefined ? { checked: selector.checked } : {}),
+      ...(selector.selected !== undefined ? { selected: selector.selected } : {}),
+      ...(selector.expanded !== undefined ? { expanded: selector.expanded } : {}),
+      ...(selector.disabled !== undefined ? { disabled: selector.disabled } : {}),
       ...(selector.includeHidden !== undefined ? { includeHidden: selector.includeHidden } : {}),
     });
   } else if ("label" in selector) {
@@ -1181,14 +1186,36 @@ export function makePlaywrightDriver(
       );
     };
 
+    // Playwright's setInputFiles takes an <input type=file> or the <label> of one. Like the Direct
+    // CDP engine, spana also takes a wrapper holding a file input, or anything that opens a file
+    // chooser when clicked (a button over a hidden input).
+    const setFilesOn = async (target: Locator, pwFiles: never) => {
+      try {
+        await target.setInputFiles(pwFiles);
+        return;
+      } catch (e) {
+        if (!/not an HTMLInputElement|Not an input\[type=file\]/i.test(String(e))) throw e;
+      }
+      const inner = target.locator("input[type=file]").first();
+      if ((await inner.count()) > 0) {
+        await inner.setInputFiles(pwFiles);
+        return;
+      }
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser", { timeout: FILE_CHOOSER_TIMEOUT_MS }),
+        target.click(),
+      ]);
+      await chooser.setFiles(pwFiles);
+    };
+
     const setInputFiles = async (selector: Selector, path: UploadFileInput) => {
       const pwFiles = normalizePlaywrightFiles(path) as never;
       if (typeof selector === "string") {
         try {
-          await page.getByLabel(selector, { exact: true }).setInputFiles(pwFiles);
+          await setFilesOn(page.getByLabel(selector, { exact: true }), pwFiles);
           return;
         } catch {
-          await page.getByText(selector, { exact: true }).setInputFiles(pwFiles);
+          await setFilesOn(page.getByText(selector, { exact: true }), pwFiles);
           return;
         }
       }
@@ -1212,29 +1239,27 @@ export function makePlaywrightDriver(
 
       if (!hasModifiers) {
         if ("testID" in selector) {
-          await page.getByTestId(selector.testID).setInputFiles(pwFiles);
+          await setFilesOn(page.getByTestId(selector.testID), pwFiles);
           return;
         }
 
         if ("accessibilityLabel" in selector) {
-          await page
-            .getByLabel(selector.accessibilityLabel, { exact: true })
-            .setInputFiles(pwFiles);
+          await setFilesOn(page.getByLabel(selector.accessibilityLabel, { exact: true }), pwFiles);
           return;
         }
 
         if ("text" in selector) {
           try {
-            await page.getByLabel(selector.text, { exact: true }).setInputFiles(pwFiles);
+            await setFilesOn(page.getByLabel(selector.text, { exact: true }), pwFiles);
             return;
           } catch {
-            await page.getByText(selector.text, { exact: true }).setInputFiles(pwFiles);
+            await setFilesOn(page.getByText(selector.text, { exact: true }), pwFiles);
             return;
           }
         }
       }
 
-      await resolvePlaywrightLocator(page, selector).setInputFiles(pwFiles);
+      await setFilesOn(resolvePlaywrightLocator(page, selector), pwFiles);
     };
 
     const applyContextSpeedOptions = async (ctx: BrowserContext) => {

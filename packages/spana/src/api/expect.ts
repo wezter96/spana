@@ -5,7 +5,11 @@ import { Effect } from "effect";
 import { assertDataSnapshot, type DataSnapshotOptions } from "./snapshots.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { isRelativeSelector, type ExtendedSelector } from "../schemas/selector.js";
-import { createCoordinator, type CoordinatorConfig } from "../smart/coordinator.js";
+import {
+  createCoordinator,
+  type CoordinatorConfig,
+  type UrlExpectation,
+} from "../smart/coordinator.js";
 import type { WaitOptions } from "../smart/auto-wait.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import {
@@ -170,14 +174,14 @@ export interface PromiseExpectFn<T extends string = string> {
   (selector: ExtendedSelector<T>): PromiseExpectation<T>;
   (fn: () => unknown | Promise<unknown>): ToPassExpectation;
   soft: ((selector: ExtendedSelector<T>) => PromiseExpectation<T>) & {
-    toHaveURL(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
+    toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
     toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
     noWasmTraps(): Promise<void>;
     wasmMemoryBelow(limit: number | string): Promise<void>;
     minFps(minFps: number, opts?: { durationMs?: number }): Promise<void>;
   };
   /** Assert that the current page URL matches a substring/exact string or RegExp. */
-  toHaveURL(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
+  toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
   /** Assert that the current document title matches exact string or RegExp. */
   toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
   /** Compare a shot of the whole viewport (or page, with `fullPage: true`) with its baseline. */
@@ -190,7 +194,7 @@ export interface PromiseExpectFn<T extends string = string> {
   minFps(minFps: number, opts?: { durationMs?: number }): Promise<void>;
   /** Negated page-level matchers (`expect.not.toHaveURL(...)`, `expect.not.toHaveTitle(...)`). */
   readonly not: {
-    toHaveURL(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
+    toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
     toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
   };
   /** Poll an async/sync getter until the chained matcher passes (Playwright `expect.poll(fn)`). */
@@ -838,8 +842,8 @@ export function createPromiseExpect<T extends string = string, R extends string 
     };
   }) as PromiseExpectFn<T>;
 
-  const toHaveURL = (expected: string | RegExp, opts?: WaitOptions) => {
-    const label = `expect.toHaveURL(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
+  const toHaveURL = (expected: UrlExpectation, opts?: WaitOptions) => {
+    const label = `expect.toHaveURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
     return recordStep(label, () => run(coord.waitForURL(expected, opts)));
   };
   const toHaveTitle = (expected: string | RegExp, opts?: WaitOptions) => {
@@ -944,7 +948,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
   expectFn.soft = Object.assign(
     (selector: ExtendedSelector<T>) => buildSelectorExpectation(selector, runSoftSelectorStep),
     {
-      toHaveURL: (expected: string | RegExp, opts?: WaitOptions) =>
+      toHaveURL: (expected: UrlExpectation, opts?: WaitOptions) =>
         recordSoft(() => toHaveURL(expected, opts)),
       toHaveTitle: (expected: string | RegExp, opts?: WaitOptions) =>
         recordSoft(() => toHaveTitle(expected, opts)),
@@ -958,8 +962,8 @@ export function createPromiseExpect<T extends string = string, R extends string 
   Object.defineProperty(expectFn, "not", {
     enumerable: true,
     value: {
-      toHaveURL: (expected: string | RegExp, opts?: WaitOptions) => {
-        const label = `expect.not.toHaveURL(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
+      toHaveURL: (expected: UrlExpectation, opts?: WaitOptions) => {
+        const label = `expect.not.toHaveURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
         return recordStep(label, () => run(coord.waitForURL(expected, opts, true)));
       },
       toHaveTitle: (expected: string | RegExp, opts?: WaitOptions) => {

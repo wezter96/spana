@@ -39,6 +39,9 @@ import {
 
 export type Direction = "up" | "down" | "left" | "right";
 
+/** What `waitForURL` / `expect.toHaveURL` take: a substring or exact URL, a RegExp, or Playwright's `(url: URL) => boolean`. */
+export type UrlExpectation = string | RegExp | ((url: URL) => boolean);
+
 type HierarchyParser = (raw: string) => Element;
 
 // The `_T` type parameter is reserved for typed-testID projects that want to
@@ -1979,7 +1982,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         }),
 
       waitForURL: (
-        expected: string | RegExp,
+        expected: UrlExpectation,
         opts?: WaitOptions,
         negate: boolean = false,
       ): Effect.Effect<void, TextMismatchError | DriverError> =>
@@ -1990,10 +1993,27 @@ export function createCoordinator<T extends string = string, R extends string = 
           const deadline = start + timeout;
           let lastUrl = "";
 
-          const matchesUrl = (url: string): boolean =>
-            expected instanceof RegExp
+          const matchesUrl = (url: string): boolean => {
+            if (typeof expected === "function") {
+              // Playwright passes the predicate a URL; an unparsable one (about:blank aside) never matches.
+              try {
+                return Boolean(expected(new URL(url)));
+              } catch {
+                return false;
+              }
+            }
+            return expected instanceof RegExp
               ? expected.test(url)
               : url === expected || url.includes(expected);
+          };
+          // The in-page reactive wait takes a string or RegExp; a predicate is polled from here.
+          const staticExpected = typeof expected === "function" ? null : expected;
+          const describeExpected =
+            typeof expected === "function"
+              ? "matching the predicate"
+              : expected instanceof RegExp
+                ? String(expected)
+                : JSON.stringify(expected);
 
           const initialNavUrls = driver.getNavigationUrls ? driver.getNavigationUrls() : [];
           const navMark = initialNavUrls.length;
@@ -2030,6 +2050,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             const domChannel = driver.domChannel;
             if (
               (config.platform === "web" || !config.platform) &&
+              staticExpected !== null &&
               domChannel?.isConnected() &&
               domChannel.waitForMatch
             ) {
@@ -2038,9 +2059,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () =>
                   domChannel.waitForMatch!("", {
                     kind: "url",
-                    ...(expected instanceof RegExp
-                      ? { patternSource: expected.source, patternFlags: expected.flags }
-                      : { expected }),
+                    ...(staticExpected instanceof RegExp
+                      ? { patternSource: staticExpected.source, patternFlags: staticExpected.flags }
+                      : { expected: staticExpected ?? "" }),
                     ...(negate ? { negate: true } : {}),
                     timeoutMs: Math.min(remaining, 300),
                   }),
@@ -2063,9 +2084,9 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           return yield* new TextMismatchError({
             message: negate
-              ? `Expected URL NOT to match ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got ${JSON.stringify(lastUrl)} after ${timeout}ms`
-              : `Expected URL ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got ${JSON.stringify(lastUrl)} after ${timeout}ms`,
-            expected: negate ? `not ${String(expected)}` : String(expected),
+              ? `Expected URL NOT to match ${describeExpected} but got ${JSON.stringify(lastUrl)} after ${timeout}ms`
+              : `Expected URL ${describeExpected} but got ${JSON.stringify(lastUrl)} after ${timeout}ms`,
+            expected: negate ? `not ${describeExpected}` : describeExpected,
             actual: lastUrl,
             selector: "url",
           });

@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { DriverError } from "../errors.js";
+import { DriverError, ElementNotFoundError } from "../errors.js";
 import type {
   RawDriverService,
   LaunchOptions,
@@ -54,9 +54,11 @@ import {
   type Direction,
   type CoordinatorConfig,
   type ScrollUntilVisibleOptions,
+  type UrlExpectation,
 } from "../smart/coordinator.js";
 import { waitForElement, type WaitOptions } from "../smart/auto-wait.js";
 import { resolveElementAcrossChannels } from "../smart/channel-resolver.js";
+import { formatSelector } from "../smart/element-matcher.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import { buildStorybookUrl, type StorybookOpenOptions } from "./storybook.js";
 import {
@@ -72,6 +74,7 @@ import {
   type PromiseExpectFn,
 } from "./expect.js";
 import {
+  buildDomEvalOnSelectorScript,
   buildDomFrameEvaluateScript,
   type DomClearStorageOptions,
   type DomIdleOptions,
@@ -83,6 +86,7 @@ export type {
   BackUntilVisibleOptions,
   DismissKeyboardOptions,
   ScrollUntilVisibleOptions,
+  UrlExpectation,
 } from "../smart/coordinator.js";
 export type {
   BrowserConsoleLog,
@@ -233,6 +237,26 @@ export interface FrameScope<T extends string = string> {
   blur(selector: Selector<T>, opts?: WaitOptions): Promise<void>;
   dragTo(source: Selector<T>, target: Selector<T>, opts?: WaitOptions): Promise<void>;
   uploadFile(selector: Selector<T>, path: UploadFileInput): Promise<void>;
+  /**
+   * Playwright's `page.$eval` / `locator.evaluate`: runs `fn(element, arg)` in the page on the first
+   * element the selector matches (waiting up to the timeout for one to attach) and returns its
+   * (JSON-serializable) result. `arg` must be JSON-serializable.
+   */
+  $eval<Result = unknown, Arg = unknown>(
+    selector: Selector<T>,
+    fn: (element: any, arg: Arg) => Result | Promise<Result>,
+    arg?: Arg,
+    opts?: { timeout?: number },
+  ): Promise<Awaited<Result>>;
+  /**
+   * Playwright's `page.$$eval` / `locator.evaluateAll`: runs `fn(elements, arg)` on every element
+   * the selector matches (hidden ones included; `[]` when none) and returns its result.
+   */
+  $$eval<Result = unknown, Arg = unknown>(
+    selector: Selector<T>,
+    fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+    arg?: Arg,
+  ): Promise<Awaited<Result>>;
   getText(selector: Selector<T>, opts?: WaitOptions): Promise<string>;
   getAttribute(
     selector: Selector<T>,
@@ -366,8 +390,8 @@ export interface PromiseApp<T extends string = string, R extends string = string
   reload(opts?: { waitUntil?: "load" | "domcontentloaded" | "networkidle" }): Promise<void>;
   /** Return the current page URL. */
   url(): Promise<string>;
-  /** Wait until the current page URL matches a substring/exact string or RegExp. */
-  waitForURL(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
+  /** Wait until the current page URL matches a substring/exact string, a RegExp, or a `(url: URL) => boolean` predicate. */
+  waitForURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
   /** Wait for page load state (`load`, `domcontentloaded`, or `networkidle`). */
   waitForLoadState(
     state?: "load" | "domcontentloaded" | "networkidle",
@@ -459,6 +483,26 @@ export interface PromiseApp<T extends string = string, R extends string = string
   ): Promise<"created" | "restored">;
   downloadFile(path: string): Promise<void>;
   uploadFile(selector: Selector<T>, path: UploadFileInput): Promise<void>;
+  /**
+   * Playwright's `page.$eval` / `locator.evaluate`: runs `fn(element, arg)` in the page on the first
+   * element the selector matches (waiting up to the timeout for one to attach) and returns its
+   * (JSON-serializable) result. `arg` must be JSON-serializable.
+   */
+  $eval<Result = unknown, Arg = unknown>(
+    selector: Selector<T>,
+    fn: (element: any, arg: Arg) => Result | Promise<Result>,
+    arg?: Arg,
+    opts?: { timeout?: number },
+  ): Promise<Awaited<Result>>;
+  /**
+   * Playwright's `page.$$eval` / `locator.evaluateAll`: runs `fn(elements, arg)` on every element
+   * the selector matches (hidden ones included; `[]` when none) and returns its result.
+   */
+  $$eval<Result = unknown, Arg = unknown>(
+    selector: Selector<T>,
+    fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+    arg?: Arg,
+  ): Promise<Awaited<Result>>;
   newTab(url?: R): Promise<string>;
   switchToTab(index: number): Promise<void>;
   closeTab(): Promise<void>;
@@ -1737,7 +1781,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     url: () => runStep("url", () => getCurrentUrl()),
     waitForURL: (expected, opts) =>
       runStep(
-        `waitForURL(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
+        `waitForURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
         () => run(coord.waitForURL(expected, opts)),
       ),
     waitForLoadState: (state = "load", opts) =>
@@ -2144,6 +2188,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
         dragTo: (source, target, opts) => appObj.dragTo(scoped(source), scoped(target), opts),
         uploadFile: (sel, path) => appObj.uploadFile(scoped(sel), path),
         getText: (sel, opts) => appObj.getText(scoped(sel), opts),
+        $eval: (sel, fn, arg, opts) => appObj.$eval(scoped(sel), fn, arg, opts),
+        $$eval: (sel, fn, arg) => appObj.$$eval(scoped(sel), fn, arg),
         getAttribute: (sel, name, opts) => appObj.getAttribute(scoped(sel), name, opts),
         isVisible: (sel, opts) => appObj.isVisible(scoped(sel), opts),
         isEnabled: (sel, opts) => appObj.isEnabled(scoped(sel), opts),
@@ -2269,6 +2315,41 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
     getText: (selector, opts) =>
       runStep("getText", () => run(coord.getText(selector, opts)), { selector }),
+    $eval: (selector, fn, arg, opts) =>
+      runStep(
+        "$eval",
+        async () => {
+          const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
+          const deadline = Date.now() + timeout;
+          const script = buildDomEvalOnSelectorScript(selector as Selector, String(fn), arg, false);
+          for (;;) {
+            const res = await run(driver.evaluate<{ missing?: boolean; value?: unknown }>(script));
+            if (res && !res.missing) return res.value as never;
+            if (Date.now() >= deadline) {
+              throw new ElementNotFoundError({
+                message: `$eval(): no element matches ${formatSelector(selector)} after ${timeout}ms`,
+                selector,
+                timeoutMs: timeout,
+              });
+            }
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        },
+        { selector },
+      ),
+    $$eval: (selector, fn, arg) =>
+      runStep(
+        "$$eval",
+        async () => {
+          const res = await run(
+            driver.evaluate<{ value?: unknown }>(
+              buildDomEvalOnSelectorScript(selector as Selector, String(fn), arg, true),
+            ),
+          );
+          return res?.value as never;
+        },
+        { selector },
+      ),
     getAttribute: (selector, name, opts) =>
       runStep(`getAttribute(${name})`, () => run(coord.getAttribute(selector, name, opts)), {
         selector,

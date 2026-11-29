@@ -1097,7 +1097,42 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     visitNode(root);
   }
-  function findRoleInRoot(root, roleLower, nameSpec, exact, ctx, pushHit, includeHidden, level, pressed) {
+  // Playwright's getByRole state rules (checked / selected / expanded / disabled).
+  var ROLE_CHECKED = { checkbox: 1, menuitemcheckbox: 1, option: 1, radio: 1, switch: 1, menuitemradio: 1, treeitem: 1 };
+  var ROLE_SELECTED = { gridcell: 1, option: 1, row: 1, tab: 1, rowheader: 1, columnheader: 1, treeitem: 1 };
+  function ariaCheckedOf(el, role) {
+    var tag = el.tagName ? el.tagName.toUpperCase() : "";
+    if (tag === "INPUT" && (el.type === "checkbox" || el.type === "radio")) {
+      if (el.indeterminate && el.type === "checkbox") return "mixed";
+      return Boolean(el.checked);
+    }
+    if (!ROLE_CHECKED[role]) return false;
+    var v = (el.getAttribute("aria-checked") || "").trim().toLowerCase();
+    if (v === "true") return true;
+    if (v === "mixed") return "mixed";
+    return false;
+  }
+  function ariaSelectedOf(el, role) {
+    if (el.tagName && el.tagName.toUpperCase() === "OPTION") return Boolean(el.selected);
+    if (!ROLE_SELECTED[role]) return false;
+    return (el.getAttribute("aria-selected") || "").trim().toLowerCase() === "true";
+  }
+  function ariaExpandedOf(el) {
+    if (el.tagName && el.tagName.toUpperCase() === "DETAILS") return Boolean(el.open);
+    var v = (el.getAttribute("aria-expanded") || "").trim().toLowerCase();
+    if (v === "true") return true;
+    if (v === "false") return false;
+    return undefined;
+  }
+  function roleStatesMatch(el, role, sel) {
+    if (!sel) return true;
+    if (typeof sel.checked === "boolean" && ariaCheckedOf(el, role) !== sel.checked) return false;
+    if (typeof sel.selected === "boolean" && ariaSelectedOf(el, role) !== sel.selected) return false;
+    if (typeof sel.expanded === "boolean" && ariaExpandedOf(el) !== sel.expanded) return false;
+    if (typeof sel.disabled === "boolean" && !isElementEnabled(el) !== sel.disabled) return false;
+    return true;
+  }
+  function findRoleInRoot(root, roleLower, nameSpec, exact, ctx, pushHit, includeHidden, level, pressed, stateSel) {
     if (!root || !root.querySelectorAll) return;
     var candidates = root.querySelectorAll("*");
     for (var i = 0; i < candidates.length; i++) {
@@ -1109,6 +1144,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
         var ap = (el.getAttribute && el.getAttribute("aria-pressed") || "").trim().toLowerCase();
         if (pressed ? ap !== "true" : ap !== "false") continue;
       }
+      if (stateSel && !roleStatesMatch(el, roleLower, stateSel)) continue;
       if (nameSpec !== undefined && nameSpec !== null) {
         var accName = getAccessibleName(el);
         if (!matchSpec(accName, nameSpec, Boolean(exact))) continue;
@@ -1421,7 +1457,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
         findByAttrSpecInRoot(scopeRoot, "title", sel.title, Boolean(sel.exact), mainCtx, pushHit);
         if (hits.length > 0) return hits;
       } else if (typeof sel === "object" && sel !== null && "role" in sel) {
-        findRoleInRoot(scopeRoot, String(sel.role).toLowerCase(), sel.name, sel.exact, mainCtx, pushHit, sel.includeHidden, sel.level, sel.pressed);
+        findRoleInRoot(scopeRoot, String(sel.role).toLowerCase(), sel.name, sel.exact, mainCtx, pushHit, sel.includeHidden, sel.level, sel.pressed, sel);
         if (hits.length > 0) return hits;
       } else if (typeof sel === "string" || (typeof sel === "object" && sel !== null && "text" in sel)) {
         var fastNeedle = typeof sel === "string" ? sel : sel.text;
@@ -1457,7 +1493,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       } else if (typeof sel === "object" && sel !== null && "title" in sel) {
         findByAttrSpecInRoot(root, "title", sel.title, Boolean(sel.exact), ctx, pushHit);
       } else if (typeof sel === "object" && sel !== null && "role" in sel) {
-        findRoleInRoot(root, String(sel.role).toLowerCase(), sel.name, sel.exact, ctx, pushHit, sel.includeHidden, sel.level, sel.pressed);
+        findRoleInRoot(root, String(sel.role).toLowerCase(), sel.name, sel.exact, ctx, pushHit, sel.includeHidden, sel.level, sel.pressed, sel);
       } else if (typeof sel === "string" || (typeof sel === "object" && sel !== null && "text" in sel)) {
         var needle = typeof sel === "string" ? sel : sel.text;
         var isExact = typeof sel === "object" && sel !== null && Boolean(sel.exact);
@@ -1963,9 +1999,73 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     return false;
   }
+  // The nearest ancestor that scrolls (the page's own scroller excluded).
+  function nearestScrollContainer(el) {
+    var doc = el.ownerDocument || document;
+    var win = doc.defaultView || window;
+    var cur = el.parentElement;
+    var guard = 0;
+    while (cur && cur.nodeType === 1 && cur !== doc.body && cur !== doc.documentElement && guard++ < 64) {
+      var cs = win.getComputedStyle ? win.getComputedStyle(cur) : null;
+      if (cs) {
+        if ((isScrollableOverflow(cs.overflowY || cs.overflow) && cur.scrollHeight > cur.clientHeight + 1) ||
+            (isScrollableOverflow(cs.overflowX || cs.overflow) && cur.scrollWidth > cur.clientWidth + 1)) {
+          return cur;
+        }
+        // A fixed box scrolls with nothing above it.
+        if (cs.position === "fixed") return null;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  // Scrolls only sc to put el at its centre, end or start until the hit test clears. Nothing
+  // else moves, so a popover that closes when the page (or an ancestor of its trigger) scrolls stays
+  // open (1.34).
+  function scrollWithinContainer(sc, hit) {
+    var el = hit.el;
+    var aligns = ["center", "end", "start"];
+    for (var i = 0; i < aligns.length; i++) {
+      var er = el.getBoundingClientRect();
+      var cr = sc.getBoundingClientRect();
+      var top = cr.top + sc.clientTop;
+      var left = cr.left + sc.clientLeft;
+      var dy, dx;
+      if (aligns[i] === "center") {
+        dy = (er.top + er.height / 2) - (top + sc.clientHeight / 2);
+        dx = (er.left + er.width / 2) - (left + sc.clientWidth / 2);
+      } else if (aligns[i] === "end") {
+        dy = er.bottom - (top + sc.clientHeight);
+        dx = er.right - (left + sc.clientWidth);
+      } else {
+        dy = er.top - top;
+        dx = er.left - left;
+      }
+      var beforeTop = sc.scrollTop;
+      var beforeLeft = sc.scrollLeft;
+      sc.scrollTop = beforeTop + dy;
+      sc.scrollLeft = beforeLeft + dx;
+      if (!el.isConnected) {
+        try { window.__spanaLastScrollDetached = true; } catch (e) {}
+        return false;
+      }
+      if (sc.scrollTop === beforeTop && sc.scrollLeft === beforeLeft && i > 0) continue;
+      if (isHitTestClear(hit)) return true;
+    }
+    return false;
+  }
   function scrollToUnobscure(hit) {
     var el = hit.el;
     if (typeof el.scrollIntoView !== "function") return false;
+    // A target already in the viewport is first moved inside its own scroll container only; the
+    // page is scrolled (scrollIntoView moves every scrolling ancestor) only when that cannot help.
+    if (isFullyInViewport(hit)) {
+      var sc = nearestScrollContainer(el);
+      if (sc) {
+        if (scrollWithinContainer(sc, hit)) return true;
+        if (!el.isConnected) return false;
+      }
+    }
     var blocks = ["center", "end", "start", "nearest"];
     for (var i = 0; i < blocks.length; i++) {
       try {
@@ -4136,6 +4236,54 @@ export function buildDomFindElementScript(selector: Selector): string {
     if (hits.length === 0) return null;
     return hits[hits.length - 1].el;
   })(${serialized})`;
+}
+
+/**
+ * The element `uploadFile()` sets files on: the matched `<input type=file>` itself, the control of
+ * the `<label>` it is in (Playwright's setInputFiles retargeting), or the file input inside it (a
+ * dropzone wrapper). Anything else — a button that opens a hidden input — is returned as-is for the
+ * file-chooser path. `null` when nothing matches yet.
+ */
+export function buildDomFindUploadTargetScript(selector: Selector): string {
+  const serialized = JSON.stringify(serializeSelectorForDom(selector));
+  return `(function(sel) {
+    ${SHARED_DOM_TRAVERSAL_HELPERS}
+    var hits = findAcrossRoots(sel);
+    if (hits.length === 0) return null;
+    var el = hits[hits.length - 1].el;
+    var isFile = function(n) { return !!n && n.tagName && n.tagName.toUpperCase() === "INPUT" && String(n.type).toLowerCase() === "file"; };
+    if (isFile(el)) return el;
+    var label = el.closest ? el.closest("label") : null;
+    if (label && isFile(label.control)) return label.control;
+    var inner = el.querySelector ? el.querySelector("input[type=file]") : null;
+    if (isFile(inner)) return inner;
+    return el;
+  })(${serialized})`;
+}
+
+/**
+ * `$eval` / `$$eval`: runs `fnSource` on the first element (or on every element) the selector
+ * matches, counting hidden ones too (Playwright's slices). Resolves to `{ value }`, or to
+ * `{ missing: true }` from `$eval` while nothing matches yet.
+ */
+export function buildDomEvalOnSelectorScript(
+  selector: Selector,
+  fnSource: string,
+  arg: unknown,
+  all: boolean,
+): string {
+  const serialized = JSON.stringify(serializeSelectorForDom(selector));
+  const argLiteral = arg === undefined ? "undefined" : JSON.stringify(arg);
+  return `(function(sel, arg) {
+    ${SHARED_DOM_TRAVERSAL_HELPERS}
+    var els = [];
+    var hits = findAcrossRoots(sel, false);
+    for (var i = 0; i < hits.length; i++) if (hits[i].el) els.push(hits[i].el);
+    ${all ? "" : "if (els.length === 0) return { missing: true };"}
+    return Promise.resolve((${fnSource})(${all ? "els" : "els[0]"}, arg)).then(function(value) {
+      return { value: value };
+    });
+  })(${serialized}, ${argLiteral})`;
 }
 
 /** Build a ~70-byte call to the pre-injected `window.__spanaRt` runtime. */

@@ -49,6 +49,10 @@ const _RoleSelectorSchema = Schema.Struct({
   exact: Schema.optional(Schema.Boolean),
   level: Schema.optional(Schema.Number),
   pressed: Schema.optional(Schema.Boolean),
+  checked: Schema.optional(Schema.Boolean),
+  selected: Schema.optional(Schema.Boolean),
+  expanded: Schema.optional(Schema.Boolean),
+  disabled: Schema.optional(Schema.Boolean),
   includeHidden: Schema.optional(Schema.Boolean),
 });
 const _CssSelectorSchema = Schema.Struct({
@@ -82,6 +86,10 @@ export type ObjectSelector<T extends string = string> =
       exact?: boolean;
       level?: number;
       pressed?: boolean;
+      checked?: boolean;
+      selected?: boolean;
+      expanded?: boolean;
+      disabled?: boolean;
       includeHidden?: boolean;
     } & SelectorModifiers<T>)
   | ({ css: string } & SelectorModifiers<T>)
@@ -134,7 +142,13 @@ function toObjectSelector<T extends string = string>(sel: Selector<T>): ObjectSe
   return sel;
 }
 
-/** Build an ARIA role selector (`getByRole(role, { name, exact, level, pressed, includeHidden })` or shorthand `byRole(role, name, opts)`). */
+/**
+ * Build an ARIA role selector (`getByRole(role, { name, exact, level, pressed, checked, selected,
+ * expanded, disabled, includeHidden })` or shorthand `byRole(role, name, opts)`). The state options
+ * follow Playwright: `checked` reads a checkbox/radio's checked state or `aria-checked`, `selected`
+ * an option's selection or `aria-selected`, `expanded` requires `aria-expanded` (or a `<details>`'s
+ * `open`), `disabled` counts native disabling and `aria-disabled` on the element or an ancestor.
+ */
 export function byRole<T extends string = string>(
   role: string,
   opts?: {
@@ -142,6 +156,10 @@ export function byRole<T extends string = string>(
     exact?: boolean;
     level?: number;
     pressed?: boolean;
+    checked?: boolean;
+    selected?: boolean;
+    expanded?: boolean;
+    disabled?: boolean;
     includeHidden?: boolean;
   } & SelectorModifiers<T>,
 ): ObjectSelector<T>;
@@ -152,6 +170,10 @@ export function byRole<T extends string = string>(
     exact?: boolean;
     level?: number;
     pressed?: boolean;
+    checked?: boolean;
+    selected?: boolean;
+    expanded?: boolean;
+    disabled?: boolean;
     includeHidden?: boolean;
   } & SelectorModifiers<T>,
 ): ObjectSelector<T>;
@@ -165,12 +187,20 @@ export function byRole<T extends string = string>(
         exact?: boolean;
         level?: number;
         pressed?: boolean;
+        checked?: boolean;
+        selected?: boolean;
+        expanded?: boolean;
+        disabled?: boolean;
         includeHidden?: boolean;
       } & SelectorModifiers<T>),
   opts?: {
     exact?: boolean;
     level?: number;
     pressed?: boolean;
+    checked?: boolean;
+    selected?: boolean;
+    expanded?: boolean;
+    disabled?: boolean;
     includeHidden?: boolean;
   } & SelectorModifiers<T>,
 ): ObjectSelector<T> {

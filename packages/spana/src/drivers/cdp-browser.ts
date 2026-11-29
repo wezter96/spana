@@ -40,7 +40,7 @@ import type {
 } from "./raw-driver.js";
 import { CdpDomChannel, type WebSocketFactory } from "../channels/cdp-client.js";
 import {
-  buildDomFindElementScript,
+  buildDomFindUploadTargetScript,
   serializeEvaluateArg,
   SPANA_INJECTED_RUNTIME_SCRIPT,
 } from "../channels/dom-channel.js";
@@ -804,15 +804,32 @@ interface CdpRouteRule {
   handler?: BrowserRouteHandler;
 }
 
+/**
+ * A URL glob as a RegExp source: `**` spans path segments, `*` stays within one, everything else is
+ * literal. (The old chained replace turned the `.*` from `**` into `.[^/]*`, so `**` matched one
+ * segment only.) Unanchored, as spana's string matchers always were.
+ */
+export function urlGlobToRegexSource(glob: string): string {
+  let out = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        while (glob[i + 1] === "*") i++;
+        out += ".*";
+      } else {
+        out += "[^/]*";
+      }
+    } else {
+      out += /[.+?^${}()|[\]\\/]/.test(c) ? `\\${c}` : c;
+    }
+  }
+  return out;
+}
+
 function matchUrl(matcher: BrowserRouteMatcher, url: string): boolean {
   if (matcher instanceof RegExp) return matcher.test(url);
-  if (matcher.includes("*")) {
-    const escaped = matcher
-      .replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&")
-      .replaceAll("**", ".*")
-      .replaceAll("*", "[^/]*");
-    return new RegExp(escaped).test(url);
-  }
+  if (matcher.includes("*")) return new RegExp(urlGlobToRegexSource(matcher)).test(url);
   return url.includes(matcher);
 }
 
@@ -905,6 +922,46 @@ const CDP_PUNCTUATION_CHAR_MAP: Record<string, { code: string; keyCode: number }
   "?": { code: "Slash", keyCode: 191 },
 };
 
+/** US-layout Shift pairs for the unshifted punctuation and digit keys. */
+const CDP_SHIFTED_CHAR: Record<string, string> = {
+  "1": "!",
+  "2": "@",
+  "3": "#",
+  "4": "$",
+  "5": "%",
+  "6": "^",
+  "7": "&",
+  "8": "*",
+  "9": "(",
+  "0": ")",
+  "`": "~",
+  "-": "_",
+  "=": "+",
+  "[": "{",
+  "]": "}",
+  "\\": "|",
+  ";": ":",
+  "'": '"',
+  ",": "<",
+  ".": ">",
+  "/": "?",
+};
+
+/** Playwright's code names for the punctuation keys (`press("Comma")`). */
+const CDP_CODE_TO_CHAR: Record<string, string> = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+};
+
 function modifierBitForName(name: string): number {
   const lower = name.toLowerCase();
   if (lower === "alt" || lower === "option") return 1;
@@ -926,7 +983,10 @@ function parseCdpKeyDescriptor(
   text?: string;
   commands?: string[];
 } {
-  const parts = rawKey.split("+");
+  // "Control++" / "Shift++" press "+" itself (Playwright): a trailing "+" after a "+" is the key.
+  const plusKey = rawKey.length > 1 && rawKey.endsWith("++");
+  const parts = (plusKey ? rawKey.slice(0, -2) : rawKey).split("+");
+  if (plusKey) parts.push("+");
   let modifiers = extraModifiers;
   let baseKey = rawKey;
   if (parts.length > 1) {
@@ -948,6 +1008,16 @@ function parseCdpKeyDescriptor(
   const digitCodeMatch = /^Digit([0-9])$/.exec(baseKey);
   if (digitCodeMatch) {
     baseKey = digitCodeMatch[1]!;
+  }
+
+  // A held Shift types the shifted character (US layout), as Playwright's keyboard does:
+  // "Shift+a" → "A", "Shift+1" → "!", "Shift+Comma" → "<".
+  if ((modifiers & 8) !== 0) {
+    if (CDP_CODE_TO_CHAR[baseKey]) baseKey = CDP_CODE_TO_CHAR[baseKey]!;
+    if (/^[a-z]$/.test(baseKey)) baseKey = baseKey.toUpperCase();
+    else if (CDP_SHIFTED_CHAR[baseKey]) baseKey = CDP_SHIFTED_CHAR[baseKey]!;
+  } else if (CDP_CODE_TO_CHAR[baseKey]) {
+    baseKey = CDP_CODE_TO_CHAR[baseKey]!;
   }
 
   const special = CDP_SPECIAL_KEYS[baseKey];
@@ -998,6 +1068,8 @@ function parseCdpKeyDescriptor(
 }
 
 export const UPLOAD_ATTACH_TIMEOUT_MS = 30_000;
+/** How long uploadFile() waits for a clicked non-input target to open a file chooser. */
+export const FILE_CHOOSER_TIMEOUT_MS = 2_000;
 
 const RESOURCE_BLOCK_PATTERNS: Record<string, string[]> = {
   image: ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.svg", "*.ico", "*.avif"],
@@ -2815,6 +2887,60 @@ export function makeLightweightCdpDriver(
         }
       }
       return rawUrl;
+    };
+
+    /**
+     * Clicks `openerObjectId` (with a user gesture, so `input.click()` in its handler may open a
+     * picker) while file choosers are intercepted, and returns the file input of the chooser it
+     * opened. Throws when none opens within `timeoutMs`.
+     */
+    const objectIdOfFileChooserOpenedBy = async (
+      openerObjectId: string,
+      selector: Selector,
+      timeoutMs: number,
+    ): Promise<string> => {
+      await cdpChannel.sendCommand("Page.enable").catch(() => {});
+      await cdpChannel.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true });
+      let off: (() => void) | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const opened = new Promise<number>((resolve, reject) => {
+          off = cdpChannel.onEvent("Page.fileChooserOpened", (params) => {
+            const backendNodeId = Number(params?.backendNodeId ?? 0);
+            if (backendNodeId > 0) resolve(backendNodeId);
+          });
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `uploadFile(): ${JSON.stringify(selector)} is not a file input or the label of one, has no file input inside, and opened no file chooser when clicked within ${timeoutMs}ms`,
+                ),
+              ),
+            timeoutMs,
+          );
+        });
+        opened.catch(handledByLaterAwait);
+        await cdpChannel.sendCommand("Runtime.callFunctionOn", {
+          objectId: openerObjectId,
+          functionDeclaration: "function() { this.click(); }",
+          userGesture: true,
+          awaitPromise: false,
+        });
+        const backendNodeId = await opened;
+        const resolved = (await cdpChannel.sendCommand("DOM.resolveNode", { backendNodeId })) as {
+          object?: { objectId?: string };
+        };
+        const inputObjectId = resolved?.object?.objectId;
+        if (!inputObjectId)
+          throw new Error("uploadFile(): the opened file chooser's input is gone");
+        return inputObjectId;
+      } finally {
+        if (timer) clearTimeout(timer);
+        off?.();
+        await cdpChannel
+          .sendCommand("Page.setInterceptFileChooserDialog", { enabled: false })
+          .catch(() => {});
+      }
     };
 
     const ensureDownloadBehaviorForActiveContext = async (): Promise<void> => {
@@ -5296,7 +5422,7 @@ export function makeLightweightCdpDriver(
           try: async () => {
             const rawItems = Array.isArray(filePath) ? filePath : [filePath];
             const hasInMemoryPayload = rawItems.some((item) => typeof item !== "string");
-            const expr = buildDomFindElementScript(selector);
+            const expr = buildDomFindUploadTargetScript(selector);
             await cdpChannel.sendCommand("DOM.enable");
             await cdpChannel.sendCommand("DOM.getDocument", { depth: 0 }).catch(() => {});
 
@@ -5319,6 +5445,21 @@ export function makeLightweightCdpDriver(
             if (!objectId) {
               throw new Error(
                 `No matching file input found within ${attachTimeout}ms for selector ${JSON.stringify(selector)}`,
+              );
+            }
+            const isFileInput = (await cdpChannel.sendCommand("Runtime.callFunctionOn", {
+              objectId,
+              functionDeclaration:
+                "function() { return this.tagName === 'INPUT' && String(this.type).toLowerCase() === 'file'; }",
+              returnByValue: true,
+            })) as { result?: { value?: boolean } };
+            if (isFileInput?.result?.value !== true) {
+              // A button (or anything else) that opens a hidden file input: click it and fill the
+              // file chooser it opens, as Playwright's waitForEvent("filechooser") + setFiles does.
+              objectId = await objectIdOfFileChooserOpenedBy(
+                objectId,
+                selector,
+                Math.min(attachTimeout, FILE_CHOOSER_TIMEOUT_MS),
               );
             }
 
