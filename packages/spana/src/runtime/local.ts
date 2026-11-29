@@ -74,6 +74,7 @@ function buildEngineConfig(
         platform,
         failFastWhenIdle: config.defaults?.failFastWhenIdle,
         idleQuietMs: config.defaults?.idleQuietMs,
+        idleStreams: config.defaults?.idleStreams,
         actionStableFrames: config.defaults?.actionStableFrames,
         fillVerifyMs: config.defaults?.fillVerifyMs,
       },

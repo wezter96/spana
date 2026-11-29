@@ -413,7 +413,11 @@ export interface PromiseApp<T extends string = string, R extends string = string
   mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void>;
   setGeolocation(point: Geolocation): Promise<void>;
   setSystemTime(time: Date | number | string): Promise<void>;
-  grantPermission(permission: string, options?: PermissionOptions): Promise<void>;
+  /**
+   * Grant one or more permissions (Playwright names such as `"camera"`, `"microphone"`,
+   * `"local-network-access"`). Grants add to the origin's earlier grants.
+   */
+  grantPermission(permission: string | string[], options?: PermissionOptions): Promise<void>;
   denyPermission(permission: string, options?: PermissionOptions): Promise<void>;
   setOrientation(orientation: Orientation): Promise<void>;
   setBiometricEnrollment(enabled: boolean): Promise<void>;
@@ -1408,7 +1412,15 @@ export function createPromiseApp<T extends string = string, R extends string = s
     setGeolocation: (point) => runDeviceStep("setGeolocation", driver.setGeolocation, point),
     setSystemTime: (time) => runDeviceStep("setSystemTime", driver.setSystemTime, time),
     grantPermission: (permission, opts) =>
-      runDeviceStep("grantPermission", driver.setPermission, appId, permission, "grant", opts),
+      runStep("grantPermission", async () => {
+        if (!driver.setPermission) {
+          const target = platform ?? (await run(driver.getDeviceInfo())).platform;
+          throw new DriverError({ message: `grantPermission() is not supported on ${target}` });
+        }
+        for (const p of Array.isArray(permission) ? permission : [permission]) {
+          await run(driver.setPermission(appId, p, "grant", opts));
+        }
+      }),
     denyPermission: (permission, opts) =>
       runDeviceStep("denyPermission", driver.setPermission, appId, permission, "deny", opts),
     setOrientation: (orientation) =>

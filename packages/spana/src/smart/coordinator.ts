@@ -1083,33 +1083,45 @@ export function createCoordinator<T extends string = string, R extends string = 
         // Playwright parity: `ratio` is the minimum share of the element's area inside the
         // viewport; 0 (default) means any positive intersection.
         const minRatio = opts?.ratio ?? 0;
-        return pollUntilMatch(
-          selector,
-          opts,
-          (el) => {
-            const vpW = config.screenWidth ?? 1280;
-            const vpH = config.screenHeight ?? 720;
-            const b = el.bounds;
-            const visibleW = Math.min(b.x + b.width, vpW) - Math.max(b.x, 0);
-            const visibleH = Math.min(b.y + b.height, vpH) - Math.max(b.y, 0);
-            const ratio =
-              b.width > 0 && b.height > 0 && visibleW > 0 && visibleH > 0
-                ? (visibleW * visibleH) / (b.width * b.height)
-                : 0;
-            const inVp = minRatio > 0 ? ratio > minRatio - 1e-9 : ratio > 0;
-            return {
-              matched: inVp,
-              actual: ratio > 0 ? `${Math.round(ratio * 100)}% in viewport` : "outside viewport",
-            };
-          },
-          (actual, timeout) => ({
-            message: negate
-              ? `Expected element NOT to be in viewport${minRatio > 0 ? ` (ratio ${minRatio})` : ""} but it was "${actual ?? "in viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected element to be in viewport${minRatio > 0 ? ` (ratio ${minRatio})` : ""} but it was "${actual ?? "outside viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
-            expected: negate ? "outside viewport" : "in viewport",
-          }),
-          { kind: "inViewport", ...(minRatio > 0 ? { viewportRatio: minRatio } : {}) },
-          negate,
+        // The page's current viewport (after app.setViewport), not the configured screen (3.36).
+        let vpW = config.screenWidth ?? 1280;
+        let vpH = config.screenHeight ?? 720;
+        let viewportRead = config.platform !== "web";
+        const readViewport = Effect.gen(function* () {
+          if (viewportRead) return;
+          viewportRead = true;
+          const vp = yield* driver
+            .evaluate<[number, number]>("[window.innerWidth, window.innerHeight]")
+            .pipe(Effect.catch(() => Effect.succeed(undefined)));
+          if (Array.isArray(vp) && vp[0]! > 0 && vp[1]! > 0) [vpW, vpH] = vp;
+        });
+        return Effect.flatMap(readViewport, () =>
+          pollUntilMatch(
+            selector,
+            opts,
+            (el) => {
+              const b = el.bounds;
+              const visibleW = Math.min(b.x + b.width, vpW) - Math.max(b.x, 0);
+              const visibleH = Math.min(b.y + b.height, vpH) - Math.max(b.y, 0);
+              const ratio =
+                b.width > 0 && b.height > 0 && visibleW > 0 && visibleH > 0
+                  ? (visibleW * visibleH) / (b.width * b.height)
+                  : 0;
+              const inVp = minRatio > 0 ? ratio > minRatio - 1e-9 : ratio > 0;
+              return {
+                matched: inVp,
+                actual: ratio > 0 ? `${Math.round(ratio * 100)}% in viewport` : "outside viewport",
+              };
+            },
+            (actual, timeout) => ({
+              message: negate
+                ? `Expected element NOT to be in viewport${minRatio > 0 ? ` (ratio ${minRatio})` : ""} but it was "${actual ?? "in viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+                : `Expected element to be in viewport${minRatio > 0 ? ` (ratio ${minRatio})` : ""} but it was "${actual ?? "outside viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+              expected: negate ? "outside viewport" : "in viewport",
+            }),
+            { kind: "inViewport", ...(minRatio > 0 ? { viewportRatio: minRatio } : {}) },
+            negate,
+          ),
         );
       },
 
@@ -2395,6 +2407,18 @@ export function createCoordinator<T extends string = string, R extends string = 
                     };
                     const onMouseUp = (e) => {
                       if (!e.isTrusted) return;
+                      // Content inserted between press and release moves the target away from the point: the
+                      // click then goes to a common ancestor. Flag it and keep listening to stop that click
+                      // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
+                      if (expected.isConnected && !window.__spanaTapMissed) {
+                        var ur = expected.getBoundingClientRect();
+                        if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+                          e.stopImmediatePropagation();
+                          e.preventDefault();
+                          window.__spanaTapMissed = true;
+                        }
+                      }
+                      if (window.__spanaTapMissed) return;
                       Promise.resolve().then(cleanup);
                     };
                     const onEvt = (e) => {
@@ -2881,9 +2905,13 @@ export function createCoordinator<T extends string = string, R extends string = 
           const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
           const deadline = Date.now() + timeout;
           const script = buildDomFocusScript(selector as Selector);
+          const channel = driver.domChannel;
           while (true) {
             const ok = yield* Effect.tryPromise({
-              try: () => driver.domChannel!.evaluate<boolean>(script),
+              try: () =>
+                channel.focusDom
+                  ? channel.focusDom(selector as Selector)
+                  : channel.evaluate<boolean>(script),
               catch: () => false,
             }).pipe(Effect.catch(() => Effect.succeed(false)));
             if (ok) {
@@ -2892,6 +2920,17 @@ export function createCoordinator<T extends string = string, R extends string = 
             }
             if (Date.now() >= deadline) break;
             yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
+          }
+          // Inside a frame the fallback below would tap a point that may be off-screen (1.32).
+          if (
+            typeof selector === "object" &&
+            selector !== null &&
+            "frame" in selector &&
+            selector.frame
+          ) {
+            return yield* new DriverError({
+              message: `focus() could not focus the element inside the frame within ${timeout}ms — selector: ${formatSelector(selector)}`,
+            });
           }
         }
         const resolved = yield* waitForResolvedElementResult(

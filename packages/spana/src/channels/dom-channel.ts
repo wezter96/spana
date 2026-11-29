@@ -74,6 +74,8 @@ export interface DomWaitForSelectorOptions {
    * activity for this long. Default: 250.
    */
   idleQuietMs?: number;
+  /** How the host counts an open EventSource/WebSocket for failFastWhenIdle. Default: "busy". */
+  idleStreams?: "busy" | "quiet-after-message";
   /**
    * The host watches network activity itself (Direct CDP `Network.*` events), so the page needs
    * no fetch/XHR wrapper. Without it, failFastWhenIdle installs one on first use.
@@ -223,6 +225,8 @@ export interface DomChannel {
   /** Atomic 1-round-trip actionability wait + focus + React/Vue-safe value fill + input/change dispatch. */
   fillDom?(selector: Selector, value: string, opts?: DomFillOptions): Promise<boolean>;
   tapDom(selector: Selector): Promise<boolean>;
+  /** Focus the element, also inside a cross-origin frame. False when it is not there (yet). */
+  focusDom?(selector: Selector): Promise<boolean>;
   /** Scroll a DOM element into the viewport center and return its updated bounding rect. */
   scrollIntoView?(selector: Selector): Promise<DomElementMatch | null>;
   dispatch?(
@@ -584,7 +588,18 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (cst && cst.display) return cst.display !== "inline";
     return Boolean(BLOCK_TAGS[cTag]);
   }
+  // The element's own document (an iframe's, not the top one), through open shadow roots.
+  function isFocusedEl(el) {
+    var ae = (el.ownerDocument || document).activeElement;
+    while (ae && ae !== el && ae.shadowRoot && ae.shadowRoot.activeElement) ae = ae.shadowRoot.activeElement;
+    return ae === el;
+  }
+  // Whitespace is collapsed once over the joined name (the spec's flat string), so an inline
+  // child's own leading/trailing space survives: Filters<span> (1)</span> -> "Filters (1)" (2.37).
   function visibleTextOf(node, allowHiddenRoot, skipControl) {
+    return normWs(rawVisibleTextOf(node, allowHiddenRoot, skipControl));
+  }
+  function rawVisibleTextOf(node, allowHiddenRoot, skipControl) {
     if (!node) return "";
     if (node.nodeType === 3) return node.nodeValue || "";
     if (node.nodeType !== 1 && node.nodeType !== 11) return "";
@@ -620,13 +635,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     var out = [];
     if (node.shadowRoot) {
-      var stxt = visibleTextOf(node.shadowRoot, false, skipControl);
+      var stxt = rawVisibleTextOf(node.shadowRoot, false, skipControl);
       if (stxt) out.push(stxt);
     }
     var kids = node.childNodes || [];
     for (var i = 0; i < kids.length; i++) {
       var child = kids[i];
-      var k = visibleTextOf(child, false, skipControl);
+      var k = rawVisibleTextOf(child, false, skipControl);
       if (!k) continue;
       var cTag = child && child.nodeType === 1 && child.tagName ? child.tagName.toUpperCase() : "";
       if (cTag && isSpacedNameChild(child, cTag)) {
@@ -635,7 +650,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
         out.push(k);
       }
     }
-    return normWs(out.join(""));
+    return out.join("");
   }
   function ensureNetworkTracker() {
     if (typeof window === "undefined" || window.__spanaNetHooked) return;
@@ -2159,7 +2174,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       transparent: isTransparent(el) || undefined,
       enabled: isEnabled,
       clickable: isClickable(el),
-      focused: document.activeElement === el,
+      focused: isFocusedEl(el),
       checked: isChecked,
       editable: isEditable,
       empty: isEmpty,
@@ -2187,6 +2202,30 @@ export function buildDomQueryScript(selector: Selector): string {
  * Self-contained DOM scroll-into-view script that centers the matched element
  * in the viewport and returns its fresh post-scroll `DomElementMatch`.
  */
+/**
+ * Scroll the element matching `selector` (an iframe) into view when no part of it is inside the
+ * viewport. Chrome throttles animation frames in an off-screen cross-origin frame, so the in-frame
+ * stability wait would stall until its timeout (1.32). Returns true when it scrolled.
+ */
+export function buildDomRevealScript(selector: Selector): string {
+  const serialized = JSON.stringify(serializeSelectorForDom(selector));
+  return `(function(sel) {
+    ${SHARED_DOM_TRAVERSAL_HELPERS}
+    var hits = findAcrossRoots(sel);
+    if (hits.length === 0) return false;
+    var el = hits[hits.length - 1].el;
+    if (!el || typeof el.getBoundingClientRect !== "function") return false;
+    var r = el.getBoundingClientRect();
+    var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw) return false;
+    try {
+      el.scrollIntoView({ block: r.height > vh ? "start" : "center", inline: "nearest", behavior: "instant" });
+    } catch (e) { try { el.scrollIntoView(true); } catch (e2) {} }
+    return true;
+  })(${serialized})`;
+}
+
 export function buildDomScrollIntoViewScript(selector: Selector): string {
   const serialized = JSON.stringify(serializeSelectorForDom(selector));
   return `(function(sel) {
@@ -2311,6 +2350,18 @@ export function buildDomWaitForSelectorScript(
         };
         var onMouseUp = function(e) {
           if (!e.isTrusted) return;
+          // Content inserted between press and release moves the target away from the point: the
+          // click then goes to a common ancestor. Flag it and keep listening to stop that click
+          // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
+          if (el.isConnected && !window.__spanaTapMissed) {
+            var ur = el.getBoundingClientRect();
+            if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              window.__spanaTapMissed = true;
+            }
+          }
+          if (window.__spanaTapMissed) return;
           Promise.resolve().then(cleanup);
         };
         var onEvt = function(e) {
@@ -2342,7 +2393,10 @@ export function buildDomWaitForSelectorScript(
       if (waitForAppReady && !isAppReady()) { recordActionFailure("waiting for app ready (__SPANA_APP_READY__)"); return null; }
       if (forAction && !force && hasActiveViewTransition()) { recordActionFailure("active CSS view transition in progress"); return null; }
       var rawHits = findAcrossRoots(sel, "strict");
-      if (rawHits.length === 0) { recordActionFailure(null); return null; }
+      if (rawHits.length === 0) {
+        recordActionFailure(scrolledToUnobscure ? "element went away after spana scrolled to unobscure it (a popover or menu that closes on scroll?)" : null);
+        return null;
+      }
       var ready = [];
       var lastFail = null;
       for (var i = 0; i < rawHits.length; i++) {
@@ -2356,6 +2410,10 @@ export function buildDomWaitForSelectorScript(
       return ready.length > 0 ? ready : null;
     }
 
+    // An in-viewport target whose hit test is blocked is scrolled only once it stayed blocked for
+    // a few frames: a scroll can close a popover that closes on scroll (1.18).
+    var blockedInViewportSince = 0;
+    var scrolledToUnobscure = false;
     function checkActionableNow() {
       var ready = findCandidates();
       if (!ready) return null;
@@ -2364,11 +2422,14 @@ export function buildDomWaitForSelectorScript(
       var alreadyInViewport = isFullyInViewport(target.hit);
       var didScroll = alreadyInViewport ? false : ensureInViewport(target.hit);
       if (!force && checkHitTest && !isHitTestClear(target.hit)) {
-        if (!alreadyInViewport || canScrollToUnobscure(target.hit)) {
+        var nowMs = Date.now();
+        if (alreadyInViewport && !blockedInViewportSince) blockedInViewportSince = nowMs;
+        if (!alreadyInViewport || (nowMs - blockedInViewportSince >= 150 && canScrollToUnobscure(target.hit))) {
+          scrolledToUnobscure = true;
           if (scrollToUnobscure(target.hit)) {
             didScroll = true;
           }
-          if (!target.hit.el.isConnected) { recordActionFailure("element detached from DOM after scrolling"); return null; }
+          if (!target.hit.el.isConnected) { recordActionFailure("element detached from DOM after spana scrolled to unobscure it"); return null; }
         }
         if (!isHitTestClear(target.hit)) {
           var blocker = getHitTestBlocker(target.hit);
@@ -3139,6 +3200,18 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
         };
         var onMouseUp = function(e) {
           if (!e.isTrusted) return;
+          // Content inserted between press and release moves the target away from the point: the
+          // click then goes to a common ancestor. Flag it and keep listening to stop that click
+          // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
+          if (el.isConnected && !window.__spanaTapMissed) {
+            var ur = el.getBoundingClientRect();
+            if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              window.__spanaTapMissed = true;
+            }
+          }
+          if (window.__spanaTapMissed) return;
           Promise.resolve().then(cleanup);
         };
         var onEvt = function(e) {
@@ -3170,7 +3243,10 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       if (waitForAppReady && !isAppReady()) { recordActionFailure("waiting for app ready (__SPANA_APP_READY__)"); return null; }
       if (forAction && !force && hasActiveViewTransition()) { recordActionFailure("active CSS view transition in progress"); return null; }
       var rawHits = findAcrossRoots(sel, "strict");
-      if (rawHits.length === 0) { recordActionFailure(null); return null; }
+      if (rawHits.length === 0) {
+        recordActionFailure(scrolledToUnobscure ? "element went away after spana scrolled to unobscure it (a popover or menu that closes on scroll?)" : null);
+        return null;
+      }
       var ready = [];
       var lastFail = null;
       for (var i = 0; i < rawHits.length; i++) {
@@ -3184,6 +3260,10 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       return ready.length > 0 ? ready : null;
     }
 
+    // An in-viewport target whose hit test is blocked is scrolled only once it stayed blocked for
+    // a few frames: a scroll can close a popover that closes on scroll (1.18).
+    var blockedInViewportSince = 0;
+    var scrolledToUnobscure = false;
     function checkActionableNow() {
       var ready = findCandidates();
       if (!ready) return null;
@@ -3192,11 +3272,14 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       var alreadyInViewport = isFullyInViewport(target.hit);
       var didScroll = alreadyInViewport ? false : ensureInViewport(target.hit);
       if (!force && checkHitTest && !isHitTestClear(target.hit)) {
-        if (!alreadyInViewport || canScrollToUnobscure(target.hit)) {
+        var nowMs = Date.now();
+        if (alreadyInViewport && !blockedInViewportSince) blockedInViewportSince = nowMs;
+        if (!alreadyInViewport || (nowMs - blockedInViewportSince >= 150 && canScrollToUnobscure(target.hit))) {
+          scrolledToUnobscure = true;
           if (scrollToUnobscure(target.hit)) {
             didScroll = true;
           }
-          if (!target.hit.el.isConnected) { recordActionFailure("element detached from DOM after scrolling"); return null; }
+          if (!target.hit.el.isConnected) { recordActionFailure("element detached from DOM after spana scrolled to unobscure it"); return null; }
         }
         if (!isHitTestClear(target.hit)) {
           var blocker = getHitTestBlocker(target.hit);
@@ -3757,8 +3840,18 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     return m;
   }
 
+  function focus(sel) {
+    var hits = findAcrossRoots(sel);
+    if (hits.length === 0) return false;
+    var el = hits[hits.length - 1].el;
+    if (typeof el.focus !== "function") return false;
+    el.focus();
+    return true;
+  }
+
   window.__spanaRt = {
     query: query,
+    focus: focus,
     scrollIntoView: scrollIntoView,
     tap: tap,
     waitForSelector: waitForSelector,
@@ -3772,6 +3865,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
 
 export type InjectedRuntimeMethod =
   | "query"
+  | "focus"
   | "scrollIntoView"
   | "tap"
   | "waitForSelector"
@@ -3876,6 +3970,18 @@ export function buildDomArmTapGuardBySelectorScript(selector: Selector): string 
       };
       var onMouseUp = function(e) {
         if (!e.isTrusted) return;
+        // Content inserted between press and release moves the target away from the point: the
+        // click then goes to a common ancestor. Flag it and keep listening to stop that click
+        // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
+        if (el.isConnected && !window.__spanaTapMissed) {
+          var ur = el.getBoundingClientRect();
+          if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            window.__spanaTapMissed = true;
+          }
+        }
+        if (window.__spanaTapMissed) return;
         Promise.resolve().then(cleanup);
       };
       var onEvt = function(e) {

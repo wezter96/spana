@@ -542,6 +542,25 @@ export async function launchDirectCdpBrowser(
  * to Chromium CDP `Browser.grantPermissions` `PermissionType` enum values (3.29).
  */
 export function mapPermissionToCdpGrantName(permission: string): string {
+  return mapPermissionToCdpGrantNames(permission)[0]!;
+}
+
+/**
+ * Every CDP `PermissionType` a Playwright / W3C permission name needs. Local network access
+ * needs three: without all of them a frame on a loopback address fails with
+ * `net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS` (3.34).
+ */
+export function mapPermissionToCdpGrantNames(permission: string): string[] {
+  switch (permission) {
+    case "local-network-access":
+    case "localNetworkAccess":
+      return ["localNetworkAccess", "localNetwork", "loopbackNetwork"];
+    default:
+      return [mapPermissionToCdpGrantNameOne(permission)];
+  }
+}
+
+function mapPermissionToCdpGrantNameOne(permission: string): string {
   switch (permission) {
     case "camera":
       return "videoCapture";
@@ -1038,6 +1057,25 @@ export function makeLightweightCdpDriver(
     let slotNeedsHealthCheck = false;
     let geolocationMutated = false;
     let permissionsMutated = false;
+    // Browser.grantPermissions replaces an origin's grants, so each call sends everything granted so far (3.34).
+    const grantedPermissions = new Map<string, Set<string>>();
+    const grantPermissionsMerged = async (names: string[], origin?: string) => {
+      const ctxId = activeSlot?.browserContextId;
+      const key = `${ctxId ?? ""}|${origin ?? ""}`;
+      // Kept only once Chrome accepts it: a rejected name must not break later grants.
+      const granted = new Set([...(grantedPermissions.get(key) ?? []), ...names]);
+      permissionsMutated = true;
+      await cdpChannel.sendCommand(
+        "Browser.grantPermissions",
+        {
+          permissions: [...granted],
+          ...(origin ? { origin } : {}),
+          ...(ctxId ? { browserContextId: ctxId } : {}),
+        },
+        null,
+      );
+      grantedPermissions.set(key, granted);
+    };
     let slotHasCustomStorageState = false;
     let isAtBlank = true;
     const label = options.engineLabel ?? "cdp";
@@ -3032,6 +3070,7 @@ export function makeLightweightCdpDriver(
               hasTimezoneDirty = false;
               hasNetworkConditionsDirty = false;
               permissionsMutated = false;
+              grantedPermissions.clear();
               geolocationMutated = false;
               slotNeedsHealthCheck = false;
             };
@@ -3252,6 +3291,7 @@ export function makeLightweightCdpDriver(
                   }
                   if (permissionsMutated) {
                     permissionsMutated = false;
+                    grantedPermissions.clear();
                     resetOps.push(
                       cdpChannel
                         .sendCommand(
@@ -4241,17 +4281,12 @@ export function makeLightweightCdpDriver(
             const origin = permOpts?.origin;
             const ctxId = activeSlot?.browserContextId;
             if (state === "grant") {
-              const grantName = mapPermissionToCdpGrantName(permission);
-              await cdpChannel.sendCommand(
-                "Browser.grantPermissions",
-                {
-                  permissions: [grantName],
-                  ...(origin ? { origin } : {}),
-                  ...(ctxId ? { browserContextId: ctxId } : {}),
-                },
-                null,
-              );
+              await grantPermissionsMerged(mapPermissionToCdpGrantNames(permission), origin);
             } else {
+              const key = `${ctxId ?? ""}|${origin ?? ""}`;
+              for (const n of mapPermissionToCdpGrantNames(permission)) {
+                grantedPermissions.get(key)?.delete(n);
+              }
               const descriptor = mapPermissionToCdpDescriptor(permission);
               await cdpChannel.sendCommand(
                 "Browser.setPermission",
@@ -5507,17 +5542,9 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             if (activeSlot?.browserContextId) {
-              permissionsMutated = true;
-              await cdpChannel
-                .sendCommand(
-                  "Browser.grantPermissions",
-                  {
-                    permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
-                    browserContextId: activeSlot.browserContextId,
-                  },
-                  null,
-                )
-                .catch(() => {});
+              await grantPermissionsMerged(["clipboardReadWrite", "clipboardSanitizedWrite"]).catch(
+                () => {},
+              );
             }
             const res = (await cdpChannel.sendCommand("Runtime.evaluate", {
               expression: `(async () => {
@@ -5539,17 +5566,9 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             if (activeSlot?.browserContextId) {
-              permissionsMutated = true;
-              await cdpChannel
-                .sendCommand(
-                  "Browser.grantPermissions",
-                  {
-                    permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
-                    browserContextId: activeSlot.browserContextId,
-                  },
-                  null,
-                )
-                .catch(() => {});
+              await grantPermissionsMerged(["clipboardReadWrite", "clipboardSanitizedWrite"]).catch(
+                () => {},
+              );
             }
             const encoded = JSON.stringify(text);
             await cdpChannel.sendCommand("Runtime.evaluate", {

@@ -32,6 +32,8 @@ export interface WaitOptions {
   failFastWhenIdle?: boolean;
   /** Quiet window in ms before failFastWhenIdle resolves empty. Default: 250. */
   idleQuietMs?: number;
+  /** How failFastWhenIdle counts an open EventSource/WebSocket. Default: "busy". */
+  idleStreams?: "busy" | "quiet-after-message";
   /** Consecutive stable animation frames required before pointer actions on web. Default: 2. */
   actionStableFrames?: number;
   /** Post-fill remount verification delay in ms (default: 12). Set 0 for synchronous verify. */
@@ -149,6 +151,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               checkHitTest: opts?.force ? false : undefined,
               failFastWhenIdle: opts?.failFastWhenIdle,
               idleQuietMs: opts?.idleQuietMs,
+              idleStreams: opts?.idleStreams,
               ...(opts?.force
                 ? { stableFrames: 0 }
                 : opts?.actionStableFrames !== undefined
@@ -324,6 +327,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
                 forAction,
                 failFastWhenIdle: opts?.failFastWhenIdle,
                 idleQuietMs: opts?.idleQuietMs,
+                idleStreams: opts?.idleStreams,
                 ...(opts?.actionStableFrames !== undefined
                   ? { stableFrames: opts.actionStableFrames }
                   : {}),

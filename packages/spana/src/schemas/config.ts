@@ -443,6 +443,13 @@ export interface ProvConfig {
     failFastWhenIdle?: boolean;
     /** Quiet window in ms for `failFastWhenIdle`. Default: 250. */
     idleQuietMs?: number;
+    /**
+     * How `failFastWhenIdle` counts an open EventSource or WebSocket (Direct CDP). `"busy"`
+     * (default): busy for as long as it is open, so a page with a live push channel never ends a
+     * wait early. `"quiet-after-message"`: busy until its first message, then quiet once no
+     * message came for `idleQuietMs`.
+     */
+    idleStreams?: "busy" | "quiet-after-message";
     /** Consecutive stable animation frames required before pointer actions on web. Default: 2. Set 0 to disable. */
     actionStableFrames?: number;
     /** Post-fill remount verification delay in ms (default: 12). Set 0 to verify synchronously for faster static-form runs. */
@@ -836,6 +843,7 @@ const provConfigZodSchema = z
         locale: z.string().min(1).optional(),
         failFastWhenIdle: z.boolean().optional(),
         idleQuietMs: z.number().int().positive().optional(),
+        idleStreams: z.enum(["busy", "quiet-after-message"]).optional(),
         actionStableFrames: z.number().int().nonnegative().optional(),
         fillVerifyMs: z.number().int().nonnegative().optional(),
         timingsFile: z.string().min(1).optional(),

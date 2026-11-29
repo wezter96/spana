@@ -4,6 +4,8 @@ import {
   buildDomFrameEvaluateScript,
   buildDomQueryScript,
   buildDomScrollIntoViewScript,
+  buildDomRevealScript,
+  buildDomFocusScript,
   buildDomTapScript,
   buildDomWaitForHiddenScript,
   buildDomWaitForMatchScript,
@@ -422,6 +424,19 @@ export type CdpFrameOffsetResolver = (child: CdpChildSessionInfo) => Promise<Cdp
 
 const EVAL_START_BINDING = "__spanaEvalStarted";
 
+/**
+ * Reports over Runtime.bindingCalled that user code began to run, then deletes the binding's
+ * global here and in same-origin child frames (addBinding installs it in every context), so page
+ * code never sees it (3.35).
+ */
+function buildEvalStartProbe(name: string, token: string): string {
+  const n = JSON.stringify(name);
+  return `(() => { const f = globalThis[${n}]; const sweep = (w) => { try { delete w[${n}]; for (let i = 0; i < w.frames.length; i++) sweep(w.frames[i]); } catch {} }; sweep(globalThis); if (typeof f === "function") f(${JSON.stringify(token)}); })();\n`;
+}
+
+/** How long after its load the main frame waits alone before an out-of-process iframe may answer (2.39). */
+const MAIN_FRAME_FIRST_MS = 1000;
+
 /** User code was running when a navigation destroyed its document; it was not re-run. */
 export class EvalInterruptedError extends Error {
   constructor(readonly detail: string) {
@@ -468,6 +483,8 @@ export class CdpDomChannel implements DomChannel {
   private frameOffsetResolver?: CdpFrameOffsetResolver;
   /** In-flight requests and open push channels (`<sessionId>:<requestId>`) seen over `Network.*` events. */
   private inflightRequests = new Map<string, string | undefined>();
+  /** Open EventSource/WebSocket keys; true once the stream delivered a message (1.22). */
+  private openStreams = new Map<string, boolean>();
   private lastNetworkActivityAt = 0;
   private hostNetworkTracking = false;
 
@@ -646,7 +663,10 @@ export class CdpDomChannel implements DomChannel {
               }
             }
           }
-          if (method === "Runtime.bindingCalled" && params?.name === EVAL_START_BINDING) {
+          if (
+            method === "Runtime.bindingCalled" &&
+            String(params?.name).startsWith(EVAL_START_BINDING)
+          ) {
             this.evalStarts.add(String(params.payload));
           }
           if (
@@ -750,10 +770,14 @@ export class CdpDomChannel implements DomChannel {
         // may push the UI under test at any moment.
         if (params?.type !== "EventSource" || !isDevServerReloadChannel(params?.request?.url)) {
           this.inflightRequests.set(key, params?.loaderId);
+          if (params?.type === "EventSource") this.openStreams.set(key, false);
         }
         break;
       case "Network.webSocketCreated":
-        if (!isDevServerReloadChannel(params?.url)) this.inflightRequests.set(key, undefined);
+        if (!isDevServerReloadChannel(params?.url)) {
+          this.inflightRequests.set(key, undefined);
+          this.openStreams.set(key, false);
+        }
         break;
       case "Network.webSocketWillSendHandshakeRequest": {
         const headers = (params?.request?.headers ?? {}) as Record<string, string>;
@@ -767,16 +791,22 @@ export class CdpDomChannel implements DomChannel {
       case "Network.loadingFailed":
       case "Network.webSocketClosed":
         this.inflightRequests.delete(key);
+        this.openStreams.delete(key);
         break;
       case "Network.eventSourceMessageReceived":
       case "Network.webSocketFrameReceived":
+        if (this.openStreams.has(key)) this.openStreams.set(key, true);
+        break;
       case "Network.webSocketFrameSent":
       case "Network.dataReceived":
         break;
       case "Target.detachedFromTarget": {
         const prefix = `${String(params?.sessionId ?? "")}:`;
         for (const id of this.inflightRequests.keys()) {
-          if (id.startsWith(prefix)) this.inflightRequests.delete(id);
+          if (id.startsWith(prefix)) {
+            this.inflightRequests.delete(id);
+            this.openStreams.delete(id);
+          }
         }
         return;
       }
@@ -788,6 +818,7 @@ export class CdpDomChannel implements DomChannel {
         for (const [id, loaderId] of this.inflightRequests) {
           if (id.startsWith(prefix) && loaderId !== params?.frame?.loaderId) {
             this.inflightRequests.delete(id);
+            this.openStreams.delete(id);
           }
         }
         return;
@@ -799,8 +830,12 @@ export class CdpDomChannel implements DomChannel {
   }
 
   /** Ms until the network has been quiet for `quietMs` (0 when it already has). */
-  private networkBusyForMs(quietMs: number): number {
-    if (this.inflightRequests.size > 0) return 50;
+  private networkBusyForMs(quietMs: number, idleStreams?: "busy" | "quiet-after-message"): number {
+    for (const key of this.inflightRequests.keys()) {
+      // A stream that already delivered a message is quiet once no message came for quietMs.
+      if (idleStreams === "quiet-after-message" && this.openStreams.get(key) === true) continue;
+      return 50;
+    }
     return Math.max(0, this.lastNetworkActivityAt + quietMs - Date.now());
   }
 
@@ -975,7 +1010,7 @@ export class CdpDomChannel implements DomChannel {
     const body = buildEvaluateExpression(script, args);
     // The probe statement reports (over Runtime.bindingCalled) that the code began to run.
     const expression = startToken
-      ? `globalThis.${EVAL_START_BINDING} && globalThis.${EVAL_START_BINDING}(${JSON.stringify(startToken)});\n${body}`
+      ? buildEvalStartProbe(`${EVAL_START_BINDING}_${startToken}`, startToken) + body
       : body;
     const effectiveTimeout = timeoutMs ?? this.timeoutMs;
     const deadline = Date.now() + effectiveTimeout;
@@ -1102,9 +1137,16 @@ export class CdpDomChannel implements DomChannel {
     ...args: any[]
   ): Promise<T> {
     const sid = this.activeSessionId;
-    const probe = await this.ensureEvalStartBinding(sid);
     for (let attempt = 0; ; attempt++) {
-      const token = probe ? `e${++this.evalSeq}` : undefined;
+      // The binding exists only for this call: sent right before the code, the probe deletes the
+      // global as it starts, and removeBinding keeps it out of documents created later (3.35).
+      // One name per call, so concurrent calls do not delete each other's probe.
+      const token = `e${++this.evalSeq}`;
+      const name = `${EVAL_START_BINDING}_${token}`;
+      const bound = this.sendCommand("Runtime.addBinding", { name }, sid).then(
+        () => true,
+        () => false,
+      );
       try {
         return await this.evaluateOnSessionWithTimeout<T>(
           sid,
@@ -1121,32 +1163,22 @@ export class CdpDomChannel implements DomChannel {
           /Execution context was destroyed|Cannot find context with specified id|Inspected target navigated or closed/i.test(
             msg,
           );
-        const started = token ? this.evalStarts.has(token) : !/Cannot find context/i.test(msg);
+        const started = (await bound)
+          ? this.evalStarts.has(token)
+          : !/Cannot find context/i.test(msg);
         if (!destroyed) throw err;
         if (started) throw new EvalInterruptedError(msg);
         if (attempt >= 1) throw err;
         await new Promise((r) => setTimeout(r, 60));
       } finally {
-        if (token) this.evalStarts.delete(token);
+        this.evalStarts.delete(token);
+        this.sendCommand("Runtime.removeBinding", { name }, sid).catch(ignoreBestEffortFailure);
       }
     }
   }
 
   private evalSeq = 0;
   private evalStarts = new Set<string>();
-  private evalBindingSessions = new Set<string>();
-
-  private async ensureEvalStartBinding(sessionId: string | null): Promise<boolean> {
-    const key = sessionId ?? "";
-    if (this.evalBindingSessions.has(key)) return true;
-    try {
-      await this.sendCommand("Runtime.addBinding", { name: EVAL_START_BINDING }, sessionId);
-      this.evalBindingSessions.add(key);
-      return true;
-    } catch {
-      return false;
-    }
-  }
 
   async evaluateOnSession<T = unknown>(
     sessionId: string | null | undefined,
@@ -1763,6 +1795,37 @@ export class CdpDomChannel implements DomChannel {
   }
 
   /**
+   * Run `runMain` in the main frame in slices of {@link MAIN_FRAME_FIRST_MS}; between slices, when
+   * the main frame still has no match but an attached OOPIF holds one, finish there. The main
+   * frame always gets the first slice to render, so a cross-site iframe showing the same UI (same
+   * test ids) cannot answer for a main page that is still rendering (2.39).
+   */
+  private async mainFrameFirst<T>(
+    selector: Selector,
+    totalMs: number,
+    runMain: (ms: number) => Promise<T>,
+    done: (res: T) => boolean,
+    runChild: (child: CdpChildSessionInfo, ms: number) => Promise<T>,
+  ): Promise<T> {
+    const deadline = Date.now() + totalMs;
+    // The main frame needs the time alone only right after its load: once it has been loaded for
+    // MAIN_FRAME_FIRST_MS, a frame may answer after one short main-frame check.
+    const sinceLoad = await this.evaluateOnSession<number>(
+      undefined,
+      `(() => { const n = performance.getEntriesByType("navigation")[0]; return n && n.loadEventEnd > 0 ? performance.now() - n.loadEventEnd : 0; })()`,
+    ).catch(() => 0);
+    let slice = Math.max(50, MAIN_FRAME_FIRST_MS - (Number(sinceLoad) || 0));
+    for (;;) {
+      const remaining = Math.max(10, deadline - Date.now());
+      const res = await runMain(Math.min(remaining, slice));
+      slice = MAIN_FRAME_FIRST_MS;
+      if (done(res) || Date.now() >= deadline) return res;
+      const holder = await this.childSessionHolding(selector);
+      if (holder) return runChild(holder, Math.max(10, deadline - Date.now()));
+    }
+  }
+
+  /**
    * The attached OOPIF session that holds `selector` right now, when the main frame has no match.
    * Lets a waiting call go straight to that frame instead of first waiting out its whole timeout
    * in the main frame, which cannot see into a cross-origin iframe. The probes are short and run
@@ -1862,13 +1925,56 @@ export class CdpDomChannel implements DomChannel {
         hostTracksNetwork: true,
       });
       if (matches.length > 0 || Date.now() >= deadline) return matches;
-      const busyMs = this.networkBusyForMs(quietMs);
+      const busyMs = this.networkBusyForMs(quietMs, opts.idleStreams);
       if (busyMs <= 0) return matches;
       await new Promise((r) => setTimeout(r, Math.min(busyMs, Math.max(0, deadline - Date.now()))));
     }
   }
 
+  /**
+   * The in-frame actionability check only sees the frame's own viewport, so a target in an
+   * iframe below the fold resolved to a click point outside the screen and the click went nowhere
+   * (1.32). For a frame action, bring the target into the top viewport (scrollIntoView inside the
+   * frame scrolls its ancestors too), and return no match when its point stays outside.
+   */
   private async waitForSelectorOnce(
+    selector: Selector,
+    opts?: DomWaitForSelectorOptions,
+  ): Promise<DomElementMatch[]> {
+    const frameAction = Boolean(opts?.forAction) && this.hasExplicitFrame(selector);
+    if (frameAction) await this.revealFrameElement(selector);
+    const matches = await this.waitForSelectorOnceRaw(selector, opts);
+    if (!frameAction || matches.length === 0) return matches;
+    if (await this.clickPointsOnScreen(matches)) return matches;
+    await this.scrollIntoView(selector).catch(ignoreBestEffortFailure);
+    const again = await this.waitForSelectorOnceRaw(selector, {
+      ...opts,
+      timeoutMs: Math.min(opts?.timeoutMs ?? 5000, 1000),
+    });
+    return again.length > 0 && (await this.clickPointsOnScreen(again)) ? again : [];
+  }
+
+  private async revealFrameElement(selector: Selector): Promise<void> {
+    const frameSel = (selector as { frame?: Selector }).frame;
+    if (!frameSel) return;
+    await this.evaluateOnSession(undefined, buildDomRevealScript(frameSel)).catch(
+      ignoreBestEffortFailure,
+    );
+  }
+
+  private async clickPointsOnScreen(matches: DomElementMatch[]): Promise<boolean> {
+    const vp = await this.evaluateOnSession<[number, number]>(
+      undefined,
+      "[window.innerWidth, window.innerHeight]",
+    ).catch(() => null);
+    if (!Array.isArray(vp)) return true;
+    return matches.every((m) => {
+      const p = m.clickPoint ?? { x: m.rect.x + m.rect.width / 2, y: m.rect.y + m.rect.height / 2 };
+      return p.x >= 0 && p.y >= 0 && p.x < vp[0] && p.y < vp[1];
+    });
+  }
+
+  private async waitForSelectorOnceRaw(
     selector: Selector,
     opts?: DomWaitForSelectorOptions,
   ): Promise<DomElementMatch[]> {
@@ -2184,15 +2290,38 @@ export class CdpDomChannel implements DomChannel {
       }
     }
 
-    const holder = await this.childSessionHolding(selector);
-    if (holder) {
-      return this.invokeDom<DomWaitForMatchResult>(
-        holder.sessionId,
-        "waitForMatch",
-        [innerSel, opts],
-        () => childFallback(opts),
-        rpcTimeout,
-      ).catch(() => ({ matched: false }));
+    // A negated check (not.*, toHaveCount(0)) is answered by the main frame alone: an iframe
+    // that still shows the element must not fail it (2.39).
+    const negated = Boolean(opts?.negate) || (opts?.kind === "count" && opts.expectedCount === 0);
+    if (this.childSessions.size > 0 && !negated) {
+      return this.mainFrameFirst<DomWaitForMatchResult>(
+        selector,
+        timeoutMs,
+        (ms) => {
+          const sliceOpts = { ...opts, timeoutMs: ms };
+          return this.invokeDom<DomWaitForMatchResult>(
+            undefined,
+            "waitForMatch",
+            [selector, sliceOpts],
+            () => buildDomWaitForMatchScript(selector, sliceOpts),
+            Math.max(ms + 5000, this.timeoutMs),
+          ).then(
+            (r) => (r && typeof r === "object" ? r : { matched: false }),
+            () => ({ matched: false }),
+          );
+        },
+        (r) => r.matched,
+        (child, ms) => {
+          const childOpts = { ...opts, timeoutMs: ms };
+          return this.invokeDom<DomWaitForMatchResult>(
+            child.sessionId,
+            "waitForMatch",
+            [innerSel, childOpts],
+            () => childFallback(childOpts),
+            Math.max(ms + 5000, this.timeoutMs),
+          ).catch(() => ({ matched: false }));
+        },
+      );
     }
     const result = await this.invokeDom<DomWaitForMatchResult>(
       undefined,
@@ -2203,6 +2332,11 @@ export class CdpDomChannel implements DomChannel {
     );
     if (result && typeof result === "object" && result.matched) return result;
     if (this.childSessions.size > 0) {
+      // Negated: the main frame's answer stands while it has the element (2.39).
+      const inMain = await this.invokeDom<DomElementMatch[]>(undefined, "query", [selector], () =>
+        buildDomQueryScript(selector),
+      ).catch(() => []);
+      if (Array.isArray(inMain) && inMain.length > 0) return result ?? { matched: false };
       const candidates = await this.resolveMatchingChildSessions(selector);
       for (const child of candidates) {
         const childRes = await this.invokeDom<DomWaitForMatchResult>(
@@ -2242,16 +2376,35 @@ export class CdpDomChannel implements DomChannel {
         return false;
       }
     }
-    const holder = await this.childSessionHolding(selector);
-    if (holder) {
-      return Boolean(
-        await this.invokeDom<boolean>(
-          holder.sessionId,
-          "fill",
-          [innerSel, value, opts ?? {}],
-          childFallback,
-          rpcTimeout,
-        ).catch(() => false),
+    if (this.childSessions.size > 0 && !explicitFrame) {
+      return this.mainFrameFirst<boolean>(
+        selector,
+        opts?.timeoutMs ?? 5000,
+        async (ms) => {
+          const sliceOpts = { ...opts, timeoutMs: ms };
+          return Boolean(
+            await this.invokeDom<boolean>(
+              undefined,
+              "fill",
+              [selector, value, sliceOpts],
+              () => buildDomFillScript(selector, value, sliceOpts),
+              Math.max(ms + 5000, this.timeoutMs),
+            ).catch(() => false),
+          );
+        },
+        (ok) => ok,
+        async (child, ms) => {
+          const childOpts = { ...opts, timeoutMs: ms };
+          return Boolean(
+            await this.invokeDom<boolean>(
+              child.sessionId,
+              "fill",
+              [innerSel, value, childOpts],
+              () => buildDomFillScript(innerSel, value, childOpts),
+              Math.max(ms + 5000, this.timeoutMs),
+            ).catch(() => false),
+          );
+        },
       );
     }
     const mainFilled = Boolean(
@@ -2276,6 +2429,40 @@ export class CdpDomChannel implements DomChannel {
         ).catch(() => false),
       );
       if (ok) return true;
+    }
+    return false;
+  }
+
+  async focusDom(selector: Selector): Promise<boolean> {
+    const focused = Boolean(
+      await this.evaluateOnSession<boolean>(undefined, buildDomFocusScript(selector)).catch(
+        () => false,
+      ),
+    );
+    if (focused || !this.hasExplicitFrame(selector)) return focused;
+    // A cross-origin frame is not reachable from the parent document: focus inside it.
+    await this.revealFrameElement(selector);
+    const innerSel = this.stripFrameFromSelector(selector);
+    const childFallback = () => buildDomFocusScript(innerSel);
+    for (const frame of await this.resolveInProcessChildFrames(selector)) {
+      const ok = await this.invokeInProcessFrame<boolean>(
+        frame.frameId,
+        "focus",
+        [innerSel],
+        childFallback,
+      ).catch(() => false);
+      if (ok) return true;
+    }
+    if (this.childSessions.size > 0) {
+      for (const child of await this.resolveMatchingChildSessions(selector)) {
+        const ok = await this.invokeDom<boolean>(
+          child.sessionId,
+          "focus",
+          [innerSel],
+          childFallback,
+        ).catch(() => false);
+        if (ok) return true;
+      }
     }
     return false;
   }
