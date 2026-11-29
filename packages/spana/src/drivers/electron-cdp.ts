@@ -1,0 +1,193 @@
+/**
+ * Electron over Direct CDP, without playwright-core: start the Electron binary with
+ * `--remote-debugging-port`, wait for its first window, and drive that window with spana's
+ * Direct CDP driver (the same engine as web runs).
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { DriverError } from "../errors.js";
+import { makeLightweightCdpDriver } from "./cdp-browser.js";
+import type { ElectronDriverOptions } from "./electron.js";
+import type { LaunchOptions, RawDriverService } from "./raw-driver.js";
+
+const LAUNCH_TIMEOUT_MS = 30_000;
+
+/** The `electron` package's binary, resolved from the app's folder (what `npx electron` runs). */
+export function resolveElectronExecutable(cwd: string = process.cwd()): string | undefined {
+  try {
+    const exe = createRequire(join(cwd, "package.json"))("electron") as unknown;
+    return typeof exe === "string" ? exe : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ElectronCdpProcess {
+  /** HTTP CDP endpoint, e.g. `http://127.0.0.1:9333`. */
+  endpoint: string;
+  pid?: number;
+  close(): Promise<void>;
+}
+
+/** Start Electron with remote debugging and wait until it has a page (its first window). */
+export async function launchElectronForCdp(
+  options: ElectronDriverOptions,
+  fetchFn: typeof fetch = fetch,
+): Promise<ElectronCdpProcess> {
+  const cwd = options.cwd ?? process.cwd();
+  const exe = options.executablePath ?? resolveElectronExecutable(cwd);
+  if (!exe) {
+    throw new Error(
+      'No Electron binary: set apps.electron.executablePath, or install the "electron" package in the app folder.',
+    );
+  }
+  const args = [
+    `--remote-debugging-port=${options.cdpPort ?? 0}`,
+    ...(options.entry ? [options.entry] : []),
+    ...(options.args ?? []),
+  ];
+  const child: ChildProcess = spawn(exe, args, {
+    cwd,
+    env: { ...process.env, ...options.env },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const close = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+    await exited;
+    clearTimeout(timer);
+  };
+
+  try {
+    const wsUrl = await new Promise<string>((resolve, reject) => {
+      let stderr = "";
+      const timer = setTimeout(
+        () => reject(new Error(`Electron did not open a DevTools port in ${LAUNCH_TIMEOUT_MS} ms`)),
+        LAUNCH_TIMEOUT_MS,
+      );
+      child.stderr!.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString();
+        const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]!);
+        }
+      });
+      child.once("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        reject(
+          new Error(
+            `Electron exited (${signal ?? code}) before its DevTools port opened:\n${stderr.slice(-2000)}`,
+          ),
+        );
+      });
+    });
+    const endpoint = `http://${new URL(wsUrl).host}`;
+    // The first BrowserWindow shows up as a "page" target shortly after start.
+    const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
+    for (;;) {
+      const targets = (await fetchFn(`${endpoint}/json/list`)
+        .then((r) => r.json())
+        .catch(() => [])) as Array<{ type?: string }>;
+      if (targets.some((t) => t.type === "page")) break;
+      if (child.exitCode !== null) throw new Error("Electron exited before it opened a window");
+      if (Date.now() > deadline)
+        throw new Error(`Electron opened no window in ${LAUNCH_TIMEOUT_MS} ms`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    child.stderr!.resume();
+    return { endpoint, pid: child.pid, close };
+  } catch (e) {
+    await close();
+    throw e;
+  }
+}
+
+/**
+ * Electron driver on Direct CDP. Launches the app (or attaches to `cdpUrl` / `cdpPort`), then
+ * wraps the Direct CDP driver so it reports itself as Electron and keeps the app's own page:
+ * `launchApp` navigates only when a URL is configured or given, like the Playwright Electron driver.
+ */
+export function makeElectronCdpDriver(
+  options: ElectronDriverOptions,
+): Effect.Effect<RawDriverService, DriverError> {
+  return Effect.gen(function* () {
+    const attachUrl =
+      options.cdpUrl ??
+      (options.cdpPort && !options.entry && !options.executablePath
+        ? `http://127.0.0.1:${options.cdpPort}`
+        : undefined);
+    if (!attachUrl && !options.entry && !options.executablePath) {
+      return yield* new DriverError({
+        message:
+          "Electron target requires `apps.electron.entry`, `apps.electron.executablePath`, or `apps.electron.cdpUrl`/`cdpPort`.",
+      });
+    }
+    const proc = attachUrl
+      ? undefined
+      : yield* Effect.tryPromise({
+          try: () => launchElectronForCdp(options),
+          catch: (e) => new DriverError({ message: `Failed to launch Electron app: ${e}` }),
+        });
+    const endpoint = attachUrl ?? proc!.endpoint;
+    const base = yield* makeLightweightCdpDriver({
+      cdpUrl: endpoint,
+      engineLabel: "electron",
+      ...(options.url ? { baseUrl: options.url } : {}),
+    }).pipe(Effect.tapError(() => Effect.promise(() => proc?.close() ?? Promise.resolve())));
+    const domChannel = options.domChannel;
+
+    const windowSize = () =>
+      base.evaluate<{ w: number; h: number }>("({ w: innerWidth, h: innerHeight })");
+
+    return {
+      ...base,
+      ...(domChannel ? { domChannel } : {}),
+      getDeviceInfo: () =>
+        windowSize().pipe(
+          Effect.map(({ w, h }) => ({
+            platform: "electron" as const,
+            deviceId: attachUrl ?? options.entry ?? options.executablePath ?? "electron",
+            name: "Electron",
+            isEmulator: false,
+            screenWidth: w,
+            screenHeight: h,
+            driverType: "electron" as const,
+          })),
+        ),
+      launchApp: (appRef: string, opts?: LaunchOptions) =>
+        Effect.gen(function* () {
+          if (opts?.clearState) yield* base.clearAppState(appRef);
+          const targetUrl =
+            opts?.deepLink ??
+            options.url ??
+            (appRef && /^https?:\/\//.test(appRef) ? appRef : undefined);
+          if (targetUrl) yield* base.openLink(targetUrl);
+        }),
+      // The app's window is its own page: never blank it between flows.
+      stopApp: () => Effect.void,
+      resetFast: () =>
+        Effect.gen(function* () {
+          yield* base.clearAppState("");
+          yield* base.evaluate("location.reload(), 1");
+        }),
+      killApp: (appRef: string) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(
+            () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
+          );
+          yield* base.killApp(appRef).pipe(Effect.catch(() => Effect.void));
+          // Attached apps are not ours to stop.
+          if (proc) yield* Effect.promise(() => proc.close());
+        }),
+    } satisfies RawDriverService;
+  });
+}

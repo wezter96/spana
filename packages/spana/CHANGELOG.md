@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased (0.26 candidate): fewer third-party dependencies
+
+`playwright-core` is now needed only for Firefox, WebKit, `engine: "playwright"`, a remote
+`wsEndpoint` or a branded `channel`. Chromium and Electron runs need nothing but spana.
+
+- **`spana install [headless-shell|chrome|all]`** downloads Chrome for Testing from Google into
+  spana's own cache (`SPANA_BROWSERS_PATH`, else the OS cache folder). Direct CDP looks there
+  first, then in Playwright's cache. Only `storage.googleapis.com/chrome-for-testing-public/`
+  archives are accepted. `spana doctor` passes web with any Chromium and names this command.
+- **HAR on Direct CDP:** `artifacts.har` and `app.getHAR()` record from Network events (redirect
+  hops, failed requests, extra-info headers, requests still loading at flow end). `engine: "auto"`
+  no longer falls back to Playwright for `artifacts.har`.
+- **ARIA snapshots on Direct CDP:** `toMatchAriaSnapshot()` / `getAriaSnapshot()` give the same
+  YAML as Playwright 1.59 (a port of its role, name and snapshot rules; byte-identical on the
+  test fixtures and on 25 public sites), so one baseline works on both engines.
+- **`setOrientation()` on Direct CDP:** swaps the viewport and sets `screen.orientation`.
+- **Electron over Direct CDP (new default):** spana starts Electron with
+  `--remote-debugging-port` and drives the first window with the Direct CDP engine. The binary
+  comes from `apps.electron.executablePath` or the app's `electron` package. Set
+  `apps.electron.engine: "playwright"` to keep `_electron.launch()`.
+
 ## 0.25.0
 
 Speed, measured with `benchmarks/micro/` (Direct CDP, the same full Chrome for every version,

@@ -28,7 +28,7 @@ export function discoverDevices(platforms: Platform[]): DiscoveredDevice[] {
     devices.push({
       platform: "electron",
       id: "electron-local",
-      name: "Electron (Playwright _electron / CDP)",
+      name: "Electron (Direct CDP)",
       type: "desktop",
       state: "available",
     });

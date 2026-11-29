@@ -73,7 +73,12 @@ export interface AppConfig {
 }
 
 export interface ElectronAppConfig {
-  /** Path to Electron main entry file or app directory (passed to Playwright _electron.launch) */
+  /**
+   * Driver: "cdp" (default since 0.26) starts Electron with `--remote-debugging-port` and drives
+   * it with the Direct CDP engine, no playwright-core needed; "playwright" uses `_electron.launch`.
+   */
+  engine?: "cdp" | "playwright";
+  /** Path to Electron main entry file or app directory (passed to Electron as its app path) */
   entry?: string;
   /** Path to a packaged Electron executable */
   executablePath?: string;
@@ -603,6 +608,7 @@ const appConfigSchema = z
 
 const electronAppConfigSchema = z
   .object({
+    engine: z.enum(["cdp", "playwright"]).optional(),
     entry: z.string().min(1).optional(),
     executablePath: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),

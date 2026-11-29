@@ -15,7 +15,7 @@ This lists discovered devices for all platforms (web, Electron, Electrobun, Andr
 
 ```
   web         Chromium (Playwright)                browser    available
-  electron    Electron (Playwright _electron / CDP) desktop    available
+  electron    Electron (Direct CDP)                 desktop    available
   electrobun  Electrobun (Native WebView / CEF)    desktop    available
   android     emulator-5554                        emulator   device
   ios         iPhone 16 (iOS.18.4)                 simulator  Booted

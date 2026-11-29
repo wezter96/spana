@@ -87,7 +87,7 @@ The web engine is selected with `execution.web.engine` (`resolveWebEngine()` in 
 - Coordinate taps are issued via `page.mouse.click(x, y)` on Playwright and `Input.dispatchMouseEvent` on CDP.
 - Both drivers expose a DOM channel, so the Smart Layer can resolve selectors inside the page.
 
-Desktop targets use the same web parser: Electron (`src/drivers/electron.ts`, Playwright `_electron` or CDP attach) and Electrobun (`src/drivers/electrobun.ts`, CDP or WebKit inspector).
+Desktop targets use the same web parser: Electron (`src/drivers/electron-cdp.ts`: starts Electron with `--remote-debugging-port` and drives it with the Direct CDP engine; `apps.electron.engine: "playwright"` uses `src/drivers/electron.ts` and `_electron`) and Electrobun (`src/drivers/electrobun.ts`, CDP or WebKit inspector).
 
 ## Android driver (UiAutomator2)
 

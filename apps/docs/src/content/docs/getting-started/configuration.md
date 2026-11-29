@@ -134,7 +134,7 @@ apps: {
 | `webkitInspectorUrl/Port` | iOS         | Explicit WebKit Inspector target for WKWebView DOM access                                                                                      |
 | `bridge`                  | All         | Per-app `spana-bridge` override (replaces `execution.bridge`)                                                                                  |
 
-`apps.electron` launches an Electron app (`entry` or `executablePath`, plus `args`, `cwd`, `env`, `url`) or attaches to a running one with `cdpUrl` / `cdpPort`. `apps.electrobun` takes `executablePath` or `appDir`, `args`, `cwd`, `env`, `renderer` (`"native"` or `"cef"`), `cdpUrl` / `cdpPort`, `webkitInspectorPort`, and `url`. Both accept `bridge`.
+`apps.electron` launches an Electron app (`entry` or `executablePath`, plus `args`, `cwd`, `env`, `url`) or attaches to a running one with `cdpUrl` / `cdpPort`. Since 0.26 it starts Electron with `--remote-debugging-port` and drives the first window with the Direct CDP engine, so `playwright-core` is not needed (the binary comes from `executablePath` or the `electron` package in the app folder). Set `engine: "playwright"` to keep Playwright's `_electron.launch()`. `apps.electrobun` takes `executablePath` or `appDir`, `args`, `cwd`, `env`, `renderer` (`"native"` or `"cef"`), `cdpUrl` / `cdpPort`, `webkitInspectorPort`, and `url`. Both accept `bridge`.
 
 ## `platforms`
 

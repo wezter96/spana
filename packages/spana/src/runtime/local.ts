@@ -1095,9 +1095,13 @@ export async function buildElectronRuntime(
     };
   }
 
-  const { makeElectronDriver } = await import("../drivers/electron.js");
+  // Direct CDP by default (no playwright-core); engine: "playwright" keeps _electron.launch.
+  const makeDriver =
+    electronCfg.engine === "playwright"
+      ? (await import("../drivers/electron.js")).makeElectronDriver
+      : (await import("../drivers/electron-cdp.js")).makeElectronCdpDriver;
   const driver = await Effect.runPromise(
-    makeElectronDriver({
+    makeDriver({
       entry: electronCfg.entry ? resolveFromConfig(electronCfg.entry) : undefined,
       executablePath: electronCfg.executablePath
         ? resolveFromConfig(electronCfg.executablePath)

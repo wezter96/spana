@@ -97,6 +97,33 @@ describe("Warm daemon manager & prebuilt WDA xctestrun", () => {
 });
 
 describe("spana doctor web-first checks & matrix", () => {
+  test("electron passes over Direct CDP with an Electron binary and no Playwright", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-doctor-electron-"));
+    const configPath = join(dir, "spana.config.ts");
+    writeFileSync(configPath, `export default { apps: { electron: { entry: "main.js" } } };\n`);
+    const electron = async (found: string | undefined) =>
+      (
+        await collectDoctorReport({
+          configPath,
+          platforms: ["electron"],
+          probes: {
+            checkPlaywright: async () => ({ available: false, hasElectron: false }),
+            findElectron: async () => found,
+          },
+        })
+      ).checks.find((c) => c.name === "electron");
+    try {
+      const ok = await electron("/x/Electron");
+      expect(ok?.status).toBe("ok");
+      expect(ok?.message).toContain("Direct CDP");
+      const missing = await electron(undefined);
+      expect(missing?.status).toBe("fail");
+      expect(missing?.fix).toContain("electron");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("web passes with a Chromium and no Playwright, and names spana install when both are missing", async () => {
     const web = async (chromium: string | undefined) =>
       (

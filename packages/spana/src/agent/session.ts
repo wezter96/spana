@@ -12,7 +12,7 @@ import type {
 import type { Platform, Selector, ExtendedSelector } from "../schemas/selector.js";
 import type { Element } from "../schemas/element.js";
 import { makePlaywrightDriver } from "../drivers/playwright.js";
-import { makeElectronDriver } from "../drivers/electron.js";
+import { makeElectronCdpDriver } from "../drivers/electron-cdp.js";
 import { makeElectrobunDriver } from "../drivers/electrobun.js";
 import { createUiAutomator2Driver } from "../drivers/uiautomator2/driver.js";
 import { createWDADriver } from "../drivers/wda/driver.js";
@@ -564,7 +564,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
 
   if (opts.platform === "electron") {
     const driver = await Effect.runPromise(
-      makeElectronDriver({
+      makeElectronCdpDriver({
         entry: opts.entry,
         executablePath: opts.executablePath,
         cdpUrl: opts.cdpUrl,

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,12 +7,14 @@ import type { AddressInfo } from "node:net";
 import { Effect } from "effect";
 import {
   byCss,
+  createPromiseApp,
   createPromiseExpect,
   makeLightweightCdpDriver,
   type RawDriverService,
 } from "../index.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
+import { makeElectronCdpDriver, resolveElectronExecutable } from "./electron-cdp.js";
 import { makePlaywrightDriver } from "./playwright.js";
 import type { BrowserHAR } from "./raw-driver.js";
 
@@ -168,5 +171,78 @@ describe("0.26 ARIA snapshot on Direct CDP", () => {
       (e: unknown) => String(e),
     );
     expect(err).toContain("no element matches");
+  });
+});
+
+// Real Electron, no playwright-core. Set SPANA_TEST_ELECTRON to an Electron binary, or install the
+// "electron" package where this repo can resolve it; skipped otherwise.
+const electronExe = process.env["SPANA_TEST_ELECTRON"] || resolveElectronExecutable();
+describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
+  let electron: RawDriverService;
+  const appDir = join(import.meta.dir, "fixtures", "electron-app");
+  let pids: number[] = [];
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  beforeAll(async () => {
+    electron = await Effect.runPromise(
+      makeElectronCdpDriver({
+        executablePath: electronExe,
+        entry: appDir,
+      }),
+    );
+    pids = spawnSync("pgrep", ["-f", appDir])
+      .stdout.toString()
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map(Number);
+  });
+  afterAll(async () => {
+    if (electron) await run(electron.killApp("")).catch(() => {});
+  });
+
+  test("drives the app window: tap, fill, assert, ARIA snapshot", async () => {
+    const cfg = {
+      parse: parseWebHierarchy,
+      platform: "electron" as const,
+      defaults: { timeout: 3_000 },
+    };
+    const app = createPromiseApp(electron, "", cfg, undefined, { platform: "electron" });
+    const expectApp = createPromiseExpect(electron, cfg);
+    await app.launch();
+    await app.fill(byCss("#name"), "Ada");
+    await app.tap({ text: "Greet" });
+    await expectApp(byCss("#out")).toHaveText("Hello Ada");
+    await expectApp(byCss("h1")).toMatchAriaSnapshot('- heading "Desktop app" [level=1]');
+  });
+
+  test("reports Electron and the real window size (no viewport override)", async () => {
+    const info = await run(electron.getDeviceInfo());
+    expect(info).toMatchObject({
+      platform: "electron",
+      driverType: "electron",
+      screenWidth: 800,
+      screenHeight: 600,
+    });
+  });
+
+  test("resetFast clears storage and reloads the app page", async () => {
+    expect(await run(electron.evaluate("localStorage.getItem('k')"))).toBe("1");
+    await run(electron.resetFast!());
+    expect(await run(electron.evaluate("localStorage.getItem('k')"))).toBeNull();
+    expect(await run(electron.evaluate("document.title"))).toBe("Electron fixture");
+  });
+
+  test("killApp stops the Electron process", async () => {
+    expect(pids.length).toBeGreaterThan(0);
+    expect(pids.some(alive)).toBe(true);
+    await run(electron.killApp(""));
+    expect(pids.filter(alive)).toEqual([]);
   });
 });
