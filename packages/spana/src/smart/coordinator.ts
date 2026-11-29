@@ -1,3 +1,4 @@
+import { timedPhase } from "../core/step-timing.js";
 import { Duration, Effect } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
@@ -2259,17 +2260,20 @@ export function createCoordinator<T extends string = string, R extends string = 
       while (true) {
         attempts += 1;
         const remaining = Math.max(50, deadline - Date.now());
-        const resolved = yield* waitForResolvedElementResult(
-          driver,
-          selector,
-          parse,
-          true,
-          {
-            ...mergedOpts,
-            timeout: remaining,
-            ...(canInlineTapGuard ? { armTapGuard: true } : {}),
-          },
-          cache,
+        const resolved = yield* timedPhase(
+          "wait",
+          waitForResolvedElementResult(
+            driver,
+            selector,
+            parse,
+            true,
+            {
+              ...mergedOpts,
+              timeout: remaining,
+              ...(canInlineTapGuard ? { armTapGuard: true } : {}),
+            },
+            cache,
+          ),
         );
         if (options?.shouldSkip?.(resolved.element)) {
           if (canInlineTapGuard && driver.domChannel?.checkTapGuard) {
@@ -2291,7 +2295,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             catch: (e) => new DriverError({ message: `DOM tap failed: ${e}` }),
           });
           if (tapped) {
-            yield* afterMutation();
+            yield* timedPhase("settle", afterMutation());
             return true;
           }
         }
@@ -2311,11 +2315,14 @@ export function createCoordinator<T extends string = string, R extends string = 
           driver.domChannel?.isConnected();
 
         if (guardActive && canInlineTapGuard) {
-          yield* performPointer(x, y, resolved);
-          const missed = yield* Effect.tryPromise({
-            try: () => driver.domChannel!.checkTapGuard!(),
-            catch: () => false,
-          }).pipe(Effect.catch(() => Effect.succeed(false)));
+          yield* timedPhase("dispatch", performPointer(x, y, resolved));
+          const missed = yield* timedPhase(
+            "guard",
+            Effect.tryPromise({
+              try: () => driver.domChannel!.checkTapGuard!(),
+              catch: () => false,
+            }).pipe(Effect.catch(() => Effect.succeed(false))),
+          );
           if (missed) {
             if (Date.now() < deadline && attempts < 20) {
               yield* Effect.sleep(Duration.millis(25));
@@ -2404,7 +2411,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             catch: () => false,
           }).pipe(Effect.catch(() => Effect.succeed(false)));
 
-          yield* performPointer(x, y, resolved);
+          yield* timedPhase("dispatch", performPointer(x, y, resolved));
 
           if (armed) {
             const fastEval = (
@@ -2435,9 +2442,9 @@ export function createCoordinator<T extends string = string, R extends string = 
             }
           }
         } else {
-          yield* performPointer(x, y, resolved);
+          yield* timedPhase("dispatch", performPointer(x, y, resolved));
         }
-        yield* afterMutation();
+        yield* timedPhase("settle", afterMutation());
         return true;
       }
     });

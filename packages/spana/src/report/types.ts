@@ -10,6 +10,12 @@ export interface StepResult {
   status: "passed" | "failed";
   /** Wall-clock duration of this step in milliseconds. */
   durationMs: number;
+  /**
+   * Where an action's time went, in ms (web actions on Direct CDP): `wait` (element found,
+   * actionable and stable, stable frames included), `dispatch` (pointer events), `guard` (the
+   * tap guard's check), `settle` (the wait after the action).
+   */
+  timings?: Record<string, number>;
   /** Error message if this step failed. */
   error?: string;
   /** Screenshots or artifacts captured during this step. */

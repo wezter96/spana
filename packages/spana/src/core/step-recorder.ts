@@ -2,6 +2,7 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Attachment, StepResult } from "../report/types.js";
 import type { ResolvedArtifactConfig } from "./artifacts.js";
 import { captureStepScreenshot } from "./artifacts.js";
+import { withStepTimings } from "./step-timing.js";
 
 export interface StepRecordOptions {
   selector?: unknown;
@@ -36,6 +37,7 @@ function createStepResult(
   selector?: unknown,
   error?: string,
   attachments?: Attachment[],
+  timings?: Record<string, number>,
 ): StepResult {
   return {
     command,
@@ -44,6 +46,7 @@ function createStepResult(
     durationMs,
     error,
     attachments: attachments && attachments.length > 0 ? attachments : undefined,
+    ...(timings && Object.keys(timings).length > 0 ? { timings } : {}),
   };
 }
 
@@ -62,7 +65,7 @@ export function createStepRecorder(
       const callSiteStack = new Error().stack;
 
       try {
-        const result = await action();
+        const { result, timings } = await withStepTimings(action);
         const attachments: Attachment[] = [];
 
         if (opts?.captureScreenshot && artifactConfig.captureSteps) {
@@ -85,6 +88,7 @@ export function createStepRecorder(
             opts?.selector,
             undefined,
             attachments,
+            timings,
           ),
         );
         return result;
