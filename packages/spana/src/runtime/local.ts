@@ -192,6 +192,7 @@ export function speculativelyPrelaunchWebBrowser(
     const useWarm = resolveCdpWarmBrowser(config);
     const cdpBrowserPromise = launchDirectCdpBrowser({
       executablePath: webExecution?.executablePath,
+      chromiumBinary: webExecution?.chromiumBinary,
       headless: webExecution?.headless ?? true,
       chromiumSandbox: webExecution?.chromiumSandbox,
       gpu: webExecution?.gpu,
@@ -232,12 +233,14 @@ export function speculativelyPrelaunchWebBrowser(
             ? ensureWarmBrowserDaemon({
                 headless: webExecution?.headless ?? true,
                 executablePath: webExecution?.executablePath,
+                chromiumBinary: webExecution?.chromiumBinary,
                 warmBrowserScope: webExecution?.warmBrowserScope,
               }).then((r) => r.browser)
             : launchPlaywrightBrowser({
                 browser: webExecution?.browser,
                 headless: webExecution?.headless ?? true,
                 executablePath: webExecution?.executablePath,
+                chromiumBinary: webExecution?.chromiumBinary,
                 channel: webExecution?.channel,
                 args: [
                   ...(webExecution?.gpu || webExecution?.webgpu
@@ -360,6 +363,7 @@ export async function buildWebRuntime(
         ? await prelaunched.cdpBrowserPromise
         : await launchDirectCdpBrowser({
             executablePath: webExecution?.executablePath,
+            chromiumBinary: webExecution?.chromiumBinary,
             headless: webExecution?.headless ?? true,
             chromiumSandbox: webExecution?.chromiumSandbox,
             gpu: webExecution?.gpu,
@@ -429,6 +433,7 @@ export async function buildWebRuntime(
         browser: webExecution?.browser,
         headless: webExecution?.headless ?? true,
         executablePath: webExecution?.executablePath,
+        chromiumBinary: webExecution?.chromiumBinary,
         channel: webExecution?.channel,
         args: webExecution?.args,
         viewport: webDeviceOpts.viewport,
@@ -498,6 +503,8 @@ export function getWebLaunchGroupKey(config: ProvConfig): string {
     engine,
     browser: web?.browser ?? "chromium",
     executablePath: web?.executablePath ?? null,
+    channel: web?.channel ?? null,
+    chromiumBinary: web?.chromiumBinary ?? null,
     headless: web?.headless ?? true,
     chromiumSandbox: web?.chromiumSandbox ?? null,
     gpu: web?.gpu ?? null,
@@ -587,6 +594,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
           Array.from({ length: browserCount }, (_v, bIdx) =>
             launchDirectCdpBrowser({
               executablePath: webExecution?.executablePath,
+              chromiumBinary: webExecution?.chromiumBinary,
               headless: webExecution?.headless ?? true,
               chromiumSandbox: webExecution?.chromiumSandbox,
               gpu: webExecution?.gpu,
@@ -773,6 +781,7 @@ export async function buildWebRuntimePool(
             ? prelaunched.cdpBrowserPromise
             : launchDirectCdpBrowser({
                 executablePath: webExecution?.executablePath,
+                chromiumBinary: webExecution?.chromiumBinary,
                 headless: webExecution?.headless ?? true,
                 chromiumSandbox: webExecution?.chromiumSandbox,
                 gpu: webExecution?.gpu,
@@ -933,6 +942,7 @@ export async function buildWebRuntimePool(
       const warm = await ensureWarmBrowserDaemon({
         headless: webExecution?.headless ?? true,
         executablePath: webExecution?.executablePath,
+        chromiumBinary: webExecution?.chromiumBinary,
         warmBrowserScope: webExecution?.warmBrowserScope,
       });
       return { browser: warm.browser, owns: false, remaining: 0 };
@@ -942,6 +952,7 @@ export async function buildWebRuntimePool(
         browser: webExecution?.browser,
         headless: webExecution?.headless ?? true,
         executablePath: webExecution?.executablePath,
+        chromiumBinary: webExecution?.chromiumBinary,
         channel: webExecution?.channel,
         args: webExecution?.args,
       }),
@@ -971,6 +982,7 @@ export async function buildWebRuntimePool(
         browser: webExecution?.browser,
         headless: webExecution?.headless ?? true,
         executablePath: webExecution?.executablePath,
+        chromiumBinary: webExecution?.chromiumBinary,
         channel: webExecution?.channel,
         args: webExecution?.args,
         viewport: poolPwDeviceOpts.viewport,

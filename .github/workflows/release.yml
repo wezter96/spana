@@ -104,8 +104,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install Playwright Chromium for CI test suite
-        run: ./packages/spana/node_modules/.bin/playwright-core install chromium
+      - name: Install Playwright Chromium + chrome-headless-shell for CI test suite
+        run: ./packages/spana/node_modules/.bin/playwright-core install chromium chromium-headless-shell
 
       - name: Allow Chromium sandbox (Ubuntu 24.04 AppArmor userns restriction)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

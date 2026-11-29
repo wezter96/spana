@@ -1,0 +1,202 @@
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { WebGpuMode } from "./wasm-utils.js";
+
+/**
+ * Which Chromium binary spana launches for local Chromium runs:
+ * - `"auto"` (default): `chrome-headless-shell` for headless runs, full Chrome when the run needs it
+ *   (headed, extensions, `gpu: "hardware"`) or when the shell is not installed.
+ * - `"headless-shell"`: always the shell; a headed run or a missing shell is an error.
+ * - `"chrome"`: always full Chrome/Chromium (`--headless=new` when headless).
+ *
+ * An explicit `executablePath` or `channel` always wins over this setting.
+ */
+export type ChromiumBinaryChoice = "auto" | "headless-shell" | "chrome";
+
+export interface ChromiumBinaryRequest {
+  chromiumBinary?: ChromiumBinaryChoice;
+  executablePath?: string;
+  channel?: string;
+  headless?: boolean;
+  extensions?: readonly string[];
+  gpu?: WebGpuMode;
+}
+
+export type ChromiumBinaryResolution =
+  | { kind: "explicit"; executablePath: string }
+  | { kind: "headless-shell"; executablePath: string }
+  | { kind: "chrome"; executablePath?: string; reason: string };
+
+const INSTALL_HINT = "npx playwright install chromium-headless-shell";
+
+function playwrightCacheRoots(): string[] {
+  const roots: string[] = [];
+  const envRoot = process.env["PLAYWRIGHT_BROWSERS_PATH"];
+  if (envRoot && envRoot !== "0") roots.push(envRoot);
+  const home = homedir();
+  if (process.platform === "darwin") {
+    roots.push(join(home, "Library", "Caches", "ms-playwright"));
+  } else if (process.platform === "linux") {
+    roots.push(join(process.env["XDG_CACHE_HOME"] || join(home, ".cache"), "ms-playwright"));
+  } else if (process.platform === "win32") {
+    const localAppData = process.env["LOCALAPPDATA"] || join(home, "AppData", "Local");
+    roots.push(join(localAppData, "ms-playwright"));
+  }
+  return roots;
+}
+
+function findInPlaywrightCache(prefix: string, relCandidates: string[]): string | undefined {
+  const pattern = new RegExp(`^${prefix}-(\\d+)$`);
+  for (const root of playwrightCacheRoots()) {
+    if (!existsSync(root)) continue;
+    let entries: string[];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      continue;
+    }
+    const dirs = entries
+      .map((e) => ({ e, rev: Number(pattern.exec(e)?.[1] ?? Number.NaN) }))
+      .filter((d) => Number.isFinite(d.rev))
+      .toSorted((a, b) => b.rev - a.rev);
+    for (const { e } of dirs) {
+      for (const rel of relCandidates) {
+        const full = join(root, e, rel);
+        if (existsSync(full)) return full;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Newest full Chromium (Chrome for Testing) in Playwright's browser cache (`chromium-<rev>`). */
+export function findPlaywrightCachedChromium(): string | undefined {
+  return findInPlaywrightCache(
+    "chromium",
+    process.platform === "darwin"
+      ? [
+          "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+          "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+          "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        ]
+      : process.platform === "linux"
+        ? ["chrome-linux64/chrome", "chrome-linux/chrome"]
+        : ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"],
+  );
+}
+
+/** Newest `chrome-headless-shell` in Playwright's browser cache (`chromium_headless_shell-<rev>`). */
+export function findPlaywrightCachedHeadlessShell(): string | undefined {
+  return findInPlaywrightCache(
+    "chromium_headless_shell",
+    process.platform === "darwin"
+      ? [
+          "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+          "chrome-headless-shell-mac-x64/chrome-headless-shell",
+          "chrome-mac/headless_shell",
+        ]
+      : process.platform === "linux"
+        ? [
+            "chrome-headless-shell-linux64/chrome-headless-shell",
+            "chrome-headless-shell-linux-arm64/chrome-headless-shell",
+            "chrome-linux/headless_shell",
+          ]
+        : [
+            "chrome-headless-shell-win64/chrome-headless-shell.exe",
+            "chrome-win/headless_shell.exe",
+          ],
+  );
+}
+
+/** `SPANA_HEADLESS_SHELL_PATH`, then Playwright's browser cache. */
+export function findHeadlessShellExecutable(): string | undefined {
+  const fromEnv = process.env["SPANA_HEADLESS_SHELL_PATH"];
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  return findPlaywrightCachedHeadlessShell();
+}
+
+/** True for a `chrome-headless-shell` (or legacy `headless_shell`) binary path. */
+export function isHeadlessShellPath(executablePath: string): boolean {
+  return /headless[-_]shell(\.exe)?$/i.test(executablePath);
+}
+
+/**
+ * Flags that make the shell behave like full Chrome. The shell does not turn on strict site
+ * isolation, so a cross-site iframe would stay in the page's process instead of becoming an
+ * out-of-process frame (OOPIF) as in Chrome, and frame handling would differ between binaries.
+ */
+export function headlessShellParityArgs(extraArgs: readonly string[] = []): string[] {
+  const optedOut = extraArgs.some(
+    (a) => a === "--site-per-process" || a.startsWith("--disable-site-isolation-trials"),
+  );
+  return optedOut ? [] : ["--site-per-process"];
+}
+
+/** Why this run needs full Chrome even though `chromiumBinary` is `"auto"`, or undefined. */
+export function headlessShellIneligibleReason(request: ChromiumBinaryRequest): string | undefined {
+  if (request.headless === false) return "headed mode";
+  if (request.extensions && request.extensions.length > 0) return "browser extensions";
+  if (request.gpu === "hardware") return 'gpu: "hardware"';
+  return undefined;
+}
+
+let warnedMissingShell = false;
+
+/** Test hook: let the missing-shell warning print again. */
+export function resetChromiumBinaryWarnings(): void {
+  warnedMissingShell = false;
+}
+
+/**
+ * Pick the Chromium binary for a local launch. Returns the shell path, an explicit path, or
+ * `kind: "chrome"` (with a path when one was found in Playwright's cache; callers fall back to
+ * their own full-Chrome lookup otherwise). Throws for `chromiumBinary: "headless-shell"` when the
+ * shell cannot be used.
+ */
+export function resolveChromiumBinary(
+  request: ChromiumBinaryRequest,
+  warn: (message: string) => void = (m) => console.warn(m),
+): ChromiumBinaryResolution {
+  if (request.executablePath) {
+    return { kind: "explicit", executablePath: request.executablePath };
+  }
+  const choice = request.chromiumBinary ?? "auto";
+  if (choice === "chrome") {
+    return {
+      kind: "chrome",
+      executablePath: findPlaywrightCachedChromium(),
+      reason: 'chromiumBinary: "chrome"',
+    };
+  }
+  if (request.channel) {
+    return { kind: "chrome", reason: `channel: "${request.channel}"` };
+  }
+  const ineligible = headlessShellIneligibleReason(request);
+  if (ineligible) {
+    if (choice === "headless-shell") {
+      throw new Error(
+        `execution.web.chromiumBinary is "headless-shell", but ${ineligible} needs full Chrome. Set chromiumBinary to "auto" or "chrome".`,
+      );
+    }
+    return { kind: "chrome", executablePath: findPlaywrightCachedChromium(), reason: ineligible };
+  }
+  const shell = findHeadlessShellExecutable();
+  if (shell) return { kind: "headless-shell", executablePath: shell };
+  if (choice === "headless-shell") {
+    throw new Error(
+      `chrome-headless-shell not found (looked at SPANA_HEADLESS_SHELL_PATH and Playwright's browser cache). Install it with \`${INSTALL_HINT}\`, or set execution.web.chromiumBinary to "chrome".`,
+    );
+  }
+  if (!warnedMissingShell) {
+    warnedMissingShell = true;
+    warn(
+      `[spana] chrome-headless-shell not found, using full Chrome (slower). Install it with \`${INSTALL_HINT}\`, or set execution.web.chromiumBinary: "chrome" to silence this.`,
+    );
+  }
+  return {
+    kind: "chrome",
+    executablePath: findPlaywrightCachedChromium(),
+    reason: "chrome-headless-shell not installed",
+  };
+}

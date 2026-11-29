@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.24.0
+
+Headless Chromium runs launch `chrome-headless-shell` by default instead of full Chrome
+`--headless=new`. Measured with `benchmarks/micro/` (local static pages through the CLI, median of
+5, 32-core Linux; Chromium 159 on Direct CDP):
+
+| scenario                    | cdp: Chrome | cdp: shell (new default) |    Δ | playwright: Chrome | playwright: shell (default) |
+| --------------------------- | ----------: | -----------------------: | ---: | -----------------: | --------------------------: |
+| cold run (wall)             |         240 |                      145 | −40% |                330 |                         262 |
+| nav ×20 (flow)              |         249 |                      204 | −18% |                341 |                         318 |
+| click+assert ×50 (flow)     |        2521 |                     2523 |   0% |               2798 |                        2809 |
+| axe ×5 (flow)               |         730 |                      676 |  −7% |                990 |                        1007 |
+| busy page (flow)            |        1490 |                     1488 |   0% |               1748 |                        1787 |
+| 16 flows / 4 workers (wall) |        2868 |                     2364 | −18% |               3045 |                        2916 |
+
+The Playwright engine's plain launch already used Playwright's own shell build (Chromium 147
+with playwright-core 1.59); its "Chrome" column is `chromiumBinary: "chrome"`
+(`channel: "chromium"`).
+
+### Changed
+
+- **New `execution.web.chromiumBinary: "auto" | "headless-shell" | "chrome"` (default `"auto"`).**
+  `"auto"` launches the newest `chromium_headless_shell-<rev>` from Playwright's browser cache (or
+  `SPANA_HEADLESS_SHELL_PATH`) for headless runs on Direct CDP, the warm browser daemons and the
+  embedded `createCdpApp()`. When the shell is not installed, it uses full Chrome as before and
+  prints one line saying how to install it.
+- **Full Chrome is still used** for headed runs, `extensions` (the shell cannot load them),
+  `gpu: "hardware"`, an explicit `executablePath` or `channel`, and `chromiumBinary: "chrome"`.
+  `chromiumBinary: "headless-shell"` makes a missing shell or a headed run an error instead.
+- **The shell runs with `--site-per-process`.** Without it the shell keeps cross-site iframes in the
+  page's process, while Chrome makes them out-of-process frames; spana's frame lookup,
+  taps into cross-origin iframes and the "main frame answers first" rule behaved differently
+  (5 browser tests failed). Pass `--disable-site-isolation-trials` in `args` to opt out.
+- Warm browser daemons are keyed by the resolved binary, so a 0.23 full-Chrome daemon is not
+  reused by a shell run.
+- CI (`release.yml`) installs `chromium chromium-headless-shell` explicitly.
+
+### Checked, same on both binaries
+
+Screencast video (`Page.startScreencast`), `printToPDF`, downloads, `Browser.grantPermissions`,
+service workers, WebGL and WebGPU through SwiftShader (`gpu: "swiftshader"`, `webgpu: true`),
+Document Picture-in-Picture windows, multiple tabs. The full suite (849 tests) passes on the shell.
+One difference: full Chrome starts three component-extension service workers even with
+`--disable-extensions`; the shell starts none.
+
+### Migration
+
+- Nothing to do if Playwright's browsers are installed: `npx playwright install chromium` already
+  includes the shell (unless you passed `--no-shell`). Otherwise run
+  `npx playwright install chromium-headless-shell`.
+- To keep full Chrome for a suite (e.g. pixel baselines recorded on it):
+
+  ```ts
+  execution: {
+    web: {
+      chromiumBinary: "chrome";
+    }
+  }
+  ```
+
+  An explicit `executablePath` or `channel` keeps working as before.
+
+- Screenshot baselines recorded on full Chrome may differ slightly on the shell; if a compare
+  fails after the upgrade, re-record it or pin `chromiumBinary: "chrome"`.
+
 ## 0.23.0
 
 Fixes for the 0.22 review of the team porting ~500 Playwright tests. Item numbers match their

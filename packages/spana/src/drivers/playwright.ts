@@ -35,7 +35,16 @@ import type {
 } from "playwright-core";
 import { DriverError } from "../errors.js";
 import { NetworkIdleTracker } from "../channels/network-idle-tracker.js";
-import { buildDirectChromiumLaunchArgs, mapPermissionToCdpDescriptor } from "./cdp-browser.js";
+import {
+  buildDirectChromiumLaunchArgs,
+  mapPermissionToCdpDescriptor,
+  resolveDirectCdpExecutable,
+} from "./cdp-browser.js";
+import {
+  isHeadlessShellPath,
+  resolveChromiumBinary,
+  type ChromiumBinaryChoice,
+} from "./chromium-binary.js";
 import { hasLaunchDeviceState } from "./launch-options.js";
 import { deviceEffect } from "./device-controls.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
@@ -95,6 +104,8 @@ export interface PlaywrightConfig {
   /** Optional browser channel (e.g. "chrome") or explicit executable path. */
   channel?: string;
   executablePath?: string;
+  /** Which Chromium binary to launch when no `executablePath`/`channel` is given (default `"auto"`). */
+  chromiumBinary?: ChromiumBinaryChoice;
   /** Extra browser launch arguments (forwarded to `browser.launch({ args })`). */
   args?: string[];
   /** Default viewport dimensions (and optional mobile/DPR/touch fields) for new contexts. */
@@ -210,13 +221,48 @@ async function loadPlaywrightCore() {
   }
 }
 
+/**
+ * `channel`/`executablePath` for a Playwright launch. Playwright's own default for headless Chromium
+ * is already `chrome-headless-shell`; this pins full Chromium (`channel: "chromium"`) for
+ * `chromiumBinary: "chrome"` or when the shell is not installed, and resolves the shell from
+ * `SPANA_HEADLESS_SHELL_PATH` when set.
+ */
+export function resolvePlaywrightChromiumLaunch(
+  config: Pick<
+    PlaywrightConfig,
+    "browser" | "headless" | "channel" | "executablePath" | "chromiumBinary"
+  >,
+): { channel?: string; executablePath?: string } {
+  const passthrough = {
+    ...(config.channel ? { channel: config.channel } : {}),
+    ...(config.executablePath ? { executablePath: config.executablePath } : {}),
+  };
+  if ((config.browser ?? "chromium") !== "chromium") return passthrough;
+  if (config.channel || config.executablePath) return passthrough;
+  // Headed Playwright Chromium already launches the full build.
+  if (config.headless === false && (config.chromiumBinary ?? "auto") !== "headless-shell") {
+    return passthrough;
+  }
+  const picked = resolveChromiumBinary({
+    chromiumBinary: config.chromiumBinary,
+    headless: config.headless ?? true,
+  });
+  if (picked.kind === "chrome") return { channel: "chromium" };
+  // Playwright finds its own shell build; only an env-pinned shell needs an explicit path.
+  const envShell = process.env["SPANA_HEADLESS_SHELL_PATH"];
+  return envShell && picked.executablePath === envShell ? { executablePath: envShell } : {};
+}
+
 async function getBrowserLauncher(browserName: BrowserName) {
   const pw = await loadPlaywrightCore();
   return pw[browserName];
 }
 
 export async function ensureWarmBrowserDaemon(
-  config: Pick<PlaywrightConfig, "executablePath" | "headless" | "warmBrowserScope"> = {},
+  config: Pick<
+    PlaywrightConfig,
+    "executablePath" | "chromiumBinary" | "headless" | "warmBrowserScope"
+  > = {},
 ): Promise<{ browser: Browser; cdpUrl: string; reused: boolean }> {
   const { chromium } = await loadPlaywrightCore();
   const daemonKey = resolveWarmBrowserKey(config.warmBrowserScope);
@@ -238,13 +284,18 @@ export async function ensureWarmBrowserDaemon(
   const safeTmpDir =
     process.platform === "linux" && rawTmp.length > 50 && existsSync("/tmp") ? "/tmp" : rawTmp;
   const userDataDir = mkdtempSync(join(safeTmpDir, "spana-warm-chrome-"));
-  const execPath = config.executablePath ?? chromium.executablePath();
+  const execPath = await resolveDirectCdpExecutable({
+    executablePath: config.executablePath,
+    chromiumBinary: config.chromiumBinary,
+    headless: config.headless,
+  });
   const child = spawn(
     execPath,
     buildDirectChromiumLaunchArgs({
       userDataDir,
       remoteDebuggingPort: port,
       headless: config.headless,
+      headlessShell: isHeadlessShellPath(execPath),
     }),
     {
       detached: true,
@@ -309,15 +360,14 @@ export async function connectPlaywrightOverWS(
 export async function launchPlaywrightBrowser(
   config: Pick<
     PlaywrightConfig,
-    "browser" | "headless" | "channel" | "executablePath" | "args"
+    "browser" | "headless" | "channel" | "executablePath" | "chromiumBinary" | "args"
   > = {},
 ): Promise<Browser> {
   const browserName = config.browser ?? "chromium";
   const launcher = await getBrowserLauncher(browserName);
   return launcher.launch({
     headless: config.headless ?? true,
-    ...(config.channel ? { channel: config.channel } : {}),
-    ...(config.executablePath ? { executablePath: config.executablePath } : {}),
+    ...resolvePlaywrightChromiumLaunch(config),
     ...(config.args && config.args.length > 0 ? { args: config.args } : {}),
   });
 }
@@ -563,8 +613,7 @@ export function makePlaywrightDriver(
                 try: async () =>
                   (await getBrowserLauncher(browserName)).launch({
                     headless: config.headless ?? true,
-                    ...(config.channel ? { channel: config.channel } : {}),
-                    ...(config.executablePath ? { executablePath: config.executablePath } : {}),
+                    ...resolvePlaywrightChromiumLaunch(config),
                     ...(config.args && config.args.length > 0 ? { args: config.args } : {}),
                   }),
                 catch: (e) => new DriverError({ message: `Failed to launch browser: ${e}` }),

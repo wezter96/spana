@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { ChromiumBinaryChoice } from "./chromium-binary.js";
 import { createPromiseApp, type PromiseApp, type PromiseAppOptions } from "../api/app.js";
 import { createPromiseExpect, type PromiseExpectFn } from "../api/expect.js";
 import type { WebGpuMode, WebResourceBlockType, WebViewportConfig } from "../schemas/config.js";
@@ -35,6 +36,8 @@ export interface CreateCdpAppOptions<R extends string = string> {
   webgpu?: boolean;
   /** Explicit Chromium executable path. */
   executablePath?: string;
+  /** Chromium binary when `executablePath` is omitted (default `"auto"`: `chrome-headless-shell` when headless). */
+  chromiumBinary?: ChromiumBinaryChoice;
   /** Extra Chromium CLI arguments. */
   args?: string[];
   /** Enable Chromium OS sandbox (default: `false`, matching Playwright on Linux). */
@@ -126,6 +129,7 @@ export async function createCdpApp<T extends string = string, R extends string =
   if (!cdpUrl) {
     ownedBrowser = await launchDirectCdpBrowser({
       executablePath: options.executablePath,
+      chromiumBinary: options.chromiumBinary,
       headless: options.headless ?? true,
       chromiumSandbox: options.chromiumSandbox,
       gpu: options.gpu,

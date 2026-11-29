@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { copyFile, readFile, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
@@ -46,6 +46,12 @@ import {
 } from "../channels/dom-channel.js";
 import { applyExtensionChromeArgs, resolveBrowserExtensions } from "./browser-extensions.js";
 import {
+  headlessShellParityArgs,
+  isHeadlessShellPath,
+  resolveChromiumBinary,
+  type ChromiumBinaryChoice,
+} from "./chromium-binary.js";
+import {
   isWasmTrapError,
   resolveChromiumGpuArgs,
   SPANA_WASM_HOOK_SCRIPT,
@@ -56,8 +62,13 @@ import {
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
 
 export interface DirectCdpBrowserLaunchOptions {
-  /** Explicit Chromium/Chrome binary path. Auto-detects system Chrome or Playwright Chromium if omitted. */
+  /**
+   * Explicit Chromium/Chrome binary path. Omitted: `chrome-headless-shell` for headless runs (see
+   * `chromiumBinary`), else Playwright's cached Chromium or system Chrome.
+   */
   executablePath?: string;
+  /** Which Chromium binary to launch when `executablePath` is omitted (default `"auto"`). */
+  chromiumBinary?: ChromiumBinaryChoice;
   /** Run headless (default: true). */
   headless?: boolean;
   /** Enable Chromium OS sandbox (default: false — passes `--no-sandbox` for Ubuntu 23.10+/CI compatibility). */
@@ -112,53 +123,6 @@ function resolveDirectCdpScopeKey(scope?: string): string {
   if (scope && scope.trim().length > 0) return scope.trim();
   const cwdHash = createHash("sha256").update(process.cwd()).digest("hex").slice(0, 10);
   return `cdp-${cwdHash}`;
-}
-
-function findPlaywrightCachedChromium(): string | undefined {
-  const roots: string[] = [];
-  if (process.env["PLAYWRIGHT_BROWSERS_PATH"] && process.env["PLAYWRIGHT_BROWSERS_PATH"] !== "0") {
-    roots.push(process.env["PLAYWRIGHT_BROWSERS_PATH"]);
-  }
-  const home = homedir();
-  if (process.platform === "darwin") {
-    roots.push(join(home, "Library", "Caches", "ms-playwright"));
-  } else if (process.platform === "linux") {
-    roots.push(join(process.env["XDG_CACHE_HOME"] || join(home, ".cache"), "ms-playwright"));
-  } else if (process.platform === "win32") {
-    const localAppData = process.env["LOCALAPPDATA"] || join(home, "AppData", "Local");
-    roots.push(join(localAppData, "ms-playwright"));
-  }
-
-  for (const root of roots) {
-    if (!existsSync(root)) continue;
-    let entries: string[];
-    try {
-      entries = readdirSync(root);
-    } catch {
-      continue;
-    }
-    const chromiumDirs = entries
-      .filter((e) => /^chromium-\d+$/.test(e))
-      .toSorted((a, b) => Number(b.slice(9)) - Number(a.slice(9)));
-    for (const dir of chromiumDirs) {
-      const base = join(root, dir);
-      const relCandidates =
-        process.platform === "darwin"
-          ? [
-              "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-              "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-              "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-            ]
-          : process.platform === "linux"
-            ? ["chrome-linux64/chrome", "chrome-linux/chrome"]
-            : ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"];
-      for (const rel of relCandidates) {
-        const full = join(base, rel);
-        if (existsSync(full)) return full;
-      }
-    }
-  }
-  return undefined;
 }
 
 function resolveChromiumExecutable(explicit?: string): string {
@@ -278,6 +242,8 @@ export interface DirectChromiumLaunchArgsOptions {
   webgpu?: boolean;
   /** Extra Chrome launch flags. */
   args?: string[];
+  /** The binary is `chrome-headless-shell`: add the flags that make it behave like full Chrome. */
+  headlessShell?: boolean;
 }
 
 /**
@@ -333,9 +299,42 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
     }),
     "--metrics-recording-only",
     "--disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints",
+    ...(options.headlessShell ? headlessShellParityArgs(extraArgs) : []),
     ...extraArgs,
     "about:blank",
   ];
+}
+
+/**
+ * The binary a Direct CDP launch spawns: an explicit `executablePath`, `chrome-headless-shell` for
+ * headless runs, else full Chromium from Playwright's cache / playwright-core / the system.
+ */
+export async function resolveDirectCdpExecutable(
+  options: Pick<
+    DirectCdpBrowserLaunchOptions,
+    "executablePath" | "chromiumBinary" | "headless" | "extensions" | "gpu"
+  >,
+): Promise<string> {
+  const picked = resolveChromiumBinary({
+    chromiumBinary: options.chromiumBinary,
+    executablePath: options.executablePath,
+    headless: options.headless,
+    extensions: options.extensions,
+    gpu: options.gpu,
+  });
+  let execPath = picked.executablePath;
+  if (!execPath) {
+    try {
+      const { chromium } = await import("playwright-core");
+      const pwPath = chromium.executablePath();
+      if (pwPath && existsSync(pwPath)) {
+        execPath = pwPath;
+      }
+    } catch {
+      // ignore — fall back to system Chrome
+    }
+  }
+  return resolveChromiumExecutable(execPath);
 }
 
 /**
@@ -347,10 +346,12 @@ export async function launchDirectCdpBrowser(
 ): Promise<DirectCdpBrowserHandle> {
   // A warm browser is reused only by runs with the same launch options: a run that changes
   // headless, args, extensions or the binary gets its own daemon instead of a stale one.
+  const execPath = await resolveDirectCdpExecutable(options);
   const launchHash = createHash("sha256")
     .update(
       JSON.stringify([
-        options.executablePath ?? "",
+        execPath,
+        isHeadlessShellPath(execPath) ? headlessShellParityArgs(options.args) : [],
         options.headless ?? true,
         options.chromiumSandbox ?? false,
         options.extensions ?? [],
@@ -394,23 +395,6 @@ export async function launchDirectCdpBrowser(
     }
   }
 
-  let execPath = options.executablePath;
-  if (!execPath) {
-    execPath = findPlaywrightCachedChromium();
-  }
-  if (!execPath) {
-    try {
-      const { chromium } = await import("playwright-core");
-      const pwPath = chromium.executablePath();
-      if (pwPath && existsSync(pwPath)) {
-        execPath = pwPath;
-      }
-    } catch {
-      // ignore — fall back to system Chrome
-    }
-  }
-  execPath = resolveChromiumExecutable(execPath);
-
   // Fresh throwaway profile: never expose the user's real Chrome profile (cookies, logins) over CDP.
   // Use `--remote-debugging-port=0` so Chromium atomically claims an OS-assigned port (zero TOCTOU race!).
   // On Linux, Chromium creates a `SingletonSocket` Unix domain socket under TMPDIR / userDataDir, which
@@ -423,6 +407,7 @@ export async function launchDirectCdpBrowser(
     userDataDir,
     remoteDebuggingPort: 0,
     headless: options.headless,
+    headlessShell: isHeadlessShellPath(execPath),
     chromiumSandbox: options.chromiumSandbox,
     gpu: options.gpu,
     webgpu: options.webgpu,

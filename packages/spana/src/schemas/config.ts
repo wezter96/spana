@@ -195,6 +195,15 @@ export interface WebExecutionConfig {
   executablePath?: string;
   /** Browser release channel (e.g. "chrome", "chrome-beta", "msedge"). */
   channel?: string;
+  /**
+   * Chromium binary for local runs when `executablePath`/`channel` are not set. Default `"auto"`
+   * (since 0.24): `chrome-headless-shell` for headless runs (faster start and navigation), full
+   * Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a warning when
+   * the shell is not installed (`npx playwright install chromium-headless-shell`). `"chrome"` pins
+   * full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH`
+   * points at a shell binary outside Playwright's cache.
+   */
+  chromiumBinary?: "auto" | "headless-shell" | "chrome";
   headless?: boolean;
   /** Navigation readiness event for launchApp/openLink (default: "domcontentloaded" on CDP, "load" on Playwright). */
   waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
@@ -711,6 +720,7 @@ const webExecutionConfigSchema = z
     wsEndpoint: z.string().url().optional(),
     executablePath: z.string().min(1).optional(),
     channel: z.string().min(1).optional(),
+    chromiumBinary: z.enum(["auto", "headless-shell", "chrome"]).optional(),
     headless: z.boolean().optional(),
     waitUntil: z.enum(["domcontentloaded", "load", "networkidle", "commit"]).optional(),
     instantAnimations: z.boolean().optional(),
