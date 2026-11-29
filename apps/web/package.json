@@ -28,7 +28,7 @@
   "devDependencies": {
     "@spana/config": "workspace:*",
     "@tanstack/react-router-devtools": "^1.141.1",
-    "@tanstack/router-plugin": "^1.141.1",
+    "@tanstack/router-plugin": "^1.169.0",
     "@types/node": "^22.13.14",
     "@types/react": "^19.2.10",
     "@types/react-dom": "catalog:",
