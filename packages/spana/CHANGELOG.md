@@ -33,6 +33,17 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
 
 ### Fixed
 
+- **A tap into a cross-origin frame no longer reports success when the click missed the frame.**
+  Right after spana scrolls an out-of-process iframe into view, the browser can still hit-test it
+  at its old place, so the press went to the parent's `<iframe>` element. The tap guard could not
+  arm inside a frame the page cannot reach; it now arms in the top document for a framed tap,
+  where any press means a miss, stops it and retries (1.32).
+- **Processes that start together share one warm browser.** Each launched its own, and registering
+  the next one killed the browser an earlier process was still connecting to ("CDP WebSocket
+  error" at connect). Launches now take a per-scope lock; a lock whose holder has not yet written
+  its pid is not taken over as stale.
+- **`execution.appium.autoStart` retries on a new port** when the server exits because another
+  socket took its free port before it listened.
 - **Scroll-to-unobscure no longer closes popovers that close on page scroll.** A target already in
   the viewport but covered (a sticky list footer) is moved inside its own scroll container first;
   the page is scrolled only when that cannot clear the hit test.

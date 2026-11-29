@@ -239,7 +239,10 @@ export async function withWarmDaemonLaunchLock<T>(
       let stale = false;
       try {
         const holder = Number(readFileSync(lockPath, "utf8"));
-        stale = !isPidAlive(holder) || Date.now() - statSync(lockPath).mtimeMs > timeoutMs;
+        // Empty: the holder created the file and has not written its pid yet; stale only by age.
+        stale =
+          (holder > 0 && !isPidAlive(holder)) ||
+          Date.now() - statSync(lockPath).mtimeMs > timeoutMs;
       } catch {
         // released meanwhile: try again
       }
