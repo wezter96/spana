@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.25.0
+
+Speed, measured with `benchmarks/micro/` (Direct CDP, the same full Chrome for every version,
+median of 5, macOS; flow time unless noted):
+
+| scenario                                    |      0.19 |      0.24 | 0.25 |
+| ------------------------------------------- | --------: | --------: | ---: |
+| click + assert ×50                          |      2550 |      2543 | 1734 |
+| busy page (polling + SSE)                   |      1722 |      1672 | 1274 |
+| role + name taps on a 300-row page          |      1035 |      1063 |  570 |
+| 16 flows, fresh context each (wall)         |      9562 |      9727 | 6919 |
+| 16 flows on 4 workers (wall)                |      3514 |      3630 | 2918 |
+| editor with a cross-site iframe (15 rounds) | timed out | timed out | 1096 |
+
+Most of the gain is the 1-frame default; with `actionStableFrames: 2` the numbers match 0.24.
+
+### Faster defaults (each with an opt-out)
+
+- **Pointer actions wait 1 stable frame (was 2):** −17 ms per tap at 60 fps. Opt out with
+  `defaults.actionStableFrames: 2` or `SPANA_ACTION_STABLE_FRAMES=2`.
+- **A fill checks that its value stuck after 1 ms (was 12):** −11 ms per fill; a reset on the next
+  tick is still caught. Opt out with `defaults.fillVerifyMs: 12`.
+- (0.24) `chrome-headless-shell` for headless runs; opt out with `chromiumBinary: "chrome"`.
+
+### Fixed
+
+- **Framed fills into a cross-site iframe took the full timeout** (every fill after the first: 5 s,
+  then passed). They now go straight to the frame (14 ms). Also in 0.19.
+- **An un-framed tap or check of an element inside a cross-site iframe timed out** when the
+  iframe attached after the wait began (right after a page load). The main frame now waits in
+  1 s slices until a frame attaches, then the iframe-aware path takes over.
+- **On a page with a live EventSource / WebSocket, every un-framed check that an iframe answered
+  waited half its timeout** (0.23's settle check counted the open stream as a request in flight).
+- **Framed taps wait for the frame's compositor only when needed** (the stability wait was off,
+  or the frame moved or attached since its last framed action): 70 → 37 ms per framed tap.
+- **`SPANA_ACTION_STABLE_FRAMES` had no effect:** the in-page runtime used its own hard-coded 2.
+- **A tap target replaced by a re-render between press and release (2.38)** — a replica with the
+  same selector, tag and text, while the old node survived the page's press handlers — is a miss
+  and is retried. To confirm on your banner flow; we could not reproduce it deterministically.
+  An option that toggles on `mousedown` and re-renders itself is now toggled once (0.24 toggled
+  it twice, then failed with "Element moved").
+- An explicit `PLAYWRIGHT_BROWSERS_PATH` is the only browser cache spana searches, as in
+  Playwright.
+
+### New
+
+- **Per-step timings (1.33):** tap steps report `timings: { wait, dispatch, guard, settle }` (ms) in
+  results and the JSON reporter, so a suite can see where time goes.
+
+### The 0.19 → 0.22 regression (1.33)
+
+Not reproduced here. Measured on the same Chrome, 0.19 and 0.22 differ by at most ~2% in flow
+time: plain pages, a fresh context per flow, role lookups, a sibling-origin (same-site) iframe
+editor with 2 stable frames. The cross-site iframe paths above were slow in both versions. Please
+send the `timings` of a slow step from a 0.25 run; they show which phase grew.
+
+### Can break flows written for 0.24
+
+- 1 stable frame: a tap can land while an element still moves slowly (set `actionStableFrames: 2`).
+- 1 ms fill check: a field reset later than one tick is no longer caught (set `fillVerifyMs: 12`).
+- A tap whose target a re-render replaced between press and release is retried.
+- `PLAYWRIGHT_BROWSERS_PATH` set: the default Playwright cache is no longer also searched.
+- An un-framed check of an element only inside a cross-site iframe now passes after about 1 s
+  (it timed out before when the frame attached late).
+
+### Docs
+
+- "No Appium" is gone from the social card, the landing page, the READMEs and `llms.txt`; the
+  card URL carries `?v=2` so link previews fetch the new image.
+
 ## 0.24.0
 
 Headless Chromium runs launch `chrome-headless-shell` by default instead of full Chrome

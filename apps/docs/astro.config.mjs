@@ -53,7 +53,7 @@ export default defineConfig({
           tag: "meta",
           attrs: {
             property: "og:image",
-            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png`,
+            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png?v=2`,
           },
         },
         { tag: "meta", attrs: { property: "og:image:width", content: "1280" } },
@@ -77,7 +77,7 @@ export default defineConfig({
           tag: "meta",
           attrs: {
             name: "twitter:image",
-            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png`,
+            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png?v=2`,
           },
         },
         {
