@@ -17,6 +17,7 @@ const ENV_KEYS = [
   "HOME",
   "LOCALAPPDATA",
   "SPANA_HEADLESS_SHELL_PATH",
+  "SPANA_BROWSERS_PATH",
 ] as const;
 
 const shellRel =
@@ -52,6 +53,8 @@ beforeEach(() => {
   process.env["HOME"] = empty;
   process.env["LOCALAPPDATA"] = empty;
   delete process.env["SPANA_HEADLESS_SHELL_PATH"];
+  // An empty spana cache, so a real `spana install` on this machine does not leak in.
+  process.env["SPANA_BROWSERS_PATH"] = join(cache, "spana");
   resetChromiumBinaryWarnings();
 });
 
