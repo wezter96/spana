@@ -25,7 +25,7 @@ const REPEATS = Number(process.env["MICRO_REPEATS"] ?? 5);
 const ENGINES = (process.env["MICRO_ENGINES"] ?? "cdp,playwright").split(",");
 const EXTRA_WEB = JSON.parse(process.env["MICRO_EXTRA_WEB"] ?? "{}") as Record<string, unknown>;
 
-type Scenario = { name: string; flows: string; args?: string[] };
+type Scenario = { name: string; flows: string; args?: string[]; web?: Record<string, unknown> };
 const SCENARIOS: Scenario[] = [
   { name: "cold", flows: "cold" },
   { name: "nav", flows: "nav" },
@@ -33,6 +33,12 @@ const SCENARIOS: Scenario[] = [
   { name: "axe", flows: "axe" },
   { name: "busy", flows: "busy" },
   { name: "par4x16", flows: "par", args: ["--parallel", "--workers", "4"] },
+  // The 0.22 report's profile: a fresh context per flow, many short flows, taps and checks.
+  { name: "fresh16", flows: "par", web: { freshContextPerFlow: true } },
+  // An editor page with a cross-site iframe: framed fills/taps/checks and main-page checks.
+  { name: "frames", flows: "frames", web: { freshContextPerFlow: true } },
+  // Role + name and text lookups on a large styled page.
+  { name: "roles", flows: "roles" },
 ].filter(
   (s) =>
     !process.env["MICRO_SCENARIOS"] || process.env["MICRO_SCENARIOS"].split(",").includes(s.name),
@@ -88,7 +94,7 @@ for (const [name, dir] of versions) {
         platforms: ["web"],
         artifacts: { outputDir: "./out", captureOnFailure: false },
         defaults: { waitTimeout: 5000 },
-        execution: { web: { engine, headless: true, warmBrowser: false, ...EXTRA_WEB } },
+        execution: { web: { engine, headless: true, warmBrowser: false, ...s.web, ...EXTRA_WEB } },
       };
       writeFileSync(join(work, "spana.config.mjs"), `export default ${JSON.stringify(config)};`);
       const walls: number[] = [];

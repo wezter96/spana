@@ -42,6 +42,33 @@ let n=0;document.getElementById("inc").addEventListener("click",()=>{fetch("/api
     } else if (url.pathname.startsWith("/p/")) {
       const n = url.pathname.slice(3);
       html = page(`Page ${n}`, `<h1>Page ${n}</h1><ul>${rows(200)}</ul>`);
+    } else if (url.pathname === "/roles") {
+      // A large app page: 300 rows of named buttons in styled, nested markup.
+      const items = Array.from(
+        { length: 300 },
+        (_, i) =>
+          `<li class="row"><div style="display:flex;gap:4px"><span><b>Item</b> ${i}</span><button data-n="${i}"><span class="icon">+</span> Add <span class="sr">item ${i}</span></button><a href="#e${i}" role="button">Edit ${i}</a></div></li>`,
+      ).join("");
+      html = page(
+        "Roles",
+        `<h1>Roles</h1><output id="last">-</output><ul>${items}</ul>
+<script>document.addEventListener("click",(e)=>{const b=e.target.closest("button");if(b)document.getElementById("last").textContent=b.dataset.n});</script>`,
+      );
+    } else if (url.pathname === "/editor") {
+      // An editor page with a cross-site iframe (localhost vs 127.0.0.1: an out-of-process frame).
+      const hostPort = (req.headers.host ?? "").split(":")[1];
+      html = page(
+        "Editor",
+        `<h1 id="title">Editor</h1><button id="save">Save</button><output id="saved">0</output>
+<iframe id="ed" src="http://localhost:${hostPort}/editor-frame" style="width:600px;height:300px"></iframe>
+<script>let s=0;document.getElementById("save").addEventListener("click",()=>{document.getElementById("saved").textContent=String(++s)});</script>`,
+      );
+    } else if (url.pathname === "/editor-frame") {
+      html = page(
+        "Frame",
+        `<input id="name"><button id="apply">Apply</button><output id="applied">0</output>
+<script>let a=0;document.getElementById("apply").addEventListener("click",()=>{document.getElementById("applied").textContent=String(++a)});</script>`,
+      );
     } else if (url.pathname === "/click") {
       html = page(
         "Click",
