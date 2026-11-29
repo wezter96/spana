@@ -1152,6 +1152,9 @@ export function makeLightweightCdpDriver(
     const consoleLogs: BrowserConsoleLog[] = [];
     const jsErrors: BrowserJSError[] = [];
     const routeRules: CdpRouteRule[] = [];
+    // route.fetch() continues a paused request with response interception and waits here for
+    // its response stage (keyed by requestId).
+    const responseWaiters = new Map<string, (params: any) => void>();
     // Flow-scoped init scripts, fake-clock init script, and exposed bindings (cleared in beginFlow — 1.19)
     const flowInitScripts: string[] = [];
     const flowInitScriptIds = new Map<string | null, string[]>();
@@ -2394,6 +2397,19 @@ export function makeLightweightCdpDriver(
       const reqObj = params?.request ?? {};
       const url = String(reqObj.url ?? "");
       if (!reqId) return;
+      // A response-stage pause belongs to a route.fetch() that waits for it.
+      if (params?.responseStatusCode !== undefined || params?.responseErrorReason !== undefined) {
+        const waiter = responseWaiters.get(reqId);
+        if (waiter) {
+          responseWaiters.delete(reqId);
+          waiter(params);
+        } else {
+          void cdpChannel
+            .sendCommand("Fetch.continueResponse", { requestId: reqId }, sessionKey)
+            .catch(ignoreBestEffortFailure);
+        }
+        return;
+      }
 
       // Match routes newest-first (LIFO, matching Playwright semantics) so `route.fallback()` can chain cleanly.
       const matchingRules: CdpRouteRule[] = [];
@@ -2412,6 +2428,7 @@ export function makeLightweightCdpDriver(
 
       const fulfillWith = async (resp: BrowserMockResponse) => {
         const bodyStr = resp.json !== undefined ? JSON.stringify(resp.json) : (resp.body ?? "");
+        const bodyB64 = resp.bodyBase64 ?? Buffer.from(bodyStr, "utf8").toString("base64");
         const headersObj: Record<string, string> = { ...resp.headers };
         if (
           resp.contentType &&
@@ -2434,7 +2451,7 @@ export function makeLightweightCdpDriver(
             requestId: reqId,
             responseCode: resp.status ?? 200,
             responseHeaders,
-            body: Buffer.from(bodyStr, "utf8").toString("base64"),
+            body: bodyB64,
           },
           sessionKey,
         );
@@ -2490,12 +2507,21 @@ export function makeLightweightCdpDriver(
         return;
       }
 
-      const continueRequest = async (overrides?: {
-        url?: string;
-        method?: string;
-        headers?: Record<string, string>;
-        postData?: string;
-      }) => {
+      // Set once route.fetch() got the response: continuing then passes that response on as it is.
+      let atResponseStage = false;
+      const continueRequest = async (
+        overrides?: {
+          url?: string;
+          method?: string;
+          headers?: Record<string, string>;
+          postData?: string;
+        },
+        interceptResponse = false,
+      ) => {
+        if (atResponseStage) {
+          await cdpChannel.sendCommand("Fetch.continueResponse", { requestId: reqId }, sessionKey);
+          return;
+        }
         const finalUrl = overrides?.url ?? (hasOverrides ? curUrl : undefined);
         const finalMethod = overrides?.method ?? (hasOverrides ? curMethod : undefined);
         const finalHeaders = overrides?.headers ?? (hasOverrides ? curHeaders : undefined);
@@ -2522,6 +2548,7 @@ export function makeLightweightCdpDriver(
             ...(finalPostData !== undefined
               ? { postData: Buffer.from(finalPostData, "utf8").toString("base64") }
               : {}),
+            ...(interceptResponse ? { interceptResponse: true } : {}),
           },
           sessionKey,
         );
@@ -2602,34 +2629,53 @@ export function makeLightweightCdpDriver(
               handled = true;
               await fulfillWith(response);
             },
+            // Through the browser, as Playwright does: the request keeps the page's cookies, TLS
+            // trust and proxy, and the response is read at the response stage. A later
+            // route.continue() then hands that very response to the page, untouched.
             fetch: async (overrides) => {
-              const targetUrl = overrides?.url ?? curUrl;
-              const fetchHeaders = { ...curHeaders, ...overrides?.headers };
-              const fetchMethod = overrides?.method ?? curMethod;
-              const body =
-                overrides?.postData !== undefined
-                  ? overrides.postData
-                  : fetchMethod !== "GET" && fetchMethod !== "HEAD"
-                    ? (curPostData ?? undefined)
-                    : undefined;
-              const res = await fetch(targetUrl, {
-                method: fetchMethod,
-                headers: fetchHeaders,
-                ...(body !== undefined ? { body } : {}),
+              if (atResponseStage)
+                throw new Error("route.fetch() was already called for this request");
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const response = new Promise<any>((resolve, reject) => {
+                responseWaiters.set(reqId, resolve);
+                timer = setTimeout(() => {
+                  responseWaiters.delete(reqId);
+                  reject(new Error(`route.fetch() got no response within 60 s for ${curUrl}`));
+                }, 60_000);
               });
-              const resText = await res.text();
+              await continueRequest(overrides, true);
+              const paused = await response.finally(() => clearTimeout(timer));
+              atResponseStage = true;
+              if (paused.responseErrorReason !== undefined) {
+                throw new Error(`route.fetch() failed: ${paused.responseErrorReason}`);
+              }
+              const got = (await cdpChannel.sendCommand(
+                "Fetch.getResponseBody",
+                { requestId: reqId },
+                sessionKey,
+              )) as { body: string; base64Encoded: boolean };
+              const bytes = Buffer.from(got.body, got.base64Encoded ? "base64" : "utf8");
               const outHeaders: Record<string, string> = {};
-              res.headers.forEach((v, k) => {
-                outHeaders[k.toLowerCase()] = v;
-              });
+              for (const { name, value } of (paused.responseHeaders ?? []) as Array<{
+                name: string;
+                value: string;
+              }>) {
+                const key = name.toLowerCase();
+                outHeaders[key] =
+                  outHeaders[key] === undefined
+                    ? value
+                    : `${outHeaders[key]}${key === "set-cookie" ? "\n" : ", "}${value}`;
+              }
+              const text = bytes.toString("utf8");
               return {
-                url: res.url || targetUrl,
-                status: res.status,
-                statusText: res.statusText,
+                url: overrides?.url ?? curUrl,
+                status: paused.responseStatusCode,
+                statusText: paused.responseStatusText ?? "",
                 headers: outHeaders,
-                method: fetchMethod,
-                body: async () => resText,
-                json: async <T = unknown>() => JSON.parse(resText) as T,
+                method: overrides?.method ?? curMethod,
+                body: async () => text,
+                json: async <T = unknown>() => JSON.parse(text) as T,
+                bodyBytes: async () => new Uint8Array(bytes),
               };
             },
           };

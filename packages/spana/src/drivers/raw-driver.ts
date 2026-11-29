@@ -40,6 +40,8 @@ export type BrowserRouteMatcher = string | RegExp;
 export interface BrowserMockResponse {
   status?: number;
   body?: string;
+  /** Binary body, base64-encoded (instead of `body`). */
+  bodyBase64?: string;
   json?: unknown;
   headers?: Record<string, string>;
   contentType?: string;
@@ -263,6 +265,8 @@ export interface BrowserResponseInfo {
   method?: string;
   body?: () => Promise<string>;
   json?: <T = unknown>() => Promise<T>;
+  /** The body's bytes, unchanged (binary-safe). */
+  bodyBytes?: () => Promise<Uint8Array>;
 }
 
 /** Raw Chrome DevTools Protocol session handle (available on both Direct CDP and Chromium Playwright engines). */

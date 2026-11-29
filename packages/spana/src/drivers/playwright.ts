@@ -365,7 +365,9 @@ function buildMockResponse(response: BrowserMockResponse): {
 
   return {
     status: response.status ?? 200,
-    body: response.body ?? "",
+    body: (response.bodyBase64 !== undefined
+      ? Buffer.from(response.bodyBase64, "base64")
+      : (response.body ?? "")) as string,
     headers,
   };
 }

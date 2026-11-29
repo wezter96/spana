@@ -2,8 +2,8 @@
  * Per-flow network cassettes (`execution.web.networkCassette`): record the backend calls a flow
  * makes, in order, and replay them in later runs so the flow does not wait on the API.
  *
- * Only fetch/XHR requests whose URL matches `match`, with a text-like response, are recorded;
- * documents, scripts, images and binary bodies always go to the network. Each request is keyed
+ * Only fetch/XHR requests whose URL matches `match` are recorded (binary bodies as base64);
+ * documents, scripts and images always go to the network. Each request is keyed
  * by method, URL, body and how many times that key came before in the flow, so a list read
  * before and after a "create" replays both answers. A replay that asks a key more often than
  * the recording did (polling) gets the last recorded answer again.
@@ -35,6 +35,8 @@ interface CassetteEntry {
   status: number;
   headers: Record<string, string>;
   body: string;
+  /** `body` is base64 (a non-text response). */
+  base64?: boolean;
 }
 
 interface CassetteFile {
@@ -43,14 +45,17 @@ interface CassetteFile {
 }
 
 const TEXT_TYPE = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
-// Not saved: hop-by-hop / body-encoding headers that no longer describe the decoded text body,
-// and credentials (a cassette is a file that may end up in a repo or a CI cache). Response
-// bodies are saved as they are: keep `match` to APIs whose answers hold no secrets.
-const DROP_HEADERS = new Set([
+// Headers that no longer describe a body handed over as decoded bytes.
+const HOP_HEADERS = new Set([
   "content-length",
   "content-encoding",
   "transfer-encoding",
   "connection",
+]);
+// Credentials are never written to a cassette (a file that may end up in a repo or a CI cache).
+// The page still gets them while recording. Response bodies are saved as they are: keep
+// `match` to APIs whose answers hold no secrets.
+const CREDENTIAL_HEADERS = new Set([
   "set-cookie",
   "authorization",
   "proxy-authorization",
@@ -60,6 +65,8 @@ const DROP_HEADERS = new Set([
   "x-auth-token",
   "x-csrf-token",
 ]);
+const without = (headers: Record<string, string>, drop: Set<string>) =>
+  Object.fromEntries(Object.entries(headers).filter(([h]) => !drop.has(h.toLowerCase())));
 
 export function cassettePath(dir: string, flowKey: string): string {
   const hash = createHash("sha256").update(flowKey).digest("hex").slice(0, 12);
@@ -114,33 +121,42 @@ export async function attachNetworkCassette(
     const hit = list?.[n] ?? list?.findLast(Boolean);
     if (hit && config.mode !== "record") {
       stats.replayed++;
-      const response: BrowserMockResponse = {
-        status: hit.status,
-        headers: hit.headers,
-        body: hit.body,
-      };
+      const response: BrowserMockResponse = hit.base64
+        ? { status: hit.status, headers: hit.headers, bodyBase64: hit.body }
+        : { status: hit.status, headers: hit.headers, body: hit.body };
       return route.fulfill(response);
     }
     if (config.mode === "replay") {
       stats.missed.push(key);
       return route.abort("failed");
     }
+    // Through the browser (on Direct CDP): the request keeps the page's cookies, and the page
+    // gets the live response itself, Set-Cookie and bytes included.
     const res = await route.fetch();
-    const contentType = res.headers["content-type"] ?? res.headers["Content-Type"] ?? "";
-    const text = res.body && TEXT_TYPE.test(contentType) ? await res.body() : undefined;
-    const headers = Object.fromEntries(
-      Object.entries(res.headers).filter(([h]) => !DROP_HEADERS.has(h.toLowerCase())),
-    );
-    if (text === undefined) {
-      // Not text, so not recorded. A GET/HEAD is sent again untouched (binary-safe); any other
-      // method is answered with the response already fetched, so it never runs twice.
-      const method = req.method.toUpperCase();
-      if (method === "GET" || method === "HEAD") return route.continue();
-      return route.fulfill({ status: res.status, headers, body: res.body ? await res.body() : "" });
-    }
-    recorded.push({ key, n, status: res.status, headers, body: text });
+    const contentType = res.headers["content-type"] ?? "";
+    const isText = TEXT_TYPE.test(contentType) || !res.bodyBytes;
+    const resBody = isText
+      ? res.body
+        ? await res.body()
+        : ""
+      : Buffer.from(await res.bodyBytes!()).toString("base64");
+    recorded.push({
+      key,
+      n,
+      status: res.status,
+      headers: without(res.headers, new Set([...HOP_HEADERS, ...CREDENTIAL_HEADERS])),
+      body: resBody,
+      ...(isText ? {} : { base64: true }),
+    });
     stats.recorded++;
-    return route.fulfill({ status: res.status, headers, body: text });
+    // Direct CDP: continue hands the fetched response to the page unchanged. Without bodyBytes
+    // (Playwright engine) continue would send the request again, so answer with what was fetched.
+    if (res.bodyBytes) return route.continue();
+    return route.fulfill({
+      status: res.status,
+      headers: without(res.headers, HOP_HEADERS),
+      body: resBody,
+    });
   };
   await app.route(config.match, handler);
 
