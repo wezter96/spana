@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.26.0
+
+Released through the new client canary: the packed candidate ran a fixed subset of four client
+suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
+
+### Release process
+
+- **Client canary before every release (`bun run canary`).** Packs the candidate, installs it into
+  clean worktrees of the client repos (Bolagy, wez-outreach Studio, lingo web, wez), runs a fixed
+  subset of their suites (role names, modal and native dialogs, iframes, uploads, a11y) and writes
+  a result signed with `ssh-keygen -Y sign`, bound to a digest of the released sources.
+  `bun run release:tag` and the new `canary-gate` job in `release.yml` refuse to tag or publish
+  without a passing result for exactly those sources. 0.17.0 and 0.18.0 shipped regressions that
+  spana's own suite missed and these suites caught at once.
+
+### New (Playwright parity, from the client migrations)
+
+- **`uploadFile()` takes a `<label>`, a wrapper or a button**, like Playwright's `setInputFiles`:
+  a label resolves to its control, a wrapper (dropzone) to the file input inside it, and anything
+  else is clicked while file choosers are intercepted, and the chooser it opens gets the files
+  (in-memory files keep their name and type). A target that opens no chooser fails within 2 s
+  with a clear message. Both engines.
+- **`byRole(role, { checked, selected, expanded, disabled })`** with Playwright's rules: `checked`
+  reads a checkbox/radio's state or `aria-checked`, `selected` an option's selection or
+  `aria-selected`, `expanded` needs `aria-expanded` (or a `<details>`'s `open`), `disabled` counts
+  native disabling and `aria-disabled` on the element or an ancestor.
+- **`app.$eval(selector, fn, arg?)` / `app.$$eval(selector, fn, arg?)`** — Playwright's
+  `page.$eval` / `locator.evaluate(All)`: run a function on the first (waiting for one to attach)
+  or every matching element, hidden ones counted. Also on `app.frame(...)`.
+- **`waitForURL` / `expect.toHaveURL` take a `(url: URL) => boolean` predicate.**
+
+### Fixed
+
+- **Scroll-to-unobscure no longer closes popovers that close on page scroll.** A target already in
+  the viewport but covered (a sticky list footer) is moved inside its own scroll container first;
+  the page is scrolled only when that cannot clear the hit test.
+- **URL globs: `**` spans path segments again.** The chained replace turned the `.*` from `**` into
+  `.[^/]*`, so `**/api/**` matched one segment only (Direct CDP routes, mocks, `waitForResponse`).
+- **Key combos:** `Control++` presses `+`; a held Shift types the shifted character
+  (`Shift+a` → `A`, `Shift+1` → `!`, `Shift+Comma` → `<`), as Playwright's keyboard does.
+- **`waitForResponse` in a newly opened tab could lose the response body** ("No resource with
+  given identifier found"): the popup is configured on its own session while the auto-attach that
+  paused it at birth was resumed at once, so the popup's first fetch could beat that session's
+  `Network.enable`. The popup is now resumed only once `Network.enable` is in.
+- **`failFastWhenIdle` on the Playwright engine could miss an `EventSource` opened by the first
+  navigation** and stop waiting early: the page's network tracker is now ready before the page is
+  used.
+
+### Tests
+
+- bun's `expect(promise).rejects` / `.resolves` settle by spinning a nested, blocking event loop
+  inside the test frame, which can stall promises that wait on real I/O until the test times out.
+  Every use is replaced by `rejectionOf()` (plain `.then`), and a test keeps them out.
+
 ## 0.25.0
 
 Speed, measured with `benchmarks/micro/` (Direct CDP, the same full Chrome for every version,

@@ -393,6 +393,29 @@ export default flow("web dashboard", async ({ app, platform }) => {
 
 `mockNetwork`, `blockNetwork`, `clearNetworkMocks`, `setNetworkConditions`, `saveCookies`, `loadCookies`, `saveAuthState`, `loadAuthState`, `getConsoleLogs`, and `getJSErrors` are web-only helpers backed by local Playwright runs. Latency and throughput throttling require Chromium. When artifact capture is enabled, web failures also include captured console logs and JavaScript errors in `spana-output/` and the HTML report.
 
+### Playwright-style element helpers (web, 0.26)
+
+```ts
+import { byCss, byRole } from "spana-test";
+
+// uploadFile takes the input, its <label>, a wrapper holding it, or a button that opens it
+// (the file chooser it opens is filled) — like Playwright's setInputFiles + "filechooser".
+await app.uploadFile(byRole("button", { name: "Upload document" }), "./fixtures/receipt.pdf");
+
+// getByRole state options
+await app.tap(byRole("checkbox", { name: "Terms", checked: false }));
+await expect(byRole("tab", { name: "Billing", selected: true })).toBeVisible();
+await app.count(byRole("button", { expanded: true, disabled: false }));
+
+// page.$eval / page.$$eval (locator.evaluate / evaluateAll): JSON-serializable arg and result
+const id = await app.$eval(byCss("li.row"), (el, suffix) => el.id + suffix, "-x");
+const texts = await app.$$eval(byCss("li.row"), (els) => els.map((e) => e.textContent));
+
+// URL predicates
+await app.waitForURL((url) => url.searchParams.get("step") === "2");
+await expect.toHaveURL((url) => url.pathname.startsWith("/settings"));
+```
+
 ### Storybook component flows (web)
 
 ```ts

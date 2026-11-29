@@ -1,15 +1,19 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   lstatSync,
+  openSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -204,6 +208,51 @@ function resolveIdleTtlMs(explicit?: number): number {
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
   return DEFAULT_WARM_DAEMON_IDLE_TTL_MS;
+}
+
+/**
+ * Runs `fn` (look for a healthy warm daemon, else launch and register one) while holding a
+ * per-scope lock file, so processes that start together share one warm browser. Without it each
+ * launched its own, and registering the next one killed the browser the previous process was
+ * still connecting to. A lock whose holder died, or that is older than `timeoutMs`, is taken over;
+ * after `timeoutMs` of waiting `fn` runs anyway.
+ */
+export async function withWarmDaemonLaunchLock<T>(
+  kind: WarmDaemonKind,
+  deviceId: string,
+  timeoutMs: number,
+  fn: () => Promise<T>,
+  stateFile?: string,
+): Promise<T> {
+  if (isUsingDefaultStateFile(stateFile) && !ensurePrivateStateDir()) return fn();
+  const lockPath = `${isUsingDefaultStateFile(stateFile) ? scopeRecordPath(kind, deviceId) : `${stateFile}.${daemonKey(kind, deviceId).replaceAll(/[^a-zA-Z0-9._-]/g, "_")}`}.lock`;
+  const deadline = Date.now() + timeoutMs;
+  let held = false;
+  while (!held) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      held = true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") return fn();
+      let stale = false;
+      try {
+        const holder = Number(readFileSync(lockPath, "utf8"));
+        stale = !isPidAlive(holder) || Date.now() - statSync(lockPath).mtimeMs > timeoutMs;
+      } catch {
+        // released meanwhile: try again
+      }
+      if (stale) rmSync(lockPath, { force: true });
+      else if (Date.now() >= deadline) return fn();
+      else await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
 }
 
 export function registerWarmDaemon(

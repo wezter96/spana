@@ -11,6 +11,7 @@ import {
   registerWarmDaemon,
   spawnWarmDaemonReaper,
   touchWarmDaemon,
+  withWarmDaemonLaunchLock,
 } from "../runtime/daemon-manager.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
 import type { Selector } from "../schemas/selector.js";
@@ -344,6 +345,22 @@ export async function resolveDirectCdpExecutable(
 export async function launchDirectCdpBrowser(
   options: DirectCdpBrowserLaunchOptions = {},
 ): Promise<DirectCdpBrowserHandle> {
+  if (!options.warmBrowser) return launchDirectCdpBrowserUnlocked(options);
+  const { daemonKey } = await warmLaunchIdentity(options);
+  // Processes starting together must share one warm browser rather than race to register theirs.
+  return withWarmDaemonLaunchLock(
+    "chromium",
+    daemonKey,
+    options.launchTimeout ?? 30_000,
+    () => launchDirectCdpBrowserUnlocked(options),
+    options.daemonStateFile,
+  );
+}
+
+/** The warm-daemon scope a launch with these options shares (same binary, args and mode). */
+async function warmLaunchIdentity(
+  options: DirectCdpBrowserLaunchOptions,
+): Promise<{ execPath: string; daemonKey: string }> {
   // A warm browser is reused only by runs with the same launch options: a run that changes
   // headless, args, extensions or the binary gets its own daemon instead of a stale one.
   const execPath = await resolveDirectCdpExecutable(options);
@@ -363,6 +380,13 @@ export async function launchDirectCdpBrowser(
     .digest("hex")
     .slice(0, 8);
   const daemonKey = `${resolveDirectCdpScopeKey(options.warmBrowserScope)}-${launchHash}`;
+  return { execPath, daemonKey };
+}
+
+async function launchDirectCdpBrowserUnlocked(
+  options: DirectCdpBrowserLaunchOptions,
+): Promise<DirectCdpBrowserHandle> {
+  const { execPath, daemonKey } = await warmLaunchIdentity(options);
   const launchTimeoutMs = options.launchTimeout ?? 30_000;
   // While this run uses the warm browser, keep its idle TTL from expiring under it.
   const keepWarmAlive = () => {

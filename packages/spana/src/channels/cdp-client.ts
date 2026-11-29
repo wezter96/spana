@@ -602,9 +602,15 @@ export class CdpDomChannel implements DomChannel {
       };
 
       const onError = (err: unknown) => {
-        const error = new Error(
-          `CDP WebSocket error: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        // A WebSocket ErrorEvent stringifies as "[object ErrorEvent]"; its message says what failed.
+        const detail =
+          err instanceof Error
+            ? err.message
+            : typeof (err as { message?: unknown })?.message === "string" &&
+                (err as { message: string }).message
+              ? (err as { message: string }).message
+              : String(err);
+        const error = new Error(`CDP WebSocket error: ${detail}`);
         if (!settled) {
           settled = true;
           clearTimeout(timer);

@@ -76,7 +76,13 @@ export function sourceDigest(rev = "HEAD"): string {
 
 /** Tracked or untracked changes outside the results dir. */
 export function dirtyPaths(): string[] {
-  return git(["status", "--porcelain", "--untracked-files=normal"])
+  // Not git(): its trim() would eat the first line's leading status column.
+  const res = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (res.status !== 0) throw new Error(`git status failed: ${res.stderr.trim()}`);
+  return res.stdout
     .split("\n")
     .filter(Boolean)
     .map((line) => line.slice(3))

@@ -99,8 +99,10 @@ export const clients: CanaryClient[] = [
     covers: ["role names", "native dialogs", "iframes (OOPIF)", "screencast", "forms"],
     steps: async () => [
       {
-        name: "studio e2e (25 files, 5 wrangler workers)",
-        cmd: "bun apps/studio/e2e/run.ts",
+        name: "studio e2e (24 files, 5 wrangler workers)",
+        // funnel.flow.ts is left out: it runs the Astro build of apps/site, which hangs on this
+        // host independently of spana (and tests the site build, not the browser driver).
+        cmd: "bun apps/studio/e2e/run.ts $(cd apps/studio && ls e2e/*.flow.ts | grep -v funnel)",
         // No proof recording; no silent re-run of a failed group.
         env: { PROOF: "0", E2E_NO_RETRY: "1" },
         timeoutSec: 420,
@@ -133,7 +135,15 @@ export const clients: CanaryClient[] = [
           env,
           timeoutSec: 180,
         },
-        { name: "seed", cmd: "bun src/seed-test.ts", cwd: "packages/db", env, timeoutSec: 180 },
+        // As lingo's CI: the committed .env.ci supplies the auth settings; DATABASE_URL from the
+        // environment wins over the file in bun.
+        {
+          name: "seed",
+          cmd: "bun --env-file ../../.env.ci src/seed-test.ts",
+          cwd: "packages/db",
+          env,
+          timeoutSec: 180,
+        },
         {
           name: "spana test --project chromium",
           cmd: "bunx --bun spana test --project chromium",
@@ -194,8 +204,12 @@ export const clients: CanaryClient[] = [
         },
       ];
     },
-    summarize: (log) =>
-      lastMatch(log, /\d+\/\d+ checks?[^\n]*/g) || lastMatch(log, /\d+ passed[^\n]*/g),
+    // run.mjs prints one "  PASS"/"  FAIL" line per check and "All e2e checks passed." at the end.
+    summarize: (log) => {
+      const pass = (log.match(/^ {2}PASS /gm) ?? []).length;
+      const fail = (log.match(/^ {2}FAIL /gm) ?? []).length;
+      return `${pass}/${pass + fail} checks passed${/All e2e checks passed\./.test(log) ? "" : " (no all-passed line)"}`;
+    },
   },
 ];
 
