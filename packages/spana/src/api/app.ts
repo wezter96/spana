@@ -63,6 +63,7 @@ import {
   buildRestoreStateScript,
   CAPTURE_STATE_SCRIPT,
   stateSnapshots,
+  CLEAR_ORIGIN_STATE_SCRIPT,
   type StateSnapshot,
 } from "./state-snapshot.js";
 import {
@@ -449,13 +450,16 @@ export interface PromiseApp<T extends string = string, R extends string = string
    * the same name restore the saved state (all cookies, the virtual authenticator's passkeys, and
    * the localStorage, sessionStorage and IndexedDB of the origin setup ended on) and open the
    * page setup ended on, instead of running `setup`. `validate` runs after a restore; when it
-   * throws (a signed-out or expired session), `setup` runs again and replaces the snapshot.
-   * Resolves "created" or "restored". Web only. State is kept in memory for this run only.
+   * throws (a signed-out or expired session), the restored state is cleared and `setup` runs
+   * again and replaces the snapshot. Storage is written on an empty page of the saved origin, so
+   * the app boots once, with its state. Snapshots are kept per name and base URL (per-worker
+   * origins do not share); `scope: "global"` shares one by name. Resolves "created" or
+   * "restored". Web only. State is kept in memory for this run only.
    */
   snapshot(
     name: string,
     setup: () => Promise<void>,
-    opts?: { validate?: () => Promise<void> },
+    opts?: { validate?: () => Promise<void>; scope?: "base-url" | "global" },
   ): Promise<"created" | "restored">;
   downloadFile(path: string): Promise<void>;
   uploadFile(selector: Selector<T>, path: UploadFileInput): Promise<void>;
@@ -1920,12 +1924,34 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("clearCookies", () => run(optionalMethod("clearCookies", driver.clearCookies)())),
     snapshot: (name, setup, opts) =>
       runStep(`snapshot(${name})`, async () => {
+        // Per name and base URL unless asked to share: two workers on their own origins must not
+        // restore each other's session (2.42).
+        const baseOrigin = /^https?:\/\//.test(appId) ? new URL(appId).origin : "";
+        const key = opts?.scope === "global" ? name : `${name}\u0000${baseOrigin}`;
+        // An empty page on `origin`, answered by spana (the app does not boot there), so storage
+        // can be written or cleared without the app reading it first (2.42).
+        const openBlank = async (origin: string, fallback: string) => {
+          const blank = `${origin}/__spana_snapshot__`;
+          if (!driver.mockNetwork || !driver.unroute) return appObj.openLink(fallback as R);
+          await run(
+            driver.mockNetwork(blank, {
+              status: 200,
+              contentType: "text/html",
+              body: "<!doctype html><title>spana snapshot</title>",
+            }),
+          );
+          try {
+            await appObj.openLink(blank as R);
+          } finally {
+            await run(driver.unroute(blank));
+          }
+        };
         const create = async (): Promise<"created"> => {
           // Other flows of this process that ask meanwhile wait for this setup instead of
           // running it; if it fails they get undefined and run their own.
           let settle!: (snap: StateSnapshot | undefined) => void;
           const pending = new Promise<StateSnapshot | undefined>((r) => (settle = r));
-          stateSnapshots.set(name, pending);
+          stateSnapshots.set(key, pending);
           try {
             await setup();
             const href = await run(driver.evaluate<string>("location.href"));
@@ -1942,13 +1968,13 @@ export function createPromiseApp<T extends string = string, R extends string = s
             settle({ ...page, cookies, href, credentials });
             return "created";
           } catch (e) {
-            stateSnapshots.delete(name);
+            stateSnapshots.delete(key);
             settle(undefined);
             throw e;
           }
         };
 
-        const saved = await stateSnapshots.get(name);
+        const saved = await stateSnapshots.get(key);
         if (!saved) return create();
         if (saved.cookies.length > 0 && driver.setCookies) {
           await run(driver.setCookies(saved.cookies));
@@ -1957,18 +1983,24 @@ export function createPromiseApp<T extends string = string, R extends string = s
           if (!c.privateKey || !driver.addVirtualCredential) continue;
           await run(driver.addVirtualCredential({ ...c, privateKey: c.privateKey }));
         }
-        // Storage can only be written on its own origin: from about:blank or another app, open
-        // the page setup ended on first (its cookies are already in place).
-        const here = await run(driver.evaluate<string>("location.origin"));
-        if (here !== saved.origin) await appObj.openLink(saved.href as R);
+        // Storage can only be written on its own origin: write it on an empty page there, then
+        // open the page setup ended on once, so the app boots with its state.
+        await openBlank(saved.origin, saved.href);
         await run(driver.evaluate(buildRestoreStateScript(saved)));
         await appObj.openLink(saved.href as R);
         if (opts?.validate) {
           try {
             await opts.validate();
           } catch {
-            // The saved session is gone (signed out, expired): set up again and replace it.
-            stateSnapshots.delete(name);
+            // The saved session is gone (signed out, expired): clear what the restore put in place
+            // (cookies, storage, passkeys), then set up again and replace the snapshot.
+            stateSnapshots.delete(key);
+            await openBlank(saved.origin, "about:blank");
+            await run(driver.evaluate(CLEAR_ORIGIN_STATE_SCRIPT)).catch(() => {});
+            if (driver.clearCookies) await run(driver.clearCookies()).catch(() => {});
+            if (driver.clearVirtualCredentials) {
+              await run(driver.clearVirtualCredentials()).catch(() => {});
+            }
             return create();
           }
         }

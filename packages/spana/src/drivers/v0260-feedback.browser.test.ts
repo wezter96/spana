@@ -130,3 +130,131 @@ describe("0.26 tap guard (2.38)", () => {
     bunExpect(outcomes.filter((o) => o !== "A")).toEqual([]);
   });
 });
+
+// An app that keeps sign-in state in a cookie and localStorage, and signs out on boot when the
+// stored profile is missing (2.42).
+const APP_PAGES = {
+  "/login": `<!doctype html><body><p id="before"></p><button data-testid="login">Sign in</button><script>
+    document.getElementById("before").textContent = document.cookie.includes("sid=") ? "had-session" : "no-session";
+    document.querySelector("[data-testid=login]").onclick = () => {
+      document.cookie = "sid=abc; path=/";
+      localStorage.setItem("profile", "ada");
+      location.href = new URLSearchParams(location.search).get("to") || "/app";
+    };
+  </script></body>`,
+  // The same app without the sign-out on boot.
+  "/app-keep": `<!doctype html><body><p data-testid="state"></p><script>
+    document.querySelector("[data-testid=state]").textContent =
+      document.cookie.includes("sid=abc") ? "signed in " + localStorage.getItem("profile") : "signed out";
+  </script></body>`,
+  "/app": `<!doctype html><body><p data-testid="state"></p><script>
+    if (!localStorage.getItem("profile")) document.cookie = "sid=; path=/; max-age=0";
+    document.querySelector("[data-testid=state]").textContent =
+      document.cookie.includes("sid=abc") ? "signed in " + localStorage.getItem("profile") : "signed out";
+  </script></body>`,
+} as Record<string, string>;
+
+describe("0.26 app.snapshot restore (2.42)", () => {
+  let server: http.Server;
+  let port = 0;
+  let appHits: string[] = [];
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      const path = new URL(req.url ?? "/", "http://x").pathname;
+      if (path === "/app") appHits.push(req.headers.cookie ?? "");
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(APP_PAGES[path] ?? "<p>none</p>");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    port = (server.address() as { port: number }).port;
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: browser.browserWsUrl,
+        useBrowserContexts: true,
+        freshContextPerFlow: true,
+      }),
+    );
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+    server?.close();
+  });
+
+  const exec = (f: ReturnType<typeof flow>, appId: string) =>
+    executeFlow(f, driver, {
+      appId,
+      platform: "web",
+      autoLaunch: false,
+      coordinatorConfig: {
+        parse: parseWebHierarchy,
+        platform: "web",
+        defaults: { timeout: 3_000 },
+      },
+      artifactConfig: {
+        outputDir: join(tmpdir(), `spana-026-snap-${process.pid}`),
+        captureOnFailure: false,
+      },
+    });
+  const signIn =
+    (base: string, app: any, expect: any, seen?: string[], to = "/app") =>
+    async () => {
+      await app.openLink(`${base}/login?to=${to}`);
+      seen?.push(await app.getText({ css: "#before" }));
+      await app.tap({ testID: "login" });
+      await expect({ testID: "state" }).toHaveText("signed in ada");
+    };
+
+  test("a restore boots the app once, with its storage", async () => {
+    const base = `http://127.0.0.1:${port}`;
+    const outcomes: string[] = [];
+    const first = flow("snap 1", { autoLaunch: false }, async ({ app, expect }) => {
+      outcomes.push(await app.snapshot("user", signIn(base, app, expect)));
+    });
+    const second = flow("snap 2", { autoLaunch: false }, async ({ app, expect }) => {
+      appHits = [];
+      outcomes.push(await app.snapshot("user", signIn(base, app, expect)));
+      await expect({ testID: "state" }).toHaveText("signed in ada");
+    });
+    bunExpect((await exec(first, base)).error?.message ?? "").toBe("");
+    bunExpect((await exec(second, base)).error?.message ?? "").toBe("");
+    bunExpect(outcomes).toEqual(["created", "restored"]);
+    // One load of the app page, already signed in (0.25 loaded it once without its storage).
+    bunExpect(appHits).toEqual(["sid=abc"]);
+  });
+
+  test("a failed validate clears the restored state before setup runs again", async () => {
+    const base = `http://127.0.0.1:${port}`;
+    const seen: string[] = [];
+    let outcome = "";
+    const again = flow("snap validate", { autoLaunch: false }, async ({ app, expect }) => {
+      // Created first, so the failing validate below restores a real session.
+      await app.snapshot("keep-user", signIn(base, app, expect, [], "/app-keep"));
+      outcome = await app.snapshot("keep-user", signIn(base, app, expect, seen, "/app-keep"), {
+        validate: async () => {
+          throw new Error("session revoked");
+        },
+      });
+    });
+    bunExpect((await exec(again, base)).error?.message ?? "").toBe("");
+    bunExpect([outcome, seen]).toEqual(["created", ["no-session"]]);
+  });
+
+  test("two base URLs keep separate snapshots of one name", async () => {
+    const w1 = `http://127.0.0.1:${port}`;
+    const w2 = `http://localhost:${port}`;
+    const outcomes: string[] = [];
+    const on = (base: string) =>
+      flow(`snap ${base}`, { autoLaunch: false }, async ({ app, expect }) => {
+        outcomes.push(await app.snapshot("worker-user", signIn(base, app, expect)));
+        bunExpect(await app.evaluate<string>("location.origin")).toBe(base);
+      });
+    bunExpect((await exec(on(w1), w1)).error?.message ?? "").toBe("");
+    bunExpect((await exec(on(w2), w2)).error?.message ?? "").toBe("");
+    bunExpect((await exec(on(w2), w2)).error?.message ?? "").toBe("");
+    bunExpect(outcomes).toEqual(["created", "created", "restored"]);
+  });
+});
