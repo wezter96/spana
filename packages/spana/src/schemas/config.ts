@@ -386,6 +386,8 @@ export interface ArtifactConfig {
   jsErrors?: boolean;
   har?: boolean;
   jsCoverage?: boolean;
+  /** With jsCoverage: record which app sources each flow ran, for `coverageImpactFilter` (`--record-impact`). */
+  recordImpact?: boolean;
   /** Video / screencast recording mode: "off" (default), "on", or "retain-on-failure". */
   video?: VideoRecordingMode;
   /** Embed interactive step-by-step visual playback timeline inside report.html (auto-enabled when video !== "off"). */
@@ -796,6 +798,7 @@ const artifactConfigSchema = z
     jsErrors: z.boolean().optional(),
     har: z.boolean().optional(),
     jsCoverage: z.boolean().optional(),
+    recordImpact: z.boolean().optional(),
     video: z.enum(["off", "on", "retain-on-failure"]).optional(),
     playback: z.boolean().optional(),
     trace: z.boolean().optional(),

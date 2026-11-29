@@ -1,17 +1,22 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import http from "node:http";
 import { Effect } from "effect";
 import {
   byCss,
   createPromiseApp,
   createPromiseExpect,
+  flow,
   makeLightweightCdpDriver,
   type RawDriverService,
 } from "../index.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
+import { executeFlow } from "../core/engine.js";
+import { selectImpactedFlows, type ImpactMap } from "../core/impact-map.js";
 import {
   defaultDaemonStateDir,
   getHealthyWarmDaemon,
@@ -296,5 +301,96 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
       };
     })`);
     bunExpect(rec).toBe("true,2030-01-02T00:00:00.000Z,true,1");
+  });
+});
+
+describe("0.22 coverage impact map (item 8)", () => {
+  let server: http.Server;
+  let base = "";
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  let outDir = "";
+  // Three app sources in one bundle; an inline source map says which line came from which.
+  const APP = [
+    'function login() { document.body.dataset.page = "login"; }',
+    'function cart() { document.body.dataset.page = "cart"; }',
+    'location.hash === "#cart" ? cart() : login();',
+  ].join("\n");
+  const MAP = {
+    version: 3,
+    sources: ["src/Login.ts", "src/Cart.ts", "src/main.ts"],
+    mappings: "AAAA;ACAA;ACAA",
+  };
+  const SCRIPT = `${APP}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(MAP)).toString("base64")}`;
+
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      if (req.url === "/app.js") {
+        res.writeHead(200, { "content-type": "text/javascript" });
+        return res.end(SCRIPT);
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        '<!doctype html><body><p data-testid="ok">ok</p><script src="/app.js"></script></body>',
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    outDir = mkdtempSync(join(tmpdir(), "spana-impact-"));
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: browser.browserWsUrl,
+        useBrowserContexts: true,
+        freshContextPerFlow: true,
+      }),
+    );
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+    server?.close();
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  });
+
+  test("a flow records only the app sources it ran, and the filter picks flows by them", async () => {
+    const recorded: Record<string, string[]> = {};
+    for (const [name, url] of [
+      ["login", base],
+      ["cart", `${base}/#cart`],
+    ] as const) {
+      const f = flow(`impact ${name}`, { autoLaunch: false }, async ({ app, expect }) => {
+        await app.openLink(url);
+        await expect({ testID: "ok" }).toBeVisible();
+      });
+      const res = await executeFlow(f, driver, {
+        appId: base,
+        platform: "web",
+        coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
+        artifactConfig: {
+          outputDir: outDir,
+          jsCoverage: true,
+          recordImpact: true,
+          captureOnFailure: false,
+        },
+      });
+      bunExpect(res.status).toBe("passed");
+      const att = res.attachments?.find((a) => a.name === "impact-sources");
+      recorded[`flows/${name}.flow.ts`] = JSON.parse(readFileSync(att!.path, "utf8")).files;
+    }
+    bunExpect(recorded["flows/login.flow.ts"]).toEqual(["src/Login.ts", "src/main.ts"]);
+    bunExpect(recorded["flows/cart.flow.ts"]).toEqual(["src/Cart.ts", "src/main.ts"]);
+
+    const map: ImpactMap = {
+      version: 1,
+      flows: Object.fromEntries(Object.entries(recorded).map(([k, files]) => [k, { files }])),
+    };
+    const flowsList = Object.keys(recorded);
+    bunExpect(selectImpactedFlows(map, flowsList, ["web/src/Cart.ts"]).flows).toEqual([
+      "flows/cart.flow.ts",
+    ]);
+    bunExpect(selectImpactedFlows(map, flowsList, ["src/main.ts"]).flows).toEqual(
+      flowsList.toSorted(),
+    );
   });
 });

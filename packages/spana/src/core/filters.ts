@@ -100,7 +100,7 @@ function normalizePath(p: string): string {
   return p.replaceAll("\\", "/").replace(/^\.\//, "");
 }
 
-function isConfigOrLockfile(filePath: string, configPath?: string): boolean {
+export function isConfigOrLockfile(filePath: string, configPath?: string): boolean {
   const norm = normalizePath(filePath);
   const name = basename(norm);
   if (DEFAULT_LOCKFILES.has(name)) return true;
@@ -777,7 +777,7 @@ function resolveLocalImport(fromFileAbs: string, specifier: string): string | nu
   return null;
 }
 
-function collectTransitiveImports(
+export function collectTransitiveImports(
   entryAbs: string,
   cwd: string,
   maxDepth: number,

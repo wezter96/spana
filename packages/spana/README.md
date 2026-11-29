@@ -487,6 +487,7 @@ Spana ships a few built-in workflows that are easy to miss from the minimal quic
 `spana` is built for coding agents and CI automation out of the box:
 
 - **`spana mcp`** starts a model-free stdio MCP server (`spana_session_start`, `spana_observe`, `spana_tap`, `spana_input_text`, `spana_assert_visible`, `spana_diagnostics`, `spana_screenshot`, `spana_export_flow`, etc.) that works with Claude Code, Codex, Cursor, and Antigravity across all 5 targets
+- **Coverage impact (`--record-impact` + `coverageImpactFilter()`):** a full run with `--record-impact` records which app source files each flow's code ran (precise JS coverage through source maps) into `.spana/impact-map.json`; with `filters: [coverageImpactFilter()]`, `spana test --changed-since origin/main` then runs only the flows whose recorded sources, flow file or helpers changed. A change no flow's map covers (backend, config, a lockfile) runs every flow
 - **CI Filters (`--changed-since <ref>`):** plug in `decisionFilter` with `createLogprobDecisionJudge()` (1-token calibrated logprobs with shared git-diff KV-cache prefix for OpenJev / JevK5 / Decider / Typesafe AI Jev) or `createOllamaDecisionJudge()`, plus deterministic `pathRuleFilter`
 - **Verified Replay Cache (`.spana/cache/`):** `ReplaySession` records actions only after real assertions pass and replays them deterministically with `--strict-cache` (0 LLM calls in CI)
 - **Structured CLI JSON:** `spana selectors`, `spana hierarchy`, `spana doctor`, and `spana validate` emit versioned JSON envelopes

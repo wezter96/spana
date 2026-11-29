@@ -1,0 +1,329 @@
+/**
+ * Change-based flow selection (`spana test --record-impact` / `--changed`).
+ *
+ * Recording: per flow, the app source files whose code ran (V8 precise coverage of each script,
+ * mapped through its source map), plus the flow file and the local files it imports. Selection:
+ * a flow runs when one of its files changed, or when it is not in the map yet. A changed file
+ * that no flow's map covers (backend code, config, a new module) runs every flow: the map cannot
+ * prove it is safe to skip anything then.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { collectTransitiveImports, isConfigOrLockfile, type TestFilter } from "./filters.js";
+
+export interface CoverageRange {
+  startOffset: number;
+  endOffset: number;
+  count: number;
+}
+export interface CoverageEntry {
+  url: string;
+  functions: Array<{ ranges: CoverageRange[] }>;
+}
+
+export interface ImpactMap {
+  version: 1;
+  /** Flow file (relative to the map's base dir) -> files that flow depends on. */
+  flows: Record<string, { files: string[] }>;
+}
+
+export interface SourceMapJson {
+  sources: string[];
+  sourceRoot?: string;
+  mappings: string;
+}
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_INDEX = new Map([...B64].map((c, i) => [c, i]));
+
+/** Decode source map `mappings` into, per generated line, `[generatedColumn, sourceIndex]` pairs. */
+export function decodeMappings(mappings: string): Array<Array<[number, number]>> {
+  const lines: Array<Array<[number, number]>> = [];
+  let sourceIndex = 0;
+  for (const line of mappings.split(";")) {
+    const out: Array<[number, number]> = [];
+    let column = 0;
+    for (const segment of line.split(",")) {
+      if (!segment) continue;
+      const fields: number[] = [];
+      let value = 0;
+      let shift = 0;
+      for (const ch of segment) {
+        const digit = B64_INDEX.get(ch);
+        if (digit === undefined) throw new Error(`Invalid source map mappings character "${ch}"`);
+        value += (digit & 31) << shift;
+        if (digit & 32) {
+          shift += 5;
+        } else {
+          fields.push(value & 1 ? -(value >>> 1) : value >>> 1);
+          value = 0;
+          shift = 0;
+        }
+      }
+      column += fields[0] ?? 0;
+      if (fields.length >= 4) {
+        sourceIndex += fields[1]!;
+        out.push([column, sourceIndex]);
+      }
+    }
+    lines.push(out);
+  }
+  return lines;
+}
+
+/**
+ * Source indices of a script whose generated code ran. V8's count at an offset is the count of
+ * the innermost range around it (a never-called function nested in a called one has count 0).
+ */
+export function executedSourceIndices(
+  scriptText: string,
+  coverage: CoverageEntry,
+  map: SourceMapJson,
+): Set<number> {
+  const ranges = coverage.functions
+    .flatMap((f) => f.ranges)
+    .toSorted((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
+  const lineStarts = [0];
+  for (let i = 0; i < scriptText.length; i++) {
+    if (scriptText.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  }
+  // Segments come in offset order and V8 ranges nest, so one sweep with a stack of the ranges
+  // around the current offset finds the innermost one (the stack top) in O(segments + ranges).
+  const stack: CoverageRange[] = [];
+  let next = 0;
+  const countAt = (offset: number): number => {
+    while (next < ranges.length && ranges[next]!.startOffset <= offset) stack.push(ranges[next++]!);
+    while (stack.length > 0 && stack[stack.length - 1]!.endOffset <= offset) stack.pop();
+    return stack.length > 0 ? stack[stack.length - 1]!.count : 0;
+  };
+  const executed = new Set<number>();
+  const lines = decodeMappings(map.mappings);
+  for (let line = 0; line < lines.length; line++) {
+    const start = lineStarts[line];
+    if (start === undefined) break;
+    for (const [column, sourceIndex] of lines[line]!) {
+      if (countAt(start + column) > 0) executed.add(sourceIndex);
+    }
+  }
+  return executed;
+}
+
+/** A source map `sources` entry as a path: bundler prefixes and query strings removed. */
+export function normalizeSourcePath(source: string, sourceRoot = ""): string {
+  let s = `${sourceRoot}${source}`;
+  s = s.replace(/^webpack:\/\/[^/]*\//, "").replace(/^[a-z]+:\/\/\/?/i, "");
+  s = s.replace(/[?#].*$/, "");
+  s = s.replace(/^(\.\.?\/)+/, "").replace(/^\/+/, "");
+  return s;
+}
+
+async function fetchText(url: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(url);
+    return res.ok ? await res.text() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The app source files a flow's coverage ran, through each script's source map. A script with
+ * no source map counts as its URL path ("url:/assets/app.js"), which no changed file matches,
+ * so a change there runs all flows.
+ */
+export async function executedSourceFiles(
+  entries: CoverageEntry[],
+  cache = new Map<string, Promise<{ text: string; map?: SourceMapJson } | undefined>>(),
+): Promise<string[]> {
+  const files = new Set<string>();
+  for (const entry of entries) {
+    if (!/^https?:/.test(entry.url)) continue;
+    if (!entry.functions.some((f) => f.ranges.some((r) => r.count > 0))) continue;
+    let pending = cache.get(entry.url);
+    if (!pending) {
+      pending = (async () => {
+        const text = await fetchText(entry.url);
+        if (text === undefined) return undefined;
+        const ref = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(text)?.[1];
+        if (!ref) return { text };
+        let json: string | undefined;
+        const inline = /^data:application\/json(?:;charset=[^;,]+)?;base64,(.*)$/.exec(ref);
+        if (inline) json = Buffer.from(inline[1]!, "base64").toString("utf8");
+        else json = await fetchText(new URL(ref, entry.url).toString());
+        try {
+          return { text, map: json ? (JSON.parse(json) as SourceMapJson) : undefined };
+        } catch {
+          return { text };
+        }
+      })();
+      cache.set(entry.url, pending);
+    }
+    const script = await pending;
+    if (!script) continue;
+    if (!script.map) {
+      files.add(`url:${new URL(entry.url).pathname}`);
+      continue;
+    }
+    for (const index of executedSourceIndices(script.text, entry, script.map)) {
+      const source = script.map.sources[index];
+      if (source && !/node_modules\//.test(source)) {
+        files.add(normalizeSourcePath(source, script.map.sourceRoot));
+      }
+    }
+  }
+  return [...files].toSorted();
+}
+
+/** Does a changed repo path refer to a recorded source path? Recorded paths are often shorter. */
+function samePath(changed: string, recorded: string): boolean {
+  return (
+    changed === recorded || changed.endsWith(`/${recorded}`) || recorded.endsWith(`/${changed}`)
+  );
+}
+
+export interface ImpactSelection {
+  /** Flow files to run; `undefined` = all of them. */
+  flows: string[] | undefined;
+  reason: string;
+}
+
+/**
+ * Which flows a change set needs. `flowFiles` and `changedFiles` are relative to `baseDir`
+ * (the repo root); changed files matching `ignore` (e.g. docs) never force a full run.
+ */
+export function selectImpactedFlows(
+  map: ImpactMap | undefined,
+  flowFiles: string[],
+  changedFiles: string[],
+  ignore: (path: string) => boolean = (p) => /\.(md|mdx|txt)$/i.test(p),
+): ImpactSelection {
+  if (!map) return { flows: undefined, reason: "no impact map yet: running all flows" };
+  const relevant = changedFiles.filter((f) => !ignore(f));
+  if (relevant.length === 0) return { flows: [], reason: "no relevant file changed" };
+  const covered = new Set<string>();
+  const selected = new Set<string>();
+  for (const flow of flowFiles) {
+    const entry = map.flows[flow];
+    if (!entry) {
+      selected.add(flow);
+      continue;
+    }
+    for (const changed of relevant) {
+      if (entry.files.some((f) => samePath(changed, f))) {
+        selected.add(flow);
+        covered.add(changed);
+      }
+    }
+  }
+  for (const changed of relevant) {
+    if (Object.values(map.flows).some((e) => e.files.some((f) => samePath(changed, f)))) {
+      covered.add(changed);
+    }
+  }
+  const uncovered = relevant.filter((f) => !covered.has(f));
+  if (uncovered.length > 0) {
+    return {
+      flows: undefined,
+      reason: `no flow's map covers ${uncovered.slice(0, 3).join(", ")}${uncovered.length > 3 ? ` (+${uncovered.length - 3} more)` : ""}: running all flows`,
+    };
+  }
+  return {
+    flows: [...selected].toSorted(),
+    reason: `${selected.size} of ${flowFiles.length} flows touch the ${relevant.length} changed file(s)`,
+  };
+}
+
+export const DEFAULT_IMPACT_MAP_FILE = ".spana/impact-map.json";
+
+export function readImpactMap(path: string): ImpactMap | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as ImpactMap;
+    return parsed?.version === 1 && parsed.flows ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface CoverageImpactFilterOptions {
+  /** Map written by `spana test --record-impact`. Default: `.spana/impact-map.json`. */
+  mapFile?: string;
+  /** Changed files that never force a run (default: Markdown and text files). */
+  ignore?: (path: string) => boolean;
+}
+
+/**
+ * `--changed-since` filter: keeps the flows whose recorded app sources (from
+ * `--record-impact`), flow file or imported helpers changed, and flows not in the map yet.
+ * Runs everything when a changed file is in no flow's map, or config / a lockfile changed.
+ */
+export function coverageImpactFilter(options: CoverageImpactFilterOptions = {}): TestFilter {
+  return {
+    name: "coverage-impact",
+    filter(flows, context) {
+      const { changes, cwd, configPath } = context;
+      if (changes.files.some((f) => isConfigOrLockfile(f, configPath))) {
+        return { exclude: {}, note: "config or lockfile changed — running all flows" };
+      }
+      const recorded = readImpactMap(resolve(cwd, options.mapFile ?? DEFAULT_IMPACT_MAP_FILE));
+      const fileCache = new Map<string, string[]>();
+      const merged: ImpactMap | undefined = recorded && {
+        version: 1,
+        flows: Object.fromEntries(
+          flows
+            .filter((c) => recorded.flows[c.file])
+            .map((c) => {
+              const imports = collectTransitiveImports(resolve(cwd, c.file), cwd, 12, fileCache);
+              return [c.file, { files: [...recorded.flows[c.file]!.files, c.file, ...imports] }];
+            }),
+        ),
+      };
+      const selection = selectImpactedFlows(
+        merged,
+        [...new Set(flows.map((c) => c.file))],
+        changes.files,
+        options.ignore,
+      );
+      if (!selection.flows) return { exclude: {}, note: selection.reason };
+      const keep = new Set(selection.flows);
+      const exclude: Record<string, string> = {};
+      for (const c of flows) {
+        if (!keep.has(c.file)) exclude[c.id] = "its recorded app sources did not change";
+      }
+      return { exclude, note: selection.reason };
+    },
+  };
+}
+
+/**
+ * Merge a run's `impact-sources` attachments into the map (flows of this run are replaced, the
+ * others kept). Only passed flows count: a failed flow may not have reached all of its code.
+ */
+export function mergeImpactMap(
+  results: Array<{
+    name: string;
+    status: string;
+    attachments?: Array<{ name: string; path: string }>;
+  }>,
+  sourcePathsByFlowName: Map<string, string>,
+  cwd: string,
+  mapFile = DEFAULT_IMPACT_MAP_FILE,
+): string {
+  const mapPath = resolve(cwd, mapFile);
+  const map: ImpactMap = readImpactMap(mapPath) ?? { version: 1, flows: {} };
+  const fresh = new Map<string, Set<string>>();
+  for (const r of results) {
+    const source = sourcePathsByFlowName.get(r.name);
+    const att = r.attachments?.find((a) => a.name === "impact-sources");
+    if (!source || !att || r.status !== "passed") continue;
+    const rel = relative(cwd, resolve(cwd, source)).split("\\").join("/");
+    const files = (JSON.parse(readFileSync(att.path, "utf8")) as { files: string[] }).files;
+    const set = fresh.get(rel) ?? new Set<string>();
+    for (const f of files) set.add(f);
+    fresh.set(rel, set);
+  }
+  for (const [flow, files] of fresh) map.flows[flow] = { files: [...files].toSorted() };
+  mkdirSync(dirname(mapPath), { recursive: true });
+  writeFileSync(mapPath, `${JSON.stringify(map, null, 2)}\n`, "utf8");
+  return mapPath;
+}

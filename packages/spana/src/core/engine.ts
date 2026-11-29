@@ -25,6 +25,10 @@ import { join } from "node:path";
 import { createFailureBundle, writeFailureBundle } from "../report/failure-bundle.js";
 import { SessionManager, createSessions } from "./session-manager.js";
 import { getFlowSkip } from "./runner.js";
+import { executedSourceFiles, type CoverageEntry } from "./impact-map.js";
+
+// Scripts and source maps fetched for --record-impact, shared by the flows of this process.
+const impactScriptCache: Parameters<typeof executedSourceFiles>[1] = new Map();
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
 import {
   buildPlaybackTraceFromSteps,
@@ -271,9 +275,21 @@ export async function executeFlow(
     collectingCoverage = false;
     try {
       const entries = await Effect.runPromise(driver.stopJSCoverage());
-      const path = join(flowArtifactDir(artifactConfig, flow.name, platform), "js-coverage.json");
+      const dir = flowArtifactDir(artifactConfig, flow.name, platform);
+      const path = join(dir, "js-coverage.json");
       writeFileSync(path, JSON.stringify(entries), "utf8");
       attachments.push({ name: "js-coverage", contentType: "application/json", path });
+      if (artifactConfig.recordImpact) {
+        // Mapped now, while the app server that serves the scripts and source maps is up.
+        const files = await executedSourceFiles(entries as CoverageEntry[], impactScriptCache);
+        const impactPath = join(dir, "impact-sources.json");
+        writeFileSync(impactPath, JSON.stringify({ files }), "utf8");
+        attachments.push({
+          name: "impact-sources",
+          contentType: "application/json",
+          path: impactPath,
+        });
+      }
     } catch (error) {
       if (status === "passed") throw error;
       console.warn(

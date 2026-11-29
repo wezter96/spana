@@ -335,6 +335,11 @@ export {
   type AppliedFilterReport,
   type ApplyFiltersResult,
 } from "./core/filters.js";
+export {
+  coverageImpactFilter,
+  type CoverageImpactFilterOptions,
+  type ImpactMap,
+} from "./core/impact-map.js";
 
 // Composable lazy fixtures, API setup client & per-persona auth cache
 export {

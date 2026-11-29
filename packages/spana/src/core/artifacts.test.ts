@@ -64,6 +64,7 @@ describe("artifacts", () => {
       jsErrors: true,
       har: true,
       jsCoverage: false,
+      recordImpact: false,
       video: "off",
       playback: false,
       trace: false,

@@ -110,6 +110,8 @@ export interface TestCommandOptions {
   watch?: boolean;
   updateBaselines?: boolean;
   jsCoverage?: boolean;
+  /** Record each flow's executed app sources into `.spana/impact-map.json` (implies jsCoverage). */
+  recordImpact?: boolean;
   /** Run web browser in headed mode (overrides `execution.web.headless`). */
   headed?: boolean;
   /** Enable Playwright-style interactive `trace.json` + `trace-viewer.html` generation. */
@@ -727,6 +729,9 @@ async function resolveExecutionContext(
     config.artifacts.outputDir = resolveFromConfig(config.artifacts.outputDir);
   }
   if (opts.jsCoverage) config.artifacts = { ...config.artifacts, jsCoverage: true };
+  if (opts.recordImpact) {
+    config.artifacts = { ...config.artifacts, jsCoverage: true, recordImpact: true };
+  }
   if (opts.trace) config.artifacts = { ...config.artifacts, trace: true };
 
   // CLI --browser / --headed override and per-process warm daemon isolation scope
@@ -1392,6 +1397,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                       ? ["--retries", String(scopedOpts.retries)]
                       : []),
                     ...(scopedOpts.jsCoverage ? ["--js-coverage"] : []),
+                    ...(scopedOpts.recordImpact ? ["--record-impact"] : []),
                     ...(scopedOpts.trace ? ["--trace"] : []),
                     ...(scopedOpts.headed ? ["--headed"] : []),
                     ...(scopedOpts.bail !== undefined ? ["--bail", String(scopedOpts.bail)] : []),
@@ -2197,6 +2203,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                 ...(opts.changedSince ? ["--changed-since", opts.changedSince] : []),
                 ...(opts.retries !== undefined ? ["--retries", String(opts.retries)] : []),
                 ...(opts.jsCoverage ? ["--js-coverage"] : []),
+                ...(opts.recordImpact ? ["--record-impact"] : []),
                 ...(opts.trace ? ["--trace"] : []),
                 ...(opts.headed ? ["--headed"] : []),
                 ...(opts.bail !== undefined ? ["--bail", String(opts.bail)] : []),
@@ -2632,6 +2639,19 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       console.log(
         `Warning: Failed to update last run state at ${iterationStatePath}: ${error instanceof Error ? error.message : error}`,
       );
+    }
+
+    // Worker processes record; the parent, which has every result, writes the map once.
+    if (opts.recordImpact && !process.env.SPANA_WORKER_PROCESS) {
+      try {
+        const { mergeImpactMap } = await import("../core/impact-map.js");
+        const mapPath = mergeImpactMap(result.results, sourcePathsByFlowName, process.cwd());
+        console.log(`Impact map updated: ${mapPath}`);
+      } catch (error) {
+        console.log(
+          `Warning: Failed to update the impact map: ${error instanceof Error ? error.message : error}`,
+        );
+      }
     }
 
     if (resolvedWriteTimingsFile) {

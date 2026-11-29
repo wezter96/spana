@@ -87,6 +87,7 @@ if (command === "test") {
   let watch = false;
   let updateBaselines = false;
   let jsCoverage = false;
+  let recordImpact = false;
   let headed = false;
   let trace = false;
   let projects: string[] | undefined;
@@ -183,6 +184,8 @@ if (command === "test") {
       updateBaselines = true;
     } else if (arg === "--js-coverage") {
       jsCoverage = true;
+    } else if (arg === "--record-impact") {
+      recordImpact = true;
     } else if (arg === "--headed") {
       headed = true;
     } else if (arg === "--trace") {
@@ -233,6 +236,7 @@ if (command === "test") {
     watch,
     updateBaselines,
     jsCoverage,
+    recordImpact,
     headed,
     trace,
     projects,
@@ -884,6 +888,9 @@ if (command === "test") {
   );
   console.log("  --browser <name>           Web browser target: chromium|firefox|webkit");
   console.log("  --js-coverage              Save JavaScript coverage for Chromium web flows");
+  console.log(
+    "  --record-impact            Record which app sources each flow runs (.spana/impact-map.json) for coverageImpactFilter",
+  );
   console.log("  --devices <id1>,<id2>      Select specific devices for parallel execution");
   console.log("  --verbose                  Dump detailed failure diagnostics and hierarchy");
   console.log(

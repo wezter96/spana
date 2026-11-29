@@ -17,6 +17,8 @@ export interface ResolvedArtifactConfig {
   jsErrors: boolean;
   har: boolean;
   jsCoverage: boolean;
+  /** Also map each flow's coverage to the app sources it ran (`--record-impact`). */
+  recordImpact: boolean;
   video: "off" | "on" | "retain-on-failure";
   playback: boolean;
   trace: boolean;
@@ -34,6 +36,7 @@ export const DEFAULT_ARTIFACT_CONFIG: ResolvedArtifactConfig = {
   jsErrors: true,
   har: true,
   jsCoverage: false,
+  recordImpact: false,
   video: "off",
   playback: false,
   trace: false,
