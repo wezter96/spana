@@ -119,7 +119,7 @@ describe("resolveChromiumBinary", () => {
     });
     resolveChromiumBinary({}, warn);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("npx playwright install chromium-headless-shell");
+    expect(warnings[0]).toContain("npx spana install headless-shell");
   });
 
   test('chromiumBinary: "headless-shell" errors instead of falling back', () => {

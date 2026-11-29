@@ -312,6 +312,31 @@ if (command === "test") {
     spawn(opener, openArgs, { detached: true, stdio: "ignore" }).unref();
   }
   process.exit(0);
+} else if (command === "install") {
+  // spana install [headless-shell|chrome|all]: Chrome for Testing builds, no Playwright needed.
+  const which = args[1] ?? "all";
+  const kinds = which === "all" ? (["headless-shell", "chrome"] as const) : ([which] as const);
+  if (!kinds.every((k) => k === "headless-shell" || k === "chrome")) {
+    console.log(`Unknown browser "${which}". Use: spana install [headless-shell|chrome|all]`);
+    process.exit(1);
+  }
+  const { installBrowser } = await import("../drivers/browser-install.js");
+  try {
+    for (const kind of kinds) {
+      const r = await installBrowser(kind as "headless-shell" | "chrome", {
+        log: (m) => console.log(m),
+      });
+      console.log(
+        r.alreadyInstalled
+          ? `${kind} ${r.version} is already installed: ${r.executablePath}`
+          : `${kind} ready: ${r.executablePath}`,
+      );
+    }
+    process.exit(0);
+  } catch (error) {
+    console.log(`spana install failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 } else if (command === "cache") {
   const sub = args[1] ?? "inspect";
   let cacheDir = ".spana/cache";
@@ -852,6 +877,9 @@ if (command === "test") {
   console.log("  spana validate [path]          Validate flow files without device connection");
   console.log("  spana validate-config [path]   Validate spana.config.ts without running flows");
   console.log("  spana doctor                   Check environment readiness before running tests");
+  console.log(
+    "  spana install [headless-shell|chrome|all]  Download Chrome for Testing builds (no Playwright needed)",
+  );
   console.log("  spana studio                   Launch Spana Studio UI");
   console.log("  spana init                     Initialize a new spana project");
   console.log("  spana init-flow <name>         Generate a starter .flow.ts file");

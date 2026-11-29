@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { WebGpuMode } from "./wasm-utils.js";
+import { findSpanaInstalledBrowser } from "./browser-install.js";
 
 /**
  * Which Chromium binary spana launches for local Chromium runs:
@@ -28,7 +29,7 @@ export type ChromiumBinaryResolution =
   | { kind: "headless-shell"; executablePath: string }
   | { kind: "chrome"; executablePath?: string; reason: string };
 
-const INSTALL_HINT = "npx playwright install chromium-headless-shell";
+const INSTALL_HINT = "npx spana install headless-shell";
 
 function playwrightCacheRoots(): string[] {
   const roots: string[] = [];
@@ -110,11 +111,16 @@ export function findPlaywrightCachedHeadlessShell(): string | undefined {
   );
 }
 
-/** `SPANA_HEADLESS_SHELL_PATH`, then Playwright's browser cache. */
+/** `SPANA_HEADLESS_SHELL_PATH`, then spana's browser cache (`spana install`), then Playwright's. */
 export function findHeadlessShellExecutable(): string | undefined {
   const fromEnv = process.env["SPANA_HEADLESS_SHELL_PATH"];
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  return findPlaywrightCachedHeadlessShell();
+  return findSpanaInstalledBrowser("headless-shell") ?? findPlaywrightCachedHeadlessShell();
+}
+
+/** Full Chrome for Testing: spana's browser cache (`spana install chrome`), then Playwright's. */
+export function findCachedChrome(): string | undefined {
+  return findSpanaInstalledBrowser("chrome") ?? findPlaywrightCachedChromium();
 }
 
 /** True for a `chrome-headless-shell` (or legacy `headless_shell`) binary path. */
@@ -166,7 +172,7 @@ export function resolveChromiumBinary(
   if (choice === "chrome") {
     return {
       kind: "chrome",
-      executablePath: findPlaywrightCachedChromium(),
+      executablePath: findCachedChrome(),
       reason: 'chromiumBinary: "chrome"',
     };
   }
@@ -180,13 +186,13 @@ export function resolveChromiumBinary(
         `execution.web.chromiumBinary is "headless-shell", but ${ineligible} needs full Chrome. Set chromiumBinary to "auto" or "chrome".`,
       );
     }
-    return { kind: "chrome", executablePath: findPlaywrightCachedChromium(), reason: ineligible };
+    return { kind: "chrome", executablePath: findCachedChrome(), reason: ineligible };
   }
   const shell = findHeadlessShellExecutable();
   if (shell) return { kind: "headless-shell", executablePath: shell };
   if (choice === "headless-shell") {
     throw new Error(
-      `chrome-headless-shell not found (looked at SPANA_HEADLESS_SHELL_PATH and Playwright's browser cache). Install it with \`${INSTALL_HINT}\`, or set execution.web.chromiumBinary to "chrome".`,
+      `chrome-headless-shell not found (looked at SPANA_HEADLESS_SHELL_PATH, spana's browser cache and Playwright's). Install it with \`${INSTALL_HINT}\`, or set execution.web.chromiumBinary to "chrome".`,
     );
   }
   if (!warnedMissingShell) {
@@ -197,7 +203,7 @@ export function resolveChromiumBinary(
   }
   return {
     kind: "chrome",
-    executablePath: findPlaywrightCachedChromium(),
+    executablePath: findCachedChrome(),
     reason: "chrome-headless-shell not installed",
   };
 }

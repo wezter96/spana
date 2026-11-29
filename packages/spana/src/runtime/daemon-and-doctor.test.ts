@@ -97,6 +97,25 @@ describe("Warm daemon manager & prebuilt WDA xctestrun", () => {
 });
 
 describe("spana doctor web-first checks & matrix", () => {
+  test("web passes with a Chromium and no Playwright, and names spana install when both are missing", async () => {
+    const web = async (chromium: string | undefined) =>
+      (
+        await collectDoctorReport({
+          platforms: ["web"],
+          probes: {
+            checkPlaywright: async () => ({ available: false, hasElectron: false }),
+            findChromium: async () => chromium,
+          },
+        })
+      ).checks.find((c) => c.name === "web");
+    const ok = await web("/opt/chrome-headless-shell");
+    expect(ok?.status).toBe("ok");
+    expect(ok?.message).toContain("Direct CDP");
+    const missing = await web(undefined);
+    expect(missing?.status).toBe("fail");
+    expect(missing?.fix).toContain("npx spana install headless-shell");
+  });
+
   test("detects Wi-Fi-only iPhone, missing iproxy, WebView inspectability, and warm daemon ports", async () => {
     const report = await collectDoctorReport({
       platforms: ["web", "android", "ios", "electron", "electrobun"],
@@ -124,6 +143,7 @@ describe("spana doctor web-first checks & matrix", () => {
         readCapacitorConfig: () =>
           `export default { android: { webContentsDebuggingEnabled: true } };`,
         checkPlaywright: async () => ({ available: true, hasElectron: true }),
+        findChromium: async () => "/opt/chrome",
         probeHttp: async () => true,
         hostOs: "darwin",
         cwd: "/tmp",

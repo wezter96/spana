@@ -5552,6 +5552,31 @@ export function makeLightweightCdpDriver(
           catch: (e) => new DriverError({ message: `CDP setViewport failed: ${e}` }),
         }),
 
+      // Same rule as the Playwright driver: swap width and height when they disagree with the asked orientation.
+      setOrientation: (orientation) =>
+        Effect.tryPromise({
+          try: async () => {
+            if (
+              (orientation === "portrait" && width > height) ||
+              (orientation === "landscape" && height > width)
+            ) {
+              [width, height] = [height, width];
+              hasDeviceMetricsDirty = true;
+              await cdpChannel.sendCommand("Emulation.setDeviceMetricsOverride", {
+                width,
+                height,
+                deviceScaleFactor: currentDeviceScaleFactor,
+                mobile: currentMobile,
+                screenOrientation:
+                  orientation === "portrait"
+                    ? { type: "portraitPrimary", angle: 0 }
+                    : { type: "landscapePrimary", angle: 90 },
+              });
+            }
+          },
+          catch: (e) => new DriverError({ message: `CDP setOrientation failed: ${e}` }),
+        }),
+
       setEmulation: (emulationOpts: BrowserEmulationOptions) =>
         Effect.tryPromise({
           try: async () => {

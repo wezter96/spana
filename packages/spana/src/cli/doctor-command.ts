@@ -51,6 +51,8 @@ export interface DoctorProbes {
   listWarmDaemons: () => WarmDaemonRecord[];
   readCapacitorConfig: (cwd: string) => string | null;
   checkPlaywright: () => Promise<{ available: boolean; hasElectron: boolean }>;
+  /** The Chromium a headless Direct CDP launch would spawn, or undefined when none is installed. */
+  findChromium: () => Promise<string | undefined>;
   probeHttp: (url: string) => Promise<boolean>;
   hostOs: HostOS;
   cwd: string;
@@ -167,6 +169,11 @@ async function buildDefaultProbes(): Promise<DoctorProbes> {
         return { available: false, hasElectron: false };
       }
     },
+    findChromium: async () => {
+      const { resolveDirectCdpExecutable } = await import("../drivers/cdp-browser.js");
+      const exe = await resolveDirectCdpExecutable({ headless: true });
+      return existsSync(exe) ? exe : undefined;
+    },
     probeHttp: defaultProbeHttp,
     hostOs:
       process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin",
@@ -245,14 +252,23 @@ export async function collectDoctorReport(
   for (const platform of targetPlatforms) {
     if (platform === "web") {
       const pw = await probes.checkPlaywright();
-      if (pw.available) {
+      const chromium = await probes.findChromium();
+      if (chromium) {
+        checks.push({
+          name: "web",
+          status: "ok",
+          message: pw.available
+            ? `Chromium found (${chromium}); Playwright available`
+            : `Chromium found (${chromium}) for the Direct CDP engine; Playwright not installed (needed only for engine "playwright", Firefox and WebKit)`,
+        });
+      } else if (pw.available) {
         checks.push({ name: "web", status: "ok", message: "Playwright available" });
       } else {
         checks.push({
           name: "web",
           status: "fail",
-          message: "Playwright not installed",
-          fix: "Install playwright-core and browsers (`npx playwright install`).",
+          message: "No Chromium found",
+          fix: "Run `npx spana install headless-shell` (or set execution.web.executablePath).",
         });
         allGood = false;
       }

@@ -199,7 +199,7 @@ export interface WebExecutionConfig {
    * Chromium binary for local runs when `executablePath`/`channel` are not set. Default `"auto"`
    * (since 0.24): `chrome-headless-shell` for headless runs (faster start and navigation), full
    * Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a warning when
-   * the shell is not installed (`npx playwright install chromium-headless-shell`). `"chrome"` pins
+   * the shell is not installed (`npx spana install headless-shell`). `"chrome"` pins
    * full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH`
    * points at a shell binary outside Playwright's cache.
    */
