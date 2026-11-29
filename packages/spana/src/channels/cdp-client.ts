@@ -435,6 +435,19 @@ function buildEvalStartProbe(name: string, token: string): string {
   return `(() => { const f = globalThis[${n}]; const sweep = (w) => { try { delete w[${n}]; for (let i = 0; i < w.frames.length; i++) sweep(w.frames[i]); } catch {} }; sweep(globalThis); if (typeof f === "function") f(${JSON.stringify(token)}); })();\n`;
 }
 
+/**
+ * After an action wait in an out-of-process frame, wait 2 frames there so its compositor has the
+ * hit-test region before the click (8652226). The in-frame stability wait already waited frames,
+ * so this only matters when it was off (stableFrames: 0, force): ~33 ms per framed tap saved.
+ */
+function needsCompositorSync(opts?: {
+  forAction?: boolean;
+  stableFrames?: number;
+  force?: boolean;
+}) {
+  return Boolean(opts?.forAction) && (opts?.stableFrames === 0 || Boolean(opts?.force));
+}
+
 /** The main frame waits alone at least this long before an out-of-process iframe may answer (2.39). */
 const MAIN_FRAME_FIRST_MS = 1000;
 
@@ -715,6 +728,7 @@ export class CdpDomChannel implements DomChannel {
   /** Register an attached cross-origin iframe (OOPIF) flattened CDP session. */
   addChildSession(sessionId: string, meta?: { targetId?: string; url?: string }): void {
     this.childSessions.set(sessionId, { sessionId, ...meta });
+    this.frameLayoutChangedAt = Date.now();
   }
 
   /** Update cached URL metadata for an OOPIF child session when `Target.targetInfoChanged` fires. */
@@ -1828,14 +1842,22 @@ export class CdpDomChannel implements DomChannel {
       // once more before an iframe may answer.
       const settled = await this.mainFrameSettled(0);
       const remaining = Math.max(10, deadline - Date.now());
-      let res = await runMain(Math.min(remaining, settled ? 100 : MAIN_FRAME_FIRST_MS));
+      const slice = Math.min(remaining, settled ? 100 : MAIN_FRAME_FIRST_MS);
+      const sliceStarted = Date.now();
+      let res = await runMain(slice);
       if (done(res) || Date.now() >= deadline) return res;
+      // Answered before the slice ended: the main frame has the target, just not as asked
+      // (an unfillable field the caller types into). Final unless an iframe holds it.
+      const early = Date.now() - sliceStarted < slice - 50;
       if (!settled && (await this.mainFrameSettled(start + totalMs / 2 - Date.now()))) {
         res = await runMain(Math.min(Math.max(10, deadline - Date.now()), 100));
         if (done(res) || Date.now() >= deadline) return res;
       }
       const holder = await this.childSessionHolding(selector);
-      if (!holder) continue;
+      if (!holder) {
+        if (early) return res;
+        continue;
+      }
       // The iframe gets a slice too: a main page that renders later still gets the next look.
       res = await runChild(
         holder,
@@ -1846,9 +1868,37 @@ export class CdpDomChannel implements DomChannel {
   }
 
   /**
+   * The main frame in 1 s slices while no out-of-process frame is attached; once one attaches
+   * (a cross-site iframe is often attached only after the page loaded), `mainFrameFirst` takes
+   * over for the rest. Without this, a wait that started before the iframe attached never looked
+   * into it (an un-framed tap or check of an iframe element timed out).
+   */
+  private async mainThenFrames<T>(
+    selector: Selector,
+    totalMs: number,
+    runMain: (ms: number) => Promise<T>,
+    done: (res: T) => boolean,
+    runChild: (child: CdpChildSessionInfo, ms: number) => Promise<T>,
+  ): Promise<T> {
+    const deadline = Date.now() + totalMs;
+    for (;;) {
+      const remaining = Math.max(10, deadline - Date.now());
+      if (this.childSessions.size > 0) {
+        return this.mainFrameFirst(selector, remaining, runMain, done, runChild);
+      }
+      const slice = Math.min(remaining, MAIN_FRAME_FIRST_MS);
+      const started = Date.now();
+      const res = await runMain(slice);
+      // An answer before the slice ended is final (e.g. a fill target that is present but not
+      // fillable, which the caller then types into); only "still nothing" waits on.
+      if (done(res) || Date.now() >= deadline || Date.now() - started < slice - 50) return res;
+    }
+  }
+
+  /**
    * Whether the main frame has settled: load done, no DOM mutation for 500 ms (a persistent
    * observer in the page keeps the time of the last one) and, when the host tracks the network,
-   * none of its own requests in flight. Waits up to `maxMs` for that (0 = just look). A timer
+   * none of its own requests in flight (open streams excepted). Waits up to `maxMs` for that (0 = just look). A timer
    * that renders later is not seen.
    */
   private async mainFrameSettled(maxMs: number): Promise<boolean> {
@@ -1876,7 +1926,12 @@ export class CdpDomChannel implements DomChannel {
     ).catch(() => true);
     // Only the main frame's own requests: an iframe's traffic does not hold the main page back.
     const mainPrefix = `${this.activeSessionId ?? ""}:`;
-    const mainBusy = () => [...this.inflightRequests.keys()].some((k) => k.startsWith(mainPrefix));
+    // An open EventSource / WebSocket never "finishes": counting it made every such check on a
+    // page with a live push channel wait out half its timeout.
+    const mainBusy = () =>
+      [...this.inflightRequests.keys()].some(
+        (k) => k.startsWith(mainPrefix) && !this.openStreams.has(k),
+      );
     const deadline = Date.now() + wait;
     while (this.hostNetworkTracking && mainBusy()) {
       if (Date.now() >= deadline) return false;
@@ -2007,6 +2062,7 @@ export class CdpDomChannel implements DomChannel {
     if (!frameAction || matches.length === 0) return matches;
     if (await this.clickPointsOnScreen(matches)) return matches;
     await this.scrollIntoView(selector).catch(ignoreBestEffortFailure);
+    this.frameLayoutChangedAt = Date.now();
     const again = await this.waitForSelectorOnceRaw(selector, {
       ...opts,
       timeoutMs: Math.min(opts?.timeoutMs ?? 5000, 1000),
@@ -2017,9 +2073,23 @@ export class CdpDomChannel implements DomChannel {
   private async revealFrameElement(selector: Selector): Promise<void> {
     const frameSel = (selector as { frame?: Selector }).frame;
     if (!frameSel) return;
-    await this.evaluateOnSession(undefined, buildDomRevealScript(frameSel)).catch(
-      ignoreBestEffortFailure,
-    );
+    const scrolled = await this.evaluateOnSession<boolean>(
+      undefined,
+      buildDomRevealScript(frameSel),
+    ).catch(() => false);
+    if (scrolled) this.frameLayoutChangedAt = Date.now();
+  }
+
+  /** When spana last scrolled a frame into view or an out-of-process frame attached. */
+  private frameLayoutChangedAt = 0;
+
+  /**
+   * Whether to wait for the frame's compositor before a framed click: only when the stability
+   * wait was off, or the frame just moved or attached (its hit-test region may still be stale).
+   */
+  private compositorSyncNeeded(opts?: DomWaitForSelectorOptions): boolean {
+    if (!opts?.forAction) return false;
+    return needsCompositorSync(opts) || Date.now() - this.frameLayoutChangedAt < 1000;
   }
 
   private async clickPointsOnScreen(matches: DomElementMatch[]): Promise<boolean> {
@@ -2042,14 +2112,29 @@ export class CdpDomChannel implements DomChannel {
     const fallback = () => buildDomWaitForSelectorScript(selector, opts);
     const explicitFrame = this.hasExplicitFrame(selector);
     if (this.childSessions.size === 0 && !explicitFrame) {
-      const result = await this.invokeDom<DomElementMatch[]>(
-        undefined,
-        "waitForSelector",
-        [selector, opts ?? {}],
-        fallback,
-        rpcTimeout,
-      );
-      return Array.isArray(result) ? result : [];
+      // 1 s slices in the main frame until an out-of-process frame attaches (see mainThenFrames);
+      // an answer that came early without a match (failFastWhenIdle) stands.
+      const deadline = Date.now() + (opts?.timeoutMs ?? 5000);
+      for (;;) {
+        const slice = Math.min(Math.max(10, deadline - Date.now()), MAIN_FRAME_FIRST_MS);
+        const sliceOpts = { ...opts, timeoutMs: slice };
+        const started = Date.now();
+        const result = await this.invokeDom<DomElementMatch[]>(
+          undefined,
+          "waitForSelector",
+          [selector, sliceOpts],
+          () => buildDomWaitForSelectorScript(selector, sliceOpts),
+          Math.max(slice + 5000, this.timeoutMs),
+        );
+        const hits = Array.isArray(result) ? result : [];
+        if (hits.length > 0 || Date.now() >= deadline || Date.now() - started < slice - 50) {
+          return hits;
+        }
+        if (this.childSessions.size > 0) {
+          opts = { ...opts, timeoutMs: Math.max(10, deadline - Date.now()) };
+          break;
+        }
+      }
     }
 
     // Fast immediate check on main frame first, then attached OOPIF / in-process frames
@@ -2081,7 +2166,7 @@ export class CdpDomChannel implements DomChannel {
           rpcTimeout,
         ).catch(() => []);
         return Array.isArray(res) && res.length > 0
-          ? this.applyChildOffset(res, child, Boolean(opts?.forAction))
+          ? this.applyChildOffset(res, child, this.compositorSyncNeeded(opts))
           : [];
       }),
       ...inProcessFrames.map(async (frame) => {
@@ -2134,7 +2219,7 @@ export class CdpDomChannel implements DomChannel {
                   .then(async (res) => {
                     if (Array.isArray(res) && res.length > 0) {
                       finishPoller(
-                        await this.applyChildOffset(res, child, Boolean(opts?.forAction)),
+                        await this.applyChildOffset(res, child, this.compositorSyncNeeded(opts)),
                       );
                     }
                   })
@@ -2353,8 +2438,8 @@ export class CdpDomChannel implements DomChannel {
     // A negated check (not.*, toHaveCount(0)) is answered by the main frame alone: an iframe
     // that still shows the element must not fail it (2.39).
     const negated = Boolean(opts?.negate) || (opts?.kind === "count" && opts.expectedCount === 0);
-    if (this.childSessions.size > 0 && !negated) {
-      return this.mainFrameFirst<DomWaitForMatchResult>(
+    if (!negated) {
+      return this.mainThenFrames<DomWaitForMatchResult>(
         selector,
         timeoutMs,
         (ms) => {
@@ -2435,9 +2520,26 @@ export class CdpDomChannel implements DomChannel {
         }
         return false;
       }
+      // An out-of-process frame: the main page's fill script cannot see into it and used to wait
+      // out the whole timeout before the frame was tried (every fill after the first: 5 s).
+      const holders =
+        this.childSessions.size > 0 ? await this.resolveMatchingChildSessions(selector) : [];
+      for (const child of holders) {
+        const ok = Boolean(
+          await this.invokeDom<boolean>(
+            child.sessionId,
+            "fill",
+            [innerSel, value, opts ?? {}],
+            childFallback,
+            rpcTimeout,
+          ).catch(() => false),
+        );
+        if (ok) return true;
+      }
+      if (holders.length > 0) return false;
     }
-    if (this.childSessions.size > 0 && !explicitFrame) {
-      return this.mainFrameFirst<boolean>(
+    if (!explicitFrame) {
+      return this.mainThenFrames<boolean>(
         selector,
         opts?.timeoutMs ?? 5000,
         async (ms) => {
