@@ -31,7 +31,10 @@
     "studio": "bun run --cwd packages/spana dist/cli.js studio",
     "test:e2e:framework-app": "bun run --cwd packages/spana test:e2e:framework-app",
     "publish:spana": "cd packages/spana && bun run build && npm publish --access public",
-    "check": "bun run lint && oxfmt --write"
+    "check": "bun run lint && oxfmt --write",
+    "canary": "bun scripts/canary/run.ts",
+    "canary:verify": "bun scripts/canary/verify.ts",
+    "release:tag": "bun scripts/release-tag.ts"
   },
   "dependencies": {
     "@spana/env": "workspace:*",

@@ -15,8 +15,22 @@ permissions:
   contents: read
 
 jobs:
+  # Nothing is built or published unless the client canary passed for exactly these sources:
+  # release/canary/v<version>.json, signed on the canary host (see RELEASING.md).
+  canary-gate:
+    name: Client canary passed for these sources
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Verify the signed canary result
+        run: bun scripts/canary/verify.ts --rev=HEAD
+
   build-native:
     name: Build Rust native (${{ matrix.platform_arch }})
+    needs: canary-gate
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

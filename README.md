@@ -664,6 +664,12 @@ See [ARCHITECTURE.md](https://github.com/wezter96/spana/blob/main/ARCHITECTURE.m
 
 ---
 
+## Releasing
+
+Releases are gated on a client canary: the packed candidate runs a fixed subset of real client
+suites (Bolagy, wez-outreach Studio, lingo, wez) and only a signed passing result for the exact
+sources lets `bun run release:tag` and `release.yml` tag and publish. See [RELEASING.md](RELEASING.md).
+
 ## License
 
 Apache-2.0
