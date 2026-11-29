@@ -144,9 +144,17 @@ export async function installBrowser(
   const key = kind === "chrome" ? "chrome" : "chrome-headless-shell";
   const url = stable?.downloads[key]?.find((d) => d.platform === plat)?.url;
   if (!stable || !url) throw new Error(`Chrome for Testing lists no Stable ${key} for ${plat}`);
-  // Only Google's download host is trusted for the archive.
-  if (!url.startsWith("https://storage.googleapis.com/")) {
+  // Only Google's Chrome for Testing bucket is trusted for the archive (the list has no checksums).
+  const parsed = new URL(url);
+  if (
+    parsed.origin !== "https://storage.googleapis.com" ||
+    !parsed.pathname.startsWith("/chrome-for-testing-public/")
+  ) {
     throw new Error(`Unexpected Chrome for Testing download host: ${url}`);
+  }
+  // The version becomes a folder name that is deleted and replaced, so it must be plain numbers.
+  if (!/^\d+(\.\d+){0,3}$/.test(stable.version)) {
+    throw new Error(`Unexpected Chrome for Testing version: ${stable.version}`);
   }
 
   const root = spanaBrowsersDir();

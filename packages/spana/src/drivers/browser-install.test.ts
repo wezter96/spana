@@ -81,7 +81,7 @@ describe.skipIf(!plat)("spana browser cache", () => {
   test("does not download a version that is already installed", async () => {
     const exe = fakeInstall("headless-shell", "200.0.1.2");
     const urls: string[] = [];
-    const list = versionList("https://storage.googleapis.com/x.zip");
+    const list = versionList("https://storage.googleapis.com/chrome-for-testing-public/x.zip");
     const fetchFn = (async (u: string) => {
       urls.push(String(u));
       return new Response(JSON.stringify(list));
@@ -103,6 +103,23 @@ describe.skipIf(!plat)("spana browser cache", () => {
       (e: unknown) => String(e),
     );
     expect(err).toContain("Unexpected Chrome for Testing download host");
+  });
+
+  test("refuses other paths on the Google host and a version that is not numbers", async () => {
+    const fail = (body: unknown) =>
+      installBrowser("headless-shell", { fetchFn: fetchJson(body) }).then(
+        () => "",
+        (e: unknown) => String(e),
+      );
+    expect(await fail(versionList("https://storage.googleapis.com/other-bucket/x.zip"))).toContain(
+      "Unexpected Chrome for Testing download host",
+    );
+    const bad = versionList("https://storage.googleapis.com/chrome-for-testing-public/x.zip");
+    expect(
+      await fail({
+        channels: { Stable: { ...bad.channels.Stable, version: "../../etc" } },
+      }),
+    ).toContain("Unexpected Chrome for Testing version");
   });
 
   test("fails clearly when the list has no build for this platform", async () => {
