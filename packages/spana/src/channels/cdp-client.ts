@@ -962,6 +962,22 @@ export class CdpDomChannel implements DomChannel {
     return this.waitForEventCancellable<T>(method, timeoutMs, predicate).promise;
   }
 
+  private deviceMetrics = new Map<string, Record<string, unknown>>();
+
+  /**
+   * Re-send a page's last viewport override. An out-of-process iframe that attaches after the
+   * override routes input by stale data: on Linux a click below y=600 (the headless screen) went
+   * to the parent's <iframe> element instead of into the frame (1.32). Re-sending fixes it.
+   */
+  async reapplyDeviceMetrics(sessionId: string | undefined): Promise<void> {
+    const params = this.deviceMetrics.get(sessionId ?? this.activeSessionId ?? "");
+    if (params) {
+      await this.sendCommand("Emulation.setDeviceMetricsOverride", params, sessionId).catch(
+        ignoreBestEffortFailure,
+      );
+    }
+  }
+
   async sendCommand<T = any>(
     method: string,
     params: Record<string, unknown> = {},
@@ -977,6 +993,9 @@ export class CdpDomChannel implements DomChannel {
     const ws = this.ws!;
     const id = this.nextId++;
     const resolvedSessionId = sessionId === undefined ? this.activeSessionId : sessionId;
+    if (method === "Emulation.setDeviceMetricsOverride") {
+      this.deviceMetrics.set(resolvedSessionId ?? "", params);
+    }
     const effectiveTimeout = timeoutMs ?? this.timeoutMs;
 
     return new Promise<T>((resolve, reject) => {

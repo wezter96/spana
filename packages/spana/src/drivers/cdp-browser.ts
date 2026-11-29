@@ -1859,7 +1859,7 @@ export function makeLightweightCdpDriver(
     // cross-origin iframe (OOPIF) child targets, and Web Workers.
     // IMPORTANT: Never call Target.detachFromTarget on foreign contexts' pages — detaching
     // triggers Chromium's WebAuthnHandler::Disable() and wipes the foreign context's passkey (2.14, 1.26).
-    cdpChannel.onEvent("Target.attachedToTarget", (params) => {
+    cdpChannel.onEvent("Target.attachedToTarget", (params, parentSessionId) => {
       const targetInfo = params?.targetInfo;
       const childSid = params?.sessionId;
       const waiting = Boolean(params?.waitingForDebugger);
@@ -1938,6 +1938,7 @@ export function makeLightweightCdpDriver(
               .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
               .catch(() => {});
           }
+          await cdpChannel.reapplyDeviceMetrics(parentSessionId);
         })();
       } else if (waiting && typeof childSid === "string") {
         void cdpChannel

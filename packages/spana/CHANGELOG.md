@@ -16,7 +16,9 @@ fold) was already fixed: the 0.20 test for it passes.
   frame action spana now scrolls an iframe that is fully off-screen into view, checks the target's
   click point against the top viewport, scrolls the target into view when it is outside, and fails
   when it stays outside. `frame(...).focus()` focuses inside cross-origin frames too, and fails
-  instead of tapping a guessed point. `frame(...).expect(...).toBeFocused()` reads the frame's own
+  instead of tapping a guessed point. When an out-of-process iframe attaches, spana re-sends the
+  page's viewport override: Chrome routed input by stale data, and on Linux a click below
+  y = 600 went to the parent's `<iframe>` element instead of into the frame. `frame(...).expect(...).toBeFocused()` reads the frame's own
   `activeElement` (and follows open shadow roots).
 - **A tap whose release lands on content inserted during the press is retried (2.38).** When the
   page inserts content above the target between the press and the release (a late banner), the
