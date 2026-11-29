@@ -165,3 +165,35 @@ describe("0.22 Direct CDP by default (item 3)", () => {
     );
   });
 });
+
+describe("0.22 no page dump after a DOM miss on web (item 4)", () => {
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  beforeAll(async () => {
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
+    );
+    await Effect.runPromise(driver.launchApp("data:text/html,<button>Save</button>"));
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+  });
+
+  test("a check for a missing element does not dump the page", async () => {
+    let dumps = 0;
+    const counting: RawDriverService = {
+      ...driver,
+      dumpHierarchy: () => {
+        dumps++;
+        return driver.dumpHierarchy();
+      },
+    };
+    const cfg = { parse: parseWebHierarchy, platform: "web" as const, defaults: { timeout: 500 } };
+    const app = createPromiseApp(counting, "", cfg, undefined, { platform: "web" });
+    bunExpect(await app.isVisible({ testID: "missing" })).toBe(false);
+    bunExpect(await app.isVisible({ text: "Save" })).toBe(true);
+    bunExpect(dumps).toBe(0);
+  });
+});

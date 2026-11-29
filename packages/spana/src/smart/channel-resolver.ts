@@ -238,6 +238,8 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
       domChannel !== undefined &&
       (isTestIDSelector(selector) || isComposableDomSelector(selector) || domChannel.isConnected());
 
+    // Set when the DOM query ran without error (an empty answer is a real "no match").
+    let domQueryAnswered = false;
     if (canTryDom) {
       const domMatches = yield* Effect.tryPromise({
         try: async () => {
@@ -254,7 +256,9 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
               return [];
             }
           }
-          return await domChannel.query(selector as Selector);
+          const res = await domChannel.query(selector as Selector);
+          domQueryAnswered = true;
+          return res;
         },
         catch: (err) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -351,6 +355,10 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
         };
       }
     }
+
+    // On the web the "native" tree is a dump of the same DOM: after a DOM query that answered
+    // "no match" it cannot find more, and the dump costs ~50 ms on a 9k-node page.
+    if (domQueryAnswered && options.platform === "web") return undefined;
 
     // Step 3: Query the native accessibility tree (handles system sheets,
     // SFSafariViewController, ASWebAuthenticationSession, Chrome Custom Tabs,
