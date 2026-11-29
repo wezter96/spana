@@ -1601,25 +1601,37 @@ export class CdpDomChannel implements DomChannel {
   /**
    * The attached OOPIF session that holds `selector` right now, when the main frame has no match.
    * Lets a waiting call go straight to that frame instead of first waiting out its whole timeout
-   * in the main frame, which cannot see into a cross-origin iframe.
+   * in the main frame, which cannot see into a cross-origin iframe. The probes are short and run
+   * side by side: a frame that is reloading or already gone counts as not holding it, and the
+   * caller's usual main-frame-first path runs.
    */
   private async childSessionHolding(selector: Selector): Promise<CdpChildSessionInfo | undefined> {
     if (this.childSessions.size === 0 || this.hasExplicitFrame(selector)) return undefined;
-    const inMain = await this.invokeDom<DomElementMatch[]>(undefined, "query", [selector], () =>
-      buildDomQueryScript(selector),
-    ).catch(() => []);
-    if (Array.isArray(inMain) && inMain.length > 0) return undefined;
+    const probeMs = 300;
     const innerSel = this.stripFrameFromSelector(selector);
-    for (const child of await this.resolveMatchingChildSessions(selector)) {
-      const inChild = await this.invokeDom<DomElementMatch[]>(
-        child.sessionId,
-        "query",
-        [innerSel],
-        () => buildDomQueryScript(innerSel),
-      ).catch(() => []);
-      if (Array.isArray(inChild) && inChild.length > 0) return child;
-    }
-    return undefined;
+    const probe = (sessionId: string | undefined, sel: Selector) =>
+      new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), probeMs);
+        void this.invokeDom<DomElementMatch[]>(
+          sessionId,
+          "query",
+          [sel],
+          () => buildDomQueryScript(sel),
+          probeMs,
+        )
+          .then(
+            (hits) => resolve(Array.isArray(hits) && hits.length > 0),
+            () => resolve(false),
+          )
+          .finally(() => clearTimeout(timer));
+      });
+    const children = await this.resolveMatchingChildSessions(selector);
+    const [inMain, ...inChildren] = await Promise.all([
+      probe(undefined, selector),
+      ...children.map((child) => probe(child.sessionId, innerSel)),
+    ]);
+    if (inMain) return undefined;
+    return children.find((_, i) => inChildren[i]);
   }
 
   async query(selector: Selector): Promise<DomElementMatch[]> {
