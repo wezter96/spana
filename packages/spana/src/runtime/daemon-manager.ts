@@ -168,6 +168,10 @@ function killPidTree(pid: number | undefined): void {
 
 export function loadDaemonRegistry(stateFile = defaultDaemonStatePath()): DaemonRegistryFile {
   const merged: Record<string, WarmDaemonRecord> = {};
+  // The default registry is trusted only inside the private per-user dir.
+  if (dirname(stateFile) === defaultDaemonStateDir() && !ensurePrivateStateDir()) {
+    return { version: 1, daemons: merged };
+  }
   if (existsSync(stateFile)) {
     try {
       const raw = readFileSync(stateFile, "utf-8");
