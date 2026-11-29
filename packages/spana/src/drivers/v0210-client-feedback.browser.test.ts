@@ -419,6 +419,8 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
   test("app.evaluate leaves no page-visible global behind (3.35)", async () => {
     const { app } = makeAppAndExpect();
     await app.openLink(`http://a.localhost:${port}/globals`);
+    // openLink returns at DOMContentLoaded; the probes below need the iframes' documents.
+    await app.waitForLoadState("load");
     for (let i = 0; i < 5; i++) await app.evaluate("1 + 1");
     // Concurrent calls each get their own probe.
     bunExpect(await Promise.all([app.evaluate("1"), app.evaluate("2"), app.evaluate("3")])).toEqual(
