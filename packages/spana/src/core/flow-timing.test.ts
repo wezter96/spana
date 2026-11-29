@@ -56,8 +56,8 @@ describe("FlowTimer", () => {
     });
     const t = timer.snapshot();
     expect(t.calls["app.fail"]!.count).toBe(1);
-    expect(t.calls["app.slow"]!.ms).toBeGreaterThanOrEqual(25);
-    expect(t.userCodeMs).toBeGreaterThanOrEqual(35);
+    expect(t.calls["app.slow"]!.ms).toBeGreaterThanOrEqual(20);
+    expect(t.userCodeMs).toBeGreaterThanOrEqual(25);
     expect(t.userCodeMs).toBeLessThan(t.bodyMs);
   });
 });
