@@ -63,6 +63,16 @@ let n=0;document.getElementById("inc").addEventListener("click",()=>{fetch("/api
 <iframe id="ed" src="http://localhost:${hostPort}/editor-frame" style="width:600px;height:300px"></iframe>
 <script>let s=0;document.getElementById("save").addEventListener("click",()=>{document.getElementById("saved").textContent=String(++s)});</script>`,
       );
+    } else if (url.pathname === "/sibling") {
+      // The 0.22 report's editor setup: an iframe from a sibling origin of the same site
+      // (host.app.localhost -> frame.app.localhost), kept in the page's process by Chrome.
+      const hostPort = (req.headers.host ?? "").split(":")[1];
+      html = page(
+        "Sibling",
+        `<h1 id="title">Editor</h1><button id="save">Save</button><output id="saved">0</output>
+<iframe id="ed" src="http://frame.app.localhost:${hostPort}/editor-frame" style="width:600px;height:300px"></iframe>
+<script>let s=0;document.getElementById("save").addEventListener("click",()=>{document.getElementById("saved").textContent=String(++s)});</script>`,
+      );
     } else if (url.pathname === "/editor-frame") {
       html = page(
         "Frame",

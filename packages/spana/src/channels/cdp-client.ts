@@ -1222,23 +1222,37 @@ export class CdpDomChannel implements DomChannel {
     return this.evaluateOnSession<T>(undefined, script, ...args);
   }
 
+  /** Each out-of-process frame's offset at its last framed action, to see whether it moved. */
+  private childOffsets = new Map<string, string>();
+
+  /**
+   * `sync`: wait 2 animation frames inside the OOPIF so its compositor has the hit-test region
+   * before the click — always (`true`), or only when the frame moved since its last framed action
+   * or is new (`"if-moved"`: the page scrolled it, spana revealed it, it just attached).
+   */
   private async applyChildOffset(
     matches: DomElementMatch[],
     child: CdpChildSessionInfo,
-    waitCompositor = false,
+    sync: boolean | "if-moved" = false,
   ): Promise<DomElementMatch[]> {
-    if (waitCompositor && matches.length > 0) {
-      // Wait 2 animation frames inside the OOPIF so its renderer commits its
-      // compositor surface & Viz hit-test region before dispatching mouse events.
-      await this.evaluateOnSessionWithTimeout(
-        child.sessionId,
-        "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
-        1000,
-      ).catch(() => {});
+    const resolve = () =>
+      this.frameOffsetResolver
+        ? this.frameOffsetResolver(child).catch(() => ({ x: 0, y: 0, scaleX: 1, scaleY: 1 }))
+        : Promise.resolve({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
+    let offset = await resolve();
+    if (sync && matches.length > 0) {
+      const key = `${offset.x},${offset.y},${offset.scaleX ?? 1},${offset.scaleY ?? 1}`;
+      const moved = this.childOffsets.get(child.sessionId) !== key;
+      this.childOffsets.set(child.sessionId, key);
+      if (sync === true || moved) {
+        await this.evaluateOnSessionWithTimeout(
+          child.sessionId,
+          "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
+          1000,
+        ).catch(() => {});
+        offset = await resolve();
+      }
     }
-    const offset = this.frameOffsetResolver
-      ? await this.frameOffsetResolver(child).catch(() => ({ x: 0, y: 0, scaleX: 1, scaleY: 1 }))
-      : { x: 0, y: 0, scaleX: 1, scaleY: 1 };
     return this.applyFrameOffset(matches, offset);
   }
 
@@ -2087,9 +2101,11 @@ export class CdpDomChannel implements DomChannel {
    * Whether to wait for the frame's compositor before a framed click: only when the stability
    * wait was off, or the frame just moved or attached (its hit-test region may still be stale).
    */
-  private compositorSyncNeeded(opts?: DomWaitForSelectorOptions): boolean {
+  private compositorSyncNeeded(opts?: DomWaitForSelectorOptions): boolean | "if-moved" {
     if (!opts?.forAction) return false;
-    return needsCompositorSync(opts) || Date.now() - this.frameLayoutChangedAt < 1000;
+    return needsCompositorSync(opts) || Date.now() - this.frameLayoutChangedAt < 1000
+      ? true
+      : "if-moved";
   }
 
   private async clickPointsOnScreen(matches: DomElementMatch[]): Promise<boolean> {
@@ -2115,8 +2131,12 @@ export class CdpDomChannel implements DomChannel {
       // 1 s slices in the main frame until an out-of-process frame attaches (see mainThenFrames);
       // an answer that came early without a match (failFastWhenIdle) stands.
       const deadline = Date.now() + (opts?.timeoutMs ?? 5000);
+      // A fail-fast wait needs its idle window inside one slice, or the idle timer restarts.
+      const sliceMs = opts?.failFastWhenIdle
+        ? Math.max(MAIN_FRAME_FIRST_MS, 2 * (opts.idleQuietMs ?? 250) + 250)
+        : MAIN_FRAME_FIRST_MS;
       for (;;) {
-        const slice = Math.min(Math.max(10, deadline - Date.now()), MAIN_FRAME_FIRST_MS);
+        const slice = Math.min(Math.max(10, deadline - Date.now()), sliceMs);
         const sliceOpts = { ...opts, timeoutMs: slice };
         const started = Date.now();
         const result = await this.invokeDom<DomElementMatch[]>(
@@ -2450,10 +2470,7 @@ export class CdpDomChannel implements DomChannel {
             [selector, sliceOpts],
             () => buildDomWaitForMatchScript(selector, sliceOpts),
             Math.max(ms + 5000, this.timeoutMs),
-          ).then(
-            (r) => (r && typeof r === "object" ? r : { matched: false }),
-            () => ({ matched: false }),
-          );
+          ).then((r) => (r && typeof r === "object" ? r : { matched: false }));
         },
         (r) => r.matched,
         (child, ms) => {

@@ -2355,9 +2355,16 @@ export function buildDomWaitForSelectorScript(
         var cleanup = function() {
           win.removeEventListener("pointerdown", onEvt, true);
           win.removeEventListener("mousedown", onEvt, true);
+          win.removeEventListener("mousedown", onPressDone, false);
           win.removeEventListener("mouseup", onMouseUp, true);
           win.removeEventListener("click", onEvt, true);
           if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
+        };
+        // Bubble phase on the window: runs after the page's own press handlers. Still attached
+        // then means the press did not replace the target (2.38 replica rule).
+        var attachedAfterPress = null;
+        var onPressDone = function(e) {
+          if (e.isTrusted) attachedAfterPress = el.isConnected;
         };
         var onMouseUp = function(e) {
           if (!e.isTrusted) return;
@@ -2371,7 +2378,7 @@ export function buildDomWaitForSelectorScript(
               e.preventDefault();
               window.__spanaTapMissed = true;
             }
-          } else if (!el.isConnected && !window.__spanaTapMissed) {
+          } else if (!el.isConnected && attachedAfterPress === true && !window.__spanaTapMissed) {
             // Detached at release: removed by the press itself is an activation, but replaced by a
             // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
             // text) exists, and the click reaches neither node (2.38).
@@ -2406,6 +2413,7 @@ export function buildDomWaitForSelectorScript(
         };
         win.addEventListener("pointerdown", onEvt, true);
         win.addEventListener("mousedown", onEvt, true);
+        win.addEventListener("mousedown", onPressDone, false);
         win.addEventListener("mouseup", onMouseUp, true);
         win.addEventListener("click", onEvt, true);
         window.__spanaTapGuardCleanup = cleanup;
@@ -3224,9 +3232,16 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
         var cleanup = function() {
           win.removeEventListener("pointerdown", onEvt, true);
           win.removeEventListener("mousedown", onEvt, true);
+          win.removeEventListener("mousedown", onPressDone, false);
           win.removeEventListener("mouseup", onMouseUp, true);
           win.removeEventListener("click", onEvt, true);
           if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
+        };
+        // Bubble phase on the window: runs after the page's own press handlers. Still attached
+        // then means the press did not replace the target (2.38 replica rule).
+        var attachedAfterPress = null;
+        var onPressDone = function(e) {
+          if (e.isTrusted) attachedAfterPress = el.isConnected;
         };
         var onMouseUp = function(e) {
           if (!e.isTrusted) return;
@@ -3240,7 +3255,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
               e.preventDefault();
               window.__spanaTapMissed = true;
             }
-          } else if (!el.isConnected && !window.__spanaTapMissed) {
+          } else if (!el.isConnected && attachedAfterPress === true && !window.__spanaTapMissed) {
             // Detached at release: removed by the press itself is an activation, but replaced by a
             // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
             // text) exists, and the click reaches neither node (2.38).
@@ -3275,6 +3290,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
         };
         win.addEventListener("pointerdown", onEvt, true);
         win.addEventListener("mousedown", onEvt, true);
+        win.addEventListener("mousedown", onPressDone, false);
         win.addEventListener("mouseup", onMouseUp, true);
         win.addEventListener("click", onEvt, true);
         window.__spanaTapGuardCleanup = cleanup;
@@ -4011,9 +4027,16 @@ export function buildDomArmTapGuardBySelectorScript(selector: Selector): string 
       var cleanup = function() {
         win.removeEventListener("pointerdown", onEvt, true);
         win.removeEventListener("mousedown", onEvt, true);
+        win.removeEventListener("mousedown", onPressDone, false);
         win.removeEventListener("mouseup", onMouseUp, true);
         win.removeEventListener("click", onEvt, true);
         if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
+      };
+      // Bubble phase on the window: runs after the page's own press handlers. Still attached
+      // then means the press did not replace the target (2.38 replica rule).
+      var attachedAfterPress = null;
+      var onPressDone = function(e) {
+        if (e.isTrusted) attachedAfterPress = el.isConnected;
       };
       var onMouseUp = function(e) {
         if (!e.isTrusted) return;
@@ -4027,7 +4050,7 @@ export function buildDomArmTapGuardBySelectorScript(selector: Selector): string 
             e.preventDefault();
             window.__spanaTapMissed = true;
           }
-        } else if (!el.isConnected && !window.__spanaTapMissed) {
+        } else if (!el.isConnected && attachedAfterPress === true && !window.__spanaTapMissed) {
           // Detached at release: removed by the press itself is an activation, but replaced by a
           // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
           // text) exists, and the click reaches neither node (2.38).
@@ -4062,6 +4085,7 @@ export function buildDomArmTapGuardBySelectorScript(selector: Selector): string 
       };
       win.addEventListener("pointerdown", onEvt, true);
       win.addEventListener("mousedown", onEvt, true);
+      win.addEventListener("mousedown", onPressDone, false);
       win.addEventListener("mouseup", onMouseUp, true);
       win.addEventListener("click", onEvt, true);
       window.__spanaTapGuardCleanup = cleanup;

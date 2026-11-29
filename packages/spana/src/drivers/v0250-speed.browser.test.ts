@@ -24,7 +24,8 @@ const PAGES: Record<string, () => string> = {
     let replaced = false;
     const wire = (b) => {
       b.addEventListener("click", () => window.hits++);
-      b.addEventListener("mousedown", () => {
+      // The re-render lands after the press, as the release starts (a list update, not the press).
+      b.addEventListener("pointerup", () => {
         if (replaced) return;
         replaced = true;
         const fresh = document.createElement("button");
@@ -36,6 +37,18 @@ const PAGES: Record<string, () => string> = {
       });
     };
     wire(document.querySelector("[data-testid=dismiss]"));
+  </script></body>`,
+  // A multi-select option that toggles on mousedown and re-renders itself (an equal new node).
+  "/toggle-option": () => `<!doctype html><body><ul id="opts"></ul><script>
+    window.toggles = 0;
+    const render = () => {
+      const li = document.createElement("li");
+      li.setAttribute("role", "option");
+      li.textContent = "Red";
+      li.addEventListener("mousedown", () => { window.toggles++; render(); });
+      document.getElementById("opts").replaceChildren(li);
+    };
+    render();
   </script></body>`,
   // An editor with a cross-site iframe (127.0.0.1 page, localhost frame) and, on /editor-sse, a
   // live server-sent event stream on the main page.
@@ -110,6 +123,17 @@ describe("0.25 speed and frame fixes", () => {
     });
     bunExpect((await run(f)).error?.message ?? "").toBe("");
     bunExpect(hits).toBe(1);
+  });
+
+  test("an option that toggles on press and re-renders itself is toggled once (2.38)", async () => {
+    let toggles = -1;
+    const f = flow("toggle", { autoLaunch: false }, async ({ app }) => {
+      await app.openLink(`${base}/toggle-option`);
+      await app.tap({ role: "option", name: "Red" });
+      toggles = await app.evaluate<number>("window.toggles");
+    });
+    bunExpect((await run(f)).error?.message ?? "").toBe("");
+    bunExpect(toggles).toBe(1);
   });
 
   test("framed fills into a cross-site iframe stay fast after the first (was 5 s each)", async () => {

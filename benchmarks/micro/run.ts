@@ -37,6 +37,8 @@ const SCENARIOS: Scenario[] = [
   { name: "fresh16", flows: "par", web: { freshContextPerFlow: true } },
   // An editor page with a cross-site iframe: framed fills/taps/checks and main-page checks.
   { name: "frames", flows: "frames", web: { freshContextPerFlow: true } },
+  // The same editor with a sibling-origin (same-site, in-process) iframe.
+  { name: "sibling", flows: "sibling", web: { freshContextPerFlow: true } },
   // Role + name and text lookups on a large styled page.
   { name: "roles", flows: "roles" },
 ].filter(
