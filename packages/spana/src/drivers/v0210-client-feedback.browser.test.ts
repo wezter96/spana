@@ -384,11 +384,15 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
     await app.evaluate("new Promise((r) => setTimeout(r, 1200))");
     await app.tap(byCss("#go"));
     await expect({ testID: "title" }).toHaveText("Main title");
-    await app.tap(byCss("#go"));
+    // Route change: the main view empties and renders again 500 ms after the tap. One tap only:
+    // each tap starts its own re-render timer, and a second one replaced the filled input.
     await app.evaluate(`document.getElementById("main").innerHTML = ""`);
     await app.tap(byCss("#go"));
     await app.fill({ testID: "name" }, "typed");
     bunExpect(await app.evaluate<string>(`document.querySelector("input").value`)).toBe("typed");
+    // The cross-site iframe with the same test id was not used.
+    const inner = app.frame(byCss("iframe"));
+    bunExpect(await inner.evaluate<string>(`document.querySelector("input").value`)).toBe("");
   });
 
   test("app.evaluate leaves no page-visible global behind (3.35)", async () => {
