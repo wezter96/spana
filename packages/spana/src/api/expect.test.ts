@@ -355,6 +355,7 @@ describe("promise expect", () => {
         baselinesDir: join(dir, "baselines"),
         threshold: 0,
         maxDiffPixelRatio: 1,
+        missingBaseline: "write",
       },
     );
 

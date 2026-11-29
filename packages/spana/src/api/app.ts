@@ -593,6 +593,7 @@ export interface PromiseAppOptions<R extends string = string> {
     threshold?: number;
     maxDiffPixelRatio?: number;
     baselinesDir?: string;
+    missingBaseline?: "write" | "fail";
   };
 }
 

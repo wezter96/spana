@@ -1234,6 +1234,9 @@ export function makeLightweightCdpDriver(
 
     const useInjectedRuntime = options.useInjectedRuntime ?? !options.createWebSocket;
     cdpChannel.enableInjectedRuntime(useInjectedRuntime);
+    // Network.enable runs on every page and frame session (attach batch below), so the channel
+    // can tell when the network is quiet without wrapping fetch/XHR in the page.
+    cdpChannel.enableHostNetworkTracking();
 
     const buildAcceptLanguage = (locale: string | undefined): string | undefined => {
       if (!locale) return undefined;
@@ -4522,19 +4525,7 @@ export function makeLightweightCdpDriver(
               typeof fn === "string"
                 ? fn
                 : `(${fn.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")})`;
-            try {
-              return (await cdpChannel.evaluateOnce(expr)) as any;
-            } catch (firstErr) {
-              const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-              // If Chrome threw an immediate protocol error because the new document's execution
-              // context wasn't ready yet during a navigation, retry once on the fresh context.
-              // (Hung promises aborted by `contextDestroyedPromise` throw `Execution context was destroyed (...)` and are NOT retried.)
-              if (/Cannot find context with specified id/i.test(msg)) {
-                await new Promise((r) => setTimeout(r, 60));
-                return (await cdpChannel.evaluateOnce(expr)) as any;
-              }
-              throw firstErr;
-            }
+            return (await cdpChannel.evaluateOnce(expr)) as any;
           },
           catch: (e) => new DriverError({ message: `CDP evaluate failed: ${e}` }),
         }),

@@ -823,7 +823,8 @@ if (command === "test") {
       // try next relative path (src/cli vs dist)
     }
   }
-  console.log(`spana v${version}`);
+  const { buildInfo } = await import("../build-info.js");
+  console.log(`spana v${version}${buildInfo.gitSha ? ` (${buildInfo.gitSha.slice(0, 12)})` : ""}`);
 } else {
   console.log(
     "spana — One test. Every screen. TypeScript E2E testing for Web, iOS, Android, Electron & Electrobun",

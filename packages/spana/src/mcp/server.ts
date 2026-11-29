@@ -504,12 +504,11 @@ export class SpanaMcpServer {
           const shotName = String(args["name"] ?? "screen");
           const png = await session.screenshot();
           const optsObj: Record<string, unknown> = {};
-          if (typeof args["mode"] === "string") optsObj["mode"] = args["mode"];
           if (typeof args["maxDiffPixelRatio"] === "number") {
             optsObj["maxDiffPixelRatio"] = args["maxDiffPixelRatio"];
           }
           const optsArg = Object.keys(optsObj).length > 0 ? `, ${JSON.stringify(optsObj)}` : "";
-          const codeLine = `await expect.screen().toMatchScreenshot(${JSON.stringify(shotName)}${optsArg});`;
+          const codeLine = `await expect.toMatchScreenshot(${JSON.stringify(shotName)}${optsArg});`;
           this.recordedLines.push(codeLine);
           return {
             content: [

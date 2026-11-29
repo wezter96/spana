@@ -7,7 +7,7 @@ import type {
 import type { WebServerConfig } from "../runtime/web-server.js";
 import type { ProjectConfig } from "../core/projects.js";
 import type { AgentProviderConfig } from "../api/agent-fixture.js";
-import { z, type ZodError } from "zod";
+import { z } from "zod";
 
 export type {
   DeviceStateConfig,
@@ -276,7 +276,11 @@ export interface WebExecutionConfig {
   launchTimeout?: number;
   /** Timeout in ms for `app.evaluate()` / CDP `Runtime.evaluate` calls (default: 10000). */
   evaluateTimeout?: number;
-  /** Timeout in ms for page navigations (`openLink`, `launchApp`, `reload`, `back`, `forward`). Defaults to `defaults.waitTimeout` or 30000ms. */
+  /**
+   * Timeout in ms for page navigations (`openLink`, `launchApp`, `reload`, `back`, `forward`,
+   * `waitForLoadState`). Default: 30000, independent of `defaults.waitTimeout` (element waits)
+   * and `evaluateTimeout`. A navigation that does not reach its load state in time throws.
+   */
   navigationTimeout?: number;
 }
 
@@ -400,6 +404,10 @@ export interface ProvConfig {
     electrobun?: ElectrobunAppConfig;
   };
   defaults?: {
+    /**
+     * Element waits, actions and `expect` matchers (default 5000). Page navigations use
+     * `execution.web.navigationTimeout` (default 30000) instead.
+     */
     waitTimeout?: number;
     pollInterval?: number;
     settleTimeout?: number;
@@ -426,8 +434,15 @@ export interface ProvConfig {
     tapMode?: TapMode;
     /** Pin device locale across targets so system UI sheet labels stay deterministic. */
     locale?: string;
-    /** Fail web element waits early when the page is idle & readyState === "complete" instead of waiting full waitTimeout. */
+    /**
+     * Fail web element waits early when the page is idle & readyState === "complete" instead of
+     * waiting the full waitTimeout. Idle means no DOM mutation, animation or network activity
+     * (on Direct CDP: requests, EventSource messages and WebSocket frames) for `idleQuietMs`.
+     * UI shown by a timer that fires later than `idleQuietMs` is not waited for.
+     */
     failFastWhenIdle?: boolean;
+    /** Quiet window in ms for `failFastWhenIdle`. Default: 250. */
+    idleQuietMs?: number;
     /** Consecutive stable animation frames required before pointer actions on web. Default: 2. Set 0 to disable. */
     actionStableFrames?: number;
     /** Post-fill remount verification delay in ms (default: 12). Set 0 to verify synchronously for faster static-form runs. */
@@ -461,6 +476,13 @@ export interface ProvConfig {
     maxDiffPixelRatio?: number;
     baselinesDir?: string;
     mode?: "pixel" | "layout-tolerant";
+    /**
+     * What `toMatchScreenshot` does when the baseline file does not exist (and
+     * `--update-baselines` is not passed). `"fail"` (default, Playwright parity) fails the
+     * assertion and writes the shot to `<outputDir>/<flow>-<platform>-<name>-actual.png` for
+     * review; `"write"` records it as the new baseline and passes (the 0.19 behaviour).
+     */
+    missingBaseline?: "write" | "fail";
   };
   /** Pluggable CI filters evaluated when `--changed-since <ref>` is passed. */
   filters?: Array<{
@@ -783,7 +805,7 @@ const launchOptionsSchema = z
   })
   .strict();
 
-export const provConfigSchema = z
+const provConfigZodSchema = z
   .object({
     apps: z
       .object({
@@ -813,6 +835,7 @@ export const provConfigSchema = z
         tapMode: z.enum(["native", "dom"]).optional(),
         locale: z.string().min(1).optional(),
         failFastWhenIdle: z.boolean().optional(),
+        idleQuietMs: z.number().int().positive().optional(),
         actionStableFrames: z.number().int().nonnegative().optional(),
         fillVerifyMs: z.number().int().nonnegative().optional(),
         timingsFile: z.string().min(1).optional(),
@@ -842,6 +865,7 @@ export const provConfigSchema = z
         maxDiffPixelRatio: z.number().min(0).max(1).optional(),
         baselinesDir: z.string().optional(),
         mode: z.enum(["pixel", "layout-tolerant"]).optional(),
+        missingBaseline: z.enum(["write", "fail"]).optional(),
       })
       .optional(),
     filters: z
@@ -938,6 +962,14 @@ export const provConfigSchema = z
   })
   .strict();
 
+/**
+ * Runtime validator for `ProvConfig`. Typed without zod so the published declarations do not
+ * need zod (it is bundled into dist, not a dependency).
+ */
+export const provConfigSchema: { parse(config: unknown): ProvConfig } = {
+  parse: (config) => provConfigZodSchema.parse(config) as ProvConfig,
+};
+
 export function defineConfig(config: ProvConfig): ProvConfig {
   return config;
 }
@@ -946,10 +978,15 @@ export function validateConfig(config: unknown): ProvConfig {
   return provConfigSchema.parse(config) as ProvConfig;
 }
 
-export function formatConfigValidationError(error: ZodError): string {
+/** A zod validation error, as thrown by `validateConfig`. */
+export interface ConfigValidationError {
+  issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; message: string }>;
+}
+
+export function formatConfigValidationError(error: ConfigValidationError): string {
   return error.issues
     .map((issue) => {
-      const path = issue.path.length > 0 ? issue.path.join(".") : "config";
+      const path = issue.path.length > 0 ? issue.path.map(String).join(".") : "config";
       return `- ${path}: ${issue.message}`;
     })
     .join("\n");

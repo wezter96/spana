@@ -303,6 +303,42 @@ export function createCoordinator<T extends string = string, R extends string = 
       return yield* result.failure;
     });
 
+  /** Bounds of every visible match of `selector` (one for a relative selector). */
+  const resolveAllBounds = (
+    selector: ExtendedSelector,
+  ): Effect.Effect<Element["bounds"][], DriverError> =>
+    Effect.gen(function* () {
+      cache.invalidate();
+      const domChannel = driver.domChannel;
+      if (isRelativeSelectorLike(selector)) {
+        const found = yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
+          forAction: false,
+          platform: config.platform,
+        });
+        return found?.element?.bounds ? [found.element.bounds] : [];
+      }
+      if (!isSystemUISelector(selector) && domChannel?.isConnected()) {
+        const matches = yield* Effect.tryPromise({
+          try: () => domChannel.query(selector as Selector),
+          catch: (err) =>
+            isInvalidSelectorError(err)
+              ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+              : null,
+        }).pipe(
+          Effect.catch((err) =>
+            err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+          ),
+        );
+        if (matches) {
+          return matches.filter((m) => m.visible).map((m) => domMatchToElement(m).bounds);
+        }
+      }
+      const root = parse(yield* driver.dumpHierarchy());
+      return findElements(root, selector as Selector)
+        .filter((el) => el.visible !== false)
+        .map((el) => el.bounds);
+    });
+
   const gestureDirectionForSearch = (direction: Direction): Direction => {
     const directionMap: Record<Direction, Direction> = {
       up: "down",
@@ -1038,37 +1074,44 @@ export function createCoordinator<T extends string = string, R extends string = 
 
       assertInViewport: (
         selector: ExtendedSelector,
-        opts?: WaitOptions,
+        opts?: WaitOptions & { ratio?: number },
         negate: boolean = false,
       ): Effect.Effect<
         void,
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
-      > =>
-        pollUntilMatch(
+      > => {
+        // Playwright parity: `ratio` is the minimum share of the element's area inside the
+        // viewport; 0 (default) means any positive intersection.
+        const minRatio = opts?.ratio ?? 0;
+        return pollUntilMatch(
           selector,
           opts,
           (el) => {
             const vpW = config.screenWidth ?? 1280;
             const vpH = config.screenHeight ?? 720;
             const b = el.bounds;
-            const inVp =
-              b.width > 0 &&
-              b.height > 0 &&
-              b.x + b.width > 0 &&
-              b.y + b.height > 0 &&
-              b.x < vpW &&
-              b.y < vpH;
-            return { matched: inVp, actual: inVp ? "in viewport" : "outside viewport" };
+            const visibleW = Math.min(b.x + b.width, vpW) - Math.max(b.x, 0);
+            const visibleH = Math.min(b.y + b.height, vpH) - Math.max(b.y, 0);
+            const ratio =
+              b.width > 0 && b.height > 0 && visibleW > 0 && visibleH > 0
+                ? (visibleW * visibleH) / (b.width * b.height)
+                : 0;
+            const inVp = minRatio > 0 ? ratio > minRatio - 1e-9 : ratio > 0;
+            return {
+              matched: inVp,
+              actual: ratio > 0 ? `${Math.round(ratio * 100)}% in viewport` : "outside viewport",
+            };
           },
           (actual, timeout) => ({
             message: negate
-              ? `Expected element NOT to be in viewport after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected element to be in viewport but it was "${actual ?? "outside viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+              ? `Expected element NOT to be in viewport${minRatio > 0 ? ` (ratio ${minRatio})` : ""} but it was "${actual ?? "in viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+              : `Expected element to be in viewport${minRatio > 0 ? ` (ratio ${minRatio})` : ""} but it was "${actual ?? "outside viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? "outside viewport" : "in viewport",
           }),
-          { kind: "inViewport" },
+          { kind: "inViewport", ...(minRatio > 0 ? { viewportRatio: minRatio } : {}) },
           negate,
-        ),
+        );
+      },
 
       assertJSProperty: (
         selector: ExtendedSelector,
@@ -1199,6 +1242,8 @@ export function createCoordinator<T extends string = string, R extends string = 
           maskColor?: string;
           fullPage?: boolean;
           updateBaselines?: boolean;
+          /** What to do when the baseline file does not exist. Default: `"fail"`. */
+          missingBaseline?: "write" | "fail";
           outputDir?: string;
           baselinesDir?: string;
         },
@@ -1207,6 +1252,8 @@ export function createCoordinator<T extends string = string, R extends string = 
           const { resolveBaselinePath, readBaseline, writeBaseline } = yield* Effect.promise(
             () => import("../core/baseline-manager.js"),
           );
+          const { writeFileSync, mkdirSync } = yield* Effect.promise(() => import("node:fs"));
+          const { join } = yield* Effect.promise(() => import("node:path"));
           const { cropToElement, applyMask, compareScreenshots } = yield* Effect.promise(
             () => import("../core/screenshot-compare.js"),
           );
@@ -1224,13 +1271,19 @@ export function createCoordinator<T extends string = string, R extends string = 
           let cropOriginX = 0;
           let cropOriginY = 0;
           if (options.maskSelectors && options.maskSelectors.length > 0) {
+            // A full-page shot starts at the document origin, element rects at the viewport's.
+            const scroll =
+              options.fullPage && driver.takeFullPageScreenshot && driver.domChannel?.isConnected()
+                ? yield* Effect.tryPromise(() =>
+                    driver.domChannel!.evaluate<{ x: number; y: number }>(
+                      "({ x: window.scrollX, y: window.scrollY })",
+                    ),
+                  ).pipe(Effect.catch(() => Effect.succeed({ x: 0, y: 0 })))
+                : { x: 0, y: 0 };
+            // Every match of each mask selector is covered (Playwright's `mask: [locator]`).
             for (const maskSel of options.maskSelectors) {
-              const found = yield* resolveElementAcrossChannels(driver, maskSel, parse, cache, {
-                forAction: false,
-                platform: config.platform,
-              });
-              if (found?.element?.bounds) {
-                resolvedMasks.push(found.element.bounds);
+              for (const bounds of yield* resolveAllBounds(maskSel)) {
+                resolvedMasks.push({ ...bounds, x: bounds.x + scroll.x, y: bounds.y + scroll.y });
               }
             }
           }
@@ -1284,7 +1337,18 @@ export function createCoordinator<T extends string = string, R extends string = 
             return;
           }
 
-          // 5. If no baseline exists (first run): write baseline and return
+          const outputPrefix = () => {
+            const outDir = options.outputDir ?? config.outputDir ?? "spana-output";
+            mkdirSync(outDir, { recursive: true });
+            const safeFlowName = flowName
+              .toLowerCase()
+              .replaceAll(/[^a-z0-9]+/g, "-")
+              .replaceAll(/^-|-$/g, "");
+            return join(outDir, `${safeFlowName}-${platform}-${name}`);
+          };
+
+          // 5. No baseline: fail and write the actual for review (Playwright parity), unless
+          //    `visualRegression.missingBaseline: "write"` asks to record it as the new baseline.
           const existing = readBaseline(baselinePath);
           if (existing === null) {
             const toWrite =
@@ -1293,8 +1357,15 @@ export function createCoordinator<T extends string = string, R extends string = 
                     applyMask(screenshotBuf, effectiveMasks, options.maskColor),
                   )
                 : screenshotBuf;
-            yield* Effect.promise(() => Promise.resolve(writeBaseline(baselinePath, toWrite)));
-            return;
+            if (options.missingBaseline === "write") {
+              writeBaseline(baselinePath, toWrite);
+              return;
+            }
+            const actualPath = `${outputPrefix()}-actual.png`;
+            writeFileSync(actualPath, toWrite);
+            return yield* new DriverError({
+              message: `Screenshot baseline for "${name}" does not exist: ${baselinePath}. Wrote the actual to ${actualPath}. Re-run with --update-baselines to record it (or set visualRegression.missingBaseline: "write").`,
+            });
           }
 
           // 6. Apply masks if provided
@@ -1317,15 +1388,7 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           // 8. If mismatch: write output images and fail
           if (!result.match) {
-            const { writeFileSync, mkdirSync } = yield* Effect.promise(() => import("node:fs"));
-            const { join } = yield* Effect.promise(() => import("node:path"));
-            const outDir = options.outputDir ?? config.outputDir ?? "spana-output";
-            mkdirSync(outDir, { recursive: true });
-            const safeFlowName = flowName
-              .toLowerCase()
-              .replaceAll(/[^a-z0-9]+/g, "-")
-              .replaceAll(/^-|-$/g, "");
-            const prefix = join(outDir, `${safeFlowName}-${platform}-${name}`);
+            const prefix = outputPrefix();
             writeFileSync(`${prefix}-expected.png`, existing);
             writeFileSync(`${prefix}-actual.png`, actualBuf);
             if (result.diffImage) {

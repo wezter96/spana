@@ -166,8 +166,11 @@ export function isOffscreenInViewport(match: DomElementMatch): boolean {
  * Mirrors Spana's native matcher: prefer visible, in-bounds, clickable, deepest.
  */
 export function pickBestDomMatch(matches: DomElementMatch[]): DomElementMatch | undefined {
-  const visible = matches.filter((m) => m.visible);
-  if (visible.length === 0) return undefined;
+  const allVisible = matches.filter((m) => m.visible);
+  if (allVisible.length === 0) return undefined;
+  // An opacity:0 match (a closed menu) only wins when nothing opaque matches.
+  const opaque = allVisible.filter((m) => !m.transparent);
+  const visible = opaque.length > 0 ? opaque : allVisible;
 
   const clickable = visible.filter((m) => m.clickable);
   if (clickable.length > 0) {

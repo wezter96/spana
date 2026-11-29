@@ -420,6 +420,29 @@ export interface CdpFrameTransform {
 
 export type CdpFrameOffsetResolver = (child: CdpChildSessionInfo) => Promise<CdpFrameTransform>;
 
+const EVAL_START_BINDING = "__spanaEvalStarted";
+
+/** User code was running when a navigation destroyed its document; it was not re-run. */
+export class EvalInterruptedError extends Error {
+  constructor(readonly detail: string) {
+    super(
+      `the page navigated while the function was running, so its execution context was destroyed (${detail}). The function was not re-run on the new page because it may have side effects. Wait for the navigation first (app.waitForURL() / app.waitForLoadState()), then evaluate.`,
+    );
+    this.name = "EvalInterruptedError";
+  }
+}
+
+/**
+ * A dev server's hot-reload socket/stream (Vite, webpack, Next.js, esbuild, livereload) stays open
+ * for the whole session and pushes nothing the test waits for; it must not keep a page "busy".
+ */
+function isDevServerReloadChannel(url: unknown): boolean {
+  return (
+    typeof url === "string" &&
+    /hmr|__vite|webpack|livereload|\/esbuild(\?|$)|_next\/|sockjs-node/i.test(url)
+  );
+}
+
 export class CdpDomChannel implements DomChannel {
   readonly kind = "cdp" as const;
 
@@ -443,6 +466,10 @@ export class CdpDomChannel implements DomChannel {
   private childSessions = new Map<string, CdpChildSessionInfo>();
   private inProcessFrameWorlds = new Map<string, number>();
   private frameOffsetResolver?: CdpFrameOffsetResolver;
+  /** In-flight requests and open push channels (`<sessionId>:<requestId>`) seen over `Network.*` events. */
+  private inflightRequests = new Map<string, string | undefined>();
+  private lastNetworkActivityAt = 0;
+  private hostNetworkTracking = false;
 
   constructor(options: CdpDomChannelOptions) {
     this.endpointUrl = options.endpointUrl.replace(/\/+$/, "");
@@ -619,6 +646,16 @@ export class CdpDomChannel implements DomChannel {
               }
             }
           }
+          if (method === "Runtime.bindingCalled" && params?.name === EVAL_START_BINDING) {
+            this.evalStarts.add(String(params.payload));
+          }
+          if (
+            method.startsWith("Network.") ||
+            method === "Target.detachedFromTarget" ||
+            method === "Page.frameNavigated"
+          ) {
+            this.trackNetworkEvent(method, params, sessionId);
+          }
           const listeners = this.eventListeners.get(method);
           if (listeners && listeners.size > 0) {
             for (const fn of listeners) {
@@ -695,6 +732,77 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private useInjectedRuntime = false;
+
+  /**
+   * Answer failFastWhenIdle's "is the network quiet?" from `Network.*` events instead of a
+   * fetch/XHR wrapper in the page. Only for hosts that enable the Network domain on every
+   * page and frame session.
+   */
+  enableHostNetworkTracking(enabled = true): void {
+    this.hostNetworkTracking = enabled;
+  }
+
+  private trackNetworkEvent(method: string, params: any, sessionId?: string): void {
+    const key = `${sessionId ?? ""}:${String(params?.requestId)}`;
+    switch (method) {
+      case "Network.requestWillBeSent":
+        // An open EventSource stream counts as pending for as long as it stays open: the server
+        // may push the UI under test at any moment.
+        if (params?.type !== "EventSource" || !isDevServerReloadChannel(params?.request?.url)) {
+          this.inflightRequests.set(key, params?.loaderId);
+        }
+        break;
+      case "Network.webSocketCreated":
+        if (!isDevServerReloadChannel(params?.url)) this.inflightRequests.set(key, undefined);
+        break;
+      case "Network.webSocketWillSendHandshakeRequest": {
+        const headers = (params?.request?.headers ?? {}) as Record<string, string>;
+        const protocol = Object.entries(headers).find(
+          ([name]) => name.toLowerCase() === "sec-websocket-protocol",
+        )?.[1];
+        if (protocol && /hmr|livereload/i.test(protocol)) this.inflightRequests.delete(key);
+        break;
+      }
+      case "Network.loadingFinished":
+      case "Network.loadingFailed":
+      case "Network.webSocketClosed":
+        this.inflightRequests.delete(key);
+        break;
+      case "Network.eventSourceMessageReceived":
+      case "Network.webSocketFrameReceived":
+      case "Network.webSocketFrameSent":
+      case "Network.dataReceived":
+        break;
+      case "Target.detachedFromTarget": {
+        const prefix = `${String(params?.sessionId ?? "")}:`;
+        for (const id of this.inflightRequests.keys()) {
+          if (id.startsWith(prefix)) this.inflightRequests.delete(id);
+        }
+        return;
+      }
+      case "Page.frameNavigated": {
+        // A new document: what the old one had open (an EventSource, a pending fetch) is gone,
+        // and Chrome does not always report it as failed.
+        if (params?.frame?.parentId) return;
+        const prefix = `${sessionId ?? ""}:`;
+        for (const [id, loaderId] of this.inflightRequests) {
+          if (id.startsWith(prefix) && loaderId !== params?.frame?.loaderId) {
+            this.inflightRequests.delete(id);
+          }
+        }
+        return;
+      }
+      default:
+        return;
+    }
+    this.lastNetworkActivityAt = Date.now();
+  }
+
+  /** Ms until the network has been quiet for `quietMs` (0 when it already has). */
+  private networkBusyForMs(quietMs: number): number {
+    if (this.inflightRequests.size > 0) return 50;
+    return Math.max(0, this.lastNetworkActivityAt + quietMs - Date.now());
+  }
 
   enableInjectedRuntime(enabled = true): void {
     this.useInjectedRuntime = enabled;
@@ -862,8 +970,13 @@ export class CdpDomChannel implements DomChannel {
     args: any[] = [],
     contextId?: number,
     maxAttempts = 3,
+    startToken?: string,
   ): Promise<T> {
-    const expression = buildEvaluateExpression(script, args);
+    const body = buildEvaluateExpression(script, args);
+    // The probe statement reports (over Runtime.bindingCalled) that the code began to run.
+    const expression = startToken
+      ? `globalThis.${EVAL_START_BINDING} && globalThis.${EVAL_START_BINDING}(${JSON.stringify(startToken)});\n${body}`
+      : body;
     const effectiveTimeout = timeoutMs ?? this.timeoutMs;
     const deadline = Date.now() + effectiveTimeout;
     let lastError: Error | undefined;
@@ -900,6 +1013,9 @@ export class CdpDomChannel implements DomChannel {
           const triggerAbort = (reason: string) => {
             if (abortGraceTimer !== undefined) return;
             abortGraceTimer = setTimeout(() => {
+              // Code that never started is still queued: it runs on the new document (or Chrome
+              // rejects it), so wait for Chrome's own answer instead of failing it here.
+              if (startToken && !this.evalStarts.has(startToken)) return;
               reject(new Error(`Execution context was destroyed (${reason})`));
             }, 150);
           };
@@ -976,12 +1092,60 @@ export class CdpDomChannel implements DomChannel {
     return this.evaluateOnSessionWithTimeout<T>(undefined, script, 2_000, args, undefined, 1);
   }
 
-  /** Single-attempt evaluate with the default command timeout — used for user `app.evaluate()` so navigation aborts immediately instead of re-executing user code in the new document. */
+  /**
+   * User code (`app.evaluate()`): runs at most once. When a navigation destroys the document
+   * before the code started, it runs on the new document instead; when the code had started, it
+   * fails with `EvalInterruptedError` and is not re-run (it may have side effects).
+   */
   async evaluateOnce<T = unknown>(
     script: string | ((...args: any[]) => T),
     ...args: any[]
   ): Promise<T> {
-    return this.evaluateOnSessionWithTimeout<T>(undefined, script, undefined, args, undefined, 1);
+    const sid = this.activeSessionId;
+    const probe = await this.ensureEvalStartBinding(sid);
+    for (let attempt = 0; ; attempt++) {
+      const token = probe ? `e${++this.evalSeq}` : undefined;
+      try {
+        return await this.evaluateOnSessionWithTimeout<T>(
+          sid,
+          script,
+          undefined,
+          args,
+          undefined,
+          1,
+          token,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const destroyed =
+          /Execution context was destroyed|Cannot find context with specified id|Inspected target navigated or closed/i.test(
+            msg,
+          );
+        const started = token ? this.evalStarts.has(token) : !/Cannot find context/i.test(msg);
+        if (!destroyed) throw err;
+        if (started) throw new EvalInterruptedError(msg);
+        if (attempt >= 1) throw err;
+        await new Promise((r) => setTimeout(r, 60));
+      } finally {
+        if (token) this.evalStarts.delete(token);
+      }
+    }
+  }
+
+  private evalSeq = 0;
+  private evalStarts = new Set<string>();
+  private evalBindingSessions = new Set<string>();
+
+  private async ensureEvalStartBinding(sessionId: string | null): Promise<boolean> {
+    const key = sessionId ?? "";
+    if (this.evalBindingSessions.has(key)) return true;
+    try {
+      await this.sendCommand("Runtime.addBinding", { name: EVAL_START_BINDING }, sessionId);
+      this.evalBindingSessions.add(key);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async evaluateOnSession<T = unknown>(
@@ -1680,6 +1844,31 @@ export class CdpDomChannel implements DomChannel {
   }
 
   async waitForSelector(
+    selector: Selector,
+    opts?: DomWaitForSelectorOptions,
+  ): Promise<DomElementMatch[]> {
+    if (!opts?.failFastWhenIdle || !this.hostNetworkTracking) {
+      return this.waitForSelectorOnce(selector, opts);
+    }
+    // The page reports DOM quiet; an early empty answer only stands once the network has been
+    // quiet for idleQuietMs too: no request in flight, no EventSource/WebSocket open (other than
+    // a dev server's reload channel), no message or frame received.
+    const deadline = Date.now() + (opts.timeoutMs ?? 5000);
+    const quietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
+    for (;;) {
+      const matches = await this.waitForSelectorOnce(selector, {
+        ...opts,
+        timeoutMs: Math.max(10, deadline - Date.now()),
+        hostTracksNetwork: true,
+      });
+      if (matches.length > 0 || Date.now() >= deadline) return matches;
+      const busyMs = this.networkBusyForMs(quietMs);
+      if (busyMs <= 0) return matches;
+      await new Promise((r) => setTimeout(r, Math.min(busyMs, Math.max(0, deadline - Date.now()))));
+    }
+  }
+
+  private async waitForSelectorOnce(
     selector: Selector,
     opts?: DomWaitForSelectorOptions,
   ): Promise<DomElementMatch[]> {

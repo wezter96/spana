@@ -124,7 +124,9 @@ jobs:
 
       - name: Publish spana-test
         working-directory: packages/spana
-        run: npm publish --provenance --access public
+        run: |
+          npm pkg set gitHead="$GITHUB_SHA"
+          npm publish --provenance --access public
 
       - name: Publish spana-bridge (optional)
         if: ${{ inputs.publish_bridge == true }}

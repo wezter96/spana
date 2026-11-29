@@ -1,5 +1,19 @@
 import { defineConfig } from "tsup";
+import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+
+// Commit the package is built from, exposed as `buildInfo.gitSha` and in `spana --version`.
+function resolveGitSha(): string | undefined {
+  if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
+  try {
+    return execSync("git rev-parse HEAD", { stdio: ["ignore", "pipe", "ignore"] })
+      .toString()
+      .trim();
+  } catch {
+    return undefined;
+  }
+}
+const gitSha = resolveGitSha();
 
 const shared = [
   "axe-core",
@@ -24,6 +38,7 @@ export default defineConfig({
   shims: true,
   external: shared,
   noExternal: ["effect"],
+  define: { __SPANA_GIT_SHA__: JSON.stringify(gitSha ?? null) },
   banner: {
     js: 'import { createRequire as __spanaCreateRequire } from "node:module"; const require = __spanaCreateRequire(import.meta.url);',
   },
@@ -34,5 +49,7 @@ export default defineConfig({
     if (!content.startsWith("#!")) {
       writeFileSync(cliPath, `#!/usr/bin/env node\n${content}`);
     }
+    const { version } = JSON.parse(readFileSync("package.json", "utf-8")) as { version: string };
+    writeFileSync("dist/build-info.json", `${JSON.stringify({ version, gitSha }, null, 2)}\n`);
   },
 });

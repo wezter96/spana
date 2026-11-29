@@ -37,6 +37,8 @@ export interface DomElementMatch {
   viewportWidth: number;
   viewportHeight: number;
   visible: boolean;
+  /** `opacity: 0` on the element or an ancestor (still visible; actions prefer opaque matches). */
+  transparent?: boolean;
   enabled: boolean;
   clickable: boolean;
   focused?: boolean;
@@ -67,8 +69,16 @@ export interface DomWaitForSelectorOptions {
   force?: boolean;
   /** Fail early once the DOM stays quiet and document.readyState === "complete". */
   failFastWhenIdle?: boolean;
-  /** Quiet window in ms before failFastWhenIdle resolves empty. Default: 250. */
+  /**
+   * Quiet window in ms before failFastWhenIdle resolves empty: no DOM mutation and no network
+   * activity for this long. Default: 250.
+   */
   idleQuietMs?: number;
+  /**
+   * The host watches network activity itself (Direct CDP `Network.*` events), so the page needs
+   * no fetch/XHR wrapper. Without it, failFastWhenIdle installs one on first use.
+   */
+  hostTracksNetwork?: boolean;
   /** Consecutive requestAnimationFrame frames the bounding box must remain stable (≤ 1px) when `forAction: true`. Default: 2 (0 when instantAnimations active). */
   stableFrames?: number;
   /** Verify center point via deep `elementFromPoint` (piercing Shadow DOM & iframes) when `forAction: true`. Default: true. */
@@ -122,6 +132,8 @@ export interface DomWaitForMatchOptions {
   propertyName?: string;
   /** Expected element count when `kind === "count"`. */
   expectedCount?: number;
+  /** Minimum share of the element's area inside the viewport when `kind === "inViewport"` (0 = any). */
+  viewportRatio?: number;
   /** When true on `kind === "count"`, count only visible matches (default: false — count all matches). */
   visibleOnly?: boolean;
   /** When true on `kind === "containsText"`, perform case-insensitive substring match (default: false — case-sensitive). */
@@ -678,12 +690,11 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       }
     } catch (e) {}
   }
-  ensureNetworkTracker();
   function hasInflightNetwork(quietMs) {
-    if (typeof window === "undefined") return false;
+    if (typeof window === "undefined" || !window.__spanaNetHooked) return false;
     if ((window.__spanaInflightNet || 0) > 0) return true;
     var lastEnd = window.__spanaLastNetEnd || 0;
-    if (lastEnd > 0 && Date.now() - lastEnd < Math.min(quietMs || 150, 150)) return true;
+    if (lastEnd > 0 && Date.now() - lastEnd < (quietMs || 250)) return true;
     return false;
   }
   function isVisiblyHiddenInAncestorChain(el) {
@@ -707,6 +718,30 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       if (selfCs && (selfCs.visibility === "hidden" || selfCs.visibility === "collapse")) return true;
     }
     return false;
+  }
+  // opacity: 0 on the element or an ancestor. Such an element still counts as visible
+  // (Playwright's toBeVisible), but an action prefers an opaque match: a closed menu kept at
+  // opacity 0 must not take the click meant for the button the user sees.
+  function isTransparent(el) {
+    var win = (el && el.ownerDocument && el.ownerDocument.defaultView) || window;
+    var cur = el;
+    var guard = 0;
+    while (cur && guard++ < 48) {
+      if (cur.nodeType === 1 && win && win.getComputedStyle) {
+        var cs = win.getComputedStyle(cur);
+        if (cs && cs.opacity === "0") return true;
+      }
+      var root = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
+      cur = cur.parentElement || (root && root.host) || null;
+    }
+    return false;
+  }
+  function pickActionIndex(items, elOf) {
+    var last = items.length - 1;
+    for (var i = last; i >= 0; i--) {
+      if (!isTransparent(elOf(items[i]))) return i;
+    }
+    return last;
   }
   function isHiddenInAncestorChain(el) {
     if (!el) return true;
@@ -1638,14 +1673,20 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     var bottom = hit.offsetY + (rect.top + rect.height) * sy;
     // Intersect with clipping ancestors (overflow: hidden/clip/scroll/auto) so half-clipped buttons
     // target their visible region rather than clicking a clipped-out center onto the parent container.
-    // Stop at a position: fixed box (incl. a modal <dialog>/popover in the top layer): its own
-    // overflow clips the target, but the ancestors it escapes do not.
+    // Only ancestors on the containing-block chain clip: a position: fixed box escapes all but a
+    // transformed/contained ancestor (and a top-layer <dialog>/popover escapes all of them); a
+    // position: absolute box escapes the static ancestors between it and its positioned one.
     var cur = el.parentElement;
     var guard = 0;
-    if (styleForRect && styleForRect.position === "fixed") cur = null;
-    while (cur && guard++ < 32) {
+    var cbMode = clipEscapeMode(el, styleForRect);
+    while (cur && cbMode !== "top" && guard++ < 32) {
       var cs = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(cur) : null;
+      if (cs && !(cbMode === "fixed" ? formsFixedContainingBlock(cs)
+          : cbMode === "absolute" ? (cs.position !== "static" || formsFixedContainingBlock(cs)) : true)) {
+        cs = null;
+      }
       if (cs) {
+        cbMode = clipEscapeMode(cur, cs);
         var ox = cs.overflowX || cs.overflow || "";
         var oy = cs.overflowY || cs.overflow || "";
         if (ox === "hidden" || ox === "clip" || ox === "scroll" || ox === "auto" ||
@@ -1666,7 +1707,6 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
             }
           }
         }
-        if (cs.position === "fixed") break;
       }
       cur = cur.parentElement;
     }
@@ -1679,6 +1719,25 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       if (bottom > vh) bottom = vh;
     }
     return { left: left, top: top, right: right, bottom: bottom, vw: vw, vh: vh, rawRect: rect, sx: sx, sy: sy };
+  }
+  // How a box escapes the overflow clip of its ancestors: "top" (top layer: none clip it),
+  // "fixed", "absolute", or "flow" (every ancestor clips).
+  function clipEscapeMode(node, cs) {
+    try {
+      if (node.matches && node.matches(":modal, :popover-open")) return "top";
+    } catch (e) {}
+    var pos = cs ? cs.position : "static";
+    return pos === "fixed" || pos === "absolute" ? pos : "flow";
+  }
+  function formsFixedContainingBlock(cs) {
+    if (cs.transform && cs.transform !== "none") return true;
+    if (cs.perspective && cs.perspective !== "none") return true;
+    if (cs.filter && cs.filter !== "none") return true;
+    if (cs.backdropFilter && cs.backdropFilter !== "none") return true;
+    if (/paint|layout|strict|content/.test(cs.contain || "")) return true;
+    if (cs.containerType && cs.containerType !== "normal") return true;
+    if (/transform|perspective|filter/.test(cs.willChange || "")) return true;
+    return false;
   }
   function findClickablePoint(hit) {
     if (hit.wasmNode) {
@@ -1729,6 +1788,15 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     for (var i = 0; i < candidates.length; i++) {
       var hitPt = tryPt(candidates[i][0], candidates[i][1]);
       if (hitPt) return hitPt;
+    }
+    // 4. A 5x5 grid over the visible box: a target whose centre and corners are covered (a toast,
+    //    a sticky bar) is still clicked where it shows, instead of scrolling it — which would
+    //    close a popover that closes on scroll (1.18).
+    for (var gy = 0; gy < 5; gy++) {
+      for (var gx = 0; gx < 5; gx++) {
+        var gridPt = tryPt(box.left + clipW * (0.1 + 0.2 * gx), box.top + clipH * (0.1 + 0.2 * gy));
+        if (gridPt) return gridPt;
+      }
     }
     return null;
   }
@@ -2035,9 +2103,17 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     var accDesc = getAccessibleDescription(el) || undefined;
     var role = getImplicitRole(el) || undefined;
     var isEnabled = isElementEnabled(el);
+    // An element inside a <label> (or the label itself) reports the checked state of the
+    // label's control, Playwright's "follow-label" retargeting: check()/toBeChecked() on a
+    // label verify the checkbox/radio it toggles.
+    var checkSource = el;
+    if (!el.isContentEditable && !(el.matches && el.matches("a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]"))) {
+      var enclosingLabel = el.closest ? el.closest("label") : null;
+      if (enclosingLabel && enclosingLabel.control) checkSource = enclosingLabel.control;
+    }
     var isChecked =
-      el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio")
-        ? Boolean(el.checked)
+      checkSource.tagName === "INPUT" && (checkSource.type === "checkbox" || checkSource.type === "radio")
+        ? Boolean(checkSource.checked)
         : el.getAttribute("aria-checked") === "true"
           ? true
           : el.getAttribute("aria-checked") === "false"
@@ -2080,6 +2156,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       viewportWidth: (window.visualViewport && window.visualViewport.width) || window.innerWidth || document.documentElement.clientWidth || 0,
       viewportHeight: (window.visualViewport && window.visualViewport.height) || window.innerHeight || document.documentElement.clientHeight || 0,
       visible: isVisible(el, rect),
+      transparent: isTransparent(el) || undefined,
       enabled: isEnabled,
       clickable: isClickable(el),
       focused: document.activeElement === el,
@@ -2134,12 +2211,13 @@ export function buildDomTapScript(selector: Selector): string {
   return `(function(sel) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     var hits = findAcrossRoots(sel, "strict");
-    var hit = null;
-    for (var i = hits.length - 1; i >= 0; i--) {
+    var usable = [];
+    for (var i = 0; i < hits.length; i++) {
       var m = toMatch(hits[i]);
-      if (m.visible && m.enabled) { hit = hits[i]; break; }
+      if (m.visible && m.enabled) usable.push(hits[i]);
     }
-    if (!hit) return false;
+    if (usable.length === 0) return false;
+    var hit = usable[pickActionIndex(usable, function(h) { return h.el; })];
     var el = hit.el;
     if (typeof el.scrollIntoView === "function") {
       try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
@@ -2206,9 +2284,11 @@ export function buildDomWaitForSelectorScript(
       : forAction;
   const waitForAppReady = opts.waitForAppReady !== undefined ? Boolean(opts.waitForAppReady) : true;
   const armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
+  const hostTracksNetwork = Boolean(opts.hostTracksNetwork);
 
-  return `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard) {
+  return `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard, hostTracksNetwork) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
+    if (failFastWhenIdle && !hostTracksNetwork) ensureNetworkTracker();
     var instantAnim = Boolean(typeof document !== "undefined" && document.getElementById && document.getElementById("__spana_instant_anim"));
     var explicitStableFrames = (instantAnim || force) ? 0 : reqStableFrames;
 
@@ -2280,7 +2360,7 @@ export function buildDomWaitForSelectorScript(
       var ready = findCandidates();
       if (!ready) return null;
       if (!forAction) return ready.map(function(r) { return r.match; });
-      var target = ready[ready.length - 1];
+      var target = ready.length > 1 ? ready[pickActionIndex(ready, function(r) { return r.hit.el; })] : ready[0];
       var alreadyInViewport = isFullyInViewport(target.hit);
       var didScroll = alreadyInViewport ? false : ensureInViewport(target.hit);
       if (!force && checkHitTest && !isHitTestClear(target.hit)) {
@@ -2470,7 +2550,7 @@ export function buildDomWaitForSelectorScript(
       armIdleTimer();
       attempt();
     });
-  })(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard})`;
+  })(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard}, ${hostTracksNetwork})`;
 }
 
 /**
@@ -2550,6 +2630,7 @@ export function buildDomWaitForMatchScript(
   const kind = JSON.stringify(opts.kind);
   const expected = JSON.stringify(opts.expected ?? null);
   const expectedCount = JSON.stringify(opts.expectedCount ?? null);
+  const viewportRatio = JSON.stringify(opts.viewportRatio ?? 0);
   const attributeName = JSON.stringify(opts.attributeName ?? null);
   const cssProperty = JSON.stringify(opts.cssProperty ?? null);
   const patternSource = JSON.stringify(opts.patternSource ?? null);
@@ -2560,7 +2641,7 @@ export function buildDomWaitForMatchScript(
   const propertyName = JSON.stringify(opts.propertyName ?? null);
   const expectedValue = JSON.stringify(opts.expectedValue ?? null);
 
-  return `(function(sel, timeoutMs, kind, expected, expectedCount, attributeName, cssProperty, patternSource, patternFlags, negate, visibleOnly, ignoreCase, propertyName, expectedValue) {
+  return `(function(sel, timeoutMs, kind, expected, expectedCount, attributeName, cssProperty, patternSource, patternFlags, negate, visibleOnly, ignoreCase, propertyName, expectedValue, viewportRatio) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     var lastActual = undefined;
     var regex = patternSource !== null ? new RegExp(patternSource, patternFlags) : null;
@@ -2638,8 +2719,11 @@ export function buildDomWaitForMatchScript(
           var vpW = window.innerWidth || document.documentElement.clientWidth || 0;
           var vpH = window.innerHeight || document.documentElement.clientHeight || 0;
           var r = m.rect;
-          var inVp = r.width > 0 && r.height > 0 && r.x + r.width > 0 && r.y + r.height > 0 && r.x < vpW && r.y < vpH;
-          actualVal = inVp ? "in viewport" : "outside viewport";
+          var visW = Math.min(r.x + r.width, vpW) - Math.max(r.x, 0);
+          var visH = Math.min(r.y + r.height, vpH) - Math.max(r.y, 0);
+          var vpShare = r.width > 0 && r.height > 0 && visW > 0 && visH > 0 ? (visW * visH) / (r.width * r.height) : 0;
+          var inVp = viewportRatio > 0 ? vpShare > viewportRatio - 1e-9 : vpShare > 0;
+          actualVal = vpShare > 0 ? (Math.round(vpShare * 100) + "% in viewport") : "outside viewport";
           matched = inVp;
         } else if (kind === "jsProperty" && propertyName !== null) {
           var propNode = h.el;
@@ -2793,7 +2877,7 @@ export function buildDomWaitForMatchScript(
         }
       }
     });
-  })(${serialized}, ${timeoutMs}, ${kind}, ${expected}, ${expectedCount}, ${attributeName}, ${cssProperty}, ${patternSource}, ${patternFlags}, ${negate}, ${visibleOnly}, ${ignoreCase}, ${propertyName}, ${expectedValue})`;
+  })(${serialized}, ${timeoutMs}, ${kind}, ${expected}, ${expectedCount}, ${attributeName}, ${cssProperty}, ${patternSource}, ${patternFlags}, ${negate}, ${visibleOnly}, ${ignoreCase}, ${propertyName}, ${expectedValue}, ${viewportRatio})`;
 }
 
 /**
@@ -2993,12 +3077,13 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
 
   function tap(sel) {
     var hits = findAcrossRoots(sel, "strict");
-    var hit = null;
-    for (var i = hits.length - 1; i >= 0; i--) {
+    var usable = [];
+    for (var i = 0; i < hits.length; i++) {
       var m = toMatch(hits[i]);
-      if (m.visible && m.enabled) { hit = hits[i]; break; }
+      if (m.visible && m.enabled) usable.push(hits[i]);
     }
-    if (!hit) return false;
+    if (usable.length === 0) return false;
+    var hit = usable[pickActionIndex(usable, function(h) { return h.el; })];
     var el = hit.el;
     if (typeof el.scrollIntoView === "function") {
       try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
@@ -3031,6 +3116,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     var checkHitTest = force ? false : (opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : forAction);
     var waitForAppReady = opts.waitForAppReady !== undefined ? Boolean(opts.waitForAppReady) : true;
     var armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
+    if (failFastWhenIdle && !opts.hostTracksNetwork) ensureNetworkTracker();
     var instantAnim = Boolean(typeof document !== "undefined" && document.getElementById && document.getElementById("__spana_instant_anim"));
     var explicitStableFrames = (instantAnim || force) ? 0 : reqStableFrames;
 
@@ -3102,7 +3188,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       var ready = findCandidates();
       if (!ready) return null;
       if (!forAction) return ready.map(function(r) { return r.match; });
-      var target = ready[ready.length - 1];
+      var target = ready.length > 1 ? ready[pickActionIndex(ready, function(r) { return r.hit.el; })] : ready[0];
       var alreadyInViewport = isFullyInViewport(target.hit);
       var didScroll = alreadyInViewport ? false : ensureInViewport(target.hit);
       if (!force && checkHitTest && !isHitTestClear(target.hit)) {
@@ -3300,6 +3386,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     var kind = opts.kind;
     var expected = opts.expected !== undefined ? opts.expected : null;
     var expectedCount = opts.expectedCount !== undefined ? opts.expectedCount : null;
+    var viewportRatio = opts.viewportRatio || 0;
     var attributeName = opts.attributeName !== undefined ? opts.attributeName : null;
     var cssProperty = opts.cssProperty !== undefined ? opts.cssProperty : null;
     var patternSource = opts.patternSource !== undefined ? opts.patternSource : null;
@@ -3424,8 +3511,11 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
           var vpW = window.innerWidth || document.documentElement.clientWidth || 0;
           var vpH = window.innerHeight || document.documentElement.clientHeight || 0;
           var r = m.rect;
-          var inVp = r.width > 0 && r.height > 0 && r.x + r.width > 0 && r.y + r.height > 0 && r.x < vpW && r.y < vpH;
-          actualVal = inVp ? "in viewport" : "outside viewport";
+          var visW = Math.min(r.x + r.width, vpW) - Math.max(r.x, 0);
+          var visH = Math.min(r.y + r.height, vpH) - Math.max(r.y, 0);
+          var vpShare = r.width > 0 && r.height > 0 && visW > 0 && visH > 0 ? (visW * visH) / (r.width * r.height) : 0;
+          var inVp = viewportRatio > 0 ? vpShare > viewportRatio - 1e-9 : vpShare > 0;
+          actualVal = vpShare > 0 ? (Math.round(vpShare * 100) + "% in viewport") : "outside viewport";
           matched = inVp;
         } else if (kind === "jsProperty" && propertyName !== null) {
           var propNode = h.el;

@@ -1,6 +1,7 @@
 // spana — Web-first cross-platform E2E testing (Web, Capacitor iOS/Android, Electron, Electrobun)
 
 // User-facing API
+export { buildInfo } from "./build-info.js";
 export {
   flow,
   FlowSkippedError,
@@ -38,6 +39,7 @@ export {
   type PollExpectation,
   type PollMatchers,
   type RetryAssertionOptions,
+  type ScreenshotAssertionOptions,
 } from "./api/expect.js";
 
 // Secondary sessions

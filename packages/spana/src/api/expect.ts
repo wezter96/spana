@@ -32,7 +32,7 @@ export interface NegatedPromiseExpectation {
   toBeVisible(opts?: WaitOptions): Promise<void>;
   toBeHidden(opts?: WaitOptions): Promise<void>;
   toBeAttached(opts?: WaitOptions): Promise<void>;
-  toBeInViewport(opts?: WaitOptions): Promise<void>;
+  toBeInViewport(opts?: WaitOptions & { ratio?: number }): Promise<void>;
   toHaveText(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
   toMatchText(pattern: RegExp, opts?: WaitOptions): Promise<void>;
   toHaveValue(expected: string | number | RegExp, opts?: WaitOptions): Promise<void>;
@@ -59,8 +59,11 @@ export interface PromiseExpectation<T extends string = string> {
   toBeHidden(opts?: WaitOptions): Promise<void>;
   /** Assert that at least one matching element is attached to the DOM (visible or hidden). */
   toBeAttached(opts?: WaitOptions): Promise<void>;
-  /** Assert that the matched element intersects the current viewport. */
-  toBeInViewport(opts?: WaitOptions): Promise<void>;
+  /**
+   * Assert that the matched element intersects the current viewport. `ratio` (0–1, Playwright
+   * parity) is the minimum share of the element's area that must be inside it; `1` = all of it.
+   */
+  toBeInViewport(opts?: WaitOptions & { ratio?: number }): Promise<void>;
   toHaveText(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
   toMatchText(pattern: RegExp, opts?: WaitOptions): Promise<void>;
   toHaveValue(expected: string | number | RegExp, opts?: WaitOptions): Promise<void>;
@@ -99,17 +102,8 @@ export interface PromiseExpectation<T extends string = string> {
   ): Promise<void>;
 
   // Visual regression
-  toMatchScreenshot(
-    name: string,
-    options?: {
-      threshold?: number;
-      maxDiffPixelRatio?: number;
-      mask?: ExtendedSelector<T>[];
-      /** Fill color for masked regions (CSS hex `#RGB`/`#RRGGBB` or `rgb(r,g,b)`). Default: `#808080`. */
-      maskColor?: string;
-      fullPage?: boolean;
-    },
-  ): Promise<void>;
+  /** Compare a shot cropped to the matched element with its baseline. */
+  toMatchScreenshot(name: string, options?: ScreenshotAssertionOptions<T>): Promise<void>;
 
   // Accessibility
   toPassAccessibilityAudit(options?: {
@@ -125,6 +119,17 @@ export interface PromiseExpectation<T extends string = string> {
   toBeFocusable(): Promise<void>;
   toHaveRole(expected: string, opts?: WaitOptions): Promise<void>;
   toHaveMinTouchTarget(size?: number): Promise<void>;
+}
+
+export interface ScreenshotAssertionOptions<T extends string = string> {
+  threshold?: number;
+  maxDiffPixelRatio?: number;
+  /** Paint over every element matched by each selector before comparing. */
+  mask?: ExtendedSelector<T>[];
+  /** Fill color for masked regions (CSS hex `#RGB`/`#RRGGBB` or `rgb(r,g,b)`). Default: `#808080`. */
+  maskColor?: string;
+  /** Capture the whole scrollable page instead of the viewport (page-level shots). */
+  fullPage?: boolean;
 }
 
 export interface RetryAssertionOptions {
@@ -175,6 +180,8 @@ export interface PromiseExpectFn<T extends string = string> {
   toHaveURL(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
   /** Assert that the current document title matches exact string or RegExp. */
   toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
+  /** Compare a shot of the whole viewport (or page, with `fullPage: true`) with its baseline. */
+  toMatchScreenshot(name: string, options?: ScreenshotAssertionOptions<T>): Promise<void>;
   /** Assert that zero WebAssembly traps occurred on main thread or any attached Web Worker. */
   noWasmTraps(): Promise<void>;
   /** Assert that live WebAssembly linear memory usage is below `limit` (bytes or e.g. `"64MB"`, `"128MiB"`). */
@@ -309,6 +316,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
     threshold?: number;
     maxDiffPixelRatio?: number;
     baselinesDir?: string;
+    missingBaseline?: "write" | "fail";
   },
 ): PromiseExpectFn<T> {
   const ctx: FlowContext = flowContext ?? {
@@ -319,6 +327,24 @@ export function createPromiseExpect<T extends string = string, R extends string 
 
   const coord = createCoordinator<T, R>(driver, config);
   const defaultTimeout = config.defaults?.timeout ?? 5000;
+  const matchScreenshot = (
+    selector: ExtendedSelector<T> | undefined,
+    name: string,
+    options?: ScreenshotAssertionOptions<T>,
+  ) =>
+    run(
+      coord.assertScreenshot(selector, name, ctx.flowFilePath, ctx.flowName, ctx.platform, {
+        threshold: options?.threshold ?? visualRegression?.threshold,
+        maxDiffPixelRatio: options?.maxDiffPixelRatio ?? visualRegression?.maxDiffPixelRatio,
+        mask: [],
+        maskSelectors: options?.mask,
+        maskColor: options?.maskColor,
+        fullPage: options?.fullPage,
+        updateBaselines: ctx.updateBaselines,
+        missingBaseline: visualRegression?.missingBaseline,
+        baselinesDir: visualRegression?.baselinesDir,
+      }),
+    );
   const resolveRetryTimeout = (explicit?: number): number => {
     if (explicit !== undefined) return explicit;
     if (ctx.toPassTimeout !== undefined) return ctx.toPassTimeout;
@@ -751,18 +777,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
 
     toMatchScreenshot: (name, options) =>
       runStep(`expect.toMatchScreenshot(${JSON.stringify(name)})`, selector, () =>
-        run(
-          coord.assertScreenshot(selector, name, ctx.flowFilePath, ctx.flowName, ctx.platform, {
-            threshold: options?.threshold ?? visualRegression?.threshold,
-            maxDiffPixelRatio: options?.maxDiffPixelRatio ?? visualRegression?.maxDiffPixelRatio,
-            mask: [],
-            maskSelectors: options?.mask,
-            maskColor: options?.maskColor,
-            fullPage: options?.fullPage,
-            updateBaselines: ctx.updateBaselines,
-            baselinesDir: visualRegression?.baselinesDir,
-          }),
-        ),
+        matchScreenshot(selector, name, options),
       ),
 
     toPassAccessibilityAudit: (options) => {
@@ -917,6 +932,10 @@ export function createPromiseExpect<T extends string = string, R extends string 
     });
   expectFn.toHaveURL = toHaveURL;
   expectFn.toHaveTitle = toHaveTitle;
+  expectFn.toMatchScreenshot = (name: string, options?: ScreenshotAssertionOptions<T>) =>
+    recordStep(`expect.toMatchScreenshot(${JSON.stringify(name)})`, () =>
+      matchScreenshot(undefined, name, options),
+    );
   expectFn.noWasmTraps = noWasmTraps;
   expectFn.wasmMemoryBelow = wasmMemoryBelow;
   expectFn.minFps = minFps;

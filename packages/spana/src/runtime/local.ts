@@ -21,6 +21,9 @@ import { handledByLaterAwait } from "../core/rejections.js";
 import type { SpanaBridgeChannel } from "../channels/bridge-server.js";
 import { resolveDriverAdapter } from "../drivers/adapter-registry.js";
 
+/** Document loads and history navigations get their own limit, apart from `defaults.waitTimeout`. */
+const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
+
 async function safeCleanup(...fns: Array<() => Promise<unknown>>): Promise<void> {
   for (const fn of fns) {
     try {
@@ -70,6 +73,7 @@ function buildEngineConfig(
         tapMode: config.defaults?.tapMode,
         platform,
         failFastWhenIdle: config.defaults?.failFastWhenIdle,
+        idleQuietMs: config.defaults?.idleQuietMs,
         actionStableFrames: config.defaults?.actionStableFrames,
         fillVerifyMs: config.defaults?.fillVerifyMs,
       },
@@ -389,7 +393,7 @@ export async function buildWebRuntime(
         hasTouch: webDeviceOpts.hasTouch,
         httpCredentials: webDeviceOpts.httpCredentials,
         evaluateTimeout: webExecution?.evaluateTimeout,
-        navigationTimeout: webExecution?.navigationTimeout ?? config.defaults?.waitTimeout,
+        navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
         useBrowserContexts: useContexts,
         freshContextPerFlow: webExecution?.freshContextPerFlow,
         contextIsolation: webExecution?.contextIsolation,
@@ -433,7 +437,7 @@ export async function buildWebRuntime(
         verboseLogging: webExecution?.verboseLogging,
         recordHar: Boolean(config.artifacts?.har),
         waitUntil: webExecution?.waitUntil,
-        navigationTimeout: webExecution?.navigationTimeout ?? config.defaults?.waitTimeout,
+        navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
         instantAnimations: webExecution?.instantAnimations,
         blockResources: webExecution?.blockResources,
         freshContextPerFlow: webExecution?.freshContextPerFlow,
@@ -523,7 +527,7 @@ export function getWebDriverReuseKey(config: ProvConfig, workerIndex: number): s
     freshContextPerFlow: web?.freshContextPerFlow ?? null,
     contextIsolation: web?.contextIsolation ?? null,
     evaluateTimeout: web?.evaluateTimeout ?? null,
-    navigationTimeout: web?.navigationTimeout ?? config.defaults?.waitTimeout ?? null,
+    navigationTimeout: web?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
     readyExpression: web?.readyExpression ?? null,
     channel: web?.channel ?? null,
     recordHar: Boolean(config.artifacts?.har),
@@ -653,7 +657,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
           hasTouch: webDeviceOpts.hasTouch,
           httpCredentials: webDeviceOpts.httpCredentials,
           evaluateTimeout: webExecution?.evaluateTimeout,
-          navigationTimeout: webExecution?.navigationTimeout ?? config.defaults?.waitTimeout,
+          navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
           useBrowserContexts: true,
           useInjectedRuntime: true,
           ...(bucket.mux ? { createWebSocket: () => bucket.mux!.createVirtualSocket() } : {}),
@@ -827,7 +831,7 @@ export async function buildWebRuntimePool(
             hasTouch: poolWebDeviceOpts.hasTouch,
             httpCredentials: poolWebDeviceOpts.httpCredentials,
             evaluateTimeout: webExecution?.evaluateTimeout,
-            navigationTimeout: webExecution?.navigationTimeout ?? config.defaults?.waitTimeout,
+            navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
             useBrowserContexts: true,
             useInjectedRuntime: true,
             ...(bucket.mux ? { createWebSocket: () => bucket.mux!.createVirtualSocket() } : {}),
@@ -977,7 +981,7 @@ export async function buildWebRuntimePool(
         sharedBrowser: bucket.browser,
         recordHar: Boolean(config.artifacts?.har),
         waitUntil: webExecution?.waitUntil,
-        navigationTimeout: webExecution?.navigationTimeout ?? config.defaults?.waitTimeout,
+        navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
         instantAnimations: webExecution?.instantAnimations,
         blockResources: webExecution?.blockResources,
         freshContextPerFlow: webExecution?.freshContextPerFlow,

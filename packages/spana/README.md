@@ -259,7 +259,7 @@ spana test --retries 2 --shard 1/3 --bail 5     # CI-friendly execution
 spana test --last-failed                        # rerun only previous failures
 spana test --watch                              # rerun automatically on changes
 spana test --parallel --workers 2               # parallelize across devices
-spana test --update-baselines                   # refresh screenshot baselines
+spana test --update-baselines                   # record/refresh screenshot baselines (a missing baseline fails otherwise)
 spana test --debug-on-failure                   # open REPL on the first failure
 spana test --driver appium --appium-url $BROWSERSTACK_URL --caps ./caps/android.json --platform android
 spana test --config ./spana.config.ts           # explicit config path
@@ -302,7 +302,7 @@ export default defineConfig({
       engine: "playwright", // or "cdp" / "lightpanda" with cdpUrl
       headless: true,
       waitUntil: "domcontentloaded", // default: "domcontentloaded" on CDP, "load" on Playwright
-      navigationTimeout: 30_000, // timeout for openLink/launchApp/reload/back/forward (default: defaults.waitTimeout or 30000ms)
+      navigationTimeout: 30_000, // openLink/launchApp/reload/back/forward/waitForLoadState (default 30000ms, independent of defaults.waitTimeout)
       readyExpression: "Boolean(window.__APP_HYDRATED__)", // optional SSR hydration readiness signal (sets window.__SPANA_APP_READY__)
       warmBrowser: true, // reuse warm headless Chromium across runs
       instantAnimations: true, // collapse CSS transitions to 0.001ms
@@ -334,7 +334,8 @@ export default defineConfig({
     initialPollInterval: 50,
     hierarchyCacheTtl: 100,
     retryDelay: 0,
-    // failFastWhenIdle: false, // aborts element waits early once document.readyState === "complete", animations finish, and no fetch/XHR requests are in flight for idleQuietMs (skip on pages driven by delayed timers or SSE push without a preceding fetch)
+    // failFastWhenIdle: false, // ends element waits early once document.readyState === "complete" and nothing happened for idleQuietMs: no DOM mutation, animation or network activity (Direct CDP also waits while an EventSource/WebSocket is open). UI shown by a timer later than idleQuietMs is not waited for.
+    // idleQuietMs: 250,
   },
   launchOptions: {
     clearState: false,
