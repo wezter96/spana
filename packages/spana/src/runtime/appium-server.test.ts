@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
@@ -16,8 +16,14 @@ import { rejectionOf } from "../testing/rejection-of.js";
  * globally-installed appium.
  */
 
+const fakeDirs: string[] = [];
+afterAll(() => {
+  for (const dir of fakeDirs) rmSync(dir, { recursive: true, force: true });
+});
+
 function makeFakeAppium(behavior: "ready" | "slow" | "crash" | "port-busy-once"): string {
   const dir = mkdtempSync(join(tmpdir(), "spana-fake-appium-"));
+  fakeDirs.push(dir);
   const script = join(dir, "fake-appium");
   const source = `#!/usr/bin/env bun
 const [, , ...args] = process.argv;

@@ -25,8 +25,10 @@ import {
   defaultDaemonStateDir,
   getHealthyWarmDaemon,
   isPidAlive,
+  listWarmDaemons,
   registerWarmDaemon,
   spawnWarmDaemonReaper,
+  stopWarmDaemon,
   unregisterWarmDaemon,
 } from "../runtime/daemon-manager.js";
 import { resolveCdpWarmBrowser } from "../runtime/local.js";
@@ -46,6 +48,9 @@ describe("0.22 warm browser by default (item 2)", () => {
   afterAll(() => {
     daemon?.kill("SIGKILL");
     for (const b of opened) if (b.pid && isPidAlive(b.pid)) process.kill(b.pid, "SIGKILL");
+    // Stopping the warm daemons also removes their profiles (they used to stay in the temp dir).
+    for (const r of listWarmDaemons())
+      if (r.deviceId.includes(scope)) stopWarmDaemon(r.kind, r.deviceId);
   });
 
   test("on for local runs, off in CI and under test runners, explicit wins", () => {

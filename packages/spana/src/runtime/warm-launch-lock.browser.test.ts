@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isPidAlive } from "./daemon-manager.js";
+import { isPidAlive, listWarmDaemons, stopWarmDaemon } from "./daemon-manager.js";
 
 // Five processes that start together with a warm browser (the local default) must share one
 // Chromium. They used to launch one each, and registering a later one killed the browser an
@@ -54,6 +54,8 @@ function runChild(scope: string): Promise<{ pid: number; ok: boolean }> {
 }
 
 afterAll(() => {
+  // Stopping the warm daemon also removes its profile (it used to stay in the temp dir).
+  for (const r of listWarmDaemons(stateFile)) stopWarmDaemon(r.kind, r.deviceId, stateFile);
   for (const pid of pids) {
     if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
   }
