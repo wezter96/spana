@@ -507,12 +507,15 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       await app.evaluate(
         "setTimeout(() => { const el = document.createElement('div'); el.dataset.testid = 'appears-after-idle'; el.textContent = 'late'; document.body.append(el); }, 3000)",
       );
-      await expect(
-        spanaExpect({ testID: "appears-after-idle" }).toBeVisible({
-          timeout: 5000,
-          failFastWhenIdle: true,
-        }),
-      ).rejects.toThrow();
+      // Captured with .then: bun's expect(promise).rejects can stall a promise that waits on the
+      // CDP WebSocket (it hung this step ~30 s in 3 of 10 Linux runs).
+      const failFastError = await spanaExpect({ testID: "appears-after-idle" })
+        .toBeVisible({ timeout: 5000, failFastWhenIdle: true })
+        .then(
+          () => "",
+          (e: unknown) => String(e),
+        );
+      expect(failFastError).not.toBe("");
 
       // 1.17: FlowConfig.baseUrl overrides default appId in executeFlow
       const baseUrlFlow = flow(
