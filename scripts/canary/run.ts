@@ -13,6 +13,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  chmodSync,
   cpSync,
   createWriteStream,
   existsSync,
@@ -113,6 +114,14 @@ async function main(): Promise<number> {
   mkdirSync(extracted, { recursive: true });
   const untar = spawnSync("tar", ["-xzf", tarball, "-C", extracted, "--strip-components=1"]);
   if (untar.status !== 0) throw new Error(`tar failed: ${untar.stderr}`);
+  // A package manager marks the `bin` targets executable on install (the tarball has them 0644);
+  // our copy has to do the same, or `node_modules/.bin/spana` fails with exit 126.
+  const manifest = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8")) as {
+    bin?: string | Record<string, string>;
+  };
+  const bins =
+    typeof manifest.bin === "string" ? [manifest.bin] : Object.values(manifest.bin ?? {});
+  for (const bin of bins) chmodSync(join(extracted, bin), 0o755);
   // Lets each client prove at run time that it resolved this build.
   writeFileSync(join(extracted, "canary.json"), JSON.stringify({ runId, gitSha, digest }));
   log(`packed ${packed} (sha512-${sha512.slice(0, 16)}…)`);
