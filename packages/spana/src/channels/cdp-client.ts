@@ -434,7 +434,7 @@ function buildEvalStartProbe(name: string, token: string): string {
   return `(() => { const f = globalThis[${n}]; const sweep = (w) => { try { delete w[${n}]; for (let i = 0; i < w.frames.length; i++) sweep(w.frames[i]); } catch {} }; sweep(globalThis); if (typeof f === "function") f(${JSON.stringify(token)}); })();\n`;
 }
 
-/** How long the main frame waits alone before an out-of-process iframe may answer (2.39). */
+/** The main frame waits alone at least this long before an out-of-process iframe may answer (2.39). */
 const MAIN_FRAME_FIRST_MS = 1000;
 
 /** User code was running when a navigation destroyed its document; it was not re-run. */
@@ -768,6 +768,10 @@ export class CdpDomChannel implements DomChannel {
       case "Network.requestWillBeSent":
         // An open EventSource stream counts as pending for as long as it stays open: the server
         // may push the UI under test at any moment.
+        // Document loads are waited for through readyState. An out-of-process iframe's document
+        // request also starts here and ends in the iframe's session (or never, when the frame
+        // changes process), which kept the page "busy" forever.
+        if (params?.type === "Document") break;
         if (params?.type !== "EventSource" || !isDevServerReloadChannel(params?.request?.url)) {
           this.inflightRequests.set(key, params?.loaderId);
           if (params?.type === "EventSource") this.openStreams.set(key, false);
@@ -1826,14 +1830,69 @@ export class CdpDomChannel implements DomChannel {
     done: (res: T) => boolean,
     runChild: (child: CdpChildSessionInfo, ms: number) => Promise<T>,
   ): Promise<T> {
-    const deadline = Date.now() + totalMs;
+    const start = Date.now();
+    const deadline = start + totalMs;
     for (;;) {
+      // A main page that has long settled gets a short first look; one still loading or
+      // rendering keeps the wait until it settles (capped at half the timeout), and is asked
+      // once more before an iframe may answer.
+      const settled = await this.mainFrameSettled(0);
       const remaining = Math.max(10, deadline - Date.now());
-      const res = await runMain(Math.min(remaining, MAIN_FRAME_FIRST_MS));
+      let res = await runMain(Math.min(remaining, settled ? 100 : MAIN_FRAME_FIRST_MS));
       if (done(res) || Date.now() >= deadline) return res;
+      if (!settled && (await this.mainFrameSettled(start + totalMs / 2 - Date.now()))) {
+        res = await runMain(Math.min(Math.max(10, deadline - Date.now()), 100));
+        if (done(res) || Date.now() >= deadline) return res;
+      }
       const holder = await this.childSessionHolding(selector);
-      if (holder) return runChild(holder, Math.max(10, deadline - Date.now()));
+      if (!holder) continue;
+      // The iframe gets a slice too: a main page that renders later still gets the next look.
+      res = await runChild(
+        holder,
+        Math.min(Math.max(10, deadline - Date.now()), MAIN_FRAME_FIRST_MS),
+      );
+      if (done(res) || Date.now() >= deadline) return res;
     }
+  }
+
+  /**
+   * Whether the main frame has settled: load done, no DOM mutation for 500 ms (a persistent
+   * observer in the page keeps the time of the last one) and, when the host tracks the network,
+   * none of its own requests in flight. Waits up to `maxMs` for that (0 = just look). A timer
+   * that renders later is not seen.
+   */
+  private async mainFrameSettled(maxMs: number): Promise<boolean> {
+    const wait = Math.max(0, Math.round(maxMs));
+    const script = `new Promise((resolve) => {
+      const quietMs = 500;
+      const st = window.__spanaLastMutation || (window.__spanaLastMutation = (() => {
+        const o = { t: performance.now() };
+        new MutationObserver(() => { o.t = performance.now(); })
+          .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+        return o;
+      })());
+      const until = performance.now() + ${wait};
+      const check = () => {
+        const ok = document.readyState === "complete" && performance.now() - st.t >= quietMs;
+        if (ok || performance.now() >= until) return resolve(ok);
+        setTimeout(check, 50);
+      };
+      check();
+    })`;
+    const domQuiet = await this.evaluateOnSessionWithTimeout<boolean>(
+      undefined,
+      script,
+      wait + 1000,
+    ).catch(() => true);
+    // Only the main frame's own requests: an iframe's traffic does not hold the main page back.
+    const mainPrefix = `${this.activeSessionId ?? ""}:`;
+    const mainBusy = () => [...this.inflightRequests.keys()].some((k) => k.startsWith(mainPrefix));
+    const deadline = Date.now() + wait;
+    while (this.hostNetworkTracking && mainBusy()) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return Boolean(domQuiet);
   }
 
   /**

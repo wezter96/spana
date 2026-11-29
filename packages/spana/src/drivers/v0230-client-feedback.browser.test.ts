@@ -247,3 +247,99 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
     bunExpect([validations, outcome]).toEqual([1, "created"]);
   });
 });
+
+describe("0.23 the main frame answers first while it still loads (2.39)", () => {
+  let server: http.Server;
+  let p = 0;
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      const path = new URL(req.url ?? "/", "http://x").pathname;
+      if (path === "/slow") return void setTimeout(() => res.end("ok"), 2500);
+      res.writeHead(200, { "content-type": "text/html" });
+      if (path === "/inner") {
+        return res.end(
+          '<!doctype html><h1 data-testid="title">Iframe title</h1><input data-testid="name"><p data-testid="only-inner">inner</p>',
+        );
+      }
+      res.end(`<!doctype html><body><div id="main"></div>
+        <iframe src="http://localhost:${p}/inner"></iframe>
+        <script>fetch("/slow").then(() => {
+          document.getElementById("main").innerHTML = '<h1 data-testid="title">Main title</h1><input data-testid="name">';
+        });</script></body>`);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    p = (server.address() as { port: number }).port;
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: browser.browserWsUrl,
+        useBrowserContexts: true,
+        freshContextPerFlow: true,
+      }),
+    );
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+    server?.close();
+  });
+
+  test("a fill waits for a main page that renders after a 2.5 s fetch, not the iframe's copy", async () => {
+    const f = flow("main first", async ({ app, expect }) => {
+      // Only in the iframe: found there once the main page has settled without it.
+      await expect({ testID: "only-inner" }).toHaveText("inner");
+      // In both: the main page, still fetching, must get it, not the iframe's copy.
+      await app.fill({ testID: "name" }, "typed");
+      bunExpect(
+        await app.evaluate<string>(`document.querySelector("#main input")?.value ?? ""`),
+      ).toBe("typed");
+      await expect({ testID: "title" }).toHaveText("Main title");
+    });
+    const res = await executeFlow(f, driver, {
+      appId: `http://127.0.0.1:${p}`,
+      platform: "web",
+      coordinatorConfig: {
+        parse: parseWebHierarchy,
+        platform: "web",
+        defaults: { timeout: 4_000 },
+      },
+      artifactConfig: {
+        outputDir: join(tmpdir(), `spana-023-mf-${process.pid}`),
+        captureOnFailure: false,
+      },
+    });
+    bunExpect(res.error?.message ?? "").toBe("");
+  });
+
+  test("failFastWhenIdle still ends early with a cross-site iframe on the page", async () => {
+    // The iframe's document request starts in the page's session and never ends there.
+    const f = flow("fail fast with iframe", async ({ expect }) => {
+      await expect({ testID: "title" }).toHaveText("Main title");
+      const started = Date.now();
+      const err = await expect({ testID: "missing" })
+        .toBeVisible({ timeout: 4_000, failFastWhenIdle: true })
+        .then(
+          () => "",
+          (e: unknown) => String(e),
+        );
+      bunExpect(err).not.toBe("");
+      bunExpect(Date.now() - started).toBeLessThan(2_500);
+    });
+    const res = await executeFlow(f, driver, {
+      appId: `http://127.0.0.1:${p}`,
+      platform: "web",
+      coordinatorConfig: {
+        parse: parseWebHierarchy,
+        platform: "web",
+        defaults: { timeout: 4_000 },
+      },
+      artifactConfig: {
+        outputDir: join(tmpdir(), `spana-023-ff-${process.pid}`),
+        captureOnFailure: false,
+      },
+    });
+    bunExpect(res.error?.message ?? "").toBe("");
+  });
+});
