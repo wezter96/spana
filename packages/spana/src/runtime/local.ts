@@ -95,6 +95,7 @@ function buildEngineConfig(
     storybook: platform === "web" ? config.execution?.web?.storybook : undefined,
     visualRegression: config.visualRegression,
     replayCache: config.replayCache,
+    networkCassette: platform === "web" ? config.execution?.web?.networkCassette : undefined,
     agent: config.agent,
   };
 }

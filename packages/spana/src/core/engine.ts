@@ -26,6 +26,11 @@ import { createFailureBundle, writeFailureBundle } from "../report/failure-bundl
 import { SessionManager, createSessions } from "./session-manager.js";
 import { getFlowSkip } from "./runner.js";
 import { executedSourceFiles, type CoverageEntry } from "./impact-map.js";
+import {
+  attachNetworkCassette,
+  type AttachedCassette,
+  type NetworkCassetteConfig,
+} from "./network-cassette.js";
 
 // Scripts and source maps fetched for --record-impact, shared by the flows of this process.
 const impactScriptCache: Parameters<typeof executedSourceFiles>[1] = new Map();
@@ -113,6 +118,8 @@ export interface EngineConfig {
   visualRegression?: ProvConfig["visualRegression"];
   replayCache?: ProvConfig["replayCache"];
   strictCache?: boolean;
+  /** Record / replay this flow's backend calls (web). See `execution.web.networkCassette`. */
+  networkCassette?: NetworkCassetteConfig;
   agent?: AgentProviderConfig;
 }
 
@@ -583,10 +590,19 @@ export async function executeFlow(
   }
 
   let result: TestResult;
+  let cassette: AttachedCassette | undefined;
   let softFailureError: Error | undefined;
   let flowTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
 
   try {
+    // Before the first navigation, so the page's first API calls are recorded / replayed too.
+    if (config.networkCassette && platform === "web") {
+      cassette = await attachNetworkCassette(
+        app,
+        config.networkCassette,
+        `${flow.sourcePath ?? ""}::${flow.name}`,
+      );
+    }
     if (autoLaunch) {
       await app.launch();
     }
@@ -612,6 +628,12 @@ export async function executeFlow(
     }
 
     agent.finalize(true);
+    if (cassette?.stats.missed.length) {
+      throw new Error(
+        `networkCassette replay has no recording for ${cassette.stats.missed.length} call(s), e.g. ${cassette.stats.missed[0]}. Record again with mode "record" or "auto".`,
+      );
+    }
+    cassette?.save();
     const attachments = await captureArtifacts(
       driver,
       artifactConfig,

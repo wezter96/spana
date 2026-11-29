@@ -13,7 +13,11 @@ import {
   makeLightweightCdpDriver,
   type RawDriverService,
 } from "../index.js";
-import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
+import {
+  cdpErrorReason,
+  launchDirectCdpBrowser,
+  type DirectCdpBrowserHandle,
+} from "./cdp-browser.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { executeFlow } from "../core/engine.js";
 import { selectImpactedFlows, type ImpactMap } from "../core/impact-map.js";
@@ -392,5 +396,115 @@ describe("0.22 coverage impact map (item 8)", () => {
     bunExpect(selectImpactedFlows(map, flowsList, ["src/main.ts"]).flows).toEqual(
       flowsList.toSorted(),
     );
+  });
+});
+
+describe("0.22 per-flow network cassettes (item 9)", () => {
+  let server: http.Server;
+  let base = "";
+  let apiHits = 0;
+  let items: string[] = [];
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  let dir = "";
+  const PAGE = `<!doctype html><body><ul id="list"></ul><button data-testid="add">Add</button><script>
+    const load = async () => {
+      const data = await (await fetch("/api/items")).json();
+      document.getElementById("list").innerHTML = data.map((x) => '<li data-testid="item">' + x + '</li>').join("");
+    };
+    document.querySelector("[data-testid=add]").onclick = async () => {
+      await fetch("/api/items", { method: "POST", body: "new" });
+      await load();
+    };
+    load();
+  </script></body>`;
+
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      if (req.url === "/api/items") {
+        apiHits++;
+        if (req.method === "POST") items.push(`item ${items.length + 1}`);
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify(items));
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(PAGE);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    dir = mkdtempSync(join(tmpdir(), "spana-cassette-"));
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: browser.browserWsUrl,
+        useBrowserContexts: true,
+        freshContextPerFlow: true,
+      }),
+    );
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+    server?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const addTwice = flow("cassette add twice", async ({ app, expect }) => {
+    await expect({ testID: "add" }).toBeVisible();
+    await app.tap({ testID: "add" });
+    await expect({ testID: "item" }).toHaveCount(1);
+    await app.tap({ testID: "add" });
+    await expect({ testID: "item" }).toHaveCount(2);
+  });
+  const run = (mode: "record" | "replay") =>
+    executeFlow(addTwice, driver, {
+      appId: base,
+      platform: "web",
+      coordinatorConfig: {
+        parse: parseWebHierarchy,
+        platform: "web",
+        defaults: { timeout: 2_000 },
+      },
+      artifactConfig: { outputDir: join(dir, "out"), captureOnFailure: false },
+      networkCassette: { mode, match: "**/api/**", dir: join(dir, "cassettes") },
+    });
+
+  test("replay answers every backend call in order from the recording", async () => {
+    const recorded = await run("record");
+    bunExpect(recorded.status).toBe("passed");
+    bunExpect(apiHits).toBe(5); // GET, POST, GET, POST, GET
+
+    // The backend now holds other data: a replay must not see it, nor call it.
+    items = ["stale 1", "stale 2", "stale 3"];
+    apiHits = 0;
+    const replayed = await run("replay");
+    bunExpect(replayed.status).toBe("passed");
+    bunExpect(apiHits).toBe(0);
+  });
+
+  test("route.abort takes Playwright's error codes", () => {
+    bunExpect(cdpErrorReason("failed")).toBe("Failed");
+    bunExpect(cdpErrorReason("blockedbyclient")).toBe("BlockedByClient");
+    bunExpect(cdpErrorReason(undefined)).toBe("Failed");
+    bunExpect(cdpErrorReason("nonsense")).toBe("Failed");
+  });
+
+  test("a call the recording lacks fails a replay clearly", async () => {
+    const other = flow("cassette never recorded", async ({ app }) => {
+      await app.evaluate("fetch('/api/items?page=2').catch(() => {})");
+    });
+    const res = await executeFlow(other, driver, {
+      appId: base,
+      platform: "web",
+      coordinatorConfig: {
+        parse: parseWebHierarchy,
+        platform: "web",
+        defaults: { timeout: 2_000 },
+      },
+      artifactConfig: { outputDir: join(dir, "out"), captureOnFailure: false },
+      networkCassette: { mode: "replay", match: "**/api/**", dir: join(dir, "cassettes") },
+    });
+    bunExpect(res.status).toBe("failed");
+    bunExpect(res.error?.message ?? "").toMatch(/has no recording/);
   });
 });

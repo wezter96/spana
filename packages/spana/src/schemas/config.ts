@@ -214,6 +214,13 @@ export interface WebExecutionConfig {
   /** Create a fresh isolated BrowserContext per flow using pre-warmed context pooling + background teardown. */
   freshContextPerFlow?: boolean;
   /**
+   * Record each flow's backend calls (fetch/XHR matching `match`, text responses) into a
+   * per-flow cassette and replay them in later runs: `{ mode: "record" | "replay" | "auto",
+   * match: "**\/api/**", dir?: ".spana/network-cassettes" }`. Opt-in: a replayed flow no
+   * longer tests the backend. Re-record when the API changes.
+   */
+  networkCassette?: import("../core/network-cassette.js").NetworkCassetteConfig;
+  /**
    * Context isolation strategy when `freshContextPerFlow` is enabled (Direct CDP):
    * - `"hot-cache"` (default in v0.14+): keeps Chromium's HTTP & V8 bytecode cache hot while wiping
    *   cookies, localStorage, sessionStorage, OPFS, IndexedDB, CacheStorage, and service workers
@@ -709,6 +716,14 @@ const webExecutionConfigSchema = z
     warmBrowser: z.boolean().optional(),
     warmBrowserScope: z.string().min(1).optional(),
     freshContextPerFlow: z.boolean().optional(),
+    networkCassette: z
+      .object({
+        mode: z.enum(["record", "replay", "auto"]),
+        match: z.union([z.string().min(1), z.instanceof(RegExp)]),
+        dir: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
     contextIsolation: z.enum(["fresh", "hot-cache"]).optional(),
     maxContextsPerBrowser: z.number().int().positive().optional(),
     virtualAuthenticator: z.union([z.boolean(), virtualAuthenticatorOptionsSchema]).optional(),

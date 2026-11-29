@@ -573,6 +573,33 @@ export async function launchDirectCdpBrowser(
  * Map Playwright / W3C permission names (e.g. `"camera"`, `"microphone"`, `"clipboard-read"`)
  * to Chromium CDP `Browser.grantPermissions` `PermissionType` enum values (3.29).
  */
+const CDP_ERROR_REASONS = [
+  "Failed",
+  "Aborted",
+  "TimedOut",
+  "AccessDenied",
+  "ConnectionClosed",
+  "ConnectionReset",
+  "ConnectionRefused",
+  "ConnectionAborted",
+  "ConnectionFailed",
+  "NameNotResolved",
+  "InternetDisconnected",
+  "AddressUnreachable",
+  "BlockedByClient",
+  "BlockedByResponse",
+];
+
+/**
+ * `route.abort(code)` takes Playwright's codes ("failed", "aborted", "blockedbyclient", …);
+ * CDP's `Fetch.failRequest` only accepts its own names ("Failed", …), and an unknown one failed
+ * the command. Unknown codes become "Failed".
+ */
+export function cdpErrorReason(errorCode?: string): string {
+  const code = (errorCode ?? "failed").toLowerCase();
+  return CDP_ERROR_REASONS.find((r) => r.toLowerCase() === code) ?? "Failed";
+}
+
 export function mapPermissionToCdpGrantName(permission: string): string {
   return mapPermissionToCdpGrantNames(permission)[0]!;
 }
@@ -2566,7 +2593,7 @@ export function makeLightweightCdpDriver(
               handled = true;
               await cdpChannel.sendCommand(
                 "Fetch.failRequest",
-                { requestId: reqId, errorReason: errorCode ?? "Failed" },
+                { requestId: reqId, errorReason: cdpErrorReason(errorCode) },
                 sessionKey,
               );
             },

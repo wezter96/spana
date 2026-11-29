@@ -11,6 +11,7 @@ import { startBenchServer } from "./server.js";
 const here = import.meta.dir;
 const cli = resolve(here, "../../packages/spana/dist/cli.js");
 const REPEATS = Number(process.env["BENCH_REPEATS"] ?? 3);
+const CASSETTES = mkdtempSync(join(tmpdir(), "spana-bench22-cassettes-"));
 
 type Variant = {
   name: string;
@@ -24,6 +25,29 @@ const VARIANTS: Variant[] = [
   { name: "baseline", web: { warmBrowser: false } },
   { name: "warm", web: { warmBrowser: true } },
   { name: "snapshot", flows: "flows-snapshot", web: { warmBrowser: false } },
+  // Records the cassettes the replay variants read (run it first).
+  {
+    name: "cassette-record",
+    web: {
+      warmBrowser: false,
+      networkCassette: { mode: "record", match: "**/api/**", dir: CASSETTES },
+    },
+  },
+  {
+    name: "cassette-replay",
+    web: {
+      warmBrowser: false,
+      networkCassette: { mode: "replay", match: "**/api/**", dir: CASSETTES },
+    },
+  },
+  {
+    name: "snapshot+replay",
+    flows: "flows-snapshot",
+    web: {
+      warmBrowser: false,
+      networkCassette: { mode: "auto", match: "**/api/**", dir: CASSETTES },
+    },
+  },
 ];
 
 const server = await startBenchServer();
