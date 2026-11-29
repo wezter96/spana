@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export type WarmDaemonKind = "wda" | "uiautomator2" | "iproxy" | "chromium";
 
@@ -40,13 +41,42 @@ interface DaemonRegistryFile {
   daemons: Record<string, WarmDaemonRecord>;
 }
 
+// Daemon records tell spana which port to connect to, which pid to kill and which profile to
+// delete, so they live in a per-user directory (mode 0700) that other users cannot write; the
+// shared tmp dir on Linux is not safe for that.
+const userTag = typeof process.getuid === "function" ? String(process.getuid()) : "user";
+
 export function defaultDaemonStatePath(): string {
-  return join(tmpdir(), "spana-warm-daemons.json");
+  return join(defaultDaemonStateDir(), "registry.json");
 }
 
 /** Per-scope atomic state directory so concurrent OS processes never overwrite each other's daemon records. */
 export function defaultDaemonStateDir(): string {
-  return join(tmpdir(), "spana-daemons");
+  return join(tmpdir(), `spana-daemons-${userTag}`);
+}
+
+/** Create the per-user state dir (0700) and refuse one that another user owns or can write. */
+function ensurePrivateStateDir(): boolean {
+  const dir = defaultDaemonStateDir();
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return false;
+    return process.platform === "win32" || (st.mode & 0o022) === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Only a profile dir spana created (mkdtemp "spana-…") is ever deleted from a daemon record. */
+function isSpanaProfileDir(dir: string | undefined): dir is string {
+  return Boolean(dir) && basename(dir!).startsWith("spana-");
+}
+
+/** A Chromium daemon record may only point at this machine. */
+function isLoopbackHost(host: string): boolean {
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
 }
 
 function daemonKey(kind: WarmDaemonKind, deviceId: string): string {
@@ -64,6 +94,9 @@ function isUsingDefaultStateFile(stateFile?: string): boolean {
 }
 
 function atomicWriteJson(filePath: string, data: unknown): void {
+  if (dirname(filePath) === defaultDaemonStateDir() && !ensurePrivateStateDir()) {
+    throw new Error(`Unsafe warm daemon state dir: ${defaultDaemonStateDir()}`);
+  }
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf-8");
@@ -73,7 +106,7 @@ function atomicWriteJson(filePath: string, data: unknown): void {
 function loadScopeRecords(): Record<string, WarmDaemonRecord> {
   const dir = defaultDaemonStateDir();
   const out: Record<string, WarmDaemonRecord> = {};
-  if (!existsSync(dir)) return out;
+  if (!existsSync(dir) || !ensurePrivateStateDir()) return out;
   try {
     for (const file of readdirSync(dir)) {
       if (!file.endsWith(".json")) continue;
@@ -94,7 +127,7 @@ function loadScopeRecords(): Record<string, WarmDaemonRecord> {
 
 function readScopeRecord(kind: WarmDaemonKind, deviceId: string): WarmDaemonRecord | undefined {
   const filePath = scopeRecordPath(kind, deviceId);
-  if (!existsSync(filePath)) return undefined;
+  if (!existsSync(filePath) || !ensurePrivateStateDir()) return undefined;
   try {
     return JSON.parse(readFileSync(filePath, "utf-8")) as WarmDaemonRecord;
   } catch {
@@ -199,7 +232,7 @@ export function registerWarmDaemon(
     if (prev.tunnelPid && prev.tunnelPid !== record.tunnelPid && isPidAlive(prev.tunnelPid)) {
       killPidTree(prev.tunnelPid);
     }
-    if (prev.userDataDir && prev.userDataDir !== record.userDataDir) {
+    if (isSpanaProfileDir(prev.userDataDir) && prev.userDataDir !== record.userDataDir) {
       try {
         rmSync(prev.userDataDir, { recursive: true, force: true });
       } catch {
@@ -311,6 +344,7 @@ export async function getHealthyWarmDaemon(
       loadDaemonRegistry(stateFile).daemons[daemonKey(kind, deviceId)])
     : loadDaemonRegistry(stateFile).daemons[daemonKey(kind, deviceId)];
   if (!record) return null;
+  if (kind === "chromium" && !isLoopbackHost(record.host)) return null;
 
   if (idleTtlMs > 0) {
     const lastTs = Date.parse(record.lastUsedAt ?? record.startedAt);
@@ -420,7 +454,7 @@ export function spawnWarmDaemonReaper(
         SPANA_REAP_FILE: scopeRecordPath(kind, deviceId),
         SPANA_REAP_PID: String(record.pid),
         SPANA_REAP_TTL: String(ttl),
-        SPANA_REAP_DIR: record.userDataDir ?? "",
+        SPANA_REAP_DIR: isSpanaProfileDir(record.userDataDir) ? record.userDataDir : "",
       },
     }).unref();
   } catch {
@@ -559,7 +593,7 @@ export function stopWarmDaemon(
   killPidTree(record.pid);
   killPidTree(record.tunnelPid);
 
-  if (record.userDataDir) {
+  if (isSpanaProfileDir(record.userDataDir)) {
     // Also clean up any child/orphan helper processes still referencing this exact profile dir
     sweepOrphanedSpanaBrowsers({ profileDirs: [record.userDataDir] });
     try {

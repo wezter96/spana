@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
+import { chmodSync } from "node:fs";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
 import {
+  defaultDaemonStateDir,
+  getHealthyWarmDaemon,
   isPidAlive,
   registerWarmDaemon,
   spawnWarmDaemonReaper,
@@ -74,6 +77,32 @@ describe("0.22 warm browser by default (item 2)", () => {
       bunExpect(await daemonExited).toBe("SIGTERM");
     } finally {
       unregisterWarmDaemon("chromium", deviceId);
+    }
+  });
+
+  test("daemon records are ignored from a state dir others can write, or for a remote host", async () => {
+    const record = {
+      kind: "chromium" as const,
+      host: "127.0.0.1",
+      port: 9,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    };
+    const remote = `${scope}-remote`;
+    registerWarmDaemon({ ...record, deviceId: remote, host: "10.0.0.1" });
+    try {
+      bunExpect(await getHealthyWarmDaemon("chromium", remote, { idleTtlMs: 0 })).toBeNull();
+    } finally {
+      unregisterWarmDaemon("chromium", remote);
+    }
+
+    chmodSync(defaultDaemonStateDir(), 0o777);
+    try {
+      bunExpect(() => registerWarmDaemon({ ...record, deviceId: `${scope}-unsafe` })).toThrow(
+        /Unsafe warm daemon state dir/,
+      );
+    } finally {
+      chmodSync(defaultDaemonStateDir(), 0o700);
     }
   });
 });
