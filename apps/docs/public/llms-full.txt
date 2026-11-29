@@ -509,7 +509,7 @@ Use `execution.web` to configure the local browser runtime for web flows.
 
 Headless Chromium runs use `chrome-headless-shell` by default (0.24+): it starts in about 60% of the time of full Chrome `--headless=new` and runs a parallel suite about 18% faster. Screencast video, PDF, downloads, permissions, service workers, WebGL/WebGPU through SwiftShader and Document Picture-in-Picture behave the same in both. Install it with `npx spana install headless-shell` (spana downloads it from Google's Chrome for Testing into its own cache; no Playwright needed). A shell from `npx playwright install chromium` is also found. To keep full Chrome for a suite, set `execution: { web: { chromiumBinary: "chrome" } }`.
 
-`engine: "auto"` uses the direct CDP engine when `browser` is `chromium` and you have not set `wsEndpoint`, `channel`, or `artifacts.har`; otherwise it uses Playwright. The direct CDP engine does not support `app.getHAR()`.
+`engine: "auto"` uses the direct CDP engine when `browser` is `chromium` and you have not set `wsEndpoint` or `channel`; otherwise it uses Playwright. Since 0.26 the direct CDP engine records `artifacts.har` / `app.getHAR()` itself and supports `toMatchAriaSnapshot()` (same YAML as Playwright) and `setOrientation()`.
 
 ### Multi-context (`app.newContext()`) and network scope notes
 
@@ -1837,14 +1837,14 @@ These gestures are only available on mobile runtimes. Use them for map canvases,
 | `getTabIds`                  | `() => Promise<string[]>`                          | List known browser tab IDs                                                      |
 | `getConsoleLogs`             | `() => Promise<Array<{ type, text, location? }>>`  | Read captured browser console messages                                          |
 | `getJSErrors`                | `() => Promise<Array<{ name?, message, stack? }>>` | Read captured uncaught JavaScript errors                                        |
-| `getHAR`                     | `() => Promise<Record<string, unknown>>`           | Read the recorded HTTP Archive for the current run (Playwright engine only)     |
+| `getHAR`                     | `() => Promise<Record<string, unknown>>`           | Read the recorded HTTP Archive for the current run (set `artifacts.har`)        |
 | `getPage`                    | `<T>() => T`                                       | Escape hatch: the underlying Playwright `Page` or CDP page object (synchronous) |
 | `enableVirtualAuthenticator` | `(opts?) => Promise<string>`                       | Add a WebAuthn virtual authenticator (passkeys) and return its ID               |
 | `removeVirtualAuthenticator` | `(id?) => Promise<void>`                           | Remove a virtual authenticator (default: the latest one)                        |
 | `getVirtualCredentials`      | `(id?) => Promise<VirtualCredential[]>`            | List credentials stored in the virtual authenticator                            |
 | `clearVirtualCredentials`    | `(id?) => Promise<void>`                           | Delete credentials stored in the virtual authenticator                          |
 
-These helpers are available on local web runs with the Playwright or direct CDP engine. `getHAR()` needs the Playwright engine. `mockNetwork`, `blockNetwork`, `getConsoleLogs`, and `getJSErrors` are also implemented for Electron, Electrobun, and mobile WebViews. On Android, use a debuggable WebView or `spana-bridge`; on iOS, use `spana-bridge`. Bridge mocks intercept JavaScript fetch/XHR only. Neither option intercepts native HTTP clients. When artifact capture is enabled, failures can also write console logs, JavaScript errors, and HAR files into `spana-output/`.
+These helpers are available on local web runs with the Playwright or direct CDP engine. `getHAR()` returns entries when `artifacts.har` is on. `mockNetwork`, `blockNetwork`, `getConsoleLogs`, and `getJSErrors` are also implemented for Electron, Electrobun, and mobile WebViews. On Android, use a debuggable WebView or `spana-bridge`; on iOS, use `spana-bridge`. Bridge mocks intercept JavaScript fetch/XHR only. Neither option intercepts native HTTP clients. When artifact capture is enabled, failures can also write console logs, JavaScript errors, and HAR files into `spana-output/`.
 
 #### `setNetworkConditions()`
 
@@ -4746,7 +4746,7 @@ The web engine is selected with `execution.web.engine` (`resolveWebEngine()` in 
 | `"playwright"` (default) | `src/drivers/playwright.ts`  | Uses `playwright-core`. Supports `chromium`, `firefox`, `webkit`, `channel`, `wsEndpoint`, and HAR recording.                                                                                 |
 | `"cdp"`                  | `src/drivers/cdp-browser.ts` | Launches Chromium itself (or attaches to `execution.web.cdpUrl`) and talks to it over a raw CDP WebSocket, with no Playwright client. Auto-attaches to cross-origin (out-of-process) iframes. |
 | `"lightpanda"`           | `src/drivers/cdp-browser.ts` | Connects over CDP to an already-running Lightpanda server at `execution.web.cdpUrl` (default `http://127.0.0.1:9222`). spana does not start Lightpanda.                                       |
-| `"auto"`                 | —                            | Picks `"cdp"` when the browser is Chromium and none of `wsEndpoint`, `channel`, or `artifacts.har` is set; otherwise `"playwright"`.                                                          |
+| `"auto"`                 | —                            | Picks `"cdp"` when the browser is Chromium and neither `wsEndpoint` nor `channel` is set; otherwise `"playwright"`.                                                                               |
 
 - The `playwright` and `cdp` engines launch the browser (or attach to `cdpUrl` / `wsEndpoint`); all engines navigate to `apps.web.url` (default `http://localhost:3000`) and expose the page via the `RawDriverService` interface.
 - `dumpHierarchy()` walks the DOM inside the page (`page.evaluate` on Playwright, `Runtime.evaluate` on CDP) and returns it as structured JSON.
@@ -5827,7 +5827,7 @@ GitLab natively parses JUnit XML when declared under `artifacts.reports.junit`, 
 - **Combine reporters.** Use `--reporter console,junit,html` to get terminal output for logs, JUnit for CI dashboards, and HTML for manual review — all in one run.
 - **Upload `spana-output/` as artifacts.** This directory contains JUnit XML, HTML reports, and per-flow screenshots, hierarchies, and failure bundles. Always upload with `if: always()` (GitHub Actions) or `when: always` (GitLab) so artifacts are available even when tests fail.
 - **Headless web & Ubuntu 23.10+ CI runners work out of the box.** Web runs are headless by default (`execution.web.headless`), and Direct CDP defaults to `execution.web.chromiumSandbox: false` (`--no-sandbox`, matching Playwright) so Ubuntu 23.10+ / GitHub Actions runners with AppArmor `unprivileged_userns` restrictions launch cleanly without extra flags. Set `chromiumSandbox: true` only if your host enables unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=0`). Install a browser on the runner first (`npx spana install headless-shell`, or `npx playwright install chromium` for the `playwright` engine).
-- **Pick a web engine.** `execution.web.engine` accepts `"playwright"` (default), `"cdp"`, `"lightpanda"`, or `"auto"`. `"auto"` uses the direct CDP engine for Chromium unless `wsEndpoint`, `channel`, or `artifacts.har` needs Playwright. Note that Direct CDP browser-context mode defaults to `waitUntil: "domcontentloaded"` while Playwright defaults to `waitUntil: "load"`.
+- **Pick a web engine.** `execution.web.engine` accepts `"playwright"` (default), `"cdp"`, `"lightpanda"`, or `"auto"`. `"auto"` uses the direct CDP engine for Chromium unless `wsEndpoint` or `channel` needs Playwright. Note that Direct CDP browser-context mode defaults to `waitUntil: "domcontentloaded"` while Playwright defaults to `waitUntil: "load"`.
 - **Scale web workers.** `--workers <n>` runs `n` isolated browser contexts, spread over browser processes by `execution.web.maxContextsPerBrowser`.
 - **Split across jobs (duration-balanced).** `--shard <current>/<total>` distributes flows using Longest-Processing-Time-First (LPT) bin packing when historical timings exist. Pass `--timings <path>` (or set `defaults.timingsFile` to a committed/cached `spana-timings.json` or a directory of per-shard JSON files) and `--write-timings <path>` so every CI runner finishes at roughly the same wall time.
 - **Use tags to split pipelines.** Run `spana test --tag smoke` on every push and `spana test --tag regression` on a nightly schedule to balance speed and coverage.

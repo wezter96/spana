@@ -294,7 +294,7 @@ Use `execution.web` to configure the local browser runtime for web flows.
 
 Headless Chromium runs use `chrome-headless-shell` by default (0.24+): it starts in about 60% of the time of full Chrome `--headless=new` and runs a parallel suite about 18% faster. Screencast video, PDF, downloads, permissions, service workers, WebGL/WebGPU through SwiftShader and Document Picture-in-Picture behave the same in both. Install it with `npx spana install headless-shell` (spana downloads it from Google's Chrome for Testing into its own cache; no Playwright needed). A shell from `npx playwright install chromium` is also found. To keep full Chrome for a suite, set `execution: { web: { chromiumBinary: "chrome" } }`.
 
-`engine: "auto"` uses the direct CDP engine when `browser` is `chromium` and you have not set `wsEndpoint`, `channel`, or `artifacts.har`; otherwise it uses Playwright. The direct CDP engine does not support `app.getHAR()`.
+`engine: "auto"` uses the direct CDP engine when `browser` is `chromium` and you have not set `wsEndpoint` or `channel`; otherwise it uses Playwright. Since 0.26 the direct CDP engine records `artifacts.har` / `app.getHAR()` itself and supports `toMatchAriaSnapshot()` (same YAML as Playwright) and `setOrientation()`.
 
 ### Multi-context (`app.newContext()`) and network scope notes
 

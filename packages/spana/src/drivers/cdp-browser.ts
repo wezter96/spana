@@ -40,6 +40,7 @@ import type {
 } from "./raw-driver.js";
 import { CdpDomChannel, type WebSocketFactory } from "../channels/cdp-client.js";
 import {
+  buildDomAriaSnapshotScript,
   buildDomFindElementScript,
   serializeEvaluateArg,
   SPANA_INJECTED_RUNTIME_SCRIPT,
@@ -5273,6 +5274,25 @@ export function makeLightweightCdpDriver(
       getJSErrors: () => Effect.succeed([...jsErrors]),
 
       getHAR: () => Effect.sync(() => har.toHAR()),
+
+      // Same YAML as Playwright's locator.ariaSnapshot(); waits for the element like Playwright does.
+      getAriaSnapshot: (selector, timeout) =>
+        Effect.tryPromise({
+          try: async () => {
+            if (typeof selector === "object" && "point" in selector) {
+              throw new Error("ARIA snapshots require a locator, not a point");
+            }
+            const expr = buildDomAriaSnapshotScript(selector);
+            const deadline = Date.now() + (timeout ?? 5_000);
+            for (;;) {
+              const res = await cdpChannel.evaluate<{ ok: boolean; yaml?: string }>(expr);
+              if (res?.ok) return res.yaml ?? "";
+              if (Date.now() >= deadline) throw new Error("no element matches the selector");
+              await new Promise((r) => setTimeout(r, 50));
+            }
+          },
+          catch: (e) => new DriverError({ message: `CDP getAriaSnapshot failed: ${e}` }),
+        }),
 
       setNetworkConditions: (conditions: NetworkConditions) =>
         Effect.tryPromise({

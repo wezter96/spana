@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+  <body>
+    <nav aria-label="Main">
+      <ul>
+        <li><a href="/home">Home</a></li>
+        <li><a href="https://x.test/about?q=1">About us</a></li>
+      </ul>
+    </nav>
+    <main>
+      <h1>Title here</h1>
+      <h2 id="h2">Sub <em>title</em></h2>
+      <p>Some text with <strong>bold</strong> and <a href="#x">a link</a>.</p>
+      <button>Save</button> <button disabled>Off</button> <button aria-pressed="true">Bold</button>
+      <button aria-expanded="false">Menu</button>
+      <img src="x.png" alt="Logo" /> <img src="y.png" alt="" />
+      <label>Email <input type="email" value="a@b.c" /></label>
+      <input type="text" placeholder="Search" aria-label="Search box" />
+      <label><input type="checkbox" checked /> Remember</label>
+      <input type="checkbox" aria-checked="mixed" aria-label="Some" />
+      <input type="radio" name="r" aria-label="One" checked />
+      <select aria-label="Pick">
+        <option>A</option>
+        <option selected>B</option>
+      </select>
+      <textarea aria-label="Notes">hello</textarea>
+      <div>plain div text</div>
+      <span>span text</span>
+      <ul>
+        <li>One</li>
+        <li>Two <b>bold</b></li>
+      </ul>
+      <table>
+        <tr>
+          <th>H</th>
+        </tr>
+        <tr>
+          <td>C</td>
+        </tr>
+      </table>
+      <div role="dialog" aria-label="Dlg"><p>Inside</p></div>
+      <details>
+        <summary>More</summary>
+        Hidden?
+      </details>
+      <div hidden>hidden text</div>
+      <div aria-hidden="true">aria hidden</div>
+      <h3 aria-level="5">Level five</h3>
+      <a>no href</a>
+      <input type="range" aria-label="Vol" value="30" />
+      <progress value="50" max="100" aria-label="Prog"></progress>
+    </main>
+    <footer>© 2026</footer>
+  </body>
+</html>

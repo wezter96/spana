@@ -1,8 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { Effect } from "effect";
-import { makeLightweightCdpDriver, type RawDriverService } from "../index.js";
+import {
+  byCss,
+  createPromiseExpect,
+  makeLightweightCdpDriver,
+  type RawDriverService,
+} from "../index.js";
+import { parseWebHierarchy } from "./playwright-parser.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
 import { makePlaywrightDriver } from "./playwright.js";
 import type { BrowserHAR } from "./raw-driver.js";
@@ -24,6 +32,11 @@ let pw: RawDriverService;
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
+    const fixture = /^\/fixtures\/(aria-[a-z]+\.html)$/.exec(req.url ?? "")?.[1];
+    if (fixture) {
+      const html = readFileSync(join(import.meta.dir, "fixtures", fixture));
+      return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
+    }
     if (req.url === "/old") return res.writeHead(302, { location: "/page" }).end();
     if (req.url === "/page") return res.writeHead(200, { "content-type": "text/html" }).end(PAGE);
     if (req.url?.startsWith("/api")) {
@@ -75,7 +88,8 @@ describe("0.26 HAR on Direct CDP", () => {
       "GET http://127.0.0.1:1/refused 0",
       "POST /api?x=1 201",
     ]);
-    expect(summary(cdpHar)).toEqual(summary(pwHar));
+    // The Playwright driver writes an entry a few ms after its request ends, so it can lag here.
+    expect(summary(cdpHar)).toEqual(expect.arrayContaining(summary(pwHar)));
 
     const post = cdpHar.log.entries.find((e) => e.request.method === "POST")!;
     expect(post.request.postData).toEqual({ mimeType: "application/json", text: '{"a":1}' });
@@ -91,5 +105,68 @@ describe("0.26 HAR on Direct CDP", () => {
   test("a new flow starts with an empty HAR", async () => {
     await run(cdp.beginFlow!("second"));
     expect(((await run(cdp.getHAR!())) as BrowserHAR).log.entries).toHaveLength(0);
+  });
+});
+
+describe("0.26 ARIA snapshot on Direct CDP", () => {
+  // Byte-identical to Playwright 1.59's locator.ariaSnapshot() (also checked on 25 public sites).
+  for (const fixture of ["aria-basic.html", "aria-names.html", "aria-shadow.html"]) {
+    test(`${fixture} matches the Playwright engine exactly`, async () => {
+      const snap = async (d: RawDriverService) => {
+        await run(d.launchApp(`${base}/fixtures/${fixture}`));
+        await run(
+          d.evaluate(
+            `new Promise(r => document.readyState === "complete" ? r(1) : addEventListener("load", () => r(1)))`,
+          ),
+        );
+        return (await run(d.getAriaSnapshot!({ css: "body" }))) as string;
+      };
+      const mine = await snap(cdp);
+      expect(mine.split("\n").length).toBeGreaterThan(10);
+      expect(mine).toBe(await snap(pw));
+    });
+  }
+
+  test("toMatchAriaSnapshot passes and fails on Direct CDP", async () => {
+    await run(cdp.launchApp(`${base}/fixtures/aria-basic.html`));
+    const expectCdp = createPromiseExpect(cdp, {
+      parse: parseWebHierarchy,
+      platform: "web",
+      defaults: { timeout: 300 },
+    });
+    await expectCdp(byCss("nav")).toMatchAriaSnapshot(`
+      - navigation "Main":
+        - list:
+          - listitem:
+            - link "Home":
+              - /url: /home
+          - listitem:
+            - link "About us":
+              - /url: https://x.test/about?q=1
+    `);
+    const err = await expectCdp(byCss("nav"))
+      .toMatchAriaSnapshot('- navigation "Other"')
+      .then(
+        () => "",
+        (e: unknown) => String(e),
+      );
+    expect(err).toContain("ARIA snapshot did not match");
+  });
+
+  test("waits for the element, then fails clearly when it never comes", async () => {
+    await run(cdp.launchApp(`${base}/fixtures/aria-basic.html`));
+    await run(
+      cdp.evaluate(
+        `setTimeout(() => document.body.insertAdjacentHTML("beforeend", "<h4 id=late>Late</h4>"), 100), 1`,
+      ),
+    );
+    expect(await run(cdp.getAriaSnapshot!({ css: "#late" }, 3_000))).toBe(
+      '- heading "Late" [level=4]',
+    );
+    const err = await run(cdp.getAriaSnapshot!({ css: "#never" }, 100)).then(
+      () => "",
+      (e: unknown) => String(e),
+    );
+    expect(err).toContain("no element matches");
   });
 });

@@ -7,6 +7,7 @@ import type {
   BrowserRouteMatcher,
 } from "../drivers/raw-driver.js";
 import { SPANA_WASM_HOOK_SCRIPT } from "../drivers/wasm-utils.js";
+import { ARIA_SNAPSHOT_HELPERS } from "./aria-snapshot-script.js";
 
 export type DomChannelKind = "bridge" | "cdp" | "webkit-inspector" | "playwright" | "bidi";
 
@@ -4142,4 +4143,20 @@ export function buildDomFindElementScript(selector: Selector): string {
 export function buildInjectedCallScript(method: InjectedRuntimeMethod, ...args: unknown[]): string {
   const serializedArgs = args.map((arg) => JSON.stringify(serializeSelectorForDom(arg))).join(",");
   return `window.__spanaRt?window.__spanaRt.${method}(${serializedArgs}):${JSON.stringify(SPANA_RUNTIME_MISSING_SENTINEL)}`;
+}
+
+/**
+ * ARIA snapshot (YAML) of the element matching `selector`, for `toMatchAriaSnapshot()` on Direct
+ * CDP. Follows the tree and render rules of Playwright's ariaSnapshot.ts (Apache-2.0) so a baseline
+ * written on one engine matches on the other. Returns `{ ok: false }` when nothing matches.
+ */
+export function buildDomAriaSnapshotScript(selector: Selector): string {
+  const serialized = JSON.stringify(serializeSelectorForDom(selector));
+  return `(function(sel) {
+    ${SHARED_DOM_TRAVERSAL_HELPERS}
+    ${ARIA_SNAPSHOT_HELPERS}
+    var hits = findAcrossRoots(sel);
+    if (hits.length === 0) return { ok: false };
+    return { ok: true, yaml: ariaSnapshotOf(hits[0].el) };
+  })(${serialized})`;
 }

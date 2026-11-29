@@ -742,7 +742,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
         if (!driver.getAriaSnapshot) {
           throw new Error(
             ctx.platform === "web"
-              ? `toMatchAriaSnapshot() needs the Playwright engine: set execution.web.engine: "playwright" (the default engine is Direct CDP for Chromium since 0.22)`
+              ? `toMatchAriaSnapshot() is not supported by this web engine: use engine "cdp" or "playwright"`
               : `toMatchAriaSnapshot() is not supported on ${ctx.platform} with the current driver`,
           );
         }

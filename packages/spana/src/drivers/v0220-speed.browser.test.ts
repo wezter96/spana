@@ -178,16 +178,9 @@ describe("0.22 Direct CDP by default (item 3)", () => {
     bunExpect(await size()).toBe(after);
   });
 
-  test("Playwright-only calls say how to switch engines", async () => {
+  test("toMatchAriaSnapshot works on Direct CDP (0.26)", async () => {
     const { expect } = makeApp();
-    const msg = (p: Promise<unknown>) =>
-      p.then(
-        () => "",
-        (e: unknown) => String(e),
-      );
-    bunExpect(await msg(expect(byCss("p")).toMatchAriaSnapshot("- paragraph: clock"))).toMatch(
-      /engine: "playwright"/,
-    );
+    await expect(byCss("p")).toMatchAriaSnapshot("- paragraph: clock");
   });
 });
 
