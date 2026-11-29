@@ -7,12 +7,14 @@
  * Sets, ArrayBuffers and typed arrays; a Blob or File fails the capture with a clear error.
  * Not saved: other origins' storage (their cookies are), service-worker caches, server state.
  */
-import type { BrowserCookie } from "../drivers/raw-driver.js";
+import type { BrowserCookie, VirtualCredential } from "../drivers/raw-driver.js";
 
 export interface StateSnapshot {
   origin: string;
   /** The page setup ended on; a restore opens it. */
   href: string;
+  /** Passkeys of the virtual authenticator (WebAuthn.getCredentials), re-added on restore. */
+  credentials: VirtualCredential[];
   cookies: BrowserCookie[];
   localStorage: Record<string, string>;
   sessionStorage: Record<string, string>;
@@ -129,5 +131,5 @@ export function buildRestoreStateScript(snapshot: StateSnapshot): string {
 })(${JSON.stringify(snapshot)})`;
 }
 
-/** Snapshots of this process, by name and origin. A pending entry makes concurrent flows wait. */
+/** Snapshots of this process, by name. A pending entry makes concurrent flows wait. */
 export const stateSnapshots = new Map<string, Promise<StateSnapshot | undefined>>();

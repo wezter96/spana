@@ -446,11 +446,17 @@ export interface PromiseApp<T extends string = string, R extends string = string
   loadAuthState(path: string): Promise<void>;
   /**
    * Run `setup` (e.g. the sign-in steps) once per process, then reuse its result: later calls with
-   * the same name on the same origin restore the saved state (cookies, and the origin's
-   * localStorage, sessionStorage and IndexedDB) and reload the page instead of running `setup`.
+   * the same name restore the saved state (all cookies, the virtual authenticator's passkeys, and
+   * the localStorage, sessionStorage and IndexedDB of the origin setup ended on) and open the
+   * page setup ended on, instead of running `setup`. `validate` runs after a restore; when it
+   * throws (a signed-out or expired session), `setup` runs again and replaces the snapshot.
    * Resolves "created" or "restored". Web only. State is kept in memory for this run only.
    */
-  snapshot(name: string, setup: () => Promise<void>): Promise<"created" | "restored">;
+  snapshot(
+    name: string,
+    setup: () => Promise<void>,
+    opts?: { validate?: () => Promise<void> },
+  ): Promise<"created" | "restored">;
   downloadFile(path: string): Promise<void>;
   uploadFile(selector: Selector<T>, path: UploadFileInput): Promise<void>;
   newTab(url?: R): Promise<string>;
@@ -1912,39 +1918,61 @@ export function createPromiseApp<T extends string = string, R extends string = s
       }),
     clearCookies: () =>
       runStep("clearCookies", () => run(optionalMethod("clearCookies", driver.clearCookies)())),
-    snapshot: (name, setup) =>
+    snapshot: (name, setup, opts) =>
       runStep(`snapshot(${name})`, async () => {
-        const origin = await run(driver.evaluate<string>("location.origin"));
-        const key = `${name}|${origin}`;
-        const saved = await stateSnapshots.get(key);
-        if (saved) {
-          if (saved.cookies.length > 0 && driver.setCookies) {
-            await run(driver.setCookies(saved.cookies));
+        const create = async (): Promise<"created"> => {
+          // Other flows of this process that ask meanwhile wait for this setup instead of
+          // running it; if it fails they get undefined and run their own.
+          let settle!: (snap: StateSnapshot | undefined) => void;
+          const pending = new Promise<StateSnapshot | undefined>((r) => (settle = r));
+          stateSnapshots.set(name, pending);
+          try {
+            await setup();
+            const href = await run(driver.evaluate<string>("location.href"));
+            const cookies = driver.getCookies ? await run(driver.getCookies()) : [];
+            const page = await run(
+              driver.evaluate<Omit<StateSnapshot, "cookies" | "href" | "credentials">>(
+                CAPTURE_STATE_SCRIPT,
+              ),
+            );
+            // Passkeys of the virtual authenticator, for a later step-up or re-authentication.
+            const credentials = driver.getVirtualCredentials
+              ? await run(driver.getVirtualCredentials()).catch(() => [])
+              : [];
+            settle({ ...page, cookies, href, credentials });
+            return "created";
+          } catch (e) {
+            stateSnapshots.delete(name);
+            settle(undefined);
+            throw e;
           }
-          await run(driver.evaluate(buildRestoreStateScript(saved)));
-          // Open where setup ended (it may have moved from /login to /dashboard).
-          await appObj.openLink(saved.href as R);
-          return "restored" as const;
+        };
+
+        const saved = await stateSnapshots.get(name);
+        if (!saved) return create();
+        if (saved.cookies.length > 0 && driver.setCookies) {
+          await run(driver.setCookies(saved.cookies));
         }
-        // Other flows of this process that ask meanwhile wait for this setup instead of running
-        // it; if it fails they get undefined and run their own.
-        let settle!: (snap: StateSnapshot | undefined) => void;
-        const pending = new Promise<StateSnapshot | undefined>((r) => (settle = r));
-        stateSnapshots.set(key, pending);
-        try {
-          await setup();
-          const href = await run(driver.evaluate<string>("location.href"));
-          const cookies = driver.getCookies ? await run(driver.getCookies()) : [];
-          const page = await run(
-            driver.evaluate<Omit<StateSnapshot, "cookies">>(CAPTURE_STATE_SCRIPT),
-          );
-          settle({ ...page, cookies, href });
-          return "created" as const;
-        } catch (e) {
-          stateSnapshots.delete(key);
-          settle(undefined);
-          throw e;
+        for (const c of saved.credentials) {
+          if (!c.privateKey || !driver.addVirtualCredential) continue;
+          await run(driver.addVirtualCredential({ ...c, privateKey: c.privateKey }));
         }
+        // Storage can only be written on its own origin: from about:blank or another app, open
+        // the page setup ended on first (its cookies are already in place).
+        const here = await run(driver.evaluate<string>("location.origin"));
+        if (here !== saved.origin) await appObj.openLink(saved.href as R);
+        await run(driver.evaluate(buildRestoreStateScript(saved)));
+        await appObj.openLink(saved.href as R);
+        if (opts?.validate) {
+          try {
+            await opts.validate();
+          } catch {
+            // The saved session is gone (signed out, expired): set up again and replace it.
+            stateSnapshots.delete(name);
+            return create();
+          }
+        }
+        return "restored" as const;
       }),
     saveAuthState: (path) =>
       runStep(

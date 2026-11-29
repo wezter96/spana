@@ -141,3 +141,109 @@ describe("0.23 client feedback", () => {
     bunExpect(res.error?.message ?? "").toBe("");
   });
 });
+
+// A passkey app on localhost (an IP is not a valid WebAuthn RP id) (2.41).
+const PASSKEY_PAGE = `<!doctype html><body><p data-testid="state">-</p>
+  <button data-testid="register">Register</button><button data-testid="stepup">Step up</button><script>
+  const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
+  const state = document.querySelector("[data-testid=state]");
+  state.textContent = localStorage.getItem("user") ? "signed in " + location.pathname : "signed out";
+  document.querySelector("[data-testid=register]").onclick = async () => {
+    await navigator.credentials.create({ publicKey: {
+      rp: { id: "localhost", name: "Bench" }, user: { id: rand(8), name: "ada", displayName: "Ada" },
+      challenge: rand(16), pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      authenticatorSelection: { residentKey: "required", userVerification: "preferred" } } });
+    localStorage.setItem("user", "ada");
+    history.pushState(null, "", "/dash");
+    state.textContent = "signed in /dash";
+  };
+  document.querySelector("[data-testid=stepup]").onclick = async () => {
+    try {
+      await navigator.credentials.get({ publicKey: { challenge: rand(16), rpId: "localhost", userVerification: "preferred" } });
+      state.textContent = "step-up ok";
+    } catch (e) { state.textContent = "step-up failed: " + e.name; }
+  };
+</script></body>`;
+
+describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
+  let server: http.Server;
+  let base = "";
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  let dir = "";
+  beforeAll(async () => {
+    server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(PASSKEY_PAGE);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://localhost:${(server.address() as { port: number }).port}`;
+    dir = mkdtempSync(join(tmpdir(), "spana-023-pk-"));
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: browser.browserWsUrl,
+        useBrowserContexts: true,
+        freshContextPerFlow: true,
+        virtualAuthenticator: true,
+      }),
+    );
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+    server?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const exec = (f: ReturnType<typeof flow>) =>
+    executeFlow(f, driver, {
+      appId: base,
+      platform: "web",
+      autoLaunch: false,
+      coordinatorConfig: {
+        parse: parseWebHierarchy,
+        platform: "web",
+        defaults: { timeout: 3_000 },
+      },
+      artifactConfig: { outputDir: join(dir, "out"), captureOnFailure: false },
+    });
+  const signUp =
+    (app: { openLink(u: string): Promise<void>; tap(s: unknown): Promise<void> }, expect: any) =>
+    async () => {
+      await app.openLink(`${base}/login`);
+      await app.tap({ testID: "register" });
+      await expect({ testID: "state" }).toHaveText("signed in /dash");
+    };
+
+  test("a flow that starts on about:blank restores onto the end page, passkey included", async () => {
+    const outcomes: string[] = [];
+    const first = flow("pk first", { autoLaunch: false }, async ({ app, expect }) => {
+      outcomes.push(await app.snapshot("passkey-user", signUp(app as any, expect)));
+    });
+    const second = flow("pk second", { autoLaunch: false }, async ({ app, expect }) => {
+      outcomes.push(await app.snapshot("passkey-user", signUp(app as any, expect)));
+      await expect({ testID: "state" }).toHaveText("signed in /dash");
+      await app.tap({ testID: "stepup" });
+      await expect({ testID: "state" }).toHaveText("step-up ok");
+    });
+    bunExpect((await exec(first)).error?.message ?? "").toBe("");
+    bunExpect((await exec(second)).error?.message ?? "").toBe("");
+    bunExpect(outcomes).toEqual(["created", "restored"]);
+  });
+
+  test("a failing validate step sets up again and replaces the snapshot", async () => {
+    let validations = 0;
+    let outcome = "";
+    const again = flow("pk validate", { autoLaunch: false }, async ({ app, expect }) => {
+      outcome = await app.snapshot("passkey-user", signUp(app as any, expect), {
+        validate: async () => {
+          validations++;
+          throw new Error("session revoked");
+        },
+      });
+    });
+    bunExpect((await exec(again)).error?.message ?? "").toBe("");
+    bunExpect([validations, outcome]).toEqual([1, "created"]);
+  });
+});
