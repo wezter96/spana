@@ -1,6 +1,6 @@
 {
   "name": "spana-test",
-  "version": "0.19.1",
+  "version": "0.20.0",
   "description": "The fastest AI-native E2E framework — one TypeScript test across Web, iOS, Android, Electron, Electrobun, and WASM",
   "keywords": [
     "android",
@@ -58,7 +58,7 @@
     "test:watch": "bun test --watch",
     "check-types": "tsc --noEmit",
     "embed-studio": "bun scripts/embed-studio.ts",
-    "postbuild": "bun scripts/embed-studio.ts"
+    "postbuild": "bun scripts/vendor-effect-types.ts && bun scripts/embed-studio.ts"
   },
   "devDependencies": {
     "@cucumber/cucumber-expressions": "^19.0.0",
