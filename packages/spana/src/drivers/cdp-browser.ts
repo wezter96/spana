@@ -60,6 +60,7 @@ import {
   type WebGpuMode,
 } from "./wasm-utils.js";
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
+import { CdpHarRecorder } from "./cdp-har.js";
 
 export interface DirectCdpBrowserLaunchOptions {
   /**
@@ -695,6 +696,8 @@ export interface LightweightCdpDriverOptions {
   baseUrl?: string;
   /** Engine label reported in `getDeviceInfo()` (e.g. `"lightpanda"` or `"cdp"`). */
   engineLabel?: string;
+  /** Record a HAR from Network events for `artifacts.har` and `app.getHAR()`. Default: false. */
+  recordHar?: boolean;
   /** Optional viewport dimensions & mobile metrics reported to coordinator (default: 1280×720). */
   viewport?: {
     width: number;
@@ -2332,6 +2335,34 @@ export function makeLightweightCdpDriver(
       }
     });
 
+    // HAR (artifacts.har / app.getHAR) from Network events; requests of this driver's tabs and frames only.
+    const har = new CdpHarRecorder();
+    if (options.recordHar) {
+      const harPage = (sid: string | undefined): string | undefined => {
+        if (!activeSlot || !sid) return activeSlot?.tabs[0]?.tabId ?? "page_1";
+        if (sid === activeSlot.sessionId) return activeSlot.tabs[0]?.tabId ?? "page_1";
+        const tab = activeSlot.tabs.find((t) => t.sessionId === sid);
+        if (tab) return tab.tabId;
+        return cdpChannel.getChildSessions().some((c) => c.sessionId === sid)
+          ? (activeSlot.tabs[0]?.tabId ?? "page_1")
+          : undefined;
+      };
+      const key = (sid: string | undefined, p: any) => `${sid ?? ""}:${p?.requestId}`;
+      const on = (event: string, fn: (k: string, p: any, sid: string | undefined) => void) =>
+        cdpChannel.onEvent(event, (p, sid) => {
+          if (p?.requestId) fn(key(sid, p), p, sid);
+        });
+      on("Network.requestWillBeSent", (k, p, sid) => {
+        const page = harPage(sid);
+        if (page) har.onRequestWillBeSent(k, page, p);
+      });
+      on("Network.requestWillBeSentExtraInfo", (k, p) => har.onRequestExtraInfo(k, p));
+      on("Network.responseReceived", (k, p) => har.onResponseReceived(k, p));
+      on("Network.responseReceivedExtraInfo", (k, p) => har.onResponseExtraInfo(k, p));
+      on("Network.loadingFinished", (k, p) => har.onLoadingFinished(k, p));
+      on("Network.loadingFailed", (k, p) => har.onLoadingFailed(k, p));
+    }
+
     cdpChannel.onEvent("Fetch.authRequired", (params, sid) => {
       if (!activeHttpCredentials) return;
       const sessionKey = sid ?? null;
@@ -3132,6 +3163,7 @@ export function makeLightweightCdpDriver(
             consoleLogs.length = 0;
             jsErrors.length = 0;
             wasmTraps.length = 0;
+            har.reset();
             navigationUrls.length = 0;
             lastNavigationStatus = null;
             authAttemptedRequestIds.clear();
@@ -5239,6 +5271,8 @@ export function makeLightweightCdpDriver(
 
       getConsoleLogs: () => Effect.succeed([...consoleLogs]),
       getJSErrors: () => Effect.succeed([...jsErrors]),
+
+      getHAR: () => Effect.sync(() => har.toHAR()),
 
       setNetworkConditions: (conditions: NetworkConditions) =>
         Effect.tryPromise({
