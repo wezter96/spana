@@ -696,8 +696,9 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
     // 0.16.0 regression #2: evaluate() across link-triggered navigation does not throw spurious executionContextsCleared
     await app.openLink(`${server.url}/nav-a`);
     await app.tap({ testID: "go-b" });
+    // It may run in A, or in B's document before its <title> is parsed (""): it must not throw.
     const navPageVal = await app.evaluate<string>("window.__NAV_PAGE__ || document.title");
-    bunExpect(navPageVal.length).toBeGreaterThan(0);
+    bunExpect(["A", "B", "Nav A", "Nav B", ""]).toContain(navPageVal);
     await app.waitForFunction('window.__NAV_PAGE__ === "B"', undefined, { timeout: 3_000 });
 
     // Failure screenshot captured from active failing child context (not blank primary tab)
