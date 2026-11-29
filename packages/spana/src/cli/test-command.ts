@@ -729,6 +729,8 @@ async function resolveExecutionContext(
     config.artifacts.outputDir = resolveFromConfig(config.artifacts.outputDir);
   }
   if (opts.jsCoverage) config.artifacts = { ...config.artifacts, jsCoverage: true };
+  const cassette = config.execution?.web?.networkCassette;
+  if (cassette?.dir) cassette.dir = resolveFromConfig(cassette.dir);
   if (opts.recordImpact) {
     config.artifacts = { ...config.artifacts, jsCoverage: true, recordImpact: true };
   }
@@ -1156,6 +1158,9 @@ interface RunTestCommandOnceResult {
 }
 
 async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestCommandOnceResult> {
+  // app.snapshot state lives for one run; watch mode keeps the process between runs.
+  const { stateSnapshots } = await import("../api/state-snapshot.js");
+  stateSnapshots.clear();
   const runStartedAt = Date.now();
   const validationError = validateOptions(opts);
   if (validationError) {

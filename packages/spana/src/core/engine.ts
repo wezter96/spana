@@ -634,6 +634,7 @@ export async function executeFlow(
       );
     }
     cassette?.save();
+    await cassette?.detach();
     const attachments = await captureArtifacts(
       driver,
       artifactConfig,
@@ -659,6 +660,13 @@ export async function executeFlow(
       ...(flowAnnotations ? { annotations: flowAnnotations } : {}),
     };
   } catch (error) {
+    if (cassette) {
+      // A replay miss usually fails the flow before the check above: name it in the failure.
+      if (cassette.stats.missed.length > 0 && error instanceof Error) {
+        error.message += `\n(networkCassette replay had no recording for ${cassette.stats.missed.length} call(s), e.g. ${cassette.stats.missed[0]})`;
+      }
+      await cassette.detach();
+    }
     if (isFlowSkippedError(error)) {
       result = await buildRuntimeSkipResult(error);
     } else {

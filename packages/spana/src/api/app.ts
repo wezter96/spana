@@ -1922,24 +1922,27 @@ export function createPromiseApp<T extends string = string, R extends string = s
             await run(driver.setCookies(saved.cookies));
           }
           await run(driver.evaluate(buildRestoreStateScript(saved)));
-          await appObj.reload();
+          // Open where setup ended (it may have moved from /login to /dashboard).
+          await appObj.openLink(saved.href as R);
           return "restored" as const;
         }
         // Other flows of this process that ask meanwhile wait for this setup instead of running
         // it; if it fails they get undefined and run their own.
-        const pending = Promise.withResolvers<StateSnapshot | undefined>();
-        stateSnapshots.set(key, pending.promise);
+        let settle!: (snap: StateSnapshot | undefined) => void;
+        const pending = new Promise<StateSnapshot | undefined>((r) => (settle = r));
+        stateSnapshots.set(key, pending);
         try {
           await setup();
+          const href = await run(driver.evaluate<string>("location.href"));
           const cookies = driver.getCookies ? await run(driver.getCookies()) : [];
           const page = await run(
             driver.evaluate<Omit<StateSnapshot, "cookies">>(CAPTURE_STATE_SCRIPT),
           );
-          pending.resolve({ ...page, cookies });
+          settle({ ...page, cookies, href });
           return "created" as const;
         } catch (e) {
           stateSnapshots.delete(key);
-          pending.resolve(undefined);
+          settle(undefined);
           throw e;
         }
       }),

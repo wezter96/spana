@@ -70,11 +70,16 @@ export function cassettePath(dir: string, flowKey: string): string {
 export interface AttachedCassette {
   /** Write what was recorded (call only for a passed flow). */
   save(): void;
+  /** Remove the route (the driver, and its routes, outlive the flow). */
+  detach(): Promise<void>;
   stats: { replayed: number; recorded: number; missed: string[] };
 }
 
 export async function attachNetworkCassette(
-  app: { route(matcher: BrowserRouteMatcher, handler: BrowserRouteHandler): Promise<void> },
+  app: {
+    route(matcher: BrowserRouteMatcher, handler: BrowserRouteHandler): Promise<void>;
+    unroute(matcher: BrowserRouteMatcher, handler?: BrowserRouteHandler): Promise<void>;
+  },
   config: NetworkCassetteConfig,
   flowKey: string,
   cwd = process.cwd(),
@@ -95,7 +100,7 @@ export async function attachNetworkCassette(
   const recorded: CassetteEntry[] = [];
   const stats = { replayed: 0, recorded: 0, missed: [] as string[] };
 
-  await app.route(config.match, async (route) => {
+  const handler: BrowserRouteHandler = async (route) => {
     const req = route.request();
     const type = (req.resourceType ?? "").toLowerCase();
     if (type && type !== "fetch" && type !== "xhr") return route.fallback();
@@ -136,10 +141,12 @@ export async function attachNetworkCassette(
     recorded.push({ key, n, status: res.status, headers, body: text });
     stats.recorded++;
     return route.fulfill({ status: res.status, headers, body: text });
-  });
+  };
+  await app.route(config.match, handler);
 
   return {
     stats,
+    detach: () => app.unroute(config.match, handler).catch(() => undefined),
     save() {
       if (config.mode === "replay" || stats.recorded === 0) return;
       const merged = config.mode === "record" ? recorded : [...existing, ...recorded];

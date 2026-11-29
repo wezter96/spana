@@ -236,6 +236,7 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
           tx.oncomplete = ok;
         });
         db.close();
+        history.pushState(null, "", "/dashboard");
         show();
       };
     };
@@ -297,6 +298,8 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
     bunExpect(await second.app.snapshot("signed-in", signIn(second))).toBe("restored");
     bunExpect(setups).toBe(1);
     await second.expect({ testID: "dash" }).toHaveText("Hello Ada");
+    // Restored on the page setup ended on, not the page the flow was on.
+    bunExpect(await second.app.evaluate<string>("location.pathname")).toBe("/dashboard");
     bunExpect(await second.app.evaluate<string>("sessionStorage.getItem('tab')")).toBe("one");
     const rec = await second.app.evaluate<string>(`new Promise((ok) => {
       const r = indexedDB.open("app");

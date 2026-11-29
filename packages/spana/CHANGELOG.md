@@ -12,21 +12,28 @@ were dropped (see the end).
   `setup` (for example the sign-in steps) and saves all cookies of the context plus the origin's
   localStorage, sessionStorage and IndexedDB (schema and records; Dates, Maps, Sets and binary
   values survive; a Blob fails clearly). Later calls with the same name on the same origin
-  restore that state and reload the page instead of running `setup`; flows that ask while setup
-  runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
+  restore that state and open the page setup ended on instead of running `setup`; flows that ask
+  while setup runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
 - **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
 "auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
   in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
   body and occurrence, so a list read before and after a create replays both answers; polling
   past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
-  no longer tests the backend. Credential headers are not saved, response bodies are: `.spana/`
-  is git-ignored. Benchmark: **6.87 s → 2.04 s (−70%)**; with `app.snapshot` **1.31 s (−81%)**.
+  no longer tests the backend. Credential headers (Set-Cookie, Authorization, …) are not saved,
+  response bodies are: commit cassettes only if the API answers hold no secrets, or keep them in a
+  CI cache. Tested against a same-origin API; a cross-origin API that needs CORS preflights is not
+  covered yet. Benchmark: **6.87 s → 2.04 s (−70%)**; with `app.snapshot` **1.31 s (−81%)**.
 - **Run only the flows a change touches: `--record-impact` + `coverageImpactFilter()`.** A run
   with `--record-impact` maps each flow's JS coverage through the scripts' source maps to the app
   source files it ran, into `.spana/impact-map.json`. With `filters: [coverageImpactFilter()]`,
   `spana test --changed-since origin/main` runs only the flows whose recorded sources, flow file
-  or helpers changed, plus flows not in the map. A changed file no flow covers (backend, config,
-  a lockfile) runs every flow.
+  or helpers changed, plus flows not in the map. A source counts for a flow only through a
+  function the flow called whose code is all from that source, so a bundle's wrapper and every
+  module's top-level code do not tie every flow to every file (checked on a real esbuild bundle).
+  A changed file no flow covers (backend, config, a lockfile, top-level-only code) runs every
+  flow. Paths match exactly; for an app in a subfolder pass `coverageImpactFilter({ sourceRoot:
+"apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
+  `--record-impact` run (e.g. nightly on main).
 
 ### Behaviour changes
 
@@ -35,8 +42,8 @@ were dropped (see the end).
   0.21 kept Playwright whenever `playwright-core` was installed. A one-line notice says so. Set
   `engine: "playwright"` for the old behaviour, and for `toMatchAriaSnapshot()` or
   `setOrientation()` (both now say so on CDP). `setSystemTime()` works on Direct CDP.
-- **Warm Chromium by default for local Direct CDP runs.** `warmBrowser` defaults on, off when `CI`
-  is set or under `NODE_ENV=test`. A run with other launch options gets its own browser, and a
+- **Warm Chromium by default for local headless Direct CDP runs.** `warmBrowser` defaults on, off
+  when `CI` is set, under `NODE_ENV=test`, and for headed runs. A run with other launch options gets its own browser, and a
   detached reaper stops an idle one after `SPANA_DAEMON_IDLE_TTL_MS` (default 30 min). Saves
   ~90 ms per run here (cold launch 96 ms, reuse 6 ms). The Playwright engine keeps it off.
 - **Warm daemon state moved** to a private per-user directory (`<tmp>/spana-daemons-<uid>`, mode
@@ -67,6 +74,13 @@ were dropped (see the end).
 ### Can break flows written for 0.21
 
 - A project with `playwright-core` installed and no `engine` now runs web flows on Direct CDP.
+  Flow isolation does not change: without `freshContextPerFlow`, flows share one page on both
+  engines, as before.
+- On the web, an element that only the old full-page dump found (not the DOM query) is now "not
+  found". We know of no such case; report one if you hit it.
+- Warm daemons (Chromium, WDA, UiAutomator2) started by 0.21 or earlier are recorded in the old
+  shared location, which 0.22 no longer reads: stop them once (or reboot).
+- `app.snapshot` and network cassettes are tested on Direct CDP only so far.
 - Local runs leave a warm Chromium running for up to 30 min after the last run (set
   `execution.web.warmBrowser: false` to turn it off).
 

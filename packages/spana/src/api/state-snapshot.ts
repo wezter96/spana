@@ -11,6 +11,8 @@ import type { BrowserCookie } from "../drivers/raw-driver.js";
 
 export interface StateSnapshot {
   origin: string;
+  /** The page setup ended on; a restore opens it. */
+  href: string;
   cookies: BrowserCookie[];
   localStorage: Record<string, string>;
   sessionStorage: Record<string, string>;

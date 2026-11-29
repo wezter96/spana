@@ -26,15 +26,15 @@ Spana bridges both worlds with a **Dual-Channel Web-First Engine**:
 
 ## Platform support
 
-| Platform      | Driver / DOM Channel                                                                  | Notes                                                      |
-| ------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Web / RN Web  | Playwright (default), direct CDP (`engine: "cdp"` / `"auto"`), or Lightpanda          | Also supports `wsEndpoint` for BrowserStack Automate Web   |
-| Android       | Direct UiAutomator2 + Android CDP / `spana-bridge` (`adb reverse`)                    | Bundled APK server, persistent warm daemon                 |
-| iOS Simulator | Direct WDA (warm session reuse) + WebKit Inspector / `webinspectord` / `spana-bridge` | Bundled unsigned XCTest bundle                             |
-| iOS Device    | Same WDA bundle + `iproxy` + WebKit / `spana-bridge`                                  | Re-signed via `codesign`; requires `iproxy`                |
-| Electron      | Electron CDP (`--remote-debugging-port`) + `spana-bridge`                             | Launches entry/binary or attaches via `cdpUrl` / `cdpPort` |
-| Electrobun    | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                | Supports native & CEF renderers                            |
-| Appium Cloud  | Direct W3C Appium client (no WebdriverIO required)                                    | First-class BrowserStack & Sauce Labs helpers              |
+| Platform      | Driver / DOM Channel                                                                             | Notes                                                      |
+| ------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| Web / RN Web  | Direct CDP (default for Chromium since 0.22), Playwright (`engine: "playwright"`), or Lightpanda | Also supports `wsEndpoint` for BrowserStack Automate Web   |
+| Android       | Direct UiAutomator2 + Android CDP / `spana-bridge` (`adb reverse`)                               | Bundled APK server, persistent warm daemon                 |
+| iOS Simulator | Direct WDA (warm session reuse) + WebKit Inspector / `webinspectord` / `spana-bridge`            | Bundled unsigned XCTest bundle                             |
+| iOS Device    | Same WDA bundle + `iproxy` + WebKit / `spana-bridge`                                             | Re-signed via `codesign`; requires `iproxy`                |
+| Electron      | Electron CDP (`--remote-debugging-port`) + `spana-bridge`                                        | Launches entry/binary or attaches via `cdpUrl` / `cdpPort` |
+| Electrobun    | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                           | Supports native & CEF renderers                            |
+| Appium Cloud  | Direct W3C Appium client (no WebdriverIO required)                                               | First-class BrowserStack & Sauce Labs helpers              |
 
 ## Monorepo structure
 
