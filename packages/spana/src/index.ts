@@ -340,6 +340,7 @@ export {
   type CoverageImpactFilterOptions,
   type ImpactMap,
 } from "./core/impact-map.js";
+export type { NetworkCassetteConfig } from "./core/network-cassette.js";
 
 // Composable lazy fixtures, API setup client & per-persona auth cache
 export {

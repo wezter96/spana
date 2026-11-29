@@ -26,6 +26,7 @@ import {
   type InjectedRuntimeMethod,
 } from "./dom-channel.js";
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
+import { isDevServerReloadChannel } from "./network-idle-tracker.js";
 
 export interface MinimalWebSocket {
   readonly readyState: number;
@@ -445,17 +446,6 @@ export class EvalInterruptedError extends Error {
     );
     this.name = "EvalInterruptedError";
   }
-}
-
-/**
- * A dev server's hot-reload socket/stream (Vite, webpack, Next.js, esbuild, livereload) stays open
- * for the whole session and pushes nothing the test waits for; it must not keep a page "busy".
- */
-function isDevServerReloadChannel(url: unknown): boolean {
-  return (
-    typeof url === "string" &&
-    /hmr|__vite|webpack|livereload|\/esbuild(\?|$)|_next\/|sockjs-node/i.test(url)
-  );
 }
 
 export class CdpDomChannel implements DomChannel {

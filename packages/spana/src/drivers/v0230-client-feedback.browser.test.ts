@@ -14,6 +14,7 @@ import {
 import { executeFlow } from "../core/engine.js";
 import type { NetworkCassetteConfig } from "../core/network-cassette.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
+import { makePlaywrightDriver } from "./playwright.js";
 
 let port = 0;
 let apiHits = 0;
@@ -341,5 +342,74 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
       },
     });
     bunExpect(res.error?.message ?? "").toBe("");
+  });
+});
+
+describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", () => {
+  let server: http.Server;
+  let base = "";
+  let driver: RawDriverService;
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      const path = new URL(req.url ?? "/", "http://x").pathname;
+      if (path === "/events") {
+        // One message at once, the UI-bearing one 900 ms later, then the stream stays open.
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write("data: hello\n\n");
+        const t = setTimeout(() => res.write("data: show\n\n"), 900);
+        req.on("close", () => clearTimeout(t));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><body><script>
+        new EventSource("/events").onmessage = (e) => {
+          if (e.data === "show") document.body.insertAdjacentHTML("beforeend", '<button data-testid="pushed">Pushed</button>');
+        };
+      </script></body>`);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    driver = await Effect.runPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    server?.close();
+  });
+
+  const exec = (f: ReturnType<typeof flow>, idleStreams?: "busy" | "quiet-after-message") =>
+    executeFlow(f, driver, {
+      appId: base,
+      platform: "web",
+      coordinatorConfig: {
+        parse: parseWebHierarchy,
+        platform: "web",
+        defaults: { timeout: 3_000, failFastWhenIdle: true, idleQuietMs: 250, idleStreams },
+      },
+      artifactConfig: {
+        outputDir: join(tmpdir(), `spana-023-pw-${process.pid}`),
+        captureOnFailure: false,
+      },
+    });
+
+  test("an open stream keeps the wait going: the pushed UI is found (default busy)", async () => {
+    const f = flow("pw stream busy", async ({ expect }) => {
+      await expect({ testID: "pushed" }).toBeVisible();
+    });
+    bunExpect((await exec(f)).error?.message ?? "").toBe("");
+  });
+
+  test("quiet-after-message ends the wait once the stream went quiet", async () => {
+    const f = flow("pw stream quiet", async ({ expect }) => {
+      const started = Date.now();
+      const err = await expect({ testID: "never" })
+        .toBeVisible()
+        .then(
+          () => "",
+          (e: unknown) => String(e),
+        );
+      bunExpect(err).not.toBe("");
+      bunExpect(Date.now() - started).toBeLessThan(2_500);
+    });
+    bunExpect((await exec(f, "quiet-after-message")).error?.message ?? "").toBe("");
   });
 });

@@ -462,10 +462,12 @@ export interface ProvConfig {
     /** Quiet window in ms for `failFastWhenIdle`. Default: 250. */
     idleQuietMs?: number;
     /**
-     * How `failFastWhenIdle` counts an open EventSource or WebSocket (Direct CDP). `"busy"`
-     * (default): busy for as long as it is open, so a page with a live push channel never ends a
-     * wait early. `"quiet-after-message"`: busy until its first message, then quiet once no
-     * message came for `idleQuietMs`.
+     * How `failFastWhenIdle` counts an open EventSource or WebSocket (Direct CDP, and the
+     * Playwright engine on Chromium). `"busy"` (default): busy for as long as it is open, so a
+     * page with a live push channel never ends a wait early; a stream that never sent a message
+     * also stays busy. `"quiet-after-message"`: once a stream sent a message and then stayed
+     * silent for `idleQuietMs`, the wait may end, so UI that a *later* push brings fails early.
+     * On Firefox / WebKit (Playwright) an EventSource's messages are not seen: it stays busy.
      */
     idleStreams?: "busy" | "quiet-after-message";
     /** Consecutive stable animation frames required before pointer actions on web. Default: 2. Set 0 to disable. */

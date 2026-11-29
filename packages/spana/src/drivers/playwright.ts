@@ -34,6 +34,7 @@ import type {
   Route,
 } from "playwright-core";
 import { DriverError } from "../errors.js";
+import { NetworkIdleTracker } from "../channels/network-idle-tracker.js";
 import { buildDirectChromiumLaunchArgs, mapPermissionToCdpDescriptor } from "./cdp-browser.js";
 import { hasLaunchDeviceState } from "./launch-options.js";
 import { deviceEffect } from "./device-controls.js";
@@ -829,6 +830,50 @@ export function makePlaywrightDriver(
       debugLog("network", request.method(), "FAILED", request.url(), failureText);
     };
 
+    // failFastWhenIdle's network view per page, from the page's start (an SSE stream opened on
+    // load must count). Chromium: Network.* over CDP, so stream messages are seen too; other
+    // browsers: Playwright's request / WebSocket events (an EventSource then stays busy).
+    const idleTrackers = new WeakMap<Page, Promise<NetworkIdleTracker>>();
+    const idleTrackerFor = (activePage: Page): Promise<NetworkIdleTracker> => {
+      let pending = idleTrackers.get(activePage);
+      if (!pending) {
+        pending = (async () => {
+          const tracker = new NetworkIdleTracker();
+          if (browserName === "chromium") {
+            try {
+              const s = await activePage.context().newCDPSession(activePage);
+              s.on("Network.requestWillBeSent", (e: any) =>
+                tracker.start(e.requestId, String(e.type ?? ""), String(e.request?.url ?? "")),
+              );
+              s.on("Network.loadingFinished", (e: any) => tracker.end(e.requestId));
+              s.on("Network.loadingFailed", (e: any) => tracker.end(e.requestId));
+              s.on("Network.eventSourceMessageReceived", (e: any) => tracker.message(e.requestId));
+              s.on("Network.webSocketCreated", (e: any) =>
+                tracker.start(e.requestId, "websocket", String(e.url ?? "")),
+              );
+              s.on("Network.webSocketFrameReceived", (e: any) => tracker.message(e.requestId));
+              s.on("Network.webSocketClosed", (e: any) => tracker.end(e.requestId));
+              await s.send("Network.enable");
+              return tracker;
+            } catch {
+              // fall back to Playwright's events
+            }
+          }
+          activePage.on("request", (r) => tracker.start(r, r.resourceType(), r.url()));
+          activePage.on("requestfinished", (r) => tracker.end(r));
+          activePage.on("requestfailed", (r) => tracker.end(r));
+          activePage.on("websocket", (ws) => {
+            tracker.start(ws, "websocket", ws.url());
+            ws.on("framereceived", () => tracker.message(ws));
+            ws.on("close", () => tracker.end(ws));
+          });
+          return tracker;
+        })();
+        idleTrackers.set(activePage, pending);
+      }
+      return pending;
+    };
+
     const attachPageDiagnostics = (activePage: Page) => {
       if (attachedPages.has(activePage)) {
         return;
@@ -836,6 +881,7 @@ export function makePlaywrightDriver(
 
       attachedPages.add(activePage);
       getTabId(activePage);
+      void idleTrackerFor(activePage);
 
       activePage.on("console", (message) => {
         const location = message.location();
@@ -1457,8 +1503,31 @@ export function makePlaywrightDriver(
                 }
                 return [];
               }
-              const res = await page.evaluate(buildDomWaitForSelectorScript(selector, opts));
-              return Array.isArray(res) ? res : [];
+              if (!opts?.failFastWhenIdle) {
+                const res = await page.evaluate(buildDomWaitForSelectorScript(selector, opts));
+                return Array.isArray(res) ? res : [];
+              }
+              // The page reports DOM quiet; an early empty answer stands only once the network
+              // (seen from the host, streams included) has been quiet too, as on Direct CDP (1.22).
+              const tracker = await idleTrackerFor(page);
+              const deadline = Date.now() + (opts.timeoutMs ?? 5000);
+              const quietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
+              for (;;) {
+                const res = await page.evaluate(
+                  buildDomWaitForSelectorScript(selector, {
+                    ...opts,
+                    timeoutMs: Math.max(10, deadline - Date.now()),
+                    hostTracksNetwork: true,
+                  }),
+                );
+                const hits = Array.isArray(res) ? (res as DomElementMatch[]) : [];
+                if (hits.length > 0 || Date.now() >= deadline) return hits;
+                const busyMs = tracker.busyForMs(quietMs, opts.idleStreams);
+                if (busyMs <= 0) return hits;
+                await new Promise((r) =>
+                  setTimeout(r, Math.min(busyMs, Math.max(0, deadline - Date.now()))),
+                );
+              }
             },
             waitForHidden: async (selector, opts) => {
               const res = await page.evaluate(buildDomWaitForHiddenScript(selector, opts));

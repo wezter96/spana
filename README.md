@@ -356,7 +356,7 @@ export default defineConfig({
     retryDelay: 0,
     // failFastWhenIdle: false, // ends element waits early once document.readyState === "complete" and nothing happened for idleQuietMs: no DOM mutation, animation or network activity (Direct CDP also waits while an EventSource/WebSocket is open). UI shown by a timer later than idleQuietMs is not waited for.
     // idleQuietMs: 250,
-    // idleStreams: "busy", // or "quiet-after-message": an open EventSource/WebSocket counts as quiet once it delivered a message and then stayed silent for idleQuietMs (Direct CDP)
+    // idleStreams: "busy", // or "quiet-after-message": an open EventSource/WebSocket counts as quiet once it delivered a message and then stayed silent for idleQuietMs, so UI that a later push brings fails early
   },
   launchOptions: {
     clearState: false,
