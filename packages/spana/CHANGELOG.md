@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.22.0
+
+Speed. Each change was measured on `benchmarks/v022/` (a local app with a 1.5 MB bundle, a slow
+API and a sign-in; 10 flows through the CLI, median of 3 runs). Ideas that did not measure up
+were dropped (see the end).
+
+### New
+
+- **`app.snapshot(name, setup)`: set up once, restore after.** The first call in a process runs
+  `setup` (for example the sign-in steps) and saves all cookies of the context plus the origin's
+  localStorage, sessionStorage and IndexedDB (schema and records; Dates, Maps, Sets and binary
+  values survive; a Blob fails clearly). Later calls with the same name on the same origin
+  restore that state and reload the page instead of running `setup`; flows that ask while setup
+  runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
+- **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
+"auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
+  in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
+  body and occurrence, so a list read before and after a create replays both answers; polling
+  past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
+  no longer tests the backend. Credential headers are not saved, response bodies are: `.spana/`
+  is git-ignored. Benchmark: **6.87 s → 2.04 s (−70%)**; with `app.snapshot` **1.31 s (−81%)**.
+- **Run only the flows a change touches: `--record-impact` + `coverageImpactFilter()`.** A run
+  with `--record-impact` maps each flow's JS coverage through the scripts' source maps to the app
+  source files it ran, into `.spana/impact-map.json`. With `filters: [coverageImpactFilter()]`,
+  `spana test --changed-since origin/main` runs only the flows whose recorded sources, flow file
+  or helpers changed, plus flows not in the map. A changed file no flow covers (backend, config,
+  a lockfile) runs every flow.
+
+### Behaviour changes
+
+- **Direct CDP is the default web engine for Chromium.** An omitted `execution.web.engine` now
+  means `"auto"`: Direct CDP unless `wsEndpoint`, `channel` or `artifacts.har` need Playwright.
+  0.21 kept Playwright whenever `playwright-core` was installed. A one-line notice says so. Set
+  `engine: "playwright"` for the old behaviour, and for `toMatchAriaSnapshot()` or
+  `setOrientation()` (both now say so on CDP). `setSystemTime()` works on Direct CDP.
+- **Warm Chromium by default for local Direct CDP runs.** `warmBrowser` defaults on, off when `CI`
+  is set or under `NODE_ENV=test`. A run with other launch options gets its own browser, and a
+  detached reaper stops an idle one after `SPANA_DAEMON_IDLE_TTL_MS` (default 30 min). Saves
+  ~90 ms per run here (cold launch 96 ms, reuse 6 ms). The Playwright engine keeps it off.
+- **Warm daemon state moved** to a private per-user directory (`<tmp>/spana-daemons-<uid>`, mode
+  0700, owner checked); a Chromium record must point at a loopback host, and only spana's own
+  profile dirs are ever deleted. Records in the old shared location are ignored.
+- **No page dump after a DOM miss on the web.** A check for a missing element used to dump the
+  whole page as a fallback that could not find more: **31 ms → 1 ms per miss** on a 9,000-node
+  page.
+
+### Fixed
+
+- `route.abort(code)` accepts Playwright's codes (`"failed"`, `"blockedbyclient"`, …) on Direct
+  CDP; an unknown reason used to fail `Fetch.failRequest` and drop the connection.
+- The v0.16 suite test hung ~30 s in 3 of 10 Linux runs (also on 0.20): bun's
+  `expect(promise).rejects` stalled the CDP wait. Not a spana bug; the test now uses `.then`.
+
+### Measured and not done
+
+- **Preloading the next flow's first page:** with the hot cache the first load costs ~25 ms of a
+  614 ms flow (≤4%), and a page loaded early can show stale server data.
+- **A pipe or CBOR transport instead of the WebSocket:** 66 vs 90 µs per small CDP call, the same
+  for screenshots and large results: well under 1% of a step.
+- **A cheaper page dump and an accessible-name pre-check for role lookups:** no gain.
+- **More tabs per browser:** 40 flows at 8 workers with 1 / 4 / 8 contexts per Chromium took
+  5.47 / 4.58 / 4.60 s; the default of 4 already wins.
+- **gRPC / protobuf:** Chrome speaks only CDP; spana's own processes exchange little data.
+
+### Can break flows written for 0.21
+
+- A project with `playwright-core` installed and no `engine` now runs web flows on Direct CDP.
+- Local runs leave a warm Chromium running for up to 30 min after the last run (set
+  `execution.web.warmBrowser: false` to turn it off).
+
 ## 0.21.0
 
 Fixes for the 0.20 review of a team porting ~500 Playwright tests to Direct CDP. Item numbers
