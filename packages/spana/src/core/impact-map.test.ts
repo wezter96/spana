@@ -69,4 +69,20 @@ describe("impact map (0.22 item 8)", () => {
     expect(selectImpactedFlows(map, flows, ["README.md"]).flows).toEqual([]);
     expect(selectImpactedFlows(undefined, flows, ["src/a.ts"]).flows).toBeUndefined();
   });
+
+  test("a flow that ran a script of unknown sources runs on any change (3.37)", () => {
+    const withUnknown: ImpactMap = {
+      version: 1,
+      flows: {
+        ...map.flows,
+        "flows/feature.flow.ts": { files: ["url:/assets/feature.js", "flows/feature.flow.ts"] },
+      },
+    };
+    const all = [...flows, "flows/feature.flow.ts"];
+    expect(selectImpactedFlows(withUnknown, all, ["src/Cart.tsx"]).flows).toEqual([
+      "flows/cart.flow.ts",
+      "flows/feature.flow.ts",
+      "flows/new.flow.ts",
+    ]);
+  });
 });

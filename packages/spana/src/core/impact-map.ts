@@ -174,7 +174,15 @@ export async function executedSourceFiles(
       cache.set(entry.url, pending);
     }
     const script = await pending;
-    if (!script) continue;
+    if (!script) {
+      // Fail open: without the script its sources are unknown. A url: entry matches no changed
+      // file, so this flow cannot be skipped by a change the map misses.
+      files.add(`url:${new URL(entry.url).pathname}`);
+      console.warn(
+        `spana --record-impact: could not fetch ${entry.url}; flows that ran it will run on any change`,
+      );
+      continue;
+    }
     if (!script.map) {
       files.add(`url:${new URL(entry.url).pathname}`);
       continue;
@@ -224,7 +232,9 @@ export function selectImpactedFlows(
   const selected = new Set<string>();
   for (const flow of flowFiles) {
     const entry = map.flows[flow];
-    if (!entry) {
+    // Not in the map, or it ran a script whose sources are unknown (no source map, or it could
+    // not be fetched while recording): any relevant change may touch it.
+    if (!entry || entry.files.some((f) => f.startsWith("url:"))) {
       selected.add(flow);
       continue;
     }
