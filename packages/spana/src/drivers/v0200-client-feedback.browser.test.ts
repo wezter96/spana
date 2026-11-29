@@ -195,6 +195,18 @@ function startServer() {
   });
 }
 
+/**
+ * The message a promise rejects with ("" when it resolves). bun's `expect(promise).rejects` can
+ * stall a promise that waits on the CDP WebSocket until the test times out, so the error is
+ * captured with `.then` and asserted afterwards.
+ */
+function rejectionOf(promise: Promise<unknown>): Promise<string> {
+  return promise.then(
+    () => "",
+    (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  );
+}
+
 /** PNG width/height from the IHDR chunk. */
 function pngSize(path: string): { width: number; height: number } {
   const buf = readFileSync(path);
@@ -275,13 +287,13 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
     await app.openLink(`${server.url}/plain`);
     const baseline = join(dir, "baselines", "missing-web", "first.png");
 
-    await bunExpect(expect(byCss("p")).toMatchScreenshot("first")).rejects.toThrow(
+    bunExpect(await rejectionOf(expect(byCss("p")).toMatchScreenshot("first"))).toMatch(
       /baseline for "first" does not exist/,
     );
     bunExpect(existsSync(baseline)).toBe(false);
     bunExpect(existsSync(join(dir, "out", "missing-web-first-actual.png"))).toBe(true);
     // Still failing on a re-run: nothing was recorded as the baseline.
-    await bunExpect(expect(byCss("p")).toMatchScreenshot("first")).rejects.toThrow(
+    bunExpect(await rejectionOf(expect(byCss("p")).toMatchScreenshot("first"))).toMatch(
       /does not exist/,
     );
 
@@ -339,7 +351,9 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
     const { app } = makeAppAndExpect({ defaults: { failFastWhenIdle: true, timeout: 4_000 } });
     await app.openLink(`${server.url}/plain`);
     const started = Date.now();
-    await bunExpect(app.tap(byRole("button", { name: "Missing" }))).rejects.toThrow();
+    bunExpect(await rejectionOf(app.tap(byRole("button", { name: "Missing" })))).toMatch(
+      /not found/,
+    );
     bunExpect(Date.now() - started).toBeLessThan(2_000);
 
     const natives = await app.evaluate<boolean[]>(
@@ -354,7 +368,7 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
 
     await expect(byCss("#half")).toBeInViewport();
     await expect(byCss("#half")).toBeInViewport({ ratio: 0.5 });
-    await bunExpect(expect(byCss("#half")).toBeInViewport({ ratio: 0.6 })).rejects.toThrow(
+    bunExpect(await rejectionOf(expect(byCss("#half")).toBeInViewport({ ratio: 0.6 }))).toMatch(
       /50% in viewport/,
     );
     await expect(byCss("#half")).not.toBeInViewport({ ratio: 1 });
