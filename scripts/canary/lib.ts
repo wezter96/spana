@@ -76,8 +76,9 @@ export function sourceDigest(rev = "HEAD"): string {
 
 /** Tracked or untracked changes outside the results dir. */
 export function dirtyPaths(): string[] {
-  // Not git(): its trim() would eat the first line's leading status column.
-  const res = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+  // Not git(): its trim() would eat the first line's leading status column. `all` lists the files
+  // of a new untracked dir (a first `release/canary/` showed up as just "release/").
+  const res = spawnSync("git", ["status", "--porcelain", "--untracked-files=all"], {
     cwd: repoRoot,
     encoding: "utf8",
   });

@@ -154,6 +154,8 @@ describe("installLinuxDeps", () => {
       const calls: string[][] = [];
       installLinuxDeps(["headless-shell"], {
         run: (c, a) => (calls.push([c, ...a]), { status: 0 }),
+        // The host's apt-cache took over 5 s on a GitHub runner; the names are not under test.
+        knownPackages: () => [],
       });
       const flat = calls.map((c) => c.filter((x) => x !== "sudo"));
       expect(flat[0]).toEqual(["apt-get", "update"]);

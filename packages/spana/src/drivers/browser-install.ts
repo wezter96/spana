@@ -160,6 +160,8 @@ export function installLinuxDeps(
   opts: {
     log?: (m: string) => void;
     run?: (cmd: string, args: string[]) => { status: number | null };
+    /** Every package name apt knows (default: `apt-cache pkgnames`). */
+    knownPackages?: () => Iterable<string>;
   } = {},
 ): void {
   if (process.platform !== "linux") return;
@@ -184,12 +186,13 @@ export function installLinuxDeps(
   exec(["apt-get", "update"]);
   // One call for every name apt knows (30 `apt-cache show` calls took ~10 s on a slow host).
   const known = new Set(
-    (
-      spawnSync("apt-cache", ["pkgnames"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-        .stdout ?? ""
-    )
-      .split("\n")
-      .filter(Boolean),
+    opts.knownPackages?.() ??
+      (
+        spawnSync("apt-cache", ["pkgnames"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+          .stdout ?? ""
+      )
+        .split("\n")
+        .filter(Boolean),
   );
   const wanted = new Set<string>();
   for (const kind of kinds) {

@@ -71,6 +71,12 @@ if (git(["diff", "--cached", "--name-only"]).length > 0) {
     `release: canary passed for spana-test ${version}\n\n${r.clients.map((c) => `- ${c.name} @ ${c.sha.slice(0, 10)}: ${c.summary}`).join("\n")}`,
   ]);
 }
+// The commit hooks must not have changed the signed bytes (0.27.0: oxfmt rewrapped an array and
+// release.yml's gate refused the signature).
+const committed = await verifyCanary({ rev: "HEAD" });
+if (!committed.ok) {
+  fail(`the committed canary result no longer verifies: ${committed.problems.join("; ")}`);
+}
 git(["tag", "-a", tag, "-m", `spana-test ${version}`]);
 const push = spawnSync("git", ["push", "--atomic", "origin", "main", tag], {
   cwd: repoRoot,

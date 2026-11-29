@@ -2,6 +2,7 @@
   "ignorePatterns": [
     "docs/examples/reports/**",
     "spana-output/**",
-    "packages/spana/spana-output/**"
+    "packages/spana/spana-output/**",
+    "release/canary/**"
   ]
 }
