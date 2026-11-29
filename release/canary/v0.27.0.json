@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "package": "spana-test",
+  "version": "0.27.0",
+  "gitSha": "9f64f2ce07d39e06b39640624bba450293b6dbf3",
+  "sourceDigest": "ab20a66ce709c0144e62af3120afc2098f10f2d89ef215c332c2135e841c3674",
+  "cleanTree": true,
+  "tarball": {
+    "file": "spana-test-0.27.0.tgz",
+    "sha512": "sha512-yQl2md6i5xQzOO3a0Afr/fhCFaFOCvD0hMvVDrKWt1eWIVr4BbAzhcAtsZn3t9WZ3S8Np6uBbLjAnu/A+G2u4Q=="
+  },
+  "host": "jarvis-linux",
+  "startedAt": "2026-11-29T22:50:53.311Z",
+  "finishedAt": "2026-11-29T23:04:26.684Z",
+  "durationMs": 813373,
+  "status": "pass",
+  "clients": [
+    {
+      "name": "bolagy",
+      "repo": "/home/anton/repos/monotirith",
+      "ref": "origin/main",
+      "sha": "36d1ac5b101acde527e14593579d18a6bc924701",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 163377,
+      "covers": [
+        "role names",
+        "modal dialogs",
+        "popovers",
+        "uploads",
+        "chat streams",
+        "drag-and-drop"
+      ],
+      "summary": "48/49 passed, 0 failed, 1 skipped (60.8s)"
+    },
+    {
+      "name": "wez-outreach-studio",
+      "repo": "/home/anton/wez-outreach",
+      "ref": "feat/spana-e2e",
+      "sha": "f14253b0daf621056e869d7fe24b5aaf2a817b0e",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 167569,
+      "covers": ["role names", "native dialogs", "iframes (OOPIF)", "screencast", "forms"],
+      "summary": "5/5 passed, 0 failed (62.9s)"
+    },
+    {
+      "name": "lingo-web",
+      "repo": "/home/anton/repos/lingo",
+      "ref": "origin/master",
+      "sha": "96144130ff0d4d9eddbfe4af662df28ac0ce9b7d",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 272826,
+      "covers": ["role names", "dialogs", "uploads", "a11y (axe)", "storage state", "projects"],
+      "summary": "138/138 passed, 0 failed (173.7s)"
+    },
+    {
+      "name": "wez",
+      "repo": "/home/anton/repos/wez",
+      "ref": "origin/main",
+      "sha": "3307734dbb20837faf7bac46157628fcf86bd324",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 207703,
+      "covers": [
+        "low-level CDP API (CdpDomChannel, multiplexer)",
+        "uploads",
+        "role names",
+        "modals",
+        "native dialogs"
+      ],
+      "summary": "297/297 checks passed"
+    }
+  ]
+}
