@@ -198,7 +198,12 @@ export interface WebExecutionConfig {
   instantAnimations?: boolean;
   /** Abort heavy asset requests ("image" | "font" | "media" | "stylesheet") during web runs. */
   blockResources?: WebResourceBlockType[];
-  /** Reuse a persistent warm Chromium daemon across runs via CDP (chromium only). */
+  /**
+   * Reuse a persistent warm Chromium daemon across runs via CDP (chromium only). Default on the
+   * Direct CDP engine for local runs, off when `CI` is set or under `NODE_ENV=test`. Runs with
+   * other launch options get their own daemon; an idle one stops after `SPANA_DAEMON_IDLE_TTL_MS`
+   * (default 30 min). The Playwright engine keeps the default off.
+   */
   warmBrowser?: boolean;
   /** Scope key for isolating warm Chromium daemons across concurrent repos/runs (defaults to cwd hash). */
   warmBrowserScope?: string;

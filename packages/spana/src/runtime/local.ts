@@ -150,6 +150,17 @@ export interface PrelaunchedWebBrowser {
 }
 
 /**
+ * Whether the Direct CDP engine keeps a warm Chromium across runs. Default: on for local runs,
+ * off in CI (`CI` set) and under test runners (`NODE_ENV=test`). A warm browser is stopped after
+ * the idle TTL (`SPANA_DAEMON_IDLE_TTL_MS`, default 30 min).
+ */
+export function resolveCdpWarmBrowser(config: ProvConfig): boolean {
+  const explicit = config.execution?.web?.warmBrowser ?? config.execution?.warmDaemons?.enabled;
+  if (explicit !== undefined) return explicit;
+  return !process.env["CI"] && process.env["NODE_ENV"] !== "test";
+}
+
+/**
  * Start launching (or connecting to a warm/CDP) browser immediately
  * so browser boot overlaps with flow discovery and TypeScript imports.
  */
@@ -179,7 +190,7 @@ export function speculativelyPrelaunchWebBrowser(
 
   if (engine === "cdp") {
     if (webExecution?.cdpUrl) return undefined;
-    const useWarm = webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false;
+    const useWarm = resolveCdpWarmBrowser(config);
     const cdpBrowserPromise = launchDirectCdpBrowser({
       executablePath: webExecution?.executablePath,
       headless: webExecution?.headless ?? true,
@@ -357,8 +368,7 @@ export async function buildWebRuntime(
             extensions: webExecution?.extensions,
             args: webExecution?.args,
             launchTimeout: webExecution?.launchTimeout,
-            warmBrowser:
-              webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false,
+            warmBrowser: resolveCdpWarmBrowser(config),
             warmBrowserScope: webExecution?.warmBrowserScope
               ? `${webExecution.warmBrowserScope}-w0`
               : undefined,
@@ -497,7 +507,7 @@ export function getWebLaunchGroupKey(config: ProvConfig): string {
     args: web?.args ?? null,
     cdpUrl: web?.cdpUrl ?? null,
     wsEndpoint: web?.wsEndpoint ?? null,
-    warmBrowser: web?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false,
+    warmBrowser: resolveCdpWarmBrowser(config),
     warmBrowserScope: web?.warmBrowserScope ?? null,
     maxContextsPerBrowser: web?.maxContextsPerBrowser ?? null,
   });
@@ -572,8 +582,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
       if (useExternalCdp) {
         buckets.push({ cdpUrl: webExecution!.cdpUrl! });
       } else {
-        const useWarm =
-          webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false;
+        const useWarm = resolveCdpWarmBrowser(config);
         const baseScope = webExecution?.warmBrowserScope ?? "wave-pool";
         const launched = await Promise.all(
           Array.from({ length: browserCount }, (_v, bIdx) =>

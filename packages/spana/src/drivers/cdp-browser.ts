@@ -6,7 +6,12 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
-import { getHealthyWarmDaemon, registerWarmDaemon } from "../runtime/daemon-manager.js";
+import {
+  getHealthyWarmDaemon,
+  registerWarmDaemon,
+  spawnWarmDaemonReaper,
+  touchWarmDaemon,
+} from "../runtime/daemon-manager.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
@@ -340,8 +345,33 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
 export async function launchDirectCdpBrowser(
   options: DirectCdpBrowserLaunchOptions = {},
 ): Promise<DirectCdpBrowserHandle> {
-  const daemonKey = resolveDirectCdpScopeKey(options.warmBrowserScope);
+  // A warm browser is reused only by runs with the same launch options: a run that changes
+  // headless, args, extensions or the binary gets its own daemon instead of a stale one.
+  const launchHash = createHash("sha256")
+    .update(
+      JSON.stringify([
+        options.executablePath ?? "",
+        options.headless ?? true,
+        options.chromiumSandbox ?? false,
+        options.extensions ?? [],
+        options.gpu ?? "",
+        options.webgpu ?? false,
+        options.args ?? [],
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 8);
+  const daemonKey = `${resolveDirectCdpScopeKey(options.warmBrowserScope)}-${launchHash}`;
   const launchTimeoutMs = options.launchTimeout ?? 30_000;
+  // While this run uses the warm browser, keep its idle TTL from expiring under it.
+  const keepWarmAlive = () => {
+    const timer = setInterval(() => touchWarmDaemon("chromium", daemonKey), 60_000);
+    timer.unref?.();
+    return async () => {
+      clearInterval(timer);
+      touchWarmDaemon("chromium", daemonKey);
+    };
+  };
   if (options.warmBrowser) {
     const existing = await getHealthyWarmDaemon("chromium", daemonKey, {
       statusPath: "/json/version",
@@ -356,7 +386,7 @@ export async function launchDirectCdpBrowser(
           browserWsUrl,
           reused: true,
           pid: existing.pid,
-          close: async () => {},
+          close: keepWarmAlive(),
         };
       } catch {
         // Fall through to launch fresh browser
@@ -507,7 +537,9 @@ export async function launchDirectCdpBrowser(
       },
       options.daemonStateFile,
     );
+    if (!options.daemonStateFile) spawnWarmDaemonReaper("chromium", daemonKey);
   }
+  const releaseWarm = options.warmBrowser ? keepWarmAlive() : undefined;
 
   return {
     httpEndpoint: bound.httpEndpoint,
@@ -515,7 +547,7 @@ export async function launchDirectCdpBrowser(
     reused: Boolean(options.warmBrowser),
     pid: child.pid,
     close: async () => {
-      if (options.warmBrowser) return;
+      if (releaseWarm) return releaseWarm();
       if (!exitState.exited) {
         try {
           child.kill("SIGTERM");

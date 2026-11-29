@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -358,6 +358,74 @@ export async function getHealthyWarmDaemon(
 
   stopWarmDaemon(kind, deviceId, stateFile);
   return null;
+}
+
+/** Record a use of a warm daemon, so its idle TTL counts from now (default state dir only). */
+export function touchWarmDaemon(kind: WarmDaemonKind, deviceId: string): void {
+  const record = readScopeRecord(kind, deviceId);
+  if (!record) return;
+  try {
+    atomicWriteJson(scopeRecordPath(kind, deviceId), {
+      ...record,
+      lastUsedAt: new Date().toISOString(),
+    });
+  } catch {
+    // ignore touch errors
+  }
+}
+
+// Runs detached in its own process (node or bun, plain CommonJS): stops the daemon once its
+// record shows no use for the idle TTL, and exits when the daemon is gone or was replaced.
+const REAPER_SCRIPT = `
+const fs = require("fs");
+const file = process.env.SPANA_REAP_FILE, pid = Number(process.env.SPANA_REAP_PID);
+const ttl = Number(process.env.SPANA_REAP_TTL), dir = process.env.SPANA_REAP_DIR;
+const kill = (sig) => { for (const t of [-pid, pid]) { try { process.kill(t, sig); } catch {} } };
+const tick = () => {
+  let r;
+  try { r = JSON.parse(fs.readFileSync(file, "utf8")); } catch { process.exit(0); }
+  if (r.pid !== pid) process.exit(0);
+  try { process.kill(pid, 0); } catch { process.exit(0); }
+  const idle = Date.now() - Date.parse(r.lastUsedAt || r.startedAt);
+  if (idle < ttl) return setTimeout(tick, Math.min(60000, Math.max(1000, ttl - idle)));
+  kill("SIGTERM");
+  setTimeout(() => {
+    kill("SIGKILL");
+    try { fs.unlinkSync(file); } catch {}
+    if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+    process.exit(0);
+  }, 2000);
+};
+tick();
+`;
+
+/**
+ * Start a detached process that stops this warm daemon after the idle TTL, also when spana
+ * never runs again (the TTL is otherwise only checked by the next run). Default state dir only.
+ */
+export function spawnWarmDaemonReaper(
+  kind: WarmDaemonKind,
+  deviceId: string,
+  idleTtlMs?: number,
+): void {
+  const record = readScopeRecord(kind, deviceId);
+  const ttl = resolveIdleTtlMs(idleTtlMs);
+  if (!record?.pid || ttl <= 0) return;
+  try {
+    spawn(process.execPath, ["-e", REAPER_SCRIPT], {
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        SPANA_REAP_FILE: scopeRecordPath(kind, deviceId),
+        SPANA_REAP_PID: String(record.pid),
+        SPANA_REAP_TTL: String(ttl),
+        SPANA_REAP_DIR: record.userDataDir ?? "",
+      },
+    }).unref();
+  } catch {
+    // no reaper: the next run still applies the TTL
+  }
 }
 
 /**
