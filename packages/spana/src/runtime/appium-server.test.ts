@@ -16,13 +16,21 @@ import { rejectionOf } from "../testing/rejection-of.js";
  * globally-installed appium.
  */
 
-function makeFakeAppium(behavior: "ready" | "slow" | "crash"): string {
+function makeFakeAppium(behavior: "ready" | "slow" | "crash" | "port-busy-once"): string {
   const dir = mkdtempSync(join(tmpdir(), "spana-fake-appium-"));
   const script = join(dir, "fake-appium");
   const source = `#!/usr/bin/env bun
 const [, , ...args] = process.argv;
 const portIdx = args.indexOf("--port");
 const port = portIdx >= 0 ? Number(args[portIdx + 1]) : 4723;
+
+const fs = await import("node:fs");
+const marker = ${JSON.stringify(join(dir, "started-once"))};
+if (${JSON.stringify(behavior)} === "port-busy-once" && !fs.existsSync(marker)) {
+  fs.writeFileSync(marker, "");
+  console.error("error: Failed to start server. Is port " + port + " in use?");
+  process.exit(1);
+}
 
 if (${JSON.stringify(behavior)} === "crash") {
   console.error("fake appium crash");
@@ -65,6 +73,16 @@ describe("startLocalAppium", () => {
 
     // stop() resolves only after the child exits, so the port is closed now.
     await rejectionOf(fetch(`${started.url}/status`, { signal: AbortSignal.timeout(500) }));
+  });
+
+  test("tries a new port when another socket took the free port first", async () => {
+    const started = await startLocalAppium({
+      binary: makeFakeAppium("port-busy-once"),
+      readyTimeout: 5_000,
+    });
+    const res = await fetch(`${started.url}/status`);
+    expect(res.ok).toBe(true);
+    await started.stop();
   });
 
   test("stop() is idempotent", async () => {

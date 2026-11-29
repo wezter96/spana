@@ -55,6 +55,20 @@ async function findFreePort(): Promise<number> {
  *         become ready within the timeout.
  */
 export async function startLocalAppium(opts: AutoStartOptions = {}): Promise<AutoStartedAppium> {
+  // The free port is only reserved until findFreePort closes its probe: another socket (a client
+  // connection's local port) can take it before the server listens. Then try a new port.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await startOnce(opts);
+    } catch (e) {
+      if (!(e instanceof PortInUseError) || attempt >= 3) throw e;
+    }
+  }
+}
+
+class PortInUseError extends Error {}
+
+async function startOnce(opts: AutoStartOptions): Promise<AutoStartedAppium> {
   const binary = opts.binary ?? "appium";
   const readyTimeout = opts.readyTimeout ?? 30_000;
   const log = opts.log ?? (() => {});
@@ -81,18 +95,22 @@ export async function startLocalAppium(opts: AutoStartOptions = {}): Promise<Aut
 
   child.stdout?.setEncoding("utf-8");
   child.stderr?.setEncoding("utf-8");
-  child.stdout?.on("data", (chunk: string) => {
+  let outputTail = "";
+  const onOutput = (chunk: string) => {
+    outputTail = (outputTail + chunk).slice(-4000);
     for (const line of chunk.split(/\r?\n/)) if (line) log(`[appium] ${line}`);
-  });
-  child.stderr?.on("data", (chunk: string) => {
-    for (const line of chunk.split(/\r?\n/)) if (line) log(`[appium] ${line}`);
-  });
+  };
+  child.stdout?.on("data", onOutput);
+  child.stderr?.on("data", onOutput);
 
-  // Fail fast if the child exits before we see readiness.
+  // Fail fast if the child exits before we see readiness. "close" comes after its output ended.
   let exitError: Error | null = null;
-  child.once("exit", (code, signal) => {
+  child.once("close", (code, signal) => {
     if (code !== 0 && code !== null) {
-      exitError = new Error(`Appium server exited early with code ${code}`);
+      const message = `Appium server exited early with code ${code}`;
+      exitError = /EADDRINUSE|already in use|port \d+ in use/i.test(outputTail)
+        ? new PortInUseError(`${message}: port ${port} is in use`)
+        : new Error(message);
     } else if (signal) {
       exitError = new Error(`Appium server exited early with signal ${signal}`);
     }
