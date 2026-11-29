@@ -1,3 +1,4 @@
+import type { FlowTimings } from "../core/flow-timing.js";
 import type { Platform } from "../schemas/selector.js";
 
 /** Result of a single test step (tap, assertVisible, typeText, etc.) within a flow. */
@@ -118,6 +119,12 @@ export interface FlowResult {
   tags?: string[];
   /** Custom annotations attached to the flow (reported in JSON & JUnit `<properties>`). */
   annotations?: Array<{ type: string; description?: string }>;
+  /**
+   * Where the flow's time went (0.26): spana's setup and artifact work, every `app` / `expect`
+   * call by name (steps and non-step calls such as evaluate or isVisible), and `userCodeMs`, the
+   * flow body's time outside those calls.
+   */
+  timings?: FlowTimings;
 }
 
 /** Aggregate summary of a complete test run across all platforms. */

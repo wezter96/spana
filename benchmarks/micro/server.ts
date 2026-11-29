@@ -19,7 +19,10 @@ export function startMicroServer(port = 0) {
     let html: string;
     if (url.pathname === "/api/poll") {
       setTimeout(() => {
-        res.writeHead(200, { "content-type": "application/json" });
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "access-control-allow-origin": "*",
+        });
         res.end('{"ok":true}');
       }, 40);
       return;
@@ -72,6 +75,38 @@ let n=0;document.getElementById("inc").addEventListener("click",()=>{fetch("/api
         `<h1 id="title">Editor</h1><button id="save">Save</button><output id="saved">0</output>
 <iframe id="ed" src="http://frame.app.localhost:${hostPort}/editor-frame" style="width:600px;height:300px"></iframe>
 <script>let s=0;document.getElementById("save").addEventListener("click",()=>{document.getElementById("saved").textContent=String(++s)});</script>`,
+      );
+    } else if (url.pathname === "/helpers") {
+      // The 0.25 report's slow group: an editor with same-site iframes and a live push stream.
+      html = page(
+        "Helpers",
+        `<h1 id="title">Editor</h1><button id="save" data-state="idle">Save</button><output id="saved">0</output>
+<ul>${rows(200)}</ul>
+${Array.from({ length: 8 }, (_, i) => `<iframe id="ed${i + 1}" src="/editor-frame" style="width:300px;height:120px"></iframe>`).join("")}
+<script>new EventSource("/api/stream");let s=0;document.getElementById("save").addEventListener("click",()=>{document.getElementById("saved").textContent=String(++s)});</script>`,
+      );
+    } else if (url.pathname === "/origins") {
+      // A product that calls an API, auth, assets... on 12 origins of one site.
+      const hostPort = (req.headers.host ?? "").split(":")[1];
+      html = page(
+        "Origins",
+        `<h1 id="title">Origins</h1><button id="save">Save</button><output id="saved">0</output>
+<script>Promise.all(Array.from({length:12},(_, i)=>fetch("http://o"+i+".app.localhost:${hostPort}/api/poll"))).then(()=>{document.getElementById("title").dataset.ready="1"});
+let s=0;document.getElementById("save").addEventListener("click",()=>{document.getElementById("saved").textContent=String(++s)});</script>`,
+      );
+    } else if (url.pathname === "/manyframes") {
+      html = page(
+        "Frames",
+        `<h1 id="title">Frames</h1>${Array.from({ length: 30 }, (_, i) => `<iframe id="f${i}" src="/editor-frame" style="width:200px;height:80px"></iframe>`).join("")}`,
+      );
+    } else if (url.pathname === "/noisy") {
+      // A busy app: 20 requests/s, 50 console lines/s, a push stream, DOM churn.
+      html = page(
+        "Noisy",
+        `<h1 id="title">Noisy</h1><div id="churn"></div>
+<script>new EventSource("/api/stream");setInterval(()=>fetch("/api/poll"),50);
+setInterval(()=>{console.log("tick", {a: Math.random(), list: Array.from({length: 20}, (_, i) => i)});},20);
+setInterval(()=>{document.getElementById("churn").textContent=String(Math.random())},16);</script>`,
       );
     } else if (url.pathname === "/editor-frame") {
       html = page(

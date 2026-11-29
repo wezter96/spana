@@ -11,8 +11,7 @@
 // MICRO_VERBOSE=1 (print the CLI output of every run).
 //
 // Prints, per version × engine × scenario, the median CLI wall time and the median flow time
-// the CLI reported (the sum over flows for the parallel scenario is not meaningful, so it shows
-// wall time only).
+// the CLI reported (summed over the flows when a scenario has several).
 import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +40,16 @@ const SCENARIOS: Scenario[] = [
   { name: "sibling", flows: "sibling", web: { freshContextPerFlow: true } },
   // Role + name and text lookups on a large styled page.
   { name: "roles", flows: "roles" },
+  { name: "lag", flows: "lag", web: { freshContextPerFlow: true } },
+  { name: "evals", flows: "evals" },
+  { name: "origins16", flows: "origins", web: { freshContextPerFlow: true } },
+  { name: "helpers", flows: "helpers", web: { freshContextPerFlow: true } },
+  {
+    name: "helpers4w",
+    flows: "helperspar",
+    args: ["--parallel", "--workers", "4"],
+    web: { freshContextPerFlow: true },
+  },
 ].filter(
   (s) =>
     !process.env["MICRO_SCENARIOS"] || process.env["MICRO_SCENARIOS"].split(",").includes(s.name),
@@ -116,7 +125,8 @@ for (const [name, dir] of versions) {
         walls.push(r.ms);
         if (process.env["MICRO_VERBOSE"]) console.log(r.out);
         const flowMs = [...r.out.matchAll(/✓.*\((\d+)ms\)/g)].map((m) => Number(m[1]));
-        if (flowMs.length === 1) flows.push(flowMs[0]!);
+        // One flow: its time. Several (parallel): the sum, as a suite's summed test time.
+        if (flowMs.length > 0) flows.push(flowMs.reduce((x, y) => x + y, 0));
       }
       console.log(
         `${name.padEnd(10)} ${engine.padEnd(11)} ${s.name.padEnd(9)} ${median(walls).toFixed(0).padStart(8)} ${(flows.length ? median(flows).toFixed(0) : "-").padStart(8)}   ${walls.map((x) => x.toFixed(0)).join(", ")}`,

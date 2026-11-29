@@ -35,6 +35,7 @@ import {
 // Scripts and source maps fetched for --record-impact, shared by the flows of this process.
 const impactScriptCache: Parameters<typeof executedSourceFiles>[1] = new Map();
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
+import { FlowTimer, type FlowTimings } from "./flow-timing.js";
 import {
   buildPlaybackTraceFromSteps,
   startAndroidVideoRecorder,
@@ -95,6 +96,8 @@ export interface TestResult {
   scenarioSteps?: ScenarioStepResult[];
   tags?: string[];
   annotations?: Array<{ type: string; description?: string }>;
+  /** Where the flow's time went: setup, body, artifacts, every app/expect call (1.33). */
+  timings?: FlowTimings;
 }
 
 export interface EngineConfig {
@@ -243,9 +246,10 @@ export async function executeFlow(
     }
     throw new FlowSkippedError(reasonOrCondition);
   };
+  const flowTimer = new FlowTimer();
   const flowCtx: any = {
-    app,
-    expect,
+    app: flowTimer.instrument(app, "app"),
+    expect: flowTimer.instrument(expect, "expect"),
     platform,
     workerIndex,
     parallelIndex,
@@ -572,8 +576,10 @@ export async function executeFlow(
     };
   };
 
+  flowTimer.add("setupMs", Date.now() - start);
   // beforeEach hook — if it throws, abort without running the flow (unless runtime skip)
   if (config.hooks?.beforeEach) {
+    const hookStarted = performance.now();
     try {
       await config.hooks.beforeEach({
         app,
@@ -588,6 +594,8 @@ export async function executeFlow(
         return buildRuntimeSkipResult(error);
       }
       return buildFailureResult(error);
+    } finally {
+      flowTimer.add("hooksMs", performance.now() - hookStarted);
     }
   }
 
@@ -606,18 +614,20 @@ export async function executeFlow(
       );
     }
     if (autoLaunch) {
-      await app.launch();
+      await flowTimer.phase("bodyMs", () => flowCtx.app.launch());
     }
 
-    await Promise.race([
-      withActiveStepRecorder(stepRecorder, () => flow.fn(flowCtx)),
-      new Promise<never>((_, reject) => {
-        flowTimeoutHandle = setTimeout(
-          () => reject(new Error(`Flow "${flow.name}" timed out after ${timeout}ms`)),
-          timeout,
-        );
-      }),
-    ]);
+    await flowTimer.phase("bodyMs", () =>
+      Promise.race([
+        withActiveStepRecorder(stepRecorder, () => flow.fn(flowCtx)),
+        new Promise<never>((_, reject) => {
+          flowTimeoutHandle = setTimeout(
+            () => reject(new Error(`Flow "${flow.name}" timed out after ${timeout}ms`)),
+            timeout,
+          );
+        }),
+      ]),
+    );
     if (softFailures.length > 0) {
       softFailureError = aggregateFailures();
       throw softFailureError;
@@ -637,6 +647,7 @@ export async function executeFlow(
     }
     cassette?.save();
     await cassette?.detach();
+    const artifactsStarted = performance.now();
     const attachments = await captureArtifacts(
       driver,
       artifactConfig,
@@ -649,6 +660,7 @@ export async function executeFlow(
     const durationMs = Date.now() - start;
     await finalizeRecording("passed", attachments, steps, durationMs);
     await writeRichTraceIfEnabled("passed", attachments, steps, durationMs);
+    flowTimer.add("artifactsMs", performance.now() - artifactsStarted);
 
     result = {
       name: flow.name,
@@ -698,6 +710,7 @@ export async function executeFlow(
         };
       } else {
         agent.finalize(false);
+        const failArtifactsStarted = performance.now();
         const artifactDriver = getArtifactDriver();
         const attachments = await captureArtifacts(
           artifactDriver,
@@ -720,6 +733,7 @@ export async function executeFlow(
           message: flowError.message,
           stack: flowError.stack,
         });
+        flowTimer.add("artifactsMs", performance.now() - failArtifactsStarted);
         result = {
           name: flow.name,
           platform,
@@ -814,5 +828,6 @@ export async function executeFlow(
     }
   }
 
+  result.timings = flowTimer.snapshot();
   return result;
 }

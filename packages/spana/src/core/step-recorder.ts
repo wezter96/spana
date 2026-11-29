@@ -63,9 +63,10 @@ export function createStepRecorder(
     async runStep<A>(command: string, action: () => Promise<A>, opts?: StepRecordOptions) {
       const startedAt = Date.now();
       const callSiteStack = new Error().stack;
+      const timings: Record<string, number> = {};
 
       try {
-        const { result, timings } = await withStepTimings(action);
+        const { result } = await withStepTimings(action, timings);
         const attachments: Attachment[] = [];
 
         if (opts?.captureScreenshot && artifactConfig.captureSteps) {
@@ -101,6 +102,8 @@ export function createStepRecorder(
             "failed",
             opts?.selector,
             errorMessage(error),
+            undefined,
+            timings,
           ),
         );
         throw error;

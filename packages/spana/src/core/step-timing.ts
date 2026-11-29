@@ -11,8 +11,9 @@ const store = new AsyncLocalStorage<Record<string, number>>();
 /** Run `action` with a fresh timing record; returns the result and the phases it recorded. */
 export async function withStepTimings<A>(
   action: () => Promise<A>,
+  timings: Record<string, number> = {},
 ): Promise<{ result: A; timings: Record<string, number> }> {
-  const timings: Record<string, number> = {};
+  // The caller may pass its own record, to keep the phases of a step that throws (3.38).
   const result = await store.run(timings, action);
   return { result, timings };
 }

@@ -1,3 +1,4 @@
+import { timedPhase } from "../core/step-timing.js";
 import { Duration, Effect } from "effect";
 import { DriverError, ElementNotFoundError, WaitTimeoutError } from "../errors.js";
 import type { Element } from "../schemas/element.js";
@@ -398,7 +399,10 @@ export function waitForResolvedElementResult<T extends string = string, R extend
   opts?: WaitOptions,
   cache?: HierarchyCache,
 ): Effect.Effect<ResolvedElementResult, ElementNotFoundError | WaitTimeoutError | DriverError> {
-  return waitForResolvedAcrossChannels(driver, selector, parse, forAction, opts, cache);
+  return timedPhase(
+    "wait",
+    waitForResolvedAcrossChannels(driver, selector, parse, forAction, opts, cache),
+  );
 }
 
 /** Poll until an element matching selector is found. */
@@ -409,9 +413,10 @@ export function waitForElement<T extends string = string, R extends string = str
   opts?: WaitOptions,
   cache?: HierarchyCache,
 ): Effect.Effect<Element, ElementNotFoundError | WaitTimeoutError | DriverError> {
-  return waitForResolvedAcrossChannels(driver, selector, parse, false, opts, cache).pipe(
-    Effect.map((r) => r.element),
-  );
+  return timedPhase(
+    "wait",
+    waitForResolvedAcrossChannels(driver, selector, parse, false, opts, cache),
+  ).pipe(Effect.map((r) => r.element));
 }
 
 /** Poll until an actionable element matching selector is found. */
@@ -422,9 +427,10 @@ export function waitForActionElement<T extends string = string, R extends string
   opts?: WaitOptions,
   cache?: HierarchyCache,
 ): Effect.Effect<Element, ElementNotFoundError | WaitTimeoutError | DriverError> {
-  return waitForResolvedAcrossChannels(driver, selector, parse, true, opts, cache).pipe(
-    Effect.map((r) => r.element),
-  );
+  return timedPhase(
+    "wait",
+    waitForResolvedAcrossChannels(driver, selector, parse, true, opts, cache),
+  ).pipe(Effect.map((r) => r.element));
 }
 
 /** Poll until element matching selector is NOT visible */

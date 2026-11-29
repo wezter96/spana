@@ -1,4 +1,4 @@
-import { timedPhase } from "../core/step-timing.js";
+import { addStepTiming, timedPhase } from "../core/step-timing.js";
 import { Duration, Effect } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
@@ -2259,21 +2259,20 @@ export function createCoordinator<T extends string = string, R extends string = 
 
       while (true) {
         attempts += 1;
+        // A retried tap (moved or replaced target) counts its tries (3.38).
+        addStepTiming("attempts", 1);
         const remaining = Math.max(50, deadline - Date.now());
-        const resolved = yield* timedPhase(
-          "wait",
-          waitForResolvedElementResult(
-            driver,
-            selector,
-            parse,
-            true,
-            {
-              ...mergedOpts,
-              timeout: remaining,
-              ...(canInlineTapGuard ? { armTapGuard: true } : {}),
-            },
-            cache,
-          ),
+        const resolved = yield* waitForResolvedElementResult(
+          driver,
+          selector,
+          parse,
+          true,
+          {
+            ...mergedOpts,
+            timeout: remaining,
+            ...(canInlineTapGuard ? { armTapGuard: true } : {}),
+          },
+          cache,
         );
         if (options?.shouldSkip?.(resolved.element)) {
           if (canInlineTapGuard && driver.domChannel?.checkTapGuard) {
