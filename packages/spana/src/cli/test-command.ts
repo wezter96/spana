@@ -32,6 +32,7 @@ import {
   createSharedWebWavePool,
   getWebDriverReuseKey,
   resolveWebEngine,
+  isPlaywrightCoreAvailable,
   speculativelyPrelaunchWebBrowser,
   type PrelaunchedWebBrowser,
 } from "../runtime/local.js";
@@ -648,6 +649,17 @@ async function setupReporters(
                 },
               });
             }
+          }
+          if (
+            effectiveWebEngine === "cdp" &&
+            !config.execution?.web?.engine &&
+            !config.projects?.some((p) => p.use?.engine) &&
+            isPlaywrightCoreAvailable() &&
+            !opts.quiet
+          ) {
+            process.stderr.write(
+              'spana: web flows run on Direct CDP (the default since 0.22, also with playwright-core installed). Set execution.web.engine: "playwright" for the Playwright engine.\n',
+            );
           }
           reporters.push(
             createConsoleReporter({ quiet: opts.quiet, webEngine: effectiveWebEngine }),

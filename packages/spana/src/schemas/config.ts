@@ -181,7 +181,11 @@ export interface WebDeviceConfig {
 
 export interface WebExecutionConfig {
   browser?: BrowserName;
-  /** Browser engine backend: "playwright" (default), "cdp" (direct CDP WebSocket — zero Playwright pipe), or "lightpanda". */
+  /**
+   * Browser engine backend: "cdp" (direct CDP WebSocket, no Playwright), "playwright", "lightpanda",
+   * or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless `wsEndpoint`, `channel` or
+   * `artifacts.har` need Playwright. Set "playwright" for toMatchAriaSnapshot() or setOrientation().
+   */
   engine?: WebBrowserEngine;
   /** Connect to an existing CDP browser / Lightpanda endpoint (e.g. "http://127.0.0.1:9222"). */
   cdpUrl?: string;

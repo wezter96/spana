@@ -1410,7 +1410,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
   const appObj: PromiseApp<T, R> = {
     setGeolocation: (point) => runDeviceStep("setGeolocation", driver.setGeolocation, point),
-    setSystemTime: (time) => runDeviceStep("setSystemTime", driver.setSystemTime, time),
+    // Direct CDP has no driver clock: the fake clock started at `time` moves Date the same way.
+    setSystemTime: (time) =>
+      driver.setSystemTime || platform !== "web"
+        ? runDeviceStep("setSystemTime", driver.setSystemTime, time)
+        : clockClient.install({ time }),
     grantPermission: (permission, opts) =>
       runStep("grantPermission", async () => {
         if (!driver.setPermission) {
@@ -1424,7 +1428,13 @@ export function createPromiseApp<T extends string = string, R extends string = s
     denyPermission: (permission, opts) =>
       runDeviceStep("denyPermission", driver.setPermission, appId, permission, "deny", opts),
     setOrientation: (orientation) =>
-      runDeviceStep("setOrientation", driver.setOrientation, orientation),
+      !driver.setOrientation && platform === "web"
+        ? runStep("setOrientation", async () => {
+            throw new DriverError({
+              message: `setOrientation() needs the Playwright engine on web: set execution.web.engine: "playwright", or use app.setViewport() (the default engine is Direct CDP for Chromium since 0.22)`,
+            });
+          })
+        : runDeviceStep("setOrientation", driver.setOrientation, orientation),
     setBiometricEnrollment: (enabled) =>
       runDeviceStep("setBiometricEnrollment", driver.setBiometricEnrollment, enabled),
     simulateBiometric: (opts) => runDeviceStep("simulateBiometric", driver.simulateBiometric, opts),

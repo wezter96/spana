@@ -1,7 +1,16 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync } from "node:fs";
+import { Effect } from "effect";
+import {
+  byCss,
+  createPromiseApp,
+  createPromiseExpect,
+  makeLightweightCdpDriver,
+  type RawDriverService,
+} from "../index.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
+import { parseWebHierarchy } from "./playwright-parser.js";
 import {
   defaultDaemonStateDir,
   getHealthyWarmDaemon,
@@ -104,5 +113,55 @@ describe("0.22 warm browser by default (item 2)", () => {
     } finally {
       chmodSync(defaultDaemonStateDir(), 0o700);
     }
+  });
+});
+
+describe("0.22 Direct CDP by default (item 3)", () => {
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  beforeAll(async () => {
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
+    );
+    await Effect.runPromise(driver.launchApp("data:text/html,<p>clock</p>"));
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+  });
+
+  const makeApp = () => {
+    const cfg = {
+      parse: parseWebHierarchy,
+      platform: "web" as const,
+      defaults: { timeout: 2_000 },
+    };
+    return {
+      app: createPromiseApp(driver, "", cfg, undefined, { platform: "web" }),
+      expect: createPromiseExpect(driver, cfg),
+    };
+  };
+
+  test("setSystemTime works on Direct CDP through the fake clock", async () => {
+    const { app } = makeApp();
+    const t = Date.parse("2030-01-02T03:04:05.000Z");
+    await app.setSystemTime(t);
+    const now = await app.evaluate<number>("Date.now()");
+    bunExpect(now).toBeGreaterThanOrEqual(t);
+    bunExpect(now - t).toBeLessThan(5_000);
+  });
+
+  test("Playwright-only calls say how to switch engines", async () => {
+    const { app, expect } = makeApp();
+    const msg = (p: Promise<unknown>) =>
+      p.then(
+        () => "",
+        (e: unknown) => String(e),
+      );
+    bunExpect(await msg(app.setOrientation("landscape"))).toMatch(/engine: "playwright"/);
+    bunExpect(await msg(expect(byCss("p")).toMatchAriaSnapshot("- paragraph: clock"))).toMatch(
+      /engine: "playwright"/,
+    );
   });
 });

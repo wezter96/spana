@@ -741,7 +741,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
       runStep("expect.toMatchAriaSnapshot", selector, async () => {
         if (!driver.getAriaSnapshot) {
           throw new Error(
-            `toMatchAriaSnapshot() is not supported on ${ctx.platform} with the current driver`,
+            ctx.platform === "web"
+              ? `toMatchAriaSnapshot() needs the Playwright engine: set execution.web.engine: "playwright" (the default engine is Direct CDP for Chromium since 0.22)`
+              : `toMatchAriaSnapshot() is not supported on ${ctx.platform} with the current driver`,
           );
         }
         if (isRelativeSelector(selector))

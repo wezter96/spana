@@ -317,7 +317,9 @@ export default defineConfig({
   execution: {
     web: {
       browser: "chromium",
-      engine: "playwright", // or "cdp" / "lightpanda" with cdpUrl
+      // engine: "auto", // default: Direct CDP for Chromium; "playwright" for Firefox/WebKit,
+      //                  // toMatchAriaSnapshot(), setOrientation(); "lightpanda" with cdpUrl
+      // warmBrowser: true, // default for local Direct CDP runs (off in CI); stops after 30 min idle
       headless: true,
       waitUntil: "domcontentloaded", // default: "domcontentloaded" on CDP, "load" on Playwright
       navigationTimeout: 30_000, // openLink/launchApp/reload/back/forward/waitForLoadState (default 30000ms, independent of defaults.waitTimeout)

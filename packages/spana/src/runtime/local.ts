@@ -133,13 +133,9 @@ export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "li
   const needsPlaywrightOnly = Boolean(
     webExecution?.wsEndpoint || webExecution?.channel || config.artifacts?.har,
   );
-  if (requested === "auto") {
-    return isChromium && !needsPlaywrightOnly ? "cdp" : "playwright";
-  }
-  if (isChromium && !needsPlaywrightOnly && !isPlaywrightCoreAvailable()) {
-    return "cdp";
-  }
-  return "playwright";
+  // Omitted means "auto" since 0.22: Direct CDP for Chromium unless the config needs Playwright.
+  // (0.21 kept Playwright whenever playwright-core was installed.)
+  return isChromium && !needsPlaywrightOnly ? "cdp" : "playwright";
 }
 
 export interface PrelaunchedWebBrowser {
