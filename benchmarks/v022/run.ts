@@ -24,6 +24,11 @@ type Variant = {
 const VARIANTS: Variant[] = [
   { name: "baseline", web: { warmBrowser: false } },
   { name: "warm", web: { warmBrowser: true } },
+  // No engine / isolation set: what a user who only upgrades gets.
+  { name: "default-config", raw: { warmBrowser: false } },
+  { name: "default-playwright", raw: { warmBrowser: false, engine: "playwright" } },
+  // Warm on (the new local default) and one flow per run: run 2 must not inherit run 1's state.
+  { name: "warm-carryover", flows: "flows-one", raw: { warmBrowser: true } },
   { name: "snapshot", flows: "flows-snapshot", web: { warmBrowser: false } },
   // Records the cassettes the replay variants read (run it first).
   {
@@ -69,6 +74,7 @@ for (const v of VARIANTS.filter((x) => pick.length === 0 || pick.includes(x.name
     platforms: ["web"],
     defaults: { waitTimeout: 5000, ...v.defaults },
     execution: { web: { engine: "cdp", headless: true, freshContextPerFlow: true, ...v.web } },
+    ...(v.raw ? { execution: { web: { headless: true, ...v.raw } } } : {}),
   };
   const configPath = join(dir, "spana.config.mjs");
   writeFileSync(configPath, `export default ${JSON.stringify(config)};`);

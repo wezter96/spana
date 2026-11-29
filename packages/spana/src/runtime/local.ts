@@ -147,13 +147,15 @@ export interface PrelaunchedWebBrowser {
 }
 
 /**
- * Whether the Direct CDP engine keeps a warm Chromium across runs. Default: on for local runs,
- * off in CI (`CI` set) and under test runners (`NODE_ENV=test`). A warm browser is stopped after
+ * Whether the Direct CDP engine keeps a warm Chromium across runs. Default: on for local headless
+ * runs, off in CI (`CI` set), under test runners (`NODE_ENV=test`) and when headed. A warm browser is stopped after
  * the idle TTL (`SPANA_DAEMON_IDLE_TTL_MS`, default 30 min).
  */
 export function resolveCdpWarmBrowser(config: ProvConfig): boolean {
   const explicit = config.execution?.web?.warmBrowser ?? config.execution?.warmDaemons?.enabled;
   if (explicit !== undefined) return explicit;
+  // Headed runs stay cold: a warm window would stay open on screen for the idle TTL.
+  if (config.execution?.web?.headless === false) return false;
   return !process.env["CI"] && process.env["NODE_ENV"] !== "test";
 }
 

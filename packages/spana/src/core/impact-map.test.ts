@@ -50,9 +50,16 @@ describe("impact map (0.22 item 8)", () => {
   const flows = ["flows/login.flow.ts", "flows/cart.flow.ts", "flows/new.flow.ts"];
 
   test("runs the flows that touch a changed file, plus flows not in the map", () => {
-    const sel = selectImpactedFlows(map, flows, ["apps/web/src/Cart.tsx"]);
+    const sel = selectImpactedFlows(map, flows, ["src/Cart.tsx"]);
     expect(sel.flows).toEqual(["flows/cart.flow.ts", "flows/new.flow.ts"]);
     expect(selectImpactedFlows(map, flows, ["src/api.ts"]).flows).toEqual(flows.toSorted());
+  });
+
+  test("an app in a subfolder needs sourceRoot; a same-named file elsewhere is not covered", () => {
+    const sub = selectImpactedFlows(map, flows, ["apps/web/src/Cart.tsx"], undefined, "apps/web");
+    expect(sub.flows).toEqual(["flows/cart.flow.ts", "flows/new.flow.ts"]);
+    expect(selectImpactedFlows(map, flows, ["apps/web/src/Cart.tsx"]).flows).toBeUndefined();
+    expect(selectImpactedFlows(map, flows, ["server/src/api.ts"]).flows).toBeUndefined();
   });
 
   test("a change no map covers runs every flow; docs alone run none", () => {

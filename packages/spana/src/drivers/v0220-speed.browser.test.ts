@@ -62,6 +62,7 @@ describe("0.22 warm browser by default (item 2)", () => {
       bunExpect(resolveCdpWarmBrowser({ execution: { web: { warmBrowser: true } } })).toBe(true);
       process.env["NODE_ENV"] = "development";
       bunExpect(resolveCdpWarmBrowser({ execution: { web: { warmBrowser: false } } })).toBe(false);
+      bunExpect(resolveCdpWarmBrowser({ execution: { web: { headless: false } } })).toBe(false);
     } finally {
       if (saved.ci === undefined) delete process.env["CI"];
       else process.env["CI"] = saved.ci;
@@ -326,12 +327,19 @@ describe("0.22 coverage impact map (item 8)", () => {
     mappings: "AAAA;ACAA;ACAA",
   };
   const SCRIPT = `${APP}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(MAP)).toString("base64")}`;
+  // A real minified esbuild bundle (login.ts, cart.ts, main.ts in one IIFE, inline source map).
+  const ESBUILD_BUNDLE =
+    '(()=>{var t="Sign in";function r(n){n.innerHTML=`<h1>${t}</h1>`}var i="Cart";function e(n){n.innerHTML=`<h1>${i}</h1><p>3 items</p>`}var o=document.body;location.hash==="#cart"?e(o):r(o);})();\n//# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsic3JjL2xvZ2luLnRzIiwgInNyYy9jYXJ0LnRzIiwgInNyYy9tYWluLnRzIl0sCiAgInNvdXJjZXNDb250ZW50IjogWyJleHBvcnQgY29uc3QgTE9HSU5fVElUTEUgPSBcIlNpZ24gaW5cIjtcbmV4cG9ydCBmdW5jdGlvbiByZW5kZXJMb2dpbihyb290OiBIVE1MRWxlbWVudCkgeyByb290LmlubmVySFRNTCA9IGA8aDE+JHtMT0dJTl9USVRMRX08L2gxPmA7IH1cbiIsICJleHBvcnQgY29uc3QgQ0FSVF9USVRMRSA9IFwiQ2FydFwiO1xuZXhwb3J0IGZ1bmN0aW9uIHJlbmRlckNhcnQocm9vdDogSFRNTEVsZW1lbnQpIHsgcm9vdC5pbm5lckhUTUwgPSBgPGgxPiR7Q0FSVF9USVRMRX08L2gxPjxwPjMgaXRlbXM8L3A+YDsgfVxuIiwgImltcG9ydCB7IHJlbmRlckxvZ2luIH0gZnJvbSBcIi4vbG9naW5cIjtcbmltcG9ydCB7IHJlbmRlckNhcnQgfSBmcm9tIFwiLi9jYXJ0XCI7XG5jb25zdCByb290ID0gZG9jdW1lbnQuYm9keTtcbmlmIChsb2NhdGlvbi5oYXNoID09PSBcIiNjYXJ0XCIpIHJlbmRlckNhcnQocm9vdCk7IGVsc2UgcmVuZGVyTG9naW4ocm9vdCk7XG4iXSwKICAibWFwcGluZ3MiOiAiTUFBTyxJQUFNQSxFQUFjLFVBQ3BCLFNBQVNDLEVBQVlDLEVBQW1CLENBQUVBLEVBQUssVUFBWSxPQUFPRixDQUFXLE9BQVMsQ0NEdEYsSUFBTUcsRUFBYSxPQUNuQixTQUFTQyxFQUFXQyxFQUFtQixDQUFFQSxFQUFLLFVBQVksT0FBT0YsQ0FBVSxxQkFBdUIsQ0NDekcsSUFBTUcsRUFBTyxTQUFTLEtBQ2xCLFNBQVMsT0FBUyxRQUFTQyxFQUFXRCxDQUFJLEVBQVFFLEVBQVlGLENBQUkiLAogICJuYW1lcyI6IFsiTE9HSU5fVElUTEUiLCAicmVuZGVyTG9naW4iLCAicm9vdCIsICJDQVJUX1RJVExFIiwgInJlbmRlckNhcnQiLCAicm9vdCIsICJyb290IiwgInJlbmRlckNhcnQiLCAicmVuZGVyTG9naW4iXQp9Cg==\n';
 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
-      if (req.url === "/app.js") {
+      if (req.url === "/app.js" || req.url === "/esbuild.js") {
         res.writeHead(200, { "content-type": "text/javascript" });
-        return res.end(SCRIPT);
+        return res.end(req.url === "/app.js" ? SCRIPT : ESBUILD_BUNDLE);
+      }
+      if (req.url?.startsWith("/esb")) {
+        res.writeHead(200, { "content-type": "text/html" });
+        return res.end('<!doctype html><body></body><script src="/esbuild.js"></script>');
       }
       res.writeHead(200, { "content-type": "text/html" });
       res.end(
@@ -382,20 +390,46 @@ describe("0.22 coverage impact map (item 8)", () => {
       const att = res.attachments?.find((a) => a.name === "impact-sources");
       recorded[`flows/${name}.flow.ts`] = JSON.parse(readFileSync(att!.path, "utf8")).files;
     }
-    bunExpect(recorded["flows/login.flow.ts"]).toEqual(["src/Login.ts", "src/main.ts"]);
-    bunExpect(recorded["flows/cart.flow.ts"]).toEqual(["src/Cart.ts", "src/main.ts"]);
+    // main.ts is top-level code only: every load runs it, so it is in no flow's map.
+    bunExpect(recorded["flows/login.flow.ts"]).toEqual(["src/Login.ts"]);
+    bunExpect(recorded["flows/cart.flow.ts"]).toEqual(["src/Cart.ts"]);
 
     const map: ImpactMap = {
       version: 1,
       flows: Object.fromEntries(Object.entries(recorded).map(([k, files]) => [k, { files }])),
     };
     const flowsList = Object.keys(recorded);
-    bunExpect(selectImpactedFlows(map, flowsList, ["web/src/Cart.ts"]).flows).toEqual([
+    bunExpect(selectImpactedFlows(map, flowsList, ["src/Cart.ts"]).flows).toEqual([
       "flows/cart.flow.ts",
     ]);
-    bunExpect(selectImpactedFlows(map, flowsList, ["src/main.ts"]).flows).toEqual(
-      flowsList.toSorted(),
-    );
+    bunExpect(selectImpactedFlows(map, flowsList, ["src/main.ts"]).flows).toBeUndefined();
+  });
+
+  test("a real esbuild bundle maps each flow to the route module it ran", async () => {
+    const files: Record<string, string[]> = {};
+    for (const [name, url] of [
+      ["login", `${base}/esb`],
+      ["cart", `${base}/esb#cart`],
+    ] as const) {
+      const f = flow(`esbuild ${name}`, { autoLaunch: false }, async ({ app, expect }) => {
+        await app.openLink(url);
+        await expect({ css: "h1" }).toBeVisible();
+      });
+      const res = await executeFlow(f, driver, {
+        appId: base,
+        platform: "web",
+        coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
+        artifactConfig: {
+          outputDir: outDir,
+          jsCoverage: true,
+          recordImpact: true,
+          captureOnFailure: false,
+        },
+      });
+      const att = res.attachments?.find((a) => a.name === "impact-sources");
+      files[name] = JSON.parse(readFileSync(att!.path, "utf8")).files;
+    }
+    bunExpect(files).toEqual({ login: ["src/login.ts"], cart: ["src/cart.ts"] });
   });
 });
 

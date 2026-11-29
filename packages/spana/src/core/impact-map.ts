@@ -72,38 +72,53 @@ export function decodeMappings(mappings: string): Array<Array<[number, number]>>
 }
 
 /**
- * Source indices of a script whose generated code ran. V8's count at an offset is the count of
- * the innermost range around it (a never-called function nested in a called one has count 0).
+ * Source indices whose code ran. A source counts when a function that was called holds code
+ * from that source only. Code that every load runs is skipped that way: a script's top level,
+ * and a bundle wrapper (esbuild's IIFE, a scope-hoisted chunk) that spans several modules. A file
+ * whose top-level code alone changed is then in no flow's map, and a change to it runs every flow.
  */
 export function executedSourceIndices(
   scriptText: string,
   coverage: CoverageEntry,
   map: SourceMapJson,
 ): Set<number> {
-  const ranges = coverage.functions
-    .flatMap((f) => f.ranges)
-    .toSorted((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
   const lineStarts = [0];
   for (let i = 0; i < scriptText.length; i++) {
     if (scriptText.charCodeAt(i) === 10) lineStarts.push(i + 1);
   }
-  // Segments come in offset order and V8 ranges nest, so one sweep with a stack of the ranges
-  // around the current offset finds the innermost one (the stack top) in O(segments + ranges).
-  const stack: CoverageRange[] = [];
-  let next = 0;
-  const countAt = (offset: number): number => {
-    while (next < ranges.length && ranges[next]!.startOffset <= offset) stack.push(ranges[next++]!);
-    while (stack.length > 0 && stack[stack.length - 1]!.endOffset <= offset) stack.pop();
-    return stack.length > 0 ? stack[stack.length - 1]!.count : 0;
+  // Mapped segments as [generated offset, source index], in offset order.
+  const segments: Array<[number, number]> = [];
+  const lines = decodeMappings(map.mappings);
+  for (let line = 0; line < lines.length && line < lineStarts.length; line++) {
+    for (const [column, sourceIndex] of lines[line]!)
+      segments.push([lineStarts[line]! + column, sourceIndex]);
+  }
+  const firstAtOrAfter = (offset: number): number => {
+    let lo = 0;
+    let hi = segments.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (segments[mid]![0] < offset) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   };
   const executed = new Set<number>();
-  const lines = decodeMappings(map.mappings);
-  for (let line = 0; line < lines.length; line++) {
-    const start = lineStarts[line];
-    if (start === undefined) break;
-    for (const [column, sourceIndex] of lines[line]!) {
-      if (countAt(start + column) > 0) executed.add(sourceIndex);
+  for (const fn of coverage.functions) {
+    const range = fn.ranges[0];
+    if (!range || range.count <= 0) continue;
+    let only: number | undefined;
+    let mixed = false;
+    for (let i = firstAtOrAfter(range.startOffset); i < segments.length; i++) {
+      const [offset, sourceIndex] = segments[i]!;
+      if (offset >= range.endOffset) break;
+      if (only === undefined) only = sourceIndex;
+      else if (only !== sourceIndex) {
+        mixed = true;
+        break;
+      }
     }
+    if (!mixed && only !== undefined) executed.add(only);
   }
   return executed;
 }
@@ -174,11 +189,15 @@ export async function executedSourceFiles(
   return [...files].toSorted();
 }
 
-/** Does a changed repo path refer to a recorded source path? Recorded paths are often shorter. */
-function samePath(changed: string, recorded: string): boolean {
-  return (
-    changed === recorded || changed.endsWith(`/${recorded}`) || recorded.endsWith(`/${changed}`)
-  );
+/**
+ * Does a changed repo path refer to a recorded source path? Exact only: source maps often hold
+ * paths relative to the app ("src/utils.ts"), and a suffix match would let a change to
+ * "server/src/utils.ts" count as covered and skip flows. Use `sourceRoot` for an app in a
+ * subfolder (e.g. "apps/web").
+ */
+function samePath(changed: string, recorded: string, sourceRoot = ""): boolean {
+  const root = sourceRoot.replace(/\/+$/, "");
+  return changed === recorded || (root !== "" && changed === `${root}/${recorded}`);
 }
 
 export interface ImpactSelection {
@@ -196,6 +215,7 @@ export function selectImpactedFlows(
   flowFiles: string[],
   changedFiles: string[],
   ignore: (path: string) => boolean = (p) => /\.(md|mdx|txt)$/i.test(p),
+  sourceRoot = "",
 ): ImpactSelection {
   if (!map) return { flows: undefined, reason: "no impact map yet: running all flows" };
   const relevant = changedFiles.filter((f) => !ignore(f));
@@ -209,14 +229,16 @@ export function selectImpactedFlows(
       continue;
     }
     for (const changed of relevant) {
-      if (entry.files.some((f) => samePath(changed, f))) {
+      if (entry.files.some((f) => samePath(changed, f, sourceRoot))) {
         selected.add(flow);
         covered.add(changed);
       }
     }
   }
   for (const changed of relevant) {
-    if (Object.values(map.flows).some((e) => e.files.some((f) => samePath(changed, f)))) {
+    if (
+      Object.values(map.flows).some((e) => e.files.some((f) => samePath(changed, f, sourceRoot)))
+    ) {
       covered.add(changed);
     }
   }
@@ -250,6 +272,11 @@ export interface CoverageImpactFilterOptions {
   mapFile?: string;
   /** Changed files that never force a run (default: Markdown and text files). */
   ignore?: (path: string) => boolean;
+  /**
+   * Folder (relative to the repo root) that the app's source map paths are relative to, e.g.
+   * "apps/web" when the map says "src/App.tsx" for apps/web/src/App.tsx. Default: the repo root.
+   */
+  sourceRoot?: string;
 }
 
 /**
@@ -283,6 +310,7 @@ export function coverageImpactFilter(options: CoverageImpactFilterOptions = {}):
         [...new Set(flows.map((c) => c.file))],
         changes.files,
         options.ignore,
+        options.sourceRoot,
       );
       if (!selection.flows) return { exclude: {}, note: selection.reason };
       const keep = new Set(selection.flows);
