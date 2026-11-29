@@ -182,11 +182,19 @@ export function installLinuxDeps(
     if (r.status !== 0) throw new Error(`${[cmd, ...rest].join(" ")} failed (exit ${r.status})`);
   };
   exec(["apt-get", "update"]);
+  // One call for every name apt knows (30 `apt-cache show` calls took ~10 s on a slow host).
+  const known = new Set(
+    (
+      spawnSync("apt-cache", ["pkgnames"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+        .stdout ?? ""
+    )
+      .split("\n")
+      .filter(Boolean),
+  );
   const wanted = new Set<string>();
   for (const kind of kinds) {
     for (const names of LINUX_DEPS[kind]) {
-      const pick = names.find((n) => quiet("apt-cache", ["show", n])) ?? names[names.length - 1]!;
-      wanted.add(pick);
+      wanted.add(names.find((n) => known.has(n)) ?? names[names.length - 1]!);
     }
   }
   log(`Installing ${wanted.size} system packages for Chrome…`);
