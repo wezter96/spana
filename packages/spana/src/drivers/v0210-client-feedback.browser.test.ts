@@ -34,6 +34,16 @@ const PAGES: Record<string, () => string> = {
     <div style="height:200vh"></div>
     <iframe src="http://b.localhost:${port}/frame-button" style="width:300px;height:120px"></iframe>
   </body></html>`,
+  // The first press lands on the parent page (a cover it then removes), like a stale hit test
+  // that has not yet moved the frame to where spana scrolled it (1.32).
+  "/frame-first-press-parent-xo": () => `<!doctype html><html><body style="margin:0">
+    <iframe src="http://b.localhost:${port}/frame-button" style="width:300px;height:120px"></iframe>
+    <div id="cover" style="position:absolute;left:0;top:0;width:300px;height:120px"></div>
+    <script>
+      window.parentPresses = 0;
+      addEventListener("pointerdown", () => { parentPresses++; document.getElementById("cover").remove(); }, true);
+    </script>
+  </body></html>`,
   // An iframe taller than the viewport with its button near the bottom (1.32).
   "/frame-tall-xo": () => `<!doctype html><html><body style="margin:0">
     <div style="height:300px"></div>
@@ -283,6 +293,15 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
       bunExpect(await frame.evaluate<number>(`window.clicked || 0`)).toBe(1);
     });
   }
+
+  test("a framed tap whose press lands on the parent page retries into the frame (1.32)", async () => {
+    const { app } = makeAppAndExpect();
+    await app.openLink(`http://a.localhost:${port}/frame-first-press-parent-xo`);
+    const frame = app.frame(byCss("iframe"));
+    await frame.tap({ testID: "b" });
+    bunExpect(await app.evaluate<number>(`window.parentPresses`)).toBe(1);
+    bunExpect(await frame.evaluate<number>(`window.clicked || 0`)).toBe(1);
+  });
 
   test("a tap lands on its target when a banner is inserted above it just before (2.38)", async () => {
     const { app } = makeAppAndExpect();

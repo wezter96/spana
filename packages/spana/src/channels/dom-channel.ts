@@ -4107,6 +4107,38 @@ export function buildDomFocusScript(selector: Selector): string {
 
 /** Build an in-page script that arms the moving-target tap guard directly on the matched selector element. */
 export function buildDomArmTapGuardBySelectorScript(selector: Selector): string {
+  const script = buildDomArmTapGuardInDocumentScript(selector);
+  const framed =
+    typeof selector === "object" && selector !== null && "frame" in selector && selector.frame;
+  return framed ? `(${script}) || ${FRAME_TAP_MISS_GUARD_SCRIPT}` : script;
+}
+
+/**
+ * The target of a framed tap is in a cross-origin frame the page cannot reach. A trusted press in
+ * the top document then means the click never went into the frame: the browser's hit test still
+ * had the frame at its old place after a scroll (1.32). Stop it and flag a miss so the tap retries.
+ */
+const FRAME_TAP_MISS_GUARD_SCRIPT = `(function() {
+  if (window.__spanaTapGuardCleanup) window.__spanaTapGuardCleanup();
+  window.__spanaTapMissed = false;
+  var types = ["pointerdown", "mousedown", "mouseup", "click"];
+  var cleanup = function() {
+    for (var i = 0; i < types.length; i++) window.removeEventListener(types[i], onEvt, true);
+    if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
+  };
+  var onEvt = function(e) {
+    if (!e.isTrusted) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    window.__spanaTapMissed = true;
+    if (e.type === "click") cleanup();
+  };
+  for (var i = 0; i < types.length; i++) window.addEventListener(types[i], onEvt, true);
+  window.__spanaTapGuardCleanup = cleanup;
+  return true;
+})()`;
+
+function buildDomArmTapGuardInDocumentScript(selector: Selector): string {
   const serialized = JSON.stringify(serializeSelectorForDom(selector));
   return `(function(sel) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
