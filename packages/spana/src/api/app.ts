@@ -60,6 +60,12 @@ import { resolveElementAcrossChannels } from "../smart/channel-resolver.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import { buildStorybookUrl, type StorybookOpenOptions } from "./storybook.js";
 import {
+  buildRestoreStateScript,
+  CAPTURE_STATE_SCRIPT,
+  stateSnapshots,
+  type StateSnapshot,
+} from "./state-snapshot.js";
+import {
   createPromiseExpect,
   type FlowContext as ExpectFlowContext,
   type PromiseExpectation,
@@ -438,6 +444,13 @@ export interface PromiseApp<T extends string = string, R extends string = string
   clearCookies(): Promise<void>;
   saveAuthState(path: string): Promise<void>;
   loadAuthState(path: string): Promise<void>;
+  /**
+   * Run `setup` (e.g. the sign-in steps) once per process, then reuse its result: later calls with
+   * the same name on the same origin restore the saved state (cookies, and the origin's
+   * localStorage, sessionStorage and IndexedDB) and reload the page instead of running `setup`.
+   * Resolves "created" or "restored". Web only. State is kept in memory for this run only.
+   */
+  snapshot(name: string, setup: () => Promise<void>): Promise<"created" | "restored">;
   downloadFile(path: string): Promise<void>;
   uploadFile(selector: Selector<T>, path: UploadFileInput): Promise<void>;
   newTab(url?: R): Promise<string>;
@@ -1899,6 +1912,37 @@ export function createPromiseApp<T extends string = string, R extends string = s
       }),
     clearCookies: () =>
       runStep("clearCookies", () => run(optionalMethod("clearCookies", driver.clearCookies)())),
+    snapshot: (name, setup) =>
+      runStep(`snapshot(${name})`, async () => {
+        const origin = await run(driver.evaluate<string>("location.origin"));
+        const key = `${name}|${origin}`;
+        const saved = await stateSnapshots.get(key);
+        if (saved) {
+          if (saved.cookies.length > 0 && driver.setCookies) {
+            await run(driver.setCookies(saved.cookies));
+          }
+          await run(driver.evaluate(buildRestoreStateScript(saved)));
+          await appObj.reload();
+          return "restored" as const;
+        }
+        // Other flows of this process that ask meanwhile wait for this setup instead of running
+        // it; if it fails they get undefined and run their own.
+        const pending = Promise.withResolvers<StateSnapshot | undefined>();
+        stateSnapshots.set(key, pending.promise);
+        try {
+          await setup();
+          const cookies = driver.getCookies ? await run(driver.getCookies()) : [];
+          const page = await run(
+            driver.evaluate<Omit<StateSnapshot, "cookies">>(CAPTURE_STATE_SCRIPT),
+          );
+          pending.resolve({ ...page, cookies });
+          return "created" as const;
+        } catch (e) {
+          stateSnapshots.delete(key);
+          pending.resolve(undefined);
+          throw e;
+        }
+      }),
     saveAuthState: (path) =>
       runStep(
         "saveAuthState",

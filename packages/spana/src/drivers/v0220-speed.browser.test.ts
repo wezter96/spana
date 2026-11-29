@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync } from "node:fs";
+import http from "node:http";
 import { Effect } from "effect";
 import {
   byCss,
@@ -195,5 +196,105 @@ describe("0.22 no page dump after a DOM miss on web (item 4)", () => {
     bunExpect(await app.isVisible({ testID: "missing" })).toBe(false);
     bunExpect(await app.isVisible({ text: "Save" })).toBe(true);
     bunExpect(dumps).toBe(0);
+  });
+});
+
+describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
+  let server: http.Server;
+  let base = "";
+  let browser: DirectCdpBrowserHandle;
+  let driver: RawDriverService;
+  const PAGE = `<!doctype html><html><body><div id="root"></div><script>
+    const root = document.getElementById("root");
+    const show = () => {
+      root.innerHTML = document.cookie.includes("sid=") && localStorage.getItem("profile")
+        ? '<h1 data-testid="dash">Hello ' + JSON.parse(localStorage.getItem("profile")).name + '</h1>'
+        : '<button data-testid="signin">Sign in</button>';
+      const b = root.querySelector("button");
+      if (b) b.onclick = async () => {
+        document.cookie = "sid=abc; path=/";
+        localStorage.setItem("profile", JSON.stringify({ name: "Ada" }));
+        sessionStorage.setItem("tab", "one");
+        const db = await new Promise((ok) => {
+          const r = indexedDB.open("app", 2);
+          r.onupgradeneeded = () => r.result.createObjectStore("prefs", { keyPath: "id" }).createIndex("by", "by");
+          r.onsuccess = () => ok(r.result);
+        });
+        await new Promise((ok) => {
+          const tx = db.transaction("prefs", "readwrite");
+          tx.objectStore("prefs").put({ id: 1, by: "x", at: new Date(Date.UTC(2030, 0, 2)), tags: new Map([["a", 1]]) });
+          tx.oncomplete = ok;
+        });
+        db.close();
+        show();
+      };
+    };
+    show();
+  </script></body></html>`;
+
+  beforeAll(async () => {
+    server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(PAGE);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    browser = await launchDirectCdpBrowser({ headless: true });
+    driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: browser.browserWsUrl,
+        useBrowserContexts: true,
+        freshContextPerFlow: true,
+      }),
+    );
+  });
+  afterAll(async () => {
+    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+    server?.close();
+  });
+
+  let flowNo = 0;
+  const startFlow = async () => {
+    // What the engine does at a flow boundary: begin the flow (hot-cache reset), then launch.
+    await Effect.runPromise(driver.beginFlow!(`snapshot-flow-${++flowNo}`));
+    await Effect.runPromise(driver.launchApp(base));
+    const cfg = {
+      parse: parseWebHierarchy,
+      platform: "web" as const,
+      defaults: { timeout: 2_000 },
+    };
+    return {
+      app: createPromiseApp(driver, base, cfg, undefined, { platform: "web" }),
+      expect: createPromiseExpect(driver, cfg),
+    };
+  };
+
+  test("the second flow restores cookies, storage and IndexedDB instead of signing in", async () => {
+    let setups = 0;
+    const signIn = (f: Awaited<ReturnType<typeof startFlow>>) => async () => {
+      setups++;
+      await f.app.tap({ testID: "signin" });
+      await f.expect({ testID: "dash" }).toBeVisible();
+    };
+
+    const first = await startFlow();
+    bunExpect(await first.app.snapshot("signed-in", signIn(first))).toBe("created");
+
+    const second = await startFlow();
+    // The new flow starts clean: the hot-cache reset wiped the first flow's state.
+    await second.expect({ testID: "signin" }).toBeVisible();
+    bunExpect(await second.app.snapshot("signed-in", signIn(second))).toBe("restored");
+    bunExpect(setups).toBe(1);
+    await second.expect({ testID: "dash" }).toHaveText("Hello Ada");
+    bunExpect(await second.app.evaluate<string>("sessionStorage.getItem('tab')")).toBe("one");
+    const rec = await second.app.evaluate<string>(`new Promise((ok) => {
+      const r = indexedDB.open("app");
+      r.onsuccess = () => {
+        const g = r.result.transaction("prefs").objectStore("prefs").index("by").get("x");
+        g.onsuccess = () => ok([g.result.at instanceof Date, g.result.at.toISOString(), g.result.tags instanceof Map, g.result.tags.get("a")].join(","));
+      };
+    })`);
+    bunExpect(rec).toBe("true,2030-01-02T00:00:00.000Z,true,1");
   });
 });

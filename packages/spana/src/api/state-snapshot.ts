@@ -1,0 +1,131 @@
+/**
+ * App state snapshots (`app.snapshot(name, setup)`): run the setup steps once per process, save
+ * the page origin's state, and restore it in later flows instead of running the steps again.
+ *
+ * Saved: all cookies of the browser context, and for the current origin localStorage,
+ * sessionStorage and IndexedDB (schema and records). IndexedDB values may hold Dates, Maps,
+ * Sets, ArrayBuffers and typed arrays; a Blob or File fails the capture with a clear error.
+ * Not saved: other origins' storage (their cookies are), service-worker caches, server state.
+ */
+import type { BrowserCookie } from "../drivers/raw-driver.js";
+
+export interface StateSnapshot {
+  origin: string;
+  cookies: BrowserCookie[];
+  localStorage: Record<string, string>;
+  sessionStorage: Record<string, string>;
+  indexedDB: unknown[];
+}
+
+// Shared by capture and restore: a tagged JSON encoding for structured-clone values.
+const CODEC = `
+  const enc = (v) => {
+    if (v === undefined) return { __s: "u" };
+    if (v === null || typeof v !== "object") {
+      return typeof v === "number" && !Number.isFinite(v) ? { __s: "n", v: String(v) } : v;
+    }
+    if (v instanceof Date) return { __s: "d", v: v.toISOString() };
+    if (typeof Blob !== "undefined" && v instanceof Blob) {
+      throw new Error("app.snapshot(): an IndexedDB value is a Blob or File, which cannot be saved");
+    }
+    if (v instanceof ArrayBuffer) return { __s: "ab", v: Array.from(new Uint8Array(v)) };
+    if (ArrayBuffer.isView(v)) {
+      return { __s: "ta", t: v.constructor.name, v: Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
+    }
+    if (v instanceof Map) return { __s: "m", v: Array.from(v, ([k, x]) => [enc(k), enc(x)]) };
+    if (v instanceof Set) return { __s: "set", v: Array.from(v, enc) };
+    if (Array.isArray(v)) return v.map(enc);
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = enc(v[k]);
+    return { __s: "o", v: o };
+  };
+  const dec = (v) => {
+    if (v === null || typeof v !== "object") return v;
+    if (Array.isArray(v)) return v.map(dec);
+    switch (v.__s) {
+      case "u": return undefined;
+      case "n": return Number(v.v);
+      case "d": return new Date(v.v);
+      case "ab": return new Uint8Array(v.v).buffer;
+      case "ta": { const b = new Uint8Array(v.v).buffer; const C = globalThis[v.t] || Uint8Array; return C === DataView ? new DataView(b) : new C(b); }
+      case "m": return new Map(v.v.map(([k, x]) => [dec(k), dec(x)]));
+      case "set": return new Set(v.v.map(dec));
+      case "o": { const o = {}; for (const k of Object.keys(v.v)) o[k] = dec(v.v[k]); return o; }
+      default: return v;
+    }
+  };
+  const req = (r) => new Promise((ok, bad) => { r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error); });
+`;
+
+export const CAPTURE_STATE_SCRIPT = `(async () => {
+  ${CODEC}
+  const dump = (s) => { const o = {}; for (let i = 0; i < s.length; i++) { const k = s.key(i); o[k] = s.getItem(k); } return o; };
+  const dbs = [];
+  const infos = indexedDB.databases ? await indexedDB.databases() : [];
+  for (const info of infos) {
+    if (!info.name) continue;
+    const db = await req(indexedDB.open(info.name));
+    const stores = [];
+    for (const storeName of Array.from(db.objectStoreNames)) {
+      const store = db.transaction(storeName, "readonly").objectStore(storeName);
+      const indexes = Array.from(store.indexNames, (n) => {
+        const ix = store.index(n);
+        return { name: n, keyPath: ix.keyPath, unique: ix.unique, multiEntry: ix.multiEntry };
+      });
+      const keys = await req(store.getAllKeys());
+      const values = await req(store.getAll());
+      stores.push({
+        name: storeName, keyPath: store.keyPath, autoIncrement: store.autoIncrement, indexes,
+        records: keys.map((k, i) => [enc(k), enc(values[i])]),
+      });
+    }
+    dbs.push({ name: info.name, version: db.version, stores });
+    db.close();
+  }
+  return { origin: location.origin, localStorage: dump(localStorage), sessionStorage: dump(sessionStorage), indexedDB: dbs };
+})()`;
+
+/**
+ * Restore into the current page. An existing database is filled in place (cleared, then
+ * written) rather than deleted: the app may hold it open, and a delete would wait on it.
+ */
+export function buildRestoreStateScript(snapshot: StateSnapshot): string {
+  return `(async (s) => {
+  ${CODEC}
+  if (location.origin !== s.origin) throw new Error("app.snapshot(): the page is on " + location.origin + ", the snapshot is for " + s.origin);
+  localStorage.clear();
+  for (const k of Object.keys(s.localStorage)) localStorage.setItem(k, s.localStorage[k]);
+  sessionStorage.clear();
+  for (const k of Object.keys(s.sessionStorage)) sessionStorage.setItem(k, s.sessionStorage[k]);
+  for (const d of s.indexedDB) {
+    const open = indexedDB.open(d.name, d.version);
+    open.onupgradeneeded = () => {
+      const db = open.result;
+      for (const st of d.stores) {
+        if (db.objectStoreNames.contains(st.name)) continue;
+        const store = db.createObjectStore(st.name, { keyPath: st.keyPath, autoIncrement: st.autoIncrement });
+        for (const ix of st.indexes) store.createIndex(ix.name, ix.keyPath, { unique: ix.unique, multiEntry: ix.multiEntry });
+      }
+    };
+    const db = await req(open);
+    const names = d.stores.map((st) => st.name).filter((n) => db.objectStoreNames.contains(n));
+    if (names.length > 0) {
+      const tx = db.transaction(names, "readwrite");
+      for (const st of d.stores) {
+        if (!names.includes(st.name)) continue;
+        const store = tx.objectStore(st.name);
+        store.clear();
+        for (const [k, v] of st.records) {
+          if (st.keyPath === null) store.put(dec(v), dec(k)); else store.put(dec(v));
+        }
+      }
+      await new Promise((ok, bad) => { tx.oncomplete = ok; tx.onerror = () => bad(tx.error); tx.onabort = () => bad(tx.error); });
+    }
+    db.close();
+  }
+  return true;
+})(${JSON.stringify(snapshot)})`;
+}
+
+/** Snapshots of this process, by name and origin. A pending entry makes concurrent flows wait. */
+export const stateSnapshots = new Map<string, Promise<StateSnapshot | undefined>>();
