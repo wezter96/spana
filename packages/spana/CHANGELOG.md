@@ -8,7 +8,9 @@ The 0.25 report found that the time _between_ steps grew from 0.19 to 0.22, not 
 We could not reproduce that here: on `benchmarks/micro/` scenarios built from that report
 (untimed helper calls between steps, 8 and 30 same-site iframes, negative checks, 4 workers,
 12 origins per flow, a noisy page with requests, console logs and pushes) 0.19, 0.22 and 0.25 take
-the same time within noise. So 0.26 measures it in your suite instead:
+the same time within noise, under Bun and under Node (quiet macOS host, median of 5; 4 workers,
+summed flow time: 0.19 8337 ms, 0.22 6019, 0.25 6140, 0.26 6031). The one call that grew is
+`evaluate`: about +0.12 ms per call since 0.22. So 0.26 measures it in your suite instead:
 
 - **`FlowResult.timings`** (in `flowPass` / `flowFail` events): `setupMs` (spana's per-flow
   reset and setup), `hooksMs`, `bodyMs`, `artifactsMs`, and `calls`: every `app` / `expect` call
@@ -24,19 +26,23 @@ the same time within noise. So 0.26 measures it in your suite instead:
 - **2.38 A tap whose target a re-render replaced passed with no click when the page stopped the
   press event** (`stopPropagation()` in `mousedown`, as React's `onMouseDown` does). A
   `MutationObserver`, which the page cannot stop, now records whether the target was removed
-  during the press (a tap) or later (a re-render: retried). Reproduced and fixed; the keyed-list
-  insertion from the report passes 72 of 72 taps.
+  during the press (a tap) or later (a re-render: retried). That case is reproduced and fixed. The
+  report's own failing tap (guard ran, passed in 36 ms) is not reproduced here: the keyed-list
+  insertion passed 72 of 72 taps before and after the fix. To confirm on your suite; the tap's
+  `attempts` timing now shows whether the guard retried.
 - **2.42 `app.snapshot` restore:** storage is written on an empty page of the saved origin (one
   load answered by spana), then the saved page opens once, so the app boots once and with its
   state. A failed `validate` clears cookies, the origin's storage and the virtual passkeys before
   setup runs again. Snapshots are kept per name and base URL; `scope: "global"` shares one by name.
 - **3.39 A pinned `executablePath` launches as given:** `--site-per-process` is added only to a
   shell spana picked. In Playwright's cache, the revision of the installed `playwright-core`
-  (its `browsers.json`) comes before the newest one. (Measured here: the flag adds no time to a
-  new context, so the slower `newContext` in the report has another cause; `timings` will show it.)
+  (its `browsers.json`) comes before the newest one. Whether the flag explains the report's slower
+  `newContext` is not measured here.
 - **3.40 Impact map:** a script without a source map from another site than the app is recorded
   as `vendor:<url>` and never makes a flow run on every change; the app's own (same-site)
-  map-less scripts still do. `artifacts.impactIgnoreScripts` leaves scripts out.
+  map-less scripts still do. `artifacts.impactIgnoreScripts` leaves scripts out. Note: the app's
+  own bundle without a source map on another registrable domain (a CDN host) now counts as
+  `vendor:` too; ship its source map so changes to it still select flows.
 - A 2.39 test was racy on `main` (two pending re-render timers); fixed.
 
 ### What can change on upgrade from 0.25

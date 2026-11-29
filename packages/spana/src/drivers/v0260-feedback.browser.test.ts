@@ -12,6 +12,7 @@ import {
 } from "../index.js";
 import { executeFlow } from "../core/engine.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
+import { makePlaywrightDriver } from "./playwright.js";
 
 // A button that a re-render replaces with an equal new node as the release starts (2.38), with
 // a page mousedown handler that stops propagation (React's e.stopPropagation() in onMouseDown).
@@ -160,6 +161,7 @@ describe("0.26 app.snapshot restore (2.42)", () => {
   let appHits: string[] = [];
   let browser: DirectCdpBrowserHandle;
   let driver: RawDriverService;
+  let pw: RawDriverService;
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://x").pathname;
@@ -177,15 +179,16 @@ describe("0.26 app.snapshot restore (2.42)", () => {
         freshContextPerFlow: true,
       }),
     );
+    pw = await Effect.runPromise(makePlaywrightDriver({ headless: true }));
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    for (const d of [driver, pw]) if (d) await Effect.runPromise(d.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });
 
-  const exec = (f: ReturnType<typeof flow>, appId: string) =>
-    executeFlow(f, driver, {
+  const exec = (f: ReturnType<typeof flow>, appId: string, on: RawDriverService = driver) =>
+    executeFlow(f, on, {
       appId,
       platform: "web",
       autoLaunch: false,
@@ -223,6 +226,23 @@ describe("0.26 app.snapshot restore (2.42)", () => {
     bunExpect((await exec(second, base)).error?.message ?? "").toBe("");
     bunExpect(outcomes).toEqual(["created", "restored"]);
     // One load of the app page, already signed in (0.25 loaded it once without its storage).
+    bunExpect(appHits).toEqual(["sid=abc"]);
+  });
+
+  test("the restore boots the app once on the Playwright engine too", async () => {
+    const base = `http://127.0.0.1:${port}`;
+    const outcomes: string[] = [];
+    const step = (name: string) =>
+      flow(name, { autoLaunch: false }, async ({ app, expect }) => {
+        appHits = [];
+        await app.openLink("about:blank");
+        await app.clearCookies();
+        outcomes.push(await app.snapshot("pw-user", signIn(base, app, expect)));
+        await expect({ testID: "state" }).toHaveText("signed in ada");
+      });
+    bunExpect((await exec(step("pw 1"), base, pw)).error?.message ?? "").toBe("");
+    bunExpect((await exec(step("pw 2"), base, pw)).error?.message ?? "").toBe("");
+    bunExpect(outcomes).toEqual(["created", "restored"]);
     bunExpect(appHits).toEqual(["sid=abc"]);
   });
 
