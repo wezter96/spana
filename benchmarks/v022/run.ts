@@ -40,6 +40,13 @@ const VARIANTS: Variant[] = [
       networkCassette: { mode: "replay", match: "**/api/**", dir: CASSETTES },
     },
   },
+  // 40 flows, 8 workers: how many contexts (tabs) share one Chromium.
+  ...[1, 4, 8].map((n) => ({
+    name: `par8-ctx${n}`,
+    flows: "flows-many",
+    args: ["--parallel", "--workers", "8"],
+    web: { warmBrowser: false, maxContextsPerBrowser: n },
+  })),
   {
     name: "snapshot+replay",
     flows: "flows-snapshot",

@@ -10,7 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type {
   BrowserMockResponse,
   BrowserRouteHandler,
@@ -43,12 +43,22 @@ interface CassetteFile {
 }
 
 const TEXT_TYPE = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
-// Hop-by-hop or body-encoding headers that no longer describe the decoded text body.
+// Not saved: hop-by-hop / body-encoding headers that no longer describe the decoded text body,
+// and credentials (a cassette is a file that may end up in a repo or a CI cache). Response
+// bodies are saved as they are: keep `match` to APIs whose answers hold no secrets.
 const DROP_HEADERS = new Set([
   "content-length",
   "content-encoding",
   "transfer-encoding",
   "connection",
+  "set-cookie",
+  "authorization",
+  "proxy-authorization",
+  "www-authenticate",
+  "proxy-authenticate",
+  "x-api-key",
+  "x-auth-token",
+  "x-csrf-token",
 ]);
 
 export function cassettePath(dir: string, flowKey: string): string {
@@ -69,7 +79,8 @@ export async function attachNetworkCassette(
   flowKey: string,
   cwd = process.cwd(),
 ): Promise<AttachedCassette> {
-  const path = cassettePath(join(cwd, config.dir ?? ".spana/network-cassettes"), flowKey);
+  const dir = resolve(cwd, config.dir ?? ".spana/network-cassettes");
+  const path = cassettePath(dir, flowKey);
   const existing: CassetteEntry[] =
     config.mode !== "record" && existsSync(path)
       ? ((JSON.parse(readFileSync(path, "utf8")) as CassetteFile).entries ?? [])
@@ -132,7 +143,7 @@ export async function attachNetworkCassette(
     save() {
       if (config.mode === "replay" || stats.recorded === 0) return;
       const merged = config.mode === "record" ? recorded : [...existing, ...recorded];
-      mkdirSync(join(cwd, config.dir ?? ".spana/network-cassettes"), { recursive: true });
+      mkdirSync(dir, { recursive: true });
       const file: CassetteFile = { version: 1, entries: merged };
       writeFileSync(path, `${JSON.stringify(file, null, 1)}\n`, "utf8");
     },

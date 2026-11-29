@@ -79,3 +79,6 @@ packages/spana/native/
 .claude/skills/compress
 .factory/
 .superpowers/
+
+# spana local state: impact map, network cassettes (may hold API data)
+.spana/
