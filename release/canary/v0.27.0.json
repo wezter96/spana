@@ -43,7 +43,13 @@
       "exitCode": 0,
       "timedOut": false,
       "durationMs": 167569,
-      "covers": ["role names", "native dialogs", "iframes (OOPIF)", "screencast", "forms"],
+      "covers": [
+        "role names",
+        "native dialogs",
+        "iframes (OOPIF)",
+        "screencast",
+        "forms"
+      ],
       "summary": "5/5 passed, 0 failed (62.9s)"
     },
     {
@@ -55,7 +61,14 @@
       "exitCode": 0,
       "timedOut": false,
       "durationMs": 272826,
-      "covers": ["role names", "dialogs", "uploads", "a11y (axe)", "storage state", "projects"],
+      "covers": [
+        "role names",
+        "dialogs",
+        "uploads",
+        "a11y (axe)",
+        "storage state",
+        "projects"
+      ],
       "summary": "138/138 passed, 0 failed (173.7s)"
     },
     {
