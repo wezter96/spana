@@ -185,8 +185,8 @@ describe("0.25 speed and frame fixes", () => {
     );
   });
 
-  test("defaults: 1 stable frame, 1 ms fill check; the env var overrides the frames", () => {
-    bunExpect(DEFAULT_FILL_VERIFY_MS).toBe(1);
+  test("defaults: 1 stable frame, 12 ms fill check; the env var overrides the frames", () => {
+    bunExpect(DEFAULT_FILL_VERIFY_MS).toBe(12);
     const saved = process.env["SPANA_ACTION_STABLE_FRAMES"];
     try {
       delete process.env["SPANA_ACTION_STABLE_FRAMES"];

@@ -2292,10 +2292,10 @@ export function buildDomTapScript(selector: Selector): string {
  */
 /**
  * Delay before a fill checks that the value stuck (a controlled input that re-renders resets it).
- * 1 ms since 0.25 (was 12): still one tick later, so a reset on the next tick is caught.
- * `defaults.fillVerifyMs` overrides it (12 = the old rule, 0 = check synchronously).
+ * 12 ms: a reset on a short timer (2 ms in pilot-v08) is caught even on a slow CI runner, where a
+ * 1 ms check was not. `defaults.fillVerifyMs` overrides it (1 is faster for static forms).
  */
-export const DEFAULT_FILL_VERIFY_MS = 1;
+export const DEFAULT_FILL_VERIFY_MS = 12;
 
 /**
  * Stable frames before a pointer action: 1 since 0.25 (was 2; -17 ms per tap at 60 fps).

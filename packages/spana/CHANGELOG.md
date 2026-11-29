@@ -20,8 +20,8 @@ Most of the gain is the 1-frame default; with `actionStableFrames: 2` the number
 
 - **Pointer actions wait 1 stable frame (was 2):** −17 ms per tap at 60 fps. Opt out with
   `defaults.actionStableFrames: 2` or `SPANA_ACTION_STABLE_FRAMES=2`.
-- **A fill checks that its value stuck after 1 ms (was 12):** −11 ms per fill; a reset on the next
-  tick is still caught. Opt out with `defaults.fillVerifyMs: 12`.
+- The fill check stays at 12 ms: a 1 ms check missed a field reset on a 2 ms timer on a slow CI
+  runner. `defaults.fillVerifyMs: 1` makes fills ~11 ms faster for static forms.
 - (0.24) `chrome-headless-shell` for headless runs; opt out with `chromiumBinary: "chrome"`.
 
 ### Fixed
@@ -59,7 +59,6 @@ send the `timings` of a slow step from a 0.25 run; they show which phase grew.
 ### Can break flows written for 0.24
 
 - 1 stable frame: a tap can land while an element still moves slowly (set `actionStableFrames: 2`).
-- 1 ms fill check: a field reset later than one tick is no longer caught (set `fillVerifyMs: 12`).
 - A tap whose target a re-render replaced between press and release is retried.
 - `PLAYWRIGHT_BROWSERS_PATH` set: the default Playwright cache is no longer also searched.
 - An un-framed check of an element only inside a cross-site iframe now passes after about 1 s

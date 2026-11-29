@@ -486,8 +486,8 @@ export interface ProvConfig {
      */
     actionStableFrames?: number;
     /**
-     * Post-fill remount verification delay in ms. Default: 1 (12 before 0.25; set 12 to keep
-     * that). 0 verifies synchronously and misses a reset on the next tick.
+     * Post-fill remount verification delay in ms. Default: 12. Set 1 for faster static forms
+     * (a field reset later than one tick is then missed), 0 to verify synchronously.
      */
     fillVerifyMs?: number;
     /** Path to a portable JSON timings file (or directory of shard timing files) for duration-balanced `--shard` & longest-first scheduling. */
