@@ -32,8 +32,9 @@ const INSTALL_HINT = "npx playwright install chromium-headless-shell";
 
 function playwrightCacheRoots(): string[] {
   const roots: string[] = [];
+  // Playwright uses only PLAYWRIGHT_BROWSERS_PATH when it is set, so spana does too.
   const envRoot = process.env["PLAYWRIGHT_BROWSERS_PATH"];
-  if (envRoot && envRoot !== "0") roots.push(envRoot);
+  if (envRoot && envRoot !== "0") return [envRoot];
   const home = homedir();
   if (process.platform === "darwin") {
     roots.push(join(home, "Library", "Caches", "ms-playwright"));
