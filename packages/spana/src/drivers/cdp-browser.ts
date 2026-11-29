@@ -411,7 +411,9 @@ export async function launchDirectCdpBrowser(
     userDataDir,
     remoteDebuggingPort: 0,
     headless: options.headless,
-    headlessShell: isHeadlessShellPath(execPath),
+    // Parity flags only for a shell spana picked: a binary the user pinned launches as given, the
+    // way Playwright launches it (3.39).
+    headlessShell: !options.executablePath && isHeadlessShellPath(execPath),
     chromiumSandbox: options.chromiumSandbox,
     gpu: options.gpu,
     webgpu: options.webgpu,

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   findPlaywrightCachedHeadlessShell,
+  playwrightCoreRevision,
   isHeadlessShellPath,
   resetChromiumBinaryWarnings,
   resolveChromiumBinary,
@@ -64,6 +65,32 @@ afterEach(() => {
     else process.env[k] = saved[k];
   }
   rmSync(cache, { recursive: true, force: true });
+});
+
+const pinnedRev = playwrightCoreRevision("chromium-headless-shell");
+
+describe("3.39 Playwright cache revision", () => {
+  test.skipIf(!pinnedRev)("the installed playwright-core's revision beats a newer one", () => {
+    const own = touch(join(cache, "pw", `chromium_headless_shell-${pinnedRev}`, shellRel));
+    touch(join(cache, "pw", `chromium_headless_shell-${Number(pinnedRev) + 100}`, shellRel));
+    expect(findPlaywrightCachedHeadlessShell()).toBe(own);
+  });
+
+  test("reads the revision from a playwright-core install", () => {
+    const pkgDir = join(cache, "proj", "node_modules", "playwright-core");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "playwright-core" }));
+    writeFileSync(
+      join(pkgDir, "browsers.json"),
+      JSON.stringify({ browsers: [{ name: "chromium-headless-shell", revision: "1199" }] }),
+    );
+    expect(
+      playwrightCoreRevision("chromium-headless-shell", [join(cache, "proj", "package.json")]),
+    ).toBe("1199");
+    expect(
+      playwrightCoreRevision("chromium", [join(cache, "proj", "package.json")]),
+    ).toBeUndefined();
+  });
 });
 
 describe("resolveChromiumBinary", () => {

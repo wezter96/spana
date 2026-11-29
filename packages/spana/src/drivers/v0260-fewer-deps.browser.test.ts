@@ -14,6 +14,7 @@ import {
 } from "../index.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
+import { findHeadlessShellExecutable } from "./chromium-binary.js";
 import {
   launchElectronForCdp,
   makeElectronCdpDriver,
@@ -295,4 +296,34 @@ describe.skipIf(!electronExe)("0.26 Electron attach over Direct CDP", () => {
     // Not ours to stop: the app still answers after both detaches.
     expect((await fetch(`${proc.endpoint}/json/version`)).ok).toBe(true);
   });
+});
+
+describe("3.39 a pinned shell launches as given", () => {
+  const shell = findHeadlessShellExecutable();
+  let pinned: DirectCdpBrowserHandle | undefined;
+  let picked: DirectCdpBrowserHandle | undefined;
+  const argsOf = (pid?: number) =>
+    spawnSync("ps", ["-o", "args=", "-p", String(pid)]).stdout.toString();
+  let pinnedArgs = "";
+  let pickedArgs = "";
+  beforeAll(async () => {
+    if (!shell) return;
+    pinned = await launchDirectCdpBrowser({ headless: true, executablePath: shell });
+    picked = await launchDirectCdpBrowser({ headless: true });
+    pinnedArgs = argsOf(pinned.pid);
+    pickedArgs = argsOf(picked.pid);
+  });
+  afterAll(async () => {
+    await pinned?.close().catch(() => {});
+    await picked?.close().catch(() => {});
+  });
+
+  test.skipIf(!shell)(
+    "no --site-per-process on an explicit executablePath, kept on spana's pick",
+    () => {
+      expect(pinnedArgs).toContain("headless");
+      expect(pinnedArgs).not.toContain("--site-per-process");
+      expect(pickedArgs).toContain("--site-per-process");
+    },
+  );
 });
