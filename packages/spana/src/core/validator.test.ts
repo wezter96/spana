@@ -31,13 +31,13 @@ describe("validator", () => {
       'export default { name: "valid", config: {}, fn: async () => {} };',
     );
 
-    await expect(validateFlowFile(filePath)).resolves.toBeNull();
+    expect(await validateFlowFile(filePath)).toBeNull();
   });
 
   test("reports modules without a default export", async () => {
     const filePath = writeTempModule("missing-default.flow.ts", "export const nope = true;");
 
-    await expect(validateFlowFile(filePath)).resolves.toEqual({
+    expect(await validateFlowFile(filePath)).toEqual({
       file: filePath,
       error: "No default export found",
     });

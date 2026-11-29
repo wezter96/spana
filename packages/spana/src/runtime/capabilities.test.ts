@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapabilities } from "./capabilities.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 const createdTempDirs: string[] = [];
 
@@ -171,19 +172,21 @@ describe("resolveCapabilities", () => {
   });
 
   test("rejects Android deviceState when only one of language or locale is provided", async () => {
-    await expect(
-      resolveCapabilities(
-        {},
-        {
-          platform: "android",
-          launchOptions: {
-            deviceState: {
-              language: "fr",
+    expect(
+      await rejectionOf(
+        resolveCapabilities(
+          {},
+          {
+            platform: "android",
+            launchOptions: {
+              deviceState: {
+                language: "fr",
+              },
             },
           },
-        },
+        ),
       ),
-    ).rejects.toThrow("Appium Android deviceState requires both language and locale");
+    ).toContain("Appium Android deviceState requires both language and locale");
   });
 
   test("throws on malformed caps file", async () => {
@@ -191,10 +194,10 @@ describe("resolveCapabilities", () => {
     const capsFile = join(dir, "bad.json");
     writeFileSync(capsFile, "not json at all");
 
-    expect(resolveCapabilities({}, { capsPath: capsFile })).rejects.toThrow();
+    await rejectionOf(resolveCapabilities({}, { capsPath: capsFile }));
   });
 
   test("throws on malformed --caps-json", async () => {
-    expect(resolveCapabilities({}, { capsJson: "{bad json" })).rejects.toThrow();
+    await rejectionOf(resolveCapabilities({}, { capsJson: "{bad json" }));
   });
 });

@@ -30,6 +30,7 @@ import {
 import type { Element } from "../schemas/element.js";
 import type { FlowContext } from "../api/flow.js";
 import type { PromiseApp } from "../api/app.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 function createBaseDriver(domChannel?: DomChannel): RawDriverService {
   return {
@@ -355,13 +356,15 @@ describe("API setup client & per-persona auth cache", () => {
       throw new Error("boom");
     });
 
-    await expect(
-      f.fn({
-        app: {} as PromiseApp,
-        expect: {} as any,
-        platform: "web",
-      } as FlowContext),
-    ).rejects.toThrow("boom");
+    expect(
+      await rejectionOf(
+        f.fn({
+          app: {} as PromiseApp,
+          expect: {} as any,
+          platform: "web",
+        } as FlowContext),
+      ),
+    ).toContain("boom");
     expect(cleaned).toEqual(["rolled-back"]);
   });
 

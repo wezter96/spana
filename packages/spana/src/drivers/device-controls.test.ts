@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { androidDeviceControls, iosSimulatorControls } from "./device-controls.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 test("Android device controls target the selected emulator and application", async () => {
   const calls: string[][] = [];
@@ -78,7 +79,9 @@ test("iOS device controls send simulator-scoped permissions, biometrics, locatio
     ["xcrun", "simctl", "push", "device-id", "com.example.app", "-"],
   ]);
   expect(JSON.parse(calls.at(-1)!.input!)).toEqual({ aps: { alert: "Test" } });
-  await expect(
-    Effect.runPromise(iosSimulatorControls().setGeolocation({ latitude: 0, longitude: 0 })),
-  ).rejects.toThrow("not supported on physical iOS devices");
+  expect(
+    await rejectionOf(
+      Effect.runPromise(iosSimulatorControls().setGeolocation({ latitude: 0, longitude: 0 })),
+    ),
+  ).toContain("not supported on physical iOS devices");
 });

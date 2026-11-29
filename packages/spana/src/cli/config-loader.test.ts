@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config-loader.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 const originalCwd = process.cwd();
 const tempDirs: string[] = [];
@@ -115,7 +116,7 @@ describe("config loader", () => {
       "utf8",
     );
 
-    await expect(loadConfig({ configPath })).rejects.toThrow(
+    expect(await rejectionOf(loadConfig({ configPath }))).toContain(
       `Config validation failed for ${configPath}:\n- platforms.0: Invalid option: expected one of "web"|"android"|"ios"`,
     );
   });

@@ -1773,7 +1773,10 @@ export function makeLightweightCdpDriver(
       const popupAcceptLang = buildAcceptLanguage(activeLocale || options.emulation?.locale);
       const setupCalls: Array<Promise<unknown>> = [
         // Enable Network FIRST unconditionally so fast popup fetch/XHR bodies are buffered before requestWillBeSent
-        cdpChannel.sendCommand("Network.enable", {}, childSid).catch(() => {}),
+        cdpChannel
+          .sendCommand("Network.enable", {}, childSid)
+          .catch(() => {})
+          .finally(() => markPopupNetworkReady(targetId)),
         cdpChannel.sendCommand("Page.enable", {}, childSid).catch(() => {}),
         cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
         cdpChannel
@@ -1866,6 +1869,15 @@ export function makeLightweightCdpDriver(
       }
     };
 
+    // A popup reached through the targetCreated fallback below gets its Network.enable on the
+    // fallback's own (unpaused) session. The browser-level auto-attach pauses the same popup at
+    // birth; it is resumed only once that Network.enable is in, so the popup's first requests are
+    // tracked and their bodies buffered (#11e: "No resource with given identifier found").
+    const popupNetworkReady = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+    const markPopupNetworkReady = (targetId: string) => {
+      popupNetworkReady.get(targetId)?.resolve();
+    };
+
     // Fallback popup discovery if Target.setAutoAttach did not pause/attach the popup first
     cdpChannel.onEvent("Target.targetCreated", (params) => {
       const targetInfo = params?.targetInfo;
@@ -1886,6 +1898,14 @@ export function makeLightweightCdpDriver(
         return;
       }
       handlingPopupTargets.add(targetId);
+      let resolveReady = () => {};
+      const ready = new Promise<void>((r) => {
+        resolveReady = r;
+      });
+      popupNetworkReady.set(targetId, { promise: ready, resolve: resolveReady });
+      // Never hold a paused popup for long, whatever happens to the fallback attach.
+      const readyTimer = setTimeout(() => resolveReady(), 2_000);
+      (readyTimer as { unref?: () => void }).unref?.();
       void (async () => {
         try {
           const attachRes = (await cdpChannel.sendCommand(
@@ -1898,6 +1918,10 @@ export function makeLightweightCdpDriver(
           await setupPopupSession(targetId, childSid, false);
         } catch {
           // ignore popup attach errors if popup closed immediately
+        } finally {
+          resolveReady();
+          clearTimeout(readyTimer);
+          popupNetworkReady.delete(targetId);
         }
       })();
     });
@@ -1921,6 +1945,15 @@ export function makeLightweightCdpDriver(
         if (isOurPopup && !handlingPopupTargets.has(targetId)) {
           handlingPopupTargets.add(targetId);
           void setupPopupSession(targetId, childSid, waiting).catch(ignoreBestEffortFailure);
+          return;
+        }
+        const networkReady = popupNetworkReady.get(targetId);
+        if (waiting && networkReady) {
+          void networkReady.promise.then(() =>
+            cdpChannel
+              .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
+              .catch(ignoreBestEffortFailure),
+          );
           return;
         }
         if (waiting) {

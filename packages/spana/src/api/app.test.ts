@@ -5,6 +5,7 @@ import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import { createPromiseApp } from "./app.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 function createElement(overrides: Partial<Element> = {}): Element {
   return {
@@ -639,7 +640,7 @@ describe("promise app", () => {
       "com.example.app",
       { parse },
     );
-    await expect(app.pinch({ text: "Map" })).rejects.toThrow(
+    expect(await rejectionOf(app.pinch({ text: "Map" }))).toContain(
       "pinch() is only supported on mobile platforms",
     );
   });
@@ -651,7 +652,7 @@ describe("promise app", () => {
       "com.example.app",
       { parse },
     );
-    await expect(app.zoom({ text: "Map" })).rejects.toThrow(
+    expect(await rejectionOf(app.zoom({ text: "Map" }))).toContain(
       "zoom() is only supported on mobile platforms",
     );
   });
@@ -663,7 +664,7 @@ describe("promise app", () => {
       "com.example.app",
       { parse },
     );
-    await expect(app.multiTouch([{ id: 0, actions: [{ type: "down" }] }])).rejects.toThrow(
+    expect(await rejectionOf(app.multiTouch([{ id: 0, actions: [{ type: "down" }] }]))).toContain(
       "multiTouch() is only supported on mobile platforms",
     );
   });
@@ -683,17 +684,21 @@ describe("promise app", () => {
       { parse },
     );
 
-    await expect(app.saveCookies("./cookies.json")).rejects.toThrow(
+    expect(await rejectionOf(app.saveCookies("./cookies.json"))).toContain(
       "saveCookies() is only supported on the web platform",
     );
-    await expect(app.downloadFile("./download.txt")).rejects.toThrow(
+    expect(await rejectionOf(app.downloadFile("./download.txt"))).toContain(
       "downloadFile() is only supported on the web platform",
     );
-    await expect(app.newTab()).rejects.toThrow("newTab() is only supported on the web platform");
-    await expect(app.getConsoleLogs()).rejects.toThrow(
+    expect(await rejectionOf(app.newTab())).toContain(
+      "newTab() is only supported on the web platform",
+    );
+    expect(await rejectionOf(app.getConsoleLogs())).toContain(
       "getConsoleLogs() is only supported on the web platform",
     );
-    await expect(app.getHAR()).rejects.toThrow("getHAR() is only supported on the web platform");
+    expect(await rejectionOf(app.getHAR())).toContain(
+      "getHAR() is only supported on the web platform",
+    );
   });
 
   test("openStory rejects on non-web platforms", async () => {
@@ -702,7 +707,7 @@ describe("promise app", () => {
       platform: "android",
     });
 
-    await expect(app.openStory("components-button--primary")).rejects.toThrow(
+    expect(await rejectionOf(app.openStory("components-button--primary"))).toContain(
       "openStory() is only supported on the web platform",
     );
   });

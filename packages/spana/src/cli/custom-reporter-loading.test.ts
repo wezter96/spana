@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { loadCustomReporter } from "./test-command.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 const tmpDir = resolve(import.meta.dir, "__test-reporters__");
 
@@ -40,7 +41,7 @@ describe("custom reporter loading", () => {
   });
 
   test("throws on missing module", async () => {
-    await expect(loadCustomReporter("./nonexistent-reporter.ts", "/tmp")).rejects.toThrow();
+    await rejectionOf(loadCustomReporter("./nonexistent-reporter.ts", "/tmp"));
   });
 
   test("throws on module with no default export", async () => {
@@ -48,7 +49,7 @@ describe("custom reporter loading", () => {
     const reporterPath = resolve(tmpDir, "bad-reporter.ts");
     writeFileSync(reporterPath, `export const foo = 42;`);
 
-    await expect(loadCustomReporter(reporterPath, tmpDir)).rejects.toThrow(/default export/);
+    expect(await rejectionOf(loadCustomReporter(reporterPath, tmpDir))).toMatch(/default export/);
     cleanup();
   });
 });

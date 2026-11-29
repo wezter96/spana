@@ -11,6 +11,7 @@ import {
   selectWebKitTarget,
 } from "./webkit-inspector.js";
 import { createSpanaBridgeChannel } from "./bridge-server.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 function createFakeRpcSocket(
   responder: (req: {
@@ -148,7 +149,9 @@ describe("WebKit Remote Inspector channel (iOS direct WDA)", () => {
       createWebSocket: () => fakeSocket,
     });
 
-    await expect(channel.evaluate("missingVar")).rejects.toThrow("ReferenceError: missingVar");
+    expect(await rejectionOf(channel.evaluate("missingVar"))).toContain(
+      "ReferenceError: missingVar",
+    );
     await channel.disconnect();
   });
 });
@@ -383,7 +386,7 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
       webSocketUrl: "ws://127.0.0.1:9222/page/1",
       createWebSocket: () => fakeSocket,
     });
-    await expect(cdp.evaluate("{{bad")).rejects.toThrow("Uncaught SyntaxError");
+    expect(await rejectionOf(cdp.evaluate("{{bad"))).toContain("Uncaught SyntaxError");
     await cdp.disconnect();
   });
 });

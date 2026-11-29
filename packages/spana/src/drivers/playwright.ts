@@ -1370,6 +1370,9 @@ export function makePlaywrightDriver(
       cdpSession = slot.cdpSession;
       activeAuthenticatorId = slot.authenticatorId;
       attachPageDiagnostics(page);
+      // failFastWhenIdle must see requests from the first navigation on (an EventSource opened
+      // by an inline script would otherwise start before the tracker's Network.enable).
+      await idleTrackerFor(page);
 
       await reapplyRoutes();
       await applyNetworkConditions();
@@ -1440,6 +1443,7 @@ export function makePlaywrightDriver(
       hasRunFirstFlow = true;
 
       attachPageDiagnostics(page);
+      await idleTrackerFor(page);
       getTabId(page);
       updateHarPage(page);
       debugLog("beginFlow", flowName);

@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach } from "bun:test";
 import { compileFeature } from "./compiler.js";
 import { globalRegistry } from "./registry.js";
 import { Given, When, Then, Before, After } from "./steps.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 beforeEach(() => {
   globalRegistry.clear();
@@ -186,7 +187,7 @@ Feature: Fail fast
     const flows = compileFeature(feature);
     const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
 
-    await expect(flows[0]!.fn(mockCtx)).rejects.toThrow("step two failed");
+    expect(await rejectionOf(flows[0]!.fn(mockCtx))).toContain("step two failed");
     expect(executed).toEqual(["one", "two"]);
 
     // Check scenarioSteps were attached
@@ -215,7 +216,7 @@ Feature: Hooks
     const flows = compileFeature(feature);
     const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
 
-    await expect(flows[0]!.fn(mockCtx)).rejects.toThrow("boom");
+    expect(await rejectionOf(flows[0]!.fn(mockCtx))).toContain("boom");
     expect(executed).toContain("after");
   });
 
@@ -250,7 +251,7 @@ Feature: Missing
     const flows = compileFeature(feature);
     const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
 
-    await expect(flows[0]!.fn(mockCtx)).rejects.toThrow("Undefined step");
+    expect(await rejectionOf(flows[0]!.fn(mockCtx))).toContain("Undefined step");
   });
 
   test("passes DataTable as last argument", async () => {

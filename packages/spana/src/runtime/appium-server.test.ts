@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import { startLocalAppium } from "./appium-server.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 /**
  * These tests simulate Appium with a tiny fake binary that:
@@ -63,9 +64,7 @@ describe("startLocalAppium", () => {
     await started.stop();
 
     // stop() resolves only after the child exits, so the port is closed now.
-    await expect(
-      fetch(`${started.url}/status`, { signal: AbortSignal.timeout(500) }),
-    ).rejects.toThrow();
+    await rejectionOf(fetch(`${started.url}/status`, { signal: AbortSignal.timeout(500) }));
   });
 
   test("stop() is idempotent", async () => {
@@ -76,21 +75,21 @@ describe("startLocalAppium", () => {
   });
 
   test("rejects with helpful error when binary is missing", async () => {
-    await expect(
+    await rejectionOf(
       startLocalAppium({ binary: "/nonexistent/appium-binary-xyz", readyTimeout: 1_000 }),
-    ).rejects.toThrow();
+    );
   });
 
   test("rejects when server never becomes ready", async () => {
     const binary = makeFakeAppium("slow");
-    await expect(startLocalAppium({ binary, readyTimeout: 500 })).rejects.toThrow(
+    expect(await rejectionOf(startLocalAppium({ binary, readyTimeout: 500 }))).toMatch(
       /did not become ready/,
     );
   });
 
   test("rejects when server exits early", async () => {
     const binary = makeFakeAppium("crash");
-    await expect(startLocalAppium({ binary, readyTimeout: 2_000 })).rejects.toThrow();
+    await rejectionOf(startLocalAppium({ binary, readyTimeout: 2_000 }));
   });
 
   test("captures stdout/stderr through log callback", async () => {

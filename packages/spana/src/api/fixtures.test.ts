@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createFlowWithFixtures, defineSetup, extractDestructuredParamNames } from "./fixtures.js";
 import type { FlowContext } from "./flow.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 function makeFakeContext(log: string[]): FlowContext {
   const app = {
@@ -101,7 +102,7 @@ describe("Composable lazy fixtures & named setups", () => {
       throw new Error("boom");
     });
 
-    await expect(def.fn(makeFakeContext(events))).rejects.toThrow("boom");
+    expect(await rejectionOf(def.fn(makeFakeContext(events)))).toContain("boom");
 
     expect(events).toEqual([
       "app.clearStorage",
@@ -133,6 +134,6 @@ describe("Composable lazy fixtures & named setups", () => {
       void a;
     });
 
-    await expect(def.fn(makeFakeContext([]))).rejects.toThrow("Circular fixture dependency");
+    expect(await rejectionOf(def.fn(makeFakeContext([])))).toContain("Circular fixture dependency");
   });
 });

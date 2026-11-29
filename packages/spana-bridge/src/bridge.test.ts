@@ -134,9 +134,12 @@ describe("spana-bridge client", () => {
     expect(await res.json()).toEqual({ id: "u1" });
 
     bridge.blockNetwork({ type: "regexp", source: "analytics\\.example\\.com" });
-    await expect(env.fakeWin.fetch("https://analytics.example.com/track")).rejects.toThrow(
-      "Blocked by spana-bridge",
+    // Settled with .then: bun's expect(promise).rejects blocks in a nested event loop.
+    const blocked = await env.fakeWin.fetch("https://analytics.example.com/track").then(
+      () => "resolved",
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );
+    expect(blocked).toContain("Blocked by spana-bridge");
 
     env.fakeWin.console.error("boom", 500);
     env.fakeWin.emit("error", { message: "Uncaught TypeError", error: { name: "TypeError" } });

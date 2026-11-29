@@ -8,6 +8,7 @@ import {
   buildReplayCacheKey,
   type AgentActExecutor,
 } from "./replay-cache.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 const tempDirs: string[] = [];
 
@@ -105,7 +106,9 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
       store,
       mode: "strict",
     });
-    await expect(strictRun.act("submit payment")).rejects.toThrow("Strict replay cache mismatch");
+    expect(await rejectionOf(strictRun.act("submit payment"))).toContain(
+      "Strict replay cache mismatch",
+    );
 
     // Read-write mode hands off to executor, heals, and updates cache on markVerified()
     const healRun = new ReplaySession({

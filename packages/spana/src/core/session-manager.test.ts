@@ -4,6 +4,7 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import { SessionManager, createSessions } from "./session-manager.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 const makeSession = (name: string) => ({
   name,
@@ -171,7 +172,7 @@ describe("createSessions", () => {
     const sessions = createSessions(manager, () => Promise.resolve(driver), { parse });
 
     await sessions.open({ name: "admin", platform: "web" });
-    await expect(sessions.open({ name: "admin", platform: "web" })).rejects.toThrow(
+    expect(await rejectionOf(sessions.open({ name: "admin", platform: "web" }))).toMatch(
       /already exists/,
     );
   });

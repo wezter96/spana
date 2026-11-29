@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { createServer } from "node:http";
 import { allocateFreePort } from "../core/port-allocator.js";
 import { isHttpUrlReady, isTcpPortOpen, startWebServer, startWebServers } from "./web-server.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 describe("webServer auto-boot lifecycle", () => {
   it("spawns a local HTTP server, polls until ready, and shuts it down cleanly", async () => {
@@ -58,23 +59,25 @@ describe("webServer auto-boot lifecycle", () => {
     const port2 = await allocateFreePort(18350);
     const script1 = `const http = require('node:http'); http.createServer((_, r) => { r.writeHead(200); r.end('ok'); }).listen(${port1}, '127.0.0.1');`;
 
-    await expect(
-      startWebServers(
-        [
-          {
-            command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script1)}`,
-            port: port1,
-            reuseExistingServer: false,
-          },
-          {
-            command: `${JSON.stringify(process.execPath)} -e "process.exit(2)"`,
-            port: port2,
-            reuseExistingServer: false,
-          },
-        ],
-        { pollIntervalMs: 50 },
+    expect(
+      await rejectionOf(
+        startWebServers(
+          [
+            {
+              command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script1)}`,
+              port: port1,
+              reuseExistingServer: false,
+            },
+            {
+              command: `${JSON.stringify(process.execPath)} -e "process.exit(2)"`,
+              port: port2,
+              reuseExistingServer: false,
+            },
+          ],
+          { pollIntervalMs: 50 },
+        ),
       ),
-    ).rejects.toThrow(/exited before/);
+    ).toMatch(/exited before/);
 
     expect(await isTcpPortOpen(port1)).toBe(false);
   });

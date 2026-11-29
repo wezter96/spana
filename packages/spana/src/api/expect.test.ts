@@ -9,6 +9,7 @@ import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import { createPromiseExpect } from "./expect.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 function createElement(overrides: Partial<Element> = {}): Element {
   return {
@@ -117,9 +118,11 @@ test("ARIA snapshots compare inline YAML and update or read golden files", async
   await update({ css: "nav" }).toMatchAriaSnapshot(snapshot);
   expect(readFileSync(join(root, snapshot.path), "utf8")).toBe(`${expected}\n`);
   await browserExpect({ css: "nav" }).toMatchAriaSnapshot(snapshot);
-  await expect(
-    browserExpect({ css: "nav" }).toMatchAriaSnapshot('- navigation "Other"', { timeout: 10 }),
-  ).rejects.toThrow("ARIA snapshot did not match");
+  expect(
+    await rejectionOf(
+      browserExpect({ css: "nav" }).toMatchAriaSnapshot('- navigation "Other"', { timeout: 10 }),
+    ),
+  ).toContain("ARIA snapshot did not match");
 });
 
 test("poll retries an asynchronous probe and records the final result as one step", async () => {
@@ -142,11 +145,13 @@ test("toPass retries throwing callbacks and reports the last failure at the dead
     if (++attempts < 2) throw new Error("not ready");
   }).toPass({ timeout: 100, intervals: [1] });
   expect(attempts).toBe(2);
-  await expect(
-    browserExpect(() => {
-      throw new Error("still not ready");
-    }).toPass({ timeout: 20, intervals: [1] }),
-  ).rejects.toThrow("Assertion timed out after 20ms: still not ready");
+  expect(
+    await rejectionOf(
+      browserExpect(() => {
+        throw new Error("still not ready");
+      }).toPass({ timeout: 20, intervals: [1] }),
+    ),
+  ).toContain("Assertion timed out after 20ms: still not ready");
 });
 
 test("negated polling and toPass record no inner steps across attempts", async () => {
@@ -174,10 +179,10 @@ test("poll and toPass enforce the deadline even when a callback stalls", async (
   const { driver } = createDriver([createElement()]);
   const browserExpect = createPromiseExpect(driver, { parse });
   const stall = () => new Promise<number>(() => {});
-  await expect(browserExpect(stall).toPass({ timeout: 20 })).rejects.toThrow(
+  expect(await rejectionOf(browserExpect(stall).toPass({ timeout: 20 }))).toContain(
     "Assertion timed out after 20ms",
   );
-  await expect(browserExpect.poll(stall, { timeout: 20 }).not.toBe(1)).rejects.toThrow(
+  expect(await rejectionOf(browserExpect.poll(stall, { timeout: 20 }).not.toBe(1))).toContain(
     "Assertion timed out after 20ms",
   );
 });
@@ -291,9 +296,11 @@ describe("promise expect", () => {
     });
     const { driver } = createDriver([el]);
     const expectFor = createPromiseExpect(driver, { parse });
-    await expect(
-      expectFor({ text: "Email" }).toHaveValue("expected", { timeout: 50, pollInterval: 10 }),
-    ).rejects.toThrow('Expected value "expected"');
+    expect(
+      await rejectionOf(
+        expectFor({ text: "Email" }).toHaveValue("expected", { timeout: 50, pollInterval: 10 }),
+      ),
+    ).toContain('Expected value "expected"');
   });
 
   test("toHaveAttribute passes when attribute exists with value", async () => {
@@ -327,9 +334,14 @@ describe("promise expect", () => {
     const el = createElement({ children: [createElement({ text: "No numbers here" })] });
     const { driver } = createDriver([el]);
     const expectFor = createPromiseExpect(driver, { parse });
-    await expect(
-      expectFor({ text: "No numbers here" }).toMatchText(/\d+/, { timeout: 50, pollInterval: 10 }),
-    ).rejects.toThrow("Expected text to match");
+    expect(
+      await rejectionOf(
+        expectFor({ text: "No numbers here" }).toMatchText(/\d+/, {
+          timeout: 50,
+          pollInterval: 10,
+        }),
+      ),
+    ).toContain("Expected text to match");
   });
 
   test("toMatchScreenshot uses flow metadata and visual regression defaults", async () => {

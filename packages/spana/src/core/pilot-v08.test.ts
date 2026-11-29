@@ -40,6 +40,7 @@ import {
   registerWarmDaemon,
   stopWarmDaemon,
 } from "../runtime/daemon-manager.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
   test("selector combinators compose role, css, within, inFrame, filter, nth/first/last", () => {
@@ -76,7 +77,9 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
     const occupiedPort = (blocker.address() as AddressInfo).port;
     try {
       expect(await isPortAvailable(occupiedPort)).toBe(false);
-      await expect(assertPortAvailable(occupiedPort, "test-daemon")).rejects.toThrow(/Port clash/);
+      expect(await rejectionOf(assertPortAvailable(occupiedPort, "test-daemon"))).toMatch(
+        /Port clash/,
+      );
 
       const freePort = await allocateFreePort(occupiedPort);
       expect(freePort).not.toBe(occupiedPort);

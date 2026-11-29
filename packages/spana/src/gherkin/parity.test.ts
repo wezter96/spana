@@ -9,6 +9,7 @@ import { globalRegistry } from "./registry.js";
 import { Given, When, Then, Before, After, defineWorld } from "./steps.js";
 import { clearWorldFactory } from "./world.js";
 import type { ScenarioStepResult } from "../report/types.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 // Shared test state
 let actions: string[] = [];
@@ -194,7 +195,7 @@ Feature: Failure
     const flows = compileFeature(feature);
     const ctx = mockCtx();
 
-    await expect(flows[0]!.fn(ctx)).rejects.toThrow("boom");
+    expect(await rejectionOf(flows[0]!.fn(ctx))).toContain("boom");
 
     const scenarioSteps: ScenarioStepResult[] = ctx.__scenarioSteps;
     expect(scenarioSteps[0]!.status).toBe("passed");
@@ -251,7 +252,7 @@ Feature: Hooks
     Given a failing step
 `;
     const flows = compileFeature(feature);
-    await expect(flows[0]!.fn(mockCtx())).rejects.toThrow("fail");
+    expect(await rejectionOf(flows[0]!.fn(mockCtx()))).toContain("fail");
     expect(actions).toContain("after");
   });
 
