@@ -14,7 +14,11 @@ import {
 } from "../channels/dom-channel.js";
 import type { WaitTimeoutError } from "../errors.js";
 import { DriverError, ElementNotFoundError, TextMismatchError } from "../errors.js";
-import { filterViolations, formatViolationSummary } from "../core/accessibility-audit.js";
+import {
+  filterViolations,
+  formatViolationSummary,
+  type AccessibilityViolation,
+} from "../core/accessibility-audit.js";
 import { splitGraphemes } from "../core/graphemes.js";
 import { centerOf, findElements, formatSelector } from "./element-matcher.js";
 import {
@@ -603,6 +607,99 @@ export function createCoordinator<T extends string = string, R extends string = 
 
   const createAssertions = () => {
     let hasInjectedAxe = false;
+    /**
+     * Runs axe-core on the page and returns its violations. Only violations are collected
+     * (`resultTypes`) and only the fields spana reads cross CDP: the full result lists every
+     * passing node's HTML and cost ~80 ms per audit on a 1,000-element page to serialize.
+     */
+    const auditWithAxe = (options: {
+      rules?: string[];
+      disableRules?: string[];
+      tags?: string[];
+      targetSelector?: string;
+      includeSelectors?: string[];
+      excludeSelectors?: string[];
+    }): Effect.Effect<AccessibilityViolation[], DriverError> =>
+      Effect.gen(function* () {
+        const axeContext: Record<string, string[][]> = {};
+        const includes = [
+          ...(options.targetSelector ? [options.targetSelector] : []),
+          ...(options.includeSelectors ?? []),
+        ];
+        if (includes.length > 0) {
+          axeContext["include"] = includes.map((s) => [s]);
+        }
+        if (options.excludeSelectors && options.excludeSelectors.length > 0) {
+          axeContext["exclude"] = options.excludeSelectors.map((s) => [s]);
+        }
+        const serializedContext =
+          Object.keys(axeContext).length > 0 ? JSON.stringify(axeContext) : "document";
+
+        const axeOptions: Record<string, unknown> = { resultTypes: ["violations"] };
+        const rulesConfig: Record<string, { enabled: boolean }> = {};
+        for (const r of options.rules ?? []) rulesConfig[r] = { enabled: true };
+        for (const r of options.disableRules ?? []) rulesConfig[r] = { enabled: false };
+        if (Object.keys(rulesConfig).length > 0) {
+          axeOptions["rules"] = rulesConfig;
+        }
+        if (options.tags && options.tags.length > 0) {
+          axeOptions["runOnly"] = { type: "tag", values: options.tags };
+        }
+
+        type AxeResult = {
+          violations: Array<{
+            id: string;
+            impact: string | null;
+            description: string;
+            helpUrl: string;
+            tags: string[];
+            nodes: Array<{ target: string[]; html: string; failureSummary: string }>;
+          }>;
+        };
+
+        // spana's own read-only script: on a DOM channel it skips `driver.evaluate`'s run-once
+        // probe, whose per-call token made the ~640 KB source differ on every call and so missed
+        // V8's compilation cache (a full re-parse of axe-core, ~45 ms, on every new document).
+        const evaluateAxe = <A>(script: string): Effect.Effect<A, DriverError> => {
+          const channel = driver.domChannel;
+          return channel?.isConnected()
+            ? Effect.tryPromise({
+                try: () => channel.evaluate<A>(script),
+                catch: (e) => new DriverError({ message: `Accessibility audit failed: ${e}` }),
+              })
+            : driver.evaluate<A>(script);
+        };
+        // Fast path: check whether `window.axe` is already loaded in the current document before
+        // transmitting ~640 KB of axe-core source over CDP.
+        const runExpr = `axe.run(${serializedContext}, ${JSON.stringify(axeOptions)}).then(function (r) { return { violations: r.violations.map(function (v) { return { id: v.id, impact: v.impact, description: v.description, helpUrl: v.helpUrl, tags: v.tags, nodes: v.nodes.map(function (n) { return { target: n.target, html: n.html, failureSummary: n.failureSummary }; }) }; }) }; })`;
+        let rawResult: AxeResult | { __spanaNeedAxe: true };
+        if (hasInjectedAxe) {
+          const fastScript = `(function() { if (typeof axe === "undefined") return { __spanaNeedAxe: true }; return ${runExpr}; })()`;
+          rawResult = yield* evaluateAxe<AxeResult | { __spanaNeedAxe: true }>(fastScript);
+        } else {
+          rawResult = { __spanaNeedAxe: true };
+        }
+        if (rawResult && typeof rawResult === "object" && "__spanaNeedAxe" in rawResult) {
+          const axeSource = yield* Effect.promise(() => loadCachedAxeSource());
+          const injectAndRunScript = `(function() { if (typeof axe === "undefined") { ${axeSource} } return ${runExpr}; })()`;
+          rawResult = yield* evaluateAxe<AxeResult>(injectAndRunScript);
+          hasInjectedAxe = true;
+        }
+        const axeResult = rawResult as AxeResult;
+        return (axeResult?.violations ?? []).map((v) => ({
+          ruleId: v.id,
+          severity: (v.impact ?? "minor") as AccessibilityViolation["severity"],
+          description: v.description,
+          helpUrl: v.helpUrl,
+          wcagCriteria: v.tags.filter((t) => t.startsWith("wcag")),
+          elements: v.nodes.map((n) => ({
+            selector: n.target.join(", "),
+            html: n.html,
+            failureSummary: n.failureSummary,
+          })),
+        }));
+      });
+
     return {
       assertVisible: (
         selector: ExtendedSelector,
@@ -2072,10 +2169,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           includeSelectors?: string[];
           excludeSelectors?: string[];
         } = {},
-      ): Effect.Effect<
-        { violations: import("../core/accessibility-audit.js").AccessibilityViolation[] },
-        DriverError
-      > =>
+      ): Effect.Effect<{ violations: AccessibilityViolation[] }, DriverError> =>
         Effect.gen(function* () {
           if (platform !== "web") {
             return yield* new DriverError({
@@ -2083,73 +2177,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             });
           }
 
-          const axeContext: Record<string, string[][]> = {};
-          const includes = [
-            ...(options.targetSelector ? [options.targetSelector] : []),
-            ...(options.includeSelectors ?? []),
-          ];
-          if (includes.length > 0) {
-            axeContext["include"] = includes.map((s) => [s]);
-          }
-          if (options.excludeSelectors && options.excludeSelectors.length > 0) {
-            axeContext["exclude"] = options.excludeSelectors.map((s) => [s]);
-          }
-          const serializedContext =
-            Object.keys(axeContext).length > 0 ? JSON.stringify(axeContext) : "document";
-
-          const axeOptions: Record<string, unknown> = {};
-          const rulesConfig: Record<string, { enabled: boolean }> = {};
-          for (const r of options.rules ?? []) rulesConfig[r] = { enabled: true };
-          for (const r of options.disableRules ?? []) rulesConfig[r] = { enabled: false };
-          if (Object.keys(rulesConfig).length > 0) {
-            axeOptions["rules"] = rulesConfig;
-          }
-          if (options.tags && options.tags.length > 0) {
-            axeOptions["runOnly"] = { type: "tag", values: options.tags };
-          }
-
-          type AxeResult = {
-            violations: Array<{
-              id: string;
-              impact: string;
-              description: string;
-              helpUrl: string;
-              tags: string[];
-              nodes: Array<{
-                target: string[];
-                html: string;
-                failureSummary: string;
-              }>;
-            }>;
-          };
-
-          const runExpr = `axe.run(${serializedContext}, ${JSON.stringify(axeOptions)})`;
-          let rawResult: AxeResult | { __spanaNeedAxe: true };
-          if (hasInjectedAxe) {
-            const fastScript = `(function() { if (typeof axe === "undefined") return { __spanaNeedAxe: true }; return ${runExpr}; })()`;
-            rawResult = yield* driver.evaluate<AxeResult | { __spanaNeedAxe: true }>(fastScript);
-          } else {
-            rawResult = { __spanaNeedAxe: true };
-          }
-          if (rawResult && typeof rawResult === "object" && "__spanaNeedAxe" in rawResult) {
-            const axeSource = yield* Effect.promise(() => loadCachedAxeSource());
-            const injectAndRunScript = `(function() { if (typeof axe === "undefined") { ${axeSource} } return ${runExpr}; })()`;
-            rawResult = yield* driver.evaluate<AxeResult>(injectAndRunScript);
-            hasInjectedAxe = true;
-          }
-          const axeResult = rawResult as AxeResult;
-          const violations = (axeResult?.violations ?? []).map((v) => ({
-            ruleId: v.id,
-            severity: (v.impact ?? "minor") as "critical" | "serious" | "moderate" | "minor",
-            description: v.description,
-            helpUrl: v.helpUrl,
-            wcagCriteria: v.tags.filter((t) => t.startsWith("wcag")),
-            elements: v.nodes.map((n) => ({
-              selector: n.target.join(", "),
-              html: n.html,
-              failureSummary: n.failureSummary,
-            })),
-          }));
+          const violations = yield* auditWithAxe(options);
           return { violations };
         }),
 
@@ -2172,77 +2200,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             });
           }
 
-          const axeContext: Record<string, string[][]> = {};
-          const includes = [
-            ...(options.targetSelector ? [options.targetSelector] : []),
-            ...(options.includeSelectors ?? []),
-          ];
-          if (includes.length > 0) {
-            axeContext["include"] = includes.map((s) => [s]);
-          }
-          if (options.excludeSelectors && options.excludeSelectors.length > 0) {
-            axeContext["exclude"] = options.excludeSelectors.map((s) => [s]);
-          }
-          const serializedContext =
-            Object.keys(axeContext).length > 0 ? JSON.stringify(axeContext) : "document";
-
-          const axeOptions: Record<string, unknown> = {};
-          const rulesConfig: Record<string, { enabled: boolean }> = {};
-          for (const r of options.rules ?? []) rulesConfig[r] = { enabled: true };
-          for (const r of options.disableRules ?? []) rulesConfig[r] = { enabled: false };
-          if (Object.keys(rulesConfig).length > 0) {
-            axeOptions["rules"] = rulesConfig;
-          }
-          if (options.tags && options.tags.length > 0) {
-            axeOptions["runOnly"] = { type: "tag", values: options.tags };
-          }
-
-          type AxeResult = {
-            violations: Array<{
-              id: string;
-              impact: string;
-              description: string;
-              helpUrl: string;
-              tags: string[];
-              nodes: Array<{
-                target: string[];
-                html: string;
-                failureSummary: string;
-              }>;
-            }>;
-          };
-
-          // Fast path: check whether `window.axe` is already loaded in the current document before
-          // transmitting ~560 KB of axe-core source over CDP, and reuse the in-memory cached source
-          // from `loadCachedAxeSource()` on first injection per document.
-          const runExpr = `axe.run(${serializedContext}, ${JSON.stringify(axeOptions)})`;
-          let rawResult: AxeResult | { __spanaNeedAxe: true };
-          if (hasInjectedAxe) {
-            const fastScript = `(function() { if (typeof axe === "undefined") return { __spanaNeedAxe: true }; return ${runExpr}; })()`;
-            rawResult = yield* driver.evaluate<AxeResult | { __spanaNeedAxe: true }>(fastScript);
-          } else {
-            rawResult = { __spanaNeedAxe: true };
-          }
-          if (rawResult && typeof rawResult === "object" && "__spanaNeedAxe" in rawResult) {
-            const axeSource = yield* Effect.promise(() => loadCachedAxeSource());
-            const injectAndRunScript = `(function() { if (typeof axe === "undefined") { ${axeSource} } return ${runExpr}; })()`;
-            rawResult = yield* driver.evaluate<AxeResult>(injectAndRunScript);
-            hasInjectedAxe = true;
-          }
-          const axeResult = rawResult as AxeResult;
-
-          const violations = (axeResult?.violations ?? []).map((v) => ({
-            ruleId: v.id,
-            severity: (v.impact ?? "minor") as "critical" | "serious" | "moderate" | "minor",
-            description: v.description,
-            helpUrl: v.helpUrl,
-            wcagCriteria: v.tags.filter((t) => t.startsWith("wcag")),
-            elements: v.nodes.map((n) => ({
-              selector: n.target.join(", "),
-              html: n.html,
-              failureSummary: n.failureSummary,
-            })),
-          }));
+          const violations = yield* auditWithAxe(options);
 
           const minSeverity = options.severity ?? "serious";
           const filtered = filterViolations(violations, minSeverity);

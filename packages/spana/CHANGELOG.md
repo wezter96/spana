@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.22.1
+
+Fixes for feedback from a 0.20.0 upgrade, and faster accessibility audits. Measured on the new
+`benchmarks/micro/` (local static pages through the CLI, median of 5; see the end).
+
+### Fixed
+
+- **Screenshot diffs follow `artifacts.outputDir`.** `toMatchScreenshot()` wrote its
+  `-actual`/`-expected`/`-diff` PNGs to `./spana-output` whatever the config said: the runtimes never
+  passed the output dir to the coordinator. The engine now passes the resolved artifact dir
+  (including a per-flow `artifacts.outputDir`) on every platform.
+- **Failures on big pages no longer stall on the Playwright engine.** The failure capture dumps the
+  page hierarchy; Playwright serialized it as an object, ~800 ms for 16,000 elements (and seconds
+  on a real app page). It is now stringified in the page: ~50 ms. On a 40,000-element page a
+  failure took ~2 s longer than the same flow without capture; now ~0.3 s. This is why a missing
+  screenshot baseline took ~12 s to fail while a passing compare took ~3 s.
+
+### Faster
+
+- **Accessibility audits: −36% on both engines** (`axe` scenario: 1104 → 705 ms
+  and 1565 → 993 ms flow time for 5 audits). axe now collects only violations
+  (`resultTypes: ["violations"]`) and only the fields spana reads cross the protocol; the full
+  result carried every passing node's HTML. On Direct CDP the audit also skips the run-once probe
+  that `app.evaluate()` uses: its per-call token made the ~640 KB axe source differ on every call,
+  so V8 re-parsed axe-core on every page (~45 ms). Results are unchanged.
+
+### Measured, not changed
+
+- **0.15.0 → 0.22.0 has no general slowdown** on cold start, 20 navigations, a 50 click+assert
+  loop, a page with polling and an open event stream, or 16 flows on 4 workers (all within ±3%).
+  The one regression was the axe audit (+19% on Direct CDP between 0.15 and 0.20), fixed above.
+- **`chrome-headless-shell` is faster than full Chrome `--headless=new`** for Direct CDP (same
+  Chromium 159): cold run 239 → 140 ms, 20 navigations 249 → 203 ms, 5 audits 1100 → 985 ms,
+  16 flows on 4 workers 2852 → 2335 ms (−18%). The default stays full Chrome for now; to try it,
+  set `execution.web.executablePath` to Playwright's `chrome-headless-shell` binary.
+- **No extra long tasks from spana:** a page with 1,500 styled cards and a 20,000-shape canvas
+  showed none on either binary. WebGL is off under the default headless `--disable-gpu`; with
+  `gpu: "swiftshader"` the WebGL work itself runs in software and can show long tasks on both.
+- The Playwright engine's speed depends on the Playwright build: the same spana is ~10% slower on
+  the click loop with playwright-core 1.59 (Chromium 147) than with 1.65 (Chromium 159).
+
+| scenario (flow ms)          | 0.15.0 cdp | 0.20.0 cdp | 0.22.0 cdp | 0.22.1 cdp |
+| --------------------------- | ---------: | ---------: | ---------: | ---------: |
+| cold (wall)                 |        259 |        235 |        236 |        237 |
+| nav ×20                     |        255 |        247 |        251 |        247 |
+| click+assert ×50            |       2522 |       2525 |       2523 |       2523 |
+| axe ×5                      |        923 |       1101 |       1104 |        705 |
+| busy page                   |       1505 |       1492 |       1489 |       1502 |
+| 16 flows / 4 workers (wall) |       2888 |       2865 |       2850 |       2870 |
+
 ## 0.22.0
 
 Speed. Each change was measured on `benchmarks/v022/` (a local app with a 1.5 MB bundle, a slow

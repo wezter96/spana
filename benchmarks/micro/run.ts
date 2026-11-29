@@ -1,0 +1,119 @@
+#!/usr/bin/env bun
+// Micro-benchmark: the same flows through the real CLI of several spana versions.
+//
+//   bun benchmarks/micro/run.ts [name=dir ...]
+//
+// Each `dir` holds `node_modules/spana-test` (e.g. `npm i spana-test@0.15.0 axe-core
+// playwright-core` in a scratch dir). Without arguments it runs this checkout's build
+// (`packages/spana/dist`, run `bun run build` there first) as "main".
+// Env: MICRO_REPEATS (default 5), MICRO_ENGINES (default "cdp,playwright"),
+// MICRO_SCENARIOS (default all), MICRO_EXTRA_WEB (JSON merged into execution.web),
+// MICRO_VERBOSE=1 (print the CLI output of every run).
+//
+// Prints, per version × engine × scenario, the median CLI wall time and the median flow time
+// the CLI reported (the sum over flows for the parallel scenario is not meaningful, so it shows
+// wall time only).
+import { spawn } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { startMicroServer } from "./server.js";
+
+const here = import.meta.dir;
+const repo = resolve(here, "../..");
+const REPEATS = Number(process.env["MICRO_REPEATS"] ?? 5);
+const ENGINES = (process.env["MICRO_ENGINES"] ?? "cdp,playwright").split(",");
+const EXTRA_WEB = JSON.parse(process.env["MICRO_EXTRA_WEB"] ?? "{}") as Record<string, unknown>;
+
+type Scenario = { name: string; flows: string; args?: string[] };
+const SCENARIOS: Scenario[] = [
+  { name: "cold", flows: "cold" },
+  { name: "nav", flows: "nav" },
+  { name: "click", flows: "click" },
+  { name: "axe", flows: "axe" },
+  { name: "busy", flows: "busy" },
+  { name: "par4x16", flows: "par", args: ["--parallel", "--workers", "4"] },
+].filter(
+  (s) =>
+    !process.env["MICRO_SCENARIOS"] || process.env["MICRO_SCENARIOS"].split(",").includes(s.name),
+);
+
+function mainDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "spana-micro-main-"));
+  mkdirSync(join(dir, "node_modules"));
+  symlinkSync(join(repo, "packages/spana"), join(dir, "node_modules/spana-test"));
+  for (const dep of ["axe-core", "playwright-core"]) {
+    symlinkSync(join(repo, "packages/spana/node_modules", dep), join(dir, "node_modules", dep));
+  }
+  return dir;
+}
+
+const versions: Array<[string, string]> =
+  process.argv.length > 2
+    ? process.argv.slice(2).map((a) => {
+        const [name, dir] = a.split("=");
+        return [name!, resolve(dir!)];
+      })
+    : [["main", mainDir()]];
+
+const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+
+function runCli(cwd: string, args: string[], env: Record<string, string>) {
+  return new Promise<{ status: number | null; out: string; ms: number }>((done) => {
+    const started = performance.now();
+    const child = spawn("bun", [join(cwd, "node_modules/spana-test/dist/cli.js"), ...args], {
+      cwd,
+      env: { ...process.env, CI: "", NODE_ENV: "", ...env },
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.stderr.on("data", (c) => (out += c));
+    child.on("close", (status) => done({ status, out, ms: performance.now() - started }));
+  });
+}
+
+const server = await startMicroServer();
+console.log(
+  `${"version".padEnd(10)} ${"engine".padEnd(11)} ${"scenario".padEnd(9)} ${"wall ms".padStart(8)} ${"flow ms".padStart(8)}   runs (wall)`,
+);
+for (const [name, dir] of versions) {
+  for (const engine of ENGINES) {
+    for (const s of SCENARIOS) {
+      const work = join(dir, `micro-${s.name}`);
+      rmSync(work, { recursive: true, force: true });
+      cpSync(join(here, "flows", s.flows), join(work, "flows"), { recursive: true });
+      const config = {
+        apps: { web: { url: `${server.url}/` } },
+        flowDir: "./flows",
+        platforms: ["web"],
+        artifacts: { outputDir: "./out", captureOnFailure: false },
+        defaults: { waitTimeout: 5000 },
+        execution: { web: { engine, headless: true, warmBrowser: false, ...EXTRA_WEB } },
+      };
+      writeFileSync(join(work, "spana.config.mjs"), `export default ${JSON.stringify(config)};`);
+      const walls: number[] = [];
+      const flows: number[] = [];
+      for (let i = 0; i < REPEATS; i++) {
+        const r = await runCli(
+          dir,
+          ["test", "--config", join(work, "spana.config.mjs"), ...(s.args ?? [])],
+          { MICRO_URL: server.url },
+        );
+        if (r.status !== 0) {
+          console.error(
+            `${name} ${engine} ${s.name} failed (exit ${r.status}):\n${r.out.slice(-2500)}`,
+          );
+          process.exit(1);
+        }
+        walls.push(r.ms);
+        if (process.env["MICRO_VERBOSE"]) console.log(r.out);
+        const flowMs = [...r.out.matchAll(/✓.*\((\d+)ms\)/g)].map((m) => Number(m[1]));
+        if (flowMs.length === 1) flows.push(flowMs[0]!);
+      }
+      console.log(
+        `${name.padEnd(10)} ${engine.padEnd(11)} ${s.name.padEnd(9)} ${median(walls).toFixed(0).padStart(8)} ${(flows.length ? median(flows).toFixed(0) : "-").padStart(8)}   ${walls.map((x) => x.toFixed(0)).join(", ")}`,
+      );
+    }
+  }
+}
+server.close();

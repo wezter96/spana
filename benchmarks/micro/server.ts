@@ -1,0 +1,65 @@
+// Static pages for the micro-benchmark (run.ts). No network beyond this server, no app code.
+import http from "node:http";
+
+const rows = (n: number) =>
+  Array.from(
+    { length: n },
+    (_, i) =>
+      `<li><a href="#r${i}">Row ${i}</a> <span class="meta">meta ${i}</span> <button aria-label="Pin row ${i}">*</button></li>`,
+  ).join("");
+
+const page = (title: string, body: string) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>
+<style>body{font-family:sans-serif;margin:16px} li{padding:2px 0}</style></head>
+<body><header><nav><a href="/p/0">Home</a></nav></header><main>${body}</main></body></html>`;
+
+export function startMicroServer(port = 0) {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    let html: string;
+    if (url.pathname === "/api/poll") {
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"ok":true}');
+      }, 40);
+      return;
+    }
+    if (url.pathname === "/api/stream") {
+      // Server-sent events that never end, like a live-update channel.
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      const timer = setInterval(() => res.write("data: tick\n\n"), 500);
+      req.on("close", () => clearInterval(timer));
+      return;
+    }
+    if (url.pathname === "/busy") {
+      // A page that keeps the network busy: polling every 250 ms and an open event stream.
+      html = page(
+        "Busy",
+        `<h1>Busy</h1><button id="inc">Add one</button><output id="out">0</output><ul>${rows(300)}</ul>
+<script>new EventSource("/api/stream");setInterval(()=>fetch("/api/poll"),250);
+let n=0;document.getElementById("inc").addEventListener("click",()=>{fetch("/api/poll").then(()=>{document.getElementById("out").textContent=String(++n)})});</script>`,
+      );
+    } else if (url.pathname.startsWith("/p/")) {
+      const n = url.pathname.slice(3);
+      html = page(`Page ${n}`, `<h1>Page ${n}</h1><ul>${rows(200)}</ul>`);
+    } else if (url.pathname === "/click") {
+      html = page(
+        "Click",
+        `<h1>Counter</h1><button id="inc">Add one</button><output id="out">0</output><ul>${rows(300)}</ul>
+<script>let n=0;document.getElementById("inc").addEventListener("click",()=>{setTimeout(()=>{document.getElementById("out").textContent=String(++n)},10)});</script>`,
+      );
+    } else {
+      html = page("Home", `<h1>Home</h1><ul>${rows(500)}</ul>`);
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(html);
+  });
+  return new Promise<{ url: string; close: () => void }>((resolve) =>
+    server.listen(port, "127.0.0.1", () =>
+      resolve({
+        url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+        close: () => server.close(),
+      }),
+    ),
+  );
+}

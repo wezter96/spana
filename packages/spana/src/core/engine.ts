@@ -140,9 +140,11 @@ export async function executeFlow(
 
   // Merge per-flow defaults into coordinator config
   const flowDefaults = flow.config.defaults;
+  // Screenshot diffs (`toMatchScreenshot`) go where the other artifacts go.
+  const withOutputDir = { ...coordinatorConfig, outputDir: artifactConfig.outputDir };
   const mergedCoordinatorConfig = flowDefaults
     ? {
-        ...coordinatorConfig,
+        ...withOutputDir,
         defaults: {
           ...coordinatorConfig.defaults,
           timeout: flowDefaults.waitTimeout ?? coordinatorConfig.defaults?.timeout,
@@ -155,7 +157,7 @@ export async function executeFlow(
         typingDelay: flowDefaults.typingDelay ?? coordinatorConfig.typingDelay,
         hierarchyCacheTtl: flowDefaults.hierarchyCacheTtl ?? coordinatorConfig.hierarchyCacheTtl,
       }
-    : coordinatorConfig;
+    : withOutputDir;
 
   const softFailures: unknown[] = [];
   const aggregateFailures = (hardFailure?: Error) => {
