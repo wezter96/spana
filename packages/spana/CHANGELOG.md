@@ -8,7 +8,10 @@
 - **`spana install [headless-shell|chrome|all]`** downloads Chrome for Testing from Google into
   spana's own cache (`SPANA_BROWSERS_PATH`, else the OS cache folder). Direct CDP looks there
   first, then in Playwright's cache. Only `storage.googleapis.com/chrome-for-testing-public/`
-  archives are accepted. `spana doctor` passes web with any Chromium and names this command.
+  archives are accepted. `--with-deps` installs Chrome's Linux libraries with `apt-get`
+  (checked on bare `ubuntu:24.04`, `debian:12` and `node:22-bookworm`); a launch that fails on a
+  missing library now says so. `spana doctor` checks what the config needs: Chromium for Direct
+  CDP, Playwright for Firefox, WebKit, `wsEndpoint`, `channel` or `engine: "playwright"`.
 - **HAR on Direct CDP:** `artifacts.har` and `app.getHAR()` record from Network events (redirect
   hops, failed requests, extra-info headers, requests still loading at flow end). `engine: "auto"`
   no longer falls back to Playwright for `artifacts.har`.
@@ -19,7 +22,9 @@
 - **Electron over Direct CDP (new default):** spana starts Electron with
   `--remote-debugging-port` and drives the first window with the Direct CDP engine. The binary
   comes from `apps.electron.executablePath` or the app's `electron` package. Set
-  `apps.electron.engine: "playwright"` to keep `_electron.launch()`.
+  `apps.electron.engine: "playwright"` to keep `_electron.launch()`. Checked with a real Electron app on macOS arm64 and on bare `ubuntu:24.04`
+  x64 (xvfb, `args: ["--no-sandbox"]` as root), for launch, attach (http and browser `ws://` URL),
+  two flows in one app, `resetFast` and `killApp`.
 
 ## 0.25.0
 

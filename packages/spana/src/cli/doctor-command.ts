@@ -259,26 +259,46 @@ export async function collectDoctorReport(
   // 3. Per-platform checks
   for (const platform of targetPlatforms) {
     if (platform === "web") {
+      const { resolveWebEngine } = await import("../runtime/local.js");
+      const engine = resolveWebEngine(loadedConfig);
       const pw = await probes.checkPlaywright();
-      const chromium = await probes.findChromium();
-      if (chromium) {
+      if (engine === "playwright") {
+        // Firefox, WebKit, wsEndpoint, channel or engine: "playwright" still run on Playwright.
+        checks.push(
+          pw.available
+            ? { name: "web", status: "ok", message: "Playwright available (engine: playwright)" }
+            : {
+                name: "web",
+                status: "fail",
+                message:
+                  "This config uses the Playwright engine, but playwright-core is not installed",
+                fix: 'Run `npm install playwright-core` and `npx playwright install`, or use Chromium on engine "cdp".',
+              },
+        );
+        if (!pw.available) allGood = false;
+      } else if (engine === "lightpanda" || loadedConfig.execution?.web?.cdpUrl) {
         checks.push({
           name: "web",
           status: "ok",
-          message: pw.available
-            ? `Chromium found (${chromium}); Playwright available`
-            : `Chromium found (${chromium}) for the Direct CDP engine; Playwright not installed (needed only for engine "playwright", Firefox and WebKit)`,
+          message: `Direct CDP attaches to ${loadedConfig.execution?.web?.cdpUrl ?? "http://127.0.0.1:9222"}`,
         });
-      } else if (pw.available) {
-        checks.push({ name: "web", status: "ok", message: "Playwright available" });
       } else {
-        checks.push({
-          name: "web",
-          status: "fail",
-          message: "No Chromium found",
-          fix: "Run `npx spana install headless-shell` (or set execution.web.executablePath).",
-        });
-        allGood = false;
+        const chromium = await probes.findChromium();
+        if (chromium) {
+          checks.push({
+            name: "web",
+            status: "ok",
+            message: `Chromium found (${chromium}) for the Direct CDP engine${pw.available ? "; Playwright available" : ""}`,
+          });
+        } else {
+          checks.push({
+            name: "web",
+            status: "fail",
+            message: "No Chromium found",
+            fix: "Run `npx spana install headless-shell` (or set execution.web.executablePath).",
+          });
+          allGood = false;
+        }
       }
     } else if (platform === "android") {
       const devices = probes.listAndroidDevices().filter((d) => d.state === "device");

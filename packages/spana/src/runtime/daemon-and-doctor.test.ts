@@ -141,6 +141,27 @@ describe("spana doctor web-first checks & matrix", () => {
     const missing = await web(undefined);
     expect(missing?.status).toBe("fail");
     expect(missing?.fix).toContain("npx spana install headless-shell");
+
+    // A Firefox config still needs Playwright, even with a Chromium on the machine.
+    const dir = mkdtempSync(join(tmpdir(), "spana-doctor-firefox-"));
+    const configPath = join(dir, "spana.config.ts");
+    writeFileSync(configPath, `export default { execution: { web: { browser: "firefox" } } };\n`);
+    try {
+      const firefox = (
+        await collectDoctorReport({
+          configPath,
+          platforms: ["web"],
+          probes: {
+            checkPlaywright: async () => ({ available: false, hasElectron: false }),
+            findChromium: async () => "/opt/chrome-headless-shell",
+          },
+        })
+      ).checks.find((c) => c.name === "web");
+      expect(firefox?.status).toBe("fail");
+      expect(firefox?.fix).toContain("playwright-core");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("detects Wi-Fi-only iPhone, missing iproxy, WebView inspectability, and warm daemon ports", async () => {

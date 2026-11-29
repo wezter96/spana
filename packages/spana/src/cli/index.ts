@@ -313,15 +313,22 @@ if (command === "test") {
   }
   process.exit(0);
 } else if (command === "install") {
-  // spana install [headless-shell|chrome|all]: Chrome for Testing builds, no Playwright needed.
-  const which = args[1] ?? "all";
+  // spana install [headless-shell|chrome|all] [--with-deps]: Chrome for Testing, no Playwright needed.
+  const withDeps = args.includes("--with-deps");
+  const which = args.slice(1).find((a) => !a.startsWith("--")) ?? "all";
   const kinds = which === "all" ? (["headless-shell", "chrome"] as const) : ([which] as const);
   if (!kinds.every((k) => k === "headless-shell" || k === "chrome")) {
-    console.log(`Unknown browser "${which}". Use: spana install [headless-shell|chrome|all]`);
+    console.log(
+      `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all] [--with-deps]`,
+    );
     process.exit(1);
   }
-  const { installBrowser } = await import("../drivers/browser-install.js");
+  const { installBrowser, installLinuxDeps } = await import("../drivers/browser-install.js");
   try {
+    if (withDeps)
+      installLinuxDeps(kinds as readonly ("headless-shell" | "chrome")[], {
+        log: (m) => console.log(m),
+      });
     for (const kind of kinds) {
       const r = await installBrowser(kind as "headless-shell" | "chrome", {
         log: (m) => console.log(m),
@@ -878,7 +885,7 @@ if (command === "test") {
   console.log("  spana validate-config [path]   Validate spana.config.ts without running flows");
   console.log("  spana doctor                   Check environment readiness before running tests");
   console.log(
-    "  spana install [headless-shell|chrome|all]  Download Chrome for Testing builds (no Playwright needed)",
+    "  spana install [headless-shell|chrome|all] [--with-deps]  Download Chrome for Testing (no Playwright needed; --with-deps adds Linux libraries)",
   );
   console.log("  spana studio                   Launch Spana Studio UI");
   console.log("  spana init                     Initialize a new spana project");

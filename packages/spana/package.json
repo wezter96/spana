@@ -32,7 +32,8 @@
     "LICENSE",
     "native",
     "README.md",
-    "studio-dist"
+    "studio-dist",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "type": "module",
   "main": "./dist/index.js",

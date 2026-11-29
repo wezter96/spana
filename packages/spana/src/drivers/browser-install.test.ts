@@ -7,7 +7,10 @@ import {
   executableInArchive,
   findSpanaInstalledBrowser,
   installBrowser,
+  installLinuxDeps,
+  LINUX_DEPS,
 } from "./browser-install.js";
+import { spawnSync } from "node:child_process";
 
 const plat = cftPlatform();
 
@@ -129,5 +132,39 @@ describe.skipIf(!plat)("spana browser cache", () => {
       (e: unknown) => String(e),
     );
     expect(err).toContain("lists no Stable chrome-headless-shell");
+  });
+});
+
+describe("installLinuxDeps", () => {
+  const hasApt =
+    process.platform === "linux" && spawnSync("sh", ["-c", "command -v apt-get"]).status === 0;
+
+  test("does nothing outside Linux", () => {
+    if (process.platform === "linux") return;
+    const calls: string[] = [];
+    installLinuxDeps(["headless-shell"], {
+      run: (c, a) => (calls.push([c, ...a].join(" ")), { status: 0 }),
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test.skipIf(!hasApt)(
+    "runs apt-get update, then one install with a name for every library",
+    () => {
+      const calls: string[][] = [];
+      installLinuxDeps(["headless-shell"], {
+        run: (c, a) => (calls.push([c, ...a]), { status: 0 }),
+      });
+      const flat = calls.map((c) => c.filter((x) => x !== "sudo"));
+      expect(flat[0]).toEqual(["apt-get", "update"]);
+      const install = flat[1]!;
+      expect(install.slice(0, 4)).toEqual(["apt-get", "install", "-y", "--no-install-recommends"]);
+      expect(install.length - 4).toBe(LINUX_DEPS["headless-shell"].length);
+    },
+  );
+
+  test("the chrome list covers the headless-shell list", () => {
+    const flat = (k: "chrome" | "headless-shell") => LINUX_DEPS[k].map((n) => n.join("|"));
+    expect(flat("chrome")).toEqual(expect.arrayContaining(flat("headless-shell")));
   });
 });

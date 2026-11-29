@@ -14,7 +14,12 @@ import {
 } from "../index.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
-import { makeElectronCdpDriver, resolveElectronExecutable } from "./electron-cdp.js";
+import {
+  launchElectronForCdp,
+  makeElectronCdpDriver,
+  resolveElectronExecutable,
+  type ElectronCdpProcess,
+} from "./electron-cdp.js";
 import { makePlaywrightDriver } from "./playwright.js";
 import type { BrowserHAR } from "./raw-driver.js";
 
@@ -239,10 +244,55 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
     expect(await run(electron.evaluate("document.title"))).toBe("Electron fixture");
   });
 
+  test("a second flow keeps the app window and its state reset rules", async () => {
+    await run(electron.beginFlow!("second flow"));
+    expect(await run(electron.evaluate("document.title"))).toBe("Electron fixture");
+    const app = createPromiseApp(
+      electron,
+      "",
+      { parse: parseWebHierarchy, platform: "electron" as const, defaults: { timeout: 3_000 } },
+      undefined,
+      { platform: "electron" },
+    );
+    await app.launch();
+    await app.fill(byCss("#name"), "Bo");
+    await app.tap({ text: "Greet" });
+    expect(await run(electron.evaluate("document.getElementById('out').textContent"))).toBe(
+      "Hello Bo",
+    );
+  });
+
   test("killApp stops the Electron process", async () => {
     expect(pids.length).toBeGreaterThan(0);
     expect(pids.some(alive)).toBe(true);
     await run(electron.killApp(""));
     expect(pids.filter(alive)).toEqual([]);
+  });
+});
+
+describe.skipIf(!electronExe)("0.26 Electron attach over Direct CDP", () => {
+  let proc: ElectronCdpProcess;
+  beforeAll(async () => {
+    proc = await launchElectronForCdp({
+      executablePath: electronExe,
+      entry: join(import.meta.dir, "fixtures", "electron-app"),
+    });
+  });
+  afterAll(async () => {
+    await proc?.close();
+  });
+
+  test("attaches by http endpoint and by browser ws URL, and leaves the app running", async () => {
+    const version = (await (await fetch(`${proc.endpoint}/json/version`)).json()) as {
+      webSocketDebuggerUrl: string;
+    };
+    for (const cdpUrl of [proc.endpoint, version.webSocketDebuggerUrl]) {
+      const attached = await Effect.runPromise(makeElectronCdpDriver({ cdpUrl }));
+      const title = `new Promise(r => document.readyState === "complete" ? r(document.title) : addEventListener("load", () => r(document.title)))`;
+      expect(await run(attached.evaluate(title))).toBe("Electron fixture");
+      await run(attached.killApp(""));
+    }
+    // Not ours to stop: the app still answers after both detaches.
+    expect((await fetch(`${proc.endpoint}/json/version`)).ok).toBe(true);
   });
 });

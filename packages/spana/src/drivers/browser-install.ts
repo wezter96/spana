@@ -7,7 +7,7 @@
  * `$XDG_CACHE_HOME/spana/browsers` or `~/.cache/spana/browsers` (Linux),
  * `%LOCALAPPDATA%\spana\browsers` (Windows). Each build lives in `<kind>-<version>/`.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -106,6 +106,91 @@ function unzip(zipPath: string, into: string): void {
   } else {
     execFileSync("unzip", ["-q", "-o", zipPath, "-d", into]);
   }
+}
+
+/**
+ * Debian/Ubuntu packages Chrome for Testing needs on a bare Linux image (from `ldd` on
+ * node:22-bookworm and ubuntu:24.04, plus fonts). Each entry lists names newest first: Ubuntu 24.04 renamed
+ * several to a `t64` suffix.
+ */
+const LINUX_DEPS_COMMON = [
+  ["libnss3"],
+  ["libnspr4"],
+  ["libatk1.0-0t64", "libatk1.0-0"],
+  ["libatk-bridge2.0-0t64", "libatk-bridge2.0-0"],
+  ["libatspi2.0-0t64", "libatspi2.0-0"],
+  ["libdbus-1-3"],
+  ["libgbm1"],
+  ["libxkbcommon0"],
+  ["libxcomposite1"],
+  ["libxdamage1"],
+  ["libxfixes3"],
+  ["libxrandr2"],
+  ["libasound2t64", "libasound2"],
+  ["libx11-6"],
+  ["libxext6"],
+  ["libxcb1"],
+  ["libexpat1"],
+  ["libglib2.0-0t64", "libglib2.0-0"],
+  // Loaded at run time (not seen by ldd): without fonts a page load crashes on a bare image.
+  ["fontconfig"],
+  ["libfreetype6"],
+  ["fonts-liberation"],
+];
+export const LINUX_DEPS: Record<InstallableBrowser, string[][]> = {
+  "headless-shell": LINUX_DEPS_COMMON,
+  chrome: [
+    ...LINUX_DEPS_COMMON,
+    ["libcups2t64", "libcups2"],
+    ["libdrm2"],
+    ["libpango-1.0-0"],
+    ["libcairo2"],
+    ["libgtk-3-0t64", "libgtk-3-0"],
+    ["libxshmfence1"],
+    ["fonts-liberation"],
+  ],
+};
+
+/**
+ * `spana install --with-deps`: apt-get the system libraries for `kinds` (Linux, Debian/Ubuntu).
+ * Runs through sudo when not root. A no-op on macOS and Windows.
+ */
+export function installLinuxDeps(
+  kinds: readonly InstallableBrowser[],
+  opts: {
+    log?: (m: string) => void;
+    run?: (cmd: string, args: string[]) => { status: number | null };
+  } = {},
+): void {
+  if (process.platform !== "linux") return;
+  const log = opts.log ?? (() => {});
+  const run =
+    opts.run ??
+    ((cmd: string, args: string[]) =>
+      spawnSync(cmd, args, { stdio: ["ignore", "inherit", "inherit"] }));
+  const quiet = (cmd: string, args: string[]) =>
+    spawnSync(cmd, args, { stdio: "ignore" }).status === 0;
+  if (!quiet("sh", ["-c", "command -v apt-get"])) {
+    throw new Error(
+      "--with-deps supports Debian/Ubuntu (apt-get) only. Install the libraries Chrome needs with your package manager.",
+    );
+  }
+  const sudo = process.getuid?.() === 0 ? [] : ["sudo"];
+  const exec = (args: string[]) => {
+    const [cmd, ...rest] = [...sudo, ...args];
+    const r = run(cmd!, rest);
+    if (r.status !== 0) throw new Error(`${[cmd, ...rest].join(" ")} failed (exit ${r.status})`);
+  };
+  exec(["apt-get", "update"]);
+  const wanted = new Set<string>();
+  for (const kind of kinds) {
+    for (const names of LINUX_DEPS[kind]) {
+      const pick = names.find((n) => quiet("apt-cache", ["show", n])) ?? names[names.length - 1]!;
+      wanted.add(pick);
+    }
+  }
+  log(`Installing ${wanted.size} system packages for Chrome…`);
+  exec(["apt-get", "install", "-y", "--no-install-recommends", ...wanted]);
 }
 
 export interface InstallResult {

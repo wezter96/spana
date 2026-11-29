@@ -189,7 +189,9 @@ async function waitForDevToolsActivePort(
       const tail = getStderr().trim();
       const sandboxHint = /no usable sandbox/i.test(tail)
         ? '\nHint: Chromium\'s OS sandbox is blocked on this host (common on Ubuntu 23.10+ / GitHub Actions with AppArmor unprivileged userns restrictions). Either keep `execution.web.chromiumSandbox: false` (default), add `execution.web.args: ["--no-sandbox"]`, or allow unprivileged user namespaces via `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.'
-        : "";
+        : /error while loading shared libraries/i.test(tail)
+          ? "\nHint: this Linux host is missing Chrome's system libraries. Run `sudo npx spana install --with-deps headless-shell` (Debian/Ubuntu), or install them with your package manager."
+          : "";
       throw new Error(
         `Direct CDP browser exited prematurely (code=${exit.code}, signal=${exit.signal})${sandboxHint}${tail ? `\nstderr:\n${tail}` : ""}`,
       );

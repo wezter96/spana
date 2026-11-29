@@ -137,7 +137,12 @@ export function makeElectronCdpDriver(
           try: () => launchElectronForCdp(options),
           catch: (e) => new DriverError({ message: `Failed to launch Electron app: ${e}` }),
         });
-    const endpoint = attachUrl ?? proc!.endpoint;
+    // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
+    // own window is wanted, so use the HTTP endpoint of that host instead.
+    const endpoint =
+      attachUrl && /^wss?:\/\/[^/]+\/devtools\/browser\//.test(attachUrl)
+        ? attachUrl.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
+        : (attachUrl ?? proc!.endpoint);
     const base = yield* makeLightweightCdpDriver({
       cdpUrl: endpoint,
       engineLabel: "electron",
