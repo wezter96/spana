@@ -1,6 +1,6 @@
 # spana docs
 
-> spana — One test. Every screen. A TypeScript E2E testing framework: one test file runs on Web, iOS, Android (Capacitor / React Native), Electron and Electrobun, with no Appium server to set up.
+> spana — One test. Every screen. A TypeScript E2E testing framework: one test file runs on Web, iOS, Android (Capacitor / React Native), Electron and Electrobun, and an MCP server your coding agent can drive.
 >
 > For full inlined documentation (all content in one file), see: llms-full.txt
 

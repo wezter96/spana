@@ -5,7 +5,7 @@
 <h1 align="center">spana</h1>
 
 <p align="center">
-  <strong>One test. Every screen.</strong><br />TypeScript E2E testing for Web, iOS &amp; Android (Capacitor / React Native), Electron, and Electrobun — one <code>{ testID }</code> selector, no Appium to set up, and an MCP server your coding agent can drive.
+  <strong>One test. Every screen.</strong><br />TypeScript E2E testing for Web, iOS &amp; Android (Capacitor / React Native), Electron, and Electrobun — one <code>{ testID }</code> selector and an MCP server your coding agent can drive.
 </p>
 
 <p align="center">
