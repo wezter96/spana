@@ -33,6 +33,11 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
 
 ### Fixed
 
+- **`expect.not.toHaveURL` / `expect.not.toHaveTitle` threw in every flow on 0.26.0**
+  ("'get' on proxy: property 'not' is a read-only and non-configurable data property"): the new
+  per-flow call timing wraps `expect` in a Proxy, and `expect.not` could not be wrapped. It is
+  configurable now (and counted in `timings.calls`), and the timing proxy returns any read-only,
+  non-configurable property as it is.
 - **A tap into a cross-origin frame no longer reports success when the click missed the frame.**
   Right after spana scrolls an out-of-process iframe into view, the browser can still hit-test it
   at its old place, so the press went to the parent's `<iframe>` element. The tap guard could not
