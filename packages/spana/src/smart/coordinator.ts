@@ -1086,7 +1086,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         // The page's current viewport (after app.setViewport), not the configured screen (3.36).
         let vpW = config.screenWidth ?? 1280;
         let vpH = config.screenHeight ?? 720;
-        let viewportRead = config.platform !== "web";
+        let viewportRead = config.platform !== undefined && config.platform !== "web";
         const readViewport = Effect.gen(function* () {
           if (viewportRead) return;
           viewportRead = true;
@@ -2412,7 +2412,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                       // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
                       if (expected.isConnected && !window.__spanaTapMissed) {
                         var ur = expected.getBoundingClientRect();
-                        if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+                        if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !match(e.target)) {
                           e.stopImmediatePropagation();
                           e.preventDefault();
                           window.__spanaTapMissed = true;
@@ -2923,6 +2923,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           }
           // Inside a frame the fallback below would tap a point that may be off-screen (1.32).
           if (
+            channel.focusDom &&
             typeof selector === "object" &&
             selector !== null &&
             "frame" in selector &&

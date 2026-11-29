@@ -2355,7 +2355,7 @@ export function buildDomWaitForSelectorScript(
           // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
           if (el.isConnected && !window.__spanaTapMissed) {
             var ur = el.getBoundingClientRect();
-            if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+            if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
               e.stopImmediatePropagation();
               e.preventDefault();
               window.__spanaTapMissed = true;
@@ -3205,7 +3205,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
           // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
           if (el.isConnected && !window.__spanaTapMissed) {
             var ur = el.getBoundingClientRect();
-            if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+            if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
               e.stopImmediatePropagation();
               e.preventDefault();
               window.__spanaTapMissed = true;
@@ -3975,7 +3975,7 @@ export function buildDomArmTapGuardBySelectorScript(selector: Selector): string 
         // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
         if (el.isConnected && !window.__spanaTapMissed) {
           var ur = el.getBoundingClientRect();
-          if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
+          if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
             e.stopImmediatePropagation();
             e.preventDefault();
             window.__spanaTapMissed = true;

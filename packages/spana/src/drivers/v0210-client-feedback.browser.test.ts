@@ -90,6 +90,13 @@ const PAGES: Record<string, () => string> = {
     </script>
   </body></html>`,
 
+  // A display:contents wrapper has an empty box; the tap lands on its child (2.38).
+  "/contents-target": () => `<!doctype html><html><body>
+    <div id="wrap" style="display:contents" onclick="window.hits = (window.hits || 0) + 1">
+      <button style="width:200px;height:40px">Inside</button>
+    </div>
+  </body></html>`,
+
   // Controls that change the page on press: one removes itself, one opens an overlay over itself.
   "/press-changes": () => `<!doctype html><html><body style="margin:0">
     <div id="list"><button id="opt" style="display:block;width:200px;height:40px">Pick</button></div>
@@ -121,6 +128,17 @@ const PAGES: Record<string, () => string> = {
     <iframe src="http://localhost:${port}/oopif-inner" style="width:300px;height:150px"></iframe>
     <script>
       addEventListener("load", () => setTimeout(() => {
+        document.getElementById("main").innerHTML =
+          '<h1 data-testid="title">Main title</h1><input data-testid="name">';
+      }, 500));
+    </script>
+  </body></html>`,
+  // A client-side route: the title renders 500 ms after a click, long after the load (2.39).
+  "/oopif-spa": () => `<!doctype html><html><body>
+    <button id="go">Go</button><div id="main"></div>
+    <iframe src="http://localhost:${port}/oopif-inner" style="width:300px;height:150px"></iframe>
+    <script>
+      document.getElementById("go").addEventListener("click", () => setTimeout(() => {
         document.getElementById("main").innerHTML =
           '<h1 data-testid="title">Main title</h1><input data-testid="name">';
       }, 500));
@@ -160,7 +178,7 @@ const PAGES: Record<string, () => string> = {
     <div id="toast">Saved</div>
     <script>
       addEventListener("scroll", () => document.getElementById("pop")?.remove(), { once: true });
-      setTimeout(() => document.getElementById("toast").remove(), 100);
+      setTimeout(() => document.getElementById("toast").remove(), 30);
     </script>
   </body></html>`,
 
@@ -297,6 +315,13 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
     });
   });
 
+  test("a tap on a display:contents target counts once (2.38)", async () => {
+    const { app } = makeAppAndExpect();
+    await app.openLink(`${server.url}/contents-target`);
+    await app.tap(byCss("#wrap"));
+    bunExpect(await app.evaluate<number>("window.hits || 0")).toBe(1);
+  });
+
   test("grantPermission merges with earlier grants and takes a list (3.34)", async () => {
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/plain`);
@@ -351,6 +376,19 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
     await app.evaluate(`document.getElementById("main").innerHTML = ""`);
     await expect({ testID: "title" }).toHaveCount(0);
     await expect({ testID: "title" }).not.toHaveText("Main title");
+  });
+
+  test("after a client-side route change the main frame still answers first (2.39)", async () => {
+    const { app, expect } = makeAppAndExpect();
+    await app.openLink(`${server.url}/oopif-spa`);
+    await app.evaluate("new Promise((r) => setTimeout(r, 1200))");
+    await app.tap(byCss("#go"));
+    await expect({ testID: "title" }).toHaveText("Main title");
+    await app.tap(byCss("#go"));
+    await app.evaluate(`document.getElementById("main").innerHTML = ""`);
+    await app.tap(byCss("#go"));
+    await app.fill({ testID: "name" }, "typed");
+    bunExpect(await app.evaluate<string>(`document.querySelector("input").value`)).toBe("typed");
   });
 
   test("app.evaluate leaves no page-visible global behind (3.35)", async () => {

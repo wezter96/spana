@@ -27,8 +27,8 @@ fold) was already fixed: the 0.20 test for it passes.
   press covered (a menu opening over it), still counts as tapped.
 - **A selector without a frame waits in the main frame first (2.39).** 0.20 sent an assertion or a
   fill to an out-of-process iframe as soon as the main frame had no match at that instant, so an
-  embedded preview with the same test ids answered for a main page that was still rendering. Until
-  the main page has been loaded for 1 s, it is waited in alone first; only then can an iframe
+  embedded preview with the same test ids answered for a main page that was still rendering. The
+  main frame now waits alone for the first second of every such check; only then can an iframe
   answer. Negated checks
   (`not.*`, `toHaveCount(0)`) are answered by the main frame while it has the element.
 - **`grantPermission` adds to the origin's grants (3.34).** Chrome's `Browser.grantPermissions`
@@ -42,14 +42,16 @@ fold) was already fixed: the 0.20 test for it passes.
   "Filters(1)"), `<a>Open<b> details</b></a>` is "Open details".
 - **`app.evaluate()` leaves no global behind (3.35).** The binding that tells whether the code had
   started is now added for each call under its own name, deleted by the probe as the code starts
-  (also in same-origin child frames), and removed after the call. It exists only while a call
-  starts. Concurrent `app.evaluate()` calls no longer share one binding.
+  (also in same-origin child frames), and removed after the call, so none is left behind. A page
+  can still see it for a moment while a call starts, and a document created while a call runs
+  keeps it. Concurrent `app.evaluate()` calls no longer share one binding.
 - **A scroll no longer closes a popover that a toast covers for a moment (1.18).** A target fully
   inside the viewport whose hit test is blocked is scrolled only after it stayed blocked for
   150 ms. When the target goes away after such a scroll, the error says so ("element went away
   after spana scrolled to unobscure it").
 - **The `toBeInViewport` fallback uses the page's current viewport (3.36)**, not the configured
-  screen size, so it is right after `app.setViewport()`.
+  screen size, so it is right after `app.setViewport()`. (The in-page check, which answers almost
+  always, was right already; the test does not reach the fallback.)
 
 ### New
 
@@ -67,14 +69,19 @@ fold) was already fixed: the 0.20 test for it passes.
   `{ role, name }` or `toHaveAccessibleName` written against 0.20's output ("Filters(1)") stops
   matching.
 - With an out-of-process iframe attached, an assertion or fill whose target is only inside that
-  iframe and has no `frame` can take up to 1 s longer right after a page load. Use
-  `app.frame(...)` for such targets.
+  iframe and has no `frame` takes about 1 s longer. Use `app.frame(...)` for such targets.
 - `grantPermission` no longer revokes earlier grants for the origin. A flow that relied on a second
   grant revoking the first must call `denyPermission`.
 - A frame action whose target cannot be brought on screen now fails instead of passing without
   acting. A frame `focus()` that cannot focus fails instead of tapping.
 - A tap whose release lands outside its (still attached) target is retried; on a page that keeps
   moving the target it fails with "Element moved before tap could land".
+- A tap on a target fully in the viewport but covered (a toast) waits 150 ms before spana scrolls
+  to unobscure it. The error text "element detached from DOM after scrolling" is now "element
+  detached from DOM after spana scrolled to unobscure it".
+- `toBeFocused()` inside `app.frame()` reads the frame's own focused element, and follows open
+  shadow roots: a check that passed because it read the top document can now fail, and a focused
+  element inside a shadow root now counts as focused.
 
 ### Still open
 

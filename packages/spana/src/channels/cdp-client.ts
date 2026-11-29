@@ -434,7 +434,7 @@ function buildEvalStartProbe(name: string, token: string): string {
   return `(() => { const f = globalThis[${n}]; const sweep = (w) => { try { delete w[${n}]; for (let i = 0; i < w.frames.length; i++) sweep(w.frames[i]); } catch {} }; sweep(globalThis); if (typeof f === "function") f(${JSON.stringify(token)}); })();\n`;
 }
 
-/** How long after its load the main frame waits alone before an out-of-process iframe may answer (2.39). */
+/** How long the main frame waits alone before an out-of-process iframe may answer (2.39). */
 const MAIN_FRAME_FIRST_MS = 1000;
 
 /** User code was running when a navigation destroyed its document; it was not re-run. */
@@ -1808,17 +1808,9 @@ export class CdpDomChannel implements DomChannel {
     runChild: (child: CdpChildSessionInfo, ms: number) => Promise<T>,
   ): Promise<T> {
     const deadline = Date.now() + totalMs;
-    // The main frame needs the time alone only right after its load: once it has been loaded for
-    // MAIN_FRAME_FIRST_MS, a frame may answer after one short main-frame check.
-    const sinceLoad = await this.evaluateOnSession<number>(
-      undefined,
-      `(() => { const n = performance.getEntriesByType("navigation")[0]; return n && n.loadEventEnd > 0 ? performance.now() - n.loadEventEnd : 0; })()`,
-    ).catch(() => 0);
-    let slice = Math.max(50, MAIN_FRAME_FIRST_MS - (Number(sinceLoad) || 0));
     for (;;) {
       const remaining = Math.max(10, deadline - Date.now());
-      const res = await runMain(Math.min(remaining, slice));
-      slice = MAIN_FRAME_FIRST_MS;
+      const res = await runMain(Math.min(remaining, MAIN_FRAME_FIRST_MS));
       if (done(res) || Date.now() >= deadline) return res;
       const holder = await this.childSessionHolding(selector);
       if (holder) return runChild(holder, Math.max(10, deadline - Date.now()));
