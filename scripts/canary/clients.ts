@@ -152,7 +152,9 @@ export const clients: CanaryClient[] = [
             DATABASE_URL: db.url,
             SPANA_API_PORT: String(apiPort),
             SPANA_WEB_PORT: String(webPort),
-            SPANA_WORKERS: "4",
+            // lingo's default (1): its flows share one database, and with 4 workers one flow
+            // opened a project another flow had just deleted ("Project not found").
+            SPANA_WORKERS: "1",
           },
           timeoutSec: 600,
           browser: true,

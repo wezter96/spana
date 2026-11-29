@@ -55,7 +55,7 @@ the result (or the tag commit) does not change what it vouches for, while any ot
 | --------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `bolagy` (monotirith) | `origin/main`          | 18 flow files through `apps/bolagy/test/journey.test.ts` (Postgres, LiveKit, api/web/workers, fakes)                                | role names, modal dialogs, popovers, uploads, chat streams         |
 | `wez-outreach-studio` | local `feat/spana-e2e` | 24 of the 25 `apps/studio` flows (not `funnel.flow.ts`: its Astro site build hangs on jarvis), no retries                           | role names, native dialogs, OOPIF iframes, forms                   |
-| `lingo-web`           | `origin/master`        | `spana test --project chromium` on a fresh database per run (created, migrated, seeded, dropped)                                    | role names, dialogs, uploads, a11y (axe), storage state            |
+| `lingo-web`           | `origin/master`        | `spana test --project chromium`, 1 worker (lingo's default), on a fresh database per run (created, migrated, seeded, dropped)       | role names, dialogs, uploads, a11y (axe), storage state            |
 | `wez`                 | `origin/main`          | `e2e/run.sh` over 6 specs on one stack (25-attachments, 38-agents-queue, 50-settings, 77-memory, 79-memory-history, 81-crew-import) | the low-level CDP API, uploads, role names, modals, native dialogs |
 
 A client can be marked `required: false` while its suite is broken for reasons unrelated to spana;
