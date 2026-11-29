@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import { createStepRecorder } from "./step-recorder.js";
+import { addStepTiming } from "./step-timing.js";
 import { resolveArtifactConfig } from "./artifacts.js";
 
 const tempDir = mkdtempSync(join(tmpdir(), "spana-step-recorder-"));
@@ -75,6 +76,30 @@ describe("step recorder", () => {
     expect(step?.attachments?.[0]?.name).toBe("tap");
     expect(step?.attachments?.[0]?.path).toContain("001-tap.png");
     expect(step?.attachments?.[0] ? existsSync(step.attachments[0].path) : false).toBe(true);
+  });
+
+  test("a failed step keeps the phases it recorded (3.38)", async () => {
+    const recorder = createStepRecorder(
+      createDriver(),
+      resolveArtifactConfig({ outputDir: join(tempDir, "failed-timings") }),
+      "Flow Name",
+      "web",
+    );
+    const err = await recorder
+      .runStep("tap", async () => {
+        addStepTiming("wait", 12);
+        addStepTiming("attempts", 1);
+        throw new Error("timed out");
+      })
+      .then(
+        () => "",
+        (e: unknown) => String(e),
+      );
+    expect(err).toContain("timed out");
+    expect(recorder.getSteps()[0]).toMatchObject({
+      status: "failed",
+      timings: { wait: 12, attempts: 1 },
+    });
   });
 
   test("runStep records failures and stringifies thrown values", async () => {

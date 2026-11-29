@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.0
+## 0.27.0
 
 Released through the new client canary: the packed candidate ran a fixed subset of four client
 suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
@@ -42,6 +42,8 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
   the next one killed the browser an earlier process was still connecting to ("CDP WebSocket
   error" at connect). Launches now take a per-scope lock; a lock whose holder has not yet written
   its pid is not taken over as stale.
+- **A failed CDP WebSocket connect says why** ("CDP WebSocket error: Failed to connect …")
+  instead of "CDP WebSocket error: [object ErrorEvent]".
 - **`execution.appium.autoStart` retries on a new port** when the server exits because another
   socket took its free port before it listened.
 - **Scroll-to-unobscure no longer closes popovers that close on page scroll.** A target already in
@@ -64,6 +66,86 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
 - bun's `expect(promise).rejects` / `.resolves` settle by spinning a nested, blocking event loop
   inside the test frame, which can stall promises that wait on real I/O until the test times out.
   Every use is replaced by `rejectionOf()` (plain `.then`), and a test keeps them out.
+
+## 0.26.0
+
+### Where a flow's time goes (1.33, 3.38)
+
+The 0.25 report found that the time _between_ steps grew from 0.19 to 0.22, not the steps.
+We could not reproduce that here: on `benchmarks/micro/` scenarios built from that report
+(untimed helper calls between steps, 8 and 30 same-site iframes, negative checks, 4 workers,
+12 origins per flow, a noisy page with requests, console logs and pushes) 0.19, 0.22 and 0.25 take
+the same time within noise, under Bun and under Node (quiet macOS host, median of 5; 4 workers,
+summed flow time: 0.19 8337 ms, 0.22 6019, 0.25 6140, 0.26 6031). The one call that grew is
+`evaluate`: about +0.12 ms per call since 0.22. So 0.26 measures it in your suite instead:
+
+- **`FlowResult.timings`** (in `flowPass` / `flowFail` events): `setupMs` (spana's per-flow
+  reset and setup), `hooksMs`, `bodyMs`, `artifactsMs`, and `calls`: every `app` / `expect` call
+  by name with its count and total ms, non-step calls such as `evaluate`, `isVisible`,
+  `getAttribute` and `count` included. `userCodeMs` is the body time outside those calls: your
+  own code and waits. Compare two versions' `calls` to see which one grew.
+- **Every step that waits records a `wait` phase** (fill, check, hover, asserts, not only taps),
+  split into `mainFrame` and `frames` when iframes are searched; a retried tap records `attempts`;
+  a failed step keeps its timings.
+
+### Fixes
+
+- **2.38 A tap whose target a re-render replaced passed with no click when the page stopped the
+  press event** (`stopPropagation()` in `mousedown`, as React's `onMouseDown` does). A
+  `MutationObserver`, which the page cannot stop, now records whether the target was removed
+  during the press (a tap) or later (a re-render: retried). That case is reproduced and fixed. The
+  report's own failing tap (guard ran, passed in 36 ms) is not reproduced here: the keyed-list
+  insertion passed 72 of 72 taps before and after the fix. To confirm on your suite; the tap's
+  `attempts` timing now shows whether the guard retried.
+- **2.42 `app.snapshot` restore:** storage is written on an empty page of the saved origin (one
+  load answered by spana), then the saved page opens once, so the app boots once and with its
+  state. A failed `validate` clears cookies, the origin's storage and the virtual passkeys before
+  setup runs again. Snapshots are kept per name and base URL; `scope: "global"` shares one by name.
+- **3.39 A pinned `executablePath` launches as given:** `--site-per-process` is added only to a
+  shell spana picked. In Playwright's cache, the revision of the installed `playwright-core`
+  (its `browsers.json`) comes before the newest one. Whether the flag explains the report's slower
+  `newContext` is not measured here.
+- **3.40 Impact map:** a script without a source map from another site than the app is recorded
+  as `vendor:<url>` and never makes a flow run on every change; the app's own (same-site)
+  map-less scripts still do. `artifacts.impactIgnoreScripts` leaves scripts out. Note: the app's
+  own bundle without a source map on another registrable domain (a CDN host) now counts as
+  `vendor:` too; ship its source map so changes to it still select flows.
+- A 2.39 test was racy on `main` (two pending re-render timers); fixed.
+
+### What can change on upgrade from 0.25
+
+- Electron runs use Direct CDP by default; set `apps.electron.engine: "playwright"` for the old driver.
+- `engine: "auto"` with `artifacts.har` now runs on Direct CDP (it used to switch to Playwright).
+- `app.snapshot` names are kept per base URL; pass `scope: "global"` to share across base URLs.
+- An explicit `executablePath` to a headless shell no longer gets `--site-per-process`, so
+  cross-site iframes stay in the page's process there, as under Playwright.
+- `auto` may pick an older shell revision: the one the installed `playwright-core` uses.
+
+### Fewer third-party dependencies
+
+`playwright-core` is now needed only for Firefox, WebKit, `engine: "playwright"`, a remote
+`wsEndpoint` or a branded `channel`. Chromium and Electron runs need nothing but spana.
+
+- **`spana install [headless-shell|chrome|all]`** downloads Chrome for Testing from Google into
+  spana's own cache (`SPANA_BROWSERS_PATH`, else the OS cache folder). Direct CDP looks there
+  first, then in Playwright's cache. Only `storage.googleapis.com/chrome-for-testing-public/`
+  archives are accepted. `--with-deps` installs Chrome's Linux libraries with `apt-get`
+  (checked on bare `ubuntu:24.04`, `debian:12` and `node:22-bookworm`); a launch that fails on a
+  missing library now says so. `spana doctor` checks what the config needs: Chromium for Direct
+  CDP, Playwright for Firefox, WebKit, `wsEndpoint`, `channel` or `engine: "playwright"`.
+- **HAR on Direct CDP:** `artifacts.har` and `app.getHAR()` record from Network events (redirect
+  hops, failed requests, extra-info headers, requests still loading at flow end). `engine: "auto"`
+  no longer falls back to Playwright for `artifacts.har`.
+- **ARIA snapshots on Direct CDP:** `toMatchAriaSnapshot()` / `getAriaSnapshot()` give the same
+  YAML as Playwright 1.59 (a port of its role, name and snapshot rules; byte-identical on the
+  test fixtures and on 25 public sites), so one baseline works on both engines.
+- **`setOrientation()` on Direct CDP:** swaps the viewport and sets `screen.orientation`.
+- **Electron over Direct CDP (new default; may change Electron runs):** spana starts Electron with
+  `--remote-debugging-port` and drives the first window with the Direct CDP engine. The binary
+  comes from `apps.electron.executablePath` or the app's `electron` package. Set
+  `apps.electron.engine: "playwright"` to keep `_electron.launch()`. Checked with a real
+  Electron app on macOS arm64 and on bare `ubuntu:24.04` x64 (xvfb, `args: ["--no-sandbox"]` as root), for launch, attach (http and browser `ws://` URL),
+  two flows in one app, `resetFast` and `killApp`.
 
 ## 0.25.0
 

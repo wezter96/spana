@@ -7,6 +7,7 @@ import type {
   BrowserRouteMatcher,
 } from "../drivers/raw-driver.js";
 import { SPANA_WASM_HOOK_SCRIPT } from "../drivers/wasm-utils.js";
+import { ARIA_SNAPSHOT_HELPERS } from "./aria-snapshot-script.js";
 
 export type DomChannelKind = "bridge" | "cdp" | "webkit-inspector" | "playwright" | "bidi";
 
@@ -2456,15 +2457,42 @@ export function buildDomWaitForSelectorScript(
           win.removeEventListener("pointerdown", onEvt, true);
           win.removeEventListener("mousedown", onEvt, true);
           win.removeEventListener("mousedown", onPressDone, false);
+          win.removeEventListener("pointerdown", onPressStart, true);
+          win.removeEventListener("mousedown", onPressStart, true);
+          win.removeEventListener("pointerup", onReleaseStart, true);
+          win.removeEventListener("mouseup", onReleaseStart, true);
+          if (removalObserver) removalObserver.disconnect();
           win.removeEventListener("mouseup", onMouseUp, true);
           win.removeEventListener("click", onEvt, true);
           if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
         };
         // Bubble phase on the window: runs after the page's own press handlers. Still attached
-        // then means the press did not replace the target (2.38 replica rule).
+        // then means the press did not replace the target (2.38 replica rule). A page handler that
+        // stops propagation hides this listener, so a MutationObserver (which the page cannot stop)
+        // also records whether the target went away during the press or later (0.26).
         var attachedAfterPress = null;
         var onPressDone = function(e) {
           if (e.isTrusted) attachedAfterPress = el.isConnected;
+        };
+        var pressing = false;
+        var removedDuringPress = null;
+        var removalObserver = null;
+        try {
+          removalObserver = new MutationObserver(function() {
+            if (removedDuringPress === null && !el.isConnected) removedDuringPress = pressing;
+          });
+          removalObserver.observe(doc, { childList: true, subtree: true });
+          var elRoot = el.getRootNode ? el.getRootNode() : doc;
+          if (elRoot && elRoot !== doc && elRoot.nodeType === 11) removalObserver.observe(elRoot, { childList: true, subtree: true });
+        } catch (moErr) {}
+        var onPressStart = function(e) {
+          if (!e.isTrusted || pressing) return;
+          pressing = true;
+          // The press is over when its task is: the next task, or the release, whichever comes first.
+          setTimeout(function() { pressing = false; }, 0);
+        };
+        var onReleaseStart = function(e) {
+          if (e.isTrusted) pressing = false;
         };
         var onMouseUp = function(e) {
           if (!e.isTrusted) return;
@@ -2478,7 +2506,7 @@ export function buildDomWaitForSelectorScript(
               e.preventDefault();
               window.__spanaTapMissed = true;
             }
-          } else if (!el.isConnected && attachedAfterPress === true && !window.__spanaTapMissed) {
+          } else if (!el.isConnected && (removedDuringPress === false || (removedDuringPress === null && attachedAfterPress === true)) && !window.__spanaTapMissed) {
             // Detached at release: removed by the press itself is an activation, but replaced by a
             // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
             // text) exists, and the click reaches neither node (2.38).
@@ -2514,6 +2542,10 @@ export function buildDomWaitForSelectorScript(
         win.addEventListener("pointerdown", onEvt, true);
         win.addEventListener("mousedown", onEvt, true);
         win.addEventListener("mousedown", onPressDone, false);
+        win.addEventListener("pointerdown", onPressStart, true);
+        win.addEventListener("mousedown", onPressStart, true);
+        win.addEventListener("pointerup", onReleaseStart, true);
+        win.addEventListener("mouseup", onReleaseStart, true);
         win.addEventListener("mouseup", onMouseUp, true);
         win.addEventListener("click", onEvt, true);
         window.__spanaTapGuardCleanup = cleanup;
@@ -3333,15 +3365,42 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
           win.removeEventListener("pointerdown", onEvt, true);
           win.removeEventListener("mousedown", onEvt, true);
           win.removeEventListener("mousedown", onPressDone, false);
+          win.removeEventListener("pointerdown", onPressStart, true);
+          win.removeEventListener("mousedown", onPressStart, true);
+          win.removeEventListener("pointerup", onReleaseStart, true);
+          win.removeEventListener("mouseup", onReleaseStart, true);
+          if (removalObserver) removalObserver.disconnect();
           win.removeEventListener("mouseup", onMouseUp, true);
           win.removeEventListener("click", onEvt, true);
           if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
         };
         // Bubble phase on the window: runs after the page's own press handlers. Still attached
-        // then means the press did not replace the target (2.38 replica rule).
+        // then means the press did not replace the target (2.38 replica rule). A page handler that
+        // stops propagation hides this listener, so a MutationObserver (which the page cannot stop)
+        // also records whether the target went away during the press or later (0.26).
         var attachedAfterPress = null;
         var onPressDone = function(e) {
           if (e.isTrusted) attachedAfterPress = el.isConnected;
+        };
+        var pressing = false;
+        var removedDuringPress = null;
+        var removalObserver = null;
+        try {
+          removalObserver = new MutationObserver(function() {
+            if (removedDuringPress === null && !el.isConnected) removedDuringPress = pressing;
+          });
+          removalObserver.observe(doc, { childList: true, subtree: true });
+          var elRoot = el.getRootNode ? el.getRootNode() : doc;
+          if (elRoot && elRoot !== doc && elRoot.nodeType === 11) removalObserver.observe(elRoot, { childList: true, subtree: true });
+        } catch (moErr) {}
+        var onPressStart = function(e) {
+          if (!e.isTrusted || pressing) return;
+          pressing = true;
+          // The press is over when its task is: the next task, or the release, whichever comes first.
+          setTimeout(function() { pressing = false; }, 0);
+        };
+        var onReleaseStart = function(e) {
+          if (e.isTrusted) pressing = false;
         };
         var onMouseUp = function(e) {
           if (!e.isTrusted) return;
@@ -3355,7 +3414,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
               e.preventDefault();
               window.__spanaTapMissed = true;
             }
-          } else if (!el.isConnected && attachedAfterPress === true && !window.__spanaTapMissed) {
+          } else if (!el.isConnected && (removedDuringPress === false || (removedDuringPress === null && attachedAfterPress === true)) && !window.__spanaTapMissed) {
             // Detached at release: removed by the press itself is an activation, but replaced by a
             // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
             // text) exists, and the click reaches neither node (2.38).
@@ -3391,6 +3450,10 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
         win.addEventListener("pointerdown", onEvt, true);
         win.addEventListener("mousedown", onEvt, true);
         win.addEventListener("mousedown", onPressDone, false);
+        win.addEventListener("pointerdown", onPressStart, true);
+        win.addEventListener("mousedown", onPressStart, true);
+        win.addEventListener("pointerup", onReleaseStart, true);
+        win.addEventListener("mouseup", onReleaseStart, true);
         win.addEventListener("mouseup", onMouseUp, true);
         win.addEventListener("click", onEvt, true);
         window.__spanaTapGuardCleanup = cleanup;
@@ -4160,15 +4223,42 @@ function buildDomArmTapGuardInDocumentScript(selector: Selector): string {
         win.removeEventListener("pointerdown", onEvt, true);
         win.removeEventListener("mousedown", onEvt, true);
         win.removeEventListener("mousedown", onPressDone, false);
+        win.removeEventListener("pointerdown", onPressStart, true);
+        win.removeEventListener("mousedown", onPressStart, true);
+        win.removeEventListener("pointerup", onReleaseStart, true);
+        win.removeEventListener("mouseup", onReleaseStart, true);
+        if (removalObserver) removalObserver.disconnect();
         win.removeEventListener("mouseup", onMouseUp, true);
         win.removeEventListener("click", onEvt, true);
         if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
       };
       // Bubble phase on the window: runs after the page's own press handlers. Still attached
-      // then means the press did not replace the target (2.38 replica rule).
+      // then means the press did not replace the target (2.38 replica rule). A page handler that
+      // stops propagation hides this listener, so a MutationObserver (which the page cannot stop)
+      // also records whether the target went away during the press or later (0.26).
       var attachedAfterPress = null;
       var onPressDone = function(e) {
         if (e.isTrusted) attachedAfterPress = el.isConnected;
+      };
+      var pressing = false;
+      var removedDuringPress = null;
+      var removalObserver = null;
+      try {
+        removalObserver = new MutationObserver(function() {
+          if (removedDuringPress === null && !el.isConnected) removedDuringPress = pressing;
+        });
+        removalObserver.observe(doc, { childList: true, subtree: true });
+        var elRoot = el.getRootNode ? el.getRootNode() : doc;
+        if (elRoot && elRoot !== doc && elRoot.nodeType === 11) removalObserver.observe(elRoot, { childList: true, subtree: true });
+      } catch (moErr) {}
+      var onPressStart = function(e) {
+        if (!e.isTrusted || pressing) return;
+        pressing = true;
+        // The press is over when its task is: the next task, or the release, whichever comes first.
+        setTimeout(function() { pressing = false; }, 0);
+      };
+      var onReleaseStart = function(e) {
+        if (e.isTrusted) pressing = false;
       };
       var onMouseUp = function(e) {
         if (!e.isTrusted) return;
@@ -4182,7 +4272,7 @@ function buildDomArmTapGuardInDocumentScript(selector: Selector): string {
             e.preventDefault();
             window.__spanaTapMissed = true;
           }
-        } else if (!el.isConnected && attachedAfterPress === true && !window.__spanaTapMissed) {
+        } else if (!el.isConnected && (removedDuringPress === false || (removedDuringPress === null && attachedAfterPress === true)) && !window.__spanaTapMissed) {
           // Detached at release: removed by the press itself is an activation, but replaced by a
           // re-render (a keyed list inserting above it) is not: then a replica (same selector, tag and
           // text) exists, and the click reaches neither node (2.38).
@@ -4218,6 +4308,10 @@ function buildDomArmTapGuardInDocumentScript(selector: Selector): string {
       win.addEventListener("pointerdown", onEvt, true);
       win.addEventListener("mousedown", onEvt, true);
       win.addEventListener("mousedown", onPressDone, false);
+      win.addEventListener("pointerdown", onPressStart, true);
+      win.addEventListener("mousedown", onPressStart, true);
+      win.addEventListener("pointerup", onReleaseStart, true);
+      win.addEventListener("mouseup", onReleaseStart, true);
       win.addEventListener("mouseup", onMouseUp, true);
       win.addEventListener("click", onEvt, true);
       window.__spanaTapGuardCleanup = cleanup;
@@ -4322,4 +4416,20 @@ export function buildDomEvalOnSelectorScript(
 export function buildInjectedCallScript(method: InjectedRuntimeMethod, ...args: unknown[]): string {
   const serializedArgs = args.map((arg) => JSON.stringify(serializeSelectorForDom(arg))).join(",");
   return `window.__spanaRt?window.__spanaRt.${method}(${serializedArgs}):${JSON.stringify(SPANA_RUNTIME_MISSING_SENTINEL)}`;
+}
+
+/**
+ * ARIA snapshot (YAML) of the element matching `selector`, for `toMatchAriaSnapshot()` on Direct
+ * CDP. Follows the tree and render rules of Playwright's ariaSnapshot.ts (Apache-2.0) so a baseline
+ * written on one engine matches on the other. Returns `{ ok: false }` when nothing matches.
+ */
+export function buildDomAriaSnapshotScript(selector: Selector): string {
+  const serialized = JSON.stringify(serializeSelectorForDom(selector));
+  return `(function(sel) {
+    ${SHARED_DOM_TRAVERSAL_HELPERS}
+    ${ARIA_SNAPSHOT_HELPERS}
+    var hits = findAcrossRoots(sel);
+    if (hits.length === 0) return { ok: false };
+    return { ok: true, yaml: ariaSnapshotOf(hits[0].el) };
+  })(${serialized})`;
 }

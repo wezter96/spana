@@ -1,0 +1,107 @@
+<!doctype html>
+<html>
+  <head>
+    <style>
+      .ico::before {
+        content: "★ ";
+      }
+      .vh {
+        visibility: hidden;
+      }
+      .dc {
+        display: contents;
+      }
+    </style>
+  </head>
+  <body>
+    <span id="lbl1">First</span><span id="lbl2">Second</span>
+    <button aria-labelledby="lbl1 lbl2">ignored</button>
+    <button>
+      <svg aria-hidden="true"><path /></svg>Icon btn
+    </button>
+    <button><span class="ico"></span>Starred</button>
+    <button title="Only title"></button>
+    <button aria-expanded="true">Open menu</button>
+    <label for="f1">For label</label><input id="f1" />
+    <fieldset>
+      <legend>Choices</legend>
+      <label><input type="radio" name="c" /> A</label>
+    </fieldset>
+    <figure>
+      <img src="a.png" alt="Pic" />
+      <figcaption>Cap</figcaption>
+    </figure>
+    <table>
+      <caption>
+        Data
+      </caption>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Age</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Ann</td>
+          <td>30</td>
+        </tr>
+      </tbody>
+    </table>
+    <div role="switch" aria-checked="true" tabindex="0">Wifi</div>
+    <div role="tablist">
+      <div role="tab" aria-selected="true">Tab 1</div>
+      <div role="tab">Tab 2</div>
+    </div>
+    <details open>
+      <summary>Open details</summary>
+      <p>Body</p>
+    </details>
+    <input type="submit" /> <input type="button" value="Go" /> <input type="reset" />
+    <div aria-label="labelled div">div content</div>
+    <p>Quote "inside" and 'single'</p>
+    <p>yes</p>
+    <p>- dash</p>
+    <p>a: b</p>
+    <p>#hash</p>
+    <p>12</p>
+    <select multiple aria-label="Multi">
+      <optgroup label="G"><option>X</option></optgroup>
+    </select>
+    <textarea placeholder="Write here"></textarea>
+    <input type="number" aria-label="Qty" value="3" />
+    <a href="/p"><img src="i.png" alt="Profile" /></a>
+    <h2><a href="/s">Section link</a></h2>
+    <p>line<br />break</p>
+    <dl>
+      <dt>Term</dt>
+      <dd>Def</dd>
+    </dl>
+    <blockquote>Quoted</blockquote>
+    <code>x = 1</code> <mark>hi</mark> <time>today</time>
+    <span class="vh">invisible</span>
+    <div class="dc"><span>contents child</span></div>
+    <div id="host"></div>
+    <iframe src="about:blank" title="frame"></iframe>
+    <ul role="menu">
+      <li role="menuitem">Cut</li>
+      <li role="menuitemcheckbox" aria-checked="false">Bold</li>
+    </ul>
+    <section aria-label="Region A"><header>In section header</header></section>
+    <form aria-label="Login"><input type="password" aria-label="Pass" /></form>
+    <img src="z.png" /> <img src="z.png" alt="" title="t" />
+    <div role="presentation" tabindex="0">pres</div>
+    <input type="checkbox" id="ind" aria-label="Ind" />
+    <progress></progress>
+    <meter value="0.5" aria-label="Meter"></meter>
+    <output>out</output>
+    <hr />
+    <abbr title="Abbrev">ABR</abbr>
+    <script>
+      const h = document.getElementById("host").attachShadow({ mode: "open" });
+      h.innerHTML = "<button>Shadow btn</button><slot></slot>";
+      document.getElementById("host").innerHTML = "<span>slotted</span>";
+      document.getElementById("ind").indeterminate = true;
+    </script>
+  </body>
+</html>

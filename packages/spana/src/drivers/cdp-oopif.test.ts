@@ -238,7 +238,7 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
       execution: { web: { engine: "auto", browser: "chromium" } },
       artifacts: { har: true },
     };
-    expect(resolveWebEngine(autoWithHar)).toBe("playwright");
+    expect(resolveWebEngine(autoWithHar)).toBe("cdp"); // HAR records on Direct CDP since 0.26
 
     const autoWithWsEndpoint: ProvConfig = {
       execution: { web: { engine: "auto", wsEndpoint: "ws://remote:3000" } },

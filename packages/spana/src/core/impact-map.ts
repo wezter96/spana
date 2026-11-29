@@ -141,18 +141,61 @@ async function fetchText(url: string): Promise<string | undefined> {
   }
 }
 
+/** Does `url` match an ignore pattern (a substring; `*` matches anything)? */
+function matchesScriptPattern(url: string, pattern: string): boolean {
+  if (!pattern.includes("*")) return url.includes(pattern);
+  const re = pattern.replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+  return new RegExp(re).test(url);
+}
+
 /**
- * The app source files a flow's coverage ran, through each script's source map. A script with
- * no source map counts as its URL path ("url:/assets/app.js"), which no changed file matches,
- * so a change there runs all flows.
+ * The site of a host (its registrable domain), approximated as the last two labels, or three under
+ * a country's second level such as "co.uk" or "com.au". IP addresses and
+ * single-label hosts are their own site.
+ */
+export function siteOf(hostname: string): string {
+  if (/^[\d.]+$/.test(hostname) || hostname.includes(":") || !hostname.includes("."))
+    return hostname;
+  const labels = hostname.split(".");
+  const secondLevel = ["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or"];
+  const take =
+    labels.length >= 3 && labels.at(-1)!.length === 2 && secondLevel.includes(labels.at(-2)!)
+      ? 3
+      : 2;
+  return labels.slice(-take).join(".");
+}
+
+export interface ExecutedSourceOptions {
+  /**
+   * The app's own origins. A map-less script from another site (not only another origin: an
+   * app on several origins of one site keeps them all) is third-party (3.40).
+   */
+  appOrigins?: string[];
+  /** Scripts to leave out (URL substrings, `*` as a wildcard). */
+  ignoreScripts?: string[];
+}
+
+/**
+ * The app source files a flow's coverage ran, through each script's source map. An app script
+ * with no source map (or that could not be fetched) counts as its URL path ("url:/assets/app.js"),
+ * which no changed file matches, so a change there runs all flows. A map-less script from another
+ * origin (an analytics tag, a payment widget) is recorded as "vendor:<url>": known, and never a
+ * reason to run a flow on every change (3.40).
  */
 export async function executedSourceFiles(
   entries: CoverageEntry[],
   cache = new Map<string, Promise<{ text: string; map?: SourceMapJson } | undefined>>(),
+  options: ExecutedSourceOptions = {},
 ): Promise<string[]> {
   const files = new Set<string>();
+  const appSites = new Set((options.appOrigins ?? []).map((o) => siteOf(new URL(o).hostname)));
+  const unknownSources = (url: URL) =>
+    appSites.size > 0 && !appSites.has(siteOf(url.hostname))
+      ? `vendor:${url.origin}${url.pathname}`
+      : `url:${url.pathname}`;
   for (const entry of entries) {
     if (!/^https?:/.test(entry.url)) continue;
+    if (options.ignoreScripts?.some((p) => matchesScriptPattern(entry.url, p))) continue;
     if (!entry.functions.some((f) => f.ranges.some((r) => r.count > 0))) continue;
     let pending = cache.get(entry.url);
     if (!pending) {
@@ -177,14 +220,16 @@ export async function executedSourceFiles(
     if (!script) {
       // Fail open: without the script its sources are unknown. A url: entry matches no changed
       // file, so this flow cannot be skipped by a change the map misses.
-      files.add(`url:${new URL(entry.url).pathname}`);
+      const unknown = unknownSources(new URL(entry.url));
+      files.add(unknown);
+      if (unknown.startsWith("vendor:")) continue;
       console.warn(
         `spana --record-impact: could not fetch ${entry.url}; flows that ran it will run on any change`,
       );
       continue;
     }
     if (!script.map) {
-      files.add(`url:${new URL(entry.url).pathname}`);
+      files.add(unknownSources(new URL(entry.url)));
       continue;
     }
     for (const index of executedSourceIndices(script.text, entry, script.map)) {

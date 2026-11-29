@@ -274,14 +274,14 @@ These gestures are only available on mobile runtimes. Use them for map canvases,
 | `getTabIds`                  | `() => Promise<string[]>`                          | List known browser tab IDs                                                      |
 | `getConsoleLogs`             | `() => Promise<Array<{ type, text, location? }>>`  | Read captured browser console messages                                          |
 | `getJSErrors`                | `() => Promise<Array<{ name?, message, stack? }>>` | Read captured uncaught JavaScript errors                                        |
-| `getHAR`                     | `() => Promise<Record<string, unknown>>`           | Read the recorded HTTP Archive for the current run (Playwright engine only)     |
+| `getHAR`                     | `() => Promise<Record<string, unknown>>`           | Read the recorded HTTP Archive for the current run (set `artifacts.har`)        |
 | `getPage`                    | `<T>() => T`                                       | Escape hatch: the underlying Playwright `Page` or CDP page object (synchronous) |
 | `enableVirtualAuthenticator` | `(opts?) => Promise<string>`                       | Add a WebAuthn virtual authenticator (passkeys) and return its ID               |
 | `removeVirtualAuthenticator` | `(id?) => Promise<void>`                           | Remove a virtual authenticator (default: the latest one)                        |
 | `getVirtualCredentials`      | `(id?) => Promise<VirtualCredential[]>`            | List credentials stored in the virtual authenticator                            |
 | `clearVirtualCredentials`    | `(id?) => Promise<void>`                           | Delete credentials stored in the virtual authenticator                          |
 
-These helpers are available on local web runs with the Playwright or direct CDP engine. `getHAR()` needs the Playwright engine. `mockNetwork`, `blockNetwork`, `getConsoleLogs`, and `getJSErrors` are also implemented for Electron, Electrobun, and mobile WebViews. On Android, use a debuggable WebView or `spana-bridge`; on iOS, use `spana-bridge`. Bridge mocks intercept JavaScript fetch/XHR only. Neither option intercepts native HTTP clients. When artifact capture is enabled, failures can also write console logs, JavaScript errors, and HAR files into `spana-output/`.
+These helpers are available on local web runs with the Playwright or direct CDP engine. `getHAR()` returns entries when `artifacts.har` is on. `mockNetwork`, `blockNetwork`, `getConsoleLogs`, and `getJSErrors` are also implemented for Electron, Electrobun, and mobile WebViews. On Android, use a debuggable WebView or `spana-bridge`; on iOS, use `spana-bridge`. Bridge mocks intercept JavaScript fetch/XHR only. Neither option intercepts native HTTP clients. When artifact capture is enabled, failures can also write console logs, JavaScript errors, and HAR files into `spana-output/`.
 
 #### `setNetworkConditions()`
 

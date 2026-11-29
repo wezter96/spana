@@ -1,0 +1,5 @@
+{
+  "name": "spana-electron-fixture",
+  "private": true,
+  "main": "main.js"
+}

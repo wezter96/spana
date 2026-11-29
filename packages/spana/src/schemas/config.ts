@@ -73,7 +73,12 @@ export interface AppConfig {
 }
 
 export interface ElectronAppConfig {
-  /** Path to Electron main entry file or app directory (passed to Playwright _electron.launch) */
+  /**
+   * Driver: "cdp" (default since 0.26) starts Electron with `--remote-debugging-port` and drives
+   * it with the Direct CDP engine, no playwright-core needed; "playwright" uses `_electron.launch`.
+   */
+  engine?: "cdp" | "playwright";
+  /** Path to Electron main entry file or app directory (passed to Electron as its app path) */
   entry?: string;
   /** Path to a packaged Electron executable */
   executablePath?: string;
@@ -183,8 +188,8 @@ export interface WebExecutionConfig {
   browser?: BrowserName;
   /**
    * Browser engine backend: "cdp" (direct CDP WebSocket, no Playwright), "playwright", "lightpanda",
-   * or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless `wsEndpoint`, `channel` or
-   * `artifacts.har` need Playwright. Set "playwright" for toMatchAriaSnapshot() or setOrientation().
+   * or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless `wsEndpoint` or `channel`
+   * need Playwright. HAR, ARIA snapshots and setOrientation() work on "cdp" since 0.26.
    */
   engine?: WebBrowserEngine;
   /** Connect to an existing CDP browser / Lightpanda endpoint (e.g. "http://127.0.0.1:9222"). */
@@ -199,7 +204,7 @@ export interface WebExecutionConfig {
    * Chromium binary for local runs when `executablePath`/`channel` are not set. Default `"auto"`
    * (since 0.24): `chrome-headless-shell` for headless runs (faster start and navigation), full
    * Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a warning when
-   * the shell is not installed (`npx playwright install chromium-headless-shell`). `"chrome"` pins
+   * the shell is not installed (`npx spana install headless-shell`). `"chrome"` pins
    * full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH`
    * points at a shell binary outside Playwright's cache.
    */
@@ -404,6 +409,12 @@ export interface ArtifactConfig {
   jsCoverage?: boolean;
   /** With jsCoverage: record which app sources each flow ran, for `coverageImpactFilter` (`--record-impact`). */
   recordImpact?: boolean;
+  /**
+   * With recordImpact: scripts to leave out of the impact map (URL substrings, `*` as a
+   * wildcard), e.g. an analytics tag. A script from another origin than the app is already
+   * treated as third-party and never makes a flow run on every change.
+   */
+  impactIgnoreScripts?: string[];
   /** Video / screencast recording mode: "off" (default), "on", or "retain-on-failure". */
   video?: VideoRecordingMode;
   /** Embed interactive step-by-step visual playback timeline inside report.html (auto-enabled when video !== "off"). */
@@ -603,6 +614,7 @@ const appConfigSchema = z
 
 const electronAppConfigSchema = z
   .object({
+    engine: z.enum(["cdp", "playwright"]).optional(),
     entry: z.string().min(1).optional(),
     executablePath: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
@@ -833,6 +845,7 @@ const artifactConfigSchema = z
     har: z.boolean().optional(),
     jsCoverage: z.boolean().optional(),
     recordImpact: z.boolean().optional(),
+    impactIgnoreScripts: z.array(z.string()).optional(),
     video: z.enum(["off", "on", "retain-on-failure"]).optional(),
     playback: z.boolean().optional(),
     trace: z.boolean().optional(),

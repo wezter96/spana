@@ -1,7 +1,9 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { WebGpuMode } from "./wasm-utils.js";
+import { findSpanaInstalledBrowser } from "./browser-install.js";
 
 /**
  * Which Chromium binary spana launches for local Chromium runs:
@@ -28,7 +30,7 @@ export type ChromiumBinaryResolution =
   | { kind: "headless-shell"; executablePath: string }
   | { kind: "chrome"; executablePath?: string; reason: string };
 
-const INSTALL_HINT = "npx playwright install chromium-headless-shell";
+const INSTALL_HINT = "npx spana install headless-shell";
 
 function playwrightCacheRoots(): string[] {
   const roots: string[] = [];
@@ -47,7 +49,35 @@ function playwrightCacheRoots(): string[] {
   return roots;
 }
 
-function findInPlaywrightCache(prefix: string, relCandidates: string[]): string | undefined {
+/**
+ * The revision the installed playwright-core downloads for `name` (its browsers.json), looked up
+ * from the project first, then from spana. Undefined when playwright-core is not installed.
+ */
+export function playwrightCoreRevision(
+  name: "chromium" | "chromium-headless-shell",
+  from: string[] = [join(process.cwd(), "package.json"), import.meta.url],
+): string | undefined {
+  for (const base of from) {
+    try {
+      const pkg = createRequire(base).resolve("playwright-core/package.json");
+      const file = join(dirname(pkg), "browsers.json");
+      const list = JSON.parse(readFileSync(file, "utf8")) as {
+        browsers?: Array<{ name: string; revision: string }>;
+      };
+      const rev = list.browsers?.find((b) => b.name === name)?.revision;
+      if (rev) return rev;
+    } catch {
+      // not resolvable from here
+    }
+  }
+  return undefined;
+}
+
+function findInPlaywrightCache(
+  prefix: string,
+  relCandidates: string[],
+  preferredRev?: string,
+): string | undefined {
   const pattern = new RegExp(`^${prefix}-(\\d+)$`);
   for (const root of playwrightCacheRoots()) {
     if (!existsSync(root)) continue;
@@ -57,10 +87,16 @@ function findInPlaywrightCache(prefix: string, relCandidates: string[]): string 
     } catch {
       continue;
     }
+    // The installed playwright-core's own revision first (a cache keeps old and newer ones after
+    // upgrades, 3.39), then the newest.
     const dirs = entries
       .map((e) => ({ e, rev: Number(pattern.exec(e)?.[1] ?? Number.NaN) }))
       .filter((d) => Number.isFinite(d.rev))
-      .toSorted((a, b) => b.rev - a.rev);
+      .toSorted(
+        (a, b) =>
+          Number(String(b.rev) === preferredRev) - Number(String(a.rev) === preferredRev) ||
+          b.rev - a.rev,
+      );
     for (const { e } of dirs) {
       for (const rel of relCandidates) {
         const full = join(root, e, rel);
@@ -84,6 +120,7 @@ export function findPlaywrightCachedChromium(): string | undefined {
       : process.platform === "linux"
         ? ["chrome-linux64/chrome", "chrome-linux/chrome"]
         : ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"],
+    playwrightCoreRevision("chromium"),
   );
 }
 
@@ -107,14 +144,20 @@ export function findPlaywrightCachedHeadlessShell(): string | undefined {
             "chrome-headless-shell-win64/chrome-headless-shell.exe",
             "chrome-win/headless_shell.exe",
           ],
+    playwrightCoreRevision("chromium-headless-shell"),
   );
 }
 
-/** `SPANA_HEADLESS_SHELL_PATH`, then Playwright's browser cache. */
+/** `SPANA_HEADLESS_SHELL_PATH`, then spana's browser cache (`spana install`), then Playwright's. */
 export function findHeadlessShellExecutable(): string | undefined {
   const fromEnv = process.env["SPANA_HEADLESS_SHELL_PATH"];
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  return findPlaywrightCachedHeadlessShell();
+  return findSpanaInstalledBrowser("headless-shell") ?? findPlaywrightCachedHeadlessShell();
+}
+
+/** Full Chrome for Testing: spana's browser cache (`spana install chrome`), then Playwright's. */
+export function findCachedChrome(): string | undefined {
+  return findSpanaInstalledBrowser("chrome") ?? findPlaywrightCachedChromium();
 }
 
 /** True for a `chrome-headless-shell` (or legacy `headless_shell`) binary path. */
@@ -166,7 +209,7 @@ export function resolveChromiumBinary(
   if (choice === "chrome") {
     return {
       kind: "chrome",
-      executablePath: findPlaywrightCachedChromium(),
+      executablePath: findCachedChrome(),
       reason: 'chromiumBinary: "chrome"',
     };
   }
@@ -180,13 +223,13 @@ export function resolveChromiumBinary(
         `execution.web.chromiumBinary is "headless-shell", but ${ineligible} needs full Chrome. Set chromiumBinary to "auto" or "chrome".`,
       );
     }
-    return { kind: "chrome", executablePath: findPlaywrightCachedChromium(), reason: ineligible };
+    return { kind: "chrome", executablePath: findCachedChrome(), reason: ineligible };
   }
   const shell = findHeadlessShellExecutable();
   if (shell) return { kind: "headless-shell", executablePath: shell };
   if (choice === "headless-shell") {
     throw new Error(
-      `chrome-headless-shell not found (looked at SPANA_HEADLESS_SHELL_PATH and Playwright's browser cache). Install it with \`${INSTALL_HINT}\`, or set execution.web.chromiumBinary to "chrome".`,
+      `chrome-headless-shell not found (looked at SPANA_HEADLESS_SHELL_PATH, spana's browser cache and Playwright's). Install it with \`${INSTALL_HINT}\`, or set execution.web.chromiumBinary to "chrome".`,
     );
   }
   if (!warnedMissingShell) {
@@ -197,7 +240,7 @@ export function resolveChromiumBinary(
   }
   return {
     kind: "chrome",
-    executablePath: findPlaywrightCachedChromium(),
+    executablePath: findCachedChrome(),
     reason: "chrome-headless-shell not installed",
   };
 }

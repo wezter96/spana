@@ -8,11 +8,10 @@
 // (`packages/spana/dist`, run `bun run build` there first) as "main".
 // Env: MICRO_REPEATS (default 5), MICRO_ENGINES (default "cdp,playwright"),
 // MICRO_SCENARIOS (default all), MICRO_EXTRA_WEB (JSON merged into execution.web),
-// MICRO_VERBOSE=1 (print the CLI output of every run).
+// MICRO_VERBOSE=1 (print the CLI output of every run), MICRO_RUNTIME (bun or node).
 //
 // Prints, per version × engine × scenario, the median CLI wall time and the median flow time
-// the CLI reported (the sum over flows for the parallel scenario is not meaningful, so it shows
-// wall time only).
+// the CLI reported (summed over the flows when a scenario has several).
 import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +22,8 @@ const here = import.meta.dir;
 const repo = resolve(here, "../..");
 const REPEATS = Number(process.env["MICRO_REPEATS"] ?? 5);
 const ENGINES = (process.env["MICRO_ENGINES"] ?? "cdp,playwright").split(",");
+// The runtime the CLI runs under: "bun" (default) or "node".
+const RUNTIME = process.env["MICRO_RUNTIME"] ?? "bun";
 const EXTRA_WEB = JSON.parse(process.env["MICRO_EXTRA_WEB"] ?? "{}") as Record<string, unknown>;
 
 type Scenario = { name: string; flows: string; args?: string[]; web?: Record<string, unknown> };
@@ -41,6 +42,16 @@ const SCENARIOS: Scenario[] = [
   { name: "sibling", flows: "sibling", web: { freshContextPerFlow: true } },
   // Role + name and text lookups on a large styled page.
   { name: "roles", flows: "roles" },
+  { name: "lag", flows: "lag", web: { freshContextPerFlow: true } },
+  { name: "evals", flows: "evals" },
+  { name: "origins16", flows: "origins", web: { freshContextPerFlow: true } },
+  { name: "helpers", flows: "helpers", web: { freshContextPerFlow: true } },
+  {
+    name: "helpers4w",
+    flows: "helperspar",
+    args: ["--parallel", "--workers", "4"],
+    web: { freshContextPerFlow: true },
+  },
 ].filter(
   (s) =>
     !process.env["MICRO_SCENARIOS"] || process.env["MICRO_SCENARIOS"].split(",").includes(s.name),
@@ -69,7 +80,7 @@ const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.leng
 function runCli(cwd: string, args: string[], env: Record<string, string>) {
   return new Promise<{ status: number | null; out: string; ms: number }>((done) => {
     const started = performance.now();
-    const child = spawn("bun", [join(cwd, "node_modules/spana-test/dist/cli.js"), ...args], {
+    const child = spawn(RUNTIME, [join(cwd, "node_modules/spana-test/dist/cli.js"), ...args], {
       cwd,
       env: { ...process.env, CI: "", NODE_ENV: "", ...env },
     });
@@ -99,6 +110,8 @@ for (const [name, dir] of versions) {
         execution: { web: { engine, headless: true, warmBrowser: false, ...s.web, ...EXTRA_WEB } },
       };
       writeFileSync(join(work, "spana.config.mjs"), `export default ${JSON.stringify(config)};`);
+      // Node loads the .ts flows as ES modules only under "type": "module".
+      writeFileSync(join(work, "package.json"), '{"type":"module"}');
       const walls: number[] = [];
       const flows: number[] = [];
       for (let i = 0; i < REPEATS; i++) {
@@ -116,7 +129,8 @@ for (const [name, dir] of versions) {
         walls.push(r.ms);
         if (process.env["MICRO_VERBOSE"]) console.log(r.out);
         const flowMs = [...r.out.matchAll(/✓.*\((\d+)ms\)/g)].map((m) => Number(m[1]));
-        if (flowMs.length === 1) flows.push(flowMs[0]!);
+        // One flow: its time. Several (parallel): the sum, as a suite's summed test time.
+        if (flowMs.length > 0) flows.push(flowMs.reduce((x, y) => x + y, 0));
       }
       console.log(
         `${name.padEnd(10)} ${engine.padEnd(11)} ${s.name.padEnd(9)} ${median(walls).toFixed(0).padStart(8)} ${(flows.length ? median(flows).toFixed(0) : "-").padStart(8)}   ${walls.map((x) => x.toFixed(0)).join(", ")}`,

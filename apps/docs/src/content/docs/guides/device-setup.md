@@ -15,7 +15,7 @@ This lists discovered devices for all platforms (web, Electron, Electrobun, Andr
 
 ```
   web         Chromium (Playwright)                browser    available
-  electron    Electron (Playwright _electron / CDP) desktop    available
+  electron    Electron (Direct CDP)                 desktop    available
   electrobun  Electrobun (Native WebView / CEF)    desktop    available
   android     emulator-5554                        emulator   device
   ios         iPhone 16 (iOS.18.4)                 simulator  Booted
@@ -26,7 +26,7 @@ For Android, the name is the serial you pass to `--device`. The plain output doe
 
 ## Web
 
-Web testing uses a local Chromium by default. Install a Playwright browser once (`npx playwright install chromium`), or point `execution.web.executablePath` (or `execution.web.channel` on the `playwright` engine) at an installed browser. The `cdp` engine falls back to a system Chrome when no Playwright Chromium is found. `spana doctor` checks this for you.
+Web testing uses a local Chromium by default. Install a browser once with `npx spana install` (Chrome for Testing and chrome-headless-shell into spana's cache; `npx spana install headless-shell` for the shell only; add `--with-deps` on a bare Debian/Ubuntu machine for Chrome's system libraries), or `npx playwright install chromium` for the `playwright` engine. You can also point `execution.web.executablePath` (or `execution.web.channel` on the `playwright` engine) at an installed browser. The `cdp` engine looks in spana's cache, then Playwright's cache, then a system Chrome. `spana doctor` checks this for you.
 
 Spana always shows `playwright-chromium` as an available web device. The browser engine (`execution.web.engine`: `"playwright"` default, `"cdp"`, `"lightpanda"`, or `"auto"`) is chosen in config, not by device.
 

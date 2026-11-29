@@ -111,7 +111,7 @@ bun add spana-test
 
 > **Zero-dependency standalone install:** `spana-test` ships with **0 required runtime dependencies** (and 0 transitive packages) — safe for strict lockfile / SBOM audits in security-critical organizations. Direct CDP Chromium launches with `chromiumSandbox: false` by default (matching Playwright) so Ubuntu 23.10+ and GitHub Actions runners work out of the box. Install optional add-ons only when you need them:
 >
-> - `playwright-core` — Firefox / WebKit, `engine: "playwright"`, remote `wsEndpoint`, a branded `channel` (chrome, msedge), `artifacts.har`, or Electron `_electron.launch`
+> - `playwright-core` — Firefox / WebKit, `engine: "playwright"`, remote `wsEndpoint`, or a branded `channel` (chrome, msedge). Chromium and Electron run without it on Direct CDP; get a browser with `npx spana install`
 > - `axe-core` — WCAG accessibility audits (`toPassAccessibilityAudit()` / `auditAccessibility()`)
 > - `@cucumber/gherkin`, `@cucumber/messages`, `@cucumber/cucumber-expressions` — Gherkin `.feature` files
 > - `effect` — optional TypeScript types only if authoring custom Effect-based `RawDriverService` drivers
@@ -317,8 +317,8 @@ export default defineConfig({
   execution: {
     web: {
       browser: "chromium",
-      // engine: "auto", // default: Direct CDP for Chromium; "playwright" for Firefox/WebKit,
-      //                  // toMatchAriaSnapshot(), setOrientation(); "lightpanda" with cdpUrl
+      // engine: "auto", // default: Direct CDP for Chromium; "playwright" for Firefox/WebKit;
+      //                  // "lightpanda" with cdpUrl
       // warmBrowser: true, // default for local Direct CDP runs (off in CI); stops after 30 min idle
       headless: true,
       waitUntil: "domcontentloaded", // default: "domcontentloaded" on CDP, "load" on Playwright
@@ -411,7 +411,7 @@ export default flow("web dashboard", async ({ app, platform }) => {
 
 Network mocks also work in debuggable Android WebViews and in Android/iOS WebViews using `spana-bridge`. They do not intercept traffic from native HTTP clients. Auth-state helpers are for browser runs. When artifact capture is enabled, web failures also include captured console logs and JavaScript errors in `spana-output/` and the HTML report.
 
-### Playwright-style element helpers (web, 0.26)
+### Playwright-style element helpers (web, 0.27)
 
 ```ts
 import { byCss, byRole } from "spana-test";

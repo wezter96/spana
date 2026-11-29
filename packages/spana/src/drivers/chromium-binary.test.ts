@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   findPlaywrightCachedHeadlessShell,
+  playwrightCoreRevision,
   isHeadlessShellPath,
   resetChromiumBinaryWarnings,
   resolveChromiumBinary,
@@ -17,6 +18,7 @@ const ENV_KEYS = [
   "HOME",
   "LOCALAPPDATA",
   "SPANA_HEADLESS_SHELL_PATH",
+  "SPANA_BROWSERS_PATH",
 ] as const;
 
 const shellRel =
@@ -52,6 +54,8 @@ beforeEach(() => {
   process.env["HOME"] = empty;
   process.env["LOCALAPPDATA"] = empty;
   delete process.env["SPANA_HEADLESS_SHELL_PATH"];
+  // An empty spana cache, so a real `spana install` on this machine does not leak in.
+  process.env["SPANA_BROWSERS_PATH"] = join(cache, "spana");
   resetChromiumBinaryWarnings();
 });
 
@@ -61,6 +65,32 @@ afterEach(() => {
     else process.env[k] = saved[k];
   }
   rmSync(cache, { recursive: true, force: true });
+});
+
+const pinnedRev = playwrightCoreRevision("chromium-headless-shell");
+
+describe("3.39 Playwright cache revision", () => {
+  test.skipIf(!pinnedRev)("the installed playwright-core's revision beats a newer one", () => {
+    const own = touch(join(cache, "pw", `chromium_headless_shell-${pinnedRev}`, shellRel));
+    touch(join(cache, "pw", `chromium_headless_shell-${Number(pinnedRev) + 100}`, shellRel));
+    expect(findPlaywrightCachedHeadlessShell()).toBe(own);
+  });
+
+  test("reads the revision from a playwright-core install", () => {
+    const pkgDir = join(cache, "proj", "node_modules", "playwright-core");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "playwright-core" }));
+    writeFileSync(
+      join(pkgDir, "browsers.json"),
+      JSON.stringify({ browsers: [{ name: "chromium-headless-shell", revision: "1199" }] }),
+    );
+    expect(
+      playwrightCoreRevision("chromium-headless-shell", [join(cache, "proj", "package.json")]),
+    ).toBe("1199");
+    expect(
+      playwrightCoreRevision("chromium", [join(cache, "proj", "package.json")]),
+    ).toBeUndefined();
+  });
 });
 
 describe("resolveChromiumBinary", () => {
@@ -119,7 +149,7 @@ describe("resolveChromiumBinary", () => {
     });
     resolveChromiumBinary({}, warn);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("npx playwright install chromium-headless-shell");
+    expect(warnings[0]).toContain("npx spana install headless-shell");
   });
 
   test('chromiumBinary: "headless-shell" errors instead of falling back', () => {

@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  executedSourceFiles,
+  siteOf,
   decodeMappings,
   executedSourceIndices,
   normalizeSourcePath,
@@ -84,5 +86,69 @@ describe("impact map (0.22 item 8)", () => {
       "flows/feature.flow.ts",
       "flows/new.flow.ts",
     ]);
+  });
+});
+
+describe("impact map: map-less third-party scripts (3.40)", () => {
+  let server: ReturnType<typeof Bun.serve>;
+  let port = 0;
+  beforeAll(() => {
+    server = Bun.serve({ port: 0, fetch: () => new Response("function f(){}; f();") });
+    port = server.port!;
+  });
+  afterAll(() => server.stop(true));
+  const ran = (url: string) => ({
+    url,
+    functions: [{ ranges: [{ startOffset: 0, endOffset: 20, count: 1 }] }],
+  });
+
+  test("a map-less script from another site is vendor:, the app's own and same-site ones stay url:", async () => {
+    const files = await executedSourceFiles(
+      [
+        ran(`http://app.localhost:${port}/assets/app.js`),
+        ran(`http://assets.app.localhost:${port}/chunk.js`),
+        ran(`http://127.0.0.1:${port}/tag.js`),
+      ] as never,
+      new Map(),
+      { appOrigins: [`http://app.localhost:${port}`] },
+    );
+    expect(files).toEqual([
+      "url:/assets/app.js",
+      "url:/chunk.js",
+      `vendor:http://127.0.0.1:${port}/tag.js`,
+    ]);
+  });
+
+  test("ignoreScripts leaves a script out", async () => {
+    const files = await executedSourceFiles(
+      [
+        ran(`http://app.localhost:${port}/assets/app.js`),
+        ran(`http://app.localhost:${port}/vendor/widget.js`),
+      ] as never,
+      new Map(),
+      { appOrigins: [`http://app.localhost:${port}`], ignoreScripts: ["/vendor/*.js"] },
+    );
+    expect(files).toEqual(["url:/assets/app.js"]);
+  });
+
+  test("a vendor: entry does not make a flow run on every change", () => {
+    const map = {
+      version: 1 as const,
+      flows: {
+        "a.flow.ts": { files: ["src/a.ts", "vendor:https://cdn.example/tag.js"] },
+        "b.flow.ts": { files: ["src/b.ts", "vendor:https://cdn.example/tag.js"] },
+      },
+    };
+    expect(selectImpactedFlows(map, ["a.flow.ts", "b.flow.ts"], ["src/a.ts"]).flows).toEqual([
+      "a.flow.ts",
+    ]);
+  });
+
+  test("siteOf", () => {
+    expect(siteOf("assets.app.example.com")).toBe("example.com");
+    expect(siteOf("shop.example.co.uk")).toBe("example.co.uk");
+    expect(siteOf("cdn.foo.io")).toBe("foo.io");
+    expect(siteOf("127.0.0.1")).toBe("127.0.0.1");
+    expect(siteOf("localhost")).toBe("localhost");
   });
 });

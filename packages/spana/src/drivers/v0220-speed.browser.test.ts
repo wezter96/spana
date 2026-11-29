@@ -168,17 +168,24 @@ describe("0.22 Direct CDP by default (item 3)", () => {
     bunExpect(now - t).toBeLessThan(5_000);
   });
 
-  test("Playwright-only calls say how to switch engines", async () => {
-    const { app, expect } = makeApp();
-    const msg = (p: Promise<unknown>) =>
-      p.then(
-        () => "",
-        (e: unknown) => String(e),
-      );
-    bunExpect(await msg(app.setOrientation("landscape"))).toMatch(/engine: "playwright"/);
-    bunExpect(await msg(expect(byCss("p")).toMatchAriaSnapshot("- paragraph: clock"))).toMatch(
-      /engine: "playwright"/,
-    );
+  test("setOrientation swaps the viewport on Direct CDP", async () => {
+    const { app } = makeApp();
+    const size = () =>
+      app.evaluate<string>("`${innerWidth}x${innerHeight} ${screen.orientation.type}`");
+    const before = await size();
+    const [w, h] = before.split(" ")[0]!.split("x").map(Number) as [number, number];
+    await app.setOrientation(w > h ? "portrait" : "landscape");
+    const after = await size();
+    bunExpect(after.split(" ")[0]).toBe(`${h}x${w}`);
+    bunExpect(after).toContain(w > h ? "portrait" : "landscape");
+    // Asking for the orientation it already has changes nothing.
+    await app.setOrientation(w > h ? "portrait" : "landscape");
+    bunExpect(await size()).toBe(after);
+  });
+
+  test("toMatchAriaSnapshot works on Direct CDP (0.26)", async () => {
+    const { expect } = makeApp();
+    await expect(byCss("p")).toMatchAriaSnapshot("- paragraph: clock");
   });
 });
 

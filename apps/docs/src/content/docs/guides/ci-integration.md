@@ -206,7 +206,7 @@ jobs:
         run: npm install -g spana-test
 
       - name: Install Chromium
-        run: npx playwright install chromium
+        run: npx spana install headless-shell
 
       - name: Start app
         run: npm run dev &
@@ -331,8 +331,8 @@ GitLab natively parses JUnit XML when declared under `artifacts.reports.junit`, 
 
 - **Combine reporters.** Use `--reporter console,junit,html` to get terminal output for logs, JUnit for CI dashboards, and HTML for manual review — all in one run.
 - **Upload `spana-output/` as artifacts.** This directory contains JUnit XML, HTML reports, and per-flow screenshots, hierarchies, and failure bundles. Always upload with `if: always()` (GitHub Actions) or `when: always` (GitLab) so artifacts are available even when tests fail.
-- **Headless web & Ubuntu 23.10+ CI runners work out of the box.** Web runs are headless by default (`execution.web.headless`), and Direct CDP defaults to `execution.web.chromiumSandbox: false` (`--no-sandbox`, matching Playwright) so Ubuntu 23.10+ / GitHub Actions runners with AppArmor `unprivileged_userns` restrictions launch cleanly without extra flags. Set `chromiumSandbox: true` only if your host enables unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=0`). Install a browser on the runner first (`npx playwright install chromium`).
-- **Pick a web engine.** `execution.web.engine` accepts `"playwright"` (default), `"cdp"`, `"lightpanda"`, or `"auto"`. `"auto"` uses the direct CDP engine for Chromium unless `wsEndpoint`, `channel`, or `artifacts.har` needs Playwright. Note that Direct CDP browser-context mode defaults to `waitUntil: "domcontentloaded"` while Playwright defaults to `waitUntil: "load"`.
+- **Headless web & Ubuntu 23.10+ CI runners work out of the box.** Web runs are headless by default (`execution.web.headless`), and Direct CDP defaults to `execution.web.chromiumSandbox: false` (`--no-sandbox`, matching Playwright) so Ubuntu 23.10+ / GitHub Actions runners with AppArmor `unprivileged_userns` restrictions launch cleanly without extra flags. Set `chromiumSandbox: true` only if your host enables unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=0`). Install a browser on the runner first (`npx spana install headless-shell`, or `npx playwright install chromium` for the `playwright` engine). GitHub-hosted Ubuntu runners already have Chrome's system libraries; on a bare Debian/Ubuntu container use `npx spana install --with-deps headless-shell` (runs `apt-get`, through `sudo` when not root).
+- **Pick a web engine.** `execution.web.engine` accepts `"playwright"` (default), `"cdp"`, `"lightpanda"`, or `"auto"`. `"auto"` uses the direct CDP engine for Chromium unless `wsEndpoint` or `channel` needs Playwright. Note that Direct CDP browser-context mode defaults to `waitUntil: "domcontentloaded"` while Playwright defaults to `waitUntil: "load"`.
 - **Scale web workers.** `--workers <n>` runs `n` isolated browser contexts, spread over browser processes by `execution.web.maxContextsPerBrowser`.
 - **Split across jobs (duration-balanced).** `--shard <current>/<total>` distributes flows using Longest-Processing-Time-First (LPT) bin packing when historical timings exist. Pass `--timings <path>` (or set `defaults.timingsFile` to a committed/cached `spana-timings.json` or a directory of per-shard JSON files) and `--write-timings <path>` so every CI runner finishes at roughly the same wall time.
 - **Use tags to split pipelines.** Run `spana test --tag smoke` on every push and `spana test --tag regression` on a nightly schedule to balance speed and coverage.

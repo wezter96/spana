@@ -258,6 +258,7 @@ export {
 export { loadCachedAxeSource } from "./smart/coordinator.js";
 export { buildOrderedWorkUnits, orderFlowsLongestFirst } from "./core/parallel.js";
 export { makeElectronDriver, type ElectronDriverOptions } from "./drivers/electron.js";
+export { makeElectronCdpDriver, launchElectronForCdp } from "./drivers/electron-cdp.js";
 export {
   makeElectrobunDriver,
   resolveElectrobunLaunchPlan,

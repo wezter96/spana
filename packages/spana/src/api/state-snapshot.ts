@@ -131,5 +131,17 @@ export function buildRestoreStateScript(snapshot: StateSnapshot): string {
 })(${JSON.stringify(snapshot)})`;
 }
 
-/** Snapshots of this process, by name. A pending entry makes concurrent flows wait. */
+/** Empty this origin's localStorage, sessionStorage and IndexedDB (before setup runs again). */
+export const CLEAR_ORIGIN_STATE_SCRIPT = `(async () => {
+  try { localStorage.clear(); } catch {}
+  try { sessionStorage.clear(); } catch {}
+  const infos = indexedDB.databases ? await indexedDB.databases() : [];
+  await Promise.all(infos.filter((d) => d.name).map((d) => new Promise((ok) => {
+    const r = indexedDB.deleteDatabase(d.name);
+    r.onsuccess = r.onerror = r.onblocked = () => ok(true);
+  })));
+  return true;
+})()`;
+
+/** Snapshots of this process, by name (and base URL). A pending entry makes concurrent flows wait. */
 export const stateSnapshots = new Map<string, Promise<StateSnapshot | undefined>>();

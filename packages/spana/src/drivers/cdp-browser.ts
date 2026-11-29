@@ -41,6 +41,7 @@ import type {
 } from "./raw-driver.js";
 import { CdpDomChannel, type WebSocketFactory } from "../channels/cdp-client.js";
 import {
+  buildDomAriaSnapshotScript,
   buildDomFindUploadTargetScript,
   serializeEvaluateArg,
   SPANA_INJECTED_RUNTIME_SCRIPT,
@@ -61,6 +62,7 @@ import {
   type WebGpuMode,
 } from "./wasm-utils.js";
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
+import { CdpHarRecorder } from "./cdp-har.js";
 
 export interface DirectCdpBrowserLaunchOptions {
   /**
@@ -188,7 +190,9 @@ async function waitForDevToolsActivePort(
       const tail = getStderr().trim();
       const sandboxHint = /no usable sandbox/i.test(tail)
         ? '\nHint: Chromium\'s OS sandbox is blocked on this host (common on Ubuntu 23.10+ / GitHub Actions with AppArmor unprivileged userns restrictions). Either keep `execution.web.chromiumSandbox: false` (default), add `execution.web.args: ["--no-sandbox"]`, or allow unprivileged user namespaces via `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.'
-        : "";
+        : /error while loading shared libraries/i.test(tail)
+          ? "\nHint: this Linux host is missing Chrome's system libraries. Run `sudo npx spana install --with-deps headless-shell` (Debian/Ubuntu), or install them with your package manager."
+          : "";
       throw new Error(
         `Direct CDP browser exited prematurely (code=${exit.code}, signal=${exit.signal})${sandboxHint}${tail ? `\nstderr:\n${tail}` : ""}`,
       );
@@ -431,7 +435,9 @@ async function launchDirectCdpBrowserUnlocked(
     userDataDir,
     remoteDebuggingPort: 0,
     headless: options.headless,
-    headlessShell: isHeadlessShellPath(execPath),
+    // Parity flags only for a shell spana picked: a binary the user pinned launches as given, the
+    // way Playwright launches it (3.39).
+    headlessShell: !options.executablePath && isHeadlessShellPath(execPath),
     chromiumSandbox: options.chromiumSandbox,
     gpu: options.gpu,
     webgpu: options.webgpu,
@@ -719,6 +725,8 @@ export interface LightweightCdpDriverOptions {
   baseUrl?: string;
   /** Engine label reported in `getDeviceInfo()` (e.g. `"lightpanda"` or `"cdp"`). */
   engineLabel?: string;
+  /** Record a HAR from Network events for `artifacts.har` and `app.getHAR()`. Default: false. */
+  recordHar?: boolean;
   /** Optional viewport dimensions & mobile metrics reported to coordinator (default: 1280×720). */
   viewport?: {
     width: number;
@@ -2461,6 +2469,34 @@ export function makeLightweightCdpDriver(
       }
     });
 
+    // HAR (artifacts.har / app.getHAR) from Network events; requests of this driver's tabs and frames only.
+    const har = new CdpHarRecorder();
+    if (options.recordHar) {
+      const harPage = (sid: string | undefined): string | undefined => {
+        if (!activeSlot || !sid) return activeSlot?.tabs[0]?.tabId ?? "page_1";
+        if (sid === activeSlot.sessionId) return activeSlot.tabs[0]?.tabId ?? "page_1";
+        const tab = activeSlot.tabs.find((t) => t.sessionId === sid);
+        if (tab) return tab.tabId;
+        return cdpChannel.getChildSessions().some((c) => c.sessionId === sid)
+          ? (activeSlot.tabs[0]?.tabId ?? "page_1")
+          : undefined;
+      };
+      const key = (sid: string | undefined, p: any) => `${sid ?? ""}:${p?.requestId}`;
+      const on = (event: string, fn: (k: string, p: any, sid: string | undefined) => void) =>
+        cdpChannel.onEvent(event, (p, sid) => {
+          if (p?.requestId) fn(key(sid, p), p, sid);
+        });
+      on("Network.requestWillBeSent", (k, p, sid) => {
+        const page = harPage(sid);
+        if (page) har.onRequestWillBeSent(k, page, p);
+      });
+      on("Network.requestWillBeSentExtraInfo", (k, p) => har.onRequestExtraInfo(k, p));
+      on("Network.responseReceived", (k, p) => har.onResponseReceived(k, p));
+      on("Network.responseReceivedExtraInfo", (k, p) => har.onResponseExtraInfo(k, p));
+      on("Network.loadingFinished", (k, p) => har.onLoadingFinished(k, p));
+      on("Network.loadingFailed", (k, p) => har.onLoadingFailed(k, p));
+    }
+
     cdpChannel.onEvent("Fetch.authRequired", (params, sid) => {
       if (!activeHttpCredentials) return;
       const sessionKey = sid ?? null;
@@ -3315,6 +3351,7 @@ export function makeLightweightCdpDriver(
             consoleLogs.length = 0;
             jsErrors.length = 0;
             wasmTraps.length = 0;
+            har.reset();
             navigationUrls.length = 0;
             lastNavigationStatus = null;
             authAttemptedRequestIds.clear();
@@ -5423,6 +5460,27 @@ export function makeLightweightCdpDriver(
       getConsoleLogs: () => Effect.succeed([...consoleLogs]),
       getJSErrors: () => Effect.succeed([...jsErrors]),
 
+      getHAR: () => Effect.sync(() => har.toHAR()),
+
+      // Same YAML as Playwright's locator.ariaSnapshot(); waits for the element like Playwright does.
+      getAriaSnapshot: (selector, timeout) =>
+        Effect.tryPromise({
+          try: async () => {
+            if (typeof selector === "object" && "point" in selector) {
+              throw new Error("ARIA snapshots require a locator, not a point");
+            }
+            const expr = buildDomAriaSnapshotScript(selector);
+            const deadline = Date.now() + (timeout ?? 5_000);
+            for (;;) {
+              const res = await cdpChannel.evaluate<{ ok: boolean; yaml?: string }>(expr);
+              if (res?.ok) return res.yaml ?? "";
+              if (Date.now() >= deadline) throw new Error("no element matches the selector");
+              await new Promise((r) => setTimeout(r, 50));
+            }
+          },
+          catch: (e) => new DriverError({ message: `CDP getAriaSnapshot failed: ${e}` }),
+        }),
+
       setNetworkConditions: (conditions: NetworkConditions) =>
         Effect.tryPromise({
           try: async () => {
@@ -5748,6 +5806,31 @@ export function makeLightweightCdpDriver(
             }
           },
           catch: (e) => new DriverError({ message: `CDP setViewport failed: ${e}` }),
+        }),
+
+      // Same rule as the Playwright driver: swap width and height when they disagree with the asked orientation.
+      setOrientation: (orientation) =>
+        Effect.tryPromise({
+          try: async () => {
+            if (
+              (orientation === "portrait" && width > height) ||
+              (orientation === "landscape" && height > width)
+            ) {
+              [width, height] = [height, width];
+              hasDeviceMetricsDirty = true;
+              await cdpChannel.sendCommand("Emulation.setDeviceMetricsOverride", {
+                width,
+                height,
+                deviceScaleFactor: currentDeviceScaleFactor,
+                mobile: currentMobile,
+                screenOrientation:
+                  orientation === "portrait"
+                    ? { type: "portraitPrimary", angle: 0 }
+                    : { type: "landscapePrimary", angle: 90 },
+              });
+            }
+          },
+          catch: (e) => new DriverError({ message: `CDP setOrientation failed: ${e}` }),
         }),
 
       setEmulation: (emulationOpts: BrowserEmulationOptions) =>

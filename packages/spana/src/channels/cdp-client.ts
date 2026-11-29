@@ -26,6 +26,7 @@ import {
   type InjectedRuntimeMethod,
 } from "./dom-channel.js";
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
+import { addStepTiming } from "../core/step-timing.js";
 import { isDevServerReloadChannel } from "./network-idle-tracker.js";
 
 export interface MinimalWebSocket {
@@ -1896,10 +1897,23 @@ export class CdpDomChannel implements DomChannel {
   private async mainThenFrames<T>(
     selector: Selector,
     totalMs: number,
-    runMain: (ms: number) => Promise<T>,
+    timedMain: (ms: number) => Promise<T>,
     done: (res: T) => boolean,
-    runChild: (child: CdpChildSessionInfo, ms: number) => Promise<T>,
+    timedChild: (child: CdpChildSessionInfo, ms: number) => Promise<T>,
   ): Promise<T> {
+    // The step's wait split by where it looked: the main frame or out-of-process iframes (3.38).
+    const timed =
+      <A extends unknown[]>(phase: string, fn: (...a: A) => Promise<T>) =>
+      async (...a: A) => {
+        const started = performance.now();
+        try {
+          return await fn(...a);
+        } finally {
+          addStepTiming(phase, performance.now() - started);
+        }
+      };
+    const runMain = timed("mainFrame", timedMain);
+    const runChild = timed("frames", timedChild);
     const deadline = Date.now() + totalMs;
     for (;;) {
       const remaining = Math.max(10, deadline - Date.now());

@@ -80,14 +80,14 @@ The web engine is selected with `execution.web.engine` (`resolveWebEngine()` in 
 | `"playwright"` (default) | `src/drivers/playwright.ts`  | Uses `playwright-core`. Supports `chromium`, `firefox`, `webkit`, `channel`, `wsEndpoint`, and HAR recording.                                                                                 |
 | `"cdp"`                  | `src/drivers/cdp-browser.ts` | Launches Chromium itself (or attaches to `execution.web.cdpUrl`) and talks to it over a raw CDP WebSocket, with no Playwright client. Auto-attaches to cross-origin (out-of-process) iframes. |
 | `"lightpanda"`           | `src/drivers/cdp-browser.ts` | Connects over CDP to an already-running Lightpanda server at `execution.web.cdpUrl` (default `http://127.0.0.1:9222`). spana does not start Lightpanda.                                       |
-| `"auto"`                 | —                            | Picks `"cdp"` when the browser is Chromium and none of `wsEndpoint`, `channel`, or `artifacts.har` is set; otherwise `"playwright"`.                                                          |
+| `"auto"`                 | —                            | Picks `"cdp"` when the browser is Chromium and neither `wsEndpoint` nor `channel` is set; otherwise `"playwright"`.                                                                           |
 
 - The `playwright` and `cdp` engines launch the browser (or attach to `cdpUrl` / `wsEndpoint`); all engines navigate to `apps.web.url` (default `http://localhost:3000`) and expose the page via the `RawDriverService` interface.
 - `dumpHierarchy()` walks the DOM inside the page (`page.evaluate` on Playwright, `Runtime.evaluate` on CDP) and returns it as structured JSON.
 - Coordinate taps are issued via `page.mouse.click(x, y)` on Playwright and `Input.dispatchMouseEvent` on CDP.
 - Both drivers expose a DOM channel, so the Smart Layer can resolve selectors inside the page.
 
-Desktop targets use the same web parser: Electron (`src/drivers/electron.ts`, Playwright `_electron` or CDP attach) and Electrobun (`src/drivers/electrobun.ts`, CDP or WebKit inspector).
+Desktop targets use the same web parser: Electron (`src/drivers/electron-cdp.ts`: starts Electron with `--remote-debugging-port` and drives it with the Direct CDP engine; `apps.electron.engine: "playwright"` uses `src/drivers/electron.ts` and `_electron`) and Electrobun (`src/drivers/electrobun.ts`, CDP or WebKit inspector).
 
 ## Android driver (UiAutomator2)
 

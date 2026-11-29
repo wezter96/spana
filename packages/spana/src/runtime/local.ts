@@ -118,7 +118,7 @@ export function isPlaywrightCoreAvailable(): boolean {
 /**
  * Resolve the effective web browser engine.
  * - `"auto"`: automatically selects direct CDP (`"cdp"`, zero Playwright pipe) for Chromium
- *   when no Playwright-only features (`wsEndpoint`, `channel`, `artifacts.har`) are requested,
+ *   when no Playwright-only features (`wsEndpoint`, `channel`) are requested,
  *   and falls back seamlessly to `"playwright"` otherwise.
  * - Omitted: selects `"cdp"` automatically when the optional `playwright-core` add-on is not
  *   installed and Chromium is targeted; otherwise uses `"playwright"` for backwards compatibility.
@@ -131,9 +131,8 @@ export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "li
     return requested;
   }
   const isChromium = (webExecution?.browser ?? "chromium") === "chromium";
-  const needsPlaywrightOnly = Boolean(
-    webExecution?.wsEndpoint || webExecution?.channel || config.artifacts?.har,
-  );
+  // artifacts.har works on Direct CDP since 0.26 (Network-event HAR).
+  const needsPlaywrightOnly = Boolean(webExecution?.wsEndpoint || webExecution?.channel);
   // Omitted means "auto" since 0.22: Direct CDP for Chromium unless the config needs Playwright.
   // (0.21 kept Playwright whenever playwright-core was installed.)
   return isChromium && !needsPlaywrightOnly ? "cdp" : "playwright";
@@ -400,6 +399,7 @@ export async function buildWebRuntime(
         cdpUrl: targetCdpUrl ?? "http://127.0.0.1:9222",
         baseUrl: webUrl,
         engineLabel: engine,
+        recordHar: Boolean(config.artifacts?.har),
         viewport: webDeviceOpts.viewport,
         deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
         mobile: webDeviceOpts.mobile,
@@ -667,6 +667,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
           cdpUrl: bucket.cdpUrl,
           baseUrl: workerWebUrl,
           engineLabel: "cdp",
+          recordHar: Boolean(config.artifacts?.har),
           viewport: webDeviceOpts.viewport,
           deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
           mobile: webDeviceOpts.mobile,
@@ -842,6 +843,7 @@ export async function buildWebRuntimePool(
             cdpUrl: bucket.cdpUrl,
             baseUrl: workerWebUrl,
             engineLabel: "cdp",
+            recordHar: Boolean(config.artifacts?.har),
             viewport: poolWebDeviceOpts.viewport,
             deviceScaleFactor: poolWebDeviceOpts.deviceScaleFactor,
             mobile: poolWebDeviceOpts.mobile,
@@ -1093,9 +1095,13 @@ export async function buildElectronRuntime(
     };
   }
 
-  const { makeElectronDriver } = await import("../drivers/electron.js");
+  // Direct CDP by default (no playwright-core); engine: "playwright" keeps _electron.launch.
+  const makeDriver =
+    electronCfg.engine === "playwright"
+      ? (await import("../drivers/electron.js")).makeElectronDriver
+      : (await import("../drivers/electron-cdp.js")).makeElectronCdpDriver;
   const driver = await Effect.runPromise(
-    makeElectronDriver({
+    makeDriver({
       entry: electronCfg.entry ? resolveFromConfig(electronCfg.entry) : undefined,
       executablePath: electronCfg.executablePath
         ? resolveFromConfig(electronCfg.executablePath)

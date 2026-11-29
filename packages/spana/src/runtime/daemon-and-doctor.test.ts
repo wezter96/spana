@@ -97,6 +97,73 @@ describe("Warm daemon manager & prebuilt WDA xctestrun", () => {
 });
 
 describe("spana doctor web-first checks & matrix", () => {
+  test("electron passes over Direct CDP with an Electron binary and no Playwright", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-doctor-electron-"));
+    const configPath = join(dir, "spana.config.ts");
+    writeFileSync(configPath, `export default { apps: { electron: { entry: "main.js" } } };\n`);
+    const electron = async (found: string | undefined) =>
+      (
+        await collectDoctorReport({
+          configPath,
+          platforms: ["electron"],
+          probes: {
+            checkPlaywright: async () => ({ available: false, hasElectron: false }),
+            findElectron: async () => found,
+          },
+        })
+      ).checks.find((c) => c.name === "electron");
+    try {
+      const ok = await electron("/x/Electron");
+      expect(ok?.status).toBe("ok");
+      expect(ok?.message).toContain("Direct CDP");
+      const missing = await electron(undefined);
+      expect(missing?.status).toBe("fail");
+      expect(missing?.fix).toContain("electron");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("web passes with a Chromium and no Playwright, and names spana install when both are missing", async () => {
+    const web = async (chromium: string | undefined) =>
+      (
+        await collectDoctorReport({
+          platforms: ["web"],
+          probes: {
+            checkPlaywright: async () => ({ available: false, hasElectron: false }),
+            findChromium: async () => chromium,
+          },
+        })
+      ).checks.find((c) => c.name === "web");
+    const ok = await web("/opt/chrome-headless-shell");
+    expect(ok?.status).toBe("ok");
+    expect(ok?.message).toContain("Direct CDP");
+    const missing = await web(undefined);
+    expect(missing?.status).toBe("fail");
+    expect(missing?.fix).toContain("npx spana install headless-shell");
+
+    // A Firefox config still needs Playwright, even with a Chromium on the machine.
+    const dir = mkdtempSync(join(tmpdir(), "spana-doctor-firefox-"));
+    const configPath = join(dir, "spana.config.ts");
+    writeFileSync(configPath, `export default { execution: { web: { browser: "firefox" } } };\n`);
+    try {
+      const firefox = (
+        await collectDoctorReport({
+          configPath,
+          platforms: ["web"],
+          probes: {
+            checkPlaywright: async () => ({ available: false, hasElectron: false }),
+            findChromium: async () => "/opt/chrome-headless-shell",
+          },
+        })
+      ).checks.find((c) => c.name === "web");
+      expect(firefox?.status).toBe("fail");
+      expect(firefox?.fix).toContain("playwright-core");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("detects Wi-Fi-only iPhone, missing iproxy, WebView inspectability, and warm daemon ports", async () => {
     const report = await collectDoctorReport({
       platforms: ["web", "android", "ios", "electron", "electrobun"],
@@ -124,6 +191,7 @@ describe("spana doctor web-first checks & matrix", () => {
         readCapacitorConfig: () =>
           `export default { android: { webContentsDebuggingEnabled: true } };`,
         checkPlaywright: async () => ({ available: true, hasElectron: true }),
+        findChromium: async () => "/opt/chrome",
         probeHttp: async () => true,
         hostOs: "darwin",
         cwd: "/tmp",

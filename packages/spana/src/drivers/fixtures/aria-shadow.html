@@ -1,0 +1,37 @@
+<!doctype html>
+<body>
+  <my-button
+    ><template shadowrootmode="open"
+      ><button aria-labelledby="lbl">
+        <span class="icon"
+          ><svg viewBox="0 0 2 2"><path d="M0 0" /></svg></span
+        ><span id="lbl"><slot></slot></span></button></template
+    >Yes</my-button
+  >
+  <my-filter
+    ><template shadowrootmode="open"
+      ><label for="input"
+        ><span style="position: absolute; clip: rect(0 0 0 0)">Filter sidebar</span></label
+      ><input id="input" placeholder="Filter" /></template
+  ></my-filter>
+  <label for="hiddenlbl" style="display: none">Select the department</label
+  ><select id="hiddenlbl">
+    <option>All</option>
+  </select>
+  <a href="/x"
+    ><figure>
+      <img src="a.png" alt="Alt text" />
+      <figcaption>Caption</figcaption>
+    </figure>
+    <h3>Headline</h3></a
+  >
+  <a href="/y"
+    ><span>Just nu</span><svg aria-hidden="true" style="display: inline-block; width: 4px"></svg
+    ><span>Next</span></a
+  >
+  <a href="/z"><span>CodeCode</span></a>
+  <ul role="none">
+    <li><a href="/m">Menu item</a></li>
+  </ul>
+  <p>zero​width</p>
+</body>

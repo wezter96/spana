@@ -75,7 +75,7 @@ export const TARGET_CHANNEL_MATRIX: Record<Platform, TargetDescriptor> = {
     nativeChannel: null,
     supportsSystemSheets: false,
     notes:
-      "Playwright _electron.launch() or --remote-debugging-port CDP + optional spana-bridge preload",
+      "Direct CDP over --remote-debugging-port (default) or Playwright _electron.launch() + optional spana-bridge preload",
   },
   electrobun: {
     platform: "electrobun",

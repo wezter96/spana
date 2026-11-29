@@ -51,6 +51,10 @@ export interface DoctorProbes {
   listWarmDaemons: () => WarmDaemonRecord[];
   readCapacitorConfig: (cwd: string) => string | null;
   checkPlaywright: () => Promise<{ available: boolean; hasElectron: boolean }>;
+  /** The Chromium a headless Direct CDP launch would spawn, or undefined when none is installed. */
+  findChromium: () => Promise<string | undefined>;
+  /** The Electron binary a Direct CDP Electron launch would start, or undefined. */
+  findElectron: (executablePath?: string) => Promise<string | undefined>;
   probeHttp: (url: string) => Promise<boolean>;
   hostOs: HostOS;
   cwd: string;
@@ -167,6 +171,17 @@ async function buildDefaultProbes(): Promise<DoctorProbes> {
         return { available: false, hasElectron: false };
       }
     },
+    findChromium: async () => {
+      const { resolveDirectCdpExecutable } = await import("../drivers/cdp-browser.js");
+      const exe = await resolveDirectCdpExecutable({ headless: true });
+      return existsSync(exe) ? exe : undefined;
+    },
+    findElectron: async (executablePath) => {
+      if (executablePath)
+        return existsSync(resolve(executablePath)) ? resolve(executablePath) : undefined;
+      const { resolveElectronExecutable } = await import("../drivers/electron-cdp.js");
+      return resolveElectronExecutable(process.cwd());
+    },
     probeHttp: defaultProbeHttp,
     hostOs:
       process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin",
@@ -244,17 +259,46 @@ export async function collectDoctorReport(
   // 3. Per-platform checks
   for (const platform of targetPlatforms) {
     if (platform === "web") {
+      const { resolveWebEngine } = await import("../runtime/local.js");
+      const engine = resolveWebEngine(loadedConfig);
       const pw = await probes.checkPlaywright();
-      if (pw.available) {
-        checks.push({ name: "web", status: "ok", message: "Playwright available" });
-      } else {
+      if (engine === "playwright") {
+        // Firefox, WebKit, wsEndpoint, channel or engine: "playwright" still run on Playwright.
+        checks.push(
+          pw.available
+            ? { name: "web", status: "ok", message: "Playwright available (engine: playwright)" }
+            : {
+                name: "web",
+                status: "fail",
+                message:
+                  "This config uses the Playwright engine, but playwright-core is not installed",
+                fix: 'Run `npm install playwright-core` and `npx playwright install`, or use Chromium on engine "cdp".',
+              },
+        );
+        if (!pw.available) allGood = false;
+      } else if (engine === "lightpanda" || loadedConfig.execution?.web?.cdpUrl) {
         checks.push({
           name: "web",
-          status: "fail",
-          message: "Playwright not installed",
-          fix: "Install playwright-core and browsers (`npx playwright install`).",
+          status: "ok",
+          message: `Direct CDP attaches to ${loadedConfig.execution?.web?.cdpUrl ?? "http://127.0.0.1:9222"}`,
         });
-        allGood = false;
+      } else {
+        const chromium = await probes.findChromium();
+        if (chromium) {
+          checks.push({
+            name: "web",
+            status: "ok",
+            message: `Chromium found (${chromium}) for the Direct CDP engine${pw.available ? "; Playwright available" : ""}`,
+          });
+        } else {
+          checks.push({
+            name: "web",
+            status: "fail",
+            message: "No Chromium found",
+            fix: "Run `npx spana install headless-shell` (or set execution.web.executablePath).",
+          });
+          allGood = false;
+        }
       }
     } else if (platform === "android") {
       const devices = probes.listAndroidDevices().filter((d) => d.state === "device");
@@ -406,7 +450,6 @@ export async function collectDoctorReport(
         });
       }
     } else if (platform === "electron") {
-      const pw = await probes.checkPlaywright();
       const electronCfg = loadedConfig.apps?.electron;
       const hasConfig = Boolean(
         electronCfg?.entry ||
@@ -414,21 +457,49 @@ export async function collectDoctorReport(
         electronCfg?.cdpUrl ||
         electronCfg?.cdpPort,
       );
-      checks.push({
-        name: "electron",
-        status: pw.hasElectron ? (hasConfig ? "ok" : "warn") : "fail",
-        message: !pw.hasElectron
-          ? "Playwright _electron API unavailable"
-          : hasConfig
-            ? `Electron ready (${electronCfg?.cdpUrl ?? electronCfg?.entry ?? electronCfg?.executablePath})`
-            : "Playwright _electron available, but `apps.electron` is not configured in spana.config.ts",
-        fix: !pw.hasElectron
-          ? "Upgrade `playwright-core` to >= 1.49."
-          : hasConfig
+      if (electronCfg?.engine === "playwright") {
+        const pw = await probes.checkPlaywright();
+        checks.push({
+          name: "electron",
+          status: pw.hasElectron ? (hasConfig ? "ok" : "warn") : "fail",
+          message: !pw.hasElectron
+            ? "Playwright _electron API unavailable"
+            : hasConfig
+              ? `Electron ready (${electronCfg?.cdpUrl ?? electronCfg?.entry ?? electronCfg?.executablePath})`
+              : "Playwright _electron available, but `apps.electron` is not configured in spana.config.ts",
+          fix: !pw.hasElectron
+            ? 'Upgrade `playwright-core` to >= 1.49, or remove `engine: "playwright"` to use Direct CDP.'
+            : hasConfig
+              ? undefined
+              : "Add `apps.electron: { entry: './dist/main.js' }` or `{ cdpPort: 9222 }` to spana.config.ts.",
+        });
+        if (!pw.hasElectron) allGood = false;
+      } else {
+        // Direct CDP (default): needs only an Electron binary, or a running app to attach to.
+        const attachOnly = Boolean(
+          electronCfg?.cdpUrl ||
+          (electronCfg?.cdpPort && !electronCfg.entry && !electronCfg.executablePath),
+        );
+        const binary = attachOnly
+          ? undefined
+          : await probes.findElectron(electronCfg?.executablePath);
+        const ready = hasConfig && (attachOnly || Boolean(binary));
+        checks.push({
+          name: "electron",
+          status: ready ? "ok" : hasConfig ? "fail" : "warn",
+          message: ready
+            ? `Electron ready over Direct CDP (${electronCfg?.cdpUrl ?? binary})`
+            : hasConfig
+              ? "No Electron binary found"
+              : "`apps.electron` is not configured in spana.config.ts",
+          fix: ready
             ? undefined
-            : "Add `apps.electron: { entry: './dist/main.js' }` or `{ cdpPort: 9222 }` to spana.config.ts.",
-      });
-      if (!pw.hasElectron) allGood = false;
+            : hasConfig
+              ? "Install the `electron` package in the app folder, or set `apps.electron.executablePath`."
+              : "Add `apps.electron: { entry: './dist/main.js' }` or `{ cdpPort: 9222 }` to spana.config.ts.",
+        });
+        if (hasConfig && !ready) allGood = false;
+      }
     } else if (platform === "electrobun") {
       const ebCfg = loadedConfig.apps?.electrobun ?? {};
       const plan = resolveElectrobunLaunchPlan(ebCfg, probes.hostOs);
