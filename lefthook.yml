@@ -18,4 +18,5 @@ pre-push:
     - name: check-types
       run: CI=1 bun run check-types
     - name: tests
-      run: bun run test
+      # The suite launches browsers: take the shared bench lock like benchmarks and the canary do.
+      run: sh scripts/with-bench-lock.sh bun run test
