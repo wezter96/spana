@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased (0.29.0)
+
+### Where flow time went: the time-sink report
+
+Profiling two real suites flow by flow showed most of their time was the test code's own idle
+waits, not the app or spana: in sokhem's 468 flows, 56% of summed flow time was fixed timers (an
+image-decode race that sat out 5 s on lazy offscreen logos, 500 ms sleeps); in lingo's 138 flows,
+69% was ~120 Node `sleep()` calls. Removing them halved sokhem's run (84 → 46 s at 4 workers;
+18.7 s at 24 workers). Nothing in spana's output showed it.
+
+- **Every run now ends with where the flow time went**, when the suite has at least 1 s of idle
+  time: fixed sleeps, waits that ran to their timeout, slow `app.evaluate` calls, navigation,
+  actions, assertions and the rest, and the 10 most idle flows, each with a one-line fix hint
+  ("replace sleep(500) at tests/mobile.flow.ts:42 (×4) with an expect() on what it waits for").
+- **Fixed sleeps** are Node timers the flow body or `beforeEach` awaits: `setTimeout`,
+  `node:timers/promises` and `Bun.sleep`, counted once when they overlap. Timers under 20 ms,
+  timers cleared before they fire and spana's own timers inside `app` / `expect` calls do not count.
+  The site is the line in the flow file (the caller of a `sleep()` helper, not the helper).
+- **Waits that ran to their timeout**: an `app` / `expect` call that failed with a timeout (and that
+  the flow caught), or `isVisible(sel, { timeout })` that returned `false` after the whole timeout.
+- **Slow evaluate**: an `app.evaluate` of 1 s or more, almost always a wait inside the page.
+- JSON reports get a `timeSinks` field on the run summary, and each `FlowResult.timings` gets
+  `sinks` (the buckets and the idle sites). `buildTimeSinkReport()` / `formatTimeSinkReport()` are
+  exported for custom reporters.
+- Cost: one AsyncLocalStorage lookup per `setTimeout` while flows run and one captured stack per
+  top-level `app` / `expect` call and per tracked sleep. `SPANA_TIME_SINKS=0` turns the tracking and
+  the console section off.
+
+### `app.waitForImages()`
+
+- **New: wait until the page's images have loaded and decoded, skipping `loading="lazy"` images
+  outside the viewport** (and lazy images that are not rendered). The browser loads those only when
+  they are scrolled to, so a wait for them sits out its whole timeout: sokhem's accessibility flows
+  raced `img.decode()` of every incomplete image against a 5 s timer, and two lazy partner logos
+  below the fold made each of 14 flows wait the full 5 s (70 s of 335 s). On a timeout the error
+  names the images still loading. `includeLazy: true` waits for every image. spana had no built-in
+  image wait before (screenshots, `toMatchScreenshot` and accessibility audits do not wait for
+  images), so nothing else changes.
+
+### Docs
+
+- [Write fast flows](https://spana.antonwester.se/guides/fast-flows/) and [Run it the fastest way](https://spana.antonwester.se/getting-started/fastest-path/)
+  have the lab results: worker scaling on a 32-core machine (4 workers 46 s → 24 workers 18.7 s;
+  Playwright's best 43.7 s), the one-browser GPU limit up to 0.28 (~15 cores of SwiftShader) and
+  what to do on 0.28 (`gpu: "disabled"`, WebGL flows in their own project), a data isolation
+  recipe for high worker counts (unique data per flow; Postgres `CREATE DATABASE … TEMPLATE` and a
+  Redis key prefix per flow that writes), what did not help (virtual time, a microVM per flow, GPU
+  rendering), and finding fixed sleeps with the time-sink report.
+
 ## 0.28.0
 
 Released through the client canary. Removes Bolagy's last three `spana-compat` workarounds and

@@ -300,6 +300,13 @@ export {
   type FailureCategory,
 } from "./report/types.js";
 export {
+  buildTimeSinkReport,
+  formatTimeSinkReport,
+  type TimeSinkReport,
+  type TimeSinkFlow,
+} from "./report/time-sinks.js";
+export type { FlowTimings, FlowTimeSinks, IdleSite } from "./core/flow-timing.js";
+export {
   createGitHubPrReporter,
   formatGitHubPrMarkdown,
   type GitHubPrReporterOptions,

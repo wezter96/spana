@@ -55,6 +55,26 @@ it turns off.
 
 In your app, set `window.__SPANA_APP_READY__ = false` at start and `true` when the app is ready (a function that returns a boolean also works), **or** configure `execution.web.readyExpression` in `spana.config.ts` without modifying app source. When defined, Spana waits for it before DOM actions and before `failFastWhenIdle` triggers, instead of acting on a loading screen. See [Debugging](/guides/debugging/).
 
+## Make the suite scale
+
+Measured on a 468-flow web suite on one 32-core machine (details in
+[Write fast flows](/guides/fast-flows/)):
+
+1. **Remove fixed sleeps first.** They were 56% of all flow time; removing them took the suite from
+   84 s to 46 s at 4 workers. The report at the end of every run (since 0.29) lists the most idle
+   flows with the `file:line` to fix. Use `app.waitForImages()` instead of a timed image-decode race.
+2. **Then raise `--workers`.** 0.29 uses half the logical CPUs by default on headless local web
+   runs. The suite went from 46 s at 4 workers to 18.7 s at 24.
+3. **Keep WebGL off the hot path.** On 0.29 the default `gpu` setting composites pages on the CPU,
+   so this is automatic. On 0.28 and older, set `execution.web.gpu: "disabled"` and run the WebGL
+   flows in their own project with `use: { gpu: "swiftshader" }`: otherwise one browser's GPU
+   process caps the whole run at ~15 cores.
+4. **Isolate data before going past ~16 workers**: unique data per flow, and for flows that write,
+   a Postgres `CREATE DATABASE … TEMPLATE` copy plus a Redis key prefix per flow.
+
+Virtual time, a microVM per flow and GPU rendering were measured and made the suite slower or
+flakier.
+
 ## Coding agents: exploring a screen and writing tests
 
 | #   | Use this                                               | Why                                                                                     | Does not apply when                                                                  |

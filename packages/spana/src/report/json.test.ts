@@ -58,3 +58,48 @@ describe("json reporter", () => {
     ]);
   });
 });
+
+describe("json reporter: time sinks (0.29)", () => {
+  test("adds timeSinks to the run summary", () => {
+    const output: string[] = [];
+    const reporter = createJsonReporter(undefined, { write: (line) => output.push(line) });
+    reporter.onRunComplete({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 100,
+      platforms: ["web"],
+      results: [
+        {
+          name: "f",
+          platform: "web",
+          status: "passed",
+          durationMs: 100,
+          timings: {
+            setupMs: 0,
+            hooksMs: 0,
+            bodyMs: 100,
+            artifactsMs: 0,
+            userCodeMs: 60,
+            calls: {},
+            sinks: {
+              sleepMs: 60,
+              timedOutMs: 0,
+              slowEvaluateMs: 0,
+              navigationMs: 40,
+              actionMs: 0,
+              assertionMs: 0,
+              otherMs: 0,
+              sites: [{ kind: "sleep", site: "f.flow.ts:3", delayMs: 60, count: 1, ms: 60 }],
+            },
+          },
+        },
+      ],
+    });
+    const event = JSON.parse(output[0]!);
+    expect(event.timeSinks.sleepMs).toBe(60);
+    expect(event.timeSinks.topFlows[0].hint).toContain("sleep(60) at f.flow.ts:3");
+  });
+});

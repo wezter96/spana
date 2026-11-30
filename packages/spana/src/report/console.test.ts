@@ -289,3 +289,61 @@ describe("console reporter", () => {
     expect(logs.some((line) => line.includes("2/3 passed, 0 failed, 1 skipped (6.2s)"))).toBe(true);
   });
 });
+
+describe("console reporter: time sinks (0.29)", () => {
+  const idleFlow = {
+    name: "mobile menu",
+    platform: "web" as const,
+    status: "passed" as const,
+    durationMs: 3000,
+    timings: {
+      setupMs: 0,
+      hooksMs: 0,
+      bodyMs: 3000,
+      artifactsMs: 0,
+      userCodeMs: 2000,
+      calls: {},
+      sinks: {
+        sleepMs: 2000,
+        timedOutMs: 0,
+        slowEvaluateMs: 0,
+        navigationMs: 500,
+        actionMs: 300,
+        assertionMs: 200,
+        otherMs: 0,
+        sites: [{ kind: "sleep" as const, site: "a.flow.ts:4", delayMs: 500, count: 4, ms: 2000 }],
+      },
+    },
+  };
+  const summary = (results: any[]) => ({
+    total: results.length,
+    passed: results.length,
+    failed: 0,
+    skipped: 0,
+    flaky: 0,
+    durationMs: 3000,
+    platforms: ["web" as const],
+    results,
+  });
+
+  test("prints where flow time went and the most idle flows", () => {
+    const { reporter, logs } = makeReporter();
+    reporter.onRunComplete(summary([idleFlow]));
+    const text = logs.join("\n");
+    expect(text).toContain("--- Where flow time went");
+    expect(text).toContain("replace sleep(500) at a.flow.ts:4 (×4) with an expect()");
+  });
+
+  test("stays quiet when the suite has under 1 s of idle time", () => {
+    const { reporter, logs } = makeReporter();
+    const busy = {
+      ...idleFlow,
+      timings: {
+        ...idleFlow.timings,
+        sinks: { ...idleFlow.timings.sinks, sleepMs: 300, sites: [] },
+      },
+    };
+    reporter.onRunComplete(summary([busy]));
+    expect(logs.join("\n")).not.toContain("Where flow time went");
+  });
+});

@@ -624,6 +624,14 @@ export interface PromiseApp<T extends string = string, R extends string = string
       threshold?: number;
     },
   ): Promise<void>;
+  /**
+   * Wait until the page's images have loaded and decoded (web). Skips `loading="lazy"` images
+   * outside the viewport (and lazy images that are not rendered): the browser loads those only
+   * when they are scrolled to, so waiting for them would sit out the whole timeout. Use it before
+   * an accessibility audit or a screenshot instead of racing `img.decode()` against a timer.
+   * Pass `includeLazy: true` to wait for every image.
+   */
+  waitForImages(opts?: { timeout?: number; includeLazy?: boolean }): Promise<void>;
   /** Wait until WebAssembly module(s) finish instantiating (or `window.__SPANA_WASM_READY__` becomes true). */
   waitForWasmReady(opts?: { minModules?: number; timeout?: number }): Promise<void>;
   /** Read live WASM metrics (modules, linear memory bytes/pages, peak bytes, optional FPS sample, traps, COOP/COEP). */
@@ -670,6 +678,42 @@ export interface PromiseAppOptions<R extends string = string> {
 
 const describeMatcher = (matcher: BrowserRouteMatcher) =>
   typeof matcher === "string" ? matcher : matcher.toString();
+
+/**
+ * In-page: the URLs of images still loading. A `loading="lazy"` image that is not rendered or lies
+ * outside the viewport is skipped (unless `includeLazy`): the browser does not load it until it is
+ * scrolled to, so it would never finish.
+ */
+export function pendingImagesScript(includeLazy: boolean): string {
+  return `(() => {
+    const vw = window.innerWidth, vh = window.innerHeight, out = [];
+    for (const img of Array.from(document.images)) {
+      if (img.complete) continue;
+      if (!${includeLazy} && img.loading === "lazy") {
+        if (img.getClientRects().length === 0) continue;
+        const r = img.getBoundingClientRect();
+        if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) continue;
+      }
+      out.push(img.currentSrc || img.src);
+    }
+    return out;
+  })()`;
+}
+
+function decodeImagesScript(maxMs: number): string {
+  return `(() => {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const imgs = Array.from(document.images).filter((img) => {
+      if (!img.complete || img.naturalWidth === 0) return false;
+      const r = img.getBoundingClientRect();
+      return !(r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw);
+    });
+    return Promise.race([
+      Promise.all(imgs.map((img) => img.decode().catch(() => {}))),
+      new Promise((r) => setTimeout(r, ${Math.round(maxMs)})),
+    ]).then(() => true);
+  })()`;
+}
 
 function formatEvaluateCommand(fn: ((...args: any[]) => unknown) | string): string {
   const raw = typeof fn === "string" ? fn : fn.toString();
@@ -2569,6 +2613,27 @@ export function createPromiseApp<T extends string = string, R extends string = s
         throw new Error(
           `Canvas did not stabilize within ${timeout}ms (quietMs=${quietMs}, maxDiffPixelRatio=${maxDiffPixelRatio})`,
         );
+      }),
+
+    waitForImages: (opts) =>
+      runStep("waitForImages", async () => {
+        const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5000;
+        const deadline = Date.now() + timeout;
+        const script = pendingImagesScript(opts?.includeLazy ?? false);
+        let pending: string[] = [];
+        for (;;) {
+          pending = (await run(driver.evaluate<string[]>(script)).catch(() => [])) ?? [];
+          if (pending.length === 0) break;
+          if (Date.now() >= deadline) {
+            throw new Error(
+              `waitForImages timed out after ${timeout}ms: ${pending.length} image(s) still loading: ${pending.slice(0, 5).join(", ")}`,
+            );
+          }
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        // Loaded images in the viewport: decode them so the next screenshot or audit sees pixels.
+        const left = Math.max(0, deadline - Date.now());
+        await run(driver.evaluate(decodeImagesScript(left))).catch(() => {});
       }),
 
     waitForWasmReady: (opts) =>

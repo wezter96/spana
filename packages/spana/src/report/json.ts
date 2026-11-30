@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { buildTimeSinkReport } from "./time-sinks.js";
 import type { Reporter } from "./types.js";
 
 export interface JsonReporterOptions {
@@ -28,7 +29,12 @@ export function createJsonReporter(outputPath?: string, options?: JsonReporterOp
       }
     },
 
-    onRunComplete(summary) {
+    onRunComplete(rawSummary) {
+      // Where flow time went (0.29): see `TimeSinkReport`.
+      const summary = {
+        ...rawSummary,
+        timeSinks: rawSummary.timeSinks ?? buildTimeSinkReport(rawSummary.results),
+      };
       if (outputPath) {
         mkdirSync(dirname(outputPath), { recursive: true });
         const serializable = {
