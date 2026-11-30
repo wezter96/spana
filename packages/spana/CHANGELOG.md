@@ -17,6 +17,11 @@ Check these when upgrading:
 - **MCP sessions do not leave a warm browser behind** unless the config sets
   `warmBrowser: true`; a stopped session, a closed stdin, SIGTERM and SIGINT close the browser.
   (`spana_run_flow` runs `spana test`, which keeps its own default warm daemon.)
+- **Direct CDP launches Chromium with Playwright's memory flags:**
+  `--disable-component-extensions-with-background-pages`, `--disable-field-trial-config` and
+  Playwright's `--disable-features` list (adds `HttpsUpgrades`, `PaintHolding`,
+  `ThirdPartyStoragePartitioning` and others). A `--disable-features` in your `args` replaces the
+  whole list, as before.
 - **`cdpUrl` now works for `web`.** It attaches to an open browser and drives its current tab in
   the default context, so that browser's logins apply; stopping the session leaves it open.
 
@@ -37,9 +42,15 @@ there is less to read and to write (677 vs 995 output tokens).
 - **stdout carries only JSON-RPC.** Output from `spana_run_flow` used to land on stdout and break
   the client's message stream (Node and Bun); it now goes to stderr.
 
-Cost: on Direct CDP the MCP session used more local memory than 0.29's Playwright launch (536 vs
-430 MiB peak; the same with the sandbox off) and about 0.4 s more CPU per agent run. The cause is
-not isolated yet.
+Second round (same task, 15 interleaved runs each, jarvis-linux): **7.4 s** against 12.5 s for
+0.29.0 and 11.8 s for BrowserOS neo 0.52.1.1, all 15/15.
+
+- **`spana_batch` takes an `observe` step** that adds the screen at that point to the result. The
+  agent opened a result, read it, went back, opened page 2 and its first result in one call:
+  4 model requests instead of 7.
+- **Memory and CPU back at 0.29 levels or lower:** peak 422 MiB (0.29.0: 423), local CPU 1.50 s
+  (0.29.0: 1.82). Before the launch-flag fix (above) Direct CDP ran two component-extension
+  service workers, field-trial features and extra renderers, about 110 MiB more.
 
 ### Projects
 
