@@ -24,6 +24,8 @@ Running tests:
 6. Keep drivers warm: `execution.web.warmBrowser: true` (Chromium) and `execution.warmDaemons.enabled: true` (iOS / Android).
 7. Slowest fallback: a remote Appium server or device cloud (BrowserStack, Sauce Labs), only for devices you do not have locally.
 
+Writing and setting up flows so each run is fast (no UI sign-in per flow, ready signals instead of sleeps, more workers, production test server, Spana's own APIs instead of Playwright ports): [Write fast flows](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/fast-flows.md).
+
 Coding agents exploring an app: use `spana mcp` first (one live session). Fall back to `spana selectors` / `spana hierarchy` (a new session per call), then to `connect()` from `spana-test/agent` for custom scripts. Save the result as a `.flow.ts` file and run it with `spana test`.
 
 ## Start here

@@ -14,6 +14,7 @@ const DOC_FILES = [
   "getting-started/introduction.md",
   "getting-started/quick-start.md",
   "getting-started/fastest-path.md",
+  "guides/fast-flows.md",
   "getting-started/configuration.md",
   "compare.mdx",
   "writing-tests/flows.md",

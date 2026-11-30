@@ -147,6 +147,7 @@ export default defineConfig({
             { label: "Device Setup", slug: "guides/device-setup" },
             { label: "Cloud Providers", slug: "guides/cloud-providers" },
             { label: "Remote Execution", slug: "guides/remote-execution" },
+            { label: "Write fast flows", slug: "guides/fast-flows" },
             { label: "Debugging", slug: "guides/debugging" },
             { label: "CI/CD Integration", slug: "guides/ci-integration" },
             { label: "Fast TypeScript Toolchain", slug: "guides/fast-toolchain" },
