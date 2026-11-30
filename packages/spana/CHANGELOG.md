@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Experimental
+
+- **`freshCacheWarm` for `contextIsolation: "fresh"` (Direct CDP, off by default;
+  `SPANA_FRESH_CACHE_WARM=1`).** While a flow runs, the next fresh context's own HTTP cache is
+  filled with the static assets recent flows on that origin kept loading, from a throwaway
+  background tab whose fetches omit credentials. Only explicitly fresh (`immutable`, `max-age`,
+  `s-maxage`, `Expires`) GET scripts, styles, fonts and images are warmed; never responses with
+  `Set-Cookie`, `private`, `no-store`, `no-cache` or a `Vary` other than `Accept-Encoding`.
+  Cookies, storage, IndexedDB, service workers and CacheStorage stay per flow, and `route()` still
+  sees requests for warmed assets. Off by default because it measured no clear gain: on an idle
+  host fresh is already as fast as hot-cache, and on a loaded one it moves downloads off the
+  critical path without removing them.
+- `scripts/benchmark-fresh-context.ts`: per-flow fresh vs hot-cache profile on a real page
+  (beginFlow, navigation, resources from cache, script time).
+
 ## 0.26.0
 
 Released through the new client canary: the packed candidate ran a fixed subset of four client
