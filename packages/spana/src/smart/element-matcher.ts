@@ -89,10 +89,8 @@ export function matchesSelector(element: Element, selector: Selector): boolean {
   } else if ("accessibilityLabel" in selector) {
     baseMatch = element.accessibilityLabel === selector.accessibilityLabel;
   } else if ("role" in selector) {
-    if (
-      !selector.includeHidden &&
-      (element.attributes?.["aria-hidden"] === "true" || "inert" in (element.attributes ?? {}))
-    ) {
+    // Playwright's role engine hides aria-hidden="true" subtrees but never reads `inert`.
+    if (!selector.includeHidden && element.attributes?.["aria-hidden"] === "true") {
       return false;
     }
     const elRole = (element.attributes?.role ?? element.elementType ?? "").toLowerCase();
@@ -142,14 +140,14 @@ export function matchesSelector(element: Element, selector: Selector): boolean {
   return true;
 }
 
-/** Flatten elements while optionally pruning subtrees hidden from the accessibility tree (`aria-hidden="true"` / `inert`). */
+/** Flatten elements while optionally pruning `aria-hidden="true"` subtrees (Playwright's role engine ignores `inert`). */
 function flattenElementsForSelector(root: Element, skipAriaHiddenSubtrees: boolean): Element[] {
   if (!skipAriaHiddenSubtrees) return flattenElements(root);
   const result: Element[] = [];
   const stack: Element[] = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
-    if (node.attributes?.["aria-hidden"] === "true" || "inert" in (node.attributes ?? {})) {
+    if (node.attributes?.["aria-hidden"] === "true") {
       continue;
     }
     result.push(node);

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (next batch)
+
+### Fixed (Playwright parity, from Bolagy's spana-compat.ts workarounds)
+
+- **`byRole` finds elements inside an `inert` subtree**, as Playwright's `getByRole` does: its role
+  engine hides `display: none`, `visibility`, `aria-hidden="true"` and unslotted shadow children,
+  and never reads `inert`. 0.18 made role selectors skip `inert` subtrees on the belief that
+  Playwright did; flows that worked around it (`includeHidden: true`, a CSS selector) can drop
+  the workaround. `aria-hidden="true"` subtrees are still skipped. Both engines and the hierarchy
+  fallback.
+- **`fill()` no longer hit-tests its target**: like Playwright's `fill`, it needs the element
+  visible, enabled and editable, not hittable, so an input under an autocomplete popover is filled
+  instead of failing with "covered by …". A `[contenteditable]` target is focused, its contents
+  selected and the text inserted (Playwright's path) instead of tapped, so a covered editor is
+  filled too and nothing under the cover is clicked. `tap`/`click` keep the hit test.
+
 ## 0.27.0
 
 Released through the new client canary: the packed candidate ran a fixed subset of four client

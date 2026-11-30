@@ -9,6 +9,7 @@ import {
   buildDomArmTapGuardBySelectorScript,
   buildDomFindElementScript,
   buildDomFocusScript,
+  buildDomSelectEditableContentsScript,
   buildDomSelectOptionScript,
   type DomWaitForMatchOptions,
   type SelectOptionInput,
@@ -2628,9 +2629,26 @@ export function createCoordinator<T extends string = string, R extends string = 
             return;
           }
 
-          // Fallback for contenteditable editors (TipTap/ProseMirror/Lexical) or
-          // stubborn React controlled inputs that rejected/reset synthetic DOM writes:
-          // check if an actionable element is actually present, then tap + SelectAll + Backspace + inputText.
+          // Contenteditable editors (TipTap/ProseMirror/Lexical) need real keyboard input. As in
+          // Playwright: focus, select the contents, insertText — no pointer action, so an editor
+          // under a popover is filled too.
+          const editable = yield* Effect.tryPromise({
+            try: () =>
+              domChannel.evaluate<string>(
+                buildDomSelectEditableContentsScript(selector as Selector),
+              ),
+            catch: () => null,
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
+          if (editable === "selected") {
+            if (text.length > 0) yield* driver.inputText(text);
+            else yield* driver.pressKey("Delete");
+            yield* afterMutation();
+            return;
+          }
+
+          // Fallback for stubborn React controlled inputs that rejected/reset synthetic DOM writes
+          // (and editors the script above could not reach): check if an actionable element is
+          // actually present, then tap + SelectAll + Backspace + inputText.
           const remaining = Math.max(50, timeout - (Date.now() - fillStart));
           const fallbackEl = yield* Effect.result(
             waitForActionElement(
@@ -2670,16 +2688,17 @@ export function createCoordinator<T extends string = string, R extends string = 
             catch: () => null,
           }).pipe(Effect.catch(() => Effect.succeed(null)));
 
-          if (actionDiag?.found && actionDiag.obstructedBy) {
+          if (actionDiag?.found && actionDiag.visible && actionDiag.enabled === false) {
             return yield* new ElementNotFoundError({
-              message: `Element is covered by ${actionDiag.obstructedBy} (not fillable within ${timeout}ms) — selector: ${formatSelector(selector)}`,
+              message: `Element is disabled (not fillable within ${timeout}ms) — selector: ${formatSelector(selector)}`,
               selector,
               timeoutMs: timeout,
             });
           }
-          if (actionDiag?.found && actionDiag.visible && actionDiag.enabled === false) {
+          // Only the tap fallback (a value the DOM write could not keep) needs the target hittable.
+          if (actionDiag?.found && actionDiag.obstructedBy) {
             return yield* new ElementNotFoundError({
-              message: `Element is disabled (not fillable within ${timeout}ms) — selector: ${formatSelector(selector)}`,
+              message: `Element is covered by ${actionDiag.obstructedBy} (not fillable within ${timeout}ms) — selector: ${formatSelector(selector)}`,
               selector,
               timeoutMs: timeout,
             });

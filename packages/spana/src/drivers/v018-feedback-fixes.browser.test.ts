@@ -155,7 +155,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  test("2.34 & 2.35: aria-hidden stays visible (Playwright semantics) while role selectors skip aria-hidden and inert", async () => {
+  test("2.34 & 2.35: aria-hidden stays visible (Playwright semantics) while role selectors skip aria-hidden but not inert", async () => {
     const driver = await Effect.runPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle!.browserWsUrl,
@@ -186,8 +186,9 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       await app.tap({ testID: "bg-btn" });
       bunExpect(await app.evaluate<number>("window.__bgClicked")).toBe(1);
 
-      // 2.34 & 2.35: role selectors skip BOTH aria-hidden="true" AND inert subtrees!
-      bunExpect(await app.count(byRole("button", { name: "Save" }))).toBe(1);
+      // 2.34 & 2.35: role selectors skip aria-hidden="true" subtrees. Like Playwright's getByRole
+      // they do not skip `inert` ones (0.28: Playwright's role engine never reads `inert`).
+      bunExpect(await app.count(byRole("button", { name: "Save" }))).toBe(2);
       await app.tap(byRole("button", { name: "Save" }));
       bunExpect(await app.evaluate<number>("window.__activeClicked")).toBe(1);
       bunExpect(await app.evaluate<number>("window.__bgClicked")).toBe(1);

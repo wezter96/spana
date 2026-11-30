@@ -156,7 +156,11 @@ export interface DomWaitForMatchOptions {
 export interface DomFillOptions {
   /** Max time to wait for an editable actionable target in ms. Default: 5000. */
   timeoutMs?: number;
-  /** Verify center point via deep `elementFromPoint` before filling. Default: true. */
+  /**
+   * Verify center point via deep `elementFromPoint` before filling. Default: false, as in
+   * Playwright: fill needs the target visible, enabled and editable, not hittable, so an input
+   * under an autocomplete popover is still filled. Pointer actions keep the hit test.
+   */
   checkHitTest?: boolean;
   /** Delay in ms before checking that a controlled input didn't remount/reset after fill. Default: 12. Set 0 for synchronous verify. */
   verifyDelayMs?: number;
@@ -768,7 +772,6 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       if (cur.getAttribute) {
         if (cur.getAttribute("aria-hidden") === "true") return true;
       }
-      if (cur.hasAttribute && cur.hasAttribute("inert")) return true;
       if (cur.nodeType === 1 && win && win.getComputedStyle) {
         var cs = win.getComputedStyle(cur);
         if (cs) {
@@ -3110,8 +3113,8 @@ export function buildDomWaitForMatchScript(
 }
 
 /**
- * Atomic 1-round-trip in-page fill script: waits for an editable target to be visible,
- * enabled, in-viewport, and unobstructed, then focuses it, sets the value via the native
+ * Atomic 1-round-trip in-page fill script: waits for an editable target to be visible and
+ * enabled, scrolls it into view (no hit test unless `checkHitTest`), then focuses it, sets the value via the native
  * HTMLInputElement/HTMLTextAreaElement prototype setter (React/Vue/Svelte compatible),
  * and dispatches `input` + `change` events.
  */
@@ -3123,7 +3126,7 @@ export function buildDomFillScript(
   const serializedSel = JSON.stringify(serializeSelectorForDom(selector));
   const serializedVal = JSON.stringify(value);
   const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
-  const checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : true;
+  const checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : false;
   const verifyDelayMs =
     opts.verifyDelayMs !== undefined
       ? Math.max(0, Math.round(opts.verifyDelayMs))
@@ -3936,7 +3939,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
   function fill(sel, val, opts) {
     opts = opts || {};
     var timeoutMs = Math.max(10, Math.round(opts.timeoutMs != null ? opts.timeoutMs : 5000));
-    var checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : true;
+    var checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : false;
     var verifyDelayMs = opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : ${DEFAULT_FILL_VERIFY_MS};
     function writeValue(el) {
       if (el.isContentEditable) return false;
@@ -4165,6 +4168,40 @@ export function buildDomFocusScript(selector: Selector): string {
     var el = hits[hits.length - 1].el;
     if (typeof el.focus === "function") { el.focus(); return true; }
     return false;
+  })(${serializedSel})`;
+}
+
+/**
+ * Playwright's fill for a `[contenteditable]` target: no pointer action and no hit test. The last
+ * visible, enabled match is scrolled into view, focused and its contents selected, so the caller's
+ * insertText replaces them. Returns "selected", "not-editable" (an input or other element: use the
+ * caller's other paths) or "none" (no visible, enabled match yet).
+ */
+export function buildDomSelectEditableContentsScript(selector: Selector): string {
+  const serializedSel = JSON.stringify(serializeSelectorForDom(selector));
+  return `(function(sel) {
+    ${SHARED_DOM_TRAVERSAL_HELPERS}
+    if (!isAppReady()) return "none";
+    var hits = findAcrossRoots(sel, "strict");
+    for (var i = hits.length - 1; i >= 0; i--) {
+      var h = hits[i];
+      var m = toMatch(h);
+      if (!m.visible || !m.enabled) continue;
+      var el = h.el;
+      if (!el.isContentEditable) return "not-editable";
+      if (!isFullyInViewport(h)) ensureInViewport(h);
+      if (typeof el.focus === "function") { try { el.focus(); } catch (e) {} }
+      var doc = el.ownerDocument || document;
+      var win = doc.defaultView || window;
+      var range = doc.createRange();
+      range.selectNodeContents(el);
+      var selection = win.getSelection();
+      if (!selection) return "not-editable";
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return "selected";
+    }
+    return "none";
   })(${serializedSel})`;
 }
 
