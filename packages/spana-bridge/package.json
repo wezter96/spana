@@ -35,7 +35,7 @@
   "scripts": {
     "build": "bun build src/index.ts src/capacitor.ts src/electron.ts src/protocol.ts src/wasm.ts --outdir dist --format esm --target browser --sourcemap && tsc --declaration --emitDeclarationOnly --outDir dist --noEmit false --rootDir src",
     "test": "bun test",
-    "check-types": "tsc --noEmit"
+    "check-types": "effect-tsgo tsrs --noEmit --fast"
   },
   "devDependencies": {
     "@types/bun": "^1.2.0",

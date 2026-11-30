@@ -8,7 +8,7 @@
     "./native": "./src/native.ts"
   },
   "scripts": {
-    "check-types": "tsc --noEmit"
+    "check-types": "effect-tsgo tsrs --noEmit --fast"
   },
   "dependencies": {
     "@t3-oss/env-core": "^0.13.1",

@@ -58,7 +58,7 @@
     "test": "bun test",
     "test:e2e:framework-app": "bun run build && bun ./dist/cli.js test --config ./spana.config.ts",
     "test:watch": "bun test --watch",
-    "check-types": "tsc --noEmit",
+    "check-types": "effect-tsgo tsrs --noEmit --fast",
     "embed-studio": "bun scripts/embed-studio.ts",
     "postbuild": "bun scripts/vendor-effect-types.ts && bun scripts/embed-studio.ts"
   },
