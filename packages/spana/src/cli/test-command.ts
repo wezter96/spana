@@ -1260,6 +1260,107 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       }
     }
     const teardownProjectNames = new Set(plan.teardowns.map((t) => t.name));
+    const isDependencyOrTeardownProject = (project: import("../core/projects.js").ProjectConfig) =>
+      teardownProjectNames.has(project.name) ||
+      (dependencyProjectNames.has(project.name) &&
+        !(requestedProjectSet.size > 0 && requestedProjectSet.has(project.name)));
+    // Each project's flows are discovered once: the `--shard` plan below and the run share them.
+    const projectDiscoveries = new Map<
+      string,
+      Promise<
+        | { ok: false; success: boolean }
+        | { ok: true; matched: import("../api/flow.js").FlowDefinition[] }
+      >
+    >();
+    const discoverProjectFlows = (
+      project: import("../core/projects.js").ProjectConfig,
+      projFlowDirs: string[],
+      projPlatforms: Platform[],
+    ) => {
+      const cached = projectDiscoveries.get(project.name);
+      if (cached) return cached;
+      const isDependencyOrTeardown = isDependencyOrTeardownProject(project);
+      const pending = (async () => {
+        const discovered = await discoverAndFilterFlows({
+          flowDir: projFlowDirs[0]!,
+          flowDirs: projFlowDirs,
+          cwd: opts.cwd ? resolve(opts.cwd) : process.cwd(),
+          configPath,
+          tags: isDependencyOrTeardown ? project.tags : (opts.tags ?? project.tags),
+          grep: isDependencyOrTeardown ? project.grep : (opts.grep ?? project.grep),
+          grepInvert: isDependencyOrTeardown ? undefined : opts.grepInvert,
+          passWithNoTests: opts.passWithNoTests ?? true,
+          platforms: projPlatforms,
+          outputDir: config.artifacts?.outputDir ?? resolveFromConfig("./spana-output"),
+        });
+        if (!discovered.ok) return { ok: false as const, success: discovered.success };
+        return {
+          ok: true as const,
+          matched: filterFlowsForProject(discovered.selectedFlows, project),
+        };
+      })();
+      projectDiscoveries.set(project.name, pending);
+      return pending;
+    };
+    const projectFlowDirs = (project: import("../core/projects.js").ProjectConfig) => {
+      const cliWorkDir = opts.cwd ? resolve(opts.cwd) : process.cwd();
+      return !isDependencyOrTeardownProject(project) && rawCliFlowPaths.length > 0
+        ? rawCliFlowPaths.map((p) => resolve(cliWorkDir, p))
+        : [resolveFromConfig(project.flowDir ?? config.flowDir ?? "./flows")];
+    };
+    const projectPlatforms = (project: import("../core/projects.js").ProjectConfig): Platform[] =>
+      opts.platforms.length > 0
+        ? opts.platforms
+        : project.platform
+          ? [project.platform]
+          : config.platforms && config.platforms.length > 0
+            ? config.platforms
+            : ["web"];
+
+    // `--shard i/N` partitions the flows of every selected project together, each flow on exactly
+    // one shard (it used to be ignored here, so every shard ran every flow). Setup projects the
+    // selected ones depend on, and teardown projects, run in full on every shard that has flows.
+    let shardFlowSet: Set<import("../api/flow.js").FlowDefinition> | undefined;
+    if (opts.shard && opts.shard.total > 1) {
+      const shardItems: import("../api/flow.js").FlowDefinition[] = [];
+      for (const project of plan.waves.flat()) {
+        if (isDependencyOrTeardownProject(project)) continue;
+        const discovered = await discoverProjectFlows(
+          project,
+          projectFlowDirs(project),
+          projectPlatforms(project),
+        );
+        if (discovered.ok) shardItems.push(...discovered.matched);
+      }
+      const resolvedShardTimings = opts.timingsFile
+        ? resolve(opts.cwd ? resolve(opts.cwd) : process.cwd(), opts.timingsFile)
+        : undefined;
+      const selection = await selectShardFlows(shardItems, opts.shard, {
+        getName: (f) => f.name,
+        timingsFile: resolvedShardTimings,
+      });
+      shardFlowSet = new Set(selection.selected);
+      console.log(
+        `Running shard ${opts.shard.current}/${opts.shard.total} (${selection.selected.length}/${shardItems.length} flow(s) across projects, shard plan ${selection.planId}${selection.hintsSource === "timings-file" ? " from timings file" : ""})...` +
+          "\nEvery shard of this run must print the same shard plan id; if they differ, flows were skipped or run twice.",
+      );
+      if (selection.selected.length === 0) {
+        console.log(`No flows assigned to shard ${opts.shard.current}/${opts.shard.total}.`);
+        await webServers.stopAll();
+        return {
+          success: true,
+          watchRoots: [],
+          summary: emptyTestCommandResult(true, Date.now() - runStartedAt),
+        };
+      }
+    }
+    const applyProjectShard = (
+      project: import("../core/projects.js").ProjectConfig,
+      matched: import("../api/flow.js").FlowDefinition[],
+    ) =>
+      shardFlowSet && !isDependencyOrTeardownProject(project)
+        ? matched.filter((f) => shardFlowSet!.has(f))
+        : matched;
     try {
       const executeProject = async (
         project: import("../core/projects.js").ProjectConfig,
@@ -1277,7 +1378,6 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           !isDependencyOrTeardown && rawCliFlowPaths.length > 0
             ? rawCliFlowPaths.map((p) => resolve(cliWorkDir, p))
             : [resolveFromConfig(project.flowDir ?? config.flowDir ?? "./flows")];
-        const projFlowDir = projFlowDirs[0]!;
         const projPlatforms: Platform[] =
           opts.platforms.length > 0
             ? opts.platforms
@@ -1287,23 +1387,9 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                 ? config.platforms
                 : ["web"];
         for (const p of projPlatforms) allProjectPlatforms.add(p);
-        const effectiveTags = isDependencyOrTeardown ? project.tags : (opts.tags ?? project.tags);
-        const effectiveGrep = isDependencyOrTeardown ? project.grep : (opts.grep ?? project.grep);
-        const effectiveGrepInvert = isDependencyOrTeardown ? undefined : opts.grepInvert;
-        const discovered = await discoverAndFilterFlows({
-          flowDir: projFlowDir,
-          flowDirs: projFlowDirs,
-          cwd: cliWorkDir,
-          configPath,
-          tags: effectiveTags,
-          grep: effectiveGrep,
-          grepInvert: effectiveGrepInvert,
-          passWithNoTests: opts.passWithNoTests ?? true,
-          platforms: projPlatforms,
-          outputDir: config.artifacts?.outputDir ?? resolveFromConfig("./spana-output"),
-        });
+        const discovered = await discoverProjectFlows(project, projFlowDirs, projPlatforms);
         if (!discovered.ok) return discovered.success;
-        const matched = filterFlowsForProject(discovered.selectedFlows, project);
+        const matched = applyProjectShard(project, discovered.matched);
         if (matched.length === 0) {
           console.log(`[project:${project.name}] No matching flows, skipping.`);
           return true;
@@ -1611,7 +1697,6 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             !isDependencyOrTeardown && rawCliFlowPaths.length > 0
               ? rawCliFlowPaths.map((p) => resolve(cliWorkDir, p))
               : [resolveFromConfig(project.flowDir ?? config.flowDir ?? "./flows")];
-          const projFlowDir = projFlowDirs[0]!;
           const projPlatforms: Platform[] =
             opts.platforms.length > 0
               ? opts.platforms
@@ -1667,26 +1752,12 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             continue;
           }
 
-          const effectiveTags = isDependencyOrTeardown ? project.tags : (opts.tags ?? project.tags);
-          const effectiveGrep = isDependencyOrTeardown ? project.grep : (opts.grep ?? project.grep);
-          const effectiveGrepInvert = isDependencyOrTeardown ? undefined : opts.grepInvert;
-          const discovered = await discoverAndFilterFlows({
-            flowDir: projFlowDir,
-            flowDirs: projFlowDirs,
-            cwd: cliWorkDir,
-            configPath,
-            tags: effectiveTags,
-            grep: effectiveGrep,
-            grepInvert: effectiveGrepInvert,
-            passWithNoTests: opts.passWithNoTests ?? true,
-            platforms: projPlatforms,
-            outputDir: config.artifacts?.outputDir ?? resolveFromConfig("./spana-output"),
-          });
+          const discovered = await discoverProjectFlows(project, projFlowDirs, projPlatforms);
           if (!discovered.ok) {
             if (!discovered.success) discoveryPassed = false;
             continue;
           }
-          const matched = filterFlowsForProject(discovered.selectedFlows, project);
+          const matched = applyProjectShard(project, discovered.matched);
           if (matched.length === 0) {
             console.log(`[project:${project.name}] No matching flows, skipping.`);
             continue;

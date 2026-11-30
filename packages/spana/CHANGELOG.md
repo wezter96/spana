@@ -88,6 +88,10 @@ image-decode race that sat out 5 s on lazy offscreen logos, 500 ms sleeps); in l
   another on one machine (or with a per-shard CI cache) computed different partitions, so flows
   landed on no shard or on two and the totals came out short with no message. See "Behaviour
   changes".
+- **`--shard i/N` was ignored in configs with `projects`** (including `--project <name>`): every
+  shard ran every flow. Shards now partition the flows of all selected projects together, each flow
+  on exactly one shard, and print the shard plan id. Setup (`dependencies`) and teardown projects
+  run in full on every shard that has flows. Found on lingo (`--project chromium`).
 - **A run never reports fewer flows than it ran.** An exception from the flow engine or a reporter
   fails that flow instead of killing the worker; `bail` inside a serial group reports the rest as
   skipped; a worker process that dies fails the flows it claimed with its exit reason; and any flow
