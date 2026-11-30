@@ -62,7 +62,8 @@ waits that the test can control.
 
 - Do not put a tap inside `toPass` or a retry loop. If the first tap worked but the check was early,
   the retry taps again. One client's wizard skipped a step this way. Tap once, then wait for the
-  result with `expect`.
+  result with `expect`. Since 0.29 Spana prints a warning when `tap`, `doubleTap`, `longPress` or
+  `mouse.click` runs inside `expect(fn).toPass()`.
 - After a tap that opens or saves something, wait for the result the user would see (the dialog,
   the saved item, the new URL) before the next step.
 
@@ -78,12 +79,36 @@ waits that the test can control.
 
 ## 7. Turn off what you do not test
 
-| Option                                                     | Use it when                                                |
-| ---------------------------------------------------------- | ---------------------------------------------------------- |
-| `execution.web.instantAnimations: true`                    | You do not test animations.                                |
-| `execution.web.blockResources: ["image", "font", "media"]` | You do not test images, fonts, media or screenshots.       |
-| `defaults.actionStableFrames: 0`                           | Your UI does not slide elements into place before a click. |
-| `defaults.fillVerifyMs: 0`                                 | Your inputs do not re-mount right after typing.            |
+| Option                                                     | Use it when                                                                               |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `execution.web.instantAnimations: true`                    | You do not test animations. The most useful option of this table.                         |
+| `execution.web.blockResources: ["image", "font", "media"]` | No flow checks images, fonts, media or screenshots, and the assets are large or uncached. |
+| `defaults.actionStableFrames: 0`                           | Your UI does not slide elements into place before a click.                                |
+| `defaults.fillVerifyMs: 0`                                 | Your inputs do not re-mount right after typing.                                           |
+
+Real numbers, from a 424-flow, 7-app suite on 16-core CI runners (8 shards × 4 workers, Spana 0.28,
+one option at a time against the same suite with none):
+
+| Option                                                               | Effect per test             |
+| -------------------------------------------------------------------- | --------------------------- |
+| `instantAnimations: true`                                            | 6% faster                   |
+| `failFastWhenIdle: true`, `actionStableFrames: 0`, `fillVerifyMs: 0` | No measurable change        |
+| `blockResources`                                                     | 6% slower (0.28; see below) |
+
+So: turn on `instantAnimations` first. `failFastWhenIdle`, `actionStableFrames: 0` and
+`fillVerifyMs: 0` only save time on failing waits, animated layouts and re-mounting inputs; a
+suite that is green and static gains nothing from them (`failFastWhenIdle` is still worth having
+for fast failures while you write flows). `blockResources` is only for suites that never check
+images or fonts, and pays off only when those downloads are a real part of page load: with the
+default `"hot-cache"` isolation most assets come from the HTTP cache anyway.
+
+Since 0.29, `blockResources` blocks in Chromium's network stack (`Network.setBlockedURLs`) on
+both engines, so requests that are not blocked are never held up. Before 0.29 the Playwright
+engine used a route handler: it paused **every** request for a round trip to the test process
+and, because Playwright turns the HTTP cache off while a route is set, downloaded cacheable
+scripts again on every page. On a page with 150 images, 6 fonts and 150 API calls (median of 3 ×
+40 loads, warm cache) the Playwright engine went from 75 ms to 41 ms per load with blocking on;
+Direct CDP already blocked this way (25 ms → 23 ms).
 
 ## 8. Use Spana's own APIs, not ports of Playwright helpers
 
