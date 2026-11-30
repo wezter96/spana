@@ -907,6 +907,14 @@ defaults?: {
 | `tapMode`             | `"native"`                                   | When a DOM channel finds the element: `"native"` real touch, or `"dom"` fast synthetic click                                                                                                                                                                                        |
 | `failFastWhenIdle`    | `false`                                      | On web, fail element waits early when the page is idle and fully loaded, instead of waiting the full `waitTimeout`                                                                                                                                                                  |
 
+:::caution[Upgrading to 0.29: web runs are parallel by default]
+Before 0.29 a run without `--workers` or `defaults.workers` ran one flow at a time. Since 0.29 a
+headless web-only run uses half the logical CPUs, on CI machines too. If your flows share state
+that one changes and another reads (one test account, the same database rows, server-side
+settings), set `defaults: { workers: 1 }` or give each flow its own data. Also new in 0.29:
+`gpu: "auto"` is `"swiftshader"` in headless runs (set `"disabled"` for the old behaviour).
+:::
+
 ## `artifacts`
 
 Controls screenshot and hierarchy capture on test completion.

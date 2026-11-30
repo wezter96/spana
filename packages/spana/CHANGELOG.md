@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
+
+Released through the client canary. Faster parallel web runs (Chrome's GPU process no longer
+composites in software), a report of where flow time went, and fixes from a large real-world
+suite: shards no longer drop or duplicate flows, and a lost browser no longer hangs the run.
 
 ### Behaviour changes
 
