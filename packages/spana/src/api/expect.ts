@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { runInRetryScope } from "./retry-scope.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve as resolvePath } from "node:path";
 import { Effect } from "effect";
@@ -837,7 +838,11 @@ export function createPromiseExpect<T extends string = string, R extends string 
     return {
       toPass: (opts?: RetryAssertionOptions) =>
         recordStep("expect.toPass", () =>
-          retryAssertion(selectorOrFn, resolveRetryTimeout(opts?.timeout), opts?.intervals),
+          retryAssertion(
+            () => runInRetryScope("expect(fn).toPass()", () => selectorOrFn()),
+            resolveRetryTimeout(opts?.timeout),
+            opts?.intervals,
+          ),
         ),
     };
   }) as PromiseExpectFn<T>;
