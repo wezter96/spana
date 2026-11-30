@@ -5,15 +5,19 @@ description: How to make a Spana suite run as fast as possible, with the lessons
 
 [Run it the fastest way](/getting-started/fastest-path/) tells you which run mode to pick. This page
 tells you how to write and set up your flows so that each run is fast and stable. It comes from
-moving five real Playwright suites (500+ flows) to Spana 0.15–0.28.
+moving five real Playwright suites (500+ flows) to Spana 0.15–0.29, and from profiling two of them
+flow by flow.
 
-In a large suite, most of the time is your app: page loads, the server, the database and waiting
-for the page to be ready. Spana makes the test side fast. The items below remove the app-side
-waits that the test can control.
+In the suites we profiled, most flow time was **not** the app and not Spana: it was the test code
+waiting on fixed timers. In a 468-flow suite, 56% of all flow time was sleeps and waits that always
+ran to their timeout; in a 138-flow suite, 69% was `sleep()` calls in the flows. Removing them
+halved the first suite's run time. Spana 0.29 prints these waits at the end of every run (see
+[section 4](#4-wait-for-the-right-signal-never-for-time)). The items below remove the waits the
+test can control.
 
 ## 1. Use the defaults, and the current version
 
-- Use **Spana 0.28.0 or newer**. Skip 0.26.0 (`expect.not.toHaveURL` / `expect.not.toHaveTitle`
+- Use **Spana 0.29.0 or newer**. Skip 0.26.0 (`expect.not.toHaveURL` / `expect.not.toHaveTitle`
   fail in every flow).
 - Keep `execution.web.contextIsolation` at its default, `"hot-cache"`. Each flow still gets
   clean cookies, storage, IndexedDB, service workers and permissions, but the browser keeps its
@@ -25,15 +29,83 @@ waits that the test can control.
 
 ## 2. Run more workers
 
-- Start with `--workers 4` (or `defaults.workers`), then try 8 and more. A Spana worker costs less
-  than a Playwright worker, because workers share browser processes.
-- The limit is usually your app server or database, not Spana. Watch the server's CPU while you
-  raise the count.
-- Flows that run at the same time must not use the same data. Give each flow its own user, project
-  or record (for example a unique name per flow). A suite that shares one database row between
-  flows can only run with 1 worker.
+- Since 0.29, a headless, local, web-only run without `--workers` or `defaults.workers` uses half
+  the logical CPUs. Try more: on a 32-core machine a 468-flow suite kept getting faster up to 24
+  workers (table below). A Spana worker costs less than a Playwright worker, because up to 16
+  workers share one browser process (`execution.web.maxContextsPerBrowser`, 16 on Direct CDP
+  since 0.29).
+- After the fixed sleeps are gone (section 4), the limit is usually your app server, its database
+  or the machine's CPU, not Spana. Watch them while you raise the count. In the suite below the API,
+  SSR server and Postgres together never used more than ~3 cores, even at 48 workers.
+- Flows that run at the same time must not use the same data (see
+  [section 2b](#2b-isolate-data-for-high-worker-counts)). A suite that shares one database row
+  between flows can only run with 1 worker.
 - In CI, split the suite over machines with `--shard i/N` and pass `--timings <path>` so each shard
   gets the same amount of work.
+
+Measured on sokhem's suite (497 flows, 468 run, 5 projects, hot-cache, Direct CDP) on one 32-core
+machine with its API, SSR server, Postgres and Redis on the same machine. Median of 3, after
+removing its fixed sleeps:
+
+| Workers | Wall time  | Note                                                        |
+| ------- | ---------- | ----------------------------------------------------------- |
+| 4       | 46 s       | Was 84 s with the fixed sleeps.                             |
+| 24      | **18.7 s** | `gpu: "disabled"`. Was 38 s with the sleeps and 0.28's GPU. |
+| 16 (PW) | 43.7 s     | Playwright's best, same machine, before the sleep fixes     |
+
+### One browser, and the GPU setting
+
+All workers of a run share one browser up to `maxContextsPerBrowser`, so they share **one Chrome GPU
+process**. Up to 0.28, `gpu: "swiftshader"` made that process composite every frame in software,
+and it stopped at about **15 cores**: the 468-flow suite stopped scaling at ~16 workers (38 s) while
+half the machine was idle.
+
+- **0.29 and newer:** nothing to do. `gpu: "swiftshader"` (and `"auto"`, which is `"swiftshader"`
+  headless) keeps WebGL on SwiftShader but composites pages on the CPU, so a page without a WebGL
+  canvas costs what `gpu: "disabled"` costs. On the same suite (before the sleep fixes) 24 workers
+  took 21 s with every WebGL map flow passing.
+- **0.28 and older:** set `execution.web.gpu: "disabled"` for the suite and move the flows that need
+  WebGL (maps, canvas 3D) into their own project that keeps SwiftShader:
+
+```ts
+projects: [
+  { name: "web", testIgnore: ["**/maps/**"], use: { gpu: "disabled" } },
+  { name: "webgl", testMatch: ["**/maps/**"], use: { gpu: "swiftshader" } },
+],
+```
+
+Splitting the workers over more browsers (`maxContextsPerBrowser: 4`) does not fix it: each browser
+gets its own GPU process, and the software rendering then fills the whole machine (38 → 33 s).
+
+## 2b. Isolate data for high worker counts
+
+At 16+ workers, flows that only "usually" don't overlap start to collide. In the 468-flow suite, a
+flow that published a temporary listing and a flow that opened "the first card" on the listings
+page failed together about once per run at 24 workers: the first card was the other flow's listing,
+deleted under it.
+
+- **Give each flow its own data.** Create the rows a flow changes inside that flow, with unique
+  names (`workerIndex`, a random suffix). Open seeded records by a fixed id or name, never by
+  position ("the first card", "the newest item").
+- **Flows that write: a database per flow.** Postgres copies a seeded template database in
+  ~100–300 ms for ~80 MB:
+
+  ```sql
+  -- once, after seeding
+  ALTER DATABASE app_seed WITH IS_TEMPLATE true;
+  -- per writing flow (no one may be connected to app_seed while it is copied)
+  CREATE DATABASE app_flow_17 TEMPLATE app_seed;
+  -- after the flow
+  DROP DATABASE app_flow_17;
+  ```
+
+  Point the app at that database for the flow's requests (for example a test-only header or cookie
+  that the API reads to pick the connection), and give the flow's Redis keys a prefix in the same
+  way (`flow17:session:…`). Flows that only read can share the seeded database.
+
+- **Keep load-sensitive waits honest.** At high worker counts the CPU is busy and a 5 s cap on an
+  autocomplete or dialog animation starts to fail. Wait for the condition (`expect(...)`), not for
+  a fixed time with a fixed cap.
 
 ## 3. Do not sign in through the UI in every flow
 
@@ -43,8 +115,36 @@ waits that the test can control.
 
 ## 4. Wait for the right signal, never for time
 
-- Never use fixed sleeps (`waitForTimeout`, `setTimeout` in a flow). They are always too long or
-  too short. The `@interfere/landmines` lint rule `no-fixed-sleep` finds them.
+- Never use fixed sleeps (`sleep(500)`, `setTimeout` in a flow). They are always too long or too
+  short, and in real suites they are most of the run time. The `@interfere/landmines` lint rule
+  `no-fixed-sleep` finds them.
+- **Find them with the time-sink report.** Since 0.29, every run ends with where the flow time
+  went, when there is at least 1 s of idle time. For example:
+
+  ```text
+  --- Where flow time went (Σ 335.0s across flows) ---
+    idle 187.2s (56%): fixed sleeps 71.0s, waits that hit their timeout 5.0s, slow evaluate 111.2s · navigation 41.8s (12%) · actions 30.1s (9%) · assertions 52.5s (16%) · other 23.4s (7%)
+    Most idle flows:
+      5.4s idle  A11y WCAG: Inbox [web]
+            → app.evaluate at tests/accessibility.flow.ts:65 took 5.4s: a wait inside the page? For images use app.waitForImages() (skips lazy offscreen ones), else wait on a condition
+      2.0s idle  Mobile menu opens [web]
+            → replace sleep(500) at tests/mobile.flow.ts:42 (×4) with an expect() on what it waits for
+  ```
+
+  - **Fixed sleeps** are Node timers your flow (or `beforeEach`) awaits: `setTimeout`,
+    `node:timers/promises` and `Bun.sleep`. A timer shorter than 20 ms or one that is cleared
+    before it fires does not count.
+  - **Waits that hit their timeout** are `app` / `expect` calls that failed with a timeout and that
+    the flow caught (`.catch(() => {})`), and `isVisible(sel, { timeout })` calls that returned
+    `false` after the whole timeout.
+  - **Slow evaluate** is an `app.evaluate` of 1 s or more: almost always a wait inside the page.
+  - The JSON reporter writes the same numbers as `timeSinks`, and each flow's
+    `timings.sinks` has its sites. `SPANA_TIME_SINKS=0` turns the report and the timer tracking off.
+
+- **Waiting for images:** use `app.waitForImages()`, not a race of `img.decode()` against a timer.
+  It skips `loading="lazy"` images outside the viewport, which the browser loads only when they
+  are scrolled to. One suite's accessibility flows each sat out a 5 s timer for two lazy partner
+  logos below the fold; that was 70 s of its 335 s.
 - Tell Spana when your app is ready: set `window.__SPANA_APP_READY__` in the app, or set
   `execution.web.readyExpression` in `spana.config.ts`. Spana then waits for it before each
   action.
@@ -138,6 +238,25 @@ each platform.
   reason.
 - For a slow or stuck step, `SPANA_CDP_LOG=<file>` writes every browser message to a file.
 
+## What did not help
+
+Measured on the same suites, so you do not have to:
+
+- **Virtual time** (Chrome's `Emulation.setVirtualTimePolicy`, timers ×20): −2% on the 138-flow
+  suite, inside run-to-run noise, and it broke 1–3 flows per run (view transitions, polling,
+  rAF-vs-timer logic). The waits were Node `sleep()` calls in the test, which page virtual time
+  cannot touch. Use `app.clock` when a flow needs to move the page's clock.
+- **A microVM per flow** (Firecracker snapshot restored per flow, with its own database, API and
+  browser): the restore takes ~5 ms, but a flow inside the VM runs 1.5–3× slower and starts cold.
+  It was 1.7–4.6× slower than the normal setup at the same worker count. It buys isolation, not
+  speed; a template database per writing flow (section 2b) isolates the data that races at host
+  speed.
+- **GPU rendering for every page** (`gpu: "swiftshader"` before 0.29, see section 2): it made Chrome's
+  GPU process the bottleneck. More browsers (`maxContextsPerBrowser: 4`) only moved the bottleneck
+  to the whole machine.
+- **API replicas or database tuning**: at 48 workers the API's main thread was at 13%, SSR at 47%,
+  Postgres at 0.4 cores.
+
 ## What to expect
 
 Measured on the client suites above (median of 3, same machine, against the same suite on
@@ -146,6 +265,8 @@ Playwright):
 | Suite                                              | Spana vs Playwright          |
 | -------------------------------------------------- | ---------------------------- |
 | Large app suite, 468 flows, 4 workers, `hot-cache` | 1.2×                         |
+| Same suite, each at its best worker count          | 1.1× (38 s vs 44 s)          |
+| Same, Spana with `gpu: "disabled"`                 | 2.2× (~20 s vs 44 s)         |
 | Same suite, small smoke set                        | 1.6×                         |
 | Studio app, 24 flows                               | 1.75× (1.9× after the build) |
 | Agent IDE app, 15 flows                            | 5.3×                         |
@@ -153,4 +274,4 @@ Playwright):
 
 The gain is largest where Playwright spends time on browser start-up, actionability checks and
 cold caches, and smallest where the app itself is slow. If your gain is small, look for the
-app-side waits in sections 3–6.
+app-side waits in sections 3–6, and at the time-sink report at the end of the run.

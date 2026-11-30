@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { FlowTimer } from "./flow-timing.js";
 
+// Imported after flow-timing has run, as spana imports flow files: Bun binds a builtin's named
+// export when the importing module is linked, so a static import here would see the unpatched one.
+const { setTimeout: sleepP } = await import("node:timers/promises");
+
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("FlowTimer", () => {
@@ -70,5 +74,125 @@ describe("FlowTimer", () => {
     });
     const wrapped = timer.instrument(fn, "expect") as unknown as { not: unknown };
     expect(wrapped.not).toBe(not);
+  });
+});
+
+describe("FlowTimer time sinks (0.29)", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  test("Node timers the flow awaits count as fixed sleeps, with the flow's call site", async () => {
+    const timer = new FlowTimer({ sourcePath: import.meta.path });
+    const app = timer.instrument({ tap: () => tick(5) }, "app");
+    await timer.phase("bodyMs", () =>
+      timer.userCode(async () => {
+        await app.tap();
+        await sleep(60);
+        await sleep(60); // a second sleep: a second site
+        await new Promise((r) => setTimeout(r, 5)); // under the threshold: a yield, not a sleep
+      }),
+    );
+    const sinks = timer.snapshot().sinks!;
+    expect(sinks.sleepMs).toBeGreaterThanOrEqual(110);
+    expect(sinks.sleepMs).toBeLessThan(200);
+    const site = sinks.sites.find((s) => s.kind === "sleep")!;
+    expect(site.site).toMatch(/flow-timing\.test\.ts:\d+$/);
+    expect(site.delayMs).toBe(60);
+    expect(sinks.sites.filter((s) => s.kind === "sleep").reduce((n, s) => n + s.count, 0)).toBe(2);
+  });
+
+  test("node:timers/promises sleeps count too; timers inside app calls and cleared timers do not", async () => {
+    const timer = new FlowTimer({ sourcePath: import.meta.path });
+    const app = timer.instrument({ slow: () => sleep(80) }, "app");
+    await timer.phase("bodyMs", () =>
+      timer.userCode(async () => {
+        await app.slow(); // spana's own wait: not a fixed sleep of the flow
+        clearTimeout(setTimeout(() => {}, 500)); // never fires
+        await sleepP(50);
+      }),
+    );
+    const sinks = timer.snapshot().sinks!;
+    expect(sinks.sleepMs).toBeGreaterThanOrEqual(45);
+    expect(sinks.sleepMs).toBeLessThan(75);
+    // Counted once, although Bun's timers/promises sleep calls the global setTimeout inside.
+    const sleeps = sinks.sites.filter((x) => x.kind === "sleep");
+    expect(sleeps.map((x) => [x.delayMs, x.count])).toEqual([[50, 1]]);
+  });
+
+  test("calls that run to their timeout are counted apart from their category", async () => {
+    const timer = new FlowTimer({ sourcePath: import.meta.path });
+    const timeoutError = Object.assign(new Error("Element not found within 300ms"), {
+      _tag: "WaitTimeoutError",
+    });
+    const app = timer.instrument(
+      {
+        openLink: () => tick(20),
+        tap: () => tick(10),
+        isVisible: async (_s: unknown, o?: { timeout?: number }) => {
+          await tick(o?.timeout ?? 0);
+          return false;
+        },
+        waitForFunction: async () => {
+          await tick(250);
+          throw timeoutError;
+        },
+        evaluate: () => tick(5),
+      },
+      "app",
+    );
+    const expectFn = timer.instrument((_s: unknown) => ({ toBeVisible: () => tick(15) }), "expect");
+    await timer.phase("bodyMs", () =>
+      timer.userCode(async () => {
+        await app.openLink();
+        await app.tap();
+        await expectFn("x").toBeVisible();
+        await app.isVisible("y", { timeout: 200 });
+        await app.waitForFunction().catch(() => {});
+      }),
+    );
+    const s = timer.snapshot().sinks!;
+    expect(s.navigationMs).toBeGreaterThanOrEqual(15);
+    expect(s.actionMs).toBeGreaterThanOrEqual(5);
+    expect(s.actionMs).toBeLessThan(100);
+    expect(s.assertionMs).toBeGreaterThanOrEqual(10);
+    expect(s.assertionMs).toBeLessThan(100);
+    expect(s.timedOutMs).toBeGreaterThanOrEqual(420);
+    const timeouts = s.sites.filter((x) => x.kind === "timeout").map((x) => x.call);
+    expect(timeouts.toSorted()).toEqual(["app.isVisible", "app.waitForFunction"]);
+    expect(s.sites.find((x) => x.call === "app.isVisible")!.site).toMatch(
+      /flow-timing\.test\.ts:\d+$/,
+    );
+  });
+
+  test("a slow app.evaluate is reported as a page-side wait", async () => {
+    const timer = new FlowTimer({ sourcePath: import.meta.path, slowEvaluateMs: 50 });
+    const app = timer.instrument({ evaluate: () => tick(80) }, "app");
+    await timer.phase("bodyMs", () => timer.userCode(() => app.evaluate()));
+    const s = timer.snapshot().sinks!;
+    expect(s.slowEvaluateMs).toBeGreaterThanOrEqual(70);
+    expect(s.actionMs).toBeLessThan(20);
+    expect(s.sites[0]!.kind).toBe("evaluate");
+  });
+
+  test("buckets add up to the flow's measured phases", async () => {
+    const timer = new FlowTimer();
+    const app = timer.instrument({ tap: () => tick(20) }, "app");
+    timer.add("setupMs", 10);
+    await timer.phase("bodyMs", () =>
+      timer.userCode(async () => {
+        await app.tap();
+        await sleep(40);
+      }),
+    );
+    const t = timer.snapshot();
+    const s = t.sinks!;
+    const sum =
+      s.sleepMs +
+      s.timedOutMs +
+      s.slowEvaluateMs +
+      s.navigationMs +
+      s.actionMs +
+      s.assertionMs +
+      s.otherMs;
+    expect(Math.abs(sum - (t.setupMs + t.hooksMs + t.bodyMs + t.artifactsMs))).toBeLessThan(1);
   });
 });

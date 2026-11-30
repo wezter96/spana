@@ -80,33 +80,35 @@ interface Reporter {
 
 ### `FlowResult`
 
-| Field           | Description                                                 |
-| --------------- | ----------------------------------------------------------- |
-| `name`          | Flow name                                                   |
-| `platform`      | `web`, `android`, `ios`, `electron`, or `electrobun`        |
-| `status`        | `passed`, `failed`, or `skipped`                            |
-| `flaky`         | `true` when the flow failed first and later passed on retry |
-| `attempts`      | Number of attempts made                                     |
-| `durationMs`    | Total runtime in milliseconds                               |
-| `error`         | Structured `FlowError` for failed flows                     |
-| `attachments`   | Captured artifacts such as screenshots, HAR, or logs        |
-| `steps`         | Low-level driver steps recorded for the flow                |
-| `scenarioSteps` | Gherkin step results for scenario-style flows               |
-| `workerName`    | Worker or device name when parallel mode is enabled         |
+| Field           | Description                                                                                                                                                                                                                                     |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`          | Flow name                                                                                                                                                                                                                                       |
+| `platform`      | `web`, `android`, `ios`, `electron`, or `electrobun`                                                                                                                                                                                            |
+| `status`        | `passed`, `failed`, or `skipped`                                                                                                                                                                                                                |
+| `flaky`         | `true` when the flow failed first and later passed on retry                                                                                                                                                                                     |
+| `attempts`      | Number of attempts made                                                                                                                                                                                                                         |
+| `durationMs`    | Total runtime in milliseconds                                                                                                                                                                                                                   |
+| `error`         | Structured `FlowError` for failed flows                                                                                                                                                                                                         |
+| `attachments`   | Captured artifacts such as screenshots, HAR, or logs                                                                                                                                                                                            |
+| `steps`         | Low-level driver steps recorded for the flow                                                                                                                                                                                                    |
+| `scenarioSteps` | Gherkin step results for scenario-style flows                                                                                                                                                                                                   |
+| `workerName`    | Worker or device name when parallel mode is enabled                                                                                                                                                                                             |
+| `timings`       | Where the flow's time went: setup, hooks, body, artifacts, every `app` / `expect` call, and (0.29) `sinks`: fixed sleeps, waits that ran to their timeout, slow evaluates, navigation, actions, assertions, and the idle sites with `file:line` |
 
 ### `RunSummary`
 
-| Field                           | Description                                        |
-| ------------------------------- | -------------------------------------------------- |
-| `total`                         | Total flow executions across all platforms         |
-| `passed` / `failed` / `skipped` | Final result counts                                |
-| `flaky`                         | Number of flaky flows                              |
-| `durationMs`                    | Total run duration                                 |
-| `results`                       | All `FlowResult` entries                           |
-| `platforms`                     | Platforms included in the run                      |
-| `bailedOut`                     | `true` when `--bail` stopped the run early         |
-| `bailLimit`                     | Bail threshold that triggered the stop             |
-| `workerStats`                   | Per-worker timing and flow counts in parallel mode |
+| Field                           | Description                                                                                                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `total`                         | Total flow executions across all platforms                                                                                                                      |
+| `passed` / `failed` / `skipped` | Final result counts                                                                                                                                             |
+| `flaky`                         | Number of flaky flows                                                                                                                                           |
+| `durationMs`                    | Total run duration                                                                                                                                              |
+| `results`                       | All `FlowResult` entries                                                                                                                                        |
+| `platforms`                     | Platforms included in the run                                                                                                                                   |
+| `bailedOut`                     | `true` when `--bail` stopped the run early                                                                                                                      |
+| `bailLimit`                     | Bail threshold that triggered the stop                                                                                                                          |
+| `workerStats`                   | Per-worker timing and flow counts in parallel mode                                                                                                              |
+| `timeSinks`                     | 0.29: the run's flow time by kind and the 10 most idle flows with a fix hint. Reporters build it with `buildTimeSinkReport(summary.results)` when it is not set |
 
 ### `StepResult` and `ScenarioStepResult`
 

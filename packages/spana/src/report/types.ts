@@ -1,5 +1,6 @@
 import type { FlowTimings } from "../core/flow-timing.js";
 import type { Platform } from "../schemas/selector.js";
+import type { TimeSinkReport } from "./time-sinks.js";
 
 /** Result of a single test step (tap, assertVisible, typeText, etc.) within a flow. */
 export interface StepResult {
@@ -151,6 +152,12 @@ export interface RunSummary {
   bailedOut?: boolean;
   /** The bail limit that triggered early stop. */
   bailLimit?: number;
+  /**
+   * Where the run's flow time went (0.29): fixed sleeps, waits that ran to their timeout, slow
+   * evaluates, navigation, actions, assertions, and the most idle flows with a fix hint. Reporters
+   * compute it from `results` when it is not set.
+   */
+  timeSinks?: TimeSinkReport;
   /** Per-worker execution stats (parallel mode only). */
   workerStats?: Map<string, { flowCount: number; totalMs: number }>;
 }

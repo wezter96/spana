@@ -246,7 +246,7 @@ export async function executeFlow(
     }
     throw new FlowSkippedError(reasonOrCondition);
   };
-  const flowTimer = new FlowTimer();
+  const flowTimer = new FlowTimer({ sourcePath: flow.sourcePath });
   const flowCtx: any = {
     app: flowTimer.instrument(app, "app"),
     expect: flowTimer.instrument(expect, "expect"),
@@ -587,14 +587,17 @@ export async function executeFlow(
   if (config.hooks?.beforeEach) {
     const hookStarted = performance.now();
     try {
-      await config.hooks.beforeEach({
-        app,
-        expect,
-        platform,
-        workerIndex,
-        parallelIndex,
-        skip: skipRuntime,
-      } as any);
+      const beforeEach = config.hooks.beforeEach;
+      await flowTimer.userCode(() =>
+        beforeEach({
+          app,
+          expect,
+          platform,
+          workerIndex,
+          parallelIndex,
+          skip: skipRuntime,
+        } as any),
+      );
     } catch (error) {
       if (isFlowSkippedError(error)) {
         return buildRuntimeSkipResult(error);
@@ -625,7 +628,7 @@ export async function executeFlow(
 
     await flowTimer.phase("bodyMs", () =>
       Promise.race([
-        withActiveStepRecorder(stepRecorder, () => flow.fn(flowCtx)),
+        withActiveStepRecorder(stepRecorder, () => flowTimer.userCode(() => flow.fn(flowCtx))),
         new Promise<never>((_, reject) => {
           flowTimeoutHandle = setTimeout(
             () => reject(new Error(`Flow "${flow.name}" timed out after ${timeout}ms`)),

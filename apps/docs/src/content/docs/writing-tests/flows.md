@@ -243,14 +243,15 @@ These gestures are only available on mobile runtimes. Use them for map canvases,
 
 ### Element queries and utilities
 
-| Method           | Signature                                                 | Description                                                           |
-| ---------------- | --------------------------------------------------------- | --------------------------------------------------------------------- |
-| `takeScreenshot` | `(name?) => Promise<Uint8Array>`                          | Capture a screenshot and return the bytes                             |
-| `getText`        | `(selector, opts?) => Promise<string>`                    | Read the current element text                                         |
-| `getAttribute`   | `(selector, name, opts?) => Promise<string \| undefined>` | Read an element attribute                                             |
-| `isVisible`      | `(selector, { timeout? }?) => Promise<boolean>`           | Check visibility without failing the flow (default timeout `1000` ms) |
-| `isEnabled`      | `(selector, opts?) => Promise<boolean>`                   | Check whether an element is enabled                                   |
-| `evaluate`       | `<T>(fn \| string, ...args) => Promise<T>`                | Run JavaScript in the page or WebView context                         |
+| Method           | Signature                                                 | Description                                                                    |
+| ---------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `takeScreenshot` | `(name?) => Promise<Uint8Array>`                          | Capture a screenshot and return the bytes                                      |
+| `waitForImages`  | `(opts?: { timeout?, includeLazy? }) => Promise<void>`    | Web: wait until images load and decode; skips lazy images outside the viewport |
+| `getText`        | `(selector, opts?) => Promise<string>`                    | Read the current element text                                                  |
+| `getAttribute`   | `(selector, name, opts?) => Promise<string \| undefined>` | Read an element attribute                                                      |
+| `isVisible`      | `(selector, { timeout? }?) => Promise<boolean>`           | Check visibility without failing the flow (default timeout `1000` ms)          |
+| `isEnabled`      | `(selector, opts?) => Promise<boolean>`                   | Check whether an element is enabled                                            |
+| `evaluate`       | `<T>(fn \| string, ...args) => Promise<T>`                | Run JavaScript in the page or WebView context                                  |
 
 `getText()`, `getAttribute()`, `isVisible()`, and `isEnabled()` are useful when you need branching logic instead of a hard assertion.
 
