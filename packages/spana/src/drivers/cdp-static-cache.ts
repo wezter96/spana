@@ -1,0 +1,227 @@
+/**
+ * HTTP-cache warming for `contextIsolation: "fresh"` (experimental, opt-in: `freshCacheWarm`).
+ *
+ * Every fresh flow gets a new `Target.createBrowserContext`, whose HTTP cache starts empty, so
+ * each flow downloads the app's whole bundle again. Spana already creates the next context in
+ * the background while the current flow runs; it now also fills that context's own HTTP cache
+ * with the static assets recent flows kept loading, from a throwaway background tab on the same
+ * site. Chromium's own cache then decides what it may reuse.
+ *
+ * Only assets that cannot carry per-user state are warmed:
+ *  - GET requests for scripts, stylesheets, fonts and images, without Authorization, Range,
+ *    or a request that bypasses caches (`Cache-Control: no-cache`/`no-store`, `Pragma: no-cache`,
+ *    which is what DevTools' "disable cache" sends);
+ *  - 200 responses with explicit freshness of at least a minute (`max-age`/`s-maxage`,
+ *    `immutable` or a future `Expires`);
+ *  - never a response with `Set-Cookie`, `no-store`, `no-cache`, `private`, or a `Vary` on
+ *    anything but `Accept-Encoding` (so never `Vary: Cookie` / `Origin`).
+ *
+ * The warm-up fetches omit credentials, so they neither send nor store cookies; the warm-up page
+ * is answered by Spana (the server never sees it) and runs no app code, so it writes no storage.
+ * Cookies, storage, IndexedDB, service workers and CacheStorage stay as strict as before: each
+ * flow still gets a brand-new browser context.
+ */
+
+export const STATIC_CACHE_RESOURCE_TYPES = ["Script", "Stylesheet", "Font", "Image"] as const;
+
+const CACHEABLE_TYPES = new Set<string>(STATIC_CACHE_RESOURCE_TYPES);
+
+type HeaderBag = Record<string, string>;
+
+export function lowerHeaders(
+  headers: Record<string, unknown> | Array<{ name: string; value: string }> | undefined,
+): HeaderBag {
+  const out: HeaderBag = {};
+  if (!headers) return out;
+  const pairs = Array.isArray(headers)
+    ? headers.map((h) => [h.name, h.value] as const)
+    : Object.entries(headers).map(([k, v]) => [k, String(v)] as const);
+  for (const [k, v] of pairs) {
+    const key = k.toLowerCase();
+    out[key] = out[key] === undefined ? v : `${out[key]}${key === "set-cookie" ? "\n" : ", "}${v}`;
+  }
+  return out;
+}
+
+function parseCacheControl(value: string | undefined): Map<string, string | true> {
+  const out = new Map<string, string | true>();
+  if (!value) return out;
+  for (const part of value.split(",")) {
+    const [rawKey, ...rest] = part.trim().split("=");
+    if (!rawKey) continue;
+    const key = rawKey.trim().toLowerCase();
+    const val = rest.join("=").trim().replaceAll(/^"|"$/g, "");
+    out.set(key, val === "" ? true : val);
+  }
+  return out;
+}
+
+/** Can a cached response answer this request (and may its response be stored)? */
+export function isCacheableRequest(req: {
+  method: string;
+  url: string;
+  resourceType?: string;
+  headers: HeaderBag;
+}): boolean {
+  if (req.method.toUpperCase() !== "GET") return false;
+  if (!req.resourceType || !CACHEABLE_TYPES.has(req.resourceType)) return false;
+  if (!/^https?:\/\//i.test(req.url)) return false;
+  const h = req.headers;
+  if (h["authorization"] !== undefined || h["range"] !== undefined) return false;
+  const cc = parseCacheControl(h["cache-control"]);
+  if (cc.has("no-cache") || cc.has("no-store") || cc.has("max-age")) return false;
+  if (/no-cache/i.test(h["pragma"] ?? "")) return false;
+  return true;
+}
+
+/**
+ * Freshness lifetime in ms for a response we may share across fresh contexts, or 0 when it must
+ * never be reused.
+ */
+export function cacheableLifetimeMs(
+  res: { status: number; headers: HeaderBag; url: string },
+  now = Date.now(),
+): number {
+  if (res.status !== 200) return 0;
+  const h = res.headers;
+  if (h["set-cookie"] !== undefined) return 0;
+  if (h["vary"] !== undefined) {
+    const varies = h["vary"]
+      .split(",")
+      .map((v) => v.trim().toLowerCase())
+      .filter(Boolean);
+    if (varies.some((v) => v !== "accept-encoding")) return 0;
+  }
+  if (h["content-range"] !== undefined) return 0;
+  const cc = parseCacheControl(h["cache-control"]);
+  if (cc.has("no-store") || cc.has("no-cache") || cc.has("private")) return 0;
+  if (/no-cache/i.test(h["pragma"] ?? "")) return 0;
+  const sMaxAge = Number(cc.get("s-maxage"));
+  const maxAge = Number(cc.get("max-age"));
+  const age = Number(h["age"]) || 0;
+  if (cc.has("immutable") && !(cc.has("max-age") && !(maxAge > 0))) {
+    return Math.max(0, (maxAge > 0 ? maxAge : 365 * 24 * 3600) - age) * 1000;
+  }
+  if (sMaxAge > 0) return Math.max(0, sMaxAge - age) * 1000;
+  if (cc.has("max-age")) return maxAge > 0 ? Math.max(0, maxAge - age) * 1000 : 0;
+  if (h["expires"] !== undefined) {
+    const exp = Date.parse(h["expires"]);
+    const date = h["date"] ? Date.parse(h["date"]) : now;
+    return Number.isFinite(exp) && Number.isFinite(date) && exp > date ? exp - date : 0;
+  }
+  return 0;
+}
+
+export type WarmResourceType = (typeof STATIC_CACHE_RESOURCE_TYPES)[number];
+
+export interface WarmAsset {
+  url: string;
+  type: WarmResourceType;
+  /** The response had `Vary: Accept-Encoding`. */
+  varies: boolean;
+}
+
+/**
+ * Assets worth warming, per top-level origin. A flow only gets the assets that recent flows on
+ * that origin kept loading (at least `minShare` of the last `window` flows), so a suite with
+ * many routes does not warm every route's lazy chunks into every context.
+ */
+export class WarmAssetList {
+  private readonly byOrigin = new Map<
+    string,
+    {
+      flows: number;
+      assets: Map<string, { type: WarmResourceType; seen: number[]; varies: boolean }>;
+    }
+  >();
+  private flowSeq = 0;
+
+  constructor(
+    readonly maxPerOrigin = 600,
+    readonly maxOrigins = 4,
+    readonly window = 8,
+    readonly minShare = 0.5,
+    readonly maxWarm = 200,
+  ) {}
+
+  /** Call once per flow, before its requests are recorded. */
+  nextFlow(): void {
+    this.flowSeq++;
+  }
+
+  add(topOrigin: string, url: string, type: WarmResourceType, varies = false): void {
+    let o = this.byOrigin.get(topOrigin);
+    if (!o) {
+      o = { flows: 0, assets: new Map() };
+      this.byOrigin.set(topOrigin, o);
+      while (this.byOrigin.size > this.maxOrigins) {
+        const oldest = this.byOrigin.keys().next().value;
+        if (oldest === undefined) break;
+        this.byOrigin.delete(oldest);
+      }
+    }
+    const lastFlow = (o as { lastFlow?: number }).lastFlow;
+    if (lastFlow !== this.flowSeq) {
+      (o as { lastFlow?: number }).lastFlow = this.flowSeq;
+      o.flows++;
+    }
+    const prev = o.assets.get(url);
+    const seen = prev?.seen ?? [];
+    if (seen[seen.length - 1] !== o.flows) seen.push(o.flows);
+    while (seen.length > this.window) seen.shift();
+    o.assets.delete(url);
+    o.assets.set(url, { type, seen, varies });
+    while (o.assets.size > this.maxPerOrigin) {
+      const oldest = o.assets.keys().next().value;
+      if (oldest === undefined) break;
+      o.assets.delete(oldest);
+    }
+  }
+
+  remove(url: string): void {
+    for (const o of this.byOrigin.values()) o.assets.delete(url);
+  }
+
+  get(topOrigin: string): WarmAsset[] {
+    const o = this.byOrigin.get(topOrigin);
+    if (!o) return [];
+    const recent = Math.min(this.window, o.flows);
+    const need = Math.max(1, Math.ceil(recent * this.minShare));
+    const scored: Array<WarmAsset & { n: number }> = [];
+    for (const [url, a] of o.assets) {
+      const n = a.seen.filter((f) => f > o.flows - this.window).length;
+      if (n >= need) scored.push({ url, type: a.type, varies: a.varies, n });
+    }
+    scored.sort((a, b) => b.n - a.n);
+    return scored.slice(0, this.maxWarm).map(({ url, type, varies }) => ({ url, type, varies }));
+  }
+}
+
+/** Path the warm-up tab opens on the app's origin; Spana answers it, the server never sees it. */
+export const WARM_DOCUMENT_PATH = "/__spana_cache_warm__";
+
+/**
+ * The warm-up document: fetch each asset with `credentials: "omit"` (no cookies sent, none
+ * stored; Chromium's HTTP cache still answers the page's own script, style, font and image loads
+ * from those entries), read each body to the end so the entry completes, and resolve
+ * `window.__spanaWarmDone` with the count. `identity` tells the caller it may ask for
+ * uncompressed bodies: no asset varies on `Accept-Encoding`.
+ */
+export function buildWarmDocument(assets: WarmAsset[]): { html: string; identity: boolean } {
+  const list = JSON.stringify(assets.map((a) => a.url)).replaceAll("<", "\\u003c");
+  const html = `<!doctype html><meta charset="utf-8"><script>
+window.__spanaWarmDone = (async () => {
+  const list = ${list};
+  const one = (u) => {
+    let mode = "cors";
+    try { if (new URL(u).origin !== location.origin) mode = "no-cors"; } catch {}
+    return fetch(u, { credentials: "omit", mode }).then((r) => r.arrayBuffer()).catch(() => {});
+  };
+  let next = 0;
+  const lane = async () => { while (next < list.length) await one(list[next++]); };
+  await Promise.all(Array.from({ length: 8 }, lane));
+  return list.length;
+})();
+</script>`;
+  return { html, identity: !assets.some((a) => a.varies) };
+}

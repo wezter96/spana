@@ -64,6 +64,15 @@ import {
 } from "./wasm-utils.js";
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
 import { CdpHarRecorder } from "./cdp-har.js";
+import {
+  WARM_DOCUMENT_PATH,
+  WarmAssetList,
+  buildWarmDocument,
+  cacheableLifetimeMs,
+  isCacheableRequest,
+  lowerHeaders,
+  type WarmResourceType,
+} from "./cdp-static-cache.js";
 
 export interface DirectCdpBrowserLaunchOptions {
   /**
@@ -767,6 +776,17 @@ export interface LightweightCdpDriverOptions {
    * - `"fresh"`: creates a brand-new `Target.createBrowserContext` per flow (strictest isolation).
    */
   contextIsolation?: "fresh" | "hot-cache";
+  /**
+   * With `contextIsolation: "fresh"`, fill each pre-created context's own HTTP cache with the
+   * cacheable static assets (scripts, styles, fonts, images with `immutable`/`max-age` or a
+   * hashed name; never `Set-Cookie`, `private`, `no-store`, `no-cache`, `Vary: Cookie`) that
+   * earlier flows loaded, from a throwaway same-site tab closed before the flow starts, so a
+   * fresh context does not download the app bundle again on the flow's critical path.
+   * Experimental, default: false (`SPANA_FRESH_CACHE_WARM=1` also turns it on). On an idle host
+   * fresh is already as fast as hot-cache; on a loaded one this moves the downloads off the
+   * flow's critical path but does not remove them, and measured no clear gain (0.27.1 notes).
+   */
+  freshCacheWarm?: boolean;
   /** Install persistent `window.__spanaRt` once per document to cut CDP wire payload ~100× (default: true on live sockets). */
   useInjectedRuntime?: boolean;
   /** Navigation wait condition (`"domcontentloaded"`, `"load"`, or `"commit"`). Default: `"domcontentloaded"` in browser-context mode. */
@@ -1229,6 +1249,33 @@ export function makeLightweightCdpDriver(
     let isAtBlank = true;
     const label = options.engineLabel ?? "cdp";
     const contextIsolation = options.contextIsolation ?? "hot-cache";
+    // Static assets to pre-load into the next fresh context's HTTP cache (cdp-static-cache.ts).
+    const warmList =
+      useContexts &&
+      effectiveFreshContextPerFlow &&
+      contextIsolation === "fresh" &&
+      (options.freshCacheWarm ?? process.env["SPANA_FRESH_CACHE_WARM"] === "1")
+        ? new WarmAssetList()
+        : undefined;
+    const warmStats = { warmed: 0, assets: 0, totalMs: 0, waitedMs: 0 };
+    let currentTopOrigin: string | undefined;
+    // requestId → asset of a warmable request seen on the active slot, until its response arrives.
+    const warmCandidates = new Map<
+      string,
+      {
+        url: string;
+        type: WarmResourceType;
+        lifetime?: number;
+        varies?: boolean;
+        origin?: string;
+        setsCookie?: boolean;
+      }
+    >();
+    // URLs that ever answered with Set-Cookie: never warmed.
+    const neverWarm = new Set<string>();
+    // Warm-up tab sessions → the document Spana answers their navigation with.
+    const warmSessions = new Map<string, string>();
+    const warmsInFlight = new Set<Promise<void>>();
     const readyInitScript = options.readyExpression
       ? `(() => { window.__SPANA_APP_READY__ = () => { try { return Boolean(${options.readyExpression}); } catch { return false; } }; })();`
       : undefined;
@@ -1837,6 +1884,110 @@ export function makeLightweightCdpDriver(
       backgroundDisposals.push(p);
     };
 
+    // Pre-load the assets earlier flows on `currentTopOrigin` kept using into `slot`'s HTTP cache,
+    // from a throwaway background tab on that origin. The tab's fetches omit credentials, so they
+    // neither send nor store cookies; the flow does not wait for them (Chromium's cache lock makes
+    // a page request for an asset still in flight wait for that response instead of refetching).
+    // Never throws.
+    const warmSlotCache = async (slot: CdpContextSlot): Promise<void> => {
+      const origin = currentTopOrigin;
+      if (!warmList || !origin) return;
+      const assets = warmList.get(origin);
+      if (assets.length === 0) return;
+      const t0 = Date.now();
+      const phases: Array<[string, number]> = [];
+      const mark = (n: string) => phases.push([n, Date.now() - t0]);
+      let targetId: string | undefined;
+      let sid: string | undefined;
+      try {
+        targetId = (
+          (await cdpChannel.sendCommand(
+            "Target.createTarget",
+            { url: "about:blank", background: true, browserContextId: slot.browserContextId },
+            null,
+            5_000,
+          )) as { targetId: string }
+        ).targetId;
+        sid = (
+          (await cdpChannel.sendCommand(
+            "Target.attachToTarget",
+            { targetId, flatten: true },
+            null,
+            5_000,
+          )) as { sessionId: string }
+        ).sessionId;
+        mark("target");
+        const { html, identity } = buildWarmDocument(assets);
+        warmSessions.set(sid, html);
+        await Promise.all([
+          cdpChannel.sendCommand(
+            "Fetch.enable",
+            {
+              patterns: [
+                { urlPattern: `${origin}${WARM_DOCUMENT_PATH}*`, requestStage: "Request" },
+              ],
+            },
+            sid,
+            5_000,
+          ),
+          // Uncompressed is cheaper for the server; only when no asset varies on encoding, so the
+          // entry still answers the page's own `Accept-Encoding: br, gzip` request.
+          identity
+            ? cdpChannel
+                .sendCommand("Network.enable", {}, sid, 5_000)
+                .then(() =>
+                  cdpChannel.sendCommand(
+                    "Network.setExtraHTTPHeaders",
+                    { headers: { "Accept-Encoding": "identity" } },
+                    sid!,
+                    5_000,
+                  ),
+                )
+                .catch(() => {})
+            : undefined,
+        ]);
+        await cdpChannel.sendCommand(
+          "Page.navigate",
+          { url: `${origin}${WARM_DOCUMENT_PATH}` },
+          sid,
+          5_000,
+        );
+        mark("navigated");
+        const deadline = t0 + 15_000;
+        while (Date.now() < deadline) {
+          const res = (await cdpChannel
+            .sendCommand(
+              "Runtime.evaluate",
+              { expression: "window.__spanaWarmDone", awaitPromise: true, returnByValue: true },
+              sid,
+              Math.max(100, deadline - Date.now()),
+            )
+            .catch(() => null)) as { result?: { value?: unknown } } | null;
+          if (typeof res?.result?.value === "number") {
+            mark("fetched");
+            warmStats.warmed++;
+            warmStats.assets += res.result.value;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      } catch {
+        // best effort: the flow just starts with a colder cache
+      } finally {
+        if (sid) warmSessions.delete(sid);
+        if (targetId) {
+          await cdpChannel
+            .sendCommand("Target.closeTarget", { targetId }, null, 5_000)
+            .catch(() => {});
+        }
+        warmStats.totalMs += Date.now() - t0;
+        mark("done");
+        if (process.env["SPANA_DEBUG_CACHE_WARM"] === "1") {
+          console.error(`[spana] warm ${assets.length}: ${JSON.stringify(phases)}`);
+        }
+      }
+    };
+
     const schedulePrefetch = () => {
       if (
         !useContexts ||
@@ -1846,7 +1997,11 @@ export function makeLightweightCdpDriver(
       ) {
         return;
       }
-      prefetchedSlotPromise = createContextSlot(options.storageState);
+      prefetchedSlotPromise = createContextSlot(options.storageState).then((slot) => {
+        const warm = warmSlotCache(slot).finally(() => warmsInFlight.delete(warm));
+        warmsInFlight.add(warm);
+        return slot;
+      });
       prefetchedSlotPromise.catch(() => {
         prefetchedSlotPromise = undefined;
       });
@@ -2350,6 +2505,14 @@ export function makeLightweightCdpDriver(
     };
     cdpChannel.onEvent("Page.frameNavigated", (params, sid) => {
       if (!params?.frame?.parentId) {
+        if (warmList && activeSlot && sid === activeSlot.sessionId) {
+          try {
+            const u = new URL(String(params?.frame?.url ?? ""));
+            if (u.protocol === "http:" || u.protocol === "https:") currentTopOrigin = u.origin;
+          } catch {
+            // about:blank and friends
+          }
+        }
         if (
           (!activeSlot || !sid || sid === activeSlot.sessionId) &&
           typeof params?.frame?.id === "string"
@@ -2375,6 +2538,85 @@ export function makeLightweightCdpDriver(
       recordNavUrl(params?.url, sid);
     });
     // Capture main-document HTTP navigation status (200, 404, 500, etc.) for app.lastNavigationStatus()
+    if (warmList) {
+      const onActiveSlot = (sid?: string) =>
+        Boolean(
+          activeSlot &&
+          sid &&
+          (sid === activeSlot.sessionId || activeSlot.tabs.some((t) => t.sessionId === sid)),
+        );
+      cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
+        if (!onActiveSlot(sid) || !currentTopOrigin) return;
+        const req = params?.request;
+        const type = params?.type;
+        if (!req?.url || typeof params?.requestId !== "string") return;
+        const ok = isCacheableRequest({
+          method: String(req.method ?? "GET"),
+          url: String(req.url),
+          resourceType: typeof type === "string" ? type : undefined,
+          headers: lowerHeaders(req.headers as Record<string, unknown> | undefined),
+        });
+        if (!ok) return;
+        if (warmCandidates.size > 2_000) warmCandidates.clear();
+        warmCandidates.set(params.requestId, { url: String(req.url), type });
+      });
+      // Decided at loadingFinished: Chromium reports Set-Cookie only in ...ExtraInfo, which can
+      // come after responseReceived.
+      cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
+        const cand = warmCandidates.get(params?.requestId);
+        if (!cand) return;
+        if (!onActiveSlot(sid)) {
+          warmCandidates.delete(params.requestId);
+          return;
+        }
+        const res = params?.response ?? {};
+        const headers = lowerHeaders(res.headers as Record<string, unknown> | undefined);
+        cand.lifetime = cacheableLifetimeMs({ status: Number(res.status), headers, url: cand.url });
+        cand.varies = Boolean(headers["vary"]);
+        cand.origin = currentTopOrigin;
+      });
+      cdpChannel.onEvent("Network.responseReceivedExtraInfo", (params) => {
+        const cand = warmCandidates.get(params?.requestId);
+        if (!cand) return;
+        const headers = lowerHeaders(params?.headers as Record<string, unknown> | undefined);
+        if (headers["set-cookie"] !== undefined) cand.setsCookie = true;
+      });
+      cdpChannel.onEvent("Network.loadingFinished", (params) => {
+        const cand = warmCandidates.get(params?.requestId);
+        if (!cand) return;
+        warmCandidates.delete(params.requestId);
+        if (cand.setsCookie) neverWarm.add(cand.url);
+        if (neverWarm.has(cand.url) || !cand.origin || !((cand.lifetime ?? 0) >= 60_000)) {
+          warmList.remove(cand.url);
+          return;
+        }
+        warmList.add(cand.origin, cand.url, cand.type, Boolean(cand.varies));
+      });
+      cdpChannel.onEvent("Network.loadingFailed", (params) => {
+        warmCandidates.delete(params?.requestId);
+      });
+      // The warm-up tab's own document never reaches the server.
+      cdpChannel.onEvent("Fetch.requestPaused", (params, sid) => {
+        const html = sid ? warmSessions.get(sid) : undefined;
+        if (html === undefined || typeof params?.requestId !== "string") return;
+        void cdpChannel
+          .sendCommand(
+            "Fetch.fulfillRequest",
+            {
+              requestId: params.requestId,
+              responseCode: 200,
+              responseHeaders: [
+                { name: "Content-Type", value: "text/html; charset=utf-8" },
+                { name: "Cache-Control", value: "no-store" },
+              ],
+              body: Buffer.from(html, "utf8").toString("base64"),
+            },
+            sid,
+          )
+          .catch(ignoreBestEffortFailure);
+      });
+    }
+
     cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
       if (activeSlot && sid && sid !== activeSlot.sessionId) return;
       if (params?.type !== "Document") return;
@@ -3778,9 +4020,12 @@ export function makeLightweightCdpDriver(
                 const previousSlot = activeSlot;
                 const pending = prefetchedSlotPromise;
                 prefetchedSlotPromise = undefined;
+                const waitStart = Date.now();
                 activeSlot = pending
                   ? await pending
                   : await createContextSlot(options.storageState);
+                warmStats.waitedMs += Date.now() - waitStart;
+                warmList?.nextFlow();
                 cdpChannel.setSessionId(activeSlot.sessionId);
                 if (options.virtualAuthenticator) {
                   await ensureVirtualAuthenticatorForSlot(activeSlot, false);
@@ -4637,6 +4882,9 @@ export function makeLightweightCdpDriver(
       killApp: () =>
         Effect.tryPromise({
           try: async () => {
+            if (warmList && process.env["SPANA_DEBUG_CACHE_WARM"] === "1") {
+              console.error(`[spana] fresh cache warm: ${JSON.stringify(warmStats)}`);
+            }
             prefetchedSlotPromise = undefined;
             const slotToDispose = activeSlot;
             activeSlot = undefined;
@@ -4930,6 +5178,13 @@ export function makeLightweightCdpDriver(
         cdpChannel,
         sessionId: activeSlot?.sessionId ?? null,
         browserContextId: activeSlot?.browserContextId ?? null,
+        freshCacheWarm: warmList ? { ...warmStats } : null,
+        // Resolves once the next context is created and its warm-up (if any) has finished.
+        freshCacheWarmSettled: async () => {
+          await prefetchedSlotPromise?.catch(() => {});
+          await Promise.all(warmsInFlight);
+          return { ...warmStats };
+        },
       }),
 
       getCdpSession: (): CdpSessionHandle => ({
