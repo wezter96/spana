@@ -148,12 +148,10 @@ describe("0.27.1 fresh contexts start with a warm HTTP cache, and nothing else",
         true,
       );
       for (const p of UNCACHEABLE) {
-        expect([p, await run(d.evaluate<boolean>(`__fromCache(${JSON.stringify(p)})`))]).toEqual([
-          p,
-          false,
-        ]);
-        // Loaded by each flow itself, never by the warm-up.
-        expect(hits.get(p)).toBe(2);
+        // Loaded by each flow itself (the server saw both), never by the warm-up. Not checked
+        // through transferSize: Chrome reported 0 for the Set-Cookie asset in 29 of 80 runs under
+        // load although the server answered the request.
+        expect([p, hits.get(p)]).toEqual([p, 2]);
       }
       // The warmed asset: once per context (flow 1 itself, then the warm-up for flow 2).
       expect(hits.get("/assets/app-3f9a1c2e.js")).toBe(2);
