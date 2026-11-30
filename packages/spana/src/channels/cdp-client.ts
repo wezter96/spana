@@ -514,6 +514,16 @@ export class PageCrashedError extends Error {
   }
 }
 
+const DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS: readonly number[] = [5_000, 10_000, 15_000];
+let livenessProbeTimeoutsMs: readonly number[] = DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS;
+
+/** Tests only (not exported from the package): shorten the liveness probe; `undefined` resets. */
+export function setLivenessProbeTimeoutsForTesting(
+  timeoutsMs: readonly number[] | undefined,
+): void {
+  livenessProbeTimeoutsMs = timeoutsMs ?? DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS;
+}
+
 /** Message prefix of every error caused by a lost browser connection (matched by wait loops). */
 export const BROWSER_CONNECTION_LOST = "Browser connection lost";
 
@@ -541,6 +551,8 @@ export class CdpDomChannel implements DomChannel {
   private closedReason = "Browser context closed";
   private connectionLost = false;
   private probingLiveness = false;
+  /** When the socket last delivered any message (reply or event); proof the browser lives. */
+  private lastInboundAt = 0;
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
   /** Sessions whose renderer crashed, until a navigation reloads it (or the session goes). */
@@ -608,22 +620,38 @@ export class CdpDomChannel implements DomChannel {
   }
 
   /**
-   * A command timed out: ask the browser process itself (Browser.getVersion answers within
-   * milliseconds while it lives). No answer means the connection is gone without a close
-   * (frozen or half-open), so fail everything now instead of letting each step time out.
+   * A command timed out: ask the browser process itself whether it is still there. A browser
+   * that only stopped answering (frozen, or a half-open socket that never closes) fails
+   * everything now instead of letting each step wait out its timeout.
+   *
+   * Only declare it lost when every attempt of {@link livenessProbeTimeoutsMs} (5 + 10 + 15 s) got
+   * no answer AND nothing at all arrived on the socket during that attempt. A busy browser on a
+   * loaded host can take longer than 5 s to answer `Browser.getVersion`, and a stalled Node event
+   * loop runs an expired timer before it reads a reply already waiting on the socket; 0.29.0 failed
+   * every flow on the worker after one 5 s miss. A closed socket is still lost at once (onClose).
    */
   private probeLiveness(): void {
     if (this.probingLiveness || !this.isBrowserLevelSocket() || this.permanentlyClosed) return;
     this.probingLiveness = true;
-    this.sendCommand("Browser.getVersion", {}, null, 5_000)
-      .catch((error: unknown) => {
-        if (String(error).includes("timed out")) {
-          this.markConnectionLost("the browser stopped answering CDP commands");
-        }
-      })
-      .finally(() => {
-        this.probingLiveness = false;
-      });
+    void this.runLivenessProbe().finally(() => {
+      this.probingLiveness = false;
+    });
+  }
+
+  private async runLivenessProbe(): Promise<void> {
+    for (const attemptMs of livenessProbeTimeoutsMs) {
+      if (this.permanentlyClosed) return;
+      const startedAt = Date.now();
+      try {
+        await this.sendCommand("Browser.getVersion", {}, null, attemptMs);
+        return;
+      } catch (error) {
+        if (!String(error).includes("timed out")) return;
+      }
+      // Any message (a late reply, an event) since the attempt began: the browser is alive.
+      if (this.lastInboundAt >= startedAt) return;
+    }
+    this.markConnectionLost("the browser stopped answering CDP commands");
   }
 
   async listTargets(): Promise<DomTargetInfo[]> {
@@ -747,6 +775,7 @@ export class CdpDomChannel implements DomChannel {
             return;
           }
         }
+        this.lastInboundAt = Date.now();
         logCdp("recv", parsed);
         const id = parsed["id"];
         if (typeof id === "number") {
