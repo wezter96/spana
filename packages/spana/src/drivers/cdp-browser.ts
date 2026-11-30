@@ -4106,6 +4106,16 @@ export function makeLightweightCdpDriver(
           try: async () => {
             lastMouseX = x;
             lastMouseY = y;
+            // Lightpanda's hit test disagrees with its own boxes: tap the element the shim's
+            // rect-consistent elementFromPoint finds (DOM events + click()) instead.
+            if (label === "lightpanda" && process.env["SPANA_LIGHTPANDA_MQ_SHIM"] !== "0") {
+              const done = await cdpChannel
+                .evaluate<boolean>(
+                  `typeof window.__spanaLpTap === "function" && window.__spanaLpTap(${x}, ${y}, ${heldModifiers})`,
+                )
+                .catch(() => false);
+              if (done) return;
+            }
             // Pipeline move + down + up on the FIFO-ordered CDP WebSocket (1 RTT instead of 3).
             // Always send `buttons: 1` on mousePressed & `buttons: 0` on mouseReleased with
             // `pointerType: "mouse"` so UI libs like @base-ui/react don't misclassify it as a
