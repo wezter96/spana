@@ -13,7 +13,7 @@ import { formatSelector } from "./element-matcher.js";
 import type { HierarchyCache } from "./hierarchy-cache.js";
 import { diagnoseElementNotFound, formatDiagnostic } from "./diagnostics.js";
 import {
-  isInvalidSelectorError,
+  isNonRetryableDomError,
   resolveElementAcrossChannels,
   type ResolvedElementResult,
 } from "./channel-resolver.js";
@@ -165,7 +165,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
           catch: (err) => {
             const msg = err instanceof Error ? err.message : String(err);
             lastReactiveErrorMsg = msg;
-            if (isInvalidSelectorError(err) || /context closed/i.test(msg)) {
+            if (isNonRetryableDomError(err) || /context closed/i.test(msg)) {
               return new DriverError({ message: msg });
             }
             return null;
@@ -466,7 +466,7 @@ export function waitForNotVisible<T extends string = string, R extends string = 
           try: () => domChannel.waitForHidden!(selector as Selector, { timeoutMs: remaining }),
           catch: (err) => {
             const msg = err instanceof Error ? err.message : String(err);
-            return isInvalidSelectorError(err) || /context closed/i.test(msg)
+            return isNonRetryableDomError(err) || /context closed/i.test(msg)
               ? new DriverError({ message: msg })
               : null;
           },

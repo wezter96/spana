@@ -58,6 +58,16 @@ describe("classifyError", () => {
     expect(result.suggestion).toContain("com.example.app");
   });
 
+  it("classifies a crashed page renderer as app-crashed, even inside a DriverError", () => {
+    const error = Object.assign(
+      new Error("Page crashed: the browser's renderer process for this page died (Target crashed)"),
+      { _tag: "DriverError" },
+    );
+    const result = classifyError(error);
+    expect(result.category).toBe("app-crashed");
+    expect(result.suggestion).toContain("renderer process");
+  });
+
   it("classifies AppNotInstalledError by tag", () => {
     const error = Object.assign(new Error("not installed"), {
       _tag: "AppNotInstalledError",

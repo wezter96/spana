@@ -2,6 +2,30 @@
 
 ## Unreleased (next batch)
 
+### Fixed (collie on chrome-headless-shell)
+
+- **A crashed page fails the step at once.** When the page's renderer process dies
+  (`Inspector.targetCrashed`), Chrome answers no command sent to it until it navigates again. spana
+  kept sending `Runtime.evaluate` and waited out each 10 s CDP timeout, so a wait took up to 237 s
+  before the flow failed with "Runtime.evaluate timed out" (collie's "page stops answering" on the
+  shell). Commands to a crashed page now reject with `Page crashed: … (Target crashed)`, wait loops
+  stop retrying, and the failure is reported as `app-crashed`, as Playwright fails with "Target
+  crashed". A navigation (`openLink`, the next flow) reloads the page as before. A test crashes the
+  renderer with `Page.crash`: a 20 s wait failed after 40 s before; in collie, a crash in
+  `thread-find-large-row` failed the flow after 237 s on 0.27.0 and after 1.6 s now.
+- **A shell spana picks from Playwright's cache is the newest one again** (as before 0.27). 0.27
+  preferred the installed `playwright-core`'s revision (3.39), which for collie (playwright-core
+  1.64) is `chromium_headless_shell-1248`, Chrome 156.0.8078.4. On it, right after collie's pairing
+  page reloads itself, the new document's module loads are all cancelled, and either the app never
+  boots (a 60 s boot wait) or the renderer then dies with a CHECK on its compositor thread (exit
+  code 133; the kernel log shows `Compositor … trap int3` in that binary only). 6 of 6 runs of
+  collie's 15-flow subset on 1248 lost a flow; 0 of 6 on the newer 1255 (Chrome 159) from the
+  same cache (3 with 0.27.0 pointed at it, 3 with this build picking it), nor 6 more 10-flow and
+  11-flow runs.
+  Full Chromium keeps the `playwright-core` revision. On a machine with only shell 1248, run
+  `npx spana install headless-shell` (spana's own install is used first) or set
+  `chromiumBinary: "chrome"`.
+
 ### Fixed (Playwright parity, from Bolagy's spana-compat.ts workarounds)
 
 - **`byRole` finds elements inside an `inert` subtree**, as Playwright's `getByRole` does: its role

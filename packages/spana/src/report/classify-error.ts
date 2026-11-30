@@ -309,6 +309,18 @@ function categorize(error: TaggedLike): { category: FailureCategory; suggestion?
   const tag = error[TAG_KEY];
   const msg = error.message ?? "";
 
+  // 0. A crashed page renderer (PageCrashedError), whatever wrapped it.
+  if (msg.includes("Page crashed:") || msg.includes("Target crashed")) {
+    return {
+      category: "app-crashed",
+      suggestion: [
+        "The browser's renderer process for the page crashed (Chrome reported Target.targetCrashed).",
+        "That is a browser bug or an out-of-memory kill, not a test timing problem; rerunning the flow alone often passes.",
+        'If it repeats on chrome-headless-shell, try full Chrome (`execution.web.chromiumBinary: "chrome"`) or a newer shell (`npx spana install headless-shell`).',
+      ].join("\n"),
+    };
+  }
+
   // 1. Dynamic rules that depend on runtime error properties
   const dynamic = categorizeDynamic(error, tag, msg);
   if (dynamic) return dynamic;

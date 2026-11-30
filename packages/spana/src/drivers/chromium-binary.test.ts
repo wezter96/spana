@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  findPlaywrightCachedChromium,
   findPlaywrightCachedHeadlessShell,
   playwrightCoreRevision,
   isHeadlessShellPath,
@@ -69,12 +70,31 @@ afterEach(() => {
 
 const pinnedRev = playwrightCoreRevision("chromium-headless-shell");
 
+const pinnedChromeRev = playwrightCoreRevision("chromium");
+
 describe("3.39 Playwright cache revision", () => {
-  test.skipIf(!pinnedRev)("the installed playwright-core's revision beats a newer one", () => {
-    const own = touch(join(cache, "pw", `chromium_headless_shell-${pinnedRev}`, shellRel));
-    touch(join(cache, "pw", `chromium_headless_shell-${Number(pinnedRev) + 100}`, shellRel));
-    expect(findPlaywrightCachedHeadlessShell()).toBe(own);
-  });
+  // 0.28: collie's renderer crashed mid-run on shell 1248 (Chrome 156, playwright-core 1.64's
+  // revision) and never on the newer 1255 in the same cache, so a shell spana picks itself is the
+  // newest one again, as before 0.27.
+  test.skipIf(!pinnedRev)(
+    "a newer cached shell beats the installed playwright-core's revision",
+    () => {
+      touch(join(cache, "pw", `chromium_headless_shell-${pinnedRev}`, shellRel));
+      const newer = touch(
+        join(cache, "pw", `chromium_headless_shell-${Number(pinnedRev) + 100}`, shellRel),
+      );
+      expect(findPlaywrightCachedHeadlessShell()).toBe(newer);
+    },
+  );
+
+  test.skipIf(!pinnedChromeRev)(
+    "full Chromium keeps the installed playwright-core's revision",
+    () => {
+      const own = touch(join(cache, "pw", `chromium-${pinnedChromeRev}`, chromeRel));
+      touch(join(cache, "pw", `chromium-${Number(pinnedChromeRev) + 100}`, chromeRel));
+      expect(findPlaywrightCachedChromium()).toBe(own);
+    },
+  );
 
   test("reads the revision from a playwright-core install", () => {
     const pkgDir = join(cache, "proj", "node_modules", "playwright-core");

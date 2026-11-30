@@ -30,7 +30,7 @@ import {
   waitForResolvedElementResult,
   type WaitOptions,
 } from "./auto-wait.js";
-import { isInvalidSelectorError, resolveElementAcrossChannels } from "./channel-resolver.js";
+import { isNonRetryableDomError, resolveElementAcrossChannels } from "./channel-resolver.js";
 import { domMatchToElement } from "../channels/dom-channel.js";
 import {
   createHierarchyCache,
@@ -275,7 +275,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         const matches = yield* Effect.tryPromise({
           try: () => domChannel.query(selector as Selector),
           catch: (err) =>
-            isInvalidSelectorError(err)
+            isNonRetryableDomError(err)
               ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
               : null,
         }).pipe(
@@ -330,7 +330,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         const matches = yield* Effect.tryPromise({
           try: () => domChannel.query(selector as Selector),
           catch: (err) =>
-            isInvalidSelectorError(err)
+            isNonRetryableDomError(err)
               ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
               : null,
         }).pipe(
@@ -430,7 +430,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             catch: (err) => {
               const msg = err instanceof Error ? err.message : String(err);
               lastReactiveError = msg;
-              if (isInvalidSelectorError(err) || /context closed/i.test(msg)) {
+              if (isNonRetryableDomError(err) || /context closed/i.test(msg)) {
                 return new DriverError({ message: msg });
               }
               return null;
@@ -505,7 +505,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const domMatches = yield* Effect.tryPromise({
             try: () => domChannel.query(selector as Selector),
             catch: (err) =>
-              isInvalidSelectorError(err)
+              isNonRetryableDomError(err)
                 ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                 : null,
           }).pipe(
@@ -862,7 +862,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             const matches = yield* Effect.tryPromise({
               try: () => domChannel.query(effectiveSelector as Selector),
               catch: (err) =>
-                isInvalidSelectorError(err)
+                isNonRetryableDomError(err)
                   ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                   : null,
             }).pipe(
@@ -1111,7 +1111,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                     timeoutMs: remaining,
                   }),
                 catch: (err) =>
-                  isInvalidSelectorError(err)
+                  isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
@@ -1140,7 +1140,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domChannel.query(selector as Selector),
                 catch: (err) =>
-                  isInvalidSelectorError(err)
+                  isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
@@ -1904,7 +1904,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                     timeoutMs: remaining,
                   }),
                 catch: (err) =>
-                  isInvalidSelectorError(err)
+                  isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
@@ -1933,7 +1933,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domChannel.query(selector as Selector),
                 catch: (err) =>
-                  isInvalidSelectorError(err)
+                  isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
@@ -3077,7 +3077,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domChannel.query(selector as Selector),
                 catch: (err) =>
-                  isInvalidSelectorError(err)
+                  isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(

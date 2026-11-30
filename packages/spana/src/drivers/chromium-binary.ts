@@ -124,7 +124,13 @@ export function findPlaywrightCachedChromium(): string | undefined {
   );
 }
 
-/** Newest `chrome-headless-shell` in Playwright's browser cache (`chromium_headless_shell-<rev>`). */
+/**
+ * Newest `chrome-headless-shell` in Playwright's browser cache (`chromium_headless_shell-<rev>`).
+ * Unlike full Chromium it does not prefer the installed playwright-core's revision: spana picks
+ * the shell itself, and collie's renderer crashed mid-run on shell 1248 (Chrome 156.0.8078.4,
+ * playwright-core 1.64) in 3 of 3 runs (a CHECK on the compositor thread, exit code 133) and in
+ * 0 of 3 on the newer 1255 (Chrome 159) from the same cache.
+ */
 export function findPlaywrightCachedHeadlessShell(): string | undefined {
   return findInPlaywrightCache(
     "chromium_headless_shell",
@@ -144,7 +150,6 @@ export function findPlaywrightCachedHeadlessShell(): string | undefined {
             "chrome-headless-shell-win64/chrome-headless-shell.exe",
             "chrome-win/headless_shell.exe",
           ],
-    playwrightCoreRevision("chromium-headless-shell"),
   );
 }
 

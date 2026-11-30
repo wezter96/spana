@@ -85,6 +85,25 @@ interface PendingRequest {
   resolve: (value: any) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  method: string;
+  /** Session the command went to (`null`: the browser session). */
+  sessionId: string | null;
+}
+
+/**
+ * Commands a crashed page still takes: a navigation reloads its renderer (Chrome answers it and
+ * reports `Inspector.targetReloadedAfterCrash`), and target/browser commands do not need it.
+ */
+function reachesCrashedPage(method: string): boolean {
+  return (
+    method === "Page.navigate" ||
+    method === "Page.reload" ||
+    method === "Page.navigateToHistoryEntry" ||
+    method === "Page.stopLoading" ||
+    method === "Page.close" ||
+    method.startsWith("Target.") ||
+    method.startsWith("Browser.")
+  );
 }
 
 const WS_OPEN = 1;
@@ -479,6 +498,22 @@ export class EvalInterruptedError extends Error {
   }
 }
 
+/**
+ * The page's renderer process died (`Inspector.targetCrashed`). Chrome answers no command sent to
+ * it until it is navigated again, so without this each one waited out its own timeout (10 s per
+ * `Runtime.evaluate`, a 60 s wait for a minute). Playwright fails the same way ("Target crashed").
+ */
+export class PageCrashedError extends Error {
+  constructor(readonly command: string) {
+    super(
+      `Page crashed: the browser's renderer process for this page died (Target crashed) while ` +
+        `spana was running ${command}. Chrome answers nothing on a crashed page until it navigates ` +
+        `again, so the step fails now instead of waiting out its timeout.`,
+    );
+    this.name = "PageCrashedError";
+  }
+}
+
 export class CdpDomChannel implements DomChannel {
   readonly kind = "cdp" as const;
 
@@ -495,6 +530,8 @@ export class CdpDomChannel implements DomChannel {
   private closedReason = "Browser context closed";
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
+  /** Sessions whose renderer crashed, until a navigation reloads it (or the session goes). */
+  private crashedSessions = new Set<string>();
   private pendingEventCancels = new Set<(err: Error) => void>();
   private eventListeners = new Map<string, Set<(params: any, sessionId?: string) => void>>();
   private currentTargetId: string | null = null;
@@ -704,6 +741,7 @@ export class CdpDomChannel implements DomChannel {
           ) {
             this.trackNetworkEvent(method, params, sessionId);
           }
+          this.trackCrashEvent(method, params, sessionId);
           const listeners = this.eventListeners.get(method);
           if (listeners && listeners.size > 0) {
             for (const fn of listeners) {
@@ -727,6 +765,28 @@ export class CdpDomChannel implements DomChannel {
         onOpen();
       }
     });
+  }
+
+  private trackCrashEvent(method: string, params: any, sessionId: string | undefined): void {
+    if (method === "Inspector.targetCrashed") {
+      const sid = sessionId ?? this.activeSessionId;
+      if (!sid) return;
+      this.crashedSessions.add(sid);
+      for (const [id, entry] of this.pending) {
+        if (entry.sessionId !== sid || reachesCrashedPage(entry.method)) continue;
+        this.pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(new PageCrashedError(entry.method));
+      }
+    } else if (
+      method === "Inspector.targetReloadedAfterCrash" ||
+      (method === "Page.frameNavigated" && !params?.frame?.parentId)
+    ) {
+      const sid = sessionId ?? this.activeSessionId;
+      if (sid) this.crashedSessions.delete(sid);
+    } else if (method === "Target.detachedFromTarget" && typeof params?.sessionId === "string") {
+      this.crashedSessions.delete(params.sessionId);
+    }
   }
 
   private rejectAllPending(error: Error): void {
@@ -1026,6 +1086,13 @@ export class CdpDomChannel implements DomChannel {
     const ws = this.ws!;
     const id = this.nextId++;
     const resolvedSessionId = sessionId === undefined ? this.activeSessionId : sessionId;
+    if (
+      resolvedSessionId &&
+      this.crashedSessions.has(resolvedSessionId) &&
+      !reachesCrashedPage(method)
+    ) {
+      throw new PageCrashedError(method);
+    }
     if (method === "Emulation.setDeviceMetricsOverride") {
       this.deviceMetrics.set(resolvedSessionId ?? "", params);
     }
@@ -1037,7 +1104,13 @@ export class CdpDomChannel implements DomChannel {
         reject(new Error(`CDP command "${method}" timed out after ${effectiveTimeout}ms`));
       }, effectiveTimeout);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        method,
+        sessionId: resolvedSessionId ?? null,
+      });
       const payload: Record<string, unknown> = { id, method, params };
       if (resolvedSessionId) {
         payload["sessionId"] = resolvedSessionId;
