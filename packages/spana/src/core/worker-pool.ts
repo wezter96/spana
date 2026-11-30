@@ -4,6 +4,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname } from "node:path";
 import type { TestResult } from "./engine.js";
+import type { Platform } from "../schemas/selector.js";
+import { missingResults, warnMissing } from "./result-invariant.js";
 
 export const DEFAULT_MAX_WORKERS_PER_PROCESS = 8;
 
@@ -19,6 +21,8 @@ export interface SharedFlowQueueServer {
   url: string;
   /** Number of unclaimed flows left in the queue. */
   remaining(): number;
+  /** Flow names claimed by the worker process that sent `x-spana-claimant: <id>`. */
+  claims(claimant: string | number): string[];
   /** Shut down the loopback queue server cleanly. */
   close(): Promise<void>;
 }
@@ -36,10 +40,17 @@ export async function startSharedFlowQueueServer(
     .map((item) => (Array.isArray(item) ? [...item] : [item]))
     .filter((unit) => unit.length > 0);
   let cursor = 0;
+  const claimsByClaimant = new Map<string, string[]>();
 
   const server = createServer((req, res) => {
     if (req.url === "/claim" && (req.method === "POST" || req.method === "GET")) {
       const unit = cursor < queue.length ? queue[cursor++]! : null;
+      const claimant = req.headers["x-spana-claimant"];
+      if (unit && typeof claimant === "string") {
+        const list = claimsByClaimant.get(claimant) ?? [];
+        list.push(...unit);
+        claimsByClaimant.set(claimant, list);
+      }
       const body = JSON.stringify({
         flowName: unit ? unit[0]! : null,
         flowNames: unit,
@@ -63,6 +74,7 @@ export async function startSharedFlowQueueServer(
   return {
     url,
     remaining: () => Math.max(0, queue.length - cursor),
+    claims: (claimant) => [...(claimsByClaimant.get(String(claimant)) ?? [])],
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -71,10 +83,15 @@ export async function startSharedFlowQueueServer(
 }
 
 /** Client helper for a worker process to claim the next flow name from `SPANA_QUEUE_URL`. */
+function claimHeaders(): Record<string, string> {
+  const claimant = process.env["SPANA_QUEUE_CLAIMANT"];
+  return claimant ? { "x-spana-claimant": claimant } : {};
+}
+
 export function createRemoteFlowClaimer(queueUrl: string): () => Promise<string | null> {
   const endpoint = `${queueUrl.replace(/\/+$/, "")}/claim`;
   return async () => {
-    const res = await fetch(endpoint, { method: "POST" });
+    const res = await fetch(endpoint, { method: "POST", headers: claimHeaders() });
     if (!res.ok) return null;
     const data = (await res.json()) as { flowName?: string | null };
     return typeof data.flowName === "string" ? data.flowName : null;
@@ -85,7 +102,7 @@ export function createRemoteFlowClaimer(queueUrl: string): () => Promise<string 
 export function createRemoteWorkUnitClaimer(queueUrl: string): () => Promise<string[] | null> {
   const endpoint = `${queueUrl.replace(/\/+$/, "")}/claim`;
   return async () => {
-    const res = await fetch(endpoint, { method: "POST" });
+    const res = await fetch(endpoint, { method: "POST", headers: claimHeaders() });
     if (!res.ok) return null;
     const data = (await res.json()) as { flowName?: string | null; flowNames?: string[] | null };
     if (Array.isArray(data.flowNames) && data.flowNames.length > 0) {
@@ -224,6 +241,12 @@ export interface MultiProcessPoolOptions {
   spawnFn?: typeof spawn;
   readReportFn?: (reportJsonPath: string) => TestResult[] | Promise<TestResult[]>;
   cleanupReportFiles?: boolean;
+  /** The shared queue the processes claim from; lets the pool name which process lost a flow. */
+  queue?: SharedFlowQueueServer;
+  /** Every flow name queued for this pool; each must come back with a result. */
+  expectedFlowNames?: string[];
+  /** Platform for results synthesized for flows that came back with none. Default: web. */
+  platform?: Platform;
 }
 
 export interface MultiProcessPoolResult {
@@ -293,7 +316,7 @@ export async function runMultiProcessPool(
       try {
         exitCode = await new Promise<number | null>((resolve, reject) => {
           const child = spawnFn(spec.command, spec.args, {
-            env: { ...process.env, ...spec.env },
+            env: { ...process.env, ...spec.env, SPANA_QUEUE_CLAIMANT: String(shardIdx + 1) },
             stdio: "inherit",
             ...(spec.cwd ? { cwd: spec.cwd } : {}),
           });
@@ -321,7 +344,7 @@ export async function runMultiProcessPool(
         }
       }
 
-      if (exitCode !== 0 && shardResults.length === 0) {
+      if (exitCode !== 0 && shardResults.length === 0 && !options.expectedFlowNames) {
         shardResults.push({
           name: `worker-process-${shardIdx + 1}`,
           platform: "web",
@@ -348,6 +371,41 @@ export async function runMultiProcessPool(
   );
 
   const results = processResults.flatMap((p) => p.results);
+
+  // Invariant: every queued flow has a result. A flow a process claimed and never reported
+  // (it crashed, was killed, or its report was lost) fails with that process's exit reason.
+  if (options.expectedFlowNames) {
+    const platform = options.platform ?? "web";
+    const claimantOf = new Map<string, ProcessShardOutcome>();
+    for (const outcome of processResults) {
+      for (const name of options.queue?.claims(outcome.shardIndex) ?? []) {
+        claimantOf.set(name, outcome);
+      }
+    }
+    // Match by name: a child may report a flow on another platform than the parent assumes.
+    const reported = new Set(results.map((r) => r.name));
+    const missing = missingResults(
+      options.expectedFlowNames
+        .filter((name) => !reported.has(name))
+        .map((name) => ({ flow: { name, config: {} as never }, platform })),
+      [],
+      (flow) => {
+        const owner = claimantOf.get(flow.name);
+        if (!owner) {
+          return options.queue && options.queue.remaining() > 0
+            ? "no worker process claimed it before they all stopped"
+            : "no worker process reported it";
+        }
+        const how = owner.error
+          ? `failed: ${owner.error}`
+          : `exited with code ${owner.exitCode ?? "unknown"}`;
+        return `worker process ${owner.shardIndex} ${how} before reporting a result for it`;
+      },
+    );
+    warnMissing("multi-process run", missing);
+    results.push(...missing);
+  }
+
   const passed = results.filter((r) => r.status === "passed").length;
   const failed = results.filter((r) => r.status === "failed").length;
   const skipped = results.filter((r) => r.status === "skipped").length;

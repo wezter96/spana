@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { copyFile, readFile, writeFile } from "node:fs/promises";
@@ -1124,13 +1125,6 @@ export const UPLOAD_ATTACH_TIMEOUT_MS = 30_000;
 /** How long uploadFile() waits for a clicked non-input target to open a file chooser. */
 export const FILE_CHOOSER_TIMEOUT_MS = 2_000;
 
-const RESOURCE_BLOCK_PATTERNS: Record<string, string[]> = {
-  image: ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.svg", "*.ico", "*.avif"],
-  font: ["*.woff", "*.woff2", "*.ttf", "*.otf", "*.eot"],
-  media: ["*.mp4", "*.webm", "*.ogg", "*.mp3", "*.wav", "*.m4a"],
-  stylesheet: ["*.css"],
-};
-
 /**
  * Direct CDP Chromium / Lightpanda driver speaking raw WebSocket CDP directly
  * from Bun/Node to the browser — completely eliminating Playwright's Node
@@ -1721,7 +1715,7 @@ export function makeLightweightCdpDriver(
       }
 
       if (options.blockResources && options.blockResources.length > 0) {
-        const urls = options.blockResources.flatMap((t) => RESOURCE_BLOCK_PATTERNS[t] ?? []);
+        const urls = resourceBlockPatterns(options.blockResources);
         if (urls.length > 0) {
           await cdpChannel
             .sendCommand("Network.setBlockedURLs", { urls }, sessionId)

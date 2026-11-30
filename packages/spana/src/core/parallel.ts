@@ -1,6 +1,12 @@
 import type { FlowDefinition } from "../api/flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
-import { executeFlow, type TestResult, type EngineConfig } from "./engine.js";
+import type { TestResult, EngineConfig } from "./engine.js";
+import {
+  executeFlowSafely,
+  missingResults,
+  notifySafely,
+  warnMissing,
+} from "./result-invariant.js";
 import { focusFlows, getFlowSkip } from "./runner.js";
 
 export interface DeviceWorkerConfig {
@@ -109,6 +115,25 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
   let failureCount = 0;
   let bailedOut = false;
   const workerOffset = Number.parseInt(process.env.SPANA_WORKER_INDEX_OFFSET ?? "0", 10) || 0;
+  // Every flow a worker takes on (from the local queue or a remote claim) is recorded here, so
+  // the run can prove each one produced a result.
+  const expected: Array<{ flow: FlowDefinition; workerName: string }> = [];
+  const workerErrors = new Map<string, string>();
+  const complete = (result: TestResult, workerName: string) => {
+    results.push(result);
+    notifySafely("onFlowComplete", () => onFlowComplete?.(result, workerName));
+  };
+  const bailed = () => bail !== undefined && failureCount >= bail;
+  const bailSkip = (flow: FlowDefinition, platform: EngineConfig["platform"]): TestResult =>
+    getFlowSkip(flow, platform) ?? {
+      name: flow.name,
+      platform,
+      status: "skipped",
+      skipReason: "Skipped due to bail limit",
+      durationMs: 0,
+      attempts: 0,
+      ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+    };
 
   // Each worker pulls from the shared queue (local or cross-process HTTP work-stealing)
   const workerPromises = workers.map(async (worker, localIdx) => {
@@ -122,21 +147,20 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
     const runOne = async (flow: FlowDefinition): Promise<TestResult> => {
       const skip = getFlowSkip(flow, workerEngineConfig.platform);
       if (skip) {
-        results.push(skip);
-        onFlowComplete?.(skip, worker.name);
+        complete(skip, worker.name);
         return skip;
       }
       const flowRetries = flow.config.retries ?? retries;
-      onFlowStart?.(flow.name, worker.name);
+      notifySafely("onFlowStart", () => onFlowStart?.(flow.name, worker.name));
 
-      let result = await executeFlow(flow, worker.driver, workerEngineConfig);
+      let result = await executeFlowSafely(flow, worker.driver, workerEngineConfig);
       let attempts = 1;
       while (result.status === "failed" && attempts <= flowRetries) {
         if (retryDelay > 0) {
           await new Promise((resolve) => setTimeout(resolve, retryDelay));
         }
 
-        result = await executeFlow(flow, worker.driver, workerEngineConfig);
+        result = await executeFlowSafely(flow, worker.driver, workerEngineConfig);
         attempts++;
       }
 
@@ -145,7 +169,6 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       }
       result.attempts = attempts;
 
-      results.push(result);
       stats.flowCount++;
       stats.totalMs += result.durationMs;
 
@@ -153,11 +176,12 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
         failureCount++;
       }
 
-      onFlowComplete?.(result, worker.name);
+      complete(result, worker.name);
       return result;
     };
 
     const runWorkUnit = async (unit: FlowDefinition[]) => {
+      for (const flow of unit) expected.push({ flow, workerName: worker.name });
       let serialFailed = false;
       for (const flow of unit) {
         if (serialFailed) {
@@ -170,11 +194,13 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
             ...(flow.config.tags ? { tags: flow.config.tags } : {}),
             ...(flow.config.annotations ? { annotations: flow.config.annotations } : {}),
           };
-          results.push(skipped);
-          onFlowComplete?.(skipped, worker.name);
+          complete(skipped, worker.name);
           continue;
         }
-        if (bail !== undefined && failureCount >= bail) break;
+        if (bailed()) {
+          complete(bailSkip(flow, workerEngineConfig.platform), worker.name);
+          continue;
+        }
         const res = await runOne(flow);
         if (res.status === "failed" && unit.length > 1) {
           serialFailed = true;
@@ -182,27 +208,32 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       }
     };
 
-    while (true) {
-      // Check bail before picking up a new unit
-      if (bail !== undefined && failureCount >= bail) break;
+    try {
+      while (true) {
+        // Check bail before picking up a new unit
+        if (bailed()) break;
 
-      if (claimNextWorkUnit) {
-        const claimedUnit = await claimNextWorkUnit();
-        if (!claimedUnit || claimedUnit.length === 0) break;
-        await runWorkUnit(claimedUnit);
-        continue;
+        if (claimNextWorkUnit) {
+          const claimedUnit = await claimNextWorkUnit();
+          if (!claimedUnit || claimedUnit.length === 0) break;
+          await runWorkUnit(claimedUnit);
+          continue;
+        }
+
+        if (claimNextFlow) {
+          const claimed = await claimNextFlow();
+          if (!claimed) break;
+          await runWorkUnit([claimed]);
+          continue;
+        }
+
+        const unitIdx = nextUnitIndex++;
+        if (unitIdx >= workUnits.length) break;
+        await runWorkUnit(workUnits[unitIdx]!);
       }
-
-      if (claimNextFlow) {
-        const claimed = await claimNextFlow();
-        if (!claimed) break;
-        await runOne(claimed);
-        continue;
-      }
-
-      const unitIdx = nextUnitIndex++;
-      if (unitIdx >= workUnits.length) break;
-      await runWorkUnit(workUnits[unitIdx]!);
+    } catch (error) {
+      // The worker stopped; the flows it had taken on are accounted for below.
+      workerErrors.set(worker.name, error instanceof Error ? error.message : String(error));
     }
 
     return { workerId: worker.id, stats };
@@ -225,10 +256,46 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           attempts: 0,
           ...(flow.config.tags ? { tags: flow.config.tags } : {}),
         };
-        results.push(skipped);
-        onFlowComplete?.(skipped, workers[0]!.name);
+        complete(skipped, workers[0]!.name);
       }
     }
+  }
+
+  // Invariant: every flow a worker took on has a result. One without is a failure with a reason.
+  const workerOf = new Map(expected.map((e) => [e.flow, e.workerName]));
+  const missing = missingResults(
+    expected.map((e) => ({
+      flow: e.flow,
+      platform: workers[0]!.engineConfig.platform,
+    })),
+    results,
+    (flow) => {
+      const name = workerOf.get(flow as FlowDefinition);
+      const err = name ? workerErrors.get(name) : undefined;
+      return err
+        ? `worker "${name}" stopped: ${err}`
+        : `worker "${name ?? "?"}" finished without a result for it`;
+    },
+  );
+  if (!hasRemoteQueue) {
+    // Local queue: every unit must have been taken, or skipped above on bail.
+    const taken = new Set(expected.map((e) => e.flow));
+    const untaken = workUnits.flat().filter((f) => !taken.has(f));
+    missing.push(
+      ...missingResults(
+        untaken.map((flow) => ({
+          flow,
+          platform: workers[0]!.engineConfig.platform,
+        })),
+        results,
+        () => "no worker picked it up (every worker stopped)",
+      ),
+    );
+  }
+  warnMissing("parallel run", missing);
+  for (const m of missing) {
+    failureCount++;
+    complete(m, workers[0]!.name);
   }
 
   const workerStats = new Map<string, { flowCount: number; totalMs: number }>();

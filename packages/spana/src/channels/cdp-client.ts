@@ -514,6 +514,17 @@ export class PageCrashedError extends Error {
   }
 }
 
+/** Message prefix of every error caused by a lost browser connection (matched by wait loops). */
+export const BROWSER_CONNECTION_LOST = "Browser connection lost";
+
+/** The message the channel fails every command with once its browser connection is gone. */
+export function browserConnectionLostMessage(detail: string): string {
+  return (
+    `${BROWSER_CONNECTION_LOST}: ${detail}. The browser exited, crashed, was killed, or stopped ` +
+    `answering, so this step fails now instead of waiting out its timeouts; the next flow gets a new browser.`
+  );
+}
+
 export class CdpDomChannel implements DomChannel {
   readonly kind = "cdp" as const;
 
@@ -528,6 +539,8 @@ export class CdpDomChannel implements DomChannel {
   private connected = false;
   private permanentlyClosed = false;
   private closedReason = "Browser context closed";
+  private connectionLost = false;
+  private probingLiveness = false;
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
   /** Sessions whose renderer crashed, until a navigation reloads it (or the session goes). */
@@ -575,6 +588,42 @@ export class CdpDomChannel implements DomChannel {
 
   isPermanentlyClosed(): boolean {
     return this.permanentlyClosed;
+  }
+
+  /** True once the browser-level connection closed or the browser stopped answering. */
+  isConnectionLost(): boolean {
+    return this.connectionLost;
+  }
+
+  /** Fail everything in flight and everything after with "Browser connection lost". */
+  markConnectionLost(detail: string): void {
+    if (this.connectionLost || this.permanentlyClosed) return;
+    this.connectionLost = true;
+    this.markClosed(browserConnectionLostMessage(detail));
+  }
+
+  /** A browser-level socket (`/devtools/browser/…`) never closes while the browser lives. */
+  private isBrowserLevelSocket(): boolean {
+    return Boolean(this.explicitWsUrl?.includes("/devtools/browser/"));
+  }
+
+  /**
+   * A command timed out: ask the browser process itself (Browser.getVersion answers within
+   * milliseconds while it lives). No answer means the connection is gone without a close
+   * (frozen or half-open), so fail everything now instead of letting each step time out.
+   */
+  private probeLiveness(): void {
+    if (this.probingLiveness || !this.isBrowserLevelSocket() || this.permanentlyClosed) return;
+    this.probingLiveness = true;
+    this.sendCommand("Browser.getVersion", {}, null, 5_000)
+      .catch((error: unknown) => {
+        if (String(error).includes("timed out")) {
+          this.markConnectionLost("the browser stopped answering CDP commands");
+        }
+      })
+      .finally(() => {
+        this.probingLiveness = false;
+      });
   }
 
   async listTargets(): Promise<DomTargetInfo[]> {
@@ -648,9 +697,11 @@ export class CdpDomChannel implements DomChannel {
         );
       }, this.timeoutMs);
 
+      let opened = false;
       const onOpen = () => {
         if (settled) return;
         settled = true;
+        opened = true;
         clearTimeout(timer);
         this.connected = true;
         resolve();
@@ -675,6 +726,12 @@ export class CdpDomChannel implements DomChannel {
 
       const onClose = () => {
         this.connected = false;
+        // The live browser-level socket closed without spana closing it: the browser is gone.
+        // Fail now (and every later command) instead of reconnecting to a dead endpoint per step.
+        if (opened && this.ws === ws && this.isBrowserLevelSocket()) {
+          this.markConnectionLost("the CDP WebSocket to the browser closed");
+          return;
+        }
         this.rejectAllPending(new Error("CDP WebSocket closed"));
       };
 
@@ -1102,6 +1159,7 @@ export class CdpDomChannel implements DomChannel {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`CDP command "${method}" timed out after ${effectiveTimeout}ms`));
+        if (method !== "Browser.getVersion") this.probeLiveness();
       }, effectiveTimeout);
 
       this.pending.set(id, {
@@ -2850,12 +2908,14 @@ export class CdpDomChannel implements DomChannel {
     this.inProcessFrameWorlds.clear();
     this.rejectAllPending(new Error("CDP channel disconnected"));
     if (this.ws) {
+      const ws = this.ws;
+      // Cleared first: the close this causes is ours, not a lost connection.
+      this.ws = null;
       try {
-        this.ws.close();
+        ws.close();
       } catch {
         // ignore close errors
       }
-      this.ws = null;
     }
   }
 

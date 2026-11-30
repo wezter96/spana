@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
@@ -1262,6 +1263,8 @@ export function makePlaywrightDriver(
       await setFilesOn(resolvePlaywrightLocator(page, selector), pwFiles);
     };
 
+    // Resolves once a new page's resource blocking is in place (before spana navigates it).
+    const pageBlockReady = new WeakMap<Page, Promise<void>>();
     const applyContextSpeedOptions = async (ctx: BrowserContext) => {
       if (config.instantAnimations && typeof ctx.addInitScript === "function") {
         await ctx.addInitScript(INSTANT_ANIMATIONS_INIT_SCRIPT);
@@ -1277,14 +1280,37 @@ export function makePlaywrightDriver(
         config.blockResources.length > 0 &&
         typeof ctx.route === "function"
       ) {
-        const blocked = new Set<string>(config.blockResources);
-        await ctx.route("**/*", async (route) => {
-          if (blocked.has(route.request().resourceType())) {
-            await route.abort();
-          } else {
-            await route.continue();
-          }
-        });
+        if (
+          (config.browser ?? "chromium") === "chromium" &&
+          typeof ctx.newCDPSession === "function"
+        ) {
+          // Chromium: block in the network stack with Network.setBlockedURLs, per page. A
+          // ctx.route("**/*") handler pauses EVERY request (Fetch interception) for a round trip
+          // to Node just to let most of them continue, which made suites slower, not faster.
+          const urls = resourceBlockPatterns(config.blockResources);
+          const blockOn = async (p: Page) => {
+            try {
+              const session = await ctx.newCDPSession(p);
+              await session.send("Network.enable");
+              await session.send("Network.setBlockedURLs", { urls });
+            } catch {
+              // The page closed first: nothing to block.
+            }
+          };
+          ctx.on("page", (p) => {
+            pageBlockReady.set(p, blockOn(p));
+          });
+          await Promise.all(ctx.pages().map(blockOn));
+        } else {
+          const blocked = new Set<string>(config.blockResources);
+          await ctx.route("**/*", async (route) => {
+            if (blocked.has(route.request().resourceType())) {
+              await route.abort();
+            } else {
+              await route.continue();
+            }
+          });
+        }
       }
     };
 
@@ -1363,6 +1389,7 @@ export function makePlaywrightDriver(
       });
       await applyContextSpeedOptions(nextCtx);
       const nextPage = await nextCtx.newPage();
+      await pageBlockReady.get(nextPage);
       let nextCdp: CDPSession | undefined;
       let nextAuthId: string | undefined;
       if (config.virtualAuthenticator && browserName === "chromium") {
@@ -1458,6 +1485,7 @@ export function makePlaywrightDriver(
         const openPages = context.pages();
         if (openPages.length === 0) {
           page = await context.newPage();
+          await pageBlockReady.get(page);
         } else {
           const [firstPage, ...extraPages] = openPages;
           page = firstPage!;

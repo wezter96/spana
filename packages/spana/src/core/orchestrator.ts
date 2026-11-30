@@ -3,7 +3,13 @@ import type { FlowDefinition } from "../api/flow.js";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import type { Platform } from "../schemas/selector.js";
-import { executeFlow, type TestResult, type EngineConfig } from "./engine.js";
+import type { TestResult, EngineConfig } from "./engine.js";
+import {
+  executeFlowSafely,
+  missingResults,
+  notifySafely,
+  warnMissing,
+} from "./result-invariant.js";
 import { classifyError } from "../report/classify-error.js";
 import { runParallel, type DeviceWorkerConfig } from "./parallel.js";
 import { focusFlows, getFlowSkip } from "./runner.js";
@@ -66,6 +72,16 @@ async function runPlatform(
   const { platform, driver, engineConfig } = platformConfig;
   const retryDelay = options?.retryDelay ?? 0;
   const results: TestResult[] = [];
+  // Reporter callbacks must never stop a run: an exception there used to drop the flow.
+  if (options) {
+    const { onResult, onFlowStart } = options;
+    options = {
+      ...options,
+      onResult: onResult && ((r) => notifySafely("onResult", () => onResult(r))),
+      onFlowStart:
+        onFlowStart && ((n, p, w) => notifySafely("onFlowStart", () => onFlowStart(n, p, w))),
+    };
+  }
 
   const platformFlows = flows.filter((f) => {
     const fp = f.config.platforms;
@@ -187,7 +203,10 @@ async function runPlatform(
       }
     }
 
-    return { results: parallelResult.results, workerStats: parallelResult.workerStats };
+    return {
+      results: parallelResult.results,
+      workerStats: parallelResult.workerStats,
+    };
   }
 
   const singleEngineConfig: EngineConfig = {
@@ -221,14 +240,14 @@ async function runPlatform(
     }
     const retries = flow.config.retries ?? options?.retries ?? 0;
     options?.onFlowStart?.(flow.name, platform);
-    let result = await executeFlow(flow, driver, singleEngineConfig);
+    let result = await executeFlowSafely(flow, driver, singleEngineConfig);
     let attempts = 1;
 
     if (result.status === "failed" && retries > 0) {
       for (let retry = 0; retry < retries; retry++) {
         if (shouldBail()) break;
         await sleep(retryDelay);
-        const retryResult = await executeFlow(flow, driver, singleEngineConfig);
+        const retryResult = await executeFlowSafely(flow, driver, singleEngineConfig);
         attempts++;
         if (retryResult.status === "passed") {
           result = { ...retryResult, flaky: true, attempts };
@@ -249,46 +268,89 @@ async function runPlatform(
     }
   };
 
-  if (options?.claimNextWorkUnit) {
-    while (!shouldBail()) {
-      const unit = await options.claimNextWorkUnit();
-      if (!unit || unit.length === 0) break;
-      for (const flow of unit) {
-        if (shouldBail()) break;
-        const fp = flow.config.platforms;
-        if (fp && !fp.includes(platform)) continue;
+  const bailSkip = (flow: FlowDefinition): TestResult =>
+    getFlowSkip(flow, platform) ?? {
+      name: flow.name,
+      platform,
+      status: "skipped",
+      skipReason: "Skipped due to bail limit",
+      durationMs: 0,
+      ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+    };
+  // Flows this platform took on; each must end with a result (checked after the loop).
+  const expected: FlowDefinition[] = [];
+  let stopError: string | undefined;
+  const runClaimed = async (unit: FlowDefinition[]) => {
+    const own = unit.filter((flow) => {
+      const fp = flow.config.platforms;
+      return !fp || fp.includes(platform);
+    });
+    expected.push(...own);
+    for (const flow of own) {
+      if (shouldBail()) {
+        const skipped = bailSkip(flow);
+        results.push(skipped);
+        options?.onResult?.(skipped);
+        continue;
+      }
+      await runSingleFlow(flow);
+    }
+  };
+
+  try {
+    if (options?.claimNextWorkUnit) {
+      while (!shouldBail()) {
+        const unit = await options.claimNextWorkUnit();
+        if (!unit || unit.length === 0) break;
+        await runClaimed(unit);
+      }
+    } else if (options?.claimNextFlow) {
+      while (!shouldBail()) {
+        const flow = await options.claimNextFlow();
+        if (!flow) break;
+        await runClaimed([flow]);
+      }
+    } else {
+      expected.push(...platformFlows);
+      for (let index = 0; index < platformFlows.length; index++) {
+        const flow = platformFlows[index]!;
+        if (shouldBail()) {
+          for (const skippedFlow of platformFlows.slice(index)) {
+            const skipped: TestResult = getFlowSkip(skippedFlow, platform) ?? {
+              name: skippedFlow.name,
+              platform,
+              status: "skipped",
+              skipReason: "Skipped due to bail limit",
+              durationMs: 0,
+              ...(skippedFlow.config.tags ? { tags: skippedFlow.config.tags } : {}),
+            };
+            results.push(skipped);
+            options?.onResult?.(skipped);
+          }
+          break;
+        }
         await runSingleFlow(flow);
       }
     }
-  } else if (options?.claimNextFlow) {
-    while (!shouldBail()) {
-      const flow = await options.claimNextFlow();
-      if (!flow) break;
-      const fp = flow.config.platforms;
-      if (fp && !fp.includes(platform)) continue;
-      await runSingleFlow(flow);
-    }
-  } else {
-    for (let index = 0; index < platformFlows.length; index++) {
-      const flow = platformFlows[index]!;
-      if (shouldBail()) {
-        for (const skippedFlow of platformFlows.slice(index)) {
-          const skipped: TestResult = getFlowSkip(skippedFlow, platform) ?? {
-            name: skippedFlow.name,
-            platform,
-            status: "skipped",
-            skipReason: "Skipped due to bail limit",
-            durationMs: 0,
-            ...(skippedFlow.config.tags ? { tags: skippedFlow.config.tags } : {}),
-          };
-          results.push(skipped);
-          options?.onResult?.(skipped);
-        }
-        break;
-      }
-      await runSingleFlow(flow);
-    }
+  } catch (error) {
+    stopError = error instanceof Error ? error.message : String(error);
   }
+
+  // Invariant: every flow this platform took on has a result; one without fails with a reason.
+  const missing = missingResults(
+    expected.map((flow) => ({ flow, platform })),
+    results,
+    () =>
+      stopError
+        ? `the ${platform} worker stopped: ${stopError}`
+        : "the run finished without a result for it",
+  );
+  warnMissing(`${platform} run`, missing);
+  for (const m of missing) {
+    results.push(m);
+    options?.onResult?.(m);
+  }
+  if (missing.length > 0) noteFailure(missing.length);
 
   if (hooks?.afterAll && !isChildWorkerProcess) {
     try {

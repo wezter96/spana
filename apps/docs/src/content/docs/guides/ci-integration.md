@@ -90,7 +90,9 @@ export default defineConfig({
 
 `createLogprobDecisionJudge` places the shared git diff prefix **first** in every prompt so vLLM, SGLang, and llama.cpp can reuse the KV cache across every flow in the PR. It requests a single token (`YES` / `NO`) with `logprobs` and turns the top logprobs into a probability.
 
-Spana also persists per-flow durations in `spana-output/.spana/last-run.json`. On later runs, multi-worker runs (`--parallel` / `--workers` / `--devices`) schedule the slowest flows first (`orderFlowsLongestFirst`), and `--shard` uses the durations to balance shards. Cache this file between CI runs to keep the benefit.
+Spana also persists per-flow durations in `spana-output/.spana/last-run.json`. On later runs, multi-worker runs (`--parallel` / `--workers` / `--devices`) schedule the slowest flows first (`orderFlowsLongestFirst`). Cache this file between CI runs to keep the benefit.
+
+`--shard i/N` does **not** read `last-run.json`: every shard must split the suite the same way, and each machine's `last-run.json` holds different durations (each shard writes only its own flows). Before 0.29 it did, and shards could silently skip some flows and run others twice. To balance shards by duration, pass the same `--timings <path>` file to every shard (write it with `--write-timings` from a full run, or merge a directory of shard files). Each shard prints `shard plan <id>`; every shard of one run must print the same id.
 
 ## GitHub Actions
 

@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { warnIfInRetryScope } from "./retry-scope.js";
 import { DriverError, ElementNotFoundError } from "../errors.js";
 import type {
   RawDriverService,
@@ -775,6 +776,9 @@ function wrapRawPageWithStepRecording<PageType>(
   }) as unknown as PageType;
 }
 
+/** Steps that change the app when they run: retrying one inside `toPass` can apply it twice. */
+const TAP_LIKE_STEP = /^(tap|tapXY|doubleTap|longPress|longPressXY|mouse\.click)\b/;
+
 export function createPromiseApp<T extends string = string, R extends string = string>(
   driver: RawDriverService<T, R>,
   appId: string,
@@ -810,6 +814,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
     opts?: { selector?: unknown; captureScreenshot?: boolean },
   ) => {
     options.onActiveDriver?.(driver);
+    const tapLike = TAP_LIKE_STEP.exec(command);
+    if (tapLike) warnIfInRetryScope(tapLike[1]!);
     return recorder ? recorder.runStep(command, action, opts) : action();
   };
 
