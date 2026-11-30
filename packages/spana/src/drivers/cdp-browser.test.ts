@@ -122,9 +122,14 @@ describe("makeLightweightCdpDriver", () => {
         (m) => m.method === "Page.navigate" && m.params?.url === "http://localhost:3000/checkout",
       ),
     ).toBe(true);
+    // On Lightpanda a coordinate tap goes through the compat script's rect-consistent hit test
+    // (`__spanaLpTap`) and falls back to CDP mouse events when the script does not answer.
     expect(
       sent.some(
-        (m) => m.method === "Input.dispatchMouseEvent" && m.params?.type === "mousePressed",
+        (m) =>
+          (m.method === "Input.dispatchMouseEvent" && m.params?.type === "mousePressed") ||
+          (m.method === "Runtime.evaluate" &&
+            String(m.params?.expression ?? "").includes("__spanaLpTap")),
       ),
     ).toBe(true);
     expect(sent.some((m) => m.method === "Input.insertText" && m.params?.text === "hello")).toBe(
