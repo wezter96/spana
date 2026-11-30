@@ -20,6 +20,8 @@ import { allocatePort } from "../core/port-allocator.js";
 import { handledByLaterAwait } from "../core/rejections.js";
 import type { SpanaBridgeChannel } from "../channels/bridge-server.js";
 import { resolveDriverAdapter } from "../drivers/adapter-registry.js";
+import { withBrowserRecovery } from "./browser-recovery.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
 
 /** Document loads and history navigations get their own limit, apart from `defaults.waitTimeout`. */
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
@@ -294,6 +296,50 @@ function resolveWebDeviceOptions(webExecution?: WebExecutionConfig) {
   };
 }
 
+/** Launch options for a fresh Direct CDP browser from the config (no warm daemon reuse). */
+function freshCdpLaunchOptions(config: ProvConfig) {
+  const webExecution = config.execution?.web;
+  return {
+    executablePath: webExecution?.executablePath,
+    chromiumBinary: webExecution?.chromiumBinary,
+    headless: webExecution?.headless ?? true,
+    chromiumSandbox: webExecution?.chromiumSandbox,
+    gpu: webExecution?.gpu,
+    webgpu: webExecution?.webgpu,
+    extensions: webExecution?.extensions,
+    args: webExecution?.args,
+    launchTimeout: webExecution?.launchTimeout,
+    warmBrowser: false,
+  };
+}
+
+/**
+ * Wrap a Direct CDP driver so a lost browser is replaced by a new one before the next flow.
+ * `makeDriver` builds the same driver against another browser's CDP URL.
+ */
+function recoverLostBrowser(
+  config: ProvConfig,
+  driver: RawDriverService,
+  makeDriver: (cdpUrl: string) => Promise<RawDriverService>,
+) {
+  return withBrowserRecovery(driver, async () => {
+    const handle = await launchDirectCdpBrowser(freshCdpLaunchOptions(config));
+    try {
+      const next = await makeDriver(handle.browserWsUrl);
+      return {
+        driver: next,
+        close: async () => {
+          await Effect.runPromise(next.killApp("")).catch(() => {});
+          await handle.close();
+        },
+      };
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+  });
+}
+
 export async function buildWebRuntime(
   config: ProvConfig,
   prelaunched?: PrelaunchedWebBrowser,
@@ -353,6 +399,7 @@ export async function buildWebRuntime(
   let launchedDirectCdp: DirectCdpBrowserHandle | undefined;
 
   let rawDriver;
+  let recoveryClose: (() => Promise<void>) | undefined;
   const engine = resolveWebEngine(config);
   if (engine === "cdp" || engine === "lightpanda") {
     let targetCdpUrl = webExecution?.cdpUrl;
@@ -394,37 +441,45 @@ export async function buildWebRuntime(
             userAgent: webDeviceOpts.userAgent,
           }
         : undefined;
-    rawDriver = await Effect.runPromise(
-      makeLightweightCdpDriver({
-        cdpUrl: targetCdpUrl ?? "http://127.0.0.1:9222",
-        baseUrl: webUrl,
-        engineLabel: engine,
-        recordHar: Boolean(config.artifacts?.har),
-        viewport: webDeviceOpts.viewport,
-        deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
-        mobile: webDeviceOpts.mobile,
-        isMobile: webDeviceOpts.isMobile,
-        hasTouch: webDeviceOpts.hasTouch,
-        httpCredentials: webDeviceOpts.httpCredentials,
-        evaluateTimeout: webExecution?.evaluateTimeout,
-        navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
-        useBrowserContexts: useContexts,
-        freshContextPerFlow: webExecution?.freshContextPerFlow,
-        contextIsolation: webExecution?.contextIsolation,
-        waitUntil: webExecution?.waitUntil,
-        instantAnimations: webExecution?.instantAnimations,
-        blockResources: webExecution?.blockResources,
-        virtualAuthenticator: webExecution?.virtualAuthenticator,
-        storageState: webExecution?.storageState,
-        emulation: cdpEmulation,
-        sanitizeHeadlessUserAgent: !(
-          webExecution?.headless === false ||
-          Boolean(webDeviceOpts.userAgent) ||
-          webExecution?.args?.some((a) => /^--user-agent(?:=|$)/i.test(a))
-        ),
-        readyExpression: webExecution?.readyExpression,
-      }),
-    );
+    const makeCdpDriver = (cdpUrl: string) =>
+      Effect.runPromise(
+        makeLightweightCdpDriver({
+          cdpUrl,
+          baseUrl: webUrl,
+          engineLabel: engine,
+          recordHar: Boolean(config.artifacts?.har),
+          viewport: webDeviceOpts.viewport,
+          deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
+          mobile: webDeviceOpts.mobile,
+          isMobile: webDeviceOpts.isMobile,
+          hasTouch: webDeviceOpts.hasTouch,
+          httpCredentials: webDeviceOpts.httpCredentials,
+          evaluateTimeout: webExecution?.evaluateTimeout,
+          navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+          useBrowserContexts: useContexts,
+          freshContextPerFlow: webExecution?.freshContextPerFlow,
+          contextIsolation: webExecution?.contextIsolation,
+          waitUntil: webExecution?.waitUntil,
+          instantAnimations: webExecution?.instantAnimations,
+          blockResources: webExecution?.blockResources,
+          virtualAuthenticator: webExecution?.virtualAuthenticator,
+          storageState: webExecution?.storageState,
+          emulation: cdpEmulation,
+          sanitizeHeadlessUserAgent: !(
+            webExecution?.headless === false ||
+            Boolean(webDeviceOpts.userAgent) ||
+            webExecution?.args?.some((a) => /^--user-agent(?:=|$)/i.test(a))
+          ),
+          readyExpression: webExecution?.readyExpression,
+        }),
+      );
+    rawDriver = await makeCdpDriver(targetCdpUrl ?? "http://127.0.0.1:9222");
+    // A browser spana launched can be relaunched when its connection is lost; a user's cdpUrl can't.
+    if (launchedDirectCdp) {
+      const recovery = recoverLostBrowser(config, rawDriver, makeCdpDriver);
+      rawDriver = recovery.driver;
+      recoveryClose = recovery.close;
+    }
   } else {
     const { makePlaywrightDriver } = await import("../drivers/playwright.js");
     const webDeviceOpts = resolveWebDeviceOptions(webExecution);
@@ -482,6 +537,7 @@ export async function buildWebRuntime(
               ? prelaunchedBrowser.close()
               : Promise.resolve(),
           () => (launchedDirectCdp ? launchedDirectCdp.close() : Promise.resolve()),
+          () => recoveryClose?.() ?? Promise.resolve(),
           () => bridge?.disconnect() ?? Promise.resolve(),
         ),
       metadata: {
@@ -662,39 +718,49 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
             }
           : undefined;
       const workerWebUrl = resolveWebAppUrl(config.apps?.web?.url, workerIndex, workerIndex);
-      const driver = await Effect.runPromise(
-        makeLightweightCdpDriver({
-          cdpUrl: bucket.cdpUrl,
-          baseUrl: workerWebUrl,
-          engineLabel: "cdp",
-          recordHar: Boolean(config.artifacts?.har),
-          viewport: webDeviceOpts.viewport,
-          deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
-          mobile: webDeviceOpts.mobile,
-          isMobile: webDeviceOpts.isMobile,
-          hasTouch: webDeviceOpts.hasTouch,
-          httpCredentials: webDeviceOpts.httpCredentials,
-          evaluateTimeout: webExecution?.evaluateTimeout,
-          navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
-          useBrowserContexts: true,
-          useInjectedRuntime: true,
-          ...(bucket.mux ? { createWebSocket: () => bucket.mux!.createVirtualSocket() } : {}),
-          freshContextPerFlow: webExecution?.freshContextPerFlow,
-          contextIsolation: webExecution?.contextIsolation,
-          waitUntil: webExecution?.waitUntil,
-          instantAnimations: webExecution?.instantAnimations,
-          blockResources: webExecution?.blockResources,
-          virtualAuthenticator: webExecution?.virtualAuthenticator,
-          storageState: webExecution?.storageState,
-          emulation: cdpEmulation,
-          sanitizeHeadlessUserAgent: !(
-            webExecution?.headless === false ||
-            Boolean(webDeviceOpts.userAgent) ||
-            webExecution?.args?.some((a) => /^--user-agent(?:=|$)/i.test(a))
-          ),
-          readyExpression: webExecution?.readyExpression,
-        }),
-      );
+      const makeCdpDriver = (cdpUrl: string, shared = true) =>
+        Effect.runPromise(
+          makeLightweightCdpDriver({
+            cdpUrl,
+            baseUrl: workerWebUrl,
+            engineLabel: "cdp",
+            recordHar: Boolean(config.artifacts?.har),
+            viewport: webDeviceOpts.viewport,
+            deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
+            mobile: webDeviceOpts.mobile,
+            isMobile: webDeviceOpts.isMobile,
+            hasTouch: webDeviceOpts.hasTouch,
+            httpCredentials: webDeviceOpts.httpCredentials,
+            evaluateTimeout: webExecution?.evaluateTimeout,
+            navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+            useBrowserContexts: true,
+            useInjectedRuntime: true,
+            ...(shared && bucket.mux
+              ? { createWebSocket: () => bucket.mux!.createVirtualSocket() }
+              : {}),
+            freshContextPerFlow: webExecution?.freshContextPerFlow,
+            contextIsolation: webExecution?.contextIsolation,
+            waitUntil: webExecution?.waitUntil,
+            instantAnimations: webExecution?.instantAnimations,
+            blockResources: webExecution?.blockResources,
+            virtualAuthenticator: webExecution?.virtualAuthenticator,
+            storageState: webExecution?.storageState,
+            emulation: cdpEmulation,
+            sanitizeHeadlessUserAgent: !(
+              webExecution?.headless === false ||
+              Boolean(webDeviceOpts.userAgent) ||
+              webExecution?.args?.some((a) => /^--user-agent(?:=|$)/i.test(a))
+            ),
+            readyExpression: webExecution?.readyExpression,
+          }),
+        );
+      // Spana-launched buckets get a new browser of their own if theirs is lost mid-run.
+      const recovery = bucket.handle
+        ? recoverLostBrowser(config, await makeCdpDriver(bucket.cdpUrl), (url) =>
+            makeCdpDriver(url, false),
+          )
+        : undefined;
+      const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
       const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
       let cleaned = false;
       return {
@@ -705,6 +771,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
               if (cleaned) return;
               cleaned = true;
               await Effect.runPromise(driver.killApp(""));
+              await recovery?.close();
             }),
           metadata: {
             platform: "web",
@@ -838,39 +905,48 @@ export async function buildWebRuntimePool(
           workerOffset + i,
           workerOffset + i,
         );
-        const driver = await Effect.runPromise(
-          makeLightweightCdpDriver({
-            cdpUrl: bucket.cdpUrl,
-            baseUrl: workerWebUrl,
-            engineLabel: "cdp",
-            recordHar: Boolean(config.artifacts?.har),
-            viewport: poolWebDeviceOpts.viewport,
-            deviceScaleFactor: poolWebDeviceOpts.deviceScaleFactor,
-            mobile: poolWebDeviceOpts.mobile,
-            isMobile: poolWebDeviceOpts.isMobile,
-            hasTouch: poolWebDeviceOpts.hasTouch,
-            httpCredentials: poolWebDeviceOpts.httpCredentials,
-            evaluateTimeout: webExecution?.evaluateTimeout,
-            navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
-            useBrowserContexts: true,
-            useInjectedRuntime: true,
-            ...(bucket.mux ? { createWebSocket: () => bucket.mux!.createVirtualSocket() } : {}),
-            freshContextPerFlow: webExecution?.freshContextPerFlow,
-            contextIsolation: webExecution?.contextIsolation,
-            waitUntil: webExecution?.waitUntil,
-            instantAnimations: webExecution?.instantAnimations,
-            blockResources: webExecution?.blockResources,
-            virtualAuthenticator: webExecution?.virtualAuthenticator,
-            storageState: webExecution?.storageState,
-            emulation: poolEmulation,
-            sanitizeHeadlessUserAgent: !(
-              webExecution?.headless === false ||
-              Boolean(poolWebDeviceOpts.userAgent) ||
-              webExecution?.args?.some((a) => /^--user-agent(?:=|$)/i.test(a))
-            ),
-            readyExpression: webExecution?.readyExpression,
-          }),
-        );
+        const makeCdpDriver = (cdpUrl: string, shared = true) =>
+          Effect.runPromise(
+            makeLightweightCdpDriver({
+              cdpUrl,
+              baseUrl: workerWebUrl,
+              engineLabel: "cdp",
+              recordHar: Boolean(config.artifacts?.har),
+              viewport: poolWebDeviceOpts.viewport,
+              deviceScaleFactor: poolWebDeviceOpts.deviceScaleFactor,
+              mobile: poolWebDeviceOpts.mobile,
+              isMobile: poolWebDeviceOpts.isMobile,
+              hasTouch: poolWebDeviceOpts.hasTouch,
+              httpCredentials: poolWebDeviceOpts.httpCredentials,
+              evaluateTimeout: webExecution?.evaluateTimeout,
+              navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+              useBrowserContexts: true,
+              useInjectedRuntime: true,
+              ...(shared && bucket.mux
+                ? { createWebSocket: () => bucket.mux!.createVirtualSocket() }
+                : {}),
+              freshContextPerFlow: webExecution?.freshContextPerFlow,
+              contextIsolation: webExecution?.contextIsolation,
+              waitUntil: webExecution?.waitUntil,
+              instantAnimations: webExecution?.instantAnimations,
+              blockResources: webExecution?.blockResources,
+              virtualAuthenticator: webExecution?.virtualAuthenticator,
+              storageState: webExecution?.storageState,
+              emulation: poolEmulation,
+              sanitizeHeadlessUserAgent: !(
+                webExecution?.headless === false ||
+                Boolean(poolWebDeviceOpts.userAgent) ||
+                webExecution?.args?.some((a) => /^--user-agent(?:=|$)/i.test(a))
+              ),
+              readyExpression: webExecution?.readyExpression,
+            }),
+          );
+        const recovery = bucket.handle
+          ? recoverLostBrowser(config, await makeCdpDriver(bucket.cdpUrl), (url) =>
+              makeCdpDriver(url, false),
+            )
+          : undefined;
+        const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
         const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
         let cleaned = false;
         return {
@@ -881,6 +957,7 @@ export async function buildWebRuntimePool(
                 if (cleaned) return;
                 cleaned = true;
                 await Effect.runPromise(driver.killApp(""));
+                await recovery?.close();
                 bucket.remaining -= 1;
                 if (bucket.remaining <= 0 && bucket.handle) {
                   await bucket.handle.close();

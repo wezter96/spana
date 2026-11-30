@@ -25,9 +25,17 @@ export function isPageCrashedError(err: unknown): boolean {
   return msg.startsWith("Page crashed:") || msg.includes("CDP error: Target crashed");
 }
 
+/** The browser's CDP connection is gone: nothing on this browser can succeed again. */
+export function isBrowserConnectionLostError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return msg.includes("Browser connection lost:");
+}
+
 /** Errors a wait loop must fail on at once instead of retrying until its timeout. */
 export function isNonRetryableDomError(err: unknown): boolean {
-  return isInvalidSelectorError(err) || isPageCrashedError(err);
+  return (
+    isInvalidSelectorError(err) || isPageCrashedError(err) || isBrowserConnectionLostError(err)
+  );
 }
 import {
   domMatchToElement,

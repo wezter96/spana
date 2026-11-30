@@ -321,6 +321,18 @@ function categorize(error: TaggedLike): { category: FailureCategory; suggestion?
     };
   }
 
+  // 0b. The browser's CDP connection dropped (browser exited, was killed, or froze).
+  if (msg.includes("Browser connection lost:")) {
+    return {
+      category: "device-disconnected",
+      suggestion: [
+        "spana lost its CDP connection to the browser mid-flow and failed the flow at once; the next flow runs on a new browser.",
+        "Usual causes: the browser was killed for memory (check the runner's memory and `dmesg` for the OOM killer), or it crashed.",
+        "Fewer workers per runner, or fewer contexts per browser (`execution.web.maxContextsPerBrowser`), lower the memory peak.",
+      ].join("\n"),
+    };
+  }
+
   // 1. Dynamic rules that depend on runtime error properties
   const dynamic = categorizeDynamic(error, tag, msg);
   if (dynamic) return dynamic;
