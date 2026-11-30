@@ -65,7 +65,10 @@ export async function launchLightpanda(
         "--cdp-allow-timezone-override",
         "--cdp-max-message-size",
         String(16 * 1024 * 1024),
-        ...(options.args ?? []),
+        // Chrome's `execution.web.args` never apply here: Lightpanda has its own flags.
+        ...(options.args ??
+          process.env["SPANA_LIGHTPANDA_ARGS"]?.split(/\s+/).filter(Boolean) ??
+          []),
       ],
       {
         stdio: ["ignore", "ignore", "pipe"],
@@ -102,7 +105,7 @@ export async function launchLightpanda(
       child.kill("SIGKILL");
       if (state.exited && attempt < 2 && /address|in use/i.test(stderr)) continue;
       throw new Error(
-        `Lightpanda (${bin}) did not answer on ${httpEndpoint} within ${timeoutMs}ms${stderr ? `\nstderr:\n${stderr.trim()}` : ""}\nInstall: https://github.com/lightpanda-io/browser/releases (set SPANA_LIGHTPANDA_PATH or execution.web.executablePath).`,
+        `Lightpanda (${bin}) ${state.exited ? "exited before answering" : `did not answer within ${timeoutMs}ms`} on ${httpEndpoint}${stderr ? `\nstderr:\n${stderr.trim()}` : ""}\nInstall: https://github.com/lightpanda-io/browser/releases (set SPANA_LIGHTPANDA_PATH).`,
       );
     }
     const startMs = performance.now() - t0;

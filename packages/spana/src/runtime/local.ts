@@ -367,11 +367,7 @@ export async function buildWebRuntime(
     const useContexts = true;
     if (!targetCdpUrl && engine === "lightpanda") {
       const { launchLightpanda } = await import("../drivers/lightpanda.js");
-      launchedLightpanda = await launchLightpanda({
-        executablePath: webExecution?.executablePath,
-        args: webExecution?.args,
-        launchTimeout: webExecution?.launchTimeout,
-      });
+      launchedLightpanda = await launchLightpanda({ launchTimeout: webExecution?.launchTimeout });
       targetCdpUrl = launchedLightpanda.browserWsUrl;
     }
     if (!targetCdpUrl && engine === "cdp") {
@@ -1678,11 +1674,7 @@ async function buildLightpandaWorkerPool(
       );
   const launched = await Promise.all(
     Array.from({ length: processCount }, () =>
-      launchLightpanda({
-        executablePath: webExecution?.executablePath,
-        args: webExecution?.args,
-        launchTimeout: webExecution?.launchTimeout,
-      }),
+      launchLightpanda({ launchTimeout: webExecution?.launchTimeout }),
     ),
   );
   const remaining = launched.map(() => 0);
