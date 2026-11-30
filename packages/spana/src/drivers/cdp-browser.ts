@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -115,23 +116,6 @@ export interface DirectCdpBrowserHandle {
   pid?: number;
   close(): Promise<void>;
 }
-
-const INSTANT_ANIMATIONS_CDP_SCRIPT = `
-  (() => {
-    const inject = () => {
-      if (document.getElementById("__spana_instant_anim")) return;
-      const style = document.createElement("style");
-      style.id = "__spana_instant_anim";
-      style.textContent = "*, *::before, *::after { transition-duration: 0.001ms !important; transition-delay: 0ms !important; animation-duration: 0.001ms !important; animation-delay: 0ms !important; scroll-behavior: auto !important; }";
-      (document.head || document.documentElement).appendChild(style);
-    };
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", inject, { once: true });
-    } else {
-      inject();
-    }
-  })();
-`;
 
 function resolveDirectCdpScopeKey(scope?: string): string {
   if (scope && scope.trim().length > 0) return scope.trim();
@@ -1668,7 +1652,7 @@ export function makeLightweightCdpDriver(
         await cdpChannel
           .sendCommand(
             "Page.addScriptToEvaluateOnNewDocument",
-            { source: INSTANT_ANIMATIONS_CDP_SCRIPT },
+            { source: INSTANT_ANIMATIONS_INIT_SCRIPT },
             sessionId,
           )
           .catch(() => {});

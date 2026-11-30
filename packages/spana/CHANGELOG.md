@@ -1,6 +1,24 @@
 # Changelog
 
-## 0.29.0
+## Unreleased
+
+### Fixes
+
+- **`execution.web.instantAnimations` now covers view transitions.** `document.startViewTransition`
+  (TanStack Router's `defaultViewTransition`, Astro, Next) animates `::view-transition-*`
+  pseudo-elements, which the `*` rule did not match, so every navigation still ran its full
+  transition and the next action waited it out. The injected style now also sets
+  `::view-transition-group(*)`, `-image-pair(*)`, `-old(*)` and `-new(*)` to 0.001 ms (in a rule of
+  its own, so browsers without view transitions keep the element rule), and animations a page starts
+  on those pseudo-elements with the Web Animations API are finished once the transition is ready.
+  An action that finds a view transition running under `instantAnimations` skips it
+  (`skipTransition()`; the DOM is already updated). Both engines. 100 router transitions with
+  4 workers: median 394 → 72 ms (Direct CDP), 362 → 57 ms (Playwright).
+- **An action no longer waits out a view transition that stopped making progress.** In headless
+  Chrome a view transition's animations can sit at their start (no frames) until Chrome's ~4 s
+  fallback, and a tap or fill held back by the transition waited all of it. When the
+  `::view-transition` animations make no progress for 750 ms, the action skips the transition and
+  goes on. A transition that runs is still waited for.
 
 Released through the client canary. Faster parallel web runs (Chrome's GPU process no longer
 composites in software), a report of where flow time went, and fixes from a large real-world

@@ -484,6 +484,13 @@ export function serializeSelectorForDom(sel: unknown): unknown {
  * offsets so native tap coordinates remain pixel-accurate), and supports
  * full composable selectors (`role`+`name`, `css`, `within`, `frame`, `hasText`, `hasNotText`, `nth`/`first`/`last`).
  */
+/**
+ * How long a view transition's `::view-transition` animations may make no progress before an action
+ * waiting on it skips the transition (headless Chrome sometimes stops producing frames mid-transition
+ * and only ends it at its ~4 s fallback).
+ */
+export const VIEW_TRANSITION_STALL_MS = 750;
+
 const SHARED_DOM_TRAVERSAL_HELPERS = `
   function normWs(val) {
     return String(val == null ? "" : val).replace(/[\\s\\u00a0\\u202f]+/g, " ").trim();
@@ -2107,19 +2114,63 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     return false;
   }
-  function hasActiveViewTransition() {
-    if (typeof document === "undefined" || typeof document.getAnimations !== "function") return false;
+  function viewTransitionAnimations() {
+    var found = [];
+    if (typeof document === "undefined" || typeof document.getAnimations !== "function") return found;
     try {
       var allAnims = document.getAnimations();
       for (var i = 0; i < allAnims.length; i++) {
         var a = allAnims[i];
         var pseudo = a && a.effect && a.effect.pseudoElement;
         if (a && a.playState === "running" && typeof pseudo === "string" && pseudo.indexOf("::view-transition") === 0) {
-          return true;
+          found.push(a);
         }
       }
     } catch (e) {}
-    return false;
+    return found;
+  }
+  // Headless Chrome sometimes stops producing frames during a view transition: its
+  // ::view-transition animations sit at their start until Chrome's ~4 s fallback ends the
+  // transition, and every action waits that out. A transition whose animations made no progress
+  // for ${VIEW_TRANSITION_STALL_MS} ms is skipped (the DOM is already updated; only the animation is
+  // dropped). Under instantAnimations every transition is skipped as soon as an action sees it.
+  function settleViewTransition(anims) {
+    var instant = false;
+    try { instant = Boolean(document.getElementById("__spana_instant_anim")); } catch (e) {}
+    var now = Date.now();
+    var progress = 0;
+    for (var i = 0; i < anims.length; i++) {
+      var t = anims[i].currentTime;
+      var ms = typeof t === "number" ? t : (t && typeof t.value === "number" ? t.value : 0);
+      if (ms > progress) progress = ms;
+    }
+    var w = null;
+    try { w = window.__spanaVtWatch; } catch (e) {}
+    if (!instant) {
+      if (!w || w.first !== anims[0] || progress > w.progress) {
+        try { window.__spanaVtWatch = { first: anims[0], progress: progress, since: now }; } catch (e) {}
+        return false;
+      }
+      if (now - w.since < ${VIEW_TRANSITION_STALL_MS}) return false;
+    }
+    try {
+      var vt = document.activeViewTransition;
+      if (vt && typeof vt.skipTransition === "function") vt.skipTransition();
+    } catch (e) {}
+    for (var j = 0; j < anims.length; j++) {
+      try { anims[j].finish(); } catch (e) { try { anims[j].cancel(); } catch (e2) {} }
+    }
+    try {
+      window.__spanaVtWatch = null;
+      window.__spanaVtSkipped = (window.__spanaVtSkipped || 0) + 1;
+      if (!instant) window.__spanaVtStalled = (window.__spanaVtStalled || 0) + 1;
+    } catch (e) {}
+    return true;
+  }
+  function hasActiveViewTransition() {
+    var anims = viewTransitionAnimations();
+    if (anims.length === 0) return false;
+    return !settleViewTransition(anims);
   }
   // A view transition is pending from startViewTransition() until its pseudo-element animations end:
   // first its update callback runs (rendering paused, document.activeViewTransition set, no
