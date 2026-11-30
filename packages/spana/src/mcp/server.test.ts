@@ -187,11 +187,16 @@ describe("Spana stdio MCP server (spana mcp)", () => {
         { action: "fill", selector: { testID: "q" }, value: "lamp" },
         { action: "tap", selector: { testID: "row", nth: 2 } },
         { action: "assert_text", selector: { testID: "sku" }, value: "LC-1123" },
+        { action: "observe" },
         { action: "back" },
       ],
       observe: false,
     });
     expect(ok.isError).toBeUndefined();
+    // The mid-batch screen sits between the step lines and is not recorded as a flow line.
+    expect(ok.content[0]!.text).toMatch(
+      /toContainText[^\n]*\nscreen after step 3:\nelements: 0\nok: await app\.back\(\);$/,
+    );
     expect(events).toEqual([
       "session-back",
       'fill:{"testID":"q"}=lamp',

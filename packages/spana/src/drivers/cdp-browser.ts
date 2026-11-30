@@ -314,7 +314,14 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
       webgpu: options.webgpu,
     }),
     "--metrics-recording-only",
-    "--disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints",
+    // These two and the feature list below match Playwright's launch: without them Chromium runs
+    // two component-extension service workers, field-trial features and extra renderers (~110 MiB).
+    "--disable-component-extensions-with-background-pages",
+    "--disable-field-trial-config",
+    "--disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints," +
+      "AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,HttpsUpgrades," +
+      "HttpsFirstBalancedModeAutoEnable,LensOverlay,PaintHolding,ThirdPartyStoragePartitioning," +
+      "AvoidCorsURLLoaderRestartOnRedirect,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch",
     ...(options.headlessShell ? headlessShellParityArgs(extraArgs) : []),
     ...extraArgs,
     "about:blank",

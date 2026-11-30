@@ -153,7 +153,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "spana_batch",
     description:
-      "Run several steps in one call, in order, with the same waits as a .flow.ts, and record each verified line. Stops at the first failing step. Ends with a compact observation of the screen unless observe: false. Step actions: tap {selector}, fill {selector, value}, input_text {value}, press_key {value}, open_link {url}, back, assert_visible {selector}, assert_text {selector, value} (element text contains value). Use it when you can predict the next steps, e.g. fill + tap + tap { testID, nth }.",
+      "Run several steps in one call, in order, with the same waits as a .flow.ts, and record each verified line. Stops at the first failing step. Ends with a compact observation of the screen unless observe: false. Step actions: tap {selector}, fill {selector, value}, input_text {value}, press_key {value}, open_link {url}, back, assert_visible {selector}, assert_text {selector, value} (element text contains value), observe (adds the current screen to the result, so you can read a page and go on). Use it when you can predict the next steps from any screen you have seen, e.g. fill + tap, or tap { testID, nth } + observe + back + tap + tap.",
     inputSchema: {
       type: "object",
       properties: {
@@ -173,6 +173,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
                   "back",
                   "assert_visible",
                   "assert_text",
+                  "observe",
                 ],
               },
               selector: { type: "object" },
@@ -352,7 +353,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
 
 /** Sent in `initialize`: each model request costs seconds, so tell the agent how to need fewer of them. */
 export const SPANA_MCP_INSTRUCTIONS =
-  "Each tool call that needs a new model turn costs seconds. Fewer turns: (1) when you already know the next steps from the last screen, send them together with spana_batch (it waits like a .flow.ts between steps and returns the final screen); (2) single actions take observe: true to return the next screen, so do not call spana_observe after them; (3) pick repeated elements by position with { testID, nth } (0-based, as shown in the screen lines). Every successful step is recorded for spana_export_flow; add assert_text steps for values the test should check.";
+  "Each tool call that needs a new model turn costs seconds. Fewer turns: (1) when you can predict the next steps from any screen you have seen (also pages you will go back to), send them together with spana_batch (it waits like a .flow.ts between steps and returns the final screen); put an observe step where you need to read a page on the way, e.g. tap a result, observe, back, tap the next page, tap a result; (2) single actions take observe: true to return the next screen, so do not call spana_observe after them; (3) pick repeated elements by position with { testID, nth } (0-based, as shown in the screen lines). Every successful step is recorded for spana_export_flow; add assert_text steps for values the test should check.";
 
 /**
  * Model-free MCP (Model Context Protocol) server for Spana.
@@ -849,6 +850,11 @@ export class SpanaMcpServer {
         if (!selector) throw new Error(`step ${i + 1} (${action}) needs a selector`);
         return selector;
       };
+      if (action === "observe") {
+        // A mid-batch screen, so the model can read a page and move on in the same call.
+        done.push(`screen after step ${i}:\n${await this.observeText(session)}`);
+        continue;
+      }
       try {
         let codeLine: string;
         switch (action) {
@@ -898,23 +904,22 @@ export class SpanaMcpServer {
             throw new Error(`unknown action "${action}"`);
         }
         this.recordedLines.push(codeLine);
-        done.push(codeLine);
+        done.push(`ok: ${codeLine}`);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const screen = await this.observeText(session).catch(() => "");
         return this.textResult(
           [
             `failed at step ${i + 1} of ${steps.length} (${action}): ${message}`,
-            ...done.map((l) => `ok: ${l}`),
+            ...done,
             screen,
           ].join("\n"),
           true,
         );
       }
     }
-    const lines = done.map((l) => `ok: ${l}`);
-    if (args["observe"] === false) return this.textResult(lines.join("\n"));
-    return this.textResult([...lines, await this.observeText(session)].join("\n"));
+    if (args["observe"] === false) return this.textResult(done.join("\n"));
+    return this.textResult([...done, await this.observeText(session)].join("\n"));
   }
 
   /** Run the server over newline-delimited JSON-RPC stdio until stdin closes. */
