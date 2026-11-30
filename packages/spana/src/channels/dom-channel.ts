@@ -2121,6 +2121,15 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     } catch (e) {}
     return false;
   }
+  // A view transition is pending from startViewTransition() until its pseudo-element animations end:
+  // first its update callback runs (rendering paused, document.activeViewTransition set, no
+  // animations yet — a router swaps the DOM here), then the ::view-transition animations run.
+  function isViewTransitionPending() {
+    try {
+      if (typeof document !== "undefined" && document.activeViewTransition) return true;
+    } catch (e) {}
+    return hasActiveViewTransition();
+  }
   function hasActiveAnimation(el) {
     if (hasActiveViewTransition()) return true;
     var cur = el;
@@ -3189,7 +3198,9 @@ export function buildDomFillScript(
     }
 
     function findEditableNow() {
-      if (!isAppReady()) return null;
+      // Without a hit test, fill must still wait out a view transition: the input on screen is about
+      // to be replaced (lingo's router), and a value written into it now is lost.
+      if (!isAppReady() || isViewTransitionPending()) return null;
       var hits = findAcrossRoots(sel, "strict");
       for (var i = hits.length - 1; i >= 0; i--) {
         var h = hits[i];
@@ -3991,7 +4002,9 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       return true;
     }
     function findEditableNow() {
-      if (!isAppReady()) return null;
+      // Without a hit test, fill must still wait out a view transition: the input on screen is about
+      // to be replaced (lingo's router), and a value written into it now is lost.
+      if (!isAppReady() || isViewTransitionPending()) return null;
       var hits = findAcrossRoots(sel, "strict");
       for (var i = hits.length - 1; i >= 0; i--) {
         var h = hits[i];

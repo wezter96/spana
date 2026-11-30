@@ -106,6 +106,20 @@ const READ_COVERED = `({ name: document.getElementById("name").value,
   notes: document.getElementById("notes").value,
   editor: document.getElementById("editor").textContent, popClicks: window.__popClicks })`;
 
+// A router with view transitions (TanStack's defaultViewTransition, lingo's /projects/new): the
+// navigation runs inside document.startViewTransition, whose update callback swaps in a new <input>.
+// Until it settles, document.activeViewTransition is set, rendering is paused and the input on screen
+// is about to be replaced, so a value written into it is lost. 0.28.0's fill (no hit test) wrote it.
+const VIEW_TRANSITION_PAGE = `<!doctype html><body><form id="f"><input id="name"></form>
+<script>
+  const mount = () => {
+    const input = document.createElement("input");
+    input.id = "name";
+    document.getElementById("f").replaceChildren(input);
+  };
+  window.__vt = document.startViewTransition(() => new Promise((r) => setTimeout(() => { mount(); r(); }, 400)));
+</script></body>`;
+
 let server: http.Server;
 let base = "";
 let browser: DirectCdpBrowserHandle;
@@ -117,7 +131,15 @@ beforeAll(async () => {
   server = http.createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(path === "/inert" ? INERT_PAGE : path === "/labels" ? LABELS_PAGE : COVERED_PAGE);
+    res.end(
+      path === "/inert"
+        ? INERT_PAGE
+        : path === "/labels"
+          ? LABELS_PAGE
+          : path === "/view-transition"
+            ? VIEW_TRANSITION_PAGE
+            : COVERED_PAGE,
+    );
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -238,6 +260,16 @@ describe.each(engines)(
       const events = await app.evaluate<string[]>("window.__events");
       expect(events).toContain("name:input");
       expect(events).toContain("notes:input");
+    });
+
+    test("fill waits for a running view transition, so the value lands in the new input", async () => {
+      const app = appFor(driver());
+      await app.openLink(`${base}/view-transition`);
+      await app.fill(byCss("#name"), "Ada");
+      const value = await app.evaluate<string>(
+        `window.__vt.finished.then(() => document.getElementById("name").value)`,
+      );
+      expect(value).toBe("Ada");
     });
 
     test("a tap on the covered input still fails the hit test", async () => {

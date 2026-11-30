@@ -42,6 +42,11 @@ fixes collie's hangs on chrome-headless-shell.
   instead of failing with "covered by …". A `[contenteditable]` target is focused, its contents
   selected and the text inserted (Playwright's path) instead of tapped, so a covered editor is
   filled too and nothing under the cover is clicked. `tap`/`click` keep the hit test.
+  `fill` still waits while a view transition is pending (`document.activeViewTransition`, or a
+  running `::view-transition` animation): a router with view transitions (TanStack's
+  `defaultViewTransition`) swaps the input inside the transition, so a value written before it
+  settles was lost. The hit test used to wait this out; lingo's `createProject` filled an input
+  that was replaced 0.5 s later (found by the 0.28.0 canary, 7 flows).
 - **`byRole` takes a `<meter>`, `<progress>`, `<output>` or `<button>` name from its `<label>`**
   (wrapping or `for=`), as Playwright 1.65's `getByRole` does; before, only `aria-label` named a
   meter. Every associated label counts, joined by spaces (an input with two labels was named by
