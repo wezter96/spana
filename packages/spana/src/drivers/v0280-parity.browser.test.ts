@@ -28,6 +28,63 @@ const INERT_PAGE = `<!doctype html><body>
   <button>Live</button>
 </body>`;
 
+// Labelable elements (HTML's list: button, input, meter, output, progress, select, textarea) take
+// their name from a wrapping <label> or <label for>; an ARIA role on a non-labelable element does
+// not. Playwright's getByRole reads element.labels, so it follows exactly that list.
+const LABELS_PAGE = `<!doctype html><body>
+  <label><span>Microphone level</span><meter value="0.3"></meter></label>
+  <label for="m2">Battery</label><meter id="m2" value="0.5"></meter>
+  <meter aria-label="Disk" value="0.5"></meter>
+  <label>Upload <progress value="3" max="10"></progress></label>
+  <label for="p2">Download</label><progress id="p2" value="3" max="10"></progress>
+  <label>Total <output>42</output></label>
+  <label for="o2">Sum</label><output id="o2">7</output>
+  <label>Email <input type="email"></label>
+  <label for="i2">Phone</label><input id="i2" type="tel">
+  <label>Country <select><option>SE</option></select></label>
+  <label for="t2">Bio</label><textarea id="t2"></textarea>
+  <label>Wrapped <button>Go</button></label>
+  <label for="b2">Labelled</label><button id="b2">Press</button>
+  <label for="d1">Div meter</label><div id="d1" role="meter" aria-valuenow="1"></div>
+  <label>Span bar <span role="progressbar" aria-valuenow="1"></span></label>
+  <label for="m3">Both</label><meter id="m3" aria-label="Aria wins" value="0.1"></meter>
+  <label for="m4">First</label><label>Second <meter id="m4" value="0.4"></meter></label>
+  <label for="i4">One</label><label>Two <input id="i4"></label>
+  <label>Send label <input type="submit" value="Send"></label>
+  <label>Placeholder label <input placeholder="Ph"></label>
+  <label><input placeholder="Only ph"></label>
+  <span id="lb">Referenced</span><label>Ignored <meter aria-labelledby="lb" value="0.2"></meter></label>
+</body>`;
+
+const LABEL_CASES = [
+  ["meter", "Microphone level"],
+  ["meter", "Battery"],
+  ["meter", "Disk"],
+  ["progressbar", "Upload"],
+  ["progressbar", "Download"],
+  ["status", "Total"],
+  ["status", "Sum"],
+  ["textbox", "Email"],
+  ["textbox", "Phone"],
+  ["combobox", "Country"],
+  ["textbox", "Bio"],
+  ["button", "Wrapped Go"],
+  ["button", "Labelled"],
+  ["meter", "Div meter"],
+  ["progressbar", "Span bar"],
+  ["meter", "Both"],
+  ["meter", "Aria wins"],
+  ["meter", "First Second"],
+  ["textbox", "One Two"],
+  ["textbox", "One"],
+  ["button", "Send"],
+  ["button", "Send label"],
+  ["textbox", "Placeholder label"],
+  ["textbox", "Only ph"],
+  ["meter", "Referenced"],
+  ["meter", "Ignored"],
+] as const;
+
 // An autocomplete popover that covers the input under it (Bolagy's address field).
 const COVERED_PAGE = `<!doctype html><body style="margin:0">
   <input id="name" aria-label="Name" style="position:absolute;top:40px;left:20px;width:200px;height:24px">
@@ -60,7 +117,7 @@ beforeAll(async () => {
   server = http.createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(path === "/inert" ? INERT_PAGE : COVERED_PAGE);
+    res.end(path === "/inert" ? INERT_PAGE : path === "/labels" ? LABELS_PAGE : COVERED_PAGE);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -189,6 +246,40 @@ describe.each(engines)(
       const err = await rejectionOf(app.tap(byCss("#name"), { timeout: 800 }));
       expect(String(err)).toMatch(/covered|obscured|intercept|not (found|visible|actionable)/i);
       expect(await app.evaluate<number>("window.__popClicks")).toBe(0);
+    });
+  },
+);
+
+describe.each(engines)(
+  "byRole names a labelable element from its <label> like Playwright — %s",
+  (_n, driver) => {
+    test("each role/name pair has Playwright's count", async () => {
+      const expected = await withOraclePage("/labels", async (page) => {
+        const out: number[] = [];
+        for (const [role, name] of LABEL_CASES) {
+          out.push(await page.getByRole(role, { name, exact: true }).count());
+        }
+        return out;
+      });
+      // The oracle itself: wrapping and for= labels name a <meter> (the bolagy repro).
+      expect(expected.slice(0, 3)).toEqual([1, 1, 1]);
+
+      const app = appFor(driver());
+      await app.openLink(`${base}/labels`);
+      const actual: number[] = [];
+      for (const [role, name] of LABEL_CASES) {
+        actual.push(await app.count(byRole(role, { name, exact: true })));
+      }
+      expect(Object.fromEntries(LABEL_CASES.map(([r, n], i) => [`${r}:${n}`, actual[i]]))).toEqual(
+        Object.fromEntries(LABEL_CASES.map(([r, n], i) => [`${r}:${n}`, expected[i]])),
+      );
+    });
+
+    test("a <label>-named meter is found by waits and assertions", async () => {
+      const app = appFor(driver());
+      await app.openLink(`${base}/labels`);
+      expect(await app.isVisible(byRole("meter", { name: "Microphone level" }))).toBe(true);
+      expect(await app.isVisible(byRole("meter", { name: "Battery" }))).toBe(true);
     });
   },
 );

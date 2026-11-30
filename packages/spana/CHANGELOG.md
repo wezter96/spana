@@ -15,6 +15,13 @@
   instead of failing with "covered by …". A `[contenteditable]` target is focused, its contents
   selected and the text inserted (Playwright's path) instead of tapped, so a covered editor is
   filled too and nothing under the cover is clicked. `tap`/`click` keep the hit test.
+- **`byRole` takes a `<meter>`, `<progress>`, `<output>` or `<button>` name from its `<label>`**
+  (wrapping or `for=`), as Playwright 1.65's `getByRole` does; before, only `aria-label` named a
+  meter. Every associated label counts, joined by spaces (an input with two labels was named by
+  the first only), `aria-labelledby` still wins, an `<input type=submit|button|reset>` keeps its
+  value, and a label on an element that only has an ARIA role still names nothing. ARIA snapshots
+  also drop text placed directly in a closed `<details>`, as Playwright 1.65 does. The parity
+  oracle (dev `playwright-core`) moves from 1.59.1 to 1.65.1. Both engines.
 
 ## 0.27.0
 

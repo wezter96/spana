@@ -289,8 +289,17 @@ export const ARIA_SNAPSHOT_HELPERS = String.raw`
     }
     return out;
   }
+  // Playwright 1.65 isTextNodeNotRendered: unslotted shadow-host text and text directly in a
+  // closed <details> are not rendered.
+  function textNotRendered(t) {
+    var p = t.parentElement;
+    if (!p) return false;
+    if (p.shadowRoot && !t.assignedSlot) return true;
+    return snapTag(p) === "DETAILS" && !p.open;
+  }
   function innerText(el, o) {
     var tokens = [];
+    var skipNotRendered = !((o.lb && o.lb.hidden) || (o.native && o.native.hidden) || (o.label && o.label.hidden));
     function visit(node, skipSlotted) {
       if (skipSlotted && node.assignedSlot) return;
       if (node.nodeType === 1) {
@@ -300,6 +309,7 @@ export const ARIA_SNAPSHOT_HELPERS = String.raw`
         if (display !== "inline" || node.nodeName === "BR") token = " " + token + " ";
         tokens.push(token);
       } else if (node.nodeType === 3) {
+        if (skipNotRendered && textNotRendered(node)) return;
         tokens.push(node.textContent || "");
       }
     }
@@ -416,7 +426,8 @@ export const ARIA_SNAPSHOT_HELPERS = String.raw`
         if ((el.labels || []).length) return namesFromLabels(el.labels, o);
         return el.getAttribute("title") || "";
       }
-      if (!labelledBy && (tag === "TEXTAREA" || tag === "SELECT" || tag === "INPUT")) {
+      // Playwright 1.65 added METER and PROGRESS to this labelable branch.
+      if (!labelledBy && (tag === "TEXTAREA" || tag === "SELECT" || tag === "INPUT" || tag === "METER" || tag === "PROGRESS")) {
         o.visited.add(el);
         if ((el.labels || []).length) return namesFromLabels(el.labels, o);
         var usePlaceholder = (tag === "INPUT" && has(["text", "password", "search", "tel", "email", "url"], el.type)) || tag === "TEXTAREA";
@@ -558,6 +569,7 @@ export const ARIA_SNAPSHOT_HELPERS = String.raw`
       seen.add(n);
       if (n.nodeType === 3 && n.nodeValue) {
         if (!parentVisible) return;
+        if (textNotRendered(n)) return;
         if (parent.role !== "textbox") parent.children.push(n.nodeValue);
         return;
       }

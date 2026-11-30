@@ -880,11 +880,33 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       }
       if (parts.length > 0) return parts.join(" ").replace(/\\s+/g, " ").trim();
     }
+    var hasLabelledByRefs = !!(labelledBy && labelledBy.trim().split(/\\s+/).some(function(id) {
+      return doc.getElementById ? !!doc.getElementById(id) : false;
+    }));
     var ariaLabel = el.getAttribute && el.getAttribute("aria-label");
     if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
     var tag = el.tagName ? el.tagName.toUpperCase() : "";
+    // Labelable elements take their name from every associated <label> (wrapping or for=),
+    // joined by spaces, unless aria-labelledby resolved to elements — Playwright's roleUtils
+    // (METER and PROGRESS joined the INPUT/SELECT/TEXTAREA branch in 1.65; BUTTON and OUTPUT
+    // have their own). A label on an element that only has an ARIA role names nothing.
+    // An <input type=button|submit|reset> is named by its value, never a label.
+    var inType = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
+    var namedByLabels =
+      tag === "METER" || tag === "PROGRESS" || tag === "OUTPUT" || tag === "BUTTON" ||
+      tag === "TEXTAREA" || tag === "SELECT" ||
+      (tag === "INPUT" && !{ button: 1, submit: 1, reset: 1, hidden: 1 }[inType]);
+    if (!hasLabelledByRefs && namedByLabels && el.labels && el.labels.length) {
+      var lparts = [];
+      for (var li = 0; li < el.labels.length; li++) {
+        var lt = visibleTextOf(el.labels[li], false, el);
+        if (lt) lparts.push(lt);
+      }
+      return lparts.join(" ").replace(/\\s+/g, " ").trim();
+    }
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
-      if (el.id && doc.querySelector) {
+      // Fallback for DOMs without HTMLElement.labels.
+      if (!el.labels && el.id && doc.querySelector) {
         try {
           var escId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id;
           var forLbl = doc.querySelector('label[for="' + escId + '"]');
@@ -894,7 +916,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
           }
         } catch (e) {}
       }
-      if (el.closest) {
+      if (!el.labels && el.closest) {
         var wrapLbl = el.closest("label");
         if (wrapLbl) {
           var wt = visibleTextOf(wrapLbl, false, el);
