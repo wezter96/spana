@@ -138,7 +138,7 @@ export async function runEnginesCommand(argv: string[]): Promise<number> {
     const testArgs = args;
     // flow name -> source file
     const listed = await runChild(["list", "--json", ...pickListArgs(testArgs)], {}, false);
-    const jsonStart = listed.stdout.indexOf("{");
+    const jsonStart = listed.stdout.search(/^\{/m); // skip banners (dotenv tips contain "{")
     const flows = (
       JSON.parse(listed.stdout.slice(jsonStart)) as {
         flows: Array<{ name: string; sourcePath: string }>;
