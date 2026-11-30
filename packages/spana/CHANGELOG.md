@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Behaviour changes
+
+Check these when upgrading:
+
+- **Headless web runs are parallel by default.** A headless, web-only run with local execution (not
+  a cloud or Appium grid; CI machines included) and without `--workers` or `defaults.workers` now
+  uses **half the logical CPUs** (was 1), like Playwright. Native, headed, `--watch` and
+  `--debug-on-failure` runs stay serial; an explicit `--workers` or `defaults.workers` always wins.
+  **A suite whose flows cannot overlap** (one shared
+  account, database rows or server state that one flow changes and another reads) **must set
+  `defaults.workers: 1`** in `spana.config.ts`, or pass `--workers 1`.
+- **`gpu: "auto"` (the default) is `"swiftshader"` in headless runs** instead of `"disabled"`, so
+  WebGL works without config. A page that creates no WebGL context costs the same as before. Set
+  `gpu: "disabled"` to get the old behaviour.
+- **Direct CDP puts up to 16 worker contexts in one browser** (`maxContextsPerBrowser`, was 4); see
+  below.
+- **`--shard` no longer reads `.spana/last-run.json`.** Shards are planned only from inputs every
+  shard shares (the flow list and `--timings <file>`), so the split is the same on every machine.
+  Pass `--timings` (written by `--write-timings`) for duration-balanced shards. Each shard prints a
+  `shard plan` id; every shard of one run must print the same one.
+
 ### Faster parallel web runs (no more software-GL compositing)
 
 - **`gpu: "swiftshader"` no longer GPU-composites every frame in software.** spana passed
@@ -15,21 +36,54 @@
   6.5 → 0.55 cores mean; 24 workers: 21 s with every WebGL map flow passing, the speed of
   `gpu: "disabled"` (which fails them). sokhem's 6 visual baselines (recorded with the old flags)
   still pass.
-- **`gpu: "auto"` (the default) is `"swiftshader"` in headless runs** instead of `"disabled"`, so
-  WebGL works without config. A page that creates no WebGL context costs the same as before.
 - **Direct CDP puts up to 16 worker contexts in one browser by default** (`maxContextsPerBrowser`,
   was 4). Without the compositing cost one browser keeps up: at 24 workers one browser ran as fast
   as 3 or 6 and used the least CPU.
-- **A headless, local, web-only run without `--workers` or `defaults.workers` uses half the
-  logical CPUs**, like Playwright. Native, headed, `--watch` and `--debug-on-failure` runs stay
-  serial. Set `defaults.workers: 1` for a suite whose flows must not overlap.
 
 ### Fixed
 
+- **`--shard` dropped or duplicated flows.** Shards were partitioned with hints from the local
+  `.spana/last-run.json`, which each shard rewrites with only its own flows. Shards run one after
+  another on one machine (or with a per-shard CI cache) computed different partitions, so flows
+  landed on no shard or on two and the totals came out short with no message. See "Behaviour
+  changes".
+- **A run never reports fewer flows than it ran.** An exception from the flow engine or a reporter
+  fails that flow instead of killing the worker; `bail` inside a serial group reports the rest as
+  skipped; a worker process that dies fails the flows it claimed with its exit reason; and any flow
+  left without a result is reported failed with a reason, so the run exits non-zero.
+- **A lost browser connection fails the flow at once, and the next flow gets a new browser.** When
+  the browser-level CDP WebSocket closed mid-flow (browser killed, crashed, OOM), each step
+  reconnected to the dead endpoint and waited out its own timeout, and every later flow on that
+  worker did the same: one lost browser could hang a run for many minutes. Now every in-flight and
+  later command fails with `Browser connection lost: …` (classified `device-disconnected`), wait
+  loops stop retrying, and spana-launched Direct CDP browsers are relaunched for the next flow.
 - `--write-timings` wrote nothing when the run split into several OS processes (more workers than
   `maxWorkersPerProcess`, 8 by default).
 - `runTestCommand({ cwd })` with several OS processes started the children in the parent's
   directory, so they loaded another config's flows and ran none.
+
+### Added
+
+- **A warning when a tap runs inside `expect(fn).toPass()`.** `toPass` runs its callback again after
+  each failed check, so a tap that worked before an early check is applied twice (a wizard skips a
+  step). spana prints one warning per action for `tap`, `tapXY`, `doubleTap`, `longPress`,
+  `longPressXY` and `mouse.click` inside `toPass`.
+
+### Performance
+
+- **`blockResources` no longer pauses unblocked requests on the Playwright engine.** It blocked with
+  `context.route("**/*")`: every request paused for a round trip to Node, and Playwright disables
+  the HTTP cache while a route is set. On Chromium it now uses `Network.setBlockedURLs` per page,
+  like Direct CDP. 150 images, 6 fonts, 150 API calls: 75 → 41 ms per load (warm cache), 425 → 397 ms
+  (slow uncached assets).
+
+### Docs
+
+- The fast-flows guide and the fastest-path page show per-option results from a 424-flow, 7-app
+  suite (`instantAnimations` −6 % per test; `failFastWhenIdle`, `actionStableFrames: 0` and
+  `fillVerifyMs: 0` gave nothing measurable; `blockResources` only for suites that never check
+  images or fonts). The CI guide explains the shard plan id and no longer says `--shard` balances
+  from `last-run.json`.
 
 ## 0.28.0
 
