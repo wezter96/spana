@@ -114,7 +114,7 @@ describe("WASM utilities (Pillar 1 & 4)", () => {
     ];
     // auto + headless: WebGL available (lazily, only pages that create a context pay for it).
     expect(resolveChromiumGpuArgs({ headless: true })).toEqual(swiftshader);
-    expect(resolveChromiumGpuArgs({ headless: false })).toEqual([]);
+    expect(resolveChromiumGpuArgs({ headless: false })).toEqual(["--enable-unsafe-swiftshader"]);
     expect(resolveChromiumGpuArgs({ headless: true, gpu: "disabled" })).toEqual(["--disable-gpu"]);
     expect(resolveChromiumGpuArgs({ headless: true, gpu: "swiftshader" })).toEqual(swiftshader);
     expect(resolveChromiumGpuArgs({ headless: true, webgpu: true })).toEqual([
@@ -123,6 +123,7 @@ describe("WASM utilities (Pillar 1 & 4)", () => {
       "--enable-features=Vulkan,UseSkiaRenderer",
     ]);
     expect(resolveChromiumGpuArgs({ headless: true, gpu: "hardware", webgpu: true })).toEqual([
+      "--enable-unsafe-swiftshader",
       "--enable-unsafe-webgpu",
     ]);
   });

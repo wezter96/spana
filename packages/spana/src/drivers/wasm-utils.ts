@@ -91,7 +91,7 @@ export const SWIFTSHADER_SOFTWARE_COMPOSITING_ARGS: readonly string[] = [
  * - `"swiftshader"`: deterministic software WebGL2/WebGPU via ANGLE SwiftShader
  *   (pixel-consistent across macOS/Linux CI without a physical GPU). Page compositing stays on the
  *   CPU software path, so pages without a WebGL/WebGPU canvas cost the same as `"disabled"`.
- * - `"hardware"`: omits `--disable-gpu` so Chromium uses the host GPU.
+ * - `"hardware"`: omits `--disable-gpu` so Chromium uses the host GPU (software WebGL only as fallback).
  * - `"auto"` (default): `"swiftshader"` in headless mode, `"hardware"` when headed.
  */
 export function resolveChromiumGpuArgs(options: {
@@ -119,7 +119,9 @@ export function resolveChromiumGpuArgs(options: {
     return args;
   }
 
-  // hardware
+  // hardware. Like Playwright, allow the SwiftShader WebGL fallback: on a host without a usable GPU
+  // (Xvfb, VMs) the GPU process uses ~10 MiB less with it, and a real GPU is still used first.
+  args.push("--enable-unsafe-swiftshader");
   if (webgpu) {
     args.push("--enable-unsafe-webgpu");
   }

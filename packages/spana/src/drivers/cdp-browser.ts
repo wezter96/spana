@@ -104,6 +104,12 @@ export interface DirectCdpBrowserLaunchOptions {
   args?: string[];
   /** Browser startup timeout in ms (default: 30_000). */
   launchTimeout?: number;
+  /**
+   * Open Chromium's startup `about:blank` window (default: false). Spana drives its own browser
+   * contexts, so the extra window only cost a renderer (~25–50 MiB headed). Set true when another
+   * client expects a page in the default context.
+   */
+  startupWindow?: boolean;
 }
 
 export interface DirectCdpBrowserHandle {
@@ -244,6 +250,8 @@ export interface DirectChromiumLaunchArgsOptions {
   args?: string[];
   /** The binary is `chrome-headless-shell`: add the flags that make it behave like full Chrome. */
   headlessShell?: boolean;
+  /** Open the startup `about:blank` window (default: true); false passes `--no-startup-window`. */
+  startupWindow?: boolean;
 }
 
 /**
@@ -308,7 +316,7 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
       "AvoidCorsURLLoaderRestartOnRedirect,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch",
     ...(options.headlessShell ? headlessShellParityArgs(extraArgs) : []),
     ...extraArgs,
-    "about:blank",
+    ...(options.startupWindow === false ? ["--no-startup-window"] : ["about:blank"]),
   ];
 }
 
@@ -444,6 +452,7 @@ async function launchDirectCdpBrowserUnlocked(
     gpu: options.gpu,
     webgpu: options.webgpu,
     args: options.args,
+    startupWindow: options.startupWindow ?? false,
   });
   const resolvedExts =
     options.extensions && options.extensions.length > 0

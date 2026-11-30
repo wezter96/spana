@@ -168,5 +168,12 @@ describe("buildDirectChromiumLaunchArgs", () => {
     expect(headedArgs).toContain("--password-store=basic");
     expect(headedArgs).toContain("--window-size=1280,720");
     expect(headedArgs.at(-1)).toBe("about:blank");
+
+    const noWindowArgs = buildDirectChromiumLaunchArgs({
+      userDataDir: "/tmp/spana-test-nowindow",
+      startupWindow: false,
+    });
+    expect(noWindowArgs.at(-1)).toBe("--no-startup-window");
+    expect(noWindowArgs).not.toContain("about:blank");
   });
 });
