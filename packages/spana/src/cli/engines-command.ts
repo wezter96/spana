@@ -3,6 +3,7 @@
  * Lightpanda and Chrome, then route the safe ones to Lightpanda. See core/engine-routing.ts.
  *
  *   spana engines verify [--runs 3] [--map .spana/engine-map.json] [--app-build-id <id>] [test args…]
+ *   spana engines verify --from cdp=a.jsonl --from lightpanda=b.jsonl …   (shadow mode over existing JSON runs)
  *   spana engines status [--map …]
  *   spana engines run    [--lightpanda-workers N] [--map …] [test args…]
  *   spana test --engine-map [test args…]          (same as `engines run`)
@@ -124,7 +125,16 @@ export async function runEnginesCommand(argv: string[]): Promise<number> {
   }
 
   if (sub === "verify") {
-    const runs = Number(takeOpt(args, "--runs") ?? 3);
+    const fromRuns: string[] = [];
+    for (let v = takeOpt(args, "--from"); v; v = takeOpt(args, "--from")) fromRuns.push(v);
+    const runs =
+      fromRuns.length > 0
+        ? Math.min(
+            ...(["cdp", "lightpanda"] as const).map(
+              (e) => fromRuns.filter((f) => f.startsWith(`${e}=`)).length,
+            ),
+          )
+        : Number(takeOpt(args, "--runs") ?? 3);
     const testArgs = args;
     // flow name -> source file
     const listed = await runChild(["list", "--json", ...pickListArgs(testArgs)], {}, false);
@@ -139,33 +149,50 @@ export async function runEnginesCommand(argv: string[]): Promise<number> {
 
     const outcomes = new Map<string, Record<EngineName, RunOutcome[]>>();
     const wall: Record<EngineName, number[]> = { cdp: [], lightpanda: [] };
-    for (let i = 0; i < runs; i++) {
-      for (const engine of ["cdp", "lightpanda"] as EngineName[]) {
-        console.error(`[engines verify] run ${i + 1}/${runs} on ${engine}…`);
-        const res = await runChild(
-          ["test", ...testArgs, "--reporter", "json", "--retries", "0"],
-          { SPANA_WEB_ENGINE: engine },
-          false,
-        );
-        wall[engine].push(res.wallMs);
-        const seen = new Set<string>();
-        for (const e of parseEvents(res.stdout)) {
-          if (!e.name || !fileOf.has(e.name)) continue; // dependency-project flows etc.
-          seen.add(e.name);
-          const o = outcomes.get(e.name) ?? { cdp: [], lightpanda: [] };
-          o[engine].push({
-            status: e.status ?? "failed",
-            steps: normalizeSteps(e.steps),
-            durationMs: e.durationMs ?? 0,
-            ...(e.error?.message ? { error: e.error.message.slice(0, 300) } : {}),
-          });
-          outcomes.set(e.name, o);
-        }
-        for (const name of fileOf.keys()) {
-          if (seen.has(name) || !outcomes.has(name)) continue;
-          outcomes.get(name)![engine].push({ status: "missing", steps: [], durationMs: 0 });
+    const ingest = (engine: EngineName, stdout: string) => {
+      const seen = new Set<string>();
+      for (const e of parseEvents(stdout)) {
+        if (!e.name || !fileOf.has(e.name)) continue;
+        seen.add(e.name);
+        const o = outcomes.get(e.name) ?? { cdp: [], lightpanda: [] };
+        o[engine].push({
+          status: e.status ?? "failed",
+          steps: normalizeSteps(e.steps),
+          durationMs: e.durationMs ?? 0,
+          ...(e.error?.message ? { error: e.error.message.slice(0, 300) } : {}),
+        });
+        outcomes.set(e.name, o);
+      }
+      for (const name of fileOf.keys()) {
+        if (seen.has(name)) continue;
+        const o = outcomes.get(name) ?? { cdp: [], lightpanda: [] };
+        o[engine].push({ status: "missing", steps: [], durationMs: 0 });
+        outcomes.set(name, o);
+      }
+    };
+    if (fromRuns.length > 0) {
+      // Shadow mode over runs that already happened (CI artifacts, benchmark runs).
+      for (const spec of fromRuns) {
+        const [engine, file] = spec.split("=", 2) as [EngineName, string];
+        ingest(engine, readFileSync(resolve(cwd, file), "utf8"));
+      }
+    } else {
+      for (let i = 0; i < runs; i++) {
+        for (const engine of ["cdp", "lightpanda"] as EngineName[]) {
+          console.error(`[engines verify] run ${i + 1}/${runs} on ${engine}…`);
+          const res = await runChild(
+            ["test", ...testArgs, "--reporter", "json", "--retries", "0"],
+            { SPANA_WEB_ENGINE: engine },
+            false,
+          );
+          wall[engine].push(res.wallMs);
+          ingest(engine, res.stdout);
         }
       }
+    }
+    // Flows that never ran in any run (other projects) are not part of the map.
+    for (const [name, o] of outcomes) {
+      if ([...o.cdp, ...o.lightpanda].every((r) => r.status === "missing")) outcomes.delete(name);
     }
 
     const lpVersion = lightpandaVersion();

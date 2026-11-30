@@ -172,6 +172,8 @@ export function normalizeSteps(steps: Array<{ command?: string; status?: string 
     const cmd = (s.command ?? "?")
       .replaceAll(/\/tmp\/[^\s)"']+/g, "<tmp>")
       .replaceAll(/\b[0-9a-f]{8,}\b/gi, "<id>")
+      // cuid / nanoid style ids: long alphanumeric tokens with at least one digit
+      .replaceAll(/\b(?=[a-z0-9_-]*\d)[a-z0-9_-]{12,}\b/gi, "<id>")
       .replaceAll(/\d+/g, "<n>")
       .slice(0, 120);
     return `${cmd}:${s.status ?? "?"}`;
@@ -212,7 +214,8 @@ export function decideVerdict(
     }
     for (const r of all) {
       if (r.steps.join("\n") !== ref.steps.join("\n")) {
-        const i = r.steps.findIndex((s, k) => s !== ref.steps[k]);
+        let i = 0;
+        while (i < Math.max(r.steps.length, ref.steps.length) && r.steps[i] === ref.steps[i]) i++;
         reasons.push(`steps-differ@${i}:${r.steps[i] ?? "<end>"} vs ${ref.steps[i] ?? "<end>"}`);
         break;
       }
