@@ -1013,6 +1013,7 @@ const provConfigZodSchema = z
             testMatch: z.array(z.union([z.string().min(1), z.instanceof(RegExp)])).optional(),
             testIgnore: z.array(z.union([z.string().min(1), z.instanceof(RegExp)])).optional(),
             tags: z.array(z.string().min(1)).optional(),
+            excludeTags: z.array(z.string().min(1)).optional(),
             grep: z.string().min(1).optional(),
             dependencies: z.array(z.string().min(1)).optional(),
             teardown: z.string().min(1).optional(),

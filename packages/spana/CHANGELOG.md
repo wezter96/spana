@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+### Behaviour changes
+
+Check these when upgrading:
+
+- **`spana_observe` and `spana_session_start` return compact text, not JSON.** The screen is
+  `url`, `title`, then one line per element (`role "label" {selector}`). Pass
+  `format: "json"` to `spana_observe` for the old objects. A client that parses the JSON must
+  change.
+- **`spana mcp` web sessions use the `spana test` browser path,** not `playwright-core`: the
+  `spana.config.ts` in the server's working folder applies (Direct CDP by default,
+  `chromiumSandbox`, `headless`, `args`, …); tool arguments win over the config. With no config
+  this is `chrome-headless-shell` without the sandbox, Spana's documented default.
+- **MCP sessions do not leave a warm browser behind** unless the config sets
+  `warmBrowser: true`; a stopped session, a closed stdin, SIGTERM and SIGINT close the browser.
+  (`spana_run_flow` runs `spana test`, which keeps its own default warm daemon.)
+- **`cdpUrl` now works for `web`.** It attaches to an open browser and drives its current tab in
+  the default context, so that browser's logins apply; stopping the session leaves it open.
+
+### Faster agents over `spana mcp`
+
+An AI agent (claude-opus-5-5, Claude Code 2.1.319) doing a 6-step catalog task through
+`spana mcp` took **10.1 s instead of 12.5 s** against 0.29.0 (15 interleaved runs each, IQRs do
+not overlap). The time saved is model time (8.7 s vs 11.4 s): screens are about 5× smaller, so
+there is less to read and to write (677 vs 995 output tokens).
+
+- **Compact screens** (above). Repeated `testID`s get `nth`, so the agent can pick "the third
+  result" without a second look.
+- **`spana_back`**, and **`observe: true`** on `spana_tap`, `spana_fill`, `spana_open_link` and
+  `spana_back`, so an action and the next screen take one call.
+- **`spana_batch`** runs several steps in one call with the waits of a `.flow.ts` and records each
+  one. Its `assert_text` step records `toContainText`, so exported tests can check values.
+- The `initialize` reply carries short instructions on how to need fewer model turns.
+- **stdout carries only JSON-RPC.** Output from `spana_run_flow` used to land on stdout and break
+  the client's message stream (Node and Bun); it now goes to stderr.
+
+Cost: on Direct CDP the MCP session used more local memory than 0.29's Playwright launch (536 vs
+430 MiB peak; the same with the sandbox off) and about 0.4 s more CPU per agent run. The cause is
+not isolated yet.
+
+### Projects
+
+- **`excludeTags`** on a project leaves out flows with any of those tags. With `tags` on another
+  project it routes tagged flows to a different engine, e.g. simple flows to a light CDP engine
+  (see the fast-flows guide).
+
 ## 0.29.0
 
 Released through the client canary. Faster parallel web runs (Chrome's GPU process no longer

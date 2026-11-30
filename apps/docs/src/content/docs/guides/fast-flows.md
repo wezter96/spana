@@ -210,6 +210,47 @@ scripts again on every page. On a page with 150 images, 6 fonts and 150 API call
 40 loads, warm cache) the Playwright engine went from 75 ms to 41 ms per load with blocking on;
 Direct CDP already blocked this way (25 ms → 23 ms).
 
+## 7b. Run simple flows on a light engine
+
+A flow that only navigates, types, clicks and reads text does not need a full Chrome. Tag it, and
+route the tag to a project that attaches to a light CDP engine; every other flow stays on Chromium:
+
+```ts
+// flows/catalog.flow.ts
+export default flow("catalog search", { tags: ["light-engine"] }, async ({ app, expect }) => { ... });
+
+// spana.config.ts
+export default defineConfig({
+  apps: { web: { url: "http://127.0.0.1:8765/" } },
+  projects: [
+    // Tagged flows: attach to an already running light engine (it is not launched by Spana).
+    { name: "light", tags: ["light-engine"], use: { engine: "cdp", cdpUrl: "http://127.0.0.1:9230" } },
+    // Everything else: Chromium, as usual.
+    { name: "chromium", excludeTags: ["light-engine"] },
+  ],
+});
+```
+
+The tag goes on the flow, so the same file runs on the light engine on every run and re-run.
+`spana test --project light` runs only the tagged flows.
+
+Measured on one 6-step catalog flow (Linux, Ryzen 9 9950X3D, 15 runs, medians, Spana 0.29 dev build):
+
+| Engine                                                                               | Time per run | CPU per run | Memory (runner + browser) |
+| ------------------------------------------------------------------------------------ | ------------ | ----------- | ------------------------- |
+| Chrome for Testing 159, new browser per run                                          | 0.62 s       | 1.23 s      | 377 MiB                   |
+| Chrome for Testing 159, warm daemon                                                  | 0.47 s       | 0.68 s      | about 610 MiB             |
+| [obscura](https://github.com/h4ckf0r0day/obscura) 0.2.8 (`engine: "cdp"` + `cdpUrl`) | **0.43 s**   | **0.28 s**  | **73 MiB**                |
+
+Most of obscura's 73 MiB is Spana's own Node process; the engine itself used 10–19 MiB.
+
+Only tag flows that need nothing a light engine lacks. obscura 0.2.8 returns an error for WebAuthn
+(passkeys), HTTP auth (`Fetch.continueWithAuth`), network throttling and `Browser.setPermission`,
+accepts but ignores timezone and geolocation overrides, and has no coverage data. Start it with
+`--allow-private-network` to reach `localhost` sites, and bind it to `127.0.0.1`. Lightpanda 1.0.6
+did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
+stops after the first page).
+
 ## 8. Use Spana's own APIs, not ports of Playwright helpers
 
 These are built in since 0.27–0.28. Remove your own versions when you move a suite:

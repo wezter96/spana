@@ -27,6 +27,11 @@ export interface ProjectConfig {
   testIgnore?: Array<string | RegExp>;
   /** Only include flows carrying at least one of these tags. */
   tags?: string[];
+  /**
+   * Leave out flows carrying any of these tags. Pairs with `tags` to route tagged flows to another
+   * project, e.g. flows tagged `"light-engine"` to a project whose `use` attaches to Lightpanda.
+   */
+  excludeTags?: string[];
   /** Optional substring filter against flow names. */
   grep?: string;
   /** Project names that must complete successfully before this project starts. */
@@ -103,6 +108,12 @@ export function filterFlowsForProject(
     if (project.tags && project.tags.length > 0) {
       const flowTags = flowDef.config.tags ?? [];
       if (!project.tags.some((t) => flowTags.includes(t))) {
+        return false;
+      }
+    }
+    if (project.excludeTags && project.excludeTags.length > 0) {
+      const flowTags = flowDef.config.tags ?? [];
+      if (project.excludeTags.some((t) => flowTags.includes(t))) {
         return false;
       }
     }

@@ -84,4 +84,14 @@ describe("named projects DAG & filtering", () => {
       }).map((f) => f.name),
     ).toEqual(["login flow"]);
   });
+
+  it("routes tagged flows to one project and keeps them out of another with excludeTags", () => {
+    const light = flow("catalog", { tags: ["light-engine"] }, async () => {});
+    const heavy = flow("checkout", { tags: ["payments"] }, async () => {});
+    const plain = flow("home", async () => {});
+    const run = (p: ProjectConfig) =>
+      filterFlowsForProject([light, heavy, plain], p).map((f) => f.name);
+    expect(run({ name: "light", tags: ["light-engine"] })).toEqual(["catalog"]);
+    expect(run({ name: "chromium", excludeTags: ["light-engine"] })).toEqual(["checkout", "home"]);
+  });
 });
