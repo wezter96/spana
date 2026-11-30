@@ -37,7 +37,7 @@ import {
   firstIOSSimulatorWithApp,
 } from "../device/ios.js";
 import { findDeviceById } from "../device/discover.js";
-import type { BrowserName, StorybookConfig } from "../schemas/config.js";
+import type { BrowserName, ProvConfig, StorybookConfig } from "../schemas/config.js";
 import { buildStorybookUrl, type StorybookOpenOptions } from "../api/storybook.js";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 
@@ -75,7 +75,7 @@ export class Session {
   private appId: string;
   readonly platform: Platform;
   private parse: (raw: string) => Element;
-  private cleanups: (() => void)[];
+  private cleanups: (() => void | Promise<unknown>)[];
   private storybook?: StorybookConfig;
   private coordinatorPromise?: Promise<ReturnType<typeof createCoordinator>>;
 
@@ -84,7 +84,7 @@ export class Session {
     platform: Platform,
     parse: (raw: string) => Element,
     appId = "",
-    cleanups: (() => void)[] = [],
+    cleanups: (() => void | Promise<unknown>)[] = [],
     storybook?: StorybookConfig,
   ) {
     this.driver = driver;
@@ -108,6 +108,11 @@ export class Session {
   }
 
   private appPromise?: Promise<PromiseApp>;
+
+  /** The flow `app` for this session, so MCP steps run with the same waits as an exported `.flow.ts`. */
+  async flowApp(): Promise<PromiseApp> {
+    return this.app();
+  }
 
   // Reuse the flow `app` implementation for queries and helpers the Session does not implement itself.
   private async app(): Promise<PromiseApp> {
@@ -470,7 +475,7 @@ export class Session {
     }
     for (const cleanup of this.cleanups) {
       try {
-        cleanup();
+        await cleanup();
       } catch {
         /* ignore */
       }
@@ -595,4 +600,64 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
   }
 
   throw new Error(`Unsupported platform: ${opts.platform}`);
+}
+
+/**
+ * Web session for `spana mcp`. With `cdpUrl` it attaches to an already open browser and drives its
+ * current tab in the default context (the user's logins; disconnect leaves the browser and tabs open).
+ * Without it, it builds the browser the way `spana test` does from the config (Direct CDP engine by
+ * default, `chromiumSandbox`, `warmBrowser`, …). Tool arguments override the config.
+ */
+export async function connectWebForMcp(config: ProvConfig, opts: ConnectOptions): Promise<Session> {
+  const configUrl = config.apps?.web?.url;
+  // A function url (per-worker resolver) only makes sense for the test runner.
+  const baseUrl =
+    opts.baseUrl ??
+    (typeof configUrl === "string" ? configUrl : undefined) ??
+    "http://localhost:3000";
+  if (opts.cdpUrl) {
+    const { makeLightweightCdpDriver } = await import("../drivers/cdp-browser.js");
+    const driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: opts.cdpUrl,
+        baseUrl,
+        engineLabel: "cdp",
+        useBrowserContexts: false,
+      }),
+    );
+    if (opts.baseUrl) await Effect.runPromise(driver.launchApp(opts.baseUrl));
+    return new Session(
+      driver,
+      "web",
+      parseWebHierarchy,
+      baseUrl,
+      [],
+      config.execution?.web?.storybook,
+    );
+  }
+  const { buildWebRuntime } = await import("../runtime/local.js");
+  const merged: ProvConfig = {
+    ...config,
+    apps: { ...config.apps, web: { ...config.apps?.web, url: baseUrl } },
+    execution: {
+      ...config.execution,
+      web: {
+        ...config.execution?.web,
+        headless: opts.headless ?? config.execution?.web?.headless ?? true,
+        // An agent session should not leave a browser running for the daemon's idle TTL; opt in with warmBrowser.
+        warmBrowser: config.execution?.web?.warmBrowser ?? false,
+        ...(opts.browser ? { browser: opts.browser } : {}),
+      },
+    },
+  };
+  const { runtime } = await buildWebRuntime(merged);
+  await Effect.runPromise(runtime.driver.launchApp(baseUrl));
+  return new Session(
+    runtime.driver,
+    "web",
+    parseWebHierarchy,
+    baseUrl,
+    [() => runtime.cleanup()],
+    config.execution?.web?.storybook,
+  );
 }

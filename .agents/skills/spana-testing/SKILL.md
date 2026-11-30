@@ -12,18 +12,19 @@ Full online docs & LLM reference: `https://spana.antonwester.se/llms-full.txt`
 
 When connected to `spana mcp` (`npx spana mcp` / `bunx spana mcp`), drive live sessions directly at sub-5 ms tool latency instead of shelling out repeatedly:
 
-| MCP Tool                                                            | Purpose                                                                            |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `spana_session_start`                                               | Start a live session (`web`, `android`, `ios`, `electron`, `electrobun`)           |
-| `spana_observe`                                                     | Compact interactive element tree (~273 tokens avg) with `testID` & bounds          |
-| `spana_tap` / `spana_fill` / `spana_input_text` / `spana_press_key` | Execute verified pointer/keyboard actions (1-RTT atomic `spana_fill` + 2–4 ms tap) |
-| `spana_assert_visible` / `spana_assert_text`                        | Run real auto-waiting assertions (~1 ms on web)                                    |
-| `spana_assert_accessible`                                           | Run live `axe-core` WCAG accessibility audit on the current screen                 |
-| `spana_assert_screenshot`                                           | Run Rust-accelerated visual regression diff against saved baselines                |
-| `spana_diagnostics`                                                 | Fetch browser console logs & uncaught JS errors (~0.8 ms)                          |
-| `spana_screenshot`                                                  | Capture PNG screenshot when visual inspection is needed                            |
-| `spana_export_flow`                                                 | Export the verified action trace as a deterministic `.flow.ts` file                |
-| `spana_run_flow` / `spana_session_stop`                             | Execute existing `.flow.ts` files and cleanly tear down                            |
+| MCP Tool                                                       | Purpose                                                                                                                                                                    |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spana_session_start`                                          | Start a live session (`web`, `android`, `ios`, `electron`, `electrobun`); web uses `spana.config.ts`, `cdpUrl` attaches to an open browser; returns the first screen       |
+| `spana_observe`                                                | Compact screen: `url`, `title`, one line per element with its selector (`nth` for repeated `testID`s); `format: "json"` for the old full objects                           |
+| `spana_tap` / `spana_fill` / `spana_input_text` / `spana_back` | Verified actions; `observe: true` returns the next screen in the same call                                                                                                 |
+| `spana_batch`                                                  | Several steps in one call (`tap`, `fill`, `input_text`, `press_key`, `open_link`, `back`, `assert_visible`, `assert_text`), flow waits between steps, ends with the screen |
+| `spana_assert_visible`                                         | Check an element is visible now (`assert_text` is a `spana_batch` step)                                                                                                    |
+| `spana_assert_accessible`                                      | Run live `axe-core` WCAG accessibility audit on the current screen                                                                                                         |
+| `spana_assert_screenshot`                                      | Run Rust-accelerated visual regression diff against saved baselines                                                                                                        |
+| `spana_diagnostics`                                            | Fetch browser console logs & uncaught JS errors (~0.8 ms)                                                                                                                  |
+| `spana_screenshot`                                             | Capture PNG screenshot when visual inspection is needed                                                                                                                    |
+| `spana_export_flow`                                            | Export the verified action trace as a deterministic `.flow.ts` file                                                                                                        |
+| `spana_run_flow` / `spana_session_stop`                        | Execute existing `.flow.ts` files and cleanly tear down                                                                                                                    |
 
 ---
 

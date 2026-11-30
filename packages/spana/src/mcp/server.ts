@@ -81,7 +81,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "spana_session_start",
     description:
-      "Connect Spana to a live target (web, android, ios, electron, electrobun) and begin recording verified .flow.ts lines.",
+      "Connect Spana to a live target (web, android, ios, electron, electrobun) and begin recording verified .flow.ts lines. Web: launches the browser from spana.config.ts (Direct CDP), or with cdpUrl attaches to an already open browser and drives its current tab. Returns a compact observation of the first screen.",
     inputSchema: {
       type: "object",
       properties: {
@@ -118,19 +118,73 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
       type: "object",
       properties: {
         maxElements: { type: "number" },
+        format: {
+          type: "string",
+          enum: ["compact", "json"],
+          description: "compact (default): one line per element. json: full objects with bounds.",
+        },
       },
     },
   },
   {
     name: "spana_tap",
     description:
-      "Tap an element via Spana's dual-channel resolver and return the verified `.flow.ts` line.",
+      'Tap an element via Spana\'s dual-channel resolver and return the verified `.flow.ts` line. Set observe: true to get the next screen in the same result. Repeated testIDs take nth (0-based), e.g. { testID: "result-link", nth: 2 }.',
     inputSchema: {
       type: "object",
       properties: {
         selector: { type: "object" },
+        observe: { type: "boolean" },
       },
       required: ["selector"],
+    },
+  },
+  {
+    name: "spana_back",
+    description:
+      "Go back in browser history (web) or press Back (mobile) and record `await app.back();`. Set observe: true to get the screen in the same result.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        observe: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "spana_batch",
+    description:
+      "Run several steps in one call, in order, with the same waits as a .flow.ts, and record each verified line. Stops at the first failing step. Ends with a compact observation of the screen unless observe: false. Step actions: tap {selector}, fill {selector, value}, input_text {value}, press_key {value}, open_link {url}, back, assert_visible {selector}, assert_text {selector, value} (element text contains value). Use it when you can predict the next steps, e.g. fill + tap + tap { testID, nth }.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              action: {
+                type: "string",
+                enum: [
+                  "tap",
+                  "fill",
+                  "input_text",
+                  "press_key",
+                  "open_link",
+                  "back",
+                  "assert_visible",
+                  "assert_text",
+                ],
+              },
+              selector: { type: "object" },
+              value: { type: "string" },
+              url: { type: "string" },
+            },
+            required: ["action"],
+          },
+        },
+        observe: { type: "boolean" },
+      },
+      required: ["steps"],
     },
   },
   {
@@ -153,6 +207,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         selector: { type: "object" },
         value: { type: "string" },
+        observe: { type: "boolean" },
       },
       required: ["selector", "value"],
     },
@@ -203,11 +258,13 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "spana_open_link",
-    description: "Navigate the active target to a URL or deep link and record the verified line.",
+    description:
+      "Navigate the active target to a URL or deep link and record the verified line. Set observe: true to get the screen in the same result.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string" },
+        observe: { type: "boolean" },
       },
       required: ["url"],
     },
@@ -293,6 +350,10 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+/** Sent in `initialize`: each model request costs seconds, so tell the agent how to need fewer of them. */
+export const SPANA_MCP_INSTRUCTIONS =
+  "Each tool call that needs a new model turn costs seconds. Fewer turns: (1) when you already know the next steps from the last screen, send them together with spana_batch (it waits like a .flow.ts between steps and returns the final screen); (2) single actions take observe: true to return the next screen, so do not call spana_observe after them; (3) pick repeated elements by position with { testID, nth } (0-based, as shown in the screen lines). Every successful step is recorded for spana_export_flow; add assert_text steps for values the test should check.";
+
 /**
  * Model-free MCP (Model Context Protocol) server for Spana.
  *
@@ -310,8 +371,11 @@ export class SpanaMcpServer {
     this.connectFn =
       options.connectFn ??
       (async (opts) => {
-        const { connect } = await import("../agent/session.js");
-        return connect(opts);
+        const { connect, connectWebForMcp } = await import("../agent/session.js");
+        if (opts.platform !== "web") return connect({ ...opts, headless: opts.headless ?? true });
+        const { loadConfig } = await import("../cli/config-loader.js");
+        const { config } = await loadConfig({ allowMissing: true });
+        return connectWebForMcp(config, opts);
       });
     this.runFlowFn =
       options.runFlowFn ??
@@ -352,6 +416,7 @@ export class SpanaMcpServer {
               protocolVersion: "2024-11-05",
               capabilities: { tools: {} },
               serverInfo: { name: "spana-mcp", version: "1.0.0" },
+              instructions: SPANA_MCP_INSTRUCTIONS,
             },
           };
 
@@ -406,11 +471,11 @@ export class SpanaMcpServer {
             packageName: args["packageName"] as string | undefined,
             bundleId: args["bundleId"] as string | undefined,
             device: args["device"] as string | undefined,
-            headless: (args["headless"] as boolean | undefined) ?? true,
+            headless: args["headless"] as boolean | undefined,
             cdpUrl: args["cdpUrl"] as string | undefined,
           });
           this.recordedLines = [];
-          return this.jsonResult({ connected: true, platform });
+          return this.textResult(`connected: ${platform}\n${await this.observeText(this.session)}`);
         }
 
         case "spana_session_stop": {
@@ -430,6 +495,9 @@ export class SpanaMcpServer {
         case "spana_observe": {
           const session = this.requireSession();
           const maxElements = (args["maxElements"] as number | undefined) ?? 60;
+          if (args["format"] !== "json") {
+            return this.textResult(await this.observeText(session, maxElements));
+          }
           const elements = (await session.selectors()).slice(0, maxElements);
           const consoleLogs = await session.getConsoleLogs().catch(() => []);
           const jsErrors = await session.getJSErrors().catch(() => []);
@@ -448,7 +516,7 @@ export class SpanaMcpServer {
           await session.tap(selector);
           const codeLine = `await app.tap(${formatSelectorCode(selector)});`;
           this.recordedLines.push(codeLine);
-          return this.jsonResult({ ok: true, codeLine });
+          return this.actionResult(session, codeLine, args);
         }
 
         case "spana_input_text": {
@@ -468,7 +536,7 @@ export class SpanaMcpServer {
           await session.inputText(value);
           const codeLine = `await app.fill(${formatSelectorCode(selector)}, ${JSON.stringify(value)});`;
           this.recordedLines.push(codeLine);
-          return this.jsonResult({ ok: true, codeLine });
+          return this.actionResult(session, codeLine, args);
         }
 
         case "spana_assert_accessible": {
@@ -567,8 +635,19 @@ export class SpanaMcpServer {
           await session.openLink(url);
           const codeLine = `await app.openLink(${JSON.stringify(url)});`;
           this.recordedLines.push(codeLine);
-          return this.jsonResult({ ok: true, codeLine });
+          return this.actionResult(session, codeLine, args);
         }
+
+        case "spana_back": {
+          const session = this.requireSession();
+          await session.back();
+          const codeLine = "await app.back();";
+          this.recordedLines.push(codeLine);
+          return this.actionResult(session, codeLine, args);
+        }
+
+        case "spana_batch":
+          return this.runBatch(this.requireSession(), args);
 
         case "spana_screenshot": {
           const session = this.requireSession();
@@ -686,14 +765,178 @@ export class SpanaMcpServer {
     }
   }
 
+  // Compact JSON: indentation costs agent tokens and carries no information.
   private jsonResult(payload: unknown): McpToolResult {
     return {
-      content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify(payload) }],
     };
+  }
+
+  private textResult(text: string, isError = false): McpToolResult {
+    return { content: [{ type: "text", text }], ...(isError ? { isError } : {}) };
+  }
+
+  private async actionResult(
+    session: Session,
+    codeLine: string,
+    args: Record<string, unknown>,
+  ): Promise<McpToolResult> {
+    if (args["observe"] !== true) return this.jsonResult({ ok: true, codeLine });
+    return this.textResult(`ok: ${codeLine}\n${await this.observeText(session)}`);
+  }
+
+  /** One line per element, e.g. `link "Kestrel Lamp" {"testID":"result-link","nth":2}`; repeated testIDs get nth. */
+  private async observeText(session: Session, maxElements = 60): Promise<string> {
+    if (session.platform === "web") {
+      // A tap that navigates returns before the next page has loaded; observe that page, not the old one.
+      const app = await session.flowApp();
+      await app.waitForLoadState("domcontentloaded").catch(() => undefined);
+    }
+    const all = await session.selectors();
+    const counts = new Map<string, number>();
+    for (const el of all) if (el.id) counts.set(el.id, (counts.get(el.id) ?? 0) + 1);
+    const seen = new Map<string, number>();
+    const lines = all.slice(0, maxElements).map((el) => {
+      let selector: Record<string, unknown> = {
+        ...(el.suggestedSelector as Record<string, unknown>),
+      };
+      if (el.id && (counts.get(el.id) ?? 0) > 1) {
+        const nth = seen.get(el.id) ?? 0;
+        seen.set(el.id, nth + 1);
+        selector = { testID: el.id, nth };
+      }
+      const label = el.text ?? el.accessibilityLabel ?? "";
+      const sameAsSelector = Object.keys(selector).length === 1 && selector["text"] === label;
+      const parts = [
+        el.elementType,
+        label && !sameAsSelector ? JSON.stringify(label.slice(0, 80)) : undefined,
+        JSON.stringify(selector),
+      ];
+      return parts.filter(Boolean).join(" ");
+    });
+    const head: string[] = [];
+    if (session.platform === "web") {
+      const loc = await session
+        .evaluate<{ url: string; title: string }>("({ url: location.href, title: document.title })")
+        .catch(() => undefined);
+      if (loc) head.push(`url: ${loc.url}`, `title: ${loc.title}`);
+    }
+    head.push(
+      `elements: ${all.length}${all.length > maxElements ? ` (first ${maxElements})` : ""}`,
+    );
+    const jsErrors = await session.getJSErrors().catch(() => []);
+    const tail =
+      jsErrors.length > 0
+        ? [
+            `js errors: ${jsErrors
+              .slice(-5)
+              .map((e) => e.message)
+              .join(" | ")}`,
+          ]
+        : [];
+    return [...head, ...lines, ...tail].join("\n");
+  }
+
+  private async runBatch(session: Session, args: Record<string, unknown>): Promise<McpToolResult> {
+    const steps = Array.isArray(args["steps"]) ? (args["steps"] as Record<string, unknown>[]) : [];
+    const app = await session.flowApp();
+    const done: string[] = [];
+    for (const [i, step] of steps.entries()) {
+      const action = String(step["action"] ?? "");
+      const selector = step["selector"] as ExtendedSelector | undefined;
+      const value = String(step["value"] ?? "");
+      const sel = () => {
+        if (!selector) throw new Error(`step ${i + 1} (${action}) needs a selector`);
+        return selector;
+      };
+      try {
+        let codeLine: string;
+        switch (action) {
+          case "tap":
+            await app.tap(sel());
+            codeLine = `await app.tap(${formatSelectorCode(sel())});`;
+            break;
+          case "fill":
+            await app.fill(sel(), value);
+            codeLine = `await app.fill(${formatSelectorCode(sel())}, ${JSON.stringify(value)});`;
+            break;
+          case "input_text":
+            await app.inputText(value);
+            codeLine = `await app.inputText(${JSON.stringify(value)});`;
+            break;
+          case "press_key":
+            await app.pressKey(value);
+            codeLine = `await app.pressKey(${JSON.stringify(value)});`;
+            break;
+          case "open_link": {
+            const url = String(step["url"] ?? step["value"] ?? "");
+            await app.openLink(url);
+            codeLine = `await app.openLink(${JSON.stringify(url)});`;
+            break;
+          }
+          case "back":
+            await app.back();
+            codeLine = "await app.back();";
+            break;
+          case "assert_visible":
+            if (!(await app.isVisible(sel(), { timeout: 5_000 }))) {
+              throw new Error(`not visible: ${formatSelectorCode(sel())}`);
+            }
+            codeLine = `await expect(${formatSelectorCode(sel())}).toBeVisible();`;
+            break;
+          case "assert_text": {
+            const text = await app.getText(sel());
+            if (!text.includes(value)) {
+              throw new Error(
+                `text of ${formatSelectorCode(sel())} is ${JSON.stringify(text)}, expected it to contain ${JSON.stringify(value)}`,
+              );
+            }
+            codeLine = `await expect(${formatSelectorCode(sel())}).toContainText(${JSON.stringify(value)});`;
+            break;
+          }
+          default:
+            throw new Error(`unknown action "${action}"`);
+        }
+        this.recordedLines.push(codeLine);
+        done.push(codeLine);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const screen = await this.observeText(session).catch(() => "");
+        return this.textResult(
+          [
+            `failed at step ${i + 1} of ${steps.length} (${action}): ${message}`,
+            ...done.map((l) => `ok: ${l}`),
+            screen,
+          ].join("\n"),
+          true,
+        );
+      }
+    }
+    const lines = done.map((l) => `ok: ${l}`);
+    if (args["observe"] === false) return this.textResult(lines.join("\n"));
+    return this.textResult([...lines, await this.observeText(session)].join("\n"));
   }
 
   /** Run the server over newline-delimited JSON-RPC stdio until stdin closes. */
   async runStdio(): Promise<void> {
+    // stdout carries JSON-RPC only. Anything else that prints (spana_run_flow's reporter, driver
+    // warnings) goes to stderr, or the client sees a broken message stream.
+    const protocolWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+    // Bun's console.log does not go through process.stdout.write.
+    console.log = console.info = console.debug = console.error.bind(console);
+    const send = (msg: JsonRpcResponse) => protocolWrite(`${JSON.stringify(msg)}\n`);
+    // A client that stops the server with a signal must not leave the session's browser running.
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      process.once(signal, async () => {
+        try {
+          await this.session?.disconnect();
+        } catch (err) {
+          console.error(`spana mcp: closing the session on ${signal} failed: ${String(err)}`);
+        }
+        process.exit(0);
+      });
+    }
     const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
     for await (const line of rl) {
       const trimmed = line.trim();
@@ -701,9 +944,7 @@ export class SpanaMcpServer {
       try {
         const req = JSON.parse(trimmed) as JsonRpcRequest;
         const res = await this.handleRequest(req);
-        if (res) {
-          process.stdout.write(`${JSON.stringify(res)}\n`);
-        }
+        if (res) send(res);
       } catch (err) {
         const parseErr: JsonRpcResponse = {
           jsonrpc: "2.0",
@@ -713,7 +954,7 @@ export class SpanaMcpServer {
             message: err instanceof Error ? err.message : "Parse error",
           },
         };
-        process.stdout.write(`${JSON.stringify(parseErr)}\n`);
+        send(parseErr);
       }
     }
     if (this.session) {
