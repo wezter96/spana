@@ -922,6 +922,18 @@ export class CdpDomChannel implements DomChannel {
     this.lastNetworkActivityAt = Date.now();
   }
 
+  /**
+   * EXPERIMENT (virtual time): true while `sessionId` has a request in flight that is not an
+   * open EventSource/WebSocket stream (dev-server reload channels and documents excluded).
+   */
+  hasPendingFetches(sessionId: string | null | undefined): boolean {
+    const prefix = `${sessionId ?? ""}:`;
+    for (const key of this.inflightRequests.keys()) {
+      if (key.startsWith(prefix) && !this.openStreams.has(key)) return true;
+    }
+    return false;
+  }
+
   /** Ms until the network has been quiet for `quietMs` (0 when it already has). */
   private networkBusyForMs(quietMs: number, idleStreams?: "busy" | "quiet-after-message"): number {
     for (const key of this.inflightRequests.keys()) {

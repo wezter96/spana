@@ -214,6 +214,8 @@ export interface WebExecutionConfig {
   waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
   /** Collapse CSS transitions & animations to 0.001ms for faster deterministic runs. */
   instantAnimations?: boolean;
+  /** EXPERIMENT: pump CDP virtual time at `rate`× real time (true = 20) so idle page timers cost ~1/rate. */
+  virtualTime?: boolean | number;
   /** Abort heavy asset requests ("image" | "font" | "media" | "stylesheet") during web runs. */
   blockResources?: WebResourceBlockType[];
   /**
@@ -743,6 +745,7 @@ const webExecutionConfigSchema = z
     headless: z.boolean().optional(),
     waitUntil: z.enum(["domcontentloaded", "load", "networkidle", "commit"]).optional(),
     instantAnimations: z.boolean().optional(),
+    virtualTime: z.union([z.boolean(), z.number().positive()]).optional(),
     blockResources: z.array(z.enum(["image", "font", "media", "stylesheet"])).optional(),
     warmBrowser: z.boolean().optional(),
     warmBrowserScope: z.string().min(1).optional(),

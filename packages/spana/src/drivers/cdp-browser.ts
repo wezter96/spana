@@ -793,6 +793,13 @@ export interface LightweightCdpDriverOptions {
   waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
   /** Collapse CSS transitions & animations to 0.001ms via `Page.addScriptToEvaluateOnNewDocument`. */
   instantAnimations?: boolean;
+  /**
+   * EXPERIMENT (exp/virtual-time): drive each page's clock with CDP virtual time, paced at
+   * `rate`× real time and paused while network fetches are pending, so idle timers
+   * (debounces, toasts, polling) cost 1/rate of their real duration. `true` = rate 20.
+   * `SPANA_VIRTUAL_TIME=<rate|1|0>` overrides.
+   */
+  virtualTime?: boolean | number;
   /** Abort specified resource types before hitting the network. */
   blockResources?: Array<"image" | "font" | "media" | "stylesheet">;
   /** Automatically attach a CDP WebAuthn virtual authenticator (passkey) to every context. */
@@ -1585,11 +1592,81 @@ export function makeLightweightCdpDriver(
       await cdpChannel.evaluateOnSession(sessionId, wrapperSource).catch(() => {});
     };
 
+    // ── EXPERIMENT: CDP virtual-time pump ──────────────────────────────────────────────────
+    // Chrome's virtual time either runs away (`advance` without a budget: Date.now jumps weeks
+    // in a second) or freezes the page (`pause`: no load, no input, no screenshots, no rAF).
+    // `pauseIfNetworkFetchesPending` freezes the page for as long as an SSE stream or long
+    // poll is open. So virtual time is pumped with `advance` + budget: whenever a session's
+    // budget expires (or a watchdog sees no expiry, e.g. after a renderer crash) it gets
+    // `rate × real ms elapsed` more (capped), at most once per VT_CHUNK_MS — and only 1× real
+    // time while spana's own network tracker sees a fetch/XHR in flight (open streams
+    // excluded), so request latency vs. timers stays as in real time.
+    const virtualTimeRate = (() => {
+      const env = process.env.SPANA_VIRTUAL_TIME;
+      const raw = env !== undefined && env !== "" ? Number(env) : options.virtualTime;
+      if (raw === true) return 20;
+      if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return 0;
+      return raw === 1 && env !== undefined ? 20 : raw;
+    })();
+    const VT_CHUNK_MS = Number(process.env.SPANA_VT_CHUNK_MS) || 5;
+    const VT_MAX_BUDGET_MS = Number(process.env.SPANA_VT_MAX_BUDGET_MS) || 2_000;
+    const VT_WATCHDOG_MS = 100;
+    const vtSessions = new Map<
+      string,
+      { sid: string | null; lastGrant: number; timer: ReturnType<typeof setTimeout> | null }
+    >();
+    const vtKey = (sid: string | null | undefined) => sid ?? "<root>";
+    const vtGrant = (key: string) => {
+      const st = vtSessions.get(key);
+      if (!st) return;
+      if (st.timer) clearTimeout(st.timer);
+      st.timer = null;
+      const now = performance.now();
+      const rate = cdpChannel.hasPendingFetches(st.sid) ? 1 : virtualTimeRate;
+      const budget = Math.min(VT_MAX_BUDGET_MS, Math.max(1, rate * (now - st.lastGrant)));
+      st.lastGrant = now;
+      cdpChannel
+        .sendCommand("Emulation.setVirtualTimePolicy", { policy: "advance", budget }, st.sid)
+        .catch(ignoreBestEffortFailure);
+    };
+    let vtWatchdog: ReturnType<typeof setInterval> | null = null;
+    const startVirtualTime = (sid: string | null) => {
+      if (virtualTimeRate <= 0 || sid === null) return;
+      const key = vtKey(sid);
+      if (vtSessions.has(key)) return;
+      vtSessions.set(key, { sid, lastGrant: performance.now() - VT_CHUNK_MS, timer: null });
+      vtGrant(key);
+      if (!vtWatchdog) {
+        vtWatchdog = setInterval(() => {
+          const now = performance.now();
+          for (const [k, st] of vtSessions) {
+            if (!st.timer && now - st.lastGrant > VT_WATCHDOG_MS) vtGrant(k);
+          }
+        }, VT_WATCHDOG_MS);
+        vtWatchdog.unref?.();
+      }
+    };
+    if (virtualTimeRate > 0) {
+      cdpChannel.onEvent("Emulation.virtualTimeBudgetExpired", (_p, sid) => {
+        const key = vtKey(sid);
+        const st = vtSessions.get(key);
+        if (!st || st.timer) return;
+        const wait = Math.max(0, VT_CHUNK_MS - (performance.now() - st.lastGrant));
+        st.timer = setTimeout(() => vtGrant(key), wait);
+      });
+      cdpChannel.onEvent("Target.detachedFromTarget", (params) => {
+        const st = vtSessions.get(vtKey(params?.sessionId));
+        if (st?.timer) clearTimeout(st.timer);
+        vtSessions.delete(vtKey(params?.sessionId));
+      });
+    }
+
     const configureSession = async (
       sessionId: string | null,
       storageStatePath?: string,
       includeFlowState = false,
     ) => {
+      startVirtualTime(sessionId);
       const state = await loadStorageStateFile(storageStatePath);
       const targetWidth = includeFlowState ? width : initialWidth;
       const targetHeight = includeFlowState ? height : initialHeight;
@@ -2025,6 +2102,7 @@ export function makeLightweightCdpDriver(
         }
         return;
       }
+      startVirtualTime(childSid);
       const newTabId = `tab-${nextTabSeq++}`;
       if (!activeSlot.tabs.some((t) => t.targetId === targetId)) {
         activeSlot.tabs.push({ tabId: newTabId, targetId, sessionId: childSid });
