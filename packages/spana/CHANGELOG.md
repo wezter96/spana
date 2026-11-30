@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased (next batch)
+## 0.28.0
+
+Released through the client canary. Removes Bolagy's last three `spana-compat` workarounds and
+fixes collie's hangs on chrome-headless-shell.
 
 ### Fixed (collie on chrome-headless-shell)
 
