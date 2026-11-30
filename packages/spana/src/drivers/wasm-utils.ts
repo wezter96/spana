@@ -68,13 +68,31 @@ export interface WasmMetrics {
 }
 
 /**
+ * SwiftShader for WebGL/WebGPU only. Compositing and raster stay on Chromium's CPU software path.
+ *
+ * `--use-gl=angle --use-angle=swiftshader` on its own also turns on GPU compositing and GPU raster,
+ * both run through SwiftShader (software GL). The single GPU process then re-composites every frame
+ * of every page in software GL: ~1.8 cores for 4 pages with a CSS spinner, against ~0.05 with
+ * software compositing. On a 468-flow suite that one process burned ~7 cores at 4 workers and capped
+ * scaling at ~16 workers. With these flags screenshots match `--disable-gpu` and Playwright's default
+ * byte for byte, and WebGL/WebGPU canvases still render on deterministic SwiftShader.
+ */
+export const SWIFTSHADER_SOFTWARE_COMPOSITING_ARGS: readonly string[] = [
+  "--use-gl=angle",
+  "--use-angle=swiftshader",
+  "--enable-unsafe-swiftshader",
+  "--disable-gpu-compositing",
+  "--disable-gpu-rasterization",
+];
+
+/**
  * Resolve Chromium GPU / WebGL2 / WebGPU CLI flags cleanly for headless and headed runs.
- * - `"disabled"`: passes `--disable-gpu` in headless mode (fastest for pure DOM suites).
- * - `"swiftshader"`: enables deterministic software WebGL2/WebGPU via ANGLE SwiftShader
- *   (pixel-consistent across macOS/Linux CI without a physical GPU).
+ * - `"disabled"`: passes `--disable-gpu` in headless mode (no WebGL at all).
+ * - `"swiftshader"`: deterministic software WebGL2/WebGPU via ANGLE SwiftShader
+ *   (pixel-consistent across macOS/Linux CI without a physical GPU). Page compositing stays on the
+ *   CPU software path, so pages without a WebGL/WebGPU canvas cost the same as `"disabled"`.
  * - `"hardware"`: omits `--disable-gpu` so Chromium uses the host GPU.
- * - `"auto"` (default): uses `"swiftshader"` when `webgpu: true` in headless mode,
- *   `"hardware"` when headed, and `"disabled"` in plain headless DOM mode.
+ * - `"auto"` (default): `"swiftshader"` in headless mode, `"hardware"` when headed.
  */
 export function resolveChromiumGpuArgs(options: {
   headless?: boolean;
@@ -85,15 +103,7 @@ export function resolveChromiumGpuArgs(options: {
   const webgpu = Boolean(options.webgpu);
   const requested = options.gpu ?? "auto";
   const effective: Exclude<WebGpuMode, "auto"> =
-    requested === "auto"
-      ? webgpu
-        ? headless
-          ? "swiftshader"
-          : "hardware"
-        : headless
-          ? "disabled"
-          : "hardware"
-      : requested;
+    requested === "auto" ? (headless ? "swiftshader" : "hardware") : requested;
 
   const args: string[] = [];
   if (effective === "disabled") {
@@ -102,7 +112,7 @@ export function resolveChromiumGpuArgs(options: {
   }
 
   if (effective === "swiftshader") {
-    args.push("--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader");
+    args.push(...SWIFTSHADER_SOFTWARE_COMPOSITING_ARGS);
     if (webgpu) {
       args.push("--enable-unsafe-webgpu", "--enable-features=Vulkan,UseSkiaRenderer");
     }

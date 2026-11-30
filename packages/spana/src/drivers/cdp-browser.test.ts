@@ -149,7 +149,10 @@ describe("buildDirectChromiumLaunchArgs", () => {
     expect(headlessArgs).toContain("--no-service-autorun");
     expect(headlessArgs).toContain("--disable-component-update");
     expect(headlessArgs).toContain("--disable-breakpad");
-    expect(headlessArgs).toContain("--disable-gpu");
+    // Default headless GPU mode: WebGL via SwiftShader, software compositing (no GPU-composited frames).
+    expect(headlessArgs).toContain("--enable-unsafe-swiftshader");
+    expect(headlessArgs).toContain("--disable-gpu-compositing");
+    expect(headlessArgs).not.toContain("--disable-gpu");
     expect(headlessArgs.at(-1)).toBe("about:blank");
 
     const headedArgs = buildDirectChromiumLaunchArgs({

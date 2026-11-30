@@ -102,17 +102,23 @@ const REAL_WASM_BYTES = new Uint8Array([
 
 describe("WASM utilities (Pillar 1 & 4)", () => {
   test("resolveChromiumGpuArgs produces deterministic flags across modes", () => {
-    expect(resolveChromiumGpuArgs({ headless: true })).toEqual(["--disable-gpu"]);
+    // SwiftShader WebGL, but compositing and raster stay on the CPU software path: GPU compositing
+    // through SwiftShader made the GPU process redraw every animated frame in software GL (~15x the
+    // CPU of Playwright's default for the same pages).
+    const swiftshader = [
+      "--use-gl=angle",
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      "--disable-gpu-compositing",
+      "--disable-gpu-rasterization",
+    ];
+    // auto + headless: WebGL available (lazily, only pages that create a context pay for it).
+    expect(resolveChromiumGpuArgs({ headless: true })).toEqual(swiftshader);
     expect(resolveChromiumGpuArgs({ headless: false })).toEqual([]);
-    expect(resolveChromiumGpuArgs({ headless: true, gpu: "swiftshader" })).toEqual([
-      "--use-gl=angle",
-      "--use-angle=swiftshader",
-      "--enable-unsafe-swiftshader",
-    ]);
+    expect(resolveChromiumGpuArgs({ headless: true, gpu: "disabled" })).toEqual(["--disable-gpu"]);
+    expect(resolveChromiumGpuArgs({ headless: true, gpu: "swiftshader" })).toEqual(swiftshader);
     expect(resolveChromiumGpuArgs({ headless: true, webgpu: true })).toEqual([
-      "--use-gl=angle",
-      "--use-angle=swiftshader",
-      "--enable-unsafe-swiftshader",
+      ...swiftshader,
       "--enable-unsafe-webgpu",
       "--enable-features=Vulkan,UseSkiaRenderer",
     ]);
