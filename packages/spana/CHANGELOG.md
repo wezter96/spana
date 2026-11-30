@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Faster parallel web runs (no more software-GL compositing)
+
+- **`gpu: "swiftshader"` no longer GPU-composites every frame in software.** spana passed
+  `--use-gl=angle --use-angle=swiftshader`, which also turns on GPU compositing and GPU raster, both
+  run through SwiftShader (software GL) in Chrome's single GPU process. That process then redrew
+  every animated frame of every page: on sokhem's 468-flow suite it averaged 6.5 cores at 4 workers
+  (Playwright's: ~1) and capped near 15 cores, so the suite stopped scaling at ~16 workers. spana now
+  adds `--disable-gpu-compositing --disable-gpu-rasterization`: WebGL/WebGPU still render on
+  deterministic SwiftShader, pages are composited on the CPU like Playwright's default and
+  `--disable-gpu`, and screenshots match those byte for byte. On sokhem, 4 workers: GPU process
+  6.5 → 0.55 cores mean; 24 workers: 21 s with every WebGL map flow passing, the speed of
+  `gpu: "disabled"` (which fails them). sokhem's 6 visual baselines (recorded with the old flags)
+  still pass.
+- **`gpu: "auto"` (the default) is `"swiftshader"` in headless runs** instead of `"disabled"`, so
+  WebGL works without config. A page that creates no WebGL context costs the same as before.
+- **Direct CDP puts up to 16 worker contexts in one browser by default** (`maxContextsPerBrowser`,
+  was 4). Without the compositing cost one browser keeps up: at 24 workers one browser ran as fast
+  as 3 or 6 and used the least CPU.
+- **A headless, local, web-only run without `--workers` or `defaults.workers` uses half the
+  logical CPUs**, like Playwright. Native, headed, `--watch` and `--debug-on-failure` runs stay
+  serial. Set `defaults.workers: 1` for a suite whose flows must not overlap.
+
+### Fixed
+
+- `--write-timings` wrote nothing when the run split into several OS processes (more workers than
+  `maxWorkersPerProcess`, 8 by default).
+- `runTestCommand({ cwd })` with several OS processes started the children in the parent's
+  directory, so they loaded another config's flows and ran none.
+
 ## 0.28.0
 
 Released through the client canary. Removes Bolagy's last three `spana-compat` workarounds and

@@ -60,6 +60,7 @@ import {
   writeWorkerProcessReport,
 } from "../core/worker-pool.js";
 import { buildOrderedWorkUnits } from "../core/parallel.js";
+import { resolveDefaultWorkers } from "./default-workers.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startWebServers } from "../runtime/web-server.js";
@@ -1183,6 +1184,33 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
   }
   const { config, configPath, configDir, executionMode, resolveFromConfig } = ctxResult.context;
 
+  // No worker count anywhere: a headless local web-only run defaults to half the cores.
+  {
+    const basePlatforms: Platform[] =
+      opts.platforms.length > 0
+        ? opts.platforms
+        : config.platforms && config.platforms.length > 0
+          ? config.platforms
+          : ["web"];
+    const autoWorkers = resolveDefaultWorkers({
+      cliWorkers: opts.workers,
+      configWorkers: config.defaults?.workers,
+      platforms: [
+        ...basePlatforms,
+        ...(config.projects ?? []).flatMap((p) => (p.platform ? [p.platform] : [])),
+      ],
+      executionMode,
+      headless: config.execution?.web?.headless,
+      watch: opts.watch,
+      debugOnFailure: opts.debugOnFailure,
+      device: opts.device,
+      devices: opts.devices,
+      listOnly: opts.listOnly,
+      isWorkerProcess: Boolean(process.env.SPANA_WORKER_PROCESS),
+    });
+    if (autoWorkers !== undefined) opts = { ...opts, workers: autoWorkers };
+  }
+
   // Named projects DAG execution (`config.projects` or `--project <name>`)
   if (config.projects && config.projects.length > 0 && !opts.listOnly) {
     let plan;
@@ -1410,6 +1438,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                   return {
                     command: process.execPath,
                     args,
+                    cwd: opts.cwd ? resolve(opts.cwd) : undefined,
                     env: {
                       SPANA_WORKER_PROCESS: "1",
                       SPANA_QUEUE_URL: queueServer.url,
@@ -2216,6 +2245,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
               return {
                 command: process.execPath,
                 args,
+                cwd: workDir,
                 env: {
                   SPANA_WORKER_PROCESS: "1",
                   SPANA_QUEUE_URL: queueServer.url,
@@ -2335,6 +2365,16 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             );
           } catch {
             // best-effort state save
+          }
+
+          if (resolvedWriteTimingsFile) {
+            try {
+              await writeDurationHintsFile(resolvedWriteTimingsFile, mergedResults);
+            } catch (error) {
+              console.log(
+                `Warning: Failed to write timings file at ${resolvedWriteTimingsFile}: ${error instanceof Error ? error.message : error}`,
+              );
+            }
           }
 
           return {

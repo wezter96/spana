@@ -197,6 +197,8 @@ export interface ProcessShardCommand {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  /** Working directory of the child (the parent run's `cwd`, so it finds the same config and flows). */
+  cwd?: string;
   reportJsonPath: string;
 }
 
@@ -293,6 +295,7 @@ export async function runMultiProcessPool(
           const child = spawnFn(spec.command, spec.args, {
             env: { ...process.env, ...spec.env },
             stdio: "inherit",
+            ...(spec.cwd ? { cwd: spec.cwd } : {}),
           });
           child.on("error", reject);
           child.on("close", (code) => resolve(code));

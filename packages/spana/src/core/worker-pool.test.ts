@@ -152,4 +152,27 @@ describe("worker-pool (hybrid multi-process × in-process)", () => {
       outcome.results.some((r) => r.name === "worker-process-4" && r.status === "failed"),
     ).toBe(true);
   });
+
+  it("runMultiProcessPool starts each child in the shard command's cwd", async () => {
+    const cwds: Array<string | undefined> = [];
+    await runMultiProcessPool({
+      totalWorkers: 16,
+      maxWorkersPerProcess: 8,
+      cleanupReportFiles: false,
+      buildShardCommand: (shardIndex) => ({
+        command: "bun",
+        args: ["spana", "test"],
+        cwd: "/tmp/project-under-test",
+        reportJsonPath: `/tmp/cwd-shard-${shardIndex}.json`,
+      }),
+      spawnFn: ((_cmd: string, _args: string[], options: { cwd?: string }) => {
+        cwds.push(options.cwd);
+        const ee = new EventEmitter() as ChildProcess;
+        setImmediate(() => ee.emit("close", 0));
+        return ee;
+      }) as any,
+      readReportFn: () => [],
+    });
+    expect(cwds).toEqual(["/tmp/project-under-test", "/tmp/project-under-test"]);
+  });
 });

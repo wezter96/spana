@@ -1,0 +1,22 @@
+/**
+ * Default worker contexts per Chromium process when `maxContextsPerBrowser` is unset.
+ *
+ * Direct CDP: 16. With page compositing on the CPU software path (see
+ * `SWIFTSHADER_SOFTWARE_COMPOSITING_ARGS`) one browser process is no longer the bottleneck: on a
+ * 468-flow suite at 24 workers one browser was as fast as 3 or 6 (21.0 s vs 21.4 / 22.5 s) and used
+ * the least CPU, since each extra browser brings its own GPU, network and browser processes.
+ * 16 keeps runs up to 16 workers in one browser and splits larger ones.
+ * Playwright: 2 (each context costs a Node↔browser pipe round trip).
+ */
+export function resolveMaxContextsPerBrowser(
+  configured: number | undefined,
+  engine: string | undefined,
+): number {
+  if (configured !== undefined) return Math.max(1, configured);
+  return engine === "playwright" ? 2 : 16;
+}
+
+/** Browser processes needed for `workers` contexts at `perBrowser` contexts each (at least 1). */
+export function browserCountFor(workers: number, perBrowser: number): number {
+  return Math.ceil(Math.max(1, workers) / Math.max(1, perBrowser));
+}

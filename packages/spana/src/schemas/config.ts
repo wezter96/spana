@@ -242,7 +242,7 @@ export interface WebExecutionConfig {
    * - `"fresh"`: new `Target.createBrowserContext` per flow (strictest isolation).
    */
   contextIsolation?: WebContextIsolation;
-  /** Max worker contexts sharing one Chromium browser process under `--parallel` (default: 4 for `cdp`, 2 otherwise). */
+  /** Max worker contexts sharing one Chromium browser process under `--parallel` (default: 16 for `cdp`, 2 otherwise). */
   maxContextsPerBrowser?: number;
   /** Automatically attach a CDP WebAuthn virtual authenticator (passkey) to every fresh context. */
   virtualAuthenticator?: boolean | VirtualAuthenticatorOptions;
@@ -282,10 +282,12 @@ export interface WebExecutionConfig {
   args?: string[];
   /**
    * GPU rendering mode for headless/headed Chromium:
-   * - `"auto"` (default): `"swiftshader"` when `webgpu: true` in headless, `"hardware"` when headed, `"disabled"` otherwise.
+   * - `"auto"` (default): `"swiftshader"` in headless, `"hardware"` when headed.
    * - `"swiftshader"`: deterministic software WebGL2/WebGPU via ANGLE SwiftShader (ideal for canvas/WASM CI).
+   *   Page compositing and raster stay on the CPU software path, so pages without a WebGL/WebGPU
+   *   canvas cost no more than `"disabled"`.
    * - `"hardware"`: use host GPU (omits `--disable-gpu`).
-   * - `"disabled"`: pass `--disable-gpu` in headless mode.
+   * - `"disabled"`: pass `--disable-gpu` in headless mode (no WebGL).
    */
   gpu?: WebGpuMode;
   /** Enable WebGPU flags (`--enable-unsafe-webgpu`, plus deterministic SwiftShader in headless mode). */
@@ -462,7 +464,11 @@ export interface ProvConfig {
     snapshotMaxDepth?: number;
     /** Delay in ms between retry attempts of a failed flow. Default: 0 (immediate). */
     retryDelay?: number;
-    /** Max workers per platform when using --parallel. */
+    /**
+     * Max parallel workers per platform. When neither this nor `--workers` is set, a headless,
+     * local, web-only run uses half the logical CPUs; other runs stay serial. Set `1` to keep
+     * a web suite serial.
+     */
     workers?: number;
     /** Number of isolated OS worker processes sharing a dynamic longest-first flow queue (`--processes M`). */
     processes?: number;

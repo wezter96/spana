@@ -194,7 +194,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
     }
   });
 
-  test("3. Direct CDP defaults to hot-cache isolation and maxContextsPerBrowser=4, while fresh remains opt-in", async () => {
+  test("3. Direct CDP defaults to hot-cache isolation and maxContextsPerBrowser=16, while fresh remains opt-in", async () => {
     // Default (omitted contextIsolation) -> hot-cache keeps same sessionId while wiping localStorage
     const hotDriver = await Effect.runPromise(
       makeLightweightCdpDriver({
@@ -247,7 +247,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
       await Effect.runPromise(freshDriver.killApp(""));
     }
 
-    // buildWebRuntimePool with 4 workers on Direct CDP runs cleanly in parallel with default maxContextsPerBrowser=4
+    // buildWebRuntimePool with 4 workers on Direct CDP runs cleanly in parallel with default maxContextsPerBrowser=16 (one browser)
     const pool = await buildWebRuntimePool(
       {
         apps: { web: { url: baseUrl } },

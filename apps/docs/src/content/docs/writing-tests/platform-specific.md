@@ -148,14 +148,14 @@ Spana has first-class support for DOM-based WASM frameworks (Leptos, Yew, Dioxus
 
 ### Deterministic Headless WebGL2 / WebGPU
 
-Enable ANGLE SwiftShader (and optional WebGPU) in `spana.config.ts` so headless CI renders pixel-deterministically without a physical GPU:
+Headless runs render WebGL2 on ANGLE SwiftShader by default (`gpu: "auto"`), so headless CI renders pixel-deterministically without a physical GPU. Only pages that create a WebGL/WebGPU context pay for it: page compositing stays on the CPU software path. Add `webgpu: true` for WebGPU:
 
 ```ts
 export default defineConfig({
   execution: {
     web: {
       engine: "cdp",
-      gpu: "swiftshader", // "auto" | "swiftshader" | "hardware" | "disabled"
+      gpu: "swiftshader", // "auto" (default) | "swiftshader" | "hardware" | "disabled"
       webgpu: true,
       contextIsolation: "hot-cache", // keeps V8/Wasm compile cache warm, wipes OPFS + IDB + storage
     },

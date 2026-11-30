@@ -14,6 +14,7 @@ import {
 } from "../drivers/cdp-browser.js";
 import { CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
 import { resolveChromiumGpuArgs } from "../drivers/wasm-utils.js";
+import { browserCountFor, resolveMaxContextsPerBrowser } from "./browser-sharding.js";
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
 import { updateWarmDaemonSession } from "./daemon-manager.js";
 import { allocatePort } from "../core/port-allocator.js";
@@ -580,9 +581,12 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
 
     const creation = (async (): Promise<SharedCdpGroup> => {
       const webExecution = config.execution?.web;
-      const maxPerBrowser = Math.max(1, webExecution?.maxContextsPerBrowser ?? 4);
+      const maxPerBrowser = resolveMaxContextsPerBrowser(
+        webExecution?.maxContextsPerBrowser,
+        "cdp",
+      );
       const useExternalCdp = Boolean(webExecution?.cdpUrl);
-      const browserCount = useExternalCdp ? 1 : Math.ceil(Math.max(1, maxWorkers) / maxPerBrowser);
+      const browserCount = useExternalCdp ? 1 : browserCountFor(maxWorkers, maxPerBrowser);
       const buckets: SharedCdpGroup["buckets"] = [];
 
       if (useExternalCdp) {
@@ -738,7 +742,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
 /**
  * Create `workerCount` isolated web runtimes sharded across
  * `Math.ceil(workerCount / maxContextsPerBrowser)` browser processes
- * (default: 4 multiplexed contexts per browser on Direct CDP, 2 on Playwright —
+ * (default: 16 multiplexed contexts per browser on Direct CDP, 2 on Playwright —
  * minimizing browser launch overhead while multiplexing N workers over 1 WebSocket per browser).
  * Supports both direct CDP (`engine: "cdp"`, zero Playwright pipe) and Playwright.
  */
@@ -754,10 +758,7 @@ export async function buildWebRuntimePool(
   }
 
   const workerOffset = getWorkerOffset();
-  const maxPerBrowser = Math.max(
-    1,
-    webExecution?.maxContextsPerBrowser ?? (engine === "cdp" ? 4 : 2),
-  );
+  const maxPerBrowser = resolveMaxContextsPerBrowser(webExecution?.maxContextsPerBrowser, engine);
 
   // Direct CDP multi-browser worker pool (zero Playwright Node client↔server pipe,
   // multiplexing all workers in a browser bucket over ONE shared WebSocket!)
