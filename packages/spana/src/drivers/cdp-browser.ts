@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { LIGHTPANDA_MQ_SHIM_SCRIPT } from "./lightpanda-compat.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { copyFile, readFile, writeFile } from "node:fs/promises";
@@ -1248,7 +1249,10 @@ export function makeLightweightCdpDriver(
     let slotHasCustomStorageState = false;
     let isAtBlank = true;
     const label = options.engineLabel ?? "cdp";
-    const contextIsolation = options.contextIsolation ?? "hot-cache";
+    // Lightpanda has no Storage.clearDataForOrigin, so the hot-cache reset cannot wipe a reused
+    // context: it always gets a new context per flow (cheap there: no HTTP cache to keep warm).
+    const contextIsolation =
+      label === "lightpanda" ? "fresh" : (options.contextIsolation ?? "hot-cache");
     // Static assets to pre-load into the next fresh context's HTTP cache (cdp-static-cache.ts).
     const warmList =
       useContexts &&
@@ -1670,6 +1674,16 @@ export function makeLightweightCdpDriver(
           : []),
       ]);
 
+      if (label === "lightpanda" && process.env["SPANA_LIGHTPANDA_MQ_SHIM"] !== "0") {
+        await cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: LIGHTPANDA_MQ_SHIM_SCRIPT },
+            sessionId,
+          )
+          .catch(() => {});
+      }
+
       if (options.instantAnimations) {
         await cdpChannel
           .sendCommand(
@@ -1830,7 +1844,24 @@ export function makeLightweightCdpDriver(
       return authenticatorId;
     };
 
+    // Lightpanda allows one browser context per connection: the old one must be gone first,
+    // and a disposed slot must never be disposed again (Lightpanda reuses context ids).
+    const singleContext = label === "lightpanda";
+    const disposedSlots = new WeakSet<CdpContextSlot>();
     const createContextSlot = async (storageStatePath?: string): Promise<CdpContextSlot> => {
+      if (singleContext) {
+        await Promise.all(backgroundDisposals);
+        if (activeSlot && !disposedSlots.has(activeSlot)) {
+          disposedSlots.add(activeSlot);
+          await cdpChannel
+            .sendCommand(
+              "Target.disposeBrowserContext",
+              { browserContextId: activeSlot.browserContextId },
+              null,
+            )
+            .catch(() => {});
+        }
+      }
       const ctxRes = (await cdpChannel.sendCommand(
         "Target.createBrowserContext",
         { disposeOnDetach: true },
@@ -1867,6 +1898,10 @@ export function makeLightweightCdpDriver(
     };
 
     const disposeSlotInBackground = (slot: CdpContextSlot) => {
+      if (singleContext) {
+        disposedSlots.add(slot);
+        return;
+      }
       downloadConfiguredContexts.delete(slot.browserContextId);
       const p = new Promise<void>((r) => setTimeout(r, 120))
         .then(() =>
@@ -1991,6 +2026,7 @@ export function makeLightweightCdpDriver(
     const schedulePrefetch = () => {
       if (
         !useContexts ||
+        singleContext ||
         !effectiveFreshContextPerFlow ||
         contextIsolation === "hot-cache" ||
         prefetchedSlotPromise
@@ -3122,7 +3158,9 @@ export function makeLightweightCdpDriver(
             // drivers so Network.enable, clean UA, routes, and init scripts install before byte 0.
             // Skip on ephemeral child contexts (`_markClosedOnKill`) so closing a child context's
             // WebSocket never detaches from the parent context's page (preserves WebAuthn — 2.14).
-            ...(!options._markClosedOnKill
+            // Lightpanda routes a page's events to its FIRST session only: auto-attach would
+            // take every event away from the session spana attaches explicitly.
+            ...(!options._markClosedOnKill && options.engineLabel !== "lightpanda"
               ? [
                   cdpChannel
                     .sendCommand(

@@ -46,7 +46,14 @@ function printTestHelp(): void {
   console.log("  --help, -h                 Show this help message");
 }
 
-if (command === "test") {
+if (command === "engines" || (command === "test" && args.includes("--engine-map"))) {
+  const { runEnginesCommand } = await import("./engines-command.js");
+  const rest =
+    command === "engines"
+      ? args.slice(1)
+      : ["run", ...args.slice(1).filter((a) => a !== "--engine-map")];
+  process.exit(await runEnginesCommand(rest));
+} else if (command === "test") {
   if (args.includes("--help") || args.includes("-h")) {
     printTestHelp();
     process.exit(0);

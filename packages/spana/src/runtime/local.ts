@@ -126,7 +126,12 @@ export function isPlaywrightCoreAvailable(): boolean {
  */
 export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "lightpanda" {
   const webExecution = config.execution?.web;
-  const requested = webExecution?.engine;
+  // `spana engines verify|run` pins each child run to one engine.
+  const forced = process.env["SPANA_WEB_ENGINE"];
+  const requested =
+    forced === "cdp" || forced === "lightpanda" || forced === "playwright"
+      ? forced
+      : webExecution?.engine;
   if (requested === "cdp" || requested === "lightpanda" || requested === "playwright") {
     return requested;
   }
@@ -354,9 +359,21 @@ export async function buildWebRuntime(
 
   let rawDriver;
   const engine = resolveWebEngine(config);
+  let launchedLightpanda: DirectCdpBrowserHandle | undefined;
   if (engine === "cdp" || engine === "lightpanda") {
     let targetCdpUrl = webExecution?.cdpUrl;
-    const useContexts = engine === "cdp";
+    // Lightpanda lists no page targets over HTTP: spana always drives it through a browser
+    // context on its own connection (one context per connection is all Lightpanda allows).
+    const useContexts = true;
+    if (!targetCdpUrl && engine === "lightpanda") {
+      const { launchLightpanda } = await import("../drivers/lightpanda.js");
+      launchedLightpanda = await launchLightpanda({
+        executablePath: webExecution?.executablePath,
+        args: webExecution?.args,
+        launchTimeout: webExecution?.launchTimeout,
+      });
+      targetCdpUrl = launchedLightpanda.browserWsUrl;
+    }
     if (!targetCdpUrl && engine === "cdp") {
       launchedDirectCdp = prelaunched?.cdpBrowserPromise
         ? await prelaunched.cdpBrowserPromise
@@ -482,6 +499,7 @@ export async function buildWebRuntime(
               ? prelaunchedBrowser.close()
               : Promise.resolve(),
           () => (launchedDirectCdp ? launchedDirectCdp.close() : Promise.resolve()),
+          () => (launchedLightpanda ? launchedLightpanda.close() : Promise.resolve()),
           () => bridge?.disconnect() ?? Promise.resolve(),
         ),
       metadata: {
@@ -749,7 +767,7 @@ export async function buildWebRuntimePool(
 ): Promise<RuntimeResult[]> {
   const webExecution = config.execution?.web;
   const engine = resolveWebEngine(config);
-  if (workerCount <= 1 || engine === "lightpanda") {
+  if (workerCount <= 1) {
     return [await buildWebRuntime(config, prelaunched)];
   }
 
@@ -761,6 +779,9 @@ export async function buildWebRuntimePool(
 
   // Direct CDP multi-browser worker pool (zero Playwright Node client↔server pipe,
   // multiplexing all workers in a browser bucket over ONE shared WebSocket!)
+  if (engine === "lightpanda") {
+    return buildLightpandaWorkerPool(config, workerCount);
+  }
   if (engine === "cdp") {
     const useExternalCdp = Boolean(webExecution?.cdpUrl);
     const browserCount = useExternalCdp ? 1 : Math.ceil(workerCount / maxPerBrowser);
@@ -1630,4 +1651,118 @@ export async function buildLocalIOSRuntime(
     console.log(`iOS setup failed on ${simulator.name}: ${e instanceof Error ? e.message : e}`);
     return null;
   }
+}
+
+/**
+ * Lightpanda worker pool (experimental). Lightpanda allows one browser context per CDP
+ * connection, so each worker gets its own connection — never a multiplexed socket. By default
+ * each worker also gets its own `lightpanda serve` process; `SPANA_LIGHTPANDA_PROCESSES=<n>`
+ * spreads the workers over `n` processes instead (each connection still has its own browser).
+ */
+async function buildLightpandaWorkerPool(
+  config: ProvConfig,
+  workerCount: number,
+): Promise<RuntimeResult[]> {
+  const webExecution = config.execution?.web;
+  const workerOffset = getWorkerOffset();
+  const { launchLightpanda } = await import("../drivers/lightpanda.js");
+  const external = webExecution?.cdpUrl;
+  const processCount = external
+    ? 0
+    : Math.max(
+        1,
+        Math.min(
+          workerCount,
+          Number.parseInt(process.env["SPANA_LIGHTPANDA_PROCESSES"] ?? "", 10) || workerCount,
+        ),
+      );
+  const launched = await Promise.all(
+    Array.from({ length: processCount }, () =>
+      launchLightpanda({
+        executablePath: webExecution?.executablePath,
+        args: webExecution?.args,
+        launchTimeout: webExecution?.launchTimeout,
+      }),
+    ),
+  );
+  const remaining = launched.map(() => 0);
+  for (let i = 0; i < workerCount && launched.length > 0; i++) remaining[i % launched.length]! += 1;
+
+  const effectiveLocale = webExecution?.locale ?? config.defaults?.locale;
+  const deviceOpts = resolveWebDeviceOptions(webExecution);
+  const emulation =
+    webExecution?.colorScheme ||
+    webExecution?.reducedMotion ||
+    webExecution?.timezoneId ||
+    effectiveLocale ||
+    deviceOpts.userAgent
+      ? {
+          colorScheme: webExecution?.colorScheme,
+          reducedMotion: webExecution?.reducedMotion,
+          timezoneId: webExecution?.timezoneId,
+          locale: effectiveLocale,
+          userAgent: deviceOpts.userAgent,
+        }
+      : undefined;
+
+  return Promise.all(
+    Array.from({ length: workerCount }, async (_v, i) => {
+      const bucket = launched.length > 0 ? i % launched.length : -1;
+      const cdpUrl = bucket >= 0 ? launched[bucket]!.browserWsUrl : external!;
+      const workerWebUrl = resolveWebAppUrl(
+        config.apps?.web?.url,
+        workerOffset + i,
+        workerOffset + i,
+      );
+      const driver = await Effect.runPromise(
+        makeLightweightCdpDriver({
+          cdpUrl,
+          baseUrl: workerWebUrl,
+          engineLabel: "lightpanda",
+          recordHar: Boolean(config.artifacts?.har),
+          viewport: deviceOpts.viewport,
+          deviceScaleFactor: deviceOpts.deviceScaleFactor,
+          mobile: deviceOpts.mobile,
+          isMobile: deviceOpts.isMobile,
+          hasTouch: deviceOpts.hasTouch,
+          httpCredentials: deviceOpts.httpCredentials,
+          evaluateTimeout: webExecution?.evaluateTimeout,
+          navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+          useBrowserContexts: true,
+          freshContextPerFlow: webExecution?.freshContextPerFlow,
+          contextIsolation: webExecution?.contextIsolation,
+          waitUntil: webExecution?.waitUntil,
+          instantAnimations: webExecution?.instantAnimations,
+          blockResources: webExecution?.blockResources,
+          virtualAuthenticator: webExecution?.virtualAuthenticator,
+          storageState: webExecution?.storageState,
+          emulation,
+          sanitizeHeadlessUserAgent: false,
+          readyExpression: webExecution?.readyExpression,
+        }),
+      );
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      let cleaned = false;
+      return {
+        runtime: {
+          driver,
+          cleanup: () =>
+            safeCleanup(async () => {
+              if (cleaned) return;
+              cleaned = true;
+              await Effect.runPromise(driver.killApp(""));
+              if (bucket >= 0) {
+                remaining[bucket]! -= 1;
+                if (remaining[bucket]! <= 0) await launched[bucket]!.close();
+              }
+            }),
+          metadata: { platform: "web", mode: "local", deviceId: `lightpanda-${i + 1}` },
+        },
+        engineConfig: buildEngineConfig(workerWebUrl, "web", parseWebHierarchy, config, {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        }),
+      } satisfies RuntimeResult;
+    }),
+  );
 }
