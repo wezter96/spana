@@ -2,28 +2,28 @@
   "schema": 1,
   "package": "spana-test",
   "version": "0.27.0",
-  "gitSha": "9f64f2ce07d39e06b39640624bba450293b6dbf3",
-  "sourceDigest": "ab20a66ce709c0144e62af3120afc2098f10f2d89ef215c332c2135e841c3674",
+  "gitSha": "ad02da64cfac9a33562a79be3424714c8344f59e",
+  "sourceDigest": "3c3196de628d0b672d1439e6d771385fbc75b964727673100726d4c5733ce1eb",
   "cleanTree": true,
   "tarball": {
     "file": "spana-test-0.27.0.tgz",
-    "sha512": "sha512-yQl2md6i5xQzOO3a0Afr/fhCFaFOCvD0hMvVDrKWt1eWIVr4BbAzhcAtsZn3t9WZ3S8Np6uBbLjAnu/A+G2u4Q=="
+    "sha512": "sha512-T9RJNHOMyjm54tDZjQMA6MjnN/OYhEh7sKlGZcMr1/u5w9SYtRvIxIUEKFA6Y0v3uDnFGhXrFOL81FPG5xkcYQ=="
   },
   "host": "jarvis-linux",
-  "startedAt": "2026-11-29T22:50:53.311Z",
-  "finishedAt": "2026-11-29T23:04:26.684Z",
-  "durationMs": 813373,
+  "startedAt": "2026-11-30T01:40:48.216Z",
+  "finishedAt": "2026-11-30T01:54:34.114Z",
+  "durationMs": 825898,
   "status": "pass",
   "clients": [
     {
       "name": "bolagy",
       "repo": "/home/anton/repos/monotirith",
       "ref": "origin/main",
-      "sha": "36d1ac5b101acde527e14593579d18a6bc924701",
+      "sha": "c24681ba99c73f24b1eda9b1e9d28005a846c999",
       "status": "pass",
       "exitCode": 0,
       "timedOut": false,
-      "durationMs": 163377,
+      "durationMs": 202821,
       "covers": [
         "role names",
         "modal dialogs",
@@ -32,7 +32,7 @@
         "chat streams",
         "drag-and-drop"
       ],
-      "summary": "48/49 passed, 0 failed, 1 skipped (60.8s)"
+      "summary": "48/49 passed, 0 failed, 1 skipped (61.2s)"
     },
     {
       "name": "wez-outreach-studio",
@@ -42,7 +42,7 @@
       "status": "pass",
       "exitCode": 0,
       "timedOut": false,
-      "durationMs": 167569,
+      "durationMs": 164345,
       "covers": [
         "role names",
         "native dialogs",
@@ -60,7 +60,7 @@
       "status": "pass",
       "exitCode": 0,
       "timedOut": false,
-      "durationMs": 272826,
+      "durationMs": 251382,
       "covers": [
         "role names",
         "dialogs",
@@ -69,7 +69,7 @@
         "storage state",
         "projects"
       ],
-      "summary": "138/138 passed, 0 failed (173.7s)"
+      "summary": "138/138 passed, 0 failed (173.6s)"
     },
     {
       "name": "wez",
@@ -79,7 +79,7 @@
       "status": "pass",
       "exitCode": 0,
       "timedOut": false,
-      "durationMs": 207703,
+      "durationMs": 205243,
       "covers": [
         "low-level CDP API (CdpDomChannel, multiplexer)",
         "uploads",
