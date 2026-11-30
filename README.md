@@ -693,6 +693,20 @@ Releases are gated on a client canary: the packed candidate runs a fixed subset 
 suites (Bolagy, wez-outreach Studio, lingo, wez) and only a signed passing result for the exact
 sources lets `bun run release:tag` and `release.yml` tag and publish. See [RELEASING.md](RELEASING.md).
 
+## Roadmap
+
+Next, in rough order. Detailed history and older items: [ROADMAP.md](ROADMAP.md).
+
+- **Wait less:** an opt-in virtual clock that skips idle timers, debounces and polling.
+- **Run more at once:** better scaling past 4 workers, and per-flow isolated app state.
+- **Run less:** run only the flows a change can affect, and reuse results for unchanged flows.
+- **Agent steps in flows:** goal-based steps next to normal selectors, cached and replayed in CI
+  with no model call.
+- **Exploratory testing:** `spana explore` with personas, saving the paths it finds as `.flow.ts`
+  files.
+- **`spana migrate`:** convert Playwright suites to Spana.
+- **Playwright parity:** keep closing the gaps that real migrations find.
+
 ## License
 
 Apache-2.0
