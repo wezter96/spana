@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import type { Selector } from "../schemas/selector.js";
 import {
   buildDomFillScript,
@@ -28,6 +29,22 @@ import {
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
 import { addStepTiming } from "../core/step-timing.js";
 import { isDevServerReloadChannel } from "./network-idle-tracker.js";
+
+/**
+ * `SPANA_CDP_LOG=<file>`: append every CDP message this process sends and receives (long ones
+ * cut at 2,000 characters), one JSON line each with a millisecond timestamp. For debugging hangs.
+ */
+const CDP_LOG_FILE = process.env["SPANA_CDP_LOG"];
+function logCdp(direction: "send" | "recv", message: unknown): void {
+  if (!CDP_LOG_FILE) return;
+  let text = typeof message === "string" ? message : JSON.stringify(message);
+  if (text.length > 2_000) text = `${text.slice(0, 2_000)}…(${text.length})`;
+  try {
+    appendFileSync(CDP_LOG_FILE, `${Date.now()} ${direction} ${text}\n`);
+  } catch {
+    // debugging aid only
+  }
+}
 
 export interface MinimalWebSocket {
   readonly readyState: number;
@@ -636,6 +653,7 @@ export class CdpDomChannel implements DomChannel {
             return;
           }
         }
+        logCdp("recv", parsed);
         const id = parsed["id"];
         if (typeof id === "number") {
           const entry = this.pending.get(id);
@@ -1024,6 +1042,7 @@ export class CdpDomChannel implements DomChannel {
       if (resolvedSessionId) {
         payload["sessionId"] = resolvedSessionId;
       }
+      logCdp("send", payload);
       if (ws.sendParsed) {
         ws.sendParsed(payload);
       } else {

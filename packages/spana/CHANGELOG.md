@@ -33,6 +33,20 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
 
 ### Fixed
 
+- **`openLink` no longer hangs for the whole navigation timeout when the page navigates itself
+  at the same moment** (collie, mostly on chrome-headless-shell). The CDP log of a hang: spana's
+  `Page.navigate` started, then the page's own in-flight navigation (a pairing page leaving itself)
+  committed 11 ms later and superseded it; the reply (`net::ERR_ABORTED`) came only after 30 s,
+  and until then every new `Page.navigate` was aborted at once. Now, when another main-frame
+  navigation commits before ours, or ours is aborted before it started, or a `Page.navigate` gets
+  no reply and shows no sign of starting within 3 s, spana waits for the current document,
+  stops the load and navigates again (at most twice, logged as `[spana] Page.navigate to …
+navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
+  off. `--site-per-process` on the shell stays: the hang also happened without it (collie repro
+  pair, 10 runs each on 0.25.0: 2 hangs with the flag, 1 without, 1 with
+  `--disable-site-isolation-trials`, 0 on full Chrome).
+- **`SPANA_CDP_LOG=<file>`** appends every CDP message spana sends and receives (one line each,
+  with a millisecond timestamp, long messages cut at 2,000 characters), for debugging hangs.
 - **`expect.not.toHaveURL` / `expect.not.toHaveTitle` threw in every flow on 0.26.0**
   ("'get' on proxy: property 'not' is a read-only and non-configurable data property"): the new
   per-flow call timing wraps `expect` in a Proxy, and `expect.not` could not be wrapped. It is

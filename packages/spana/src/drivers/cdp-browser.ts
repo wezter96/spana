@@ -40,6 +40,7 @@ import type {
   VirtualCredentialInput,
 } from "./raw-driver.js";
 import { CdpDomChannel, type WebSocketFactory } from "../channels/cdp-client.js";
+import { navigateWithStallRecovery } from "./cdp-navigate.js";
 import {
   buildDomAriaSnapshotScript,
   buildDomFindUploadTargetScript,
@@ -3024,19 +3025,16 @@ export function makeLightweightCdpDriver(
       downloadConfiguredContexts.add(ctxKey);
     };
 
+    const warnNavigation = (message: string) => console.warn(message);
     const navigate = async (rawUrl: string) => {
       const target = await resolveUrlAsync(rawUrl);
       lastNavigationStatus = null;
       if (!useContexts) {
         await cdpChannel.sendCommand("Page.enable").catch(() => {});
-        const navRes = (await cdpChannel.sendCommand(
-          "Page.navigate",
-          { url: target },
-          undefined,
-          navigationTimeoutMs,
-        )) as {
-          frameId?: string;
-        } | null;
+        const navRes = await navigateWithStallRecovery(cdpChannel, target, {
+          timeoutMs: navigationTimeoutMs,
+          log: warnNavigation,
+        });
         if (navRes?.frameId) mainFrameId = navRes.frameId;
         return;
       }
@@ -3058,15 +3056,11 @@ export function makeLightweightCdpDriver(
       }
       isAtBlank = false;
       if (waitUntil === "commit") {
-        const commitRes = (await cdpChannel.sendCommand(
-          "Page.navigate",
-          { url: target },
-          undefined,
-          navigationTimeoutMs,
-        )) as {
-          frameId?: string;
-          errorText?: string;
-        } | null;
+        const commitRes = await navigateWithStallRecovery(cdpChannel, target, {
+          eventSessionId: targetSid,
+          timeoutMs: navigationTimeoutMs,
+          log: warnNavigation,
+        });
         if (commitRes?.frameId) mainFrameId = commitRes.frameId;
         if (commitRes?.errorText && commitRes.errorText !== "net::ERR_ABORTED") {
           throw new Error(`Navigation to "${target}" failed: ${commitRes.errorText}`);
@@ -3102,16 +3096,11 @@ export function makeLightweightCdpDriver(
       );
       waiter.promise.catch(handledByLaterAwait);
       try {
-        const navRes = (await cdpChannel.sendCommand(
-          "Page.navigate",
-          { url: target },
-          undefined,
-          navigationTimeoutMs,
-        )) as {
-          frameId?: string;
-          loaderId?: string;
-          errorText?: string;
-        } | null;
+        const navRes = await navigateWithStallRecovery(cdpChannel, target, {
+          eventSessionId: targetSid,
+          timeoutMs: navigationTimeoutMs,
+          log: warnNavigation,
+        });
         if (navRes?.frameId) mainFrameId = navRes.frameId;
         if (navRes?.errorText && navRes.errorText !== "net::ERR_ABORTED") {
           throw new Error(`Navigation to "${target}" failed: ${navRes.errorText}`);
