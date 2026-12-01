@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.30.0
+
+Released through the client canary. Faster AI agents over `spana mcp` (compact screens,
+`spana_back`, `spana_batch`), `excludeTags` to route flows between projects, view transitions that
+no longer slow web runs down, and no false "lost its CDP connection" on a loaded host.
 
 ### Behaviour changes
 
@@ -57,6 +61,32 @@ Second round (same task, 15 interleaved runs each, jarvis-linux): **7.4 s** agai
 - **`excludeTags`** on a project leaves out flows with any of those tags. With `tags` on another
   project it routes tagged flows to a different engine, e.g. simple flows to a light CDP engine
   (see the fast-flows guide).
+
+### Fixed
+
+- **`execution.web.instantAnimations` now covers view transitions.** `document.startViewTransition`
+  (TanStack Router's `defaultViewTransition`, Astro, Next) animates `::view-transition-*`
+  pseudo-elements, which the `*` rule did not match, so every navigation still ran its full
+  transition and the next action waited it out. The injected style now also sets
+  `::view-transition-group(*)`, `-image-pair(*)`, `-old(*)` and `-new(*)` to 0.001 ms (in a rule of
+  its own, so browsers without view transitions keep the element rule), and animations a page starts
+  on those pseudo-elements with the Web Animations API are finished once the transition is ready.
+  An action that finds a view transition running under `instantAnimations` skips it
+  (`skipTransition()`; the DOM is already updated). Both engines. 100 router transitions with
+  4 workers: median 394 → 72 ms (Direct CDP), 362 → 57 ms (Playwright).
+- **An action no longer waits out a view transition that stopped making progress.** In headless
+  Chrome a view transition's animations can sit at their start (no frames) until Chrome's ~4 s
+  fallback, and a tap or fill held back by the transition waited all of it. When the
+  `::view-transition` animations make no progress for 750 ms, the action skips the transition and
+  goes on. A transition that runs is still waited for.
+- **A busy browser was declared lost under heavy host load.** 0.29.0's connection-lost check
+  (after a command timeout, ask the browser `Browser.getVersion`) failed every flow on the worker
+  with "spana lost its CDP connection to the browser" when one probe got no answer within 5 s. A live
+  browser on a loaded host can answer later, and a stalled Node event loop fires the probe's timer
+  before it reads a reply already waiting on the socket. The probe now tries three times (5, 10 and
+  15 s), and any message from the browser during an attempt (a late reply or an event) counts as
+  alive. A closed CDP socket (browser exited, crashed or was killed) still fails the flow at once;
+  a browser that really stopped answering is now declared lost after up to 30 s instead of 5 s.
 
 ## 0.29.0
 

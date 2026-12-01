@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -190,23 +191,6 @@ function resolveWarmBrowserKey(scope?: string): string {
   const cwdHash = createHash("sha256").update(process.cwd()).digest("hex").slice(0, 10);
   return `scope-${cwdHash}`;
 }
-
-const INSTANT_ANIMATIONS_INIT_SCRIPT = `
-  (() => {
-    const inject = () => {
-      if (document.getElementById("__spana_instant_anim")) return;
-      const style = document.createElement("style");
-      style.id = "__spana_instant_anim";
-      style.textContent = "*, *::before, *::after { transition-duration: 0.001ms !important; transition-delay: 0ms !important; animation-duration: 0.001ms !important; animation-delay: 0ms !important; scroll-behavior: auto !important; }";
-      (document.head || document.documentElement).appendChild(style);
-    };
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", inject, { once: true });
-    } else {
-      inject();
-    }
-  })();
-`;
 
 /**
  * Connect to an existing warm headless Chromium daemon or start a detached one
