@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Behaviour changes
+
+- **`back()` and `forward()` settle in 20 ms, not 80 ms,** on the Direct CDP engine (also
+  `engine: "obscura"`). After a history step Spana still waits while the page keeps changing its
+  DOM (up to 400 ms), but a quiet page now counts as settled after 20 ms without changes. Every
+  `back()` used to take at least 80 ms. On the benchmark catalog flow `back()` went from 86–89 ms
+  to 25–31 ms on Chromium and on obscura, and the whole flow from about 270 ms to about 215 ms.
+  `spana_back` and the `back` step of `spana_batch` get the same speed-up.
+
 ### `engine: "obscura"`
 
 - **Spana starts the [obscura](https://github.com/h4ckf0r0day/obscura) light engine itself** and

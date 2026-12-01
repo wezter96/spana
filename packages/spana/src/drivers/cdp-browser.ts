@@ -596,6 +596,21 @@ async function launchDirectCdpBrowserUnlocked(
 }
 
 /**
+ * After back()/forward(): resolve once the DOM has had no change for 20 ms (at most 400 ms), so a page
+ * that re-renders after a history navigation settles before the next step. The quiet window was
+ * 80 ms until 0.31, which made every back() take at least 80 ms; 20 ms still covers re-rendering that
+ * keeps the DOM busy, and later steps wait for their own elements anyway.
+ */
+const HISTORY_SETTLE_SCRIPT = `new Promise((resolve) => {
+  let done = false;
+  const finish = () => { if (!done) { done = true; clearTimeout(maxT); clearTimeout(idleT); obs.disconnect(); resolve(true); } };
+  const maxT = setTimeout(finish, 400);
+  let idleT = setTimeout(finish, 20);
+  const obs = new MutationObserver(() => { clearTimeout(idleT); idleT = setTimeout(finish, 20); });
+  try { obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true }); } catch { finish(); }
+})`;
+
+/**
  * Map Playwright / W3C permission names (e.g. `"camera"`, `"microphone"`, `"clipboard-read"`)
  * to Chromium CDP `Browser.grantPermissions` `PermissionType` enum values (3.29).
  */
@@ -5020,19 +5035,8 @@ export function makeLightweightCdpDriver(
                 w2.cancel();
                 w3.cancel();
               }
-              // Short non-fatal DOM-idle settle wait so back() layout/hydration settles (1.16)
-              await cdpChannel
-                .evaluateFast(
-                  `new Promise((resolve) => {
-                    let done = false;
-                    const finish = () => { if (!done) { done = true; clearTimeout(maxT); clearTimeout(idleT); obs.disconnect(); resolve(true); } };
-                    const maxT = setTimeout(finish, 400);
-                    let idleT = setTimeout(finish, 80);
-                    const obs = new MutationObserver(() => { clearTimeout(idleT); idleT = setTimeout(finish, 80); });
-                    try { obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true }); } catch { finish(); }
-                  })`,
-                )
-                .catch(() => {});
+              // Short non-fatal DOM-idle settle so back() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
+              await cdpChannel.evaluateFast(HISTORY_SETTLE_SCRIPT).catch(() => {});
               return;
             }
             await cdpChannel.evaluate("window.history.back()");
@@ -5100,19 +5104,8 @@ export function makeLightweightCdpDriver(
                 w2.cancel();
                 w3.cancel();
               }
-              // Short non-fatal DOM-idle settle wait so forward() layout/hydration settles (1.16)
-              await cdpChannel
-                .evaluateFast(
-                  `new Promise((resolve) => {
-                    let done = false;
-                    const finish = () => { if (!done) { done = true; clearTimeout(maxT); clearTimeout(idleT); obs.disconnect(); resolve(true); } };
-                    const maxT = setTimeout(finish, 400);
-                    let idleT = setTimeout(finish, 80);
-                    const obs = new MutationObserver(() => { clearTimeout(idleT); idleT = setTimeout(finish, 80); });
-                    try { obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true }); } catch { finish(); }
-                  })`,
-                )
-                .catch(() => {});
+              // Short non-fatal DOM-idle settle so forward() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
+              await cdpChannel.evaluateFast(HISTORY_SETTLE_SCRIPT).catch(() => {});
               return;
             }
             await cdpChannel.evaluate("window.history.forward()");
