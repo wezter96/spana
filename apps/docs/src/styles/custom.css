@@ -95,7 +95,8 @@
   margin: 1.5rem 0 0;
 }
 
-.spana-visual-frame img {
+.spana-visual-frame img,
+.spana-visual-frame video {
   display: block;
   width: 100%;
   height: auto;
