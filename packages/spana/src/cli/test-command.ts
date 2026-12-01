@@ -668,7 +668,8 @@ async function setupReporters(
           reporters.push(createGitHubPrReporter({ outputDir: resolvedOutputDir, filterSummaries }));
           break;
         default: {
-          let effectiveWebEngine = resolveWebEngine(config);
+          let effectiveWebEngine: ReturnType<typeof resolveWebEngine> | "obscura" =
+            resolveWebEngine(config);
           if (!config.execution?.web?.engine && config.projects?.length) {
             const firstProjEngine = config.projects.find((p) => p.use?.engine)?.use?.engine;
             if (firstProjEngine) {
@@ -692,6 +693,10 @@ async function setupReporters(
               'spana: web flows run on Direct CDP (the default since 0.22, also with playwright-core installed). Set execution.web.engine: "playwright" for the Playwright engine.\n',
             );
           }
+          const rawEngine =
+            config.execution?.web?.engine ??
+            config.projects?.find((p) => p.use?.engine)?.use?.engine;
+          if (rawEngine === "obscura") effectiveWebEngine = "obscura";
           reporters.push(
             createConsoleReporter({ quiet: opts.quiet, webEngine: effectiveWebEngine }),
           );

@@ -127,7 +127,7 @@ export interface ElectrobunAppConfig {
 }
 
 export type BrowserName = "chromium" | "firefox" | "webkit";
-export type WebBrowserEngine = "auto" | "playwright" | "cdp" | "lightpanda";
+export type WebBrowserEngine = "auto" | "playwright" | "cdp" | "lightpanda" | "obscura";
 export type WebContextIsolation = "fresh" | "hot-cache";
 export type WebGpuMode = "auto" | "swiftshader" | "hardware" | "disabled";
 export type WebResourceBlockType = "image" | "font" | "media" | "stylesheet";
@@ -189,7 +189,8 @@ export interface WebExecutionConfig {
   browser?: BrowserName;
   /**
    * Browser engine backend: "cdp" (direct CDP WebSocket, no Playwright), "playwright", "lightpanda",
-   * or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless `wsEndpoint` or `channel`
+   * "obscura" (Spana starts the obscura light engine and drives it over Direct CDP; install it with
+   * `spana install obscura`), or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless `wsEndpoint` or `channel`
    * need Playwright. HAR, ARIA snapshots and setOrientation() work on "cdp" since 0.26.
    */
   engine?: WebBrowserEngine;
@@ -768,7 +769,7 @@ const virtualAuthenticatorOptionsSchema = z
 const webExecutionConfigSchema = z
   .object({
     browser: z.enum(["chromium", "firefox", "webkit"]).optional(),
-    engine: z.enum(["auto", "playwright", "cdp", "lightpanda"]).optional(),
+    engine: z.enum(["auto", "playwright", "cdp", "lightpanda", "obscura"]).optional(),
     cdpUrl: z.string().url().optional(),
     wsEndpoint: z.string().url().optional(),
     executablePath: z.string().min(1).optional(),

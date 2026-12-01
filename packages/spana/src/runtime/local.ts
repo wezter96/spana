@@ -13,6 +13,7 @@ import {
   type DirectCdpBrowserHandle,
 } from "../drivers/cdp-browser.js";
 import { CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
+import { launchObscura } from "../drivers/obscura.js";
 import { resolveChromiumGpuArgs } from "../drivers/wasm-utils.js";
 import { browserCountFor, resolveMaxContextsPerBrowser } from "./browser-sharding.js";
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
@@ -130,6 +131,8 @@ export function isPlaywrightCoreAvailable(): boolean {
 export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "lightpanda" {
   const webExecution = config.execution?.web;
   const requested = webExecution?.engine;
+  // obscura is driven over the Direct CDP path; only its launch differs (launchWebCdpBrowser).
+  if (requested === "obscura") return "cdp";
   if (requested === "cdp" || requested === "lightpanda" || requested === "playwright") {
     return requested;
   }
@@ -139,6 +142,18 @@ export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "li
   // Omitted means "auto" since 0.22: Direct CDP for Chromium unless the config needs Playwright.
   // (0.21 kept Playwright whenever playwright-core was installed.)
   return isChromium && !needsPlaywrightOnly ? "cdp" : "playwright";
+}
+
+const isObscura = (config: ProvConfig) => config.execution?.web?.engine === "obscura";
+
+/** Launch the browser behind the Direct CDP engine: obscura for `engine: "obscura"`, else Chromium. */
+function launchWebCdpBrowser(
+  config: ProvConfig,
+  options: NonNullable<Parameters<typeof launchDirectCdpBrowser>[0]>,
+): Promise<DirectCdpBrowserHandle> {
+  return isObscura(config)
+    ? launchObscura({ launchTimeout: options.launchTimeout })
+    : launchDirectCdpBrowser(options);
 }
 
 export interface PrelaunchedWebBrowser {
@@ -154,6 +169,7 @@ export interface PrelaunchedWebBrowser {
  * the idle TTL (`SPANA_DAEMON_IDLE_TTL_MS`, default 30 min).
  */
 export function resolveCdpWarmBrowser(config: ProvConfig): boolean {
+  if (isObscura(config)) return false; // started per run and always stopped by its owner
   const explicit = config.execution?.web?.warmBrowser ?? config.execution?.warmDaemons?.enabled;
   if (explicit !== undefined) return explicit;
   // Headed runs stay cold: a warm window would stay open on screen for the idle TTL.
@@ -192,7 +208,7 @@ export function speculativelyPrelaunchWebBrowser(
   if (engine === "cdp") {
     if (webExecution?.cdpUrl) return undefined;
     const useWarm = resolveCdpWarmBrowser(config);
-    const cdpBrowserPromise = launchDirectCdpBrowser({
+    const cdpBrowserPromise = launchWebCdpBrowser(config, {
       executablePath: webExecution?.executablePath,
       chromiumBinary: webExecution?.chromiumBinary,
       headless: webExecution?.headless ?? true,
@@ -324,7 +340,7 @@ function recoverLostBrowser(
   makeDriver: (cdpUrl: string) => Promise<RawDriverService>,
 ) {
   return withBrowserRecovery(driver, async () => {
-    const handle = await launchDirectCdpBrowser(freshCdpLaunchOptions(config));
+    const handle = await launchWebCdpBrowser(config, freshCdpLaunchOptions(config));
     try {
       const next = await makeDriver(handle.browserWsUrl);
       return {
@@ -408,7 +424,7 @@ export async function buildWebRuntime(
     if (!targetCdpUrl && engine === "cdp") {
       launchedDirectCdp = prelaunched?.cdpBrowserPromise
         ? await prelaunched.cdpBrowserPromise
-        : await launchDirectCdpBrowser({
+        : await launchWebCdpBrowser(config, {
             executablePath: webExecution?.executablePath,
             chromiumBinary: webExecution?.chromiumBinary,
             headless: webExecution?.headless ?? true,
@@ -557,7 +573,8 @@ export function getWebLaunchGroupKey(config: ProvConfig): string {
   const web = config.execution?.web;
   const engine = resolveWebEngine(config);
   return JSON.stringify({
-    engine,
+    // Raw engine, so an obscura project never shares a Chromium launch group (and vice versa).
+    engine: web?.engine === "obscura" ? "obscura" : engine,
     browser: web?.browser ?? "chromium",
     executablePath: web?.executablePath ?? null,
     channel: web?.channel ?? null,
@@ -652,7 +669,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
         const baseScope = webExecution?.warmBrowserScope ?? "wave-pool";
         const launched = await Promise.all(
           Array.from({ length: browserCount }, (_v, bIdx) =>
-            launchDirectCdpBrowser({
+            launchWebCdpBrowser(config, {
               executablePath: webExecution?.executablePath,
               chromiumBinary: webExecution?.chromiumBinary,
               headless: webExecution?.headless ?? true,
@@ -842,13 +859,15 @@ export async function buildWebRuntimePool(
     if (useExternalCdp) {
       handles.push({ cdpUrl: webExecution!.cdpUrl!, remaining: workerCount });
     } else {
-      const useWarm = webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false;
+      const useWarm =
+        !isObscura(config) &&
+        (webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false);
       const baseScope = webExecution?.warmBrowserScope ?? "pool";
       const launched = await Promise.all(
         Array.from({ length: browserCount }, (_v, bIdx) =>
           bIdx === 0 && prelaunched?.cdpBrowserPromise
             ? prelaunched.cdpBrowserPromise
-            : launchDirectCdpBrowser({
+            : launchWebCdpBrowser(config, {
                 executablePath: webExecution?.executablePath,
                 chromiumBinary: webExecution?.chromiumBinary,
                 headless: webExecution?.headless ?? true,

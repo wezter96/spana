@@ -1,0 +1,225 @@
+/**
+ * `engine: "obscura"`: Spana starts the obscura light engine (github.com/h4ckf0r0day/obscura, a
+ * headless browser that speaks CDP) itself and drives it over the Direct CDP path, like a Chromium
+ * it launched. `spana install obscura` downloads a pinned release whose checksum is fixed here.
+ */
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { delimiter, join } from "node:path";
+import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
+import { spanaBrowsersDir } from "./browser-install.js";
+
+export const OBSCURA_VERSION = "0.2.8";
+
+// SHA-256 of the release archives (from the release's SHA256SUMS, checked by hand on 2026-12-01).
+// A download that does not match is refused, so a replaced release file never runs.
+const OBSCURA_ARCHIVES: Record<string, { file: string; sha256: string }> = {
+  "linux-x64": {
+    file: "obscura-x86_64-linux.tar.gz",
+    sha256: "f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec",
+  },
+  "linux-arm64": {
+    file: "obscura-aarch64-linux.tar.gz",
+    sha256: "8992da970524571f6d41973b66f0f868098db78078e9268118e2d903608a905f",
+  },
+  "darwin-x64": {
+    file: "obscura-x86_64-macos.tar.gz",
+    sha256: "f17d82c2f1389126e327f9eaf4b7952499fd28cf0e3000814eee025462323dbe",
+  },
+  "darwin-arm64": {
+    file: "obscura-aarch64-macos.tar.gz",
+    sha256: "399c1359e164a15818af3fc7b4d6831b2ad1ee9b43151e60f30881db96b03736",
+  },
+  "win32-x64": {
+    file: "obscura-x86_64-windows.zip",
+    sha256: "467bce9ce8b3c8dbc5759b0da3aa22737b6d2ceba50c819bb602093768a54417",
+  },
+};
+
+const exeName = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
+
+/** Where `spana install obscura` puts the pinned release. */
+export function obscuraInstallDir(): string {
+  return join(spanaBrowsersDir(), `obscura-${OBSCURA_VERSION}`);
+}
+
+/** The obscura binary: Spana's installed copy first, then `obscura` on PATH. */
+export function findObscuraBinary(): string | undefined {
+  const installed = join(obscuraInstallDir(), exeName("obscura"));
+  if (existsSync(installed)) return installed;
+  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
+    const candidate = dir && join(dir, exeName("obscura"));
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+export interface ObscuraInstallResult {
+  version: string;
+  executablePath: string;
+  alreadyInstalled: boolean;
+}
+
+/**
+ * Download the pinned obscura release for this platform, check its SHA-256, and unpack it into
+ * Spana's browser cache. Nothing is left in the cache when the download or the check fails.
+ */
+export async function installObscura(
+  opts: { fetchFn?: typeof fetch; log?: (m: string) => void } = {},
+): Promise<ObscuraInstallResult> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const log = opts.log ?? (() => {});
+  const archive = OBSCURA_ARCHIVES[`${process.platform}-${process.arch}`];
+  if (!archive) {
+    throw new Error(
+      `obscura ${OBSCURA_VERSION} has no release build for ${process.platform}-${process.arch}`,
+    );
+  }
+  const target = obscuraInstallDir();
+  const exe = join(target, exeName("obscura"));
+  if (existsSync(exe))
+    return { version: OBSCURA_VERSION, executablePath: exe, alreadyInstalled: true };
+
+  const url = `https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}/${archive.file}`;
+  log(`Downloading obscura ${OBSCURA_VERSION} (${archive.file})…`);
+  const res = await fetchFn(url);
+  if (!res.ok) throw new Error(`obscura download: HTTP ${res.status}`);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (sha256 !== archive.sha256) {
+    throw new Error(
+      `obscura download has SHA-256 ${sha256}, expected ${archive.sha256}: refusing to install it`,
+    );
+  }
+  const root = spanaBrowsersDir();
+  mkdirSync(root, { recursive: true });
+  const work = mkdtempSync(join(root, ".install-"));
+  try {
+    const archivePath = join(work, archive.file);
+    writeFileSync(archivePath, bytes);
+    const unpacked = join(work, "unpacked");
+    mkdirSync(unpacked);
+    if (archive.file.endsWith(".zip")) {
+      execFileSync("powershell", [
+        "-NoProfile",
+        "-Command",
+        `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${unpacked}' -Force`,
+      ]);
+    } else {
+      execFileSync("tar", ["-xzf", archivePath, "-C", unpacked]);
+    }
+    if (!existsSync(join(unpacked, exeName("obscura")))) {
+      throw new Error(`obscura archive did not contain ${exeName("obscura")}`);
+    }
+    for (const name of ["obscura", "obscura-worker"]) {
+      const p = join(unpacked, exeName(name));
+      if (existsSync(p) && process.platform !== "win32") chmodSync(p, 0o755);
+    }
+    rmSync(target, { recursive: true, force: true });
+    renameSync(unpacked, target);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  log(`Installed obscura ${OBSCURA_VERSION} → ${target}`);
+  return { version: OBSCURA_VERSION, executablePath: exe, alreadyInstalled: false };
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.unref();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const port = (srv.address() as { port: number }).port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/**
+ * Start obscura on a free loopback port and return a handle shaped like a Direct CDP Chromium
+ * launch, so the rest of the CDP engine needs no change. Never warm: `close()` stops it.
+ */
+export async function launchObscura(
+  options: { launchTimeout?: number; executablePath?: string } = {},
+): Promise<DirectCdpBrowserHandle> {
+  const bin = options.executablePath ?? findObscuraBinary();
+  if (!bin) {
+    throw new Error(
+      'engine "obscura": the obscura binary was not found. Run `npx spana install obscura`, or put `obscura` on PATH.',
+    );
+  }
+  const timeoutMs = options.launchTimeout ?? 30_000;
+  let lastError = "";
+  // shortcut: the free port is picked before obscura binds it (obscura cannot report a port 0 bind);
+  // one retry covers the rare clash.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const port = await freePort();
+    // Test targets are usually on localhost; obscura blocks private addresses unless told not to.
+    const child = spawn(
+      bin,
+      ["serve", "--port", String(port), "--host", "127.0.0.1", "--allow-private-network"],
+      // stdout carries obscura's banner: never let it reach `spana mcp`'s JSON-RPC stdout.
+      { stdio: ["ignore", "ignore", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr?.on("data", (d: Buffer) => {
+      stderr = (stderr + d.toString()).slice(-2000);
+    });
+    const state = { exited: false };
+    const exitPromise = new Promise<void>((resolve) =>
+      child.once("exit", () => {
+        state.exited = true;
+        resolve();
+      }),
+    );
+    child.once("error", (e) => {
+      lastError = String(e);
+    });
+    const httpEndpoint = `http://127.0.0.1:${port}`;
+    const deadline = Date.now() + timeoutMs;
+    let browserWsUrl: string | undefined;
+    while (!state.exited && Date.now() < deadline) {
+      try {
+        const res = await fetch(`${httpEndpoint}/json/version`, {
+          signal: AbortSignal.timeout(1_000),
+        });
+        if (res.ok) {
+          browserWsUrl = ((await res.json()) as { webSocketDebuggerUrl?: string })
+            .webSocketDebuggerUrl;
+          if (browserWsUrl) break;
+        }
+      } catch {
+        // not listening yet
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const close = async () => {
+      if (state.exited) return;
+      child.kill("SIGTERM");
+      await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 500))]);
+      if (!state.exited) {
+        child.kill("SIGKILL");
+        await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 150))]);
+      }
+    };
+    if (browserWsUrl) {
+      return { httpEndpoint, browserWsUrl, reused: false, pid: child.pid, close };
+    }
+    const diedEarly = state.exited;
+    lastError = stderr.trim() || lastError || (diedEarly ? "obscura exited" : "no answer");
+    await close();
+    if (!diedEarly) break; // a timeout, not a port clash: do not retry
+  }
+  throw new Error(`engine "obscura": obscura did not start (${bin}): ${lastError}`);
+}

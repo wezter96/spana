@@ -250,7 +250,8 @@ Direct CDP already blocked this way (25 ms â†’ 23 ms).
 ## 7b. Run simple flows on a light engine
 
 A flow that only navigates, types, clicks and reads text does not need a full Chrome. Tag it, and
-route the tag to a project that attaches to a light CDP engine; every other flow stays on Chromium:
+route the tag to a project on the obscura light engine; every other flow stays on Chromium. Run
+`npx spana install obscura` once (it downloads obscura 0.2.8 and checks its SHA-256):
 
 ```ts
 // flows/catalog.flow.ts
@@ -260,8 +261,8 @@ export default flow("catalog search", { tags: ["light-engine"] }, async ({ app, 
 export default defineConfig({
   apps: { web: { url: "http://127.0.0.1:8765/" } },
   projects: [
-    // Tagged flows: attach to an already running light engine (it is not launched by Spana).
-    { name: "light", tags: ["light-engine"], use: { engine: "cdp", cdpUrl: "http://127.0.0.1:9230" } },
+    // Tagged flows: Spana starts obscura for the run and stops it after.
+    { name: "light", tags: ["light-engine"], use: { engine: "obscura" } },
     // Everything else: Chromium, as usual.
     { name: "chromium", excludeTags: ["light-engine"] },
   ],
@@ -269,7 +270,9 @@ export default defineConfig({
 ```
 
 The tag goes on the flow, so the same file runs on the light engine on every run and re-run.
-`spana test --project light` runs only the tagged flows.
+`spana test --project light` runs only the tagged flows. `engine: "obscura"` takes the binary from
+`spana install obscura`, else `obscura` on PATH; without one the run fails and says so (it never
+falls back to Chromium). To use an obscura you run yourself, keep `engine: "cdp"` with its `cdpUrl`.
 
 Measured on one 6-step catalog flow (Linux, Ryzen 9 9950X3D, 15 runs, medians, Spana 0.29 dev build):
 
@@ -283,8 +286,9 @@ Most of obscura's 73 MiB is Spana's own Node process; the engine itself used 10â
 
 Only tag flows that need nothing a light engine lacks. obscura 0.2.8 returns an error for WebAuthn
 (passkeys), HTTP auth (`Fetch.continueWithAuth`), network throttling and `Browser.setPermission`,
-accepts but ignores timezone and geolocation overrides, and has no coverage data. Start it with
-`--allow-private-network` to reach `localhost` sites, and bind it to `127.0.0.1`. Lightpanda 1.0.6
+accepts but ignores timezone and geolocation overrides, and has no coverage data. Spana starts it
+on `127.0.0.1` with `--allow-private-network`, so it reaches `localhost` sites; do the same if you
+start it yourself. Lightpanda 1.0.6
 did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
 stops after the first page).
 

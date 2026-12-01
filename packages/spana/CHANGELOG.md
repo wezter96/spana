@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### `engine: "obscura"`
+
+- **Spana starts the [obscura](https://github.com/h4ckf0r0day/obscura) light engine itself** and
+  drives it over the Direct CDP path: `execution.web.engine: "obscura"`, or per project in `use`.
+  It is never warm; the run (or the `spana mcp` session) stops it, also on stdin close and SIGTERM.
+- **`spana install obscura`** downloads obscura 0.2.8 for Linux, macOS (x64, arm64) or Windows x64
+  and refuses it unless its SHA-256 matches the one pinned in Spana. Without the binary (installed
+  or on PATH) the run fails with that hint; it never falls back to Chromium. `spana doctor` checks it.
+- Spana starts it on `127.0.0.1` with `--allow-private-network`, so it reaches `localhost` sites.
+- Checked: the reference flow passes and a wrong price fails, with 1 and 4 workers (Linux) and on
+  macOS arm64; a config with an obscura project and a Chromium project runs both in one
+  `spana test`. An agent session through `spana mcp` peaked at 66 MiB in total (Spana's Node
+  49 MiB + obscura 13 MiB), against about 232 MiB on Chromium.
+
 ## 0.31.0
 
 Released through the client canary. Scheduling for large suites (exclusive flows, resource locks,

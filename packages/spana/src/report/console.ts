@@ -7,7 +7,7 @@ export interface ConsoleReporterOptions {
   /** Only show failures and the final summary. */
   quiet?: boolean;
   /** Resolved web browser engine label for accurate platform header reporting. */
-  webEngine?: "playwright" | "cdp" | "lightpanda";
+  webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura";
   /** Output writer (defaults to console.log). */
   write?: (line: string) => void;
 }
@@ -59,10 +59,11 @@ const driverNames: Record<Platform, string> = {
 
 function getDriverLabel(
   platform: Platform,
-  webEngine?: "playwright" | "cdp" | "lightpanda",
+  webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura",
 ): string {
   if (platform === "web") {
     if (webEngine === "cdp") return "Direct CDP";
+    if (webEngine === "obscura") return "obscura";
     if (webEngine === "lightpanda") return "Lightpanda";
     return "Playwright";
   }

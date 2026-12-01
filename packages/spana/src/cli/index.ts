@@ -313,13 +313,30 @@ if (command === "test") {
   }
   process.exit(0);
 } else if (command === "install") {
-  // spana install [headless-shell|chrome|all] [--with-deps]: Chrome for Testing, no Playwright needed.
+  // spana install [headless-shell|chrome|all|obscura] [--with-deps]: Chrome for Testing, no Playwright needed.
   const withDeps = args.includes("--with-deps");
   const which = args.slice(1).find((a) => !a.startsWith("--")) ?? "all";
+  if (which === "obscura") {
+    const { installObscura } = await import("../drivers/obscura.js");
+    try {
+      const r = await installObscura({ log: (m) => console.log(m) });
+      console.log(
+        r.alreadyInstalled
+          ? `obscura ${r.version} is already installed: ${r.executablePath}`
+          : `obscura ready: ${r.executablePath}`,
+      );
+      process.exit(0);
+    } catch (error) {
+      console.log(
+        `spana install failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exit(1);
+    }
+  }
   const kinds = which === "all" ? (["headless-shell", "chrome"] as const) : ([which] as const);
   if (!kinds.every((k) => k === "headless-shell" || k === "chrome")) {
     console.log(
-      `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all] [--with-deps]`,
+      `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all|obscura] [--with-deps]`,
     );
     process.exit(1);
   }
@@ -886,6 +903,9 @@ if (command === "test") {
   console.log("  spana doctor                   Check environment readiness before running tests");
   console.log(
     "  spana install [headless-shell|chrome|all] [--with-deps]  Download Chrome for Testing (no Playwright needed; --with-deps adds Linux libraries)",
+  );
+  console.log(
+    '  spana install obscura          Download the obscura light engine (pinned, checksum-checked) for engine: "obscura"',
   );
   console.log("  spana studio                   Launch Spana Studio UI");
   console.log("  spana init                     Initialize a new spana project");

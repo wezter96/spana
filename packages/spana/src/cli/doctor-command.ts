@@ -276,6 +276,23 @@ export async function collectDoctorReport(
               },
         );
         if (!pw.available) allGood = false;
+      } else if (
+        loadedConfig.execution?.web?.engine === "obscura" &&
+        !loadedConfig.execution?.web?.cdpUrl
+      ) {
+        const { findObscuraBinary } = await import("../drivers/obscura.js");
+        const bin = findObscuraBinary();
+        checks.push(
+          bin
+            ? { name: "web", status: "ok", message: `obscura found (${bin})` }
+            : {
+                name: "web",
+                status: "fail",
+                message: 'engine "obscura" is set, but the obscura binary was not found',
+                fix: "Run `npx spana install obscura` (or put `obscura` on PATH).",
+              },
+        );
+        if (!bin) allGood = false;
       } else if (engine === "lightpanda" || loadedConfig.execution?.web?.cdpUrl) {
         checks.push({
           name: "web",
