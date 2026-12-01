@@ -13,10 +13,11 @@
 
 ### Leaner Chromium
 
-Same agent task as 0.30.0 (7 clean interleaved runs each so far, jarvis-linux): **6.95 s, 1.32 s CPU, 361 MiB** on Chromium (0.29.0:
-12.9 s, 1.77 s, 428 MiB; BrowserOS neo: 11.6 s, 2.31 s, 497 MiB). No startup window saved ~50 MiB,
-the SwiftShader fallback ~10 MiB. With [obscura](https://github.com/h4ckf0r0day/obscura) behind
-`cdpUrl` the same agent run took 6.85 s, 0.83 s CPU and 194 MiB (see the agent docs).
+Same agent task as 0.30.0 (15 clean interleaved runs each, jarvis-linux): **6.8 s, 1.37 s CPU,
+361 MiB** on Chromium (0.29.0: 12.3 s, 1.78 s, 428 MiB; BrowserOS neo: 11.6 s, 2.25 s, 497 MiB).
+No startup window saved ~50 MiB, the SwiftShader fallback ~10 MiB. With
+[obscura](https://github.com/h4ckf0r0day/obscura) behind `cdpUrl` the same agent run took 6.9 s,
+0.83 s CPU and 194 MiB (see the agent docs).
 
 ## 0.30.0
 

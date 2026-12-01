@@ -53,12 +53,12 @@ Agent time is mostly model time: each tool call that needs a new model turn cost
 
 `spana mcp` builds its browser from the `spana.config.ts` in its working folder, so an agent that only reads pages can drive a light engine such as [obscura](https://github.com/h4ckf0r0day/obscura) instead of Chromium. Start obscura (`obscura serve --port 9230`) and set `execution.web.cdpUrl: "http://127.0.0.1:9230"`.
 
-On a 6-step catalog task (search, open results, go back, page 2; claude-opus-5-5, jarvis-linux) it took the same agent time as Chromium, with less memory and CPU:
+On a 6-step catalog task (search, open results, go back, page 2; claude-opus-5-5, jarvis-linux; medians of 15 runs) it took the same agent time as Chromium, with less memory and CPU:
 
 | Browser behind `spana mcp` | Agent time | Local CPU | Peak memory (Spana + browser + agent CLI) |
 | -------------------------- | ---------- | --------- | ----------------------------------------- |
-| Chromium (Direct CDP)      | 6.95 s     | 1.32 s    | 361 MiB                                   |
-| obscura 0.2.8              | 6.85 s     | 0.83 s    | 194 MiB                                   |
+| Chromium (Direct CDP)      | 6.78 s     | 1.37 s    | 361 MiB                                   |
+| obscura 0.2.8              | 6.87 s     | 0.83 s    | 194 MiB                                   |
 
 obscura is not a full browser: see [the gaps listed under fast flows](/guides/fast-flows/) before you use it for anything beyond reading pages.
 
