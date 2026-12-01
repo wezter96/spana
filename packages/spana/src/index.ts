@@ -302,10 +302,17 @@ export {
 export {
   buildTimeSinkReport,
   formatTimeSinkReport,
+  createTimeSinksReporter,
   type TimeSinkReport,
   type TimeSinkFlow,
 } from "./report/time-sinks.js";
 export type { FlowTimings, FlowTimeSinks, IdleSite } from "./core/flow-timing.js";
+export {
+  timeSink,
+  waitUntil,
+  type TimeSinkApi,
+  type WaitUntilOptions,
+} from "./core/labeled-wait.js";
 export {
   createGitHubPrReporter,
   formatGitHubPrMarkdown,

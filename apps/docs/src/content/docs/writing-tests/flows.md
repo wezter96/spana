@@ -249,11 +249,25 @@ These gestures are only available on mobile runtimes. Use them for map canvases,
 | `waitForImages`  | `(opts?: { timeout?, includeLazy? }) => Promise<void>`    | Web: wait until images load and decode; skips lazy images outside the viewport |
 | `getText`        | `(selector, opts?) => Promise<string>`                    | Read the current element text                                                  |
 | `getAttribute`   | `(selector, name, opts?) => Promise<string \| undefined>` | Read an element attribute                                                      |
-| `isVisible`      | `(selector, { timeout? }?) => Promise<boolean>`           | Check visibility without failing the flow (default timeout `1000` ms)          |
+| `isVisible`      | `(selector, { timeout? }?) => Promise<boolean>`           | Is it visible now? With `timeout`, waits up to that long for it (see below)    |
 | `isEnabled`      | `(selector, opts?) => Promise<boolean>`                   | Check whether an element is enabled                                            |
 | `evaluate`       | `<T>(fn \| string, ...args) => Promise<T>`                | Run JavaScript in the page or WebView context                                  |
 
 `getText()`, `getAttribute()`, `isVisible()`, and `isEnabled()` are useful when you need branching logic instead of a hard assertion.
+
+**`isVisible` and Playwright.** `app.isVisible(sel)` answers at once, like Playwright's
+`locator.isVisible()`. `app.isVisible(sel, { timeout })` waits up to `timeout` for the element to
+become visible and returns `false` only after the whole timeout. Playwright ignores that option
+and answers at once, so a ported `isVisible(sel, { timeout: 3000 })` that is usually `false`
+costs 3 s per call in Spana: drop the timeout, or use `expect(sel).toBeVisible()` /
+`.toBeHidden()` when you mean to wait. The time-sink report names such calls.
+
+Visible means what it means in Playwright: `Element.checkVisibility()` is true, the element is not
+`visibility: hidden`, and its box is not empty (a `display: contents` element is visible when a
+child is). So `opacity: 0`, `aria-hidden`, `inert`, offscreen and covered elements count as
+visible; `display: none`, `content-visibility: hidden` (also `hidden="until-found"`) and the
+content of a closed `<details>` do not. Its `<summary>` is visible. (Before 0.30.1 Spana counted
+the content of a closed `<details>` as visible.)
 
 ### Browser runtime helpers
 

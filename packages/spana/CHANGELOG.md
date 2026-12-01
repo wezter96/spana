@@ -46,6 +46,60 @@ change instance-wide settings, which showed as ~100 s of idle per shard.
   resolved count (`--workers`, else `defaults.workers`, else half the CPUs on a headless local web
   run) now drives every path; `defaults.workers: 1` stays serial.
 
+### Fixes from uts-one's 0.30.0 run
+
+- **`setOffline` / `setNetworkConditions` now reach workers and service workers,** as
+  Playwright's `context.setOffline` does. They reached only the page: a fetch from a Web Worker,
+  or a page fetch that a service worker answers with its own `fetch()`, still got through while
+  the page said `navigator.onLine === false`. That is how a "A offline, B online, A back online
+  wins" flow passed on Playwright and failed on Spana. A worker that starts while the page is
+  offline starts offline. Offline stayed in its own context in every case we tried (16 workers
+  on one browser, two contexts per flow).
+- **A flow that ends offline no longer leaves the next flow offline.** With the default context
+  handling (no `contextIsolation` / `freshContextPerFlow` set), `beginFlow` reset none of the
+  flow's emulation: network conditions, viewport/touch, locale, user agent, color scheme / reduced
+  motion, timezone, geolocation and permissions carried over to the next flow on that worker
+  (the next flow failed with `net::ERR_INTERNET_DISCONNECTED`). They are now reset as with
+  `contextIsolation: "hot-cache"`.
+- **The content of a closed `<details>` is not visible,** as in Playwright. Chrome hides it with
+  the `::details-content` slot of the UA shadow tree, which no ancestor style shows, so Spana's
+  `isVisible`, `toBeVisible`, actions and `getByRole` counted it as visible. Visibility now starts
+  with `Element.checkVisibility()`, like Playwright's. A tap on such an element fails with
+  "inside a closed <details> (open it first, e.g. tap its <summary>)".
+
+### Labeled waits in the time-sink report
+
+- **`timeSink.scope(label, fn)` and `waitUntil(label, fn, { timeout, interval })`** (exported from
+  `spana-test`) put a wait you mean (a shared lock's poll loop, a backend job) under its own label
+  instead of "fixed sleeps". One uts-one shard had 98.6 s of its 101.7 s idle time in such
+  loops, which hid the sleeps worth removing. The console prints
+  `labeled waits 62.2s (61%): lock 51.0s (×40), backend job 11.2s (×12)`, and the JSON has
+  `timeSinks.waits` / `labeledWaitMs` (per flow in `timings.sinks`). Labeled waits are not idle
+  time.
+- **`--reporter time-sinks[:<file>]`** writes only the time-sink report to its own JSON file
+  (default `<outputDir>/time-sinks.json`), e.g. to collect it from every CI shard. The JSON
+  reporter has had it as `timeSinks` in `runComplete` since 0.29; the reporters page now says so.
+- **`isVisible(sel, { timeout })` that waited its whole timeout gets its own hint:** Playwright's
+  `isVisible` ignores the timeout and answers at once; Spana's waits for the element. Drop the
+  timeout in ported code, or use `expect().toBeVisible()` when you mean to wait. The docs said
+  `isVisible` waited 1000 ms by default; it answers at once without a timeout.
+
+### One browser for many contexts holds up on a CPU-bound host (no change)
+
+uts-one saw per-test time rise more on Spana than on Playwright from 4 to 12 workers per 16-core
+runner. We measured whether sharing one browser among up to 16 contexts (the 0.29 default) is
+the cause: a JS-heavy app (each flow loads lists, a detail panel and a report, ~0.2 s of page
+script each) against a 16-process CPU-burning backend, 120 flows, everything pinned to 16 cores
+with `taskset`, hot-cache, 2 runs each. Per-flow time, one browser / 4 per browser / one per
+worker: 4 workers 1.29–1.35 / 1.34–1.43 / 1.27–1.34 s, 8 workers 1.35–1.46 / 1.32–1.37 /
+1.29–1.36 s, 12 workers 1.38–1.47 / 1.41–1.42 / 1.39–1.43 s (host 83–85 % busy). Oversubscribed
+(12 workers on 8 cores, 100 % busy): 2.27–2.35 s with one browser, 2.23–2.27 s with twelve. The
+browser and GPU processes used under 3 % of Chrome's CPU in every run; renderers did the rest,
+and one renderer per context is the same either way (one browser starts fewer: 36 vs 46). The
+difference is within run-to-run noise, so `maxContextsPerBrowser` keeps its default of 16. The
+rise at 12 workers in that suite comes from the shared CPU (their backend first), not from
+browser sharing.
+
 ### Leaner Chromium
 
 Same agent task as 0.30.0 (15 clean interleaved runs each, jarvis-linux): **6.8 s, 1.37 s CPU,

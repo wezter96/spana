@@ -1,10 +1,6 @@
 import type { Platform } from "../schemas/selector.js";
 import { analyzeStepQuality } from "./selector-guardrails.js";
-import {
-  buildTimeSinkReport,
-  formatTimeSinkReport,
-  TIME_SINK_CONSOLE_MIN_IDLE_MS,
-} from "./time-sinks.js";
+import { buildTimeSinkReport, formatTimeSinkReport, shouldPrintTimeSinks } from "./time-sinks.js";
 import type { FlowResult, Reporter, ScenarioStepResult } from "./types.js";
 
 export interface ConsoleReporterOptions {
@@ -277,7 +273,7 @@ export function createConsoleReporter(options?: ConsoleReporterOptions): Reporte
       // Where flow time went (0.29): fixed sleeps, waits that ran to their timeout, slow evaluates.
       if (!quiet && process.env.SPANA_TIME_SINKS !== "0") {
         const sinks = summary.timeSinks ?? buildTimeSinkReport(summary.results);
-        if (sinks && sinks.idleMs >= TIME_SINK_CONSOLE_MIN_IDLE_MS) {
+        if (sinks && shouldPrintTimeSinks(sinks)) {
           write("");
           for (const line of formatTimeSinkReport(sinks)) write(line);
         }

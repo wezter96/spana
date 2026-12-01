@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { FlowTimeSinks } from "../core/flow-timing.js";
 import type { FlowResult } from "./types.js";
-import { buildTimeSinkReport, formatTimeSinkReport } from "./time-sinks.js";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  buildTimeSinkReport,
+  createTimeSinksReporter,
+  formatTimeSinkReport,
+  hintFor,
+  shouldPrintTimeSinks,
+} from "./time-sinks.js";
 
 const sinks = (over: Partial<FlowTimeSinks>): FlowTimeSinks => ({
   sleepMs: 0,
@@ -133,4 +142,81 @@ describe("time-sink report", () => {
     expect(lines[1]).toContain("waits that hit their timeout 5.0s");
     expect(lines.some((l) => l.includes("5.4s idle  a11y inbox"))).toBe(true);
   });
+});
+
+describe("labeled waits in the time-sink report (0.30.1)", () => {
+  const results: FlowResult[] = [
+    flow(
+      "checkout locked",
+      10_000,
+      sinks({
+        sleepMs: 500,
+        actionMs: 1000,
+        labeledWaitMs: 8000,
+        waits: { lock: { count: 2, ms: 6000 }, "backend job": { count: 1, ms: 2000 } },
+        sites: [{ kind: "sleep", site: "a.flow.ts:3", delayMs: 500, count: 1, ms: 500 }],
+      }),
+    ),
+    flow(
+      "other",
+      3000,
+      sinks({ actionMs: 1000, labeledWaitMs: 2000, waits: { lock: { count: 1, ms: 2000 } } }),
+    ),
+  ];
+
+  test("sums labeled waits by label, apart from idle time", () => {
+    const report = buildTimeSinkReport(results)!;
+    expect(report.idleMs).toBe(500);
+    expect(report.labeledWaitMs).toBe(10_000);
+    expect(report.waits).toEqual({
+      lock: { count: 3, ms: 8000 },
+      "backend job": { count: 1, ms: 2000 },
+    });
+    expect(report.topFlows[0]!.labeledWaitMs).toBe(8000);
+  });
+
+  test("console shows labeled waits on their own line, largest first", () => {
+    const lines = formatTimeSinkReport(buildTimeSinkReport(results)!);
+    expect(lines[1]).toContain("fixed sleeps 0.5s");
+    expect(lines[2]).toBe("  labeled waits 10.0s (77%): lock 8.0s (×3), backend job 2.0s");
+  });
+
+  test("the report prints for labeled waits even with no idle time", () => {
+    expect(shouldPrintTimeSinks(buildTimeSinkReport([results[1]!])!)).toBe(true);
+    expect(
+      shouldPrintTimeSinks(buildTimeSinkReport([flow("f", 100, sinks({ actionMs: 100 }))])!),
+    ).toBe(false);
+  });
+});
+
+describe("time-sinks reporter: the report as its own JSON file", () => {
+  test("writes { timeSinks } to the path on run complete", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-ts-"));
+    const out = join(dir, "nested", "time-sinks.json");
+    const lines: string[] = [];
+    const reporter = createTimeSinksReporter(out, { write: (l) => lines.push(l) });
+    reporter.onRunComplete!({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 3000,
+      results: [
+        flow("x", 3000, sinks({ labeledWaitMs: 2000, waits: { lock: { count: 1, ms: 2000 } } })),
+      ],
+      platforms: ["web"],
+    } as never);
+    const json = JSON.parse(readFileSync(out, "utf8"));
+    expect(json.timeSinks.waits.lock.ms).toBe(2000);
+    expect(lines[0]).toContain(out);
+  });
+});
+
+test("an isVisible that waited its timeout gets the Playwright note", () => {
+  expect(
+    hintFor({ kind: "timeout", call: "app.isVisible", site: "a.flow.ts:9", count: 1, ms: 3000 }),
+  ).toBe(
+    "app.isVisible at a.flow.ts:9 waited its whole timeout (3.0s) for an element that never showed: drop the timeout to check at once (Playwright's isVisible ignores it), or expect() what should be there",
+  );
 });

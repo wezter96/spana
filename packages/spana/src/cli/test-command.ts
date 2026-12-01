@@ -548,7 +548,15 @@ async function buildSerialPlatformConfigs(
   return platformConfigs;
 }
 
-const BUILTIN_REPORTERS = new Set(["console", "json", "junit", "html", "allure", "github"]);
+const BUILTIN_REPORTERS = new Set([
+  "console",
+  "json",
+  "junit",
+  "html",
+  "allure",
+  "github",
+  "time-sinks",
+]);
 
 /**
  * Load a custom reporter from a module path.
@@ -644,6 +652,18 @@ async function setupReporters(
         case "allure":
           reporters.push(createAllureReporter());
           break;
+        case "time-sinks": {
+          // `time-sinks[:<file>]` (0.30.1): only the time-sink report, in its own JSON file.
+          const { createTimeSinksReporter } = await import("../report/time-sinks.js");
+          reporters.push(
+            createTimeSinksReporter(
+              reporterTarget
+                ? resolve(workDir, reporterTarget)
+                : resolve(resolvedOutputDir, "time-sinks.json"),
+            ),
+          );
+          break;
+        }
         case "github":
           reporters.push(createGitHubPrReporter({ outputDir: resolvedOutputDir, filterSummaries }));
           break;

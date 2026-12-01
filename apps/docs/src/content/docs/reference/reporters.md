@@ -91,6 +91,34 @@ body time outside those calls: the flow's own code and waits. Each step in `step
 `timings` too (`wait`, split into `mainFrame` / `frames` when iframes are searched, and for taps
 `dispatch`, `guard`, `settle` and `attempts`), also on a failed step.
 
+### The time-sink report in JSON
+
+`runComplete` (or the file, with `--reporter json:<file>`) has `timeSinks`: where the run's flow
+time went, the same numbers the console prints under "Where flow time went". It has the idle
+buckets (`sleepMs`, `timedOutMs`, `slowEvaluateMs`, `idleMs`), the other buckets
+(`navigationMs`, `actionMs`, `assertionMs`, `otherMs`), the labeled waits (`labeledWaitMs` and
+`waits`, by label, since 0.30.1) and `topFlows`, the 10 most idle flows with a fix hint each.
+
+```json
+"timeSinks": {
+  "flows": 53, "flowMs": 101700, "idleMs": 3100, "sleepMs": 2900, "timedOutMs": 200,
+  "slowEvaluateMs": 0, "navigationMs": 12000, "actionMs": 9000, "assertionMs": 14000,
+  "otherMs": 1400, "labeledWaitMs": 62200,
+  "waits": { "lock": { "count": 40, "ms": 51000 }, "backend job": { "count": 12, "ms": 11200 } },
+  "topFlows": [ … ]
+}
+```
+
+To get only this report as its own file, for example to collect it from every CI shard, add the
+**time-sinks** reporter (since 0.30.1):
+
+```bash
+spana test --reporter console,time-sinks:reports/time-sinks.json
+```
+
+It writes `{ "timeSinks": { … } }` (`null` when no flow has timings) to that path, or to
+`<outputDir>/time-sinks.json` with plain `--reporter time-sinks`.
+
 **When to use:** piping results into other tools, custom dashboards, or CI scripts that parse structured output.
 
 ---

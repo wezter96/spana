@@ -147,8 +147,36 @@ deleted under it.
     the flow caught (`.catch(() => {})`), and `isVisible(sel, { timeout })` calls that returned
     `false` after the whole timeout.
   - **Slow evaluate** is an `app.evaluate` of 1 s or more: almost always a wait inside the page.
-  - The JSON reporter writes the same numbers as `timeSinks`, and each flow's
-    `timings.sinks` has its sites. `SPANA_TIME_SINKS=0` turns the report and the timer tracking off.
+  - The JSON reporter writes the same numbers as `timeSinks` in its `runComplete` summary, and
+    each flow's `timings.sinks` has its sites. `--reporter time-sinks:<file>` writes only this
+    report to its own file, for collecting it from CI shards (see
+    [reporters](/reference/reporters/#the-time-sink-report-in-json)). `SPANA_TIME_SINKS=0` turns
+    the report and the timer tracking off.
+  - **Label the waits you mean** (0.30.1). A shared lock's poll loop or a wait for a backend job
+    is not a sleep to remove, but it lands under "fixed sleeps" and hides the ones that are. Wrap it,
+    and the report shows it as its own line:
+
+    ```ts
+    import { timeSink, waitUntil } from "spana-test";
+
+    // Everything inside counts under "lock": its sleeps, its app/expect calls, all of its time.
+    await timeSink.scope("lock", () => acquireLock("checkout"));
+
+    // Poll until the callback returns a truthy value (returned), as the labeled wait "backend job".
+    await waitUntil("backend job", async () => (await api.job(id)).state === "done", {
+      timeout: 60_000, // default 30 s; throws `waitUntil("backend job") timed out after 60000ms`
+      interval: 500, // default 200 ms
+    });
+    ```
+
+    ```text
+      idle 3.1s (3%): fixed sleeps 2.9s, waits that hit their timeout 0.2s, slow evaluate 0.0s · …
+      labeled waits 62.2s (61%): lock 51.0s (×40), backend job 11.2s (×12)
+    ```
+
+    Labeled waits are not idle time and are not in `sleepMs`; nested labels count once, to the
+    outer one. In JSON they are `timeSinks.waits` and `labeledWaitMs`, and per flow
+    `timings.sinks.waits`. Outside a flow, `timeSink.scope` just runs the function.
 
 - **Waiting for images:** use `app.waitForImages()`, not a race of `img.decode()` against a timer.
   It skips `loading="lazy"` images outside the viewport, which the browser loads only when they
