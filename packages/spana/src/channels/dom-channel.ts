@@ -724,8 +724,29 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (lastEnd > 0 && Date.now() - lastEnd < (quietMs || 250)) return true;
     return false;
   }
+  // Playwright's first visibility rule (domUtils isElementStyleVisibilityVisible): Element.checkVisibility().
+  // It sees what an ancestor walk cannot: the content of a closed <details> is hidden by the UA
+  // shadow tree's ::details-content slot (content-visibility: hidden), not by any ancestor's style
+  // (0.30.1). A display: contents element has no box, so checkVisibility() is false for it; the
+  // callers judge it by its children. Without checkVisibility (old engines), the same details rule.
+  function isHiddenByCheckVisibility(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (typeof el.checkVisibility === "function") {
+      var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var cs = win && win.getComputedStyle ? win.getComputedStyle(el) : null;
+      if (cs && cs.display === "contents") return false;
+      try {
+        return !el.checkVisibility();
+      } catch (e) {
+        return false;
+      }
+    }
+    var details = el.closest ? el.closest("details,summary") : null;
+    return !!(details && details !== el && details.nodeName === "DETAILS" && !details.open);
+  }
   function isVisiblyHiddenInAncestorChain(el) {
     if (!el) return true;
+    if (isHiddenByCheckVisibility(el)) return true;
     var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     var cur = el;
     var guard = 0;
@@ -772,6 +793,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   }
   function isHiddenInAncestorChain(el) {
     if (!el) return true;
+    if (isHiddenByCheckVisibility(el)) return true;
     var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     var cur = el;
     var guard = 0;
@@ -2226,6 +2248,12 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   }
   function getVisibilityFailureReason(el, rect) {
     if (!el) return "element is null";
+    if (isHiddenByCheckVisibility(el)) {
+      var closedDetails = el.closest ? el.closest("details:not([open])") : null;
+      if (closedDetails && closedDetails !== el && !(el.closest("summary") && el.closest("summary").parentElement === closedDetails)) {
+        return "inside a closed <details> (open it first, e.g. tap its <summary>)";
+      }
+    }
     var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     var cur = el;
     var guard = 0;

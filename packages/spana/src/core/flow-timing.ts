@@ -46,6 +46,14 @@ export interface FlowTimeSinks {
   otherMs: number;
   /** The largest idle sites, largest first (at most 10). */
   sites: IdleSite[];
+  /**
+   * Waits the flow labeled with `timeSink.scope(label, fn)` or `waitUntil(label, fn)` (0.30.1):
+   * the time inside, by label. Not idle, not a fixed sleep: a known, named wait (a lock, a
+   * backend job). Sleeps and calls inside a labeled wait count only here.
+   */
+  waits?: Record<string, { count: number; ms: number }>;
+  /** Σ of `waits`. The buckets with this add up to setup + hooks + body + artifacts. */
+  labeledWaitMs?: number;
 }
 
 export interface FlowTimings {
@@ -65,9 +73,17 @@ export interface FlowTimings {
   sinks?: FlowTimeSinks;
 }
 
-const inCall = new AsyncLocalStorage<true>();
+// On globalThis: a flow file that loads a second copy of spana (another install path) still sees
+// the running flow's scope, so `timeSink.scope` / `waitUntil` from either copy attribute to it.
+const scopes = ((globalThis as Record<PropertyKey, unknown>)[
+  Symbol.for("spana.timeSinks.scopes")
+] ??= {
+  inCall: new AsyncLocalStorage<true>(),
+  userScope: new AsyncLocalStorage<FlowTimer>(),
+}) as { inCall: AsyncLocalStorage<true>; userScope: AsyncLocalStorage<FlowTimer> };
+const inCall = scopes.inCall;
 /** The flow whose own code (body, hooks) is running: its Node timers are fixed sleeps. */
-const userScope = new AsyncLocalStorage<FlowTimer>();
+const userScope = scopes.userScope;
 const round = (ms: number) => Math.round(ms * 10) / 10;
 
 /** Timers shorter than this are yields (`setTimeout(r, 0)`), not sleeps. */
@@ -287,6 +303,9 @@ export class FlowTimer {
   private category = { navigation: 0, action: 0, assertion: 0 };
   private timedOutMs = 0;
   private slowEvaluateMs = 0;
+  private waits: Record<string, { count: number; ms: number }> = {};
+  /** Labeled waits outside the body (hooks): taken out of `otherMs`. */
+  private hookWaitMs = 0;
   private readonly sourcePath: string | undefined;
   private readonly slowEvaluateThreshold: number;
 
@@ -298,6 +317,28 @@ export class FlowTimer {
   /** Run the flow's own code (body, hooks): the Node timers it awaits are its fixed sleeps. */
   async userCode<A>(fn: () => A | Promise<A>): Promise<A> {
     return await userScope.run(this, fn);
+  }
+
+  /**
+   * Run `fn` as a labeled wait: its whole time counts under `label`, and the sleeps and calls
+   * inside it count nowhere else. Nested labels count once, to the outermost.
+   */
+  async labeled<A>(label: string, fn: () => A | Promise<A>): Promise<A> {
+    if (inCall.getStore()) return await fn();
+    const started = performance.now();
+    try {
+      return await inCall.run(true, fn);
+    } finally {
+      const ms = performance.now() - started;
+      const entry = (this.waits[label] ??= { count: 0, ms: 0 });
+      entry.count++;
+      entry.ms += ms;
+      const call = (this.calls[`wait:${label}`] ??= { count: 0, ms: 0 });
+      call.count++;
+      call.ms += ms;
+      if (this.inBody) this.bodyCallMs += ms;
+      else this.hookWaitMs += ms;
+    }
   }
 
   /** @internal Called by the timer patch when a sleep the flow scheduled fires. */
@@ -450,11 +491,26 @@ export class FlowTimer {
     const userCodeMs = Math.max(0, this.phases.bodyMs - this.bodyCallMs);
     // Overlapping sleeps (Promise.all of timers) count once; a timer left running alongside an
     // app call cannot make the flow's own code longer than it was.
-    const sleepMs = Math.min(mergedLength(this.sleepIntervals), userCodeMs + this.phases.hooksMs);
+    const sleepMs = Math.min(
+      mergedLength(this.sleepIntervals),
+      userCodeMs + Math.max(0, this.phases.hooksMs - this.hookWaitMs),
+    );
+    const hookWaitMs = Math.min(this.hookWaitMs, this.phases.hooksMs);
     const otherMs = Math.max(
       0,
-      this.phases.setupMs + this.phases.hooksMs + this.phases.artifactsMs + userCodeMs - sleepMs,
+      this.phases.setupMs +
+        this.phases.hooksMs +
+        this.phases.artifactsMs +
+        userCodeMs -
+        sleepMs -
+        hookWaitMs,
     );
+    const waits: Record<string, { count: number; ms: number }> = {};
+    let labeledWaitMs = 0;
+    for (const [k, v] of Object.entries(this.waits).toSorted((a, b) => b[1].ms - a[1].ms)) {
+      waits[k] = { count: v.count, ms: round(v.ms) };
+      labeledWaitMs += v.ms;
+    }
     const sites = [...this.sites.values()]
       .toSorted((a, b) => b.ms - a.ms)
       .slice(0, 10)
@@ -475,6 +531,7 @@ export class FlowTimer {
         assertionMs: round(this.category.assertion),
         otherMs: round(otherMs),
         sites,
+        ...(labeledWaitMs > 0 ? { waits, labeledWaitMs: round(labeledWaitMs) } : {}),
       },
     };
   }

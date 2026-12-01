@@ -11,6 +11,60 @@
   host without a usable GPU (Xvfb, VMs) WebGL falls back to software and the GPU process uses
   ~10 MiB less. A real GPU is still used first.
 
+### Fixes from uts-one's 0.30.0 run
+
+- **`setOffline` / `setNetworkConditions` now reach workers and service workers,** as
+  Playwright's `context.setOffline` does. They reached only the page: a fetch from a Web Worker,
+  or a page fetch that a service worker answers with its own `fetch()`, still got through while
+  the page said `navigator.onLine === false`. That is how a "A offline, B online, A back online
+  wins" flow passed on Playwright and failed on Spana. A worker that starts while the page is
+  offline starts offline. Offline stayed in its own context in every case we tried (16 workers
+  on one browser, two contexts per flow).
+- **A flow that ends offline no longer leaves the next flow offline.** With the default context
+  handling (no `contextIsolation` / `freshContextPerFlow` set), `beginFlow` reset none of the
+  flow's emulation: network conditions, viewport/touch, locale, user agent, color scheme / reduced
+  motion, timezone, geolocation and permissions carried over to the next flow on that worker
+  (the next flow failed with `net::ERR_INTERNET_DISCONNECTED`). They are now reset as with
+  `contextIsolation: "hot-cache"`.
+- **The content of a closed `<details>` is not visible,** as in Playwright. Chrome hides it with
+  the `::details-content` slot of the UA shadow tree, which no ancestor style shows, so Spana's
+  `isVisible`, `toBeVisible`, actions and `getByRole` counted it as visible. Visibility now starts
+  with `Element.checkVisibility()`, like Playwright's. A tap on such an element fails with
+  "inside a closed <details> (open it first, e.g. tap its <summary>)".
+
+### Labeled waits in the time-sink report
+
+- **`timeSink.scope(label, fn)` and `waitUntil(label, fn, { timeout, interval })`** (exported from
+  `spana-test`) put a wait you mean (a shared lock's poll loop, a backend job) under its own label
+  instead of "fixed sleeps". One uts-one shard had 98.6 s of its 101.7 s idle time in such
+  loops, which hid the sleeps worth removing. The console prints
+  `labeled waits 62.2s (61%): lock 51.0s (×40), backend job 11.2s (×12)`, and the JSON has
+  `timeSinks.waits` / `labeledWaitMs` (per flow in `timings.sinks`). Labeled waits are not idle
+  time.
+- **`--reporter time-sinks[:<file>]`** writes only the time-sink report to its own JSON file
+  (default `<outputDir>/time-sinks.json`), e.g. to collect it from every CI shard. The JSON
+  reporter has had it as `timeSinks` in `runComplete` since 0.29; the reporters page now says so.
+- **`isVisible(sel, { timeout })` that waited its whole timeout gets its own hint:** Playwright's
+  `isVisible` ignores the timeout and answers at once; Spana's waits for the element. Drop the
+  timeout in ported code, or use `expect().toBeVisible()` when you mean to wait. The docs said
+  `isVisible` waited 1000 ms by default; it answers at once without a timeout.
+
+### One browser for many contexts holds up on a CPU-bound host (no change)
+
+uts-one saw per-test time rise more on Spana than on Playwright from 4 to 12 workers per 16-core
+runner. We measured whether sharing one browser among up to 16 contexts (the 0.29 default) is
+the cause: a JS-heavy app (each flow loads lists, a detail panel and a report, ~0.2 s of page
+script each) against a 16-process CPU-burning backend, 120 flows, everything pinned to 16 cores
+with `taskset`, hot-cache, 2 runs each. Per-flow time, one browser / 4 per browser / one per
+worker: 4 workers 1.29–1.35 / 1.34–1.43 / 1.27–1.34 s, 8 workers 1.35–1.46 / 1.32–1.37 /
+1.29–1.36 s, 12 workers 1.38–1.47 / 1.41–1.42 / 1.39–1.43 s (host 83–85 % busy). Oversubscribed
+(12 workers on 8 cores, 100 % busy): 2.27–2.35 s with one browser, 2.23–2.27 s with twelve. The
+browser and GPU processes used under 3 % of Chrome's CPU in every run; renderers did the rest,
+and one renderer per context is the same either way (one browser starts fewer: 36 vs 46). The
+difference is within run-to-run noise, so `maxContextsPerBrowser` keeps its default of 16. The
+rise at 12 workers in that suite comes from the shared CPU (their backend first), not from
+browser sharing.
+
 ### Leaner Chromium
 
 Same agent task as 0.30.0 (15 clean interleaved runs each, jarvis-linux): **6.8 s, 1.37 s CPU,
@@ -355,7 +409,7 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
   navigation commits before ours, or ours is aborted before it started, or a `Page.navigate` gets
   no reply and shows no sign of starting within 3 s, spana waits for the current document,
   stops the load and navigates again (at most twice, logged as `[spana] Page.navigate to …
-navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
+  navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
   off. `--site-per-process` on the shell stays: the hang also happened without it (collie repro
   pair, 10 runs each on 0.25.0: 2 hangs with the flag, 1 without, 1 with
   `--disable-site-isolation-trials`, 0 on full Chrome).
@@ -734,7 +788,7 @@ were dropped (see the end).
   restore that state and open the page setup ended on instead of running `setup`; flows that ask
   while setup runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
 - **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
-"auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
+  "auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
   in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
   body and occurrence, so a list read before and after a create replays both answers; polling
   past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
@@ -751,7 +805,7 @@ were dropped (see the end).
   module's top-level code do not tie every flow to every file (checked on a real esbuild bundle).
   A changed file no flow covers (backend, config, a lockfile, top-level-only code) runs every
   flow. Paths match exactly; for an app in a subfolder pass `coverageImpactFilter({ sourceRoot:
-"apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
+  "apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
   `--record-impact` run (e.g. nightly on main).
 
 ### Behaviour changes

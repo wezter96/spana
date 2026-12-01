@@ -7,7 +7,9 @@
  * makes that visible at the end of every run.
  */
 import type { FlowTimeSinks, IdleSite } from "../core/flow-timing.js";
-import type { FlowResult } from "./types.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { FlowResult, Reporter } from "./types.js";
 
 export interface TimeSinkFlow {
   name: string;
@@ -17,6 +19,10 @@ export interface TimeSinkFlow {
   sleepMs: number;
   timedOutMs: number;
   slowEvaluateMs: number;
+  /** Time in the flow's labeled waits (`timeSink.scope` / `waitUntil`), when it has any. */
+  labeledWaitMs?: number;
+  /** The flow's labeled waits by label. */
+  waits?: Record<string, { count: number; ms: number }>;
   /** One line on the largest idle site, e.g. "replace sleep(2000) at a.flow.ts:12 with an expect() …". */
   hint?: string;
   /** The flow's idle sites, largest first. */
@@ -37,12 +43,27 @@ export interface TimeSinkReport {
   actionMs: number;
   assertionMs: number;
   otherMs: number;
+  /**
+   * Σ of the labeled waits (0.30.1): time inside `timeSink.scope(label, fn)` and
+   * `waitUntil(label, fn)`. Not part of `idleMs`; its sleeps are not in `sleepMs`.
+   */
+  labeledWaitMs: number;
+  /** Labeled waits by label, largest first: how many and their total time. */
+  waits: Record<string, { count: number; ms: number }>;
   /** Up to 10 flows with the most idle time, most first. */
   topFlows: TimeSinkFlow[];
 }
 
 /** Below this much idle time in total, the console stays quiet. */
 export const TIME_SINK_CONSOLE_MIN_IDLE_MS = 1000;
+
+/** Print the report when there is idle time or labeled waits worth a look. */
+export function shouldPrintTimeSinks(report: TimeSinkReport): boolean {
+  return (
+    report.idleMs >= TIME_SINK_CONSOLE_MIN_IDLE_MS ||
+    report.labeledWaitMs >= TIME_SINK_CONSOLE_MIN_IDLE_MS
+  );
+}
 
 const idleOf = (s: FlowTimeSinks) => s.sleepMs + s.timedOutMs + s.slowEvaluateMs;
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
@@ -55,6 +76,10 @@ export function hintFor(site: IdleSite | undefined): string | undefined {
     case "sleep":
       return `replace sleep(${site.delayMs ?? "?"})${where}${times} with an expect() on what it waits for`;
     case "timeout":
+      if (site.call?.endsWith(".isVisible")) {
+        // Playwright's isVisible() ignores its timeout and answers at once; spana's waits for it.
+        return `${site.call}${where}${times} waited its whole timeout (${secs(site.ms)}) for an element that never showed: drop the timeout to check at once (Playwright's isVisible ignores it), or expect() what should be there`;
+      }
       return `${site.call ?? "a wait"}${where}${times} ran to its timeout (${secs(site.ms)}): wait for a condition that comes true, or drop it`;
     case "evaluate":
       return `${site.call ?? "app.evaluate"}${where}${times} took ${secs(site.ms)}: a wait inside the page? For images use app.waitForImages() (skips lazy offscreen ones), else wait on a condition`;
@@ -73,8 +98,11 @@ export function buildTimeSinkReport(results: readonly FlowResult[]): TimeSinkRep
     actionMs: 0,
     assertionMs: 0,
     otherMs: 0,
+    labeledWaitMs: 0,
+    waits: {},
     topFlows: [],
   };
+  const waits: Record<string, { count: number; ms: number }> = {};
   const ranked: TimeSinkFlow[] = [];
   for (const result of results) {
     const s = result.timings?.sinks;
@@ -88,6 +116,12 @@ export function buildTimeSinkReport(results: readonly FlowResult[]): TimeSinkRep
     report.actionMs += s.actionMs;
     report.assertionMs += s.assertionMs;
     report.otherMs += s.otherMs;
+    report.labeledWaitMs += s.labeledWaitMs ?? 0;
+    for (const [label, w] of Object.entries(s.waits ?? {})) {
+      const entry = (waits[label] ??= { count: 0, ms: 0 });
+      entry.count += w.count;
+      entry.ms += w.ms;
+    }
     const idleMs = idleOf(s);
     if (idleMs <= 0) continue;
     ranked.push({
@@ -98,6 +132,7 @@ export function buildTimeSinkReport(results: readonly FlowResult[]): TimeSinkRep
       sleepMs: s.sleepMs,
       timedOutMs: s.timedOutMs,
       slowEvaluateMs: s.slowEvaluateMs,
+      ...(s.labeledWaitMs ? { labeledWaitMs: s.labeledWaitMs, waits: s.waits } : {}),
       ...(s.sites[0] ? { hint: hintFor(s.sites[0]) } : {}),
       sites: s.sites,
     });
@@ -114,8 +149,12 @@ export function buildTimeSinkReport(results: readonly FlowResult[]): TimeSinkRep
     "actionMs",
     "assertionMs",
     "otherMs",
+    "labeledWaitMs",
   ] as const) {
     report[key] = round(report[key]);
+  }
+  for (const [label, w] of Object.entries(waits).toSorted((a, b) => b[1].ms - a[1].ms)) {
+    report.waits[label] = { count: w.count, ms: round(w.ms) };
   }
   report.topFlows = ranked.toSorted((a, b) => b.idleMs - a.idleMs).slice(0, 10);
   return report;
@@ -137,6 +176,15 @@ export function formatTimeSinkReport(report: TimeSinkReport): string[] {
   ];
   const lines = [`--- Where flow time went (Σ ${secs(report.flowMs)} across flows) ---`];
   lines.push(`  ${parts.join(" ")}`);
+  const labels = Object.entries(report.waits ?? {});
+  if (labels.length > 0) {
+    const each = labels
+      .map(([label, w]) => `${label} ${secs(w.ms)}${w.count > 1 ? ` (×${w.count})` : ""}`)
+      .join(", ");
+    lines.push(
+      `  labeled waits ${secs(report.labeledWaitMs)}${pct(report.labeledWaitMs)}: ${each}`,
+    );
+  }
   if (report.topFlows.length > 0) {
     lines.push("  Most idle flows:");
     for (const f of report.topFlows) {
@@ -145,6 +193,30 @@ export function formatTimeSinkReport(report: TimeSinkReport): string[] {
     }
   }
   return lines;
+}
+
+export interface TimeSinksReporterOptions {
+  /** Where the "written to" line goes (defaults to console.log). */
+  write?: (line: string) => void;
+}
+
+/**
+ * `--reporter time-sinks:<file>` (0.30.1): only the time-sink report, as `{ timeSinks }`, in its
+ * own JSON file for CI. The JSON reporter has the same object as `timeSinks` in its summary.
+ */
+export function createTimeSinksReporter(
+  outputPath: string,
+  options: TimeSinksReporterOptions = {},
+): Reporter {
+  const write = options.write ?? ((line: string) => console.log(line));
+  return {
+    onRunComplete(summary) {
+      const timeSinks = summary.timeSinks ?? buildTimeSinkReport(summary.results) ?? null;
+      mkdirSync(dirname(outputPath), { recursive: true });
+      writeFileSync(outputPath, JSON.stringify({ timeSinks }, null, 2), "utf-8");
+      write(`Time-sink report written to ${outputPath}`);
+    },
+  };
 }
 
 function round(ms: number) {

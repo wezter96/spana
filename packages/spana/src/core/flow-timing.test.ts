@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { FlowTimer } from "./flow-timing.js";
+import { timeSink, waitUntil } from "./labeled-wait.js";
 
 // Imported after flow-timing has run, as spana imports flow files: Bun binds a builtin's named
 // export when the importing module is linked, so a static import here would see the unpatched one.
@@ -194,5 +195,94 @@ describe("FlowTimer time sinks (0.29)", () => {
       s.assertionMs +
       s.otherMs;
     expect(Math.abs(sum - (t.setupMs + t.hooksMs + t.bodyMs + t.artifactsMs))).toBeLessThan(1);
+  });
+});
+
+describe("labeled waits (0.30.1)", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  test("sleeps and calls inside timeSink.scope(label) count to that label, not fixed sleeps", async () => {
+    const timer = new FlowTimer({ sourcePath: import.meta.path });
+    const app = timer.instrument({ evaluate: () => tick(10) }, "app");
+    await timer.phase("bodyMs", () =>
+      timer.userCode(async () => {
+        await timeSink.scope("lock", async () => {
+          for (let i = 0; i < 3; i++) {
+            await app.evaluate();
+            await sleep(40);
+          }
+        });
+        await sleep(30); // a plain sleep still counts as one
+      }),
+    );
+    const t = timer.snapshot();
+    const s = t.sinks!;
+    expect(s.sleepMs).toBeGreaterThanOrEqual(25);
+    expect(s.sleepMs).toBeLessThan(70);
+    expect(s.waits!.lock!.count).toBe(1);
+    expect(s.waits!.lock!.ms).toBeGreaterThanOrEqual(140);
+    expect(s.actionMs).toBeLessThan(10);
+    expect(t.calls["wait:lock"]?.count).toBe(1);
+    const sum =
+      s.sleepMs +
+      s.timedOutMs +
+      s.slowEvaluateMs +
+      s.navigationMs +
+      s.actionMs +
+      s.assertionMs +
+      s.otherMs +
+      s.labeledWaitMs!;
+    expect(Math.abs(sum - (t.setupMs + t.hooksMs + t.bodyMs + t.artifactsMs))).toBeLessThan(1);
+  });
+
+  test("a labeled scope in beforeEach (hooks) is taken out of other", async () => {
+    const timer = new FlowTimer();
+    await timer.phase("hooksMs", () =>
+      timer.userCode(() => timeSink.scope("seed", () => sleep(60))),
+    );
+    const s = timer.snapshot().sinks!;
+    expect(s.sleepMs).toBe(0);
+    expect(s.waits!.seed!.ms).toBeGreaterThanOrEqual(55);
+    expect(s.otherMs).toBeLessThan(15);
+  });
+
+  test("waitUntil polls until the condition holds and counts under its label", async () => {
+    const timer = new FlowTimer();
+    let n = 0;
+    const value = await timer.phase("bodyMs", () =>
+      timer.userCode(() =>
+        waitUntil("backend job", async () => (++n >= 3 ? "done" : undefined), { interval: 30 }),
+      ),
+    );
+    expect(value).toBe("done");
+    expect(n).toBe(3);
+    const s = timer.snapshot().sinks!;
+    expect(s.sleepMs).toBe(0);
+    expect(s.waits!["backend job"]!.ms).toBeGreaterThanOrEqual(55);
+  });
+
+  test("waitUntil throws a timeout naming its label; nested scopes count once, to the outer label", async () => {
+    const timer = new FlowTimer();
+    const error = await timer
+      .phase("bodyMs", () =>
+        timer.userCode(() =>
+          timeSink.scope("outer", () =>
+            waitUntil("inner", () => false, { timeout: 120, interval: 20 }),
+          ),
+        ),
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      );
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message).toMatch(/waitUntil\("inner"\) timed out after 120ms/);
+    const s = timer.snapshot().sinks!;
+    expect(Object.keys(s.waits!)).toEqual(["outer"]);
+  });
+
+  test("outside a flow, scope and waitUntil just run", async () => {
+    expect(await timeSink.scope("x", async () => 7)).toBe(7);
+    expect(await waitUntil("y", () => 1)).toBe(1);
   });
 });

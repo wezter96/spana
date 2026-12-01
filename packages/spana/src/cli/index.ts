@@ -28,7 +28,7 @@ function printTestHelp(): void {
   console.log("  --grep-invert <pattern>    Exclude flows matching regex/substring");
   console.log("  --pass-with-no-tests       Exit 0 when no flows match filters");
   console.log(
-    "  --reporter <fmt>           console|json|junit|html|allure|github (or custom path)",
+    "  --reporter <fmt>           console|json|junit|html|allure|github|time-sinks (or custom path)",
   );
   console.log("  --config <path>            Path to spana.config.ts");
   console.log("  --workers <n>              Parallel workers per platform");
@@ -901,7 +901,7 @@ if (command === "test") {
   console.log("  --tag smoke,auth           Filter by tags");
   console.log("  --grep login               Filter by name pattern");
   console.log(
-    "  --reporter console|json|junit|html|allure|github Reporter format (default: console)",
+    "  --reporter console|json|junit|html|allure|github|time-sinks Reporter format (default: console)",
   );
   console.log("  --retries <n>              Retry failed flows n times (flake detection)");
   console.log("  --shard <current>/<total>  Distribute flows across CI jobs (LPT balanced)");

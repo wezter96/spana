@@ -2003,6 +2003,172 @@ export function makeLightweightCdpDriver(
 
     // Track Web Worker / Service Worker sessions so worker logs & WASM traps are captured cleanly
     const workerSessions = new Map<string, string>();
+
+    /**
+     * The flow-scoped emulation the flow changed (permissions, geolocation, viewport/touch,
+     * locale, user agent, media, timezone, network conditions), back to the run's defaults. Used
+     * by every beginFlow path that keeps the page: hot-cache, and the default reused context
+     * (0.30.1: that path reset none of it, so a flow that ended offline left the next one offline).
+     */
+    const pushEmulationResets = (resetOps: Array<Promise<unknown>>) => {
+      if (permissionsMutated) {
+        permissionsMutated = false;
+        grantedPermissions.clear();
+        resetOps.push(
+          cdpChannel
+            .sendCommand(
+              "Browser.resetPermissions",
+              { browserContextId: activeSlot?.browserContextId },
+              null,
+            )
+            .catch(() => {}),
+        );
+      }
+      if (geolocationMutated) {
+        geolocationMutated = false;
+        resetOps.push(
+          cdpChannel.sendCommand("Emulation.clearGeolocationOverride", {}).catch(() => {}),
+        );
+      }
+      if (hasDeviceMetricsDirty || hasTouchEmulationDirty) {
+        const needsTouchReset = hasTouchEmulationDirty;
+        hasDeviceMetricsDirty = false;
+        hasTouchEmulationDirty = false;
+        width = initialWidth;
+        height = initialHeight;
+        currentDeviceScaleFactor = initialDeviceScaleFactor;
+        currentMobile = initialMobile;
+        currentHasTouch = initialHasTouch;
+        if (needsTouchReset) {
+          resetOps.push(
+            (async () => {
+              await cdpChannel
+                .sendCommand("Emulation.clearDeviceMetricsOverride", {})
+                .catch(() => {});
+              await cdpChannel
+                .sendCommand("Emulation.setTouchEmulationEnabled", {
+                  enabled: initialHasTouch,
+                  ...(initialHasTouch ? { maxTouchPoints: 5 } : {}),
+                })
+                .catch(() => {});
+              if (!initialHasTouch && !initialMobile) {
+                await cdpChannel
+                  .sendCommand("Emulation.setEmitTouchEventsForMouse", {
+                    enabled: false,
+                    configuration: "desktop",
+                  })
+                  .catch(() => {});
+              }
+              await cdpChannel
+                .sendCommand("Emulation.setDeviceMetricsOverride", {
+                  width: initialWidth,
+                  height: initialHeight,
+                  deviceScaleFactor: initialDeviceScaleFactor,
+                  mobile: initialMobile,
+                })
+                .catch(() => {});
+            })(),
+          );
+        } else {
+          resetOps.push(
+            cdpChannel
+              .sendCommand("Emulation.setDeviceMetricsOverride", {
+                width: initialWidth,
+                height: initialHeight,
+                deviceScaleFactor: initialDeviceScaleFactor,
+                mobile: initialMobile,
+              })
+              .catch(() => {}),
+          );
+        }
+      }
+      if (hasLocaleDirty) {
+        hasLocaleDirty = false;
+        activeLocale = options.emulation?.locale;
+        const defaultLocale = options.emulation?.locale ?? "";
+        resetOps.push(
+          cdpChannel
+            .sendCommand("Emulation.setLocaleOverride", { locale: defaultLocale })
+            .catch(() => {}),
+        );
+      }
+      if (hasUserAgentDirty) {
+        hasUserAgentDirty = false;
+        activeUserAgent = options.emulation?.userAgent;
+        const defaultLocale = options.emulation?.locale ?? "";
+        resetOps.push(
+          cdpChannel
+            .sendCommand("Emulation.setUserAgentOverride", {
+              userAgent:
+                options.emulation?.userAgent ||
+                defaultCleanUserAgent ||
+                cachedUserAgent ||
+                "Mozilla/5.0",
+              acceptLanguage: buildAcceptLanguage(defaultLocale) ?? "",
+            })
+            .catch(() => {}),
+        );
+      }
+      if (hasEmulatedMediaDirty) {
+        hasEmulatedMediaDirty = false;
+        resetOps.push(
+          cdpChannel
+            .sendCommand("Emulation.setEmulatedMedia", {
+              media: "",
+              features: [
+                {
+                  name: "prefers-color-scheme",
+                  value:
+                    options.emulation?.colorScheme &&
+                    options.emulation.colorScheme !== "no-preference"
+                      ? options.emulation.colorScheme
+                      : "",
+                },
+                {
+                  name: "prefers-reduced-motion",
+                  value:
+                    options.emulation?.reducedMotion &&
+                    options.emulation.reducedMotion !== "no-preference"
+                      ? options.emulation.reducedMotion
+                      : "",
+                },
+              ],
+            })
+            .catch(() => {}),
+        );
+      }
+      if (hasTimezoneDirty) {
+        hasTimezoneDirty = false;
+        resetOps.push(
+          cdpChannel
+            .sendCommand("Emulation.setTimezoneOverride", {
+              timezoneId: options.emulation?.timezoneId ?? "",
+            })
+            .catch(() => {}),
+        );
+      }
+      if (hasNetworkConditionsDirty) {
+        hasNetworkConditionsDirty = false;
+        // The page and any worker still attached (a service worker outlives its page).
+        for (const sid of [undefined, ...workerSessions.keys()]) {
+          resetOps.push(
+            cdpChannel
+              .sendCommand(
+                "Network.emulateNetworkConditions",
+                {
+                  offline: false,
+                  latency: 0,
+                  downloadThroughput: -1,
+                  uploadThroughput: -1,
+                },
+                sid,
+              )
+              .catch(() => {}),
+          );
+        }
+      }
+    };
+
     const wasmTraps: WasmTrap[] = [];
     const handlingPopupTargets = new Set<string>();
 
@@ -2223,7 +2389,13 @@ export function makeLightweightCdpDriver(
       ) {
         workerSessions.set(childSid, typeof targetInfo.url === "string" ? targetInfo.url : "");
         void (async () => {
-          await cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {});
+          // A worker of an offline / throttled page is offline / throttled too, like Playwright's
+          // context.setOffline (0.30.1): its own fetches do not go through the page's emulation.
+          const conditions = currentNetworkConditions;
+          await Promise.all([
+            cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
+            conditions ? applyNetworkConditionsToSession(childSid, conditions) : undefined,
+          ]);
           await cdpChannel.evaluateOnSession(childSid, SPANA_WASM_HOOK_SCRIPT).catch(() => {});
           if (waiting) {
             await cdpChannel
@@ -2299,6 +2471,7 @@ export function makeLightweightCdpDriver(
 
     cdpChannel.onEvent("Target.detachedFromTarget", (params) => {
       if (typeof params?.sessionId === "string") {
+        workerSessions.delete(params.sessionId);
         cdpChannel.removeChildSession(params.sessionId);
         fetchEnabledSessions.delete(params.sessionId);
         if (activeSlot) {
@@ -3825,160 +3998,10 @@ export function makeLightweightCdpDriver(
                         .catch(() => {}),
                     );
                   }
-                  if (permissionsMutated) {
-                    permissionsMutated = false;
-                    grantedPermissions.clear();
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand(
-                          "Browser.resetPermissions",
-                          { browserContextId: activeSlot.browserContextId },
-                          null,
-                        )
-                        .catch(() => {}),
-                    );
-                  }
-                  if (geolocationMutated) {
-                    geolocationMutated = false;
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand("Emulation.clearGeolocationOverride", {})
-                        .catch(() => {}),
-                    );
-                  }
                   if (fetchEnabledSessions.size > 0 && !activeHttpCredentials) {
                     resetOps.push(disableAllFetchInterception());
                   }
-                  if (hasDeviceMetricsDirty || hasTouchEmulationDirty) {
-                    const needsTouchReset = hasTouchEmulationDirty;
-                    hasDeviceMetricsDirty = false;
-                    hasTouchEmulationDirty = false;
-                    width = initialWidth;
-                    height = initialHeight;
-                    currentDeviceScaleFactor = initialDeviceScaleFactor;
-                    currentMobile = initialMobile;
-                    currentHasTouch = initialHasTouch;
-                    if (needsTouchReset) {
-                      resetOps.push(
-                        (async () => {
-                          await cdpChannel
-                            .sendCommand("Emulation.clearDeviceMetricsOverride", {})
-                            .catch(() => {});
-                          await cdpChannel
-                            .sendCommand("Emulation.setTouchEmulationEnabled", {
-                              enabled: initialHasTouch,
-                              ...(initialHasTouch ? { maxTouchPoints: 5 } : {}),
-                            })
-                            .catch(() => {});
-                          if (!initialHasTouch && !initialMobile) {
-                            await cdpChannel
-                              .sendCommand("Emulation.setEmitTouchEventsForMouse", {
-                                enabled: false,
-                                configuration: "desktop",
-                              })
-                              .catch(() => {});
-                          }
-                          await cdpChannel
-                            .sendCommand("Emulation.setDeviceMetricsOverride", {
-                              width: initialWidth,
-                              height: initialHeight,
-                              deviceScaleFactor: initialDeviceScaleFactor,
-                              mobile: initialMobile,
-                            })
-                            .catch(() => {});
-                        })(),
-                      );
-                    } else {
-                      resetOps.push(
-                        cdpChannel
-                          .sendCommand("Emulation.setDeviceMetricsOverride", {
-                            width: initialWidth,
-                            height: initialHeight,
-                            deviceScaleFactor: initialDeviceScaleFactor,
-                            mobile: initialMobile,
-                          })
-                          .catch(() => {}),
-                      );
-                    }
-                  }
-                  if (hasLocaleDirty) {
-                    hasLocaleDirty = false;
-                    activeLocale = options.emulation?.locale;
-                    const defaultLocale = options.emulation?.locale ?? "";
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand("Emulation.setLocaleOverride", { locale: defaultLocale })
-                        .catch(() => {}),
-                    );
-                  }
-                  if (hasUserAgentDirty) {
-                    hasUserAgentDirty = false;
-                    activeUserAgent = options.emulation?.userAgent;
-                    const defaultLocale = options.emulation?.locale ?? "";
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand("Emulation.setUserAgentOverride", {
-                          userAgent:
-                            options.emulation?.userAgent ||
-                            defaultCleanUserAgent ||
-                            cachedUserAgent ||
-                            "Mozilla/5.0",
-                          acceptLanguage: buildAcceptLanguage(defaultLocale) ?? "",
-                        })
-                        .catch(() => {}),
-                    );
-                  }
-                  if (hasEmulatedMediaDirty) {
-                    hasEmulatedMediaDirty = false;
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand("Emulation.setEmulatedMedia", {
-                          media: "",
-                          features: [
-                            {
-                              name: "prefers-color-scheme",
-                              value:
-                                options.emulation?.colorScheme &&
-                                options.emulation.colorScheme !== "no-preference"
-                                  ? options.emulation.colorScheme
-                                  : "",
-                            },
-                            {
-                              name: "prefers-reduced-motion",
-                              value:
-                                options.emulation?.reducedMotion &&
-                                options.emulation.reducedMotion !== "no-preference"
-                                  ? options.emulation.reducedMotion
-                                  : "",
-                            },
-                          ],
-                        })
-                        .catch(() => {}),
-                    );
-                  }
-                  if (hasTimezoneDirty) {
-                    hasTimezoneDirty = false;
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand("Emulation.setTimezoneOverride", {
-                          timezoneId: options.emulation?.timezoneId ?? "",
-                        })
-                        .catch(() => {}),
-                    );
-                  }
-                  if (hasNetworkConditionsDirty) {
-                    hasNetworkConditionsDirty = false;
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand("Network.emulateNetworkConditions", {
-                          offline: false,
-                          latency: 0,
-                          downloadThroughput: -1,
-                          uploadThroughput: -1,
-                        })
-                        .catch(() => {}),
-                    );
-                  }
+                  pushEmulationResets(resetOps);
                   await Promise.all(resetOps);
                   if (options.storageState) {
                     const state = await loadStorageStateFile(options.storageState);
@@ -4032,7 +4055,9 @@ export function makeLightweightCdpDriver(
               }
             } else if (activeSlot) {
               cdpChannel.clearChildSessions();
-              await disableAllFetchInterception();
+              const resetOps: Array<Promise<unknown>> = [disableAllFetchInterception()];
+              pushEmulationResets(resetOps);
+              await Promise.all(resetOps);
               if (slotNeedsHealthCheck || activeSlot.tabs.length === 0) {
                 await ensureActiveSlotHealthy();
                 slotNeedsHealthCheck = false;
@@ -5724,12 +5749,17 @@ export function makeLightweightCdpDriver(
           try: async () => {
             hasNetworkConditionsDirty = true;
             currentNetworkConditions = { ...conditions };
-            // Apply to ALL tabs in the active browser context (3.16)
+            // Apply to ALL tabs in the active browser context (3.16), and to their dedicated and
+            // service workers (0.30.1): a worker's fetch is not covered by its page's emulation.
             const sessions = activeSlot
               ? Array.from(
-                  new Set([activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]),
+                  new Set([
+                    activeSlot.sessionId,
+                    ...activeSlot.tabs.map((t) => t.sessionId),
+                    ...workerSessions.keys(),
+                  ]),
                 )
-              : [null as string | null];
+              : [null as string | null, ...workerSessions.keys()];
             await Promise.all(
               sessions.map((sid) => applyNetworkConditionsToSession(sid, conditions)),
             );
