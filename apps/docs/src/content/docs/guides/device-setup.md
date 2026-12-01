@@ -82,7 +82,7 @@ When you do not pass `--device`, spana tries a connected physical device first a
 
 - **Xcode** -- install from the Mac App Store
 - **Xcode Command Line Tools** -- `xcode-select --install`
-- **WebDriverAgent** -- spana builds it with `xcodebuild` from the optional `appium-webdriveragent` dependency on first use per simulator
+- **WebDriverAgent** -- spana builds it with `xcodebuild` from `appium-webdriveragent` on first use per simulator; spana-test does not ship it, so add it with `bun add -d appium-webdriveragent`
 
 ### Booting a simulator
 
@@ -156,7 +156,7 @@ When none of `--device`, `--devices`, `--parallel`, or `--workers` is provided, 
 
 ### iOS: WebDriverAgent build fails
 
-- Check that `appium-webdriveragent` is installed (it is an optional dependency), or place WDA in `drivers/ios/WebDriverAgent/`
+- Check that `appium-webdriveragent` is installed (`bun add -d appium-webdriveragent`; spana-test does not ship it), or place WDA in `drivers/ios/WebDriverAgent/`
 - Open `WebDriverAgent.xcodeproj` in Xcode and resolve signing issues
 - Ensure your Xcode version matches the simulator runtime
 - Try: `xcodebuild -showsdks` to verify available SDKs

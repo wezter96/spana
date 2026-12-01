@@ -95,7 +95,7 @@ The Android driver is a pure HTTP client that talks to the UiAutomator2 APK serv
 
 **Setup sequence** (`src/drivers/uiautomator2/installer.ts`):
 
-1. spana installs the UiAutomator2 server and test APKs via ADB if they are not already on the device. The APKs come from the optional `appium-uiautomator2-server` dependency (or a local `drivers/android/` directory).
+1. spana installs the UiAutomator2 server and test APKs via ADB if they are not already on the device. The APKs come from `appium-uiautomator2-server`, which spana-test does not ship: install it next to spana-test (`bun add -d appium-uiautomator2-server`) or put the APKs in a local `drivers/android/` directory.
 2. It starts the server on the device with `adb shell am instrument` (port 6790).
 3. ADB port-forwarding maps device port 6790 to a local port (allocated from 8200).
 4. The driver sends HTTP requests to `http://localhost:<forwarded-port>`.
@@ -114,7 +114,7 @@ The driver parses the XML hierarchy in TypeScript and produces the unified `Elem
 
 The iOS driver is a pure HTTP client that talks to the WebDriverAgent (WDA) XCTest bundle running on the simulator or device.
 
-spana finds the WDA Xcode project in the optional `appium-webdriveragent` dependency (or a local `drivers/ios/WebDriverAgent/` directory) and builds it with `xcodebuild` (`src/drivers/wda/installer.ts`).
+spana finds the WDA Xcode project in `appium-webdriveragent`, which spana-test does not ship (install it next to spana-test with `bun add -d appium-webdriveragent`, or use a local `drivers/ios/WebDriverAgent/` directory), and builds it with `xcodebuild` (`src/drivers/wda/installer.ts`).
 
 **Simulator setup:**
 

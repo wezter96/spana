@@ -59,6 +59,15 @@ jobs:
           npm install -g appium@2
           appium driver install uiautomator2@4.2.9
 
+      # spana-test ships without the server APKs; reuse the ones the Appium driver installed.
+      - name: Provide UiAutomator2 server APKs to direct driver
+        run: |
+          APKS=$(find "$HOME/.appium" -type d -path '*appium-uiautomator2-server/apks' -print -quit)
+          test -n "$APKS" || { echo "::error::appium-uiautomator2-server APKs not found under ~/.appium"; exit 1; }
+          mkdir -p packages/spana/drivers/android
+          cp "$APKS"/*.apk packages/spana/drivers/android/
+          ls packages/spana/drivers/android
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -75,6 +84,8 @@ jobs:
 
       - name: Run conformance — direct UiAutomator2
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          SPANA_OUTPUT_DIR: spana-conformance-output/direct-uiautomator2
         with:
           api-level: 33
           target: google_apis
@@ -92,6 +103,14 @@ jobs:
             --platform android
             --config ./conformance.config.ts ||
             { status=$?; adb logcat -d -s ActivityTaskManager AndroidRuntime ReactNativeJS; exit "$status"; }
+
+      - name: Require direct UiAutomator2 results
+        working-directory: packages/spana
+        run: |
+          if ! grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' spana-conformance-output/direct-uiautomator2/junit-report.xml; then
+            echo "::error::Direct UiAutomator2 conformance did not produce any test results"
+            exit 1
+          fi
 
       - name: Run conformance — Appium (local server, auto-start)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
@@ -143,6 +162,14 @@ jobs:
         run: |
           npm install -g appium@2
           appium driver install xcuitest@9.10.5
+
+      # spana-test ships without WebDriverAgent; reuse the project the XCUITest driver installed.
+      - name: Provide WebDriverAgent to direct driver
+        run: |
+          PROJ=$(find "$HOME/.appium" -type d -name WebDriverAgent.xcodeproj -path '*appium-webdriveragent/*' -print -quit)
+          test -n "$PROJ" || { echo "::error::appium-webdriveragent not found under ~/.appium"; exit 1; }
+          mkdir -p packages/spana/drivers/ios
+          ln -s "$(dirname "$PROJ")" packages/spana/drivers/ios/WebDriverAgent
 
       - name: Boot iOS simulator
         run: |
