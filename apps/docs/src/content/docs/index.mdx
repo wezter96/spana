@@ -17,7 +17,7 @@ description: The fastest AI-native E2E framework. Write one TypeScript test and 
 template: splash
 hero:
   title: One test. Every screen.
-  tagline: Spana runs the same TypeScript E2E flow on Web, iOS, Android, Electron and Electrobun, and your coding agent can drive it.
+  tagline: One TypeScript E2E flow across Web, iOS, Android, Electron and Electrobun — driven by you or your coding agent.
   image:
     file: ../../assets/spana-scout.jpg
     alt: Spana scout mascot looking at web, mobile and desktop screens through a telescope
@@ -50,8 +50,8 @@ import AgentPrompts from "../../components/AgentPrompts.astro";
     <span class="spana-eyebrow">How it looks</span>
     <h2>A test is a typed TypeScript function</h2>
     <p>
-      Tag elements with a <code>testID</code> once. Spana finds them on the web page, in the
-      WebView of your iOS or Android app, and in your desktop app.
+      Tag elements with a <code>testID</code> once — Spana finds them on the web, in mobile
+      WebViews, and in desktop apps.
     </p>
   </div>
 
@@ -73,18 +73,16 @@ export default flow("user can log in", async ({ app, expect }) => {
 <div class="spana-stats">
   <div class="spana-stat">
     <strong>1.6× – 3.8× faster</strong>
-    <span>
-      than Playwright on Chromium (1.6–1.7× strict fresh context; up to 3.8× with hot-cache reset)
-    </span>
+    <span>than Playwright on Chromium — up to 3.8× with hot-cache reset</span>
   </div>
   <div class="spana-stat">
     <strong>19.2× faster</strong>
-    <span>1080p PNG visual regression diffing via bundled Rust FFI accelerator</span>
+    <span>1080p PNG visual diffs via the bundled Rust accelerator</span>
   </div>
   <div class="spana-stat">
     <strong>~273 tokens</strong>
     <span>
-      for your agent to read a whole screen through <code>spana mcp</code>
+      for an agent to read a whole screen via <code>spana mcp</code>
     </span>
   </div>
 </div>
@@ -92,7 +90,7 @@ export default flow("user can log in", async ({ app, expect }) => {
 </div>
 
   <p class="spana-footnote">
-    Measured on an Apple M4 Pro. Method and raw numbers on the <a href="/compare/">comparison page</a>.
+    Measured on an Apple M4 Pro — raw numbers on the <a href="/compare/">comparison page</a>.
   </p>
 </section>
 
@@ -106,29 +104,29 @@ export default flow("user can log in", async ({ app, expect }) => {
     <div class="spana-benefit">
       <h3>One suite, five targets</h3>
       <p>
-        The same <code>.flow.ts</code> (or Gherkin <code>.feature</code>) file runs on Web, iOS,
-        Android, Electron and Electrobun.
+        The same <code>.flow.ts</code> or Gherkin <code>.feature</code> runs on Web, iOS, Android,
+        Electron and Electrobun.
       </p>
     </div>
     <div class="spana-benefit">
-      <h3>Direct iOS and Android drivers</h3>
+      <h3>Direct native drivers</h3>
       <p>
-        Spana talks to the iOS and Android drivers directly. Use BrowserStack or Sauce Labs when you
-        need real devices in the cloud.
+        Spana talks to the iOS and Android drivers directly — or use BrowserStack and Sauce Labs
+        for cloud devices.
       </p>
     </div>
     <div class="spana-benefit">
       <h3>Your agent can test for you</h3>
       <p>
-        Run <code>spana mcp</code> and Claude Code, Codex or Cursor can see the screen, tap, check
-        results, and save the steps as a real test file.
+        <code>spana mcp</code> lets Claude Code, Codex or Cursor see the screen, tap, and save the
+        steps as a real test file.
       </p>
     </div>
     <div class="spana-benefit">
       <h3>CI runs only what changed</h3>
       <p>
-        <code>{"--changed-since origin/main"}</code> skips flows a pull request cannot affect. Parallel
-        runs put the slowest flows first.
+        <code>{"--changed-since origin/main"}</code> skips unaffected flows; parallel runs schedule
+        the slowest first.
       </p>
     </div>
   </div>
@@ -141,10 +139,8 @@ export default flow("user can log in", async ({ app, expect }) => {
     <span class="spana-eyebrow">Benchmarks</span>
     <h2>Faster than the tools you know</h2>
     <p>
-      20 flows with 280 real interactions, headless Chrome, Apple M4 Pro, full actionability on.
-      Strict fresh-context-per-flow Direct CDP runs 1.67× faster than Playwright 4w (and 1.53× on
-      a 24-flow 4,000-cell DOM pilot), while optional <code>hot-cache</code> reset runs up to 3.8×
-      faster. See the <a href="/compare/">comparison page</a> for full methodology and trade-offs.
+      20 flows, 280 real interactions, headless Chrome on an Apple M4 Pro. Full methodology on the
+      <a href="/compare/">comparison page</a>.
     </p>
   </div>
 
@@ -153,7 +149,7 @@ export default flow("user can log in", async ({ app, expect }) => {
       src="/assets/benchmark-20flows.svg"
       alt="Bar chart comparing WebdriverIO, Playwright, and Spana v0.7 modes on a 20-flow 280-interaction suite, plus 3.4x 24-flow hot-cache pilot, Rust 19.2x visual diff, and Verified Replay Cache"
       width="920"
-      height="660"
+      height="700"
       loading="lazy"
     />
   </div>
@@ -164,8 +160,8 @@ export default flow("user can log in", async ({ app, expect }) => {
     <span class="spana-eyebrow">How it works</span>
     <h2>Find in the DOM. Touch like a user.</h2>
     <p>
-      Spana finds elements through a fast DOM channel (about 1 ms, including Shadow DOM and
-      iframes). Taps, typing and system dialogs go through the real native driver.
+      Elements resolve through a ~1 ms DOM channel; taps, typing and system dialogs go through the
+      real native driver.
     </p>
   </div>
 
@@ -183,7 +179,7 @@ export default flow("user can log in", async ({ app, expect }) => {
 <section class="spana-section spana-cta">
   <h2>Write your first flow in five minutes</h2>
   <p>
-    Install spana-test, add a config, and run <code>npx spana test</code>.
+    Install, add a config, run <code>npx spana test</code>.
   </p>
   <div class="sl-flex">
     <LinkButton href="/getting-started/quick-start/" icon="right-arrow">
