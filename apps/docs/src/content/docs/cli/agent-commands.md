@@ -49,6 +49,19 @@ The flow `expect` API has no `expect.screen()` today, so lines recorded by `span
 
 Agent time is mostly model time: each tool call that needs a new model turn costs seconds, and each screen costs tokens. The server's `initialize` reply carries instructions that tell the agent to send predictable steps together with `spana_batch`, to use `observe: true` on actions instead of a separate `spana_observe`, and to pick repeated elements with `nth`. Compact screens are about 5× smaller than the JSON form.
 
+### A light engine for agent sessions
+
+`spana mcp` builds its browser from the `spana.config.ts` in its working folder, so an agent that only reads pages can drive a light engine such as [obscura](https://github.com/h4ckf0r0day/obscura) instead of Chromium. Start obscura (`obscura serve --port 9230`) and set `execution.web.cdpUrl: "http://127.0.0.1:9230"`.
+
+On a 6-step catalog task (search, open results, go back, page 2; claude-opus-5-5, jarvis-linux) it took the same agent time as Chromium, with less memory and CPU:
+
+| Browser behind `spana mcp` | Agent time | Local CPU | Peak memory (Spana + browser + agent CLI) |
+| -------------------------- | ---------- | --------- | ----------------------------------------- |
+| Chromium (Direct CDP)      | 6.95 s     | 1.32 s    | 361 MiB                                   |
+| obscura 0.2.8              | 6.85 s     | 0.83 s    | 194 MiB                                   |
+
+obscura is not a full browser: see [the gaps listed under fast flows](/guides/fast-flows/) before you use it for anything beyond reading pages.
+
 `spana mcp` keeps stdout for JSON-RPC only; anything else that prints (for example the reporter of `spana_run_flow`) goes to stderr.
 
 ## Verified Replay Cache (`.spana/cache/` & `--strict-cache`)

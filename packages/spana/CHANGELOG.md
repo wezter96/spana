@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Behaviour changes
+
+- **Direct CDP starts Chromium without its startup `about:blank` window** (`--no-startup-window`).
+  Spana drives its own browser contexts, so the window only cost a renderer. A client of
+  `launchDirectCdpBrowser()` that wants a page in the default context passes `startupWindow: true`.
+- **Headed runs (`gpu: "hardware"`) add `--enable-unsafe-swiftshader`,** as Playwright does: on a
+  host without a usable GPU (Xvfb, VMs) WebGL falls back to software and the GPU process uses
+  ~10 MiB less. A real GPU is still used first.
+
+### Leaner Chromium
+
+Same agent task as 0.30.0 (7 clean interleaved runs each so far, jarvis-linux): **6.95 s, 1.32 s CPU, 361 MiB** on Chromium (0.29.0:
+12.9 s, 1.77 s, 428 MiB; BrowserOS neo: 11.6 s, 2.31 s, 497 MiB). No startup window saved ~50 MiB,
+the SwiftShader fallback ~10 MiB. With [obscura](https://github.com/h4ckf0r0day/obscura) behind
+`cdpUrl` the same agent run took 6.85 s, 0.83 s CPU and 194 MiB (see the agent docs).
+
 ## 0.30.0
 
 Released through the client canary. Faster AI agents over `spana mcp` (compact screens,
