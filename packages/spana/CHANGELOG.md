@@ -1,18 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.31.0
+
+Released through the client canary. Scheduling for large suites (exclusive flows, resource locks,
+`runAfter` phases, per-project `workers`, per-worker hooks), labeled waits in the time-sink report,
+offline that reaches workers and service workers, and fixes from uts-one's 0.30.0 run.
 
 ### Behaviour changes
 
+Check these when upgrading:
+
+- **A failed project only skips the projects that depend on it** (list it in `dependencies`).
+  Before, any failure stopped every later wave. Projects with `runAfter` are never skipped.
+- **The content of a closed `<details>` is hidden,** as in Playwright: `isVisible`,
+  `toBeVisible`, actions and `getByRole` no longer treat it as visible. Open it first (tap its
+  `<summary>`).
+- **Emulation is reset between flows in the default context handling** (no `contextIsolation` /
+  `freshContextPerFlow`): network conditions (offline), viewport/touch, locale, user agent, color
+  scheme / reduced motion, timezone, geolocation and permissions no longer carry over to the next
+  flow on a worker. A flow that relied on a previous flow's emulation must set it itself.
+- **`defaults.workers: N` now runs N flows in parallel in a run without projects** (also with
+  `--shard`). Before, only `--workers` did, so such runs were serial. Set `defaults.workers: 1`
+  to keep them serial.
 - **Direct CDP starts Chromium without its startup `about:blank` window** (`--no-startup-window`).
   Spana drives its own browser contexts, so the window only cost a renderer. A client of
   `launchDirectCdpBrowser()` that wants a page in the default context passes `startupWindow: true`.
 - **Headed runs (`gpu: "hardware"`) add `--enable-unsafe-swiftshader`,** as Playwright does: on a
   host without a usable GPU (Xvfb, VMs) WebGL falls back to software and the GPU process uses
   ~10 MiB less. A real GPU is still used first.
-- **A failed project only skips the projects that list it in `dependencies`.** Before, any
-  failure stopped every later wave, including projects that did not depend on it. Projects with
-  `runAfter` (below) are never skipped by a failure.
 
 ### Scheduling: exclusive flows, locks, phases, per-worker setup
 
@@ -444,7 +459,7 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
   navigation commits before ours, or ours is aborted before it started, or a `Page.navigate` gets
   no reply and shows no sign of starting within 3 s, spana waits for the current document,
   stops the load and navigates again (at most twice, logged as `[spana] Page.navigate to …
-  navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
+navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
   off. `--site-per-process` on the shell stays: the hang also happened without it (collie repro
   pair, 10 runs each on 0.25.0: 2 hangs with the flag, 1 without, 1 with
   `--disable-site-isolation-trials`, 0 on full Chrome).
@@ -823,7 +838,7 @@ were dropped (see the end).
   restore that state and open the page setup ended on instead of running `setup`; flows that ask
   while setup runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
 - **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
-  "auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
+"auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
   in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
   body and occurrence, so a list read before and after a create replays both answers; polling
   past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
@@ -840,7 +855,7 @@ were dropped (see the end).
   module's top-level code do not tie every flow to every file (checked on a real esbuild bundle).
   A changed file no flow covers (backend, config, a lockfile, top-level-only code) runs every
   flow. Paths match exactly; for an app in a subfolder pass `coverageImpactFilter({ sourceRoot:
-  "apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
+"apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
   `--record-impact` run (e.g. nightly on main).
 
 ### Behaviour changes

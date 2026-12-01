@@ -345,6 +345,15 @@ deleted under it.
   that the API reads to pick the connection), and give the flow's Redis keys a prefix in the same
   way (`flow17:session:…`). Flows that only read can share the seeded database.
 
+- **Per-worker data.** `hooks.beforeWorker({ workerIndex, workerCount, project })` runs once per
+  worker before its first flow (in every worker process), so each worker can get its own tenant,
+  user or schema. Flows read the same index as `ctx.workerIndex`. `SPANA_WORKER_INDEX` is set only
+  when each process runs one worker (`--processes` equal to `--workers`).
+- **Flows that cannot be isolated: lock them, don't poll.** A flow that changes instance-wide
+  settings can be `exclusive: true` (or tagged, with `scheduling.exclusiveTags`), and flows that
+  share one resource can take a named lock (`locks: ["instance:acme"]`, or `scheduling.locks` by
+  tag). Spana gives a waiting worker another flow instead of idling, and runs all exclusive flows
+  in one window. See [`scheduling`](/getting-started/configuration/#scheduling).
 - **Keep load-sensitive waits honest.** At high worker counts the CPU is busy and a 5 s cap on an
   autocomplete or dialog animation starts to fail. Wait for the condition (`expect(...)`), not for
   a fixed time with a fixed cap.
@@ -380,8 +389,36 @@ deleted under it.
     the flow caught (`.catch(() => {})`), and `isVisible(sel, { timeout })` calls that returned
     `false` after the whole timeout.
   - **Slow evaluate** is an `app.evaluate` of 1 s or more: almost always a wait inside the page.
-  - The JSON reporter writes the same numbers as `timeSinks`, and each flow's
-    `timings.sinks` has its sites. `SPANA_TIME_SINKS=0` turns the report and the timer tracking off.
+  - The JSON reporter writes the same numbers as `timeSinks` in its `runComplete` summary, and
+    each flow's `timings.sinks` has its sites. `--reporter time-sinks:<file>` writes only this
+    report to its own file, for collecting it from CI shards (see
+    [reporters](/reference/reporters/#the-time-sink-report-in-json)). `SPANA_TIME_SINKS=0` turns
+    the report and the timer tracking off.
+  - **Label the waits you mean** (0.30.1). A shared lock's poll loop or a wait for a backend job
+    is not a sleep to remove, but it lands under "fixed sleeps" and hides the ones that are. Wrap it,
+    and the report shows it as its own line:
+
+    ```ts
+    import { timeSink, waitUntil } from "spana-test";
+
+    // Everything inside counts under "lock": its sleeps, its app/expect calls, all of its time.
+    await timeSink.scope("lock", () => acquireLock("checkout"));
+
+    // Poll until the callback returns a truthy value (returned), as the labeled wait "backend job".
+    await waitUntil("backend job", async () => (await api.job(id)).state === "done", {
+      timeout: 60_000, // default 30 s; throws `waitUntil("backend job") timed out after 60000ms`
+      interval: 500, // default 200 ms
+    });
+    ```
+
+    ```text
+      idle 3.1s (3%): fixed sleeps 2.9s, waits that hit their timeout 0.2s, slow evaluate 0.0s · …
+      labeled waits 62.2s (61%): lock 51.0s (×40), backend job 11.2s (×12)
+    ```
+
+    Labeled waits are not idle time and are not in `sleepMs`; nested labels count once, to the
+    outer one. In JSON they are `timeSinks.waits` and `labeledWaitMs`, and per flow
+    `timings.sinks.waits`. Outside a flow, `timeSink.scope` just runs the function.
 
 - **Waiting for images:** use `app.waitForImages()`, not a race of `img.decode()` against a timer.
   It skips `loading="lazy"` images outside the viewport, which the browser loads only when they
@@ -451,6 +488,47 @@ and, because Playwright turns the HTTP cache off while a route is set, downloade
 scripts again on every page. On a page with 150 images, 6 fonts and 150 API calls (median of 3 ×
 40 loads, warm cache) the Playwright engine went from 75 ms to 41 ms per load with blocking on;
 Direct CDP already blocked this way (25 ms → 23 ms).
+
+## 7b. Run simple flows on a light engine
+
+A flow that only navigates, types, clicks and reads text does not need a full Chrome. Tag it, and
+route the tag to a project that attaches to a light CDP engine; every other flow stays on Chromium:
+
+```ts
+// flows/catalog.flow.ts
+export default flow("catalog search", { tags: ["light-engine"] }, async ({ app, expect }) => { ... });
+
+// spana.config.ts
+export default defineConfig({
+  apps: { web: { url: "http://127.0.0.1:8765/" } },
+  projects: [
+    // Tagged flows: attach to an already running light engine (it is not launched by Spana).
+    { name: "light", tags: ["light-engine"], use: { engine: "cdp", cdpUrl: "http://127.0.0.1:9230" } },
+    // Everything else: Chromium, as usual.
+    { name: "chromium", excludeTags: ["light-engine"] },
+  ],
+});
+```
+
+The tag goes on the flow, so the same file runs on the light engine on every run and re-run.
+`spana test --project light` runs only the tagged flows.
+
+Measured on one 6-step catalog flow (Linux, Ryzen 9 9950X3D, 15 runs, medians, Spana 0.29 dev build):
+
+| Engine                                                                               | Time per run | CPU per run | Memory (runner + browser) |
+| ------------------------------------------------------------------------------------ | ------------ | ----------- | ------------------------- |
+| Chrome for Testing 159, new browser per run                                          | 0.62 s       | 1.23 s      | 377 MiB                   |
+| Chrome for Testing 159, warm daemon                                                  | 0.47 s       | 0.68 s      | about 610 MiB             |
+| [obscura](https://github.com/h4ckf0r0day/obscura) 0.2.8 (`engine: "cdp"` + `cdpUrl`) | **0.43 s**   | **0.28 s**  | **73 MiB**                |
+
+Most of obscura's 73 MiB is Spana's own Node process; the engine itself used 10–19 MiB.
+
+Only tag flows that need nothing a light engine lacks. obscura 0.2.8 returns an error for WebAuthn
+(passkeys), HTTP auth (`Fetch.continueWithAuth`), network throttling and `Browser.setPermission`,
+accepts but ignores timezone and geolocation overrides, and has no coverage data. Start it with
+`--allow-private-network` to reach `localhost` sites, and bind it to `127.0.0.1`. Lightpanda 1.0.6
+did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
+stops after the first page).
 
 ## 8. Use Spana's own APIs, not ports of Playwright helpers
 
@@ -616,6 +694,13 @@ export default defineConfig({
     afterAll: async ({ app, platform, summary }) => {
       /* cleanup */
     },
+    beforeWorker: async ({ workerIndex, workerCount, project }) => {
+      /* per-worker data (runs in every worker process) */
+    },
+  },
+  scheduling: {
+    exclusiveTags: ["@exclusive"], // run alone
+    locks: { "@settings": ["instance"] }, // never two at once
   },
 });
 ```
@@ -785,32 +870,32 @@ execution?: {
 
 Use `execution.web` to configure the local browser runtime for web flows.
 
-| Field                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `browser`               | Browser for local web runs: `chromium` (default), `firefox`, or `webkit`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `engine`                | `"playwright"` (default), `"cdp"` (direct CDP to Chromium, no Playwright pipe), `"lightpanda"` (connects to `cdpUrl`, default `http://127.0.0.1:9222`), or `"auto"` (see below)                                                                                                                                                                                                                                                                                                                                   |
-| `cdpUrl`                | Connect to an existing CDP browser or Lightpanda endpoint instead of launching one                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `wsEndpoint`            | Connect to a remote Playwright server (e.g. BrowserStack Automate)                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `executablePath`        | Explicit browser binary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `channel`               | Playwright browser channel such as `"chrome"` or `"msedge"`                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `chromiumBinary`        | Chromium binary when `executablePath`/`channel` are unset. `"auto"` (default since 0.24): `chrome-headless-shell` for headless runs, full Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a one-line warning when the shell is not installed. `"chrome"` pins full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH` points at a shell outside Playwright's cache                                                                    |
-| `headless`              | Run without a visible browser window (default `true`)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `chromiumSandbox`       | Enable Chromium's OS sandbox in Direct CDP mode (default `false`, passing `--no-sandbox` like Playwright so Ubuntu 23.10+ and GitHub Actions AppArmor userns runners work out of the box)                                                                                                                                                                                                                                                                                                                         |
-| `waitUntil`             | Navigation readiness event for launch / `openLink` — defaults to `"domcontentloaded"` in Direct CDP browser-context mode and `"load"` on Playwright                                                                                                                                                                                                                                                                                                                                                               |
-| `readyExpression`       | Optional JS expression injected before page load to set `window.__SPANA_APP_READY__` (evaluated before fail-fast idle checks and DOM actions, e.g. `"document.documentElement.dataset.hydrated === '1'"`)                                                                                                                                                                                                                                                                                                         |
-| `instantAnimations`     | Collapse CSS transitions and animations for faster, deterministic runs                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `blockResources`        | Abort `image`, `font`, `media`, or `stylesheet` requests                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `warmBrowser`           | Reuse a persistent warm Chromium process across runs (Chromium only; falls back to `warmDaemons.enabled`)                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `freshContextPerFlow`   | Isolate browser state between flows; defaults to `"hot-cache"` on Direct CDP (resets cookies, storage, OPFS, IDB, CacheStorage, service workers, permissions, geolocation, WebAuthn credentials, and flow-scoped init scripts/clock/bindings across visited & iframe/fetch origins while keeping HTTP/V8 caches warm)                                                                                                                                                                                             |
-| `contextIsolation`      | Direct CDP isolation strategy when `freshContextPerFlow` is enabled: `"hot-cache"` (default, ~4 ms reset) or `"fresh"` (brand-new `Target.createBrowserContext` per flow for strict cold caches)                                                                                                                                                                                                                                                                                                                  |
-| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel` (default `16` for `cdp` with multiplexed WebSocket since 0.29, was `4`; `2` otherwise). With software compositing one browser is not the bottleneck, and every extra browser adds its own GPU, network and browser processes                                                                                                                                                                                                                   |
-| `gpu`                   | `"auto"` (default): `"swiftshader"` headless, `"hardware"` headed. `"swiftshader"`: WebGL/WebGPU on deterministic ANGLE SwiftShader while page compositing and raster stay on Chromium's CPU software path, so pages without a WebGL canvas cost what `"disabled"` costs (since 0.29; before, it also GPU-composited every frame through software GL, which made Chrome's single GPU process the bottleneck of a parallel run). `"disabled"`: `--disable-gpu`, no WebGL. `"hardware"`: the host GPU (full Chrome) |
-| `virtualAuthenticator`  | Attach a WebAuthn virtual authenticator (passkeys) to each new context; `true` or an options object                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `storageState`          | Preload Playwright cookies and storage state from a JSON file                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `verboseLogging`        | Print verbose Playwright browser/page diagnostics to stdout                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `storybook.url`         | Dedicated Storybook origin for `app.openStory()` / `Session.openStory()`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `storybook.iframePath`  | Override Storybook's preview iframe path, default `/iframe.html`                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Field                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `browser`               | Browser for local web runs: `chromium` (default), `firefox`, or `webkit`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `engine`                | `"playwright"` (default), `"cdp"` (direct CDP to Chromium, no Playwright pipe), `"lightpanda"` (connects to `cdpUrl`, default `http://127.0.0.1:9222`), or `"auto"` (see below)                                                                                                                                                                                                                                                                                                                                                                                       |
+| `cdpUrl`                | Connect to an existing CDP browser or Lightpanda endpoint instead of launching one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `wsEndpoint`            | Connect to a remote Playwright server (e.g. BrowserStack Automate)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `executablePath`        | Explicit browser binary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `channel`               | Playwright browser channel such as `"chrome"` or `"msedge"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `chromiumBinary`        | Chromium binary when `executablePath`/`channel` are unset. `"auto"` (default since 0.24): `chrome-headless-shell` for headless runs, full Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a one-line warning when the shell is not installed. `"chrome"` pins full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH` points at a shell outside Playwright's cache                                                                                                                        |
+| `headless`              | Run without a visible browser window (default `true`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `chromiumSandbox`       | Enable Chromium's OS sandbox in Direct CDP mode (default `false`, passing `--no-sandbox` like Playwright so Ubuntu 23.10+ and GitHub Actions AppArmor userns runners work out of the box)                                                                                                                                                                                                                                                                                                                                                                             |
+| `waitUntil`             | Navigation readiness event for launch / `openLink` — defaults to `"domcontentloaded"` in Direct CDP browser-context mode and `"load"` on Playwright                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `readyExpression`       | Optional JS expression injected before page load to set `window.__SPANA_APP_READY__` (evaluated before fail-fast idle checks and DOM actions, e.g. `"document.documentElement.dataset.hydrated === '1'"`)                                                                                                                                                                                                                                                                                                                                                             |
+| `instantAnimations`     | Collapse CSS transitions and animations for faster, deterministic runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `blockResources`        | Abort `image`, `font`, `media`, or `stylesheet` requests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `warmBrowser`           | Reuse a persistent warm Chromium process across runs (Chromium only; falls back to `warmDaemons.enabled`)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `freshContextPerFlow`   | Isolate browser state between flows; defaults to `"hot-cache"` on Direct CDP (resets cookies, storage, OPFS, IDB, CacheStorage, service workers, permissions, geolocation, WebAuthn credentials, and flow-scoped init scripts/clock/bindings across visited & iframe/fetch origins while keeping HTTP/V8 caches warm)                                                                                                                                                                                                                                                 |
+| `contextIsolation`      | Direct CDP isolation strategy when `freshContextPerFlow` is enabled: `"hot-cache"` (default, ~4 ms reset) or `"fresh"` (brand-new `Target.createBrowserContext` per flow for strict cold caches)                                                                                                                                                                                                                                                                                                                                                                      |
+| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel` (default `16` for `cdp` with multiplexed WebSocket since 0.29, was `4`; `2` otherwise). With software compositing one browser is not the bottleneck, and every extra browser adds its own GPU, network and browser processes                                                                                                                                                                                                                                                                       |
+| `gpu`                   | `"auto"` (default): `"swiftshader"` headless, `"hardware"` headed. `"swiftshader"`: WebGL/WebGPU on deterministic ANGLE SwiftShader while page compositing and raster stay on Chromium's CPU software path, so pages without a WebGL canvas cost what `"disabled"` costs (since 0.29; before, it also GPU-composited every frame through software GL, which made Chrome's single GPU process the bottleneck of a parallel run). `"disabled"`: `--disable-gpu`, no WebGL. `"hardware"`: the host GPU (full Chrome), with software WebGL as fallback when there is none |
+| `virtualAuthenticator`  | Attach a WebAuthn virtual authenticator (passkeys) to each new context; `true` or an options object                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `storageState`          | Preload Playwright cookies and storage state from a JSON file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `verboseLogging`        | Print verbose Playwright browser/page diagnostics to stdout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `storybook.url`         | Dedicated Storybook origin for `app.openStory()` / `Session.openStory()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `storybook.iframePath`  | Override Storybook's preview iframe path, default `/iframe.html`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 Headless Chromium runs use `chrome-headless-shell` by default (0.24+): it starts in about 60% of the time of full Chrome `--headless=new` and runs a parallel suite about 18% faster. Screencast video, PDF, downloads, permissions, service workers, WebGL/WebGPU through SwiftShader and Document Picture-in-Picture behave the same in both. Install it with `npx spana install headless-shell` (spana downloads it from Google's Chrome for Testing into its own cache; no Playwright needed). A shell from `npx playwright install chromium` is also found. To keep full Chrome for a suite, set `execution: { web: { chromiumBinary: "chrome" } }`.
 
@@ -959,30 +1044,53 @@ Lifecycle hooks that run around flow execution. Each hook receives a `HookContex
 
 ```ts
 hooks?: {
-  beforeAll?:  (ctx: HookContext) => Promise<void>;
-  beforeEach?: (ctx: HookContext) => Promise<void>;
-  afterEach?:  (ctx: HookContext) => Promise<void>;
-  afterAll?:   (ctx: HookContext) => Promise<void>;
+  beforeAll?:    (ctx: HookContext) => Promise<void>;
+  beforeEach?:   (ctx: HookContext) => Promise<void>;
+  afterEach?:    (ctx: HookContext) => Promise<void>;
+  afterAll?:     (ctx: HookContext) => Promise<void>;
+  beforeWorker?: (ctx: WorkerHookContext) => Promise<void> | void;
+  afterWorker?:  (ctx: WorkerHookContext) => Promise<void> | void;
+}
+
+interface WorkerHookContext {
+  workerIndex: number;   // 0-based, unique across the run's workers and worker processes
+  parallelIndex: number; // same as workerIndex
+  workerCount: number;   // workers in the run (all processes), or in the project's pool
+  platform: Platform;
+  project?: string;      // with `projects`: the project the worker is about to run
 }
 ```
 
-| Hook         | When it runs                                              |
-| ------------ | --------------------------------------------------------- |
-| `beforeAll`  | Once before all flows on a platform                       |
-| `beforeEach` | Before each individual flow                               |
-| `afterEach`  | After each individual flow (always runs, even on failure) |
-| `afterAll`   | Once after all flows on a platform                        |
+| Hook           | When it runs                                                                     |
+| -------------- | -------------------------------------------------------------------------------- |
+| `beforeAll`    | Once before all flows on a platform                                              |
+| `beforeEach`   | Before each individual flow                                                      |
+| `afterEach`    | After each individual flow (always runs, even on failure)                        |
+| `afterAll`     | Once after all flows on a platform                                               |
+| `beforeWorker` | Once per worker, before its first flow (with `projects`: per worker per project) |
+| `afterWorker`  | Once per worker that started, after its last flow                                |
+
+`beforeWorker` runs where the worker runs: in each worker process when `--workers` is above
+`maxWorkersPerProcess` or `--processes` is set (`beforeAll` / `afterAll` run once, in the parent).
+A worker that never gets a flow does not run it. Use it for per-worker data, keyed by
+`workerIndex`: a tenant, a user, a seeded schema. Flows get the same index as `ctx.workerIndex`.
+
+`SPANA_WORKER_INDEX` (environment) is set only when each process runs one worker
+(`--processes` equal to `--workers`), since workers in one process share `process.env`. Otherwise
+use `ctx.workerIndex`, and pass it on to tools you start from a flow.
 
 `beforeEach` and `afterEach` receive `app` and `platform`, plus `result` in `afterEach`. `beforeAll` and `afterAll` run outside any flow, so they receive `platform` (and `summary` in `afterAll`) but no `app`. `beforeEach` runs before the flow's automatic launch.
 
 ### Error handling
 
-| Hook         | On failure                                                  |
-| ------------ | ----------------------------------------------------------- |
-| `beforeAll`  | All flows on that platform are skipped and marked as failed |
-| `beforeEach` | That flow is skipped and marked as failed                   |
-| `afterEach`  | Warning logged, test result is not affected                 |
-| `afterAll`   | Warning logged, test results are not affected               |
+| Hook           | On failure                                                                                                                             |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `beforeAll`    | All flows on that platform are skipped and marked as failed                                                                            |
+| `beforeEach`   | That flow is skipped and marked as failed                                                                                              |
+| `afterEach`    | Warning logged, test result is not affected                                                                                            |
+| `afterAll`     | Warning logged, test results are not affected                                                                                          |
+| `beforeWorker` | The flow the worker took fails with `beforeWorker hook failed (worker N): …`; that worker takes no more flows, the other workers go on |
+| `afterWorker`  | Warning logged, test results are not affected                                                                                          |
 
 ### Example
 
@@ -1000,6 +1108,81 @@ export default defineConfig({
   },
 });
 ```
+
+Per-worker data:
+
+```ts
+export default defineConfig({
+  hooks: {
+    beforeWorker: async ({ workerIndex }) => {
+      await fetch(`${API}/test/tenants/w${workerIndex}`, { method: "PUT" }); // idempotent
+    },
+  },
+});
+
+// in a flow
+flow("edit profile", async ({ app, workerIndex }) => {
+  await app.openLink(`/t/w${workerIndex}/profile`);
+});
+```
+
+## `scheduling`
+
+Flows that must not run beside others, declared once instead of polling a lock in the flow.
+
+```ts
+scheduling?: {
+  exclusiveTags?: string[];            // flows with any of these tags run alone
+  locks?: Record<string, string[]>;    // tag -> lock names the flow takes
+}
+```
+
+```ts
+export default defineConfig({
+  scheduling: {
+    exclusiveTags: ["@exclusive"], // changes instance-wide settings
+    locks: { "@settings": ["instance"] }, // never two @settings flows at once
+  },
+});
+```
+
+The same can be set on a flow: `flow("…", { exclusive: true }, fn)` or
+`flow("…", { locks: ["instance:acme"] }, fn)`. Tags match with or without a leading `@`.
+
+- **Locks.** Flows sharing a lock never overlap; every other flow runs beside them. A worker
+  never waits behind a lock while another flow could run: it takes the next flow that conflicts
+  with nothing running.
+- **Exclusive.** The flow runs with no other flow in the run. Spana runs all exclusive flows in
+  one window at the start of the pool, back to back, before other flows start, so the pool is
+  never drained for them (draining once per exclusive flow cost ~7% of a 53-flow, 4-worker shard
+  in a simulation of the scheduler; the window costs nothing extra). While an exclusive flow runs,
+  the other workers wait: prefer a lock when only some flows conflict.
+- **Scope.** Locks hold within one `spana test` run: across its workers, its worker processes
+  (they claim from the parent's queue, which holds the locks), and projects running in the same
+  wave. They do **not** hold across separate `--shard` jobs or machines: keep flows that share a
+  resource on one shard, or lock it yourself.
+- A serial suite (`suite.serial`) takes the locks of all its flows. A failed flow releases its
+  lock after its retries.
+
+## `projects`: ordering and workers
+
+```ts
+projects: [
+  { name: "setup", testMatch: ["setup.flow.ts"] },
+  { name: "main", dependencies: ["setup"], excludeTags: ["exclusive"] },
+  { name: "exclusive", tags: ["exclusive"], runAfter: ["main"], workers: 1 },
+],
+```
+
+| Option         | Meaning                                                                                                                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dependencies` | Run after these projects, **only if they passed**. `--project <name>` also runs them.                                                                                               |
+| `runAfter`     | Run after these projects, **whether they passed or not** (an ordering, not a condition). `--project <name>` does not pull them in. A failure anywhere still fails the run (exit 1). |
+| `workers`      | Workers for this project, overriding `--workers` / `defaults.workers`. When several projects run in one wave, the run's worker count stays the total and this caps the project.     |
+| `teardown`     | A project to run after this one, always.                                                                                                                                            |
+
+A project is skipped only when a project in its `dependencies` failed or was skipped; other
+projects in later waves still run (before 0.31 any failure stopped every later wave).
 
 ## Per-flow configuration
 
@@ -1035,16 +1218,18 @@ interface FlowConfig {
 }
 ```
 
-| Option          | Default                                 | Description                                                         |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------- |
-| `tags`          | `[]`                                    | Tags for CLI filtering with `--tag`                                 |
-| `platforms`     | —                                       | Restrict a flow to specific platforms                               |
-| `timeout`       | `defaults.waitTimeout × 10`, or `60000` | Overall flow timeout in ms                                          |
-| `autoLaunch`    | `true`                                  | Automatically launch the app before the flow starts                 |
-| `launchOptions` | —                                       | Per-flow launch defaults merged on top of project `launchOptions`   |
-| `artifacts`     | —                                       | Per-flow artifact overrides                                         |
-| `defaults`      | —                                       | Per-flow wait, typing, cache, and idle timing overrides             |
-| `when`          | —                                       | Runtime conditions such as `platform` or environment-variable gates |
+| Option          | Default                                 | Description                                                                   |
+| --------------- | --------------------------------------- | ----------------------------------------------------------------------------- |
+| `tags`          | `[]`                                    | Tags for CLI filtering with `--tag`                                           |
+| `platforms`     | —                                       | Restrict a flow to specific platforms                                         |
+| `timeout`       | `defaults.waitTimeout × 10`, or `60000` | Overall flow timeout in ms                                                    |
+| `autoLaunch`    | `true`                                  | Automatically launch the app before the flow starts                           |
+| `launchOptions` | —                                       | Per-flow launch defaults merged on top of project `launchOptions`             |
+| `artifacts`     | —                                       | Per-flow artifact overrides                                                   |
+| `defaults`      | —                                       | Per-flow wait, typing, cache, and idle timing overrides                       |
+| `when`          | —                                       | Runtime conditions such as `platform` or environment-variable gates           |
+| `exclusive`     | `false`                                 | Run with no other flow at the same time (see [`scheduling`](#scheduling))     |
+| `locks`         | —                                       | Lock names; flows sharing one never overlap (see [`scheduling`](#scheduling)) |
 
 The per-flow `artifacts` object is merged with the global `artifacts` config, so you only need to specify the fields you want to override. For example, enabling `captureSteps` on a single flow:
 
@@ -2125,11 +2310,25 @@ These gestures are only available on mobile runtimes. Use them for map canvases,
 | `waitForImages`  | `(opts?: { timeout?, includeLazy? }) => Promise<void>`    | Web: wait until images load and decode; skips lazy images outside the viewport |
 | `getText`        | `(selector, opts?) => Promise<string>`                    | Read the current element text                                                  |
 | `getAttribute`   | `(selector, name, opts?) => Promise<string \| undefined>` | Read an element attribute                                                      |
-| `isVisible`      | `(selector, { timeout? }?) => Promise<boolean>`           | Check visibility without failing the flow (default timeout `1000` ms)          |
+| `isVisible`      | `(selector, { timeout? }?) => Promise<boolean>`           | Is it visible now? With `timeout`, waits up to that long for it (see below)    |
 | `isEnabled`      | `(selector, opts?) => Promise<boolean>`                   | Check whether an element is enabled                                            |
 | `evaluate`       | `<T>(fn \| string, ...args) => Promise<T>`                | Run JavaScript in the page or WebView context                                  |
 
 `getText()`, `getAttribute()`, `isVisible()`, and `isEnabled()` are useful when you need branching logic instead of a hard assertion.
+
+**`isVisible` and Playwright.** `app.isVisible(sel)` answers at once, like Playwright's
+`locator.isVisible()`. `app.isVisible(sel, { timeout })` waits up to `timeout` for the element to
+become visible and returns `false` only after the whole timeout. Playwright ignores that option
+and answers at once, so a ported `isVisible(sel, { timeout: 3000 })` that is usually `false`
+costs 3 s per call in Spana: drop the timeout, or use `expect(sel).toBeVisible()` /
+`.toBeHidden()` when you mean to wait. The time-sink report names such calls.
+
+Visible means what it means in Playwright: `Element.checkVisibility()` is true, the element is not
+`visibility: hidden`, and its box is not empty (a `display: contents` element is visible when a
+child is). So `opacity: 0`, `aria-hidden`, `inert`, offscreen and covered elements count as
+visible; `display: none`, `content-visibility: hidden` (also `hidden="until-found"`) and the
+content of a closed `<details>` do not. Its `<summary>` is visible. (Before 0.30.1 Spana counted
+the content of a closed `<details>` as visible.)
 
 ### Browser runtime helpers
 
@@ -3531,17 +3730,19 @@ Start Spana's stdio MCP server so any MCP-compatible agent can drive a live Web,
 
 The server holds one session at a time. Each action tool that succeeds returns the matching `.flow.ts` line (`codeLine`) and records it for export.
 
-| Tool                      | Description                                                                                                                                                                                                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spana_session_start`     | Connect to a target (`web`, `android`, `ios`, `electron`, `electrobun`). Options: `baseUrl`, `packageName`, `bundleId`, `device`, `headless` (default `true`), and `cdpUrl` (Electron / Electrobun). Replaces any open session |
-| `spana_observe`           | Return actionable elements with suggested selectors (default max 60, set `maxElements`), plus the last 15 console logs and last 10 JS errors                                                                                   |
-| `spana_tap`               | Tap an element by `{ testID }`, `{ text }`, or `{ accessibilityLabel }` (add `"systemUI": true` for OS UI); records `app.tap(...)`                                                                                             |
-| `spana_input_text`        | Type text into the focused control; records `app.inputText(...)`                                                                                                                                                               |
-| `spana_fill`              | Tap the element, then type `value`; records `app.fill(selector, value)`                                                                                                                                                        |
-| `spana_open_link`         | Open a URL or deep link; records `app.openLink(...)`                                                                                                                                                                           |
-| `spana_assert_visible`    | Check the current element list once (no auto-wait) for a `testID`, `text`, or `accessibilityLabel` match; records `expect(...).toBeVisible()`. On a miss, returns up to 20 available test IDs                                  |
-| `spana_assert_accessible` | Record an `expect.screen().toBeAccessible(...)` line (`standard`, `failOnSeverity`). On web, it also returns up to 10 unlabeled controls as `quickIssues`                                                                      |
-| `spana_assert_screenshot` | Capture a PNG and record an `expect.screen().toMatchScreenshot(name, ...)` line (`mode`, `maxDiffPixelRatio`). It does not compare against a baseline                                                                          |
+| Tool                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spana_session_start`     | Connect to a target (`web`, `android`, `ios`, `electron`, `electrobun`). Options: `baseUrl`, `packageName`, `bundleId`, `device`, `headless`, `cdpUrl`. **Web:** launches the browser from `spana.config.ts` like `spana test` (Direct CDP engine by default, `chromiumSandbox`, `warmBrowser`; tool arguments win over the config, `headless` defaults to `true`). With `cdpUrl` it attaches to an already open browser and drives its current tab in the default context, so the browser's logins apply; stopping the session leaves the browser and its tabs open. Returns the first screen in compact form. Replaces any open session |
+| `spana_observe`           | Return the screen. Default `format: "compact"`: `url`, `title`, then one line per element, `role "label" {selector}`; repeated `testID`s get `nth` (0-based), e.g. `{"testID":"result-link","nth":2}`. `format: "json"` returns the full objects with bounds plus the last 15 console logs and 10 JS errors. Default max 60 elements (`maxElements`)                                                                                                                                                                                                                                                                                      |
+| `spana_tap`               | Tap an element by `{ testID }`, `{ text }`, or `{ accessibilityLabel }`, optionally with `nth` (add `"systemUI": true` for OS UI); records `app.tap(...)`. `observe: true` returns the next screen in the same result                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `spana_input_text`        | Type text into the focused control; records `app.inputText(...)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `spana_fill`              | Tap the element, then type `value`; records `app.fill(selector, value)`. Takes `observe: true`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `spana_open_link`         | Open a URL or deep link; records `app.openLink(...)`. Takes `observe: true`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `spana_back`              | Browser history back (web) or the Back key (mobile); records `app.back()`. Takes `observe: true`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `spana_batch`             | Run several steps in one call with the waits of a `.flow.ts`: `tap`, `fill`, `input_text`, `press_key`, `open_link`, `back`, `assert_visible`, `assert_text` (text contains `value`, records `toContainText`), `observe` (adds the screen at that point to the result, so one call can read a page and go on). Records each passing step, stops at the first failure (returns the step, the error and the screen), and ends with the compact screen unless `observe: false`                                                                                                                                                               |
+| `spana_assert_visible`    | Check the current element list once (no auto-wait) for a `testID`, `text`, or `accessibilityLabel` match; records `expect(...).toBeVisible()`. On a miss, returns up to 20 available test IDs                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `spana_assert_accessible` | Record an `expect.screen().toBeAccessible(...)` line (`standard`, `failOnSeverity`). On web, it also returns up to 10 unlabeled controls as `quickIssues`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `spana_assert_screenshot` | Capture a PNG and record an `expect.screen().toMatchScreenshot(name, ...)` line (`mode`, `maxDiffPixelRatio`). It does not compare against a baseline                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 The flow `expect` API has no `expect.screen()` today, so lines recorded by `spana_assert_accessible` and `spana_assert_screenshot` must be edited before the exported flow runs. Use `expect(selector).toPassAccessibilityAudit()` and `expect(selector).toMatchScreenshot(name)` instead.
 | `spana_screenshot` | Return a PNG screenshot of the current screen |
@@ -3549,6 +3750,25 @@ The flow `expect` API has no `expect.screen()` today, so lines recorded by `span
 | `spana_export_flow` | Return the recorded steps as a `.flow.ts` file without disconnecting |
 | `spana_session_stop` | Disconnect and return the generated `.flow.ts` file |
 | `spana_run_flow` | Run an existing `.flow.ts` file (optional `platform`) and return `passed: true/false` |
+
+### Fewer model turns
+
+Agent time is mostly model time: each tool call that needs a new model turn costs seconds, and each screen costs tokens. The server's `initialize` reply carries instructions that tell the agent to send predictable steps together with `spana_batch`, to use `observe: true` on actions instead of a separate `spana_observe`, and to pick repeated elements with `nth`. Compact screens are about 5× smaller than the JSON form.
+
+### A light engine for agent sessions
+
+`spana mcp` builds its browser from the `spana.config.ts` in its working folder, so an agent that only reads pages can drive a light engine such as [obscura](https://github.com/h4ckf0r0day/obscura) instead of Chromium. Start obscura (`obscura serve --port 9230`) and set `execution.web.cdpUrl: "http://127.0.0.1:9230"`.
+
+On a 6-step catalog task (search, open results, go back, page 2; claude-opus-5-5, jarvis-linux; medians of 15 runs) it took the same agent time as Chromium, with less memory and CPU:
+
+| Browser behind `spana mcp` | Agent time | Local CPU | Peak memory (Spana + browser + agent CLI) |
+| -------------------------- | ---------- | --------- | ----------------------------------------- |
+| Chromium (Direct CDP)      | 6.78 s     | 1.37 s    | 361 MiB                                   |
+| obscura 0.2.8              | 6.87 s     | 0.83 s    | 194 MiB                                   |
+
+obscura is not a full browser: see [the gaps listed under fast flows](/guides/fast-flows/) before you use it for anything beyond reading pages.
+
+`spana mcp` keeps stdout for JSON-RPC only; anything else that prints (for example the reporter of `spana_run_flow`) goes to stderr.
 
 ## Verified Replay Cache (`.spana/cache/` & `--strict-cache`)
 
@@ -4017,6 +4237,34 @@ Since 0.26, `flowPass` and `flowFail` also carry `timings`: where the flow's tim
 body time outside those calls: the flow's own code and waits. Each step in `steps` has its own
 `timings` too (`wait`, split into `mainFrame` / `frames` when iframes are searched, and for taps
 `dispatch`, `guard`, `settle` and `attempts`), also on a failed step.
+
+### The time-sink report in JSON
+
+`runComplete` (or the file, with `--reporter json:<file>`) has `timeSinks`: where the run's flow
+time went, the same numbers the console prints under "Where flow time went". It has the idle
+buckets (`sleepMs`, `timedOutMs`, `slowEvaluateMs`, `idleMs`), the other buckets
+(`navigationMs`, `actionMs`, `assertionMs`, `otherMs`), the labeled waits (`labeledWaitMs` and
+`waits`, by label, since 0.30.1) and `topFlows`, the 10 most idle flows with a fix hint each.
+
+```json
+"timeSinks": {
+  "flows": 53, "flowMs": 101700, "idleMs": 3100, "sleepMs": 2900, "timedOutMs": 200,
+  "slowEvaluateMs": 0, "navigationMs": 12000, "actionMs": 9000, "assertionMs": 14000,
+  "otherMs": 1400, "labeledWaitMs": 62200,
+  "waits": { "lock": { "count": 40, "ms": 51000 }, "backend job": { "count": 12, "ms": 11200 } },
+  "topFlows": [ … ]
+}
+```
+
+To get only this report as its own file, for example to collect it from every CI shard, add the
+**time-sinks** reporter (since 0.30.1):
+
+```bash
+spana test --reporter console,time-sinks:reports/time-sinks.json
+```
+
+It writes `{ "timeSinks": { … } }` (`null` when no flow has timings) to that path, or to
+`<outputDir>/time-sinks.json` with plain `--reporter time-sinks`.
 
 **When to use:** piping results into other tools, custom dashboards, or CI scripts that parse structured output.
 
@@ -5092,7 +5340,7 @@ The Android driver is a pure HTTP client that talks to the UiAutomator2 APK serv
 
 **Setup sequence** (`src/drivers/uiautomator2/installer.ts`):
 
-1. spana installs the UiAutomator2 server and test APKs via ADB if they are not already on the device. The APKs come from the optional `appium-uiautomator2-server` dependency (or a local `drivers/android/` directory).
+1. spana installs the UiAutomator2 server and test APKs via ADB if they are not already on the device. The APKs come from `appium-uiautomator2-server`, which spana-test does not ship: install it next to spana-test (`bun add -d appium-uiautomator2-server`) or put the APKs in a local `drivers/android/` directory.
 2. It starts the server on the device with `adb shell am instrument` (port 6790).
 3. ADB port-forwarding maps device port 6790 to a local port (allocated from 8200).
 4. The driver sends HTTP requests to `http://localhost:<forwarded-port>`.
@@ -5111,7 +5359,7 @@ The driver parses the XML hierarchy in TypeScript and produces the unified `Elem
 
 The iOS driver is a pure HTTP client that talks to the WebDriverAgent (WDA) XCTest bundle running on the simulator or device.
 
-spana finds the WDA Xcode project in the optional `appium-webdriveragent` dependency (or a local `drivers/ios/WebDriverAgent/` directory) and builds it with `xcodebuild` (`src/drivers/wda/installer.ts`).
+spana finds the WDA Xcode project in `appium-webdriveragent`, which spana-test does not ship (install it next to spana-test with `bun add -d appium-webdriveragent`, or use a local `drivers/ios/WebDriverAgent/` directory), and builds it with `xcodebuild` (`src/drivers/wda/installer.ts`).
 
 **Simulator setup:**
 
@@ -5253,7 +5501,7 @@ When you do not pass `--device`, spana tries a connected physical device first a
 
 - **Xcode** -- install from the Mac App Store
 - **Xcode Command Line Tools** -- `xcode-select --install`
-- **WebDriverAgent** -- spana builds it with `xcodebuild` from the optional `appium-webdriveragent` dependency on first use per simulator
+- **WebDriverAgent** -- spana builds it with `xcodebuild` from `appium-webdriveragent` on first use per simulator; spana-test does not ship it, so add it with `bun add -d appium-webdriveragent`
 
 ### Booting a simulator
 
@@ -5327,7 +5575,7 @@ When none of `--device`, `--devices`, `--parallel`, or `--workers` is provided, 
 
 ### iOS: WebDriverAgent build fails
 
-- Check that `appium-webdriveragent` is installed (it is an optional dependency), or place WDA in `drivers/ios/WebDriverAgent/`
+- Check that `appium-webdriveragent` is installed (`bun add -d appium-webdriveragent`; spana-test does not ship it), or place WDA in `drivers/ios/WebDriverAgent/`
 - Open `WebDriverAgent.xcodeproj` in Xcode and resolve signing issues
 - Ensure your Xcode version matches the simulator runtime
 - Try: `xcodebuild -showsdks` to verify available SDKs
@@ -5919,6 +6167,47 @@ export default defineConfig({
 Spana also persists per-flow durations in `spana-output/.spana/last-run.json`. On later runs, multi-worker runs (`--parallel` / `--workers` / `--devices`) schedule the slowest flows first (`orderFlowsLongestFirst`). Cache this file between CI runs to keep the benefit.
 
 `--shard i/N` does **not** read `last-run.json`: every shard must split the suite the same way, and each machine's `last-run.json` holds different durations (each shard writes only its own flows). Before 0.29 it did, and shards could silently skip some flows and run others twice. To balance shards by duration, pass the same `--timings <path>` file to every shard (write it with `--write-timings` from a full run, or merge a directory of shard files). Each shard prints `shard plan <id>`; every shard of one run must print the same id. With `projects` in the config (or `--project`), the flows of all selected projects are split together; setup and teardown projects run in full on every shard that has flows (before 0.29, `--shard` was ignored there and every shard ran every flow).
+
+## Exclusive flows, locks and phases
+
+Let Spana schedule flows that must not overlap, instead of a lock the flows poll (a polling flow
+holds a worker while it waits):
+
+```ts
+export default defineConfig({
+  scheduling: {
+    exclusiveTags: ["@exclusive"], // run with nothing else: one window at the start
+    locks: { "@settings": ["instance"] }, // never two @settings flows at once
+  },
+  hooks: {
+    beforeWorker: async ({ workerIndex }) => {
+      /* per-worker tenant or user, keyed by workerIndex */
+    },
+  },
+});
+```
+
+- Locks hold for one `spana test` process tree: its workers and its worker processes
+  (`--processes`, or `--workers` above `maxWorkersPerProcess`, 8 by default). They do **not**
+  hold across `--shard` jobs. If flows on different shards share a resource, either put them on
+  one shard (with your own shard planner, assign by tag), or keep a lock outside Spana for them.
+- An exclusive flow idles the other workers of its run while it runs. Prefer a named lock when only
+  some flows conflict with it.
+
+To run a group of flows after the rest whether the rest passed or not, use a project with
+`runAfter` (not `dependencies`, which skips it when an earlier project fails), and `workers` to
+run it serially:
+
+```ts
+projects: [
+  { name: "main", excludeTags: ["exclusive"] },
+  { name: "exclusive", tags: ["exclusive"], runAfter: ["main"], workers: 1 },
+],
+```
+
+The run still exits `1` if any flow failed. With `--shard`, the flows of `main` and `exclusive`
+are split over shards together, and each shard runs its part of `exclusive` after its part of
+`main`.
 
 ## GitHub Actions
 
