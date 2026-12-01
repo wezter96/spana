@@ -177,6 +177,9 @@ export async function launchObscura(
       stderr = (stderr + d.toString()).slice(-2000);
     });
     const state = { exited: false };
+    // A run that dies (uncaught error, process.exit) must not leave obscura behind.
+    const killOnExit = () => child.kill("SIGKILL");
+    process.once("exit", killOnExit);
     const exitPromise = new Promise<void>((resolve) =>
       child.once("exit", () => {
         state.exited = true;
@@ -195,9 +198,13 @@ export async function launchObscura(
           signal: AbortSignal.timeout(1_000),
         });
         if (res.ok) {
-          browserWsUrl = ((await res.json()) as { webSocketDebuggerUrl?: string })
-            .webSocketDebuggerUrl;
-          if (browserWsUrl) break;
+          const ws = ((await res.json()) as { webSocketDebuggerUrl?: string }).webSocketDebuggerUrl;
+          // Only our own loopback port: another local process that took the port in the gap
+          // between freePort() and obscura's bind must not redirect Spana elsewhere.
+          if (ws?.startsWith(`ws://127.0.0.1:${port}/`)) {
+            browserWsUrl = ws;
+            break;
+          }
         }
       } catch {
         // not listening yet
@@ -205,6 +212,7 @@ export async function launchObscura(
       await new Promise((r) => setTimeout(r, 25));
     }
     const close = async () => {
+      process.removeListener("exit", killOnExit);
       if (state.exited) return;
       child.kill("SIGTERM");
       await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 500))]);
@@ -213,7 +221,10 @@ export async function launchObscura(
         await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 150))]);
       }
     };
-    if (browserWsUrl) {
+    // If our obscura could not bind the port it exits at once: a reply from a process that took the
+    // port first is caught here (the short wait lets a failed bind surface as an exit).
+    if (browserWsUrl) await new Promise((r) => setTimeout(r, 100));
+    if (browserWsUrl && !state.exited) {
       return { httpEndpoint, browserWsUrl, reused: false, pid: child.pid, close };
     }
     const diedEarly = state.exited;
