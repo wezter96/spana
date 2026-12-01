@@ -28,12 +28,12 @@
   "devDependencies": {
     "@spana/config": "workspace:*",
     "@tanstack/react-router-devtools": "^1.167.4",
-    "@tanstack/router-plugin": "^1.169.0",
-    "@types/node": "^22.13.14",
+    "@tanstack/router-plugin": "^1.170.0",
+    "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "^6.3.0",
-    "postcss": "^8.5.3",
+    "postcss": "^8.5.34",
     "tailwindcss": "catalog:",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
