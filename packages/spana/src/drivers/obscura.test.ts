@@ -3,7 +3,12 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installObscura, launchObscura, obscuraInstallDir } from "./obscura.js";
-import { getWebLaunchGroupKey, resolveCdpWarmBrowser, resolveWebEngine } from "../runtime/local.js";
+import {
+  buildEngineConfig,
+  getWebLaunchGroupKey,
+  resolveCdpWarmBrowser,
+  resolveWebEngine,
+} from "../runtime/local.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
@@ -42,5 +47,24 @@ describe('engine "obscura"', () => {
     expect(resolveWebEngine(obscura)).toBe("cdp");
     expect(resolveCdpWarmBrowser(obscura)).toBe(false);
     expect(getWebLaunchGroupKey(obscura)).not.toBe(getWebLaunchGroupKey(chromium));
+  });
+
+  test("taps skip the animation-frame wait on obscura unless the config or env sets it", () => {
+    const savedFrames = process.env["SPANA_ACTION_STABLE_FRAMES"];
+    delete process.env["SPANA_ACTION_STABLE_FRAMES"];
+    try {
+      const frames = (config: ProvConfig) =>
+        buildEngineConfig("", "web", JSON.parse, config).coordinatorConfig.defaults
+          ?.actionStableFrames;
+      const obscura = { execution: { web: { engine: "obscura" } } } as ProvConfig;
+      expect(frames(obscura)).toBe(0);
+      expect(frames({ execution: { web: { engine: "cdp" } } } as ProvConfig)).toBeUndefined();
+      expect(frames({ ...obscura, defaults: { actionStableFrames: 2 } } as ProvConfig)).toBe(2);
+      process.env["SPANA_ACTION_STABLE_FRAMES"] = "1";
+      expect(frames(obscura)).toBeUndefined();
+    } finally {
+      if (savedFrames === undefined) delete process.env["SPANA_ACTION_STABLE_FRAMES"];
+      else process.env["SPANA_ACTION_STABLE_FRAMES"] = savedFrames;
+    }
   });
 });

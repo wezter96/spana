@@ -57,7 +57,7 @@ async function maybeStartBridge(
   return channel;
 }
 
-function buildEngineConfig(
+export function buildEngineConfig(
   appId: string,
   platform: Platform,
   parseFn: CoordinatorConfig["parse"],
@@ -79,7 +79,13 @@ function buildEngineConfig(
         failFastWhenIdle: config.defaults?.failFastWhenIdle,
         idleQuietMs: config.defaults?.idleQuietMs,
         idleStreams: config.defaults?.idleStreams,
-        actionStableFrames: config.defaults?.actionStableFrames,
+        // obscura draws nothing, so its requestAnimationFrame is a plain 17 ms timer and the 1-frame
+        // stability wait only adds time to each tap (~20 ms); the hit-test guard still runs.
+        actionStableFrames:
+          config.defaults?.actionStableFrames ??
+          (isObscura(config) && process.env["SPANA_ACTION_STABLE_FRAMES"] === undefined
+            ? 0
+            : undefined),
         fillVerifyMs: config.defaults?.fillVerifyMs,
       },
       waitForIdleTimeout: config.defaults?.waitForIdleTimeout,

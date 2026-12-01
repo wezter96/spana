@@ -20,6 +20,11 @@
   and refuses it unless its SHA-256 matches the one pinned in Spana. Without the binary (installed
   or on PATH) the run fails with that hint; it never falls back to Chromium. `spana doctor` checks it.
 - Spana starts it on `127.0.0.1` with `--allow-private-network`, so it reaches `localhost` sites.
+- **Taps on obscura skip the one-frame stability wait** (`defaults.actionStableFrames` is 0 there
+  unless the config or `SPANA_ACTION_STABLE_FRAMES` sets it). obscura draws nothing, so its
+  animation frame is a plain 17 ms timer; the hit-test guard still checks every tap. On the
+  benchmark catalog flow the 4 taps went from about 120 ms to 38 ms and the flow from about
+  220 ms to 120 ms (Chromium: about 210 ms). `spana mcp` sessions keep the 1-frame wait.
 - Checked: the reference flow passes and a wrong price fails, with 1 and 4 workers (Linux) and on
   macOS arm64; a config with an obscura project and a Chromium project runs both in one
   `spana test`. An agent session through `spana mcp` peaked at 66 MiB in total (Spana's Node
