@@ -556,6 +556,23 @@ export {
   type PerformanceProfileReport,
 } from "./diagnostics/live-inspector.js";
 export {
+  DEFAULT_WEB_PERF_BUDGETS,
+  WEB_PERF_INIT_SCRIPT,
+  WEB_PERF_SNAPSHOT_EXPR,
+  analyzeWebPerfSnapshots,
+  formatWebPerfConsoleSummary,
+  formatWebPerfFixBrief,
+  type WebPerfBudgets,
+  type WebPerfResourceEntry,
+  type WebPerfLoafScript,
+  type WebPerfSnapshot,
+  type WebPerfIssueCategory,
+  type WebPerfSeverity,
+  type WebPerfIssue,
+  type WebPerfRouteSummary,
+  type WebPerfReport,
+} from "./diagnostics/web-perf.js";
+export {
   captureAndroidLogcat,
   captureIosSimulatorCrashLogs,
   type NativeLogCaptureOptions,

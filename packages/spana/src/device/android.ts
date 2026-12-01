@@ -6,8 +6,11 @@ export interface AndroidDevice {
   type: "emulator" | "device";
 }
 
-/** Find the adb binary */
+let cachedAdbPath: string | null | undefined;
+
+/** Find the adb binary (memoized per process to avoid repeated `adb version` subprocesses) */
 export function findADB(): string | null {
+  if (cachedAdbPath !== undefined) return cachedAdbPath;
   // Check common locations
   const candidates = [
     "adb", // on PATH
@@ -21,11 +24,13 @@ export function findADB(): string | null {
     if (!candidate) continue;
     try {
       execFileSync(candidate, ["version"], { stdio: "ignore" });
+      cachedAdbPath = candidate;
       return candidate;
     } catch {
       // try next
     }
   }
+  cachedAdbPath = null;
   return null;
 }
 

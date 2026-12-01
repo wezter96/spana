@@ -109,7 +109,21 @@ function reachesCrashedPage(method: string): boolean {
 const WS_OPEN = 1;
 const WS_CLOSED = 3;
 
+function isLoopbackWsUrl(url: string): boolean {
+  return /^wss?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url);
+}
+
 function defaultWebSocketFactory(url: string): MinimalWebSocket {
+  if (isLoopbackWsUrl(url)) {
+    try {
+      // Loopback CDP traffic has effectively infinite bandwidth; permessage-deflate only burns CPU.
+      return new WebSocket(url, {
+        perMessageDeflate: false,
+      } as unknown as string[]) as unknown as MinimalWebSocket;
+    } catch {
+      // Fallback for strict WHATWG WebSocket implementations that reject an options object.
+    }
+  }
   return new WebSocket(url) as unknown as MinimalWebSocket;
 }
 

@@ -381,6 +381,13 @@ export interface RawDriverService<_T extends string = string, R extends string =
   // Queries
   readonly takeScreenshot: () => Effect.Effect<Uint8Array, DriverError>;
   readonly takeFullPageScreenshot?: () => Effect.Effect<Uint8Array, DriverError>;
+  readonly takeClippedScreenshot?: (clip: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    scale?: number;
+  }) => Effect.Effect<Uint8Array, DriverError>;
   readonly getDeviceInfo: () => Effect.Effect<DeviceInfo, DriverError>;
   readonly setGeolocation?: (point: Geolocation) => Effect.Effect<void, DriverError>;
   readonly setSystemTime?: (time: Date | number | string) => Effect.Effect<void, DriverError>;
@@ -676,6 +683,11 @@ export function withBufferedDriverLogs(driver: RawDriverService): RawDriverServi
       logs,
       "takeFullPageScreenshot",
       driver.takeFullPageScreenshot,
+    ),
+    takeClippedScreenshot: wrapOptionalMethod(
+      logs,
+      "takeClippedScreenshot",
+      driver.takeClippedScreenshot,
     ),
     getDeviceInfo: wrapLoggedMethod(logs, "getDeviceInfo", driver.getDeviceInfo),
     setGeolocation: wrapOptionalMethod(logs, "setGeolocation", driver.setGeolocation),

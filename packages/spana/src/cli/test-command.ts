@@ -125,6 +125,8 @@ export interface TestCommandOptions {
   headed?: boolean;
   /** Enable Playwright-style interactive `trace.json` + `trace-viewer.html` generation. */
   trace?: boolean;
+  /** Enable built-in browser web-app performance profiling (`--profile`). */
+  profile?: boolean;
   /** Named projects to run (expands transitive `dependencies`). */
   projects?: string[];
   /** Dry-run: list matching flows without launching browsers/devices. */
@@ -820,10 +822,49 @@ async function resolveExecutionContext(
     }
   }
 
+  if (opts.profile) {
+    config = {
+      ...config,
+      profiling: {
+        ...config.profiling,
+        enabled: true,
+      },
+    };
+  }
+
   return {
     ok: true,
     context: { config, configPath: loadedConfigPath, configDir, executionMode, resolveFromConfig },
   };
+}
+
+async function finalizeWebPerfProfile(
+  results: Array<import("../report/types.js").FlowResult>,
+  config: ProvConfig,
+  outputDir: string,
+): Promise<{ budgetFailed: boolean }> {
+  if (!config.profiling?.enabled && !config.execution?.web?.profiling) {
+    return { budgetFailed: false };
+  }
+  const snapshots = results
+    .map((r) => r.webPerf)
+    .filter((s): s is NonNullable<import("../report/types.js").FlowResult["webPerf"]> =>
+      Boolean(s),
+    );
+  if (snapshots.length === 0) return { budgetFailed: false };
+
+  const { analyzeWebPerfSnapshots, formatWebPerfConsoleSummary } =
+    await import("../diagnostics/web-perf.js");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+
+  const report = analyzeWebPerfSnapshots(snapshots, config.profiling?.budgets);
+  const reportPath = config.profiling?.outputPath
+    ? resolve(config.profiling.outputPath)
+    : resolve(outputDir, "perf-report.json");
+  await mkdir(dirname(reportPath), { recursive: true });
+  await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf-8");
+  console.log(formatWebPerfConsoleSummary(report, reportPath));
+  return { budgetFailed: Boolean(config.profiling?.failOnBudget && !report.totals.passed) };
 }
 
 async function resolveTargetDevice(
@@ -977,12 +1018,21 @@ async function discoverAndFilterFlows(
     await loadStepFiles(stepPaths);
   }
 
-  // Load and filter flows (supports both .flow.ts and .feature)
+  // Load and filter flows concurrently (preserving deterministic discovery order)
   const loadedFlows: LoadedFlowSource[] = [];
-  for (const sourcePath of flowPaths) {
-    const loaded = await loadTestSource(sourcePath);
-    for (const flow of loaded) {
-      loadedFlows.push({ sourcePath, flow });
+  const IMPORT_CONCURRENCY = 16;
+  for (let i = 0; i < flowPaths.length; i += IMPORT_CONCURRENCY) {
+    const batch = flowPaths.slice(i, i + IMPORT_CONCURRENCY);
+    const batchLoaded = await Promise.all(
+      batch.map(async (sourcePath) => ({
+        sourcePath,
+        flows: await loadTestSource(sourcePath),
+      })),
+    );
+    for (const { sourcePath, flows } of batchLoaded) {
+      for (const flow of flows) {
+        loadedFlows.push({ sourcePath, flow });
+      }
     }
   }
 
@@ -2217,8 +2267,13 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         });
       }
       await writeWorkerProcessReport(allProjectResults);
+      const projPerf = await finalizeWebPerfProfile(
+        allProjectResults,
+        config,
+        resolveFromConfig(config.artifacts?.outputDir ?? ".spana"),
+      );
       return {
-        success: allPassed,
+        success: allPassed && !projPerf.budgetFailed,
         watchRoots: collectWatchRoots(resolveFromConfig(config.flowDir ?? "./flows"), configPath),
         summary: projSummary,
       };
@@ -2930,6 +2985,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     }
 
     await writeWorkerProcessReport(redactedResults);
+    const webPerfOutcome = await finalizeWebPerfProfile(redactedResults, config, outputDir);
 
     // Write last run state for --last-failed support
     const sourcePathsByFlowName = new Map(
@@ -2980,10 +3036,11 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       await reportToCloudProvider(runtimes, appiumUrl, result, platforms);
     }
 
+    const overallSuccess = result.failed === 0 && !webPerfOutcome.budgetFailed;
     return {
-      success: result.failed === 0,
+      success: overallSuccess,
       watchRoots,
-      summary: summarizeTestResults(redactedResults, result.totalDurationMs, result.failed === 0),
+      summary: summarizeTestResults(redactedResults, result.totalDurationMs, overallSuccess),
     };
   } finally {
     // 7. Cleanup — always runs in parallel even if orchestration/reporting fails

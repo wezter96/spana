@@ -349,6 +349,26 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
       properties: {},
     },
   },
+  {
+    name: "spana_perf_report",
+    description:
+      "Read a `spana test --profile` report (default `.spana/perf-report.json`) and return ranked web-app performance issues plus a prioritized fix brief with exact element/script/asset evidence.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reportPath: {
+          type: "string",
+          description: "Path to perf-report.json (defaults to .spana/perf-report.json)",
+        },
+        format: {
+          type: "string",
+          enum: ["json", "brief"],
+          description:
+            "Return structured JSON issues (`json`) or Markdown fix brief (`brief`, default).",
+        },
+      },
+    },
+  },
 ];
 
 /** Sent in `initialize`: each model request costs seconds, so tell the agent how to need fewer of them. */
@@ -745,6 +765,29 @@ export class SpanaMcpServer {
             buildPerformanceProfileScript(),
           );
           return this.jsonResult(profile);
+        }
+
+        case "spana_perf_report": {
+          const { readFile } = await import("node:fs/promises");
+          const { resolve } = await import("node:path");
+          const { formatWebPerfFixBrief } = await import("../diagnostics/web-perf.js");
+          const relPath =
+            typeof args["reportPath"] === "string" && args["reportPath"].trim()
+              ? args["reportPath"]
+              : ".spana/perf-report.json";
+          const absPath = resolve(process.cwd(), relPath);
+          const raw = await readFile(absPath, "utf-8");
+          const report = JSON.parse(raw) as import("../diagnostics/web-perf.js").WebPerfReport;
+          if (args["format"] === "json") {
+            return this.jsonResult({
+              totals: report.totals,
+              routes: report.routes,
+              issues: report.issues,
+            });
+          }
+          return {
+            content: [{ type: "text", text: formatWebPerfFixBrief(report) }],
+          };
         }
 
         default:

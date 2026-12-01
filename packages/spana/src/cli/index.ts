@@ -40,6 +40,9 @@ function printTestHelp(): void {
   console.log("  --browser <name>           chromium|firefox|webkit");
   console.log("  --headed                   Run web browser visibly");
   console.log("  --trace                    Record interactive trace bundle");
+  console.log(
+    "  --profile                  Profile web app performance (Web Vitals, LoAF, slow APIs) and write perf-report.json",
+  );
   console.log("  --quiet, -q                Only print failures and final summary");
   console.log("  --verbose                  Dump full failure diagnostics");
   console.log("  --watch                    Re-run on file changes");
@@ -90,6 +93,7 @@ if (command === "test") {
   let recordImpact = false;
   let headed = false;
   let trace = false;
+  let profile = false;
   let projects: string[] | undefined;
 
   for (let i = 1; i < args.length; i++) {
@@ -190,6 +194,8 @@ if (command === "test") {
       headed = true;
     } else if (arg === "--trace") {
       trace = true;
+    } else if (arg === "--profile") {
+      profile = true;
     } else if (arg === "--project" && args[i + 1]) {
       projects = [...(projects ?? []), ...args[++i]!.split(",")];
     } else if (!arg.startsWith("-")) {
@@ -239,9 +245,48 @@ if (command === "test") {
     recordImpact,
     headed,
     trace,
+    profile,
     projects,
   });
   process.exit(success ? 0 : 1);
+} else if (command === "perf") {
+  const sub = args[1] ?? "report";
+  let reportPath = ".spana/perf-report.json";
+  let asJson = false;
+  for (let i = 2; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--json") asJson = true;
+    else if (!a.startsWith("-")) reportPath = a;
+  }
+  const { readFile } = await import("node:fs/promises");
+  const { resolve } = await import("node:path");
+  const { formatWebPerfConsoleSummary, formatWebPerfFixBrief } =
+    await import("../diagnostics/web-perf.js");
+  const absPath = resolve(reportPath);
+  let raw: string;
+  try {
+    raw = await readFile(absPath, "utf-8");
+  } catch {
+    console.error(
+      `No performance report found at ${absPath}.\nRun \`npx spana test --profile\` first to generate one.`,
+    );
+    process.exit(1);
+  }
+  const report = JSON.parse(raw) as import("../diagnostics/web-perf.js").WebPerfReport;
+  if (sub === "fix") {
+    if (asJson) {
+      console.log(JSON.stringify({ totals: report.totals, issues: report.issues }, null, 2));
+    } else {
+      console.log(formatWebPerfFixBrief(report));
+    }
+  } else {
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(formatWebPerfConsoleSummary(report, absPath));
+    }
+  }
+  process.exit(0);
 } else if (command === "list") {
   if (args.includes("--help") || args.includes("-h")) {
     console.log(

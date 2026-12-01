@@ -216,6 +216,8 @@ export interface WebExecutionConfig {
   waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
   /** Collapse CSS transitions & animations to 0.001ms for faster deterministic runs. */
   instantAnimations?: boolean;
+  /** Inject lightweight Web PerformanceObserver collector for `--profile` mode. */
+  profiling?: boolean;
   /** Abort heavy asset requests ("image" | "font" | "media" | "stylesheet") during web runs. */
   blockResources?: WebResourceBlockType[];
   /**
@@ -589,6 +591,22 @@ export interface ProvConfig {
   projects?: ProjectConfig[];
   /** Optional LLM provider configuration for `agent.act()` / `agent.verify()` / `agent.extract()` and `spana explore`. */
   agent?: Omit<AgentProviderConfig, "fetchFn">;
+  /** Built-in browser web-app performance profiling (`spana test --profile`). */
+  profiling?: {
+    enabled?: boolean;
+    failOnBudget?: boolean;
+    outputPath?: string;
+    budgets?: {
+      lcpMs?: number;
+      inpMs?: number;
+      cls?: number;
+      ttfbMs?: number;
+      longTaskTotalMs?: number;
+      domNodeCount?: number;
+      maxAssetBytes?: number;
+      slowApiMs?: number;
+    };
+  };
 }
 
 const platformSchema = z.enum(["web", "android", "ios", "electron", "electrobun"]);
@@ -778,6 +796,7 @@ const webExecutionConfigSchema = z
     headless: z.boolean().optional(),
     waitUntil: z.enum(["domcontentloaded", "load", "networkidle", "commit"]).optional(),
     instantAnimations: z.boolean().optional(),
+    profiling: z.boolean().optional(),
     blockResources: z.array(z.enum(["image", "font", "media", "stylesheet"])).optional(),
     warmBrowser: z.boolean().optional(),
     warmBrowserScope: z.string().min(1).optional(),
@@ -995,6 +1014,27 @@ const provConfigZodSchema = z
       .object({
         mode: z.enum(["read-write", "strict", "off"]).optional(),
         dir: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+    profiling: z
+      .object({
+        enabled: z.boolean().optional(),
+        failOnBudget: z.boolean().optional(),
+        outputPath: z.string().min(1).optional(),
+        budgets: z
+          .object({
+            lcpMs: z.number().positive().optional(),
+            inpMs: z.number().positive().optional(),
+            cls: z.number().nonnegative().optional(),
+            ttfbMs: z.number().positive().optional(),
+            longTaskTotalMs: z.number().positive().optional(),
+            domNodeCount: z.number().int().positive().optional(),
+            maxAssetBytes: z.number().int().positive().optional(),
+            slowApiMs: z.number().positive().optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),

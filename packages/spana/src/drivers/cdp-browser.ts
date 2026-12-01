@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
+import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -809,6 +810,7 @@ export interface LightweightCdpDriverOptions {
   waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
   /** Collapse CSS transitions & animations to 0.001ms via `Page.addScriptToEvaluateOnNewDocument`. */
   instantAnimations?: boolean;
+  profiling?: boolean;
   /** Abort specified resource types before hitting the network. */
   blockResources?: Array<"image" | "font" | "media" | "stylesheet">;
   /** Automatically attach a CDP WebAuthn virtual authenticator (passkey) to every context. */
@@ -856,6 +858,7 @@ interface CdpTabEntry {
   tabId: string;
   targetId: string;
   sessionId: string;
+  authenticatorId?: string;
 }
 
 interface CdpContextSlot {
@@ -896,9 +899,37 @@ export function urlGlobToRegexSource(glob: string): string {
   return out;
 }
 
+const URL_GLOB_REGEX_CACHE_MAX = 512;
+const urlGlobRegexCache = new Map<string, RegExp>();
+
+function getCachedUrlGlobRegex(pattern: string): RegExp {
+  let re = urlGlobRegexCache.get(pattern);
+  if (!re) {
+    re = new RegExp(urlGlobToRegexSource(pattern));
+    if (urlGlobRegexCache.size >= URL_GLOB_REGEX_CACHE_MAX) {
+      urlGlobRegexCache.clear();
+    }
+    urlGlobRegexCache.set(pattern, re);
+  }
+  return re;
+}
+
+/**
+ * Convert a string route matcher into a sound superset CDP Fetch.RequestPattern urlPattern
+ * so Chromium only pauses requests that could match, instead of pausing every asset on the page.
+ */
+function stringMatcherToCdpUrlPattern(matcher: string): string {
+  // Collapse `**` to `*` (CDP urlPattern treats `*` as matching across `/`) and escape literal `?`.
+  let p = matcher.replaceAll(/\*\*+/g, "*").replaceAll("?", "\\?");
+  const hasSchemePrefix = /^(?:https?:\/\/|file:|data:|blob:|\*)/i.test(p);
+  if (!hasSchemePrefix) p = `*${p}`;
+  if (!p.endsWith("*")) p = `${p}*`;
+  return p;
+}
+
 function matchUrl(matcher: BrowserRouteMatcher, url: string): boolean {
   if (matcher instanceof RegExp) return matcher.test(url);
-  if (matcher.includes("*")) return new RegExp(urlGlobToRegexSource(matcher)).test(url);
+  if (matcher.includes("*")) return getCachedUrlGlobRegex(matcher).test(url);
   return url.includes(matcher);
 }
 
@@ -1240,8 +1271,12 @@ export function makeLightweightCdpDriver(
     const grantPermissionsMerged = async (names: string[], origin?: string) => {
       const ctxId = activeSlot?.browserContextId;
       const key = `${ctxId ?? ""}|${origin ?? ""}`;
+      const existing = grantedPermissions.get(key);
+      if (existing && names.every((n) => existing.has(n))) {
+        return;
+      }
       // Kept only once Chrome accepts it: a rejected name must not break later grants.
-      const granted = new Set([...(grantedPermissions.get(key) ?? []), ...names]);
+      const granted = new Set([...(existing ?? []), ...names]);
       permissionsMutated = true;
       await cdpChannel.sendCommand(
         "Browser.grantPermissions",
@@ -1253,6 +1288,12 @@ export function makeLightweightCdpDriver(
         null,
       );
       grantedPermissions.set(key, granted);
+    };
+    const networkEnabledSessions = new Set<string | null>();
+    const ensureNetworkEnabled = async (sid: string | null = null): Promise<void> => {
+      if (networkEnabledSessions.has(sid)) return;
+      await cdpChannel.sendCommand("Network.enable", {}, sid).catch(() => {});
+      networkEnabledSessions.add(sid);
     };
     let slotHasCustomStorageState = false;
     let isAtBlank = true;
@@ -1293,6 +1334,19 @@ export function makeLightweightCdpDriver(
     let prefetchedSlotPromise: Promise<CdpContextSlot> | undefined;
     let hasRunFirstFlow = false;
     let activeAuthenticatorId: string | undefined;
+    const activateSlotTab = (slot: CdpContextSlot, tab: CdpTabEntry) => {
+      slot.targetId = tab.targetId;
+      slot.sessionId = tab.sessionId;
+      slot.authenticatorId = tab.authenticatorId;
+      activeAuthenticatorId = tab.authenticatorId;
+      cdpChannel.setSessionId(tab.sessionId);
+    };
+    const setSlotAuthenticatorId = (slot: CdpContextSlot, authenticatorId: string | undefined) => {
+      slot.authenticatorId = authenticatorId;
+      const activeTab = slot.tabs.find((t) => t.sessionId === slot.sessionId);
+      if (activeTab) activeTab.authenticatorId = authenticatorId;
+      activeAuthenticatorId = authenticatorId;
+    };
     let dialogHandler: BrowserDialogHandler | null = null;
     const backgroundDisposals: Array<Promise<unknown>> = [];
     const consoleLogs: BrowserConsoleLog[] = [];
@@ -1529,6 +1583,24 @@ export function makeLightweightCdpDriver(
     };
 
     const buildFetchEnableParams = (): Record<string, unknown> => {
+      if (
+        !activeHttpCredentials &&
+        routeRules.length > 0 &&
+        routeRules.every((r) => typeof r.matcher === "string")
+      ) {
+        const seen = new Set<string>();
+        const patterns: Array<{ urlPattern: string }> = [];
+        for (const r of routeRules) {
+          const urlPattern = stringMatcherToCdpUrlPattern(r.matcher as string);
+          if (!seen.has(urlPattern)) {
+            seen.add(urlPattern);
+            patterns.push({ urlPattern });
+          }
+        }
+        if (patterns.length > 0) {
+          return { patterns };
+        }
+      }
       const needsAllSchemes = routeRules.some((r) =>
         typeof r.matcher === "string"
           ? /^(?:file|data|blob):/i.test(r.matcher)
@@ -1548,7 +1620,7 @@ export function makeLightweightCdpDriver(
       conditions: NetworkConditions,
     ) => {
       const resolved = resolveNetworkConditions(conditions);
-      await cdpChannel.sendCommand("Network.enable", {}, sessionId).catch(() => {});
+      await ensureNetworkEnabled(sessionId);
       await cdpChannel
         .sendCommand(
           "Network.emulateNetworkConditions",
@@ -1609,7 +1681,7 @@ export function makeLightweightCdpDriver(
         cdpChannel.sendCommand("Page.enable", {}, sessionId).catch(() => {}),
         cdpChannel.sendCommand("Runtime.enable", {}, sessionId).catch(() => {}),
         // Enable Network in the initial parallel batch (0 extra RTTs) so waitForResponse / app.cdp() never race fast localhost loads.
-        cdpChannel.sendCommand("Network.enable", {}, sessionId).catch(() => {}),
+        ensureNetworkEnabled(sessionId),
         // Emulate focused page on headless Linux so :focus / focus-visible / hover states match desktop Chrome.
         cdpChannel
           .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId)
@@ -1684,6 +1756,15 @@ export function makeLightweightCdpDriver(
           .sendCommand(
             "Page.addScriptToEvaluateOnNewDocument",
             { source: INSTANT_ANIMATIONS_INIT_SCRIPT },
+            sessionId,
+          )
+          .catch(() => {});
+      }
+      if (options.profiling) {
+        await cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: WEB_PERF_INIT_SCRIPT },
             sessionId,
           )
           .catch(() => {});
@@ -1871,7 +1952,14 @@ export function makeLightweightCdpDriver(
         targetId: targetRes.targetId,
         sessionId: attachRes.sessionId,
         authenticatorId,
-        tabs: [{ tabId: firstTabId, targetId: targetRes.targetId, sessionId: attachRes.sessionId }],
+        tabs: [
+          {
+            tabId: firstTabId,
+            targetId: targetRes.targetId,
+            sessionId: attachRes.sessionId,
+            authenticatorId,
+          },
+        ],
       };
     };
 
@@ -2494,9 +2582,7 @@ export function makeLightweightCdpDriver(
           activeSlot.tabs = activeSlot.tabs.filter((t) => t.sessionId !== params.sessionId);
           if (wasActive && activeSlot.tabs.length > 0) {
             const fallback = activeSlot.tabs[0]!;
-            activeSlot.targetId = fallback.targetId;
-            activeSlot.sessionId = fallback.sessionId;
-            cdpChannel.setSessionId(fallback.sessionId);
+            activateSlotTab(activeSlot, fallback);
           } else if (wasActive) {
             slotNeedsHealthCheck = true;
           }
@@ -3658,7 +3744,11 @@ export function makeLightweightCdpDriver(
                       slot.sessionId,
                     );
                   } catch {
-                    // Authenticator or WebAuthn domain was reset — re-attach cleanly
+                    // Authenticator or WebAuthn domain was reset — disable first so no stray
+                    // virtual authenticator can survive alongside the newly attached one.
+                    await cdpChannel
+                      .sendCommand("WebAuthn.disable", {}, slot.sessionId)
+                      .catch(() => {});
                     slot.authenticatorId = await attachVirtualAuthenticatorForSession(
                       slot.sessionId,
                       authOpts,
@@ -3671,7 +3761,7 @@ export function makeLightweightCdpDriver(
                   authOpts,
                 ).catch(() => undefined);
               }
-              activeAuthenticatorId = slot.authenticatorId;
+              setSlotAuthenticatorId(slot, slot.authenticatorId);
             };
 
             const ensureActiveSlotHealthy = async (): Promise<boolean> => {
@@ -3699,9 +3789,7 @@ export function makeLightweightCdpDriver(
                   tab.sessionId !== activeSlot.sessionId &&
                   (await checkSessionAlive(tab.sessionId))
                 ) {
-                  activeSlot.targetId = tab.targetId;
-                  activeSlot.sessionId = tab.sessionId;
-                  cdpChannel.setSessionId(tab.sessionId);
+                  activateSlotTab(activeSlot, tab);
                   return true;
                 }
               }
@@ -3729,11 +3817,14 @@ export function makeLightweightCdpDriver(
                 }
                 const authId = await configureSession(sid, options.storageState, false);
                 const tabId = existing?.tabId ?? `tab-${nextTabSeq++}`;
-                activeSlot.targetId = targetRes.targetId;
-                activeSlot.sessionId = sid;
-                activeSlot.authenticatorId = authId;
-                activeSlot.tabs = [{ tabId, targetId: targetRes.targetId, sessionId: sid }];
-                cdpChannel.setSessionId(sid);
+                const recreatedTab: CdpTabEntry = {
+                  tabId,
+                  targetId: targetRes.targetId,
+                  sessionId: sid,
+                  authenticatorId: authId,
+                };
+                activeSlot.tabs = [recreatedTab];
+                activateSlotTab(activeSlot, recreatedTab);
                 isAtBlank = true;
                 return false;
               } catch {
@@ -3899,9 +3990,7 @@ export function makeLightweightCdpDriver(
                     const primaryTab = activeSlot.tabs[0]!;
                     const extraTabs = activeSlot.tabs.slice(1);
                     activeSlot.tabs = [primaryTab];
-                    activeSlot.targetId = primaryTab.targetId;
-                    activeSlot.sessionId = primaryTab.sessionId;
-                    cdpChannel.setSessionId(primaryTab.sessionId);
+                    activateSlotTab(activeSlot, primaryTab);
                     for (const extra of extraTabs) {
                       preResetOps.push(
                         cdpChannel
@@ -4144,53 +4233,56 @@ export function makeLightweightCdpDriver(
           try: async () => {
             lastMouseX = x;
             lastMouseY = y;
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseMoved",
-              x,
-              y,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x,
-              y,
-              button: "left",
-              buttons: 1,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseReleased",
-              x,
-              y,
-              button: "left",
-              buttons: 0,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x,
-              y,
-              button: "left",
-              buttons: 1,
-              clickCount: 2,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseReleased",
-              x,
-              y,
-              button: "left",
-              buttons: 0,
-              clickCount: 2,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
+            // Pipeline all 5 events on the FIFO-ordered CDP WebSocket (1 RTT instead of 5).
+            await Promise.all([
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x,
+                y,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mousePressed",
+                x,
+                y,
+                button: "left",
+                buttons: 1,
+                clickCount: 1,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseReleased",
+                x,
+                y,
+                button: "left",
+                buttons: 0,
+                clickCount: 1,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mousePressed",
+                x,
+                y,
+                button: "left",
+                buttons: 1,
+                clickCount: 2,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseReleased",
+                x,
+                y,
+                button: "left",
+                buttons: 0,
+                clickCount: 2,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+            ]);
           },
           catch: (e) => new DriverError({ message: `CDP doubleTap failed: ${e}` }),
         }),
@@ -4287,26 +4379,30 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             const delay = opts?.delay ?? 0;
-            for (const ch of Array.from(text)) {
+            const chars = Array.from(text);
+            const dispatchChar = (ch: string): Array<Promise<unknown>> => {
               const cp = ch.codePointAt(0) ?? 0;
               if (cp > 0x7e) {
                 // Non-ASCII characters (e.g. Swedish åäö, accented Latin, CJK, emoji) have no US
                 // virtual keyCode and can be dropped by raw Input.dispatchKeyEvent on Linux Chromium.
                 // Dispatch keyDown + Input.insertText + keyUp (matching Playwright CRKeyboard).
-                await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                  type: "keyDown",
-                  key: ch,
-                  modifiers: 0,
-                });
-                await cdpChannel.sendCommand("Input.insertText", { text: ch });
-                await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                  type: "keyUp",
-                  key: ch,
-                  modifiers: 0,
-                });
-              } else {
-                const desc = parseCdpKeyDescriptor(ch);
-                await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+                return [
+                  cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+                    type: "keyDown",
+                    key: ch,
+                    modifiers: 0,
+                  }),
+                  cdpChannel.sendCommand("Input.insertText", { text: ch }),
+                  cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+                    type: "keyUp",
+                    key: ch,
+                    modifiers: 0,
+                  }),
+                ];
+              }
+              const desc = parseCdpKeyDescriptor(ch);
+              return [
+                cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                   type: "keyDown",
                   key: desc.key,
                   ...(desc.code ? { code: desc.code } : {}),
@@ -4319,8 +4415,8 @@ export function makeLightweightCdpDriver(
                   modifiers: desc.modifiers,
                   text: ch,
                   unmodifiedText: ch,
-                });
-                await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+                }),
+                cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                   type: "keyUp",
                   key: desc.key,
                   ...(desc.code ? { code: desc.code } : {}),
@@ -4331,9 +4427,19 @@ export function makeLightweightCdpDriver(
                       }
                     : {}),
                   modifiers: desc.modifiers,
-                });
+                }),
+              ];
+            };
+            if (delay <= 0) {
+              // Pipeline all key events in FIFO order over the CDP WebSocket (~1 RTT total).
+              const pending: Array<Promise<unknown>> = [];
+              for (const ch of chars) {
+                pending.push(...dispatchChar(ch));
               }
-              if (delay > 0) {
+              await Promise.all(pending);
+            } else {
+              for (const ch of chars) {
+                await Promise.all(dispatchChar(ch));
                 await new Promise((r) => setTimeout(r, delay));
               }
             }
@@ -4838,6 +4944,30 @@ export function makeLightweightCdpDriver(
             throw lastErr;
           },
           catch: (e) => new DriverError({ message: `CDP fullPage screenshot failed: ${e}` }),
+        }),
+
+      takeClippedScreenshot: (clip) =>
+        Effect.tryPromise({
+          try: async () => {
+            const scroll = await cdpChannel
+              .evaluate<{ x: number; y: number }>(
+                "({ x: window.scrollX || 0, y: window.scrollY || 0 })",
+              )
+              .catch(() => ({ x: 0, y: 0 }));
+            const res = (await cdpChannel.sendCommand("Page.captureScreenshot", {
+              format: "png",
+              fromSurface: true,
+              clip: {
+                x: Math.max(0, clip.x + scroll.x),
+                y: Math.max(0, clip.y + scroll.y),
+                width: Math.max(1, clip.width),
+                height: Math.max(1, clip.height),
+                scale: clip.scale ?? currentDeviceScaleFactor,
+              },
+            })) as { data?: string };
+            return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
+          },
+          catch: (e) => new DriverError({ message: `CDP clipped screenshot failed: ${e}` }),
         }),
 
       setGeolocation: (point) =>
@@ -5376,12 +5506,10 @@ export function makeLightweightCdpDriver(
             const initialSessions = slotSessions();
             if (initialSessions && initialSessions.size > 0) {
               await Promise.all(
-                Array.from(initialSessions).map((sid) =>
-                  cdpChannel.sendCommand("Network.enable", {}, sid).catch(() => {}),
-                ),
+                Array.from(initialSessions).map((sid) => ensureNetworkEnabled(sid)),
               );
             } else {
-              await cdpChannel.sendCommand("Network.enable").catch(() => {});
+              await ensureNetworkEnabled(null);
             }
             const requestMethods = new Map<string, string>();
             return await new Promise<BrowserResponseInfo>((resolve, reject) => {
@@ -5486,7 +5614,7 @@ export function makeLightweightCdpDriver(
           ? activeSlot.tabs.map((t) => t.sessionId)
           : [null as string | null];
         for (const sid of sessions) {
-          void cdpChannel.sendCommand("Network.enable", {}, sid).catch(ignoreBestEffortFailure);
+          void ensureNetworkEnabled(sid).catch(ignoreBestEffortFailure);
         }
         return () => {
           requestListeners.delete(listener);
@@ -5500,11 +5628,7 @@ export function makeLightweightCdpDriver(
             const sessions = activeSlot
               ? activeSlot.tabs.map((t) => t.sessionId)
               : [null as string | null];
-            await Promise.all(
-              sessions.map((sid) =>
-                cdpChannel.sendCommand("Network.enable", {}, sid).catch(() => {}),
-              ),
-            );
+            await Promise.all(sessions.map((sid) => ensureNetworkEnabled(sid)));
             return await new Promise<BrowserRequestInfo>((resolve, reject) => {
               let settled = false;
               const cleanup = () => {
@@ -5638,12 +5762,16 @@ export function makeLightweightCdpDriver(
       enableVirtualAuthenticator: (opts) =>
         Effect.tryPromise({
           try: async () => {
-            activeAuthenticatorId = await attachVirtualAuthenticatorForSession(
+            const authId = await attachVirtualAuthenticatorForSession(
               activeSlot?.sessionId ?? null,
               opts,
             );
-            if (activeSlot) activeSlot.authenticatorId = activeAuthenticatorId;
-            return activeAuthenticatorId;
+            if (activeSlot) {
+              setSlotAuthenticatorId(activeSlot, authId);
+            } else {
+              activeAuthenticatorId = authId;
+            }
+            return authId;
           },
           catch: (e) => new DriverError({ message: `CDP enableVirtualAuthenticator failed: ${e}` }),
         }),
@@ -5657,8 +5785,15 @@ export function makeLightweightCdpDriver(
               authenticatorId: id,
             });
             if (id === activeAuthenticatorId) activeAuthenticatorId = undefined;
-            if (activeSlot && activeSlot.authenticatorId === id) {
-              activeSlot.authenticatorId = undefined;
+            if (activeSlot) {
+              if (activeSlot.authenticatorId === id) {
+                activeSlot.authenticatorId = undefined;
+              }
+              for (const tab of activeSlot.tabs) {
+                if (tab.authenticatorId === id) {
+                  tab.authenticatorId = undefined;
+                }
+              }
             }
           },
           catch: (e) => new DriverError({ message: `CDP removeVirtualAuthenticator failed: ${e}` }),
@@ -5683,7 +5818,11 @@ export function makeLightweightCdpDriver(
             let id = authenticatorId ?? activeAuthenticatorId;
             if (!id) {
               id = await attachVirtualAuthenticatorForSession(activeSlot?.sessionId ?? null);
-              activeAuthenticatorId = id;
+              if (activeSlot) {
+                setSlotAuthenticatorId(activeSlot, id);
+              } else {
+                activeAuthenticatorId = id;
+              }
             }
             await cdpChannel.sendCommand("WebAuthn.addCredential", {
               authenticatorId: id,
@@ -5895,7 +6034,7 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             // Move real pointer to source first so hover-revealed drag handles stay mounted,
-            // then check for HTML5 Drag and Drop (`draggable="true"`).
+            // then check + start HTML5 Drag and Drop (`draggable="true"`) in a single evaluate.
             await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
               type: "mouseMoved",
               x: fromX,
@@ -5903,16 +6042,8 @@ export function makeLightweightCdpDriver(
               modifiers: heldModifiers,
               pointerType: "mouse",
             });
-            const hasDraggableSource = await cdpChannel
+            const startedHtml5Drag = await cdpChannel
               .evaluate<boolean>(
-                `((fx, fy) => {
-                  const hit = document.elementFromPoint(fx, fy);
-                  return Boolean(hit && hit.closest && hit.closest('[draggable="true"]'));
-                })(${fromX}, ${fromY})`,
-              )
-              .catch(() => false);
-            if (hasDraggableSource) {
-              await cdpChannel.evaluate(
                 `((fx, fy) => {
                   const hit = document.elementFromPoint(fx, fy);
                   const src = hit && hit.closest ? hit.closest('[draggable="true"]') : null;
@@ -5922,7 +6053,9 @@ export function makeLightweightCdpDriver(
                   src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, clientX: fx, clientY: fy, dataTransfer: dt }));
                   return true;
                 })(${fromX}, ${fromY})`,
-              );
+              )
+              .catch(() => false);
+            if (startedHtml5Drag) {
               await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
                 type: "mouseMoved",
                 x: toX,
@@ -5932,7 +6065,7 @@ export function makeLightweightCdpDriver(
               });
               await cdpChannel.evaluate(
                 `(async (tx, ty) => {
-                  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  await new Promise((r) => requestAnimationFrame(r));
                   const st = window.__spanaDragState;
                   delete window.__spanaDragState;
                   if (!st) return false;
@@ -5949,38 +6082,46 @@ export function makeLightweightCdpDriver(
               return;
             }
             const totalSteps = Math.max(1, Math.round(steps));
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x: fromX,
-              y: fromY,
-              button: "left",
-              buttons: 1,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
-            for (let i = 1; i <= totalSteps; i++) {
-              const t = i / totalSteps;
-              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x: fromX + (toX - fromX) * t,
-                y: fromY + (toY - fromY) * t,
+            // Pipeline press + intermediate moves + release in FIFO order over CDP (~1 RTT instead of ~12 frames).
+            const dragEvents: Array<Promise<unknown>> = [
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mousePressed",
+                x: fromX,
+                y: fromY,
                 button: "left",
                 buttons: 1,
+                clickCount: 1,
                 modifiers: heldModifiers,
                 pointerType: "mouse",
-              });
+              }),
+            ];
+            for (let i = 1; i <= totalSteps; i++) {
+              const t = i / totalSteps;
+              dragEvents.push(
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mouseMoved",
+                  x: fromX + (toX - fromX) * t,
+                  y: fromY + (toY - fromY) * t,
+                  button: "left",
+                  buttons: 1,
+                  modifiers: heldModifiers,
+                  pointerType: "mouse",
+                }),
+              );
             }
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseReleased",
-              x: toX,
-              y: toY,
-              button: "left",
-              buttons: 0,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
+            dragEvents.push(
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseReleased",
+                x: toX,
+                y: toY,
+                button: "left",
+                buttons: 0,
+                clickCount: 1,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+            );
+            await Promise.all(dragEvents);
             lastMouseX = toX;
             lastMouseY = toY;
           },
@@ -6307,17 +6448,21 @@ export function makeLightweightCdpDriver(
               )) as { sessionId: string };
               sessionId = attachRes.sessionId;
             }
-            await configureSession(sessionId, options.storageState, true);
+            const authenticatorId = await configureSession(sessionId, options.storageState, true);
             const existingAfter = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
             const tabId = existingAfter?.tabId ?? `tab-${nextTabSeq++}`;
+            const tabEntry: CdpTabEntry = {
+              tabId,
+              targetId: targetRes.targetId,
+              sessionId,
+              authenticatorId,
+            };
             // Deduplicate by targetId so closeTab() never picks a duplicate entry for the closing target
             activeSlot.tabs = [
               ...activeSlot.tabs.filter((t) => t.targetId !== targetRes.targetId),
-              { tabId, targetId: targetRes.targetId, sessionId },
+              tabEntry,
             ];
-            activeSlot.targetId = targetRes.targetId;
-            activeSlot.sessionId = sessionId;
-            cdpChannel.setSessionId(sessionId);
+            activateSlotTab(activeSlot, tabEntry);
             return tabId;
           },
           catch: (e) => new DriverError({ message: `CDP newTab failed: ${e}` }),
@@ -6330,9 +6475,7 @@ export function makeLightweightCdpDriver(
               throw new Error(`Tab index ${index} is out of range.`);
             }
             const target = activeSlot.tabs[index]!;
-            activeSlot.targetId = target.targetId;
-            activeSlot.sessionId = target.sessionId;
-            cdpChannel.setSessionId(target.sessionId);
+            activateSlotTab(activeSlot, target);
             await cdpChannel
               .sendCommand("Target.activateTarget", { targetId: target.targetId }, null)
               .catch(() => {});
@@ -6370,20 +6513,23 @@ export function makeLightweightCdpDriver(
                 { targetId: targetRes.targetId, flatten: true },
                 null,
               )) as { sessionId: string };
-              await configureSession(attachRes.sessionId, options.storageState, true);
+              const authenticatorId = await configureSession(
+                attachRes.sessionId,
+                options.storageState,
+                true,
+              );
               activeSlot.tabs = [
                 {
                   tabId: `tab-${nextTabSeq++}`,
                   targetId: targetRes.targetId,
                   sessionId: attachRes.sessionId,
+                  authenticatorId,
                 },
               ];
             }
             const fallback =
               activeSlot.tabs[Math.max(0, Math.min(idx - 1, activeSlot.tabs.length - 1))]!;
-            activeSlot.targetId = fallback.targetId;
-            activeSlot.sessionId = fallback.sessionId;
-            cdpChannel.setSessionId(fallback.sessionId);
+            activateSlotTab(activeSlot, fallback);
             await cdpChannel
               .sendCommand("Target.closeTarget", { targetId: closing.targetId }, null)
               .catch(() => {});

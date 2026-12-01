@@ -1095,6 +1095,15 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     var trimmedNeedle = normWs(rawNeedleStr);
     var lowerNeedle = trimmedNeedle.toLowerCase();
     if (!isRegex && !trimmedNeedle) return;
+    // Unanchored regexes can prune subtrees whose aggregate textContent doesn't match at all.
+    var pruneRegex = null;
+    if (isRegex && needle.__spanaRegex.indexOf("^") === -1 && needle.__spanaRegex.indexOf("$") === -1) {
+      try {
+        pruneRegex = new RegExp(needle.__spanaRegex, (needle.__spanaFlags || "").replace(/g/g, ""));
+      } catch (e) {
+        pruneRegex = null;
+      }
+    }
 
     var skipTags = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, TITLE: 1 };
 
@@ -1116,14 +1125,18 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       var tag = node.tagName ? node.tagName.toUpperCase() : "";
       if (skipTags[tag] || tag === "INPUT") return false;
 
-      var normText = normWs(node.textContent || "");
+      var rawText = node.textContent;
+      if (!rawText) return false;
+      var normText = normWs(rawText);
+      if (!normText) return false;
       if (!isRegex) {
-        if (!normText) return false;
         if (exact) {
           if (normText.indexOf(trimmedNeedle) === -1) return false;
         } else {
           if (normText.toLowerCase().indexOf(lowerNeedle) === -1) return false;
         }
+      } else if (pruneRegex && !pruneRegex.test(normText)) {
+        return false;
       }
 
       var childMatched = false;
@@ -1187,9 +1200,54 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (typeof sel.disabled === "boolean" && !isElementEnabled(el) !== sel.disabled) return false;
     return true;
   }
+  var ROLE_CSS_PREFILTER = {
+    button: 'button, input[type="button"], input[type="submit"], input[type="reset"], input[type="image"], summary, [role]',
+    link: 'a[href], area[href], [role]',
+    textbox: 'input, textarea, [contenteditable], [role]',
+    searchbox: 'input[type="search"], [role]',
+    checkbox: 'input[type="checkbox"], [role]',
+    radio: 'input[type="radio"], [role]',
+    combobox: 'select, input[list], [role]',
+    listbox: 'select, [role]',
+    option: 'option, [role]',
+    heading: 'h1, h2, h3, h4, h5, h6, [role]',
+    img: 'img, [role]',
+    listitem: 'li, [role]',
+    list: 'ul, ol, menu, [role]',
+    navigation: 'nav, [role]',
+    main: 'main, [role]',
+    dialog: 'dialog, [role]',
+    alertdialog: 'dialog, [role]',
+    table: 'table, [role]',
+    row: 'tr, [role]',
+    cell: 'td, [role]',
+    columnheader: 'th, [role]',
+    rowheader: 'th, [role]',
+    tab: '[role]',
+    tabpanel: '[role]',
+    tablist: '[role]',
+    menu: 'menu, [role]',
+    menuitem: '[role]',
+    menuitemcheckbox: '[role]',
+    menuitemradio: '[role]',
+    switch: '[role]',
+    progressbar: 'progress, [role]',
+    meter: 'meter, [role]',
+    status: 'output, [role]',
+    slider: 'input[type="range"], [role]',
+    spinbutton: 'input[type="number"], [role]',
+    form: 'form, [role]',
+    article: 'article, [role]',
+    region: 'section, [role]',
+    banner: 'header, [role]',
+    contentinfo: 'footer, [role]',
+    complementary: 'aside, [role]',
+    separator: 'hr, [role]',
+  };
   function findRoleInRoot(root, roleLower, nameSpec, exact, ctx, pushHit, includeHidden, level, pressed, stateSel) {
     if (!root || !root.querySelectorAll) return;
-    var candidates = root.querySelectorAll("*");
+    var preSelector = ROLE_CSS_PREFILTER[roleLower] || "*";
+    var candidates = root.querySelectorAll(preSelector);
     for (var i = 0; i < candidates.length; i++) {
       var el = candidates[i];
       if (getImplicitRole(el) !== roleLower) continue;

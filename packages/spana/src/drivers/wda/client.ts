@@ -255,10 +255,9 @@ export class WDAClient {
         ],
       },
     ];
-    // Two taps with delay. Uses W3C Actions (XCSynthesizedEventRecord)
-    // for each tap independently, with quiescence wait between them.
+    // Two taps within iOS's ~300 ms double-tap window (50 ms avoids the old 200 ms fixed stall).
     await this.request("POST", this.sessionPath("/actions"), { actions: singleTap });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 50));
     await this.request("POST", this.sessionPath("/actions"), { actions: singleTap });
   }
 

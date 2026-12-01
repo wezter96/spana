@@ -32,7 +32,7 @@ export default defineConfig({
   },
   format: ["esm"],
   dts: false,
-  sourcemap: true,
+  sourcemap: Boolean(process.env.SPANA_SOURCEMAP),
   clean: true,
   splitting: true,
   shims: true,

@@ -1,4 +1,5 @@
 import type { FlowTimings } from "../core/flow-timing.js";
+import type { WebPerfSnapshot } from "../diagnostics/web-perf.js";
 import type { Platform } from "../schemas/selector.js";
 import type { TimeSinkReport } from "./time-sinks.js";
 
@@ -126,6 +127,8 @@ export interface FlowResult {
    * flow body's time outside those calls.
    */
   timings?: FlowTimings;
+  /** Web-app performance snapshot captured when `--profile` / `profiling.enabled` is active. */
+  webPerf?: WebPerfSnapshot;
 }
 
 /** Aggregate summary of a complete test run across all platforms. */

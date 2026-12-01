@@ -1372,18 +1372,54 @@ export function createCoordinator<T extends string = string, R extends string = 
             () => import("../core/screenshot-compare.js"),
           );
 
-          // 1. Take screenshot (optionally full-page when supported by driver)
-          const raw =
-            options.fullPage && driver.takeFullPageScreenshot
-              ? yield* driver.takeFullPageScreenshot()
-              : yield* driver.takeScreenshot();
+          // 1. Resolve target element first when taking an element screenshot so CDP can clip compositor-side
+          let targetElement: Element | undefined;
+          if (selector !== undefined) {
+            targetElement = yield* waitForElement(
+              driver,
+              selector,
+              parse,
+              { ...defaults, platform: config.platform },
+              cache,
+            );
+          }
+
+          // 2. Take screenshot (clipped compositor-side for element shots when supported)
+          let screenshotBuf: Buffer;
+          let cropOriginX = 0;
+          let cropOriginY = 0;
+          const canDirectClip =
+            targetElement !== undefined &&
+            !options.fullPage &&
+            targetElement.bounds.width > 0 &&
+            targetElement.bounds.height > 0 &&
+            typeof driver.takeClippedScreenshot === "function";
+
+          if (canDirectClip && targetElement) {
+            cropOriginX = targetElement.bounds.x;
+            cropOriginY = targetElement.bounds.y;
+            const clipped = yield* driver.takeClippedScreenshot!(targetElement.bounds);
+            screenshotBuf = Buffer.from(clipped);
+          } else {
+            const raw =
+              options.fullPage && driver.takeFullPageScreenshot
+                ? yield* driver.takeFullPageScreenshot()
+                : yield* driver.takeScreenshot();
+            if (targetElement !== undefined) {
+              cropOriginX = targetElement.bounds.x;
+              cropOriginY = targetElement.bounds.y;
+              screenshotBuf = yield* Effect.promise(() =>
+                cropToElement(raw, targetElement!.bounds),
+              );
+            } else {
+              screenshotBuf = Buffer.from(raw);
+            }
+          }
 
           // Resolve mask selectors to pixel bounds if provided (3.2)
           const resolvedMasks: Array<{ x: number; y: number; width: number; height: number }> = [
             ...(options.mask ?? []),
           ];
-          let cropOriginX = 0;
-          let cropOriginY = 0;
           if (options.maskSelectors && options.maskSelectors.length > 0) {
             // A full-page shot starts at the document origin, element rects at the viewport's.
             const scroll =
@@ -1400,23 +1436,6 @@ export function createCoordinator<T extends string = string, R extends string = 
                 resolvedMasks.push({ ...bounds, x: bounds.x + scroll.x, y: bounds.y + scroll.y });
               }
             }
-          }
-
-          // 2. Optionally crop to element bounds
-          let screenshotBuf: Buffer;
-          if (selector !== undefined) {
-            const element = yield* waitForElement(
-              driver,
-              selector,
-              parse,
-              { ...defaults, platform: config.platform },
-              cache,
-            );
-            cropOriginX = element.bounds.x;
-            cropOriginY = element.bounds.y;
-            screenshotBuf = yield* Effect.promise(() => cropToElement(raw, element.bounds));
-          } else {
-            screenshotBuf = Buffer.from(raw);
           }
 
           // Adjust mask coordinates relative to cropped element origin
@@ -2038,6 +2057,11 @@ export function createCoordinator<T extends string = string, R extends string = 
                     "typeof window !== 'undefined' && window.location ? window.location.href : ''",
                   )
                   .pipe(Effect.catch(() => Effect.succeed("")));
+
+          // Fast path: non-negated waitForURL can resolve in 0 CDP RTTs if a committed navigation URL already matches.
+          if (!negate && checkRecentNavUrls()) {
+            return;
+          }
 
           // Immediate check before invoking reactive DOM wait (catches rapid redirect & current URL)
           const initialUrl = yield* readCurrentUrl();

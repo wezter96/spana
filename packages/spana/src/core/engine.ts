@@ -98,6 +98,8 @@ export interface TestResult {
   annotations?: Array<{ type: string; description?: string }>;
   /** Where the flow's time went: setup, body, artifacts, every app/expect call (1.33). */
   timings?: FlowTimings;
+  /** Web-app performance snapshot captured when `--profile` / `profiling.enabled` is active. */
+  webPerf?: import("../diagnostics/web-perf.js").WebPerfSnapshot;
 }
 
 export interface EngineConfig {
@@ -105,6 +107,8 @@ export interface EngineConfig {
   platform: Platform;
   coordinatorConfig: CoordinatorConfig;
   autoLaunch?: boolean;
+  /** Capture a WebPerfSnapshot at the end of web flows (`spana test --profile`). */
+  profiling?: boolean;
   flowTimeout?: number;
   /** Default timeout for `expect(fn).toPass()` / `expect.poll()`. Defaults to remaining flow timeout. */
   toPassTimeout?: number;
@@ -834,6 +838,26 @@ export async function executeFlow(
       console.warn(
         `afterEach hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,
       );
+    }
+  }
+
+  if (config.profiling && platform === "web") {
+    try {
+      const { WEB_PERF_SNAPSHOT_EXPR } = await import("../diagnostics/web-perf.js");
+      const snap = await app
+        .evaluate<import("../diagnostics/web-perf.js").WebPerfSnapshot | null>(
+          WEB_PERF_SNAPSHOT_EXPR,
+        )
+        .catch(() => null);
+      if (snap && snap.url && snap.url !== "about:blank") {
+        result.webPerf = {
+          ...snap,
+          flowName: flow.name,
+          ...(flow.sourcePath ? { flowFile: flow.sourcePath } : {}),
+        };
+      }
+    } catch {
+      // Best-effort: profiling must never break a passing flow.
     }
   }
 

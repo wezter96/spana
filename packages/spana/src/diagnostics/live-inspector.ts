@@ -337,6 +337,25 @@ export interface PerformanceProfileReport {
  */
 export function buildPerformanceProfileScript(): string {
   return `(() => {
+    if (typeof window !== "undefined" && typeof window.__spanaPerfSnapshot === "function") {
+      const s = window.__spanaPerfSnapshot();
+      return {
+        url: s.url,
+        timestamp: s.timestamp,
+        ...(s.navigation ? { navigation: s.navigation } : {}),
+        vitals: {
+          ...(s.vitals.fcpMs !== undefined ? { fcpMs: s.vitals.fcpMs } : {}),
+          ...(s.vitals.lcpMs !== undefined ? { lcpMs: s.vitals.lcpMs } : {}),
+          cls: s.vitals.cls,
+        },
+        longTaskCount: s.longTaskCount,
+        longTaskTotalMs: s.longTaskTotalMs,
+        resourceCount: s.resourceCount,
+        slowestResources: s.slowestResources,
+        ...(s.jsHeap ? { jsHeap: s.jsHeap } : {}),
+        domNodeCount: s.domNodeCount,
+      };
+    }
     const perf = window.performance;
     const navEntries = perf && perf.getEntriesByType ? perf.getEntriesByType("navigation") : [];
     const nav = navEntries && navEntries[0];

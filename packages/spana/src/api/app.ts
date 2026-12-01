@@ -2592,6 +2592,14 @@ export function createPromiseApp<T extends string = string, R extends string = s
           bounds = el.bounds;
         }
         const capture = async (): Promise<Uint8Array> => {
+          if (
+            bounds &&
+            bounds.width > 0 &&
+            bounds.height > 0 &&
+            typeof driver.takeClippedScreenshot === "function"
+          ) {
+            return await run(driver.takeClippedScreenshot(bounds));
+          }
           const full = await run(driver.takeScreenshot());
           if (bounds && bounds.width > 0 && bounds.height > 0 && full.byteLength > 0) {
             return await cropToElement(full, bounds);

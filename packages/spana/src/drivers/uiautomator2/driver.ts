@@ -372,7 +372,17 @@ export function createUiAutomator2Driver(
         Effect.tryPromise({
           try: async () => {
             adbOpenLink(serial, url, packageName);
-            await new Promise((resolve) => setTimeout(resolve, 1000));
+            // Poll briefly for the target package to foreground instead of sleeping a fixed 1000 ms.
+            const deadline = Date.now() + 1000;
+            while (Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 40));
+              try {
+                const src = await client.getSource();
+                if (!packageName || src.includes(`package="${packageName}"`)) break;
+              } catch {
+                // Keep polling until the intent finishes settling.
+              }
+            }
           },
           catch: (e) => new DriverError({ message: `Open link failed: ${e}` }),
         }),

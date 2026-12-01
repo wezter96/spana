@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
+import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -11,15 +12,16 @@ import {
   buildDomFillScript,
   buildDomFrameEvaluateScript,
   buildDomQueryScript,
-  buildDomScrollIntoViewScript,
   buildDomTapScript,
-  buildDomWaitForHiddenScript,
   buildDomWaitForMatchScript,
-  buildDomWaitForSelectorScript,
+  buildInjectedCallScript,
   serializeEvaluateArg,
+  SPANA_INJECTED_RUNTIME_SCRIPT,
+  SPANA_RUNTIME_MISSING_SENTINEL,
   type DomChannel,
   type DomElementMatch,
   type DomWaitForMatchResult,
+  type InjectedRuntimeMethod,
 } from "../channels/dom-channel.js";
 import { allocateFreePort } from "../core/port-allocator.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
@@ -141,6 +143,7 @@ export interface PlaywrightConfig {
   recordHar?: boolean;
   /** Flashwright-inspired: speed up CSS transitions & animations to 0.001ms so actions never stall on transitions. */
   instantAnimations?: boolean;
+  profiling?: boolean;
   /** Flashwright-inspired: abort specified resource types (e.g. ["image", "font", "media"]) before hitting the network. */
   blockResources?: Array<"image" | "font" | "media" | "stylesheet">;
   /** Connect to an already-running warm Chromium CDP endpoint instead of launching a new browser process. */
@@ -1250,8 +1253,15 @@ export function makePlaywrightDriver(
     // Resolves once a new page's resource blocking is in place (before spana navigates it).
     const pageBlockReady = new WeakMap<Page, Promise<void>>();
     const applyContextSpeedOptions = async (ctx: BrowserContext) => {
+      if (typeof ctx.addInitScript === "function") {
+        // Inject Spana's DOM runtime once per document so DOM calls send ~100 B instead of ~85 KB.
+        await ctx.addInitScript(SPANA_INJECTED_RUNTIME_SCRIPT).catch(ignoreBestEffortFailure);
+      }
       if (config.instantAnimations && typeof ctx.addInitScript === "function") {
         await ctx.addInitScript(INSTANT_ANIMATIONS_INIT_SCRIPT);
+      }
+      if (config.profiling && typeof ctx.addInitScript === "function") {
+        await ctx.addInitScript(WEB_PERF_INIT_SCRIPT);
       }
       if (config.readyExpression && typeof ctx.addInitScript === "function") {
         const expr = config.readyExpression;
@@ -1568,11 +1578,33 @@ export function makePlaywrightDriver(
               return (await cf.evaluate(expr)) as T;
             },
             query: async (selector) => {
-              const res = await page.evaluate(buildDomQueryScript(selector));
+              const invokePwDom = async <T>(
+                target: { evaluate: (script: string) => Promise<unknown> },
+                method: InjectedRuntimeMethod,
+                args: unknown[],
+              ): Promise<T> => {
+                const callExpr = buildInjectedCallScript(method, ...args);
+                const res = await target.evaluate(callExpr);
+                if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res as T;
+                await target.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                return (await target.evaluate(callExpr)) as T;
+              };
+              const res = await invokePwDom<DomElementMatch[]>(page, "query", [selector]);
               if (Array.isArray(res) && res.length > 0) return res;
               return queryCrossOriginPlaywrightFrames(selector);
             },
             waitForSelector: async (selector, opts) => {
+              const invokePwDom = async <T>(
+                target: { evaluate: (script: string) => Promise<unknown> },
+                method: InjectedRuntimeMethod,
+                args: unknown[],
+              ): Promise<T> => {
+                const callExpr = buildInjectedCallScript(method, ...args);
+                const res = await target.evaluate(callExpr);
+                if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res as T;
+                await target.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                return (await target.evaluate(callExpr)) as T;
+              };
               if (
                 typeof selector === "object" &&
                 selector !== null &&
@@ -1582,7 +1614,7 @@ export function makePlaywrightDriver(
                 const start = Date.now();
                 const timeoutMs = opts?.timeoutMs ?? 5000;
                 while (Date.now() - start < timeoutMs) {
-                  const res = await page.evaluate(buildDomQueryScript(selector));
+                  const res = await invokePwDom<DomElementMatch[]>(page, "query", [selector]);
                   const hits =
                     Array.isArray(res) && res.length > 0
                       ? (res as DomElementMatch[])
@@ -1594,7 +1626,10 @@ export function makePlaywrightDriver(
                 return [];
               }
               if (!opts?.failFastWhenIdle) {
-                const res = await page.evaluate(buildDomWaitForSelectorScript(selector, opts));
+                const res = await invokePwDom<DomElementMatch[]>(page, "waitForSelector", [
+                  selector,
+                  opts ?? {},
+                ]);
                 return Array.isArray(res) ? res : [];
               }
               // The page reports DOM quiet; an early empty answer stands only once the network
@@ -1603,13 +1638,14 @@ export function makePlaywrightDriver(
               const deadline = Date.now() + (opts.timeoutMs ?? 5000);
               const quietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
               for (;;) {
-                const res = await page.evaluate(
-                  buildDomWaitForSelectorScript(selector, {
+                const res = await invokePwDom<DomElementMatch[]>(page, "waitForSelector", [
+                  selector,
+                  {
                     ...opts,
                     timeoutMs: Math.max(10, deadline - Date.now()),
                     hostTracksNetwork: true,
-                  }),
-                );
+                  },
+                ]);
                 const hits = Array.isArray(res) ? (res as DomElementMatch[]) : [];
                 if (hits.length > 0 || Date.now() >= deadline) return hits;
                 const busyMs = tracker.busyForMs(quietMs, opts.idleStreams);
@@ -1620,7 +1656,12 @@ export function makePlaywrightDriver(
               }
             },
             waitForHidden: async (selector, opts) => {
-              const res = await page.evaluate(buildDomWaitForHiddenScript(selector, opts));
+              const callExpr = buildInjectedCallScript("waitForHidden", selector, opts ?? {});
+              let res = await page.evaluate(callExpr);
+              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
+                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                res = await page.evaluate(callExpr);
+              }
               return Boolean(res);
             },
             supportsInlineTapGuard: () => true,
@@ -1684,13 +1725,23 @@ export function makePlaywrightDriver(
                 }
                 return { matched: false };
               }
-              const res = await page.evaluate(buildDomWaitForMatchScript(selector, opts));
+              const callExpr = buildInjectedCallScript("waitForMatch", selector, opts ?? {});
+              let res = await page.evaluate(callExpr);
+              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
+                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                res = await page.evaluate(callExpr);
+              }
               return res && typeof res === "object"
                 ? (res as DomWaitForMatchResult)
                 : { matched: false };
             },
             fillDom: async (selector, value, opts) => {
-              const res = await page.evaluate(buildDomFillScript(selector, value, opts));
+              const callExpr = buildInjectedCallScript("fill", selector, value, opts ?? {});
+              let res = await page.evaluate(callExpr);
+              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
+                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                res = await page.evaluate(callExpr);
+              }
               if (res) return true;
               if (
                 typeof selector === "object" &&
@@ -1721,11 +1772,21 @@ export function makePlaywrightDriver(
               return false;
             },
             scrollIntoView: async (selector) => {
-              const res = await page.evaluate(buildDomScrollIntoViewScript(selector));
+              const callExpr = buildInjectedCallScript("scrollIntoView", selector);
+              let res = await page.evaluate(callExpr);
+              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
+                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                res = await page.evaluate(callExpr);
+              }
               return res && typeof res === "object" ? (res as DomElementMatch) : null;
             },
             tapDom: async (selector) => {
-              const res = await page.evaluate(buildDomTapScript(selector));
+              const callExpr = buildInjectedCallScript("tap", selector);
+              let res = await page.evaluate(callExpr);
+              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
+                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                res = await page.evaluate(callExpr);
+              }
               if (res) return true;
               if (
                 typeof selector === "object" &&
