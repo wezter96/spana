@@ -10,6 +10,10 @@
   `back()` used to take at least 80 ms. On the benchmark catalog flow `back()` went from 86–89 ms
   to 25–31 ms on Chromium and on obscura, and the whole flow from about 270 ms to about 215 ms.
   `spana_back` and the `back` step of `spana_batch` get the same speed-up.
+- **A run never starts more workers than it has flows.** The default (half the cores, since 0.29)
+  applied to a 1-flow run too, and each web worker opens its own context and page: one flow on a
+  32-core machine opened 16 pages. Now it opens one (`spana test` of one flow on obscura: about
+  466 → 417 ms; on Chromium 15 fewer pages).
 
 ### `engine: "obscura"`
 
@@ -20,6 +24,12 @@
   and refuses it unless its SHA-256 matches the one pinned in Spana. Without the binary (installed
   or on PATH) the run fails with that hint; it never falls back to Chromium. `spana doctor` checks it.
 - Spana starts it on `127.0.0.1` with `--allow-private-network`, so it reaches `localhost` sites.
+  obscura picks its own port (`--port 0`) and reports it in `--ready-file`; Spana only accepts a
+  record that names the process it started.
+- **One obscura per worker** (`maxContextsPerBrowser` defaults to 1 on this engine). obscura runs
+  each CDP connection on its own thread, but Spana multiplexes the contexts of one browser over one
+  connection, so workers on one obscura waited for each other: 8 flows on 8 workers took about
+  1.03 s against 0.5 s with one obscura each (Chromium: about 0.51 s).
 - **Taps on obscura skip the one-frame stability wait** (`defaults.actionStableFrames` is 0 there
   unless the config or `SPANA_ACTION_STABLE_FRAMES` sets it). obscura draws nothing, so its
   animation frame is a plain 17 ms timer; the hit-test guard still checks every tap. On the

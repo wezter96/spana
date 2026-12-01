@@ -665,7 +665,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
       const webExecution = config.execution?.web;
       const maxPerBrowser = resolveMaxContextsPerBrowser(
         webExecution?.maxContextsPerBrowser,
-        "cdp",
+        isObscura(config) ? "obscura" : "cdp",
       );
       const useExternalCdp = Boolean(webExecution?.cdpUrl);
       const browserCount = useExternalCdp ? 1 : browserCountFor(maxWorkers, maxPerBrowser);
@@ -852,7 +852,10 @@ export async function buildWebRuntimePool(
   }
 
   const workerOffset = getWorkerOffset();
-  const maxPerBrowser = resolveMaxContextsPerBrowser(webExecution?.maxContextsPerBrowser, engine);
+  const maxPerBrowser = resolveMaxContextsPerBrowser(
+    webExecution?.maxContextsPerBrowser,
+    isObscura(config) ? "obscura" : engine,
+  );
 
   // Direct CDP multi-browser worker pool (zero Playwright Node client↔server pipe,
   // multiplexing all workers in a browser bucket over ONE shared WebSocket!)

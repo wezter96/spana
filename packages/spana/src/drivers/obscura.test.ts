@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installObscura, launchObscura, obscuraInstallDir } from "./obscura.js";
@@ -34,6 +34,24 @@ describe('engine "obscura"', () => {
     expect(await rejectionOf(installObscura({ fetchFn }))).toMatch(/refusing to install/);
     expect(existsSync(obscuraInstallDir())).toBe(false);
     expect(readdirSync(dir).filter((n) => n.startsWith(".install-"))).toEqual([]);
+  });
+
+  test("a ready file from another process (wrong pid) is refused", async () => {
+    if (process.platform === "win32") return;
+    // A fake obscura that publishes a ready record naming pid 1 instead of itself.
+    const fake = join(dir, "fake-obscura");
+    writeFileSync(
+      fake,
+      `#!/bin/sh
+while [ "$1" != "--ready-file" ]; do shift; done
+printf '{"pid":1,"host":"127.0.0.1","port":9,"websocket_path":"/devtools/browser"}' > "$2"
+sleep 5
+`,
+    );
+    chmodSync(fake, 0o755);
+    expect(
+      await rejectionOf(launchObscura({ executablePath: fake, launchTimeout: 3_000 })),
+    ).toMatch(/unexpected ready record/);
   });
 
   test("a missing binary is an error that names spana install obscura (no Chromium fallback)", async () => {

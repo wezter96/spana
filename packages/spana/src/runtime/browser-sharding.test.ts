@@ -14,6 +14,8 @@ describe("browser sharding defaults", () => {
     expect(resolveMaxContextsPerBrowser(undefined, "playwright")).toBe(2);
     expect(resolveMaxContextsPerBrowser(4, "cdp")).toBe(4);
     expect(resolveMaxContextsPerBrowser(0, "cdp")).toBe(1);
+    expect(resolveMaxContextsPerBrowser(undefined, "obscura")).toBe(1);
+    expect(resolveMaxContextsPerBrowser(4, "obscura")).toBe(4);
     expect(browserCountFor(0, 16)).toBe(1);
   });
 });

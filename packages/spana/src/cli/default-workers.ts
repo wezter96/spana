@@ -45,3 +45,13 @@ export function resolveDefaultWorkers(input: DefaultWorkersInput): number | unde
   const workers = Math.floor(cores / 2);
   return workers > 1 ? workers : undefined;
 }
+
+/**
+ * Never start more workers than there are flows: each web worker opens its own context and page,
+ * so a 1-flow run with the default worker count (half the cores) opened 16 pages for nothing.
+ */
+export function capWorkersAtFlows<T extends { workers?: number }>(opts: T, flowCount: number): T {
+  return opts.workers && opts.workers > flowCount
+    ? { ...opts, workers: Math.max(1, flowCount) }
+    : opts;
+}

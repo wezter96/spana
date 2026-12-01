@@ -10,11 +10,12 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
 import { spanaBrowsersDir } from "./browser-install.js";
@@ -134,21 +135,19 @@ export async function installObscura(
   return { version: OBSCURA_VERSION, executablePath: exe, alreadyInstalled: false };
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.unref();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const port = (srv.address() as { port: number }).port;
-      srv.close(() => resolve(port));
-    });
-  });
+interface ObscuraReadyRecord {
+  pid: number;
+  host: string;
+  port: number;
+  websocket_path: string;
 }
 
 /**
- * Start obscura on a free loopback port and return a handle shaped like a Direct CDP Chromium
- * launch, so the rest of the CDP engine needs no change. Never warm: `close()` stops it.
+ * Start obscura on a port it picks itself (`--port 0`) and read the address from its
+ * `--ready-file`, which obscura writes atomically after binding and starting V8. The record carries
+ * obscura's pid, so a reply can only come from the process Spana started. Returns a handle shaped
+ * like a Direct CDP Chromium launch, so the rest of the CDP engine needs no change. Never warm:
+ * `close()` stops it.
  */
 export async function launchObscura(
   options: { launchTimeout?: number; executablePath?: string } = {},
@@ -160,77 +159,88 @@ export async function launchObscura(
     );
   }
   const timeoutMs = options.launchTimeout ?? 30_000;
-  let lastError = "";
-  // shortcut: the free port is picked before obscura binds it (obscura cannot report a port 0 bind);
-  // one retry covers the rare clash.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const port = await freePort();
-    // Test targets are usually on localhost; obscura blocks private addresses unless told not to.
-    const child = spawn(
-      bin,
-      ["serve", "--port", String(port), "--host", "127.0.0.1", "--allow-private-network"],
-      // stdout carries obscura's banner: never let it reach `spana mcp`'s JSON-RPC stdout.
-      { stdio: ["ignore", "ignore", "pipe"] },
-    );
-    let stderr = "";
-    child.stderr?.on("data", (d: Buffer) => {
-      stderr = (stderr + d.toString()).slice(-2000);
-    });
-    const state = { exited: false };
-    // A run that dies (uncaught error, process.exit) must not leave obscura behind.
-    const killOnExit = () => child.kill("SIGKILL");
-    process.once("exit", killOnExit);
-    const exitPromise = new Promise<void>((resolve) =>
-      child.once("exit", () => {
-        state.exited = true;
-        resolve();
-      }),
-    );
-    child.once("error", (e) => {
-      lastError = String(e);
-    });
-    const httpEndpoint = `http://127.0.0.1:${port}`;
-    const deadline = Date.now() + timeoutMs;
-    let browserWsUrl: string | undefined;
-    while (!state.exited && Date.now() < deadline) {
-      try {
-        const res = await fetch(`${httpEndpoint}/json/version`, {
-          signal: AbortSignal.timeout(1_000),
-        });
-        if (res.ok) {
-          const ws = ((await res.json()) as { webSocketDebuggerUrl?: string }).webSocketDebuggerUrl;
-          // Only our own loopback port: another local process that took the port in the gap
-          // between freePort() and obscura's bind must not redirect Spana elsewhere.
-          if (ws?.startsWith(`ws://127.0.0.1:${port}/`)) {
-            browserWsUrl = ws;
-            break;
-          }
-        }
-      } catch {
-        // not listening yet
-      }
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    const close = async () => {
-      process.removeListener("exit", killOnExit);
-      if (state.exited) return;
+  const dir = mkdtempSync(join(tmpdir(), "spana-obscura-"));
+  const readyFile = join(dir, "ready.json");
+  // Test targets are usually on localhost; obscura blocks private addresses unless told not to.
+  const child = spawn(
+    bin,
+    [
+      "serve",
+      "--port",
+      "0",
+      "--host",
+      "127.0.0.1",
+      "--allow-private-network",
+      "--ready-file",
+      readyFile,
+    ],
+    // stdout carries obscura's banner: never let it reach `spana mcp`'s JSON-RPC stdout.
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  let stderr = "";
+  child.stderr?.on("data", (d: Buffer) => {
+    stderr = (stderr + d.toString()).slice(-2000);
+  });
+  const state = { exited: false, spawnError: "" };
+  // A run that dies (uncaught error, process.exit) must not leave obscura behind.
+  const killOnExit = () => {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  };
+  process.once("exit", killOnExit);
+  const exitPromise = new Promise<void>((resolve) =>
+    child.once("exit", () => {
+      state.exited = true;
+      resolve();
+    }),
+  );
+  child.once("error", (e) => {
+    state.spawnError = String(e);
+  });
+  const close = async () => {
+    process.removeListener("exit", killOnExit);
+    if (!state.exited) {
       child.kill("SIGTERM");
       await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 500))]);
       if (!state.exited) {
         child.kill("SIGKILL");
         await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 150))]);
       }
-    };
-    // If our obscura could not bind the port it exits at once: a reply from a process that took the
-    // port first is caught here (the short wait lets a failed bind surface as an exit).
-    if (browserWsUrl) await new Promise((r) => setTimeout(r, 100));
-    if (browserWsUrl && !state.exited) {
-      return { httpEndpoint, browserWsUrl, reused: false, pid: child.pid, close };
     }
-    const diedEarly = state.exited;
-    lastError = stderr.trim() || lastError || (diedEarly ? "obscura exited" : "no answer");
-    await close();
-    if (!diedEarly) break; // a timeout, not a port clash: do not retry
+    rmSync(dir, { recursive: true, force: true });
+  };
+
+  const deadline = Date.now() + timeoutMs;
+  let record: ObscuraReadyRecord | undefined;
+  while (!state.exited && Date.now() < deadline) {
+    if (existsSync(readyFile)) {
+      record = JSON.parse(readFileSync(readyFile, "utf8")) as ObscuraReadyRecord;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 2));
   }
-  throw new Error(`engine "obscura": obscura did not start (${bin}): ${lastError}`);
+  const fromOurChild =
+    record &&
+    record.pid === child.pid &&
+    record.host === "127.0.0.1" &&
+    Number.isInteger(record.port) &&
+    record.port > 0 &&
+    record.websocket_path.startsWith("/");
+  if (record && fromOurChild && !state.exited) {
+    const httpEndpoint = `http://127.0.0.1:${record.port}`;
+    return {
+      httpEndpoint,
+      browserWsUrl: `ws://127.0.0.1:${record.port}${record.websocket_path}`,
+      reused: false,
+      pid: child.pid,
+      close,
+    };
+  }
+  const reason =
+    stderr.trim() ||
+    state.spawnError ||
+    (record ? `unexpected ready record ${JSON.stringify(record)}` : "") ||
+    (state.exited ? "obscura exited" : `no ready file after ${timeoutMs} ms`);
+  await close();
+  throw new Error(`engine "obscura": obscura did not start (${bin}): ${reason}`);
 }

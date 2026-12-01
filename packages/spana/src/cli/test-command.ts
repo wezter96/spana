@@ -66,7 +66,7 @@ import {
   writeWorkerProcessReport,
 } from "../core/worker-pool.js";
 import { buildOrderedWorkUnits } from "../core/parallel.js";
-import { resolveDefaultWorkers } from "./default-workers.js";
+import { capWorkersAtFlows, resolveDefaultWorkers } from "./default-workers.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startWebServers } from "../runtime/web-server.js";
@@ -1716,7 +1716,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             executionMode === "local" && useParallelWorkers
               ? await buildParallelPlatformConfigs(
                   projPlatforms,
-                  scopedOpts,
+                  capWorkersAtFlows(scopedOpts, matched.length),
                   scopedProjConfig,
                   runtimes,
                   resolveFromConfig,
@@ -2868,7 +2868,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       platformConfigs.push(
         ...(await buildParallelPlatformConfigs(
           platforms,
-          opts,
+          capWorkersAtFlows(opts, selectedFlows.length),
           config,
           runtimes,
           resolveFromConfig,

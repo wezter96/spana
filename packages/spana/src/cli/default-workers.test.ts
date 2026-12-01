@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { resolveDefaultWorkers } from "./default-workers.js";
+import { capWorkersAtFlows, resolveDefaultWorkers } from "./default-workers.js";
 
 const base = { platforms: ["web"] as const, executionMode: "local", cores: 32 };
 
@@ -25,5 +25,15 @@ describe("resolveDefaultWorkers", () => {
     expect(resolveDefaultWorkers({ ...base, debugOnFailure: true })).toBeUndefined();
     expect(resolveDefaultWorkers({ ...base, device: "web" })).toBeUndefined();
     expect(resolveDefaultWorkers({ ...base, listOnly: true })).toBeUndefined();
+  });
+});
+
+describe("capWorkersAtFlows", () => {
+  test("never more workers than flows, never fewer than 1, other options kept", () => {
+    expect(capWorkersAtFlows({ workers: 16, quiet: true }, 1)).toEqual({ workers: 1, quiet: true });
+    expect(capWorkersAtFlows({ workers: 16 }, 5).workers).toBe(5);
+    expect(capWorkersAtFlows({ workers: 4 }, 8).workers).toBe(4);
+    expect(capWorkersAtFlows({ workers: 4 }, 0).workers).toBe(1);
+    expect(capWorkersAtFlows({} as { workers?: number }, 3).workers).toBeUndefined();
   });
 });
