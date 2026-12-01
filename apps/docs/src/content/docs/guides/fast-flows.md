@@ -103,6 +103,15 @@ deleted under it.
   that the API reads to pick the connection), and give the flow's Redis keys a prefix in the same
   way (`flow17:session:…`). Flows that only read can share the seeded database.
 
+- **Per-worker data.** `hooks.beforeWorker({ workerIndex, workerCount, project })` runs once per
+  worker before its first flow (in every worker process), so each worker can get its own tenant,
+  user or schema. Flows read the same index as `ctx.workerIndex`. `SPANA_WORKER_INDEX` is set only
+  when each process runs one worker (`--processes` equal to `--workers`).
+- **Flows that cannot be isolated: lock them, don't poll.** A flow that changes instance-wide
+  settings can be `exclusive: true` (or tagged, with `scheduling.exclusiveTags`), and flows that
+  share one resource can take a named lock (`locks: ["instance:acme"]`, or `scheduling.locks` by
+  tag). Spana gives a waiting worker another flow instead of idling, and runs all exclusive flows
+  in one window. See [`scheduling`](/getting-started/configuration/#scheduling).
 - **Keep load-sensitive waits honest.** At high worker counts the CPU is busy and a 5 s cap on an
   autocomplete or dialog animation starts to fail. Wait for the condition (`expect(...)`), not for
   a fixed time with a fixed cap.

@@ -97,6 +97,13 @@ export default defineConfig({
     afterAll: async ({ app, platform, summary }) => {
       /* cleanup */
     },
+    beforeWorker: async ({ workerIndex, workerCount, project }) => {
+      /* per-worker data (runs in every worker process) */
+    },
+  },
+  scheduling: {
+    exclusiveTags: ["@exclusive"], // run alone
+    locks: { "@settings": ["instance"] }, // never two at once
   },
 });
 ```
@@ -440,30 +447,53 @@ Lifecycle hooks that run around flow execution. Each hook receives a `HookContex
 
 ```ts
 hooks?: {
-  beforeAll?:  (ctx: HookContext) => Promise<void>;
-  beforeEach?: (ctx: HookContext) => Promise<void>;
-  afterEach?:  (ctx: HookContext) => Promise<void>;
-  afterAll?:   (ctx: HookContext) => Promise<void>;
+  beforeAll?:    (ctx: HookContext) => Promise<void>;
+  beforeEach?:   (ctx: HookContext) => Promise<void>;
+  afterEach?:    (ctx: HookContext) => Promise<void>;
+  afterAll?:     (ctx: HookContext) => Promise<void>;
+  beforeWorker?: (ctx: WorkerHookContext) => Promise<void> | void;
+  afterWorker?:  (ctx: WorkerHookContext) => Promise<void> | void;
+}
+
+interface WorkerHookContext {
+  workerIndex: number;   // 0-based, unique across the run's workers and worker processes
+  parallelIndex: number; // same as workerIndex
+  workerCount: number;   // workers in the run (all processes), or in the project's pool
+  platform: Platform;
+  project?: string;      // with `projects`: the project the worker is about to run
 }
 ```
 
-| Hook         | When it runs                                              |
-| ------------ | --------------------------------------------------------- |
-| `beforeAll`  | Once before all flows on a platform                       |
-| `beforeEach` | Before each individual flow                               |
-| `afterEach`  | After each individual flow (always runs, even on failure) |
-| `afterAll`   | Once after all flows on a platform                        |
+| Hook           | When it runs                                                                     |
+| -------------- | -------------------------------------------------------------------------------- |
+| `beforeAll`    | Once before all flows on a platform                                              |
+| `beforeEach`   | Before each individual flow                                                      |
+| `afterEach`    | After each individual flow (always runs, even on failure)                        |
+| `afterAll`     | Once after all flows on a platform                                               |
+| `beforeWorker` | Once per worker, before its first flow (with `projects`: per worker per project) |
+| `afterWorker`  | Once per worker that started, after its last flow                                |
+
+`beforeWorker` runs where the worker runs: in each worker process when `--workers` is above
+`maxWorkersPerProcess` or `--processes` is set (`beforeAll` / `afterAll` run once, in the parent).
+A worker that never gets a flow does not run it. Use it for per-worker data, keyed by
+`workerIndex`: a tenant, a user, a seeded schema. Flows get the same index as `ctx.workerIndex`.
+
+`SPANA_WORKER_INDEX` (environment) is set only when each process runs one worker
+(`--processes` equal to `--workers`), since workers in one process share `process.env`. Otherwise
+use `ctx.workerIndex`, and pass it on to tools you start from a flow.
 
 `beforeEach` and `afterEach` receive `app` and `platform`, plus `result` in `afterEach`. `beforeAll` and `afterAll` run outside any flow, so they receive `platform` (and `summary` in `afterAll`) but no `app`. `beforeEach` runs before the flow's automatic launch.
 
 ### Error handling
 
-| Hook         | On failure                                                  |
-| ------------ | ----------------------------------------------------------- |
-| `beforeAll`  | All flows on that platform are skipped and marked as failed |
-| `beforeEach` | That flow is skipped and marked as failed                   |
-| `afterEach`  | Warning logged, test result is not affected                 |
-| `afterAll`   | Warning logged, test results are not affected               |
+| Hook           | On failure                                                                                                                             |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `beforeAll`    | All flows on that platform are skipped and marked as failed                                                                            |
+| `beforeEach`   | That flow is skipped and marked as failed                                                                                              |
+| `afterEach`    | Warning logged, test result is not affected                                                                                            |
+| `afterAll`     | Warning logged, test results are not affected                                                                                          |
+| `beforeWorker` | The flow the worker took fails with `beforeWorker hook failed (worker N): …`; that worker takes no more flows, the other workers go on |
+| `afterWorker`  | Warning logged, test results are not affected                                                                                          |
 
 ### Example
 
@@ -481,6 +511,81 @@ export default defineConfig({
   },
 });
 ```
+
+Per-worker data:
+
+```ts
+export default defineConfig({
+  hooks: {
+    beforeWorker: async ({ workerIndex }) => {
+      await fetch(`${API}/test/tenants/w${workerIndex}`, { method: "PUT" }); // idempotent
+    },
+  },
+});
+
+// in a flow
+flow("edit profile", async ({ app, workerIndex }) => {
+  await app.openLink(`/t/w${workerIndex}/profile`);
+});
+```
+
+## `scheduling`
+
+Flows that must not run beside others, declared once instead of polling a lock in the flow.
+
+```ts
+scheduling?: {
+  exclusiveTags?: string[];            // flows with any of these tags run alone
+  locks?: Record<string, string[]>;    // tag -> lock names the flow takes
+}
+```
+
+```ts
+export default defineConfig({
+  scheduling: {
+    exclusiveTags: ["@exclusive"], // changes instance-wide settings
+    locks: { "@settings": ["instance"] }, // never two @settings flows at once
+  },
+});
+```
+
+The same can be set on a flow: `flow("…", { exclusive: true }, fn)` or
+`flow("…", { locks: ["instance:acme"] }, fn)`. Tags match with or without a leading `@`.
+
+- **Locks.** Flows sharing a lock never overlap; every other flow runs beside them. A worker
+  never waits behind a lock while another flow could run: it takes the next flow that conflicts
+  with nothing running.
+- **Exclusive.** The flow runs with no other flow in the run. Spana runs all exclusive flows in
+  one window at the start of the pool, back to back, before other flows start, so the pool is
+  never drained for them (draining once per exclusive flow cost ~7% of a 53-flow, 4-worker shard
+  in a simulation of the scheduler; the window costs nothing extra). While an exclusive flow runs,
+  the other workers wait: prefer a lock when only some flows conflict.
+- **Scope.** Locks hold within one `spana test` run: across its workers, its worker processes
+  (they claim from the parent's queue, which holds the locks), and projects running in the same
+  wave. They do **not** hold across separate `--shard` jobs or machines: keep flows that share a
+  resource on one shard, or lock it yourself.
+- A serial suite (`suite.serial`) takes the locks of all its flows. A failed flow releases its
+  lock after its retries.
+
+## `projects`: ordering and workers
+
+```ts
+projects: [
+  { name: "setup", testMatch: ["setup.flow.ts"] },
+  { name: "main", dependencies: ["setup"], excludeTags: ["exclusive"] },
+  { name: "exclusive", tags: ["exclusive"], runAfter: ["main"], workers: 1 },
+],
+```
+
+| Option         | Meaning                                                                                                                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dependencies` | Run after these projects, **only if they passed**. `--project <name>` also runs them.                                                                                               |
+| `runAfter`     | Run after these projects, **whether they passed or not** (an ordering, not a condition). `--project <name>` does not pull them in. A failure anywhere still fails the run (exit 1). |
+| `workers`      | Workers for this project, overriding `--workers` / `defaults.workers`. When several projects run in one wave, the run's worker count stays the total and this caps the project.     |
+| `teardown`     | A project to run after this one, always.                                                                                                                                            |
+
+A project is skipped only when a project in its `dependencies` failed or was skipped; other
+projects in later waves still run (before 0.31 any failure stopped every later wave).
 
 ## Per-flow configuration
 
@@ -516,16 +621,18 @@ interface FlowConfig {
 }
 ```
 
-| Option          | Default                                 | Description                                                         |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------- |
-| `tags`          | `[]`                                    | Tags for CLI filtering with `--tag`                                 |
-| `platforms`     | —                                       | Restrict a flow to specific platforms                               |
-| `timeout`       | `defaults.waitTimeout × 10`, or `60000` | Overall flow timeout in ms                                          |
-| `autoLaunch`    | `true`                                  | Automatically launch the app before the flow starts                 |
-| `launchOptions` | —                                       | Per-flow launch defaults merged on top of project `launchOptions`   |
-| `artifacts`     | —                                       | Per-flow artifact overrides                                         |
-| `defaults`      | —                                       | Per-flow wait, typing, cache, and idle timing overrides             |
-| `when`          | —                                       | Runtime conditions such as `platform` or environment-variable gates |
+| Option          | Default                                 | Description                                                                   |
+| --------------- | --------------------------------------- | ----------------------------------------------------------------------------- |
+| `tags`          | `[]`                                    | Tags for CLI filtering with `--tag`                                           |
+| `platforms`     | —                                       | Restrict a flow to specific platforms                                         |
+| `timeout`       | `defaults.waitTimeout × 10`, or `60000` | Overall flow timeout in ms                                                    |
+| `autoLaunch`    | `true`                                  | Automatically launch the app before the flow starts                           |
+| `launchOptions` | —                                       | Per-flow launch defaults merged on top of project `launchOptions`             |
+| `artifacts`     | —                                       | Per-flow artifact overrides                                                   |
+| `defaults`      | —                                       | Per-flow wait, typing, cache, and idle timing overrides                       |
+| `when`          | —                                       | Runtime conditions such as `platform` or environment-variable gates           |
+| `exclusive`     | `false`                                 | Run with no other flow at the same time (see [`scheduling`](#scheduling))     |
+| `locks`         | —                                       | Lock names; flows sharing one never overlap (see [`scheduling`](#scheduling)) |
 
 The per-flow `artifacts` object is merged with the global `artifacts` config, so you only need to specify the fields you want to override. For example, enabling `captureSteps` on a single flow:
 

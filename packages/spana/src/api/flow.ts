@@ -89,6 +89,17 @@ export interface FlowConfig<R extends string = string> {
   retries?: number;
   /** Per-flow overrides for timing defaults. Merged with global defaults. */
   defaults?: FlowDefaults;
+  /**
+   * Run this flow with no other flow at the same time in this run (it changes something every
+   * flow sees, such as instance-wide settings). Exclusive flows run together in one window at
+   * the start of the run. Also settable by tag: `scheduling.exclusiveTags` in the config.
+   */
+  exclusive?: boolean;
+  /**
+   * Named resource locks: flows sharing a lock never run at the same time; other flows run
+   * beside them. E.g. `["instance:acme"]`. Also settable by tag: `scheduling.locks`.
+   */
+  locks?: string[];
   /** Internal serial suite identifier (set by `suite.serial()` / `suite(name, { mode: "serial" })`). */
   serialGroup?: string;
 }

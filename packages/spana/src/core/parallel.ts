@@ -8,6 +8,14 @@ import {
   warnMissing,
 } from "./result-invariant.js";
 import { focusFlows, getFlowSkip } from "./runner.js";
+import {
+  createWorkScheduler,
+  unitClaim,
+  type ScheduleLocks,
+  type SchedulingConfig,
+  type UnitClaim,
+} from "./scheduling.js";
+import { createWorkerHooks, runWorkerCount } from "./worker-hooks.js";
 
 export interface DeviceWorkerConfig {
   id: string;
@@ -29,8 +37,21 @@ export interface ParallelRunnerConfig {
   durationHintsMs?: Record<string, number>;
   /** Optional dynamic cross-process queue claimer (used by `spana test --workers N --processes M`). */
   claimNextFlow?: () => Promise<FlowDefinition | null>;
-  /** Optional dynamic cross-process work-unit claimer preserving indivisible serial groups across `--processes M`. */
-  claimNextWorkUnit?: () => Promise<FlowDefinition[] | null>;
+  /**
+   * Optional dynamic cross-process work-unit claimer preserving indivisible serial groups across
+   * `--processes M`. `finished` is the unit this worker just completed (its locks are released).
+   */
+  claimNextWorkUnit?: (finished?: FlowDefinition[]) => Promise<FlowDefinition[] | null>;
+  /** Give back a claimed unit's locks when a worker stops without claiming again. */
+  releaseWorkUnit?: (unit: FlowDefinition[]) => Promise<void>;
+  /** Exclusive flows / locks by tag (`config.scheduling`). Flow-level `exclusive` / `locks` always apply. */
+  scheduling?: SchedulingConfig;
+  /** The run's shared locks, when other pools run at the same time (projects). */
+  scheduleLocks?: ScheduleLocks;
+  /** Extra claim on every unit (a project's `workers` cap in a shared pool). */
+  extraClaim?: Pick<UnitClaim, "slots">;
+  /** Project name for `hooks.beforeWorker` / `afterWorker`. */
+  project?: string;
   onFlowStart?: (name: string, workerName: string) => void;
   onFlowComplete?: (result: TestResult, workerName: string) => void;
 }
@@ -109,9 +130,21 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
   const workUnits: FlowDefinition[][] = hasRemoteQueue
     ? []
     : buildOrderedWorkUnits(focusedFlows, durationHintsMs);
+  const knownHints = durationHintsMs ? Object.values(durationHintsMs).filter((v) => v > 0) : [];
+  const defaultHint =
+    knownHints.length > 0 ? knownHints.reduce((a, b) => a + b, 0) / knownHints.length : 1;
+  const scheduler = createWorkScheduler(workUnits, {
+    claimOf: (unit) => unitClaim(unit, config.scheduling, config.extraClaim?.slots),
+    locks: config.scheduleLocks,
+    weightOf: (unit) =>
+      unit.reduce(
+        (sum, f) => sum + (knownHints.length > 0 ? (durationHintsMs![f.name] ?? defaultHint) : 1),
+        0,
+      ),
+  });
+  const workerCount = runWorkerCount(workers.length);
   const start = Date.now();
   const results: TestResult[] = [];
-  let nextUnitIndex = 0;
   let failureCount = 0;
   let bailedOut = false;
   const workerOffset = Number.parseInt(process.env.SPANA_WORKER_INDEX_OFFSET ?? "0", 10) || 0;
@@ -180,8 +213,19 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       return result;
     };
 
+    const workerHooks = createWorkerHooks(workerEngineConfig.hooks, {
+      workerIndex: workerEngineConfig.workerIndex!,
+      parallelIndex: workerEngineConfig.parallelIndex!,
+      workerCount,
+      platform: workerEngineConfig.platform,
+      ...(config.project ? { project: config.project } : {}),
+    });
+
     const runWorkUnit = async (unit: FlowDefinition[]) => {
       for (const flow of unit) expected.push({ flow, workerName: worker.name });
+      if (!workerHooks.started && unit.some((f) => !getFlowSkip(f, workerEngineConfig.platform))) {
+        await workerHooks.start();
+      }
       let serialFailed = false;
       for (const flow of unit) {
         if (serialFailed) {
@@ -208,14 +252,19 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       }
     };
 
+    // A remote unit this worker holds (its locks are given back with the next claim).
+    let held: FlowDefinition[] | undefined;
     try {
       while (true) {
         // Check bail before picking up a new unit
         if (bailed()) break;
 
         if (claimNextWorkUnit) {
-          const claimedUnit = await claimNextWorkUnit();
+          const finished = held;
+          held = undefined;
+          const claimedUnit = await claimNextWorkUnit(finished);
           if (!claimedUnit || claimedUnit.length === 0) break;
+          held = claimedUnit;
           await runWorkUnit(claimedUnit);
           continue;
         }
@@ -227,25 +276,33 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           continue;
         }
 
-        const unitIdx = nextUnitIndex++;
-        if (unitIdx >= workUnits.length) break;
-        await runWorkUnit(workUnits[unitIdx]!);
+        const lease = await scheduler.next();
+        if (!lease) break;
+        try {
+          await runWorkUnit(lease.unit);
+        } finally {
+          lease.release();
+        }
       }
     } catch (error) {
       // The worker stopped; the flows it had taken on are accounted for below.
       workerErrors.set(worker.name, error instanceof Error ? error.message : String(error));
+    } finally {
+      if (held && config.releaseWorkUnit) {
+        await config.releaseWorkUnit(held).catch(() => {});
+      }
     }
+    await workerHooks.finish();
 
     return { workerId: worker.id, stats };
   });
 
-  const workerResults = await Promise.all(workerPromises);
+  const workerResults = await Promise.all(workerPromises).finally(() => scheduler.close());
 
   // Mark remaining un-processed flows as skipped if bailed out (local queue only)
   if (!hasRemoteQueue && bail !== undefined && failureCount >= bail) {
     bailedOut = true;
-    while (nextUnitIndex < workUnits.length) {
-      const unit = workUnits[nextUnitIndex++]!;
+    for (const unit of scheduler.takeRemaining()) {
       for (const flow of unit) {
         const skipped: TestResult = getFlowSkip(flow, workers[0]!.engineConfig.platform) ?? {
           name: flow.name,

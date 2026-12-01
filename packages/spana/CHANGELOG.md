@@ -10,6 +10,33 @@
 - **Headed runs (`gpu: "hardware"`) add `--enable-unsafe-swiftshader`,** as Playwright does: on a
   host without a usable GPU (Xvfb, VMs) WebGL falls back to software and the GPU process uses
   ~10 MiB less. A real GPU is still used first.
+- **A failed project only skips the projects that list it in `dependencies`.** Before, any
+  failure stopped every later wave, including projects that did not depend on it. Projects with
+  `runAfter` (below) are never skipped by a failure.
+
+### Scheduling: exclusive flows, locks, phases, per-worker setup
+
+Asked for by a 424-flow suite (8 shards × 4 workers) that polled its own lock for 23 flows that
+change instance-wide settings, which showed as ~100 s of idle per shard.
+
+- **`exclusive: true` and `locks: ["instance:acme"]` on a flow**, or by tag in the config:
+  `scheduling: { exclusiveTags: ["@exclusive"], locks: { "@settings": ["instance"] } }`. Flows
+  sharing a lock never overlap; a worker takes the next flow that conflicts with nothing running
+  instead of idling. Exclusive flows run alone, all in one window at the start of the pool, so the
+  pool is never drained for them. In a simulation of the scheduler (53 flows, 3 exclusive,
+  4 workers, 200 runs) the window took 493 s against 529 s for draining per exclusive flow; the
+  bound with no drain at all is 490 s. Locks hold across the run's workers, its worker processes
+  (they claim from the parent's queue, which owns the locks; a process that dies gives its locks
+  back) and projects running in one wave. They do not hold across `--shard` jobs.
+- **Project `runAfter: ["main"]`**: run after `main` whether it passed or not (an ordering, not a
+  condition). The run still exits 1 if anything failed. **Project `workers: 1`** sets the workers
+  for one project (in a wave shared with other projects it caps that project's share).
+- **`hooks.beforeWorker({ workerIndex, workerCount, parallelIndex, platform, project })` and
+  `hooks.afterWorker`**: once per worker, before its first flow and after its last, in every
+  worker process (with projects: once per worker per project). A failing `beforeWorker` fails the
+  flow that worker took, and the worker stops; the others go on. Flows already had
+  `ctx.workerIndex`. Worker processes now get `SPANA_WORKER_COUNT`, and `SPANA_WORKER_INDEX` when a
+  process runs one worker (`--processes` equal to `--workers`).
 
 ### Leaner Chromium
 
@@ -355,7 +382,7 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
   navigation commits before ours, or ours is aborted before it started, or a `Page.navigate` gets
   no reply and shows no sign of starting within 3 s, spana waits for the current document,
   stops the load and navigates again (at most twice, logged as `[spana] Page.navigate to …
-navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
+  navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
   off. `--site-per-process` on the shell stays: the hang also happened without it (collie repro
   pair, 10 runs each on 0.25.0: 2 hangs with the flag, 1 without, 1 with
   `--disable-site-isolation-trials`, 0 on full Chrome).
@@ -734,7 +761,7 @@ were dropped (see the end).
   restore that state and open the page setup ended on instead of running `setup`; flows that ask
   while setup runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
 - **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
-"auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
+  "auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
   in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
   body and occurrence, so a list read before and after a create replays both answers; polling
   past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
@@ -751,7 +778,7 @@ were dropped (see the end).
   module's top-level code do not tie every flow to every file (checked on a real esbuild bundle).
   A changed file no flow covers (backend, config, a lockfile, top-level-only code) runs every
   flow. Paths match exactly; for an app in a subfolder pass `coverageImpactFilter({ sourceRoot:
-"apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
+  "apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
   `--record-impact` run (e.g. nightly on main).
 
 ### Behaviour changes

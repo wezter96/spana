@@ -6,6 +6,7 @@ import type {
 } from "../drivers/raw-driver.js";
 import type { WebServerConfig } from "../runtime/web-server.js";
 import type { ProjectConfig } from "../core/projects.js";
+import type { SchedulingConfig } from "../core/scheduling.js";
 import type { AgentProviderConfig } from "../api/agent-fixture.js";
 import { z } from "zod";
 
@@ -435,6 +436,19 @@ export interface HookContext {
   summary?: unknown;
 }
 
+/** Context of `hooks.beforeWorker` / `hooks.afterWorker`. */
+export interface WorkerHookContext {
+  /** Zero-based worker index, unique across the run's workers and worker processes (`ctx.workerIndex` in flows). */
+  workerIndex: number;
+  /** Same as `workerIndex` (`ctx.parallelIndex` in flows). */
+  parallelIndex: number;
+  /** Workers in the run (all processes), or in the project's pool when projects run. */
+  workerCount: number;
+  platform: Platform;
+  /** The project whose flows this worker is about to run, when the config has `projects`. */
+  project?: string;
+}
+
 export interface ProvConfig {
   apps?: {
     web?: AppConfig;
@@ -528,7 +542,21 @@ export interface ProvConfig {
     beforeEach?: (ctx: HookContext) => Promise<void>;
     afterEach?: (ctx: HookContext) => Promise<void>;
     afterAll?: (ctx: HookContext) => Promise<void>;
+    /**
+     * Once per worker, before its first flow (in every worker process; with projects, once per
+     * worker per project). Use it for per-worker data: a tenant, a user, a seed keyed by
+     * `workerIndex`. A failure fails the flow the worker took and stops that worker.
+     */
+    beforeWorker?: (ctx: WorkerHookContext) => Promise<void> | void;
+    /** Once per worker that ran `beforeWorker` (or a flow), after its last flow. Failures warn. */
+    afterWorker?: (ctx: WorkerHookContext) => Promise<void> | void;
   };
+  /**
+   * Exclusive flows and resource locks by tag. A flow's own `exclusive` / `locks` apply too.
+   * Locks hold within one `spana test` run (all its workers and worker processes), not across
+   * separate `--shard` jobs.
+   */
+  scheduling?: SchedulingConfig;
   artifacts?: ArtifactConfig;
   execution?: ExecutionConfig;
   visualRegression?: {
@@ -927,6 +955,15 @@ const provConfigZodSchema = z
         beforeEach: hookSchema.optional(),
         afterEach: hookSchema.optional(),
         afterAll: hookSchema.optional(),
+        beforeWorker: hookSchema.optional(),
+        afterWorker: hookSchema.optional(),
+      })
+      .strict()
+      .optional(),
+    scheduling: z
+      .object({
+        exclusiveTags: z.array(z.string().min(1)).optional(),
+        locks: z.record(z.string().min(1), z.array(z.string().min(1))).optional(),
       })
       .strict()
       .optional(),
@@ -1016,6 +1053,8 @@ const provConfigZodSchema = z
             excludeTags: z.array(z.string().min(1)).optional(),
             grep: z.string().min(1).optional(),
             dependencies: z.array(z.string().min(1)).optional(),
+            runAfter: z.array(z.string().min(1)).optional(),
+            workers: z.number().int().positive().optional(),
             teardown: z.string().min(1).optional(),
             retries: z.number().int().nonnegative().optional(),
             use: z.record(z.string(), z.unknown()).optional(),

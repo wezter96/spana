@@ -36,6 +36,18 @@ export interface ProjectConfig {
   grep?: string;
   /** Project names that must complete successfully before this project starts. */
   dependencies?: string[];
+  /**
+   * Project names this project runs after, whether they passed or not (an ordering, not a
+   * condition: unlike `dependencies`, a failure there does not skip this project, and
+   * `--project <name>` does not pull them in). A failure anywhere still fails the run.
+   */
+  runAfter?: string[];
+  /**
+   * Workers for this project (overrides `--workers` / `defaults.workers` for it). E.g. `1` for a
+   * phase of flows that must run one at a time. When several projects share a wave, the run's
+   * worker count stays the total and this caps the project's share.
+   */
+  workers?: number;
   /** Optional project name to run after this project completes (teardown). */
   teardown?: string;
   /** Per-project retry override. */
@@ -58,7 +70,7 @@ export interface ProjectConfig {
 export interface ProjectExecutionPlan {
   /** Projects grouped into topological waves; projects in the same wave can run in parallel. */
   waves: ProjectConfig[][];
-  /** Flat execution order respecting all `dependencies`. */
+  /** Flat execution order respecting all `dependencies` and `runAfter`. */
   ordered: ProjectConfig[];
   /** Teardown projects paired with the projects that declared them. */
   teardowns: ProjectConfig[];
@@ -158,6 +170,11 @@ export function resolveProjectExecutionPlan(
         throw new Error(`Project "${proj.name}" depends on unknown project "${dep}".`);
       }
     }
+    for (const after of proj.runAfter ?? []) {
+      if (!byName.has(after)) {
+        throw new Error(`Project "${proj.name}" runs after unknown project "${after}".`);
+      }
+    }
     if (proj.teardown && !byName.has(proj.teardown)) {
       throw new Error(
         `Project "${proj.name}" references unknown teardown project "${proj.teardown}".`,
@@ -208,7 +225,7 @@ export function resolveProjectExecutionPlan(
 
   for (const name of activeNames) {
     const proj = byName.get(name)!;
-    for (const dep of proj.dependencies ?? []) {
+    for (const dep of new Set([...(proj.dependencies ?? []), ...(proj.runAfter ?? [])])) {
       if (!activeNames.has(dep)) continue;
       inDegree.set(name, (inDegree.get(name) ?? 0) + 1);
       dependents.get(dep)!.push(name);

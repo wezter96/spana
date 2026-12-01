@@ -71,6 +71,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startWebServers } from "../runtime/web-server.js";
 import { filterFlowsForProject, resolveProjectExecutionPlan } from "../core/projects.js";
+import { createWorkScheduler, ScheduleLocks, unitClaim } from "../core/scheduling.js";
+import { createWorkerHooks } from "../core/worker-hooks.js";
 
 export interface TestCommandOptions {
   platforms: Platform[];
@@ -1157,6 +1159,65 @@ interface RunTestCommandOnceResult {
   summary: TestCommandResult;
 }
 
+/**
+ * A worker process's claimer on the parent's shared queue (`SPANA_QUEUE_URL`): maps the claimed
+ * names back to this process's flows and hands the finished unit back with the next claim, so
+ * the parent releases its locks.
+ */
+function createQueuedFlowClaimer(
+  queueUrl: string,
+  flows: import("../api/flow.js").FlowDefinition[],
+) {
+  type Flow = import("../api/flow.js").FlowDefinition;
+  const flowByName = new Map<string, Flow[]>();
+  for (const f of flows) {
+    const list = flowByName.get(f.name) ?? [];
+    list.push(f);
+    flowByName.set(f.name, list);
+  }
+  const remote = createRemoteWorkUnitClaimer(queueUrl);
+  const namesOf = new WeakMap<Flow[], string[]>();
+  return {
+    claim: async (finished?: Flow[]): Promise<Flow[] | null> => {
+      let done = finished ? namesOf.get(finished) : undefined;
+      while (true) {
+        const names = await remote(done);
+        if (!names) return null;
+        const unit: Flow[] = [];
+        for (const name of names) {
+          const bucket = flowByName.get(name);
+          if (bucket && bucket.length > 0) unit.push(bucket.shift()!);
+        }
+        if (unit.length > 0) {
+          namesOf.set(unit, names);
+          return unit;
+        }
+        // Not one of ours: give it straight back with the next claim.
+        done = names;
+      }
+    },
+    release: async (unit: Flow[]) => {
+      const names = namesOf.get(unit);
+      if (names) await remote.release(names);
+    },
+  };
+}
+
+/** Scheduling claim of a queued unit of flow names, for the parent's shared queue. */
+function queueClaimOf(
+  flows: import("../api/flow.js").FlowDefinition[],
+  scheduling: import("../core/scheduling.js").SchedulingConfig | undefined,
+  slots?: import("../core/scheduling.js").UnitClaim["slots"],
+) {
+  const byName = new Map(flows.map((f) => [f.name, f]));
+  return (names: string[]) =>
+    unitClaim(
+      names.flatMap((n) => (byName.has(n) ? [byName.get(n)!] : [])),
+      scheduling,
+      slots,
+    );
+}
+
 async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestCommandOnceResult> {
   // app.snapshot state lives for one run; watch mode keeps the process between runs.
   const { stateSnapshots } = await import("../api/state-snapshot.js");
@@ -1365,6 +1426,8 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       const executeProject = async (
         project: import("../core/projects.js").ProjectConfig,
         allocatedWorkers?: number,
+        /** The wave's shared locks when other projects run at the same time. */
+        scheduleLocks?: ScheduleLocks,
       ) => {
         // Setup dependency projects and teardown projects must NOT be filtered out by
         // CLI --tag, --grep, --grep-invert, or positional flow file filters unless the
@@ -1469,6 +1532,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             );
             const queueServer = await startSharedFlowQueueServer(
               orderedProjUnits.map((u) => u.map((f) => f.name)),
+              { claimOf: queueClaimOf(matched, config.scheduling), locks: scheduleLocks },
             );
             const runTag = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
             const baseWarmScope =
@@ -1533,6 +1597,8 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                       SPANA_OUTPUT_DIR: shardOutDir,
                       SPANA_WORKER_REPORT_PATH: reportPath,
                       SPANA_WORKER_INDEX_OFFSET: String(myOffset),
+                      SPANA_WORKER_COUNT: String(projRequestedWorkers),
+                      ...(workerCount === 1 ? { SPANA_WORKER_INDEX: String(myOffset) } : {}),
                       SPANA_WARM_SCOPE: `${baseWarmScope}-p${shardIndex}`,
                     },
                     reportJsonPath: reportPath,
@@ -1595,35 +1661,18 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
               },
             };
           };
-          let claimNextWorkUnit:
-            | (() => Promise<import("../api/flow.js").FlowDefinition[] | null>)
-            | undefined;
-          if (process.env.SPANA_QUEUE_URL) {
-            const flowByName = new Map<string, import("../api/flow.js").FlowDefinition[]>();
-            for (const f of matched) {
-              const list = flowByName.get(f.name) ?? [];
-              list.push(f);
-              flowByName.set(f.name, list);
-            }
-            const remoteClaim = createRemoteWorkUnitClaimer(process.env.SPANA_QUEUE_URL);
-            claimNextWorkUnit = async () => {
-              while (true) {
-                const names = await remoteClaim();
-                if (!names) return null;
-                const unit: import("../api/flow.js").FlowDefinition[] = [];
-                for (const name of names) {
-                  const bucket = flowByName.get(name);
-                  if (bucket && bucket.length > 0) unit.push(bucket.shift()!);
-                }
-                if (unit.length > 0) return unit;
-              }
-            };
-          }
+          const remoteQueue = process.env.SPANA_QUEUE_URL
+            ? createQueuedFlowClaimer(process.env.SPANA_QUEUE_URL, matched)
+            : undefined;
           const onResult = createResultHandler(projReporters, redactProjResult, projRedactor, opts);
           const orchResult = await orchestrate(matched, platformConfigs, {
             retries: opts.retries ?? projConfig.defaults?.retries ?? 0,
             bail: opts.bail,
-            claimNextWorkUnit,
+            claimNextWorkUnit: remoteQueue?.claim,
+            releaseWorkUnit: remoteQueue?.release,
+            scheduling: config.scheduling,
+            scheduleLocks,
+            project: project.name,
             parallelPlatforms: useParallelWorkers || projConfig.parallelPlatforms,
             onFlowStart(name, platform, workerName) {
               for (const reporter of projReporters) {
@@ -1651,6 +1700,9 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       // - Shares warm Chromium browser processes across projects with matching launch configs
       //   and reuses warm drivers with zero switch cost when adjacent projects share driver config.
       const globalWorkerBudget = Math.max(1, opts.workers ?? config.defaults?.workers ?? 1);
+      // A project's own `workers`; a worker process already got its share from the parent.
+      const projectWorkers = (project: import("../core/projects.js").ProjectConfig) =>
+        process.env.SPANA_WORKER_PROCESS ? undefined : project.workers;
       const redactWaveResult = <T extends TestResult>(r: T): T => {
         if (!r.error) return r;
         return {
@@ -1669,12 +1721,21 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         waveOnResult(payload);
       };
 
+      /** Runs one wave; returns whether each project of it passed. */
       const executeWaveDynamicPool = async (
         wave: import("../core/projects.js").ProjectConfig[],
-      ): Promise<boolean> => {
+      ): Promise<Map<string, boolean>> => {
+        const outcomes = new Map<string, boolean>(wave.map((p) => [p.name, true]));
         if (wave.length === 1) {
-          return executeProject(wave[0]!, globalWorkerBudget);
+          const only = wave[0]!;
+          outcomes.set(
+            only.name,
+            await executeProject(only, projectWorkers(only) ?? globalWorkerBudget),
+          );
+          return outcomes;
         }
+        // Projects of one wave run at the same time: exclusive flows and locks hold across them.
+        const waveLocks = new ScheduleLocks();
 
         interface PreparedSharedWebProject {
           project: import("../core/projects.js").ProjectConfig;
@@ -1685,7 +1746,6 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
 
         const sharedWebProjects: PreparedSharedWebProject[] = [];
         const fallbackProjects: import("../core/projects.js").ProjectConfig[] = [];
-        let discoveryPassed = true;
 
         for (const project of wave) {
           const isDependencyOrTeardown =
@@ -1754,7 +1814,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
 
           const discovered = await discoverProjectFlows(project, projFlowDirs, projPlatforms);
           if (!discovered.ok) {
-            if (!discovered.success) discoveryPassed = false;
+            if (!discovered.success) outcomes.set(project.name, false);
             continue;
           }
           const matched = applyProjectShard(project, discovered.matched);
@@ -1769,8 +1829,6 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             results: [],
           });
         }
-
-        let waveOk = discoveryPassed;
 
         if (sharedWebProjects.length > 0) {
           interface WaveWorkItem {
@@ -1794,149 +1852,188 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             const workerOffset =
               Number.parseInt(process.env.SPANA_WORKER_INDEX_OFFSET ?? "0", 10) || 0;
             const bailLimit = opts.bail;
-            let nextItemIdx = 0;
             let failureCount = 0;
+            const waveScheduler = createWorkScheduler(
+              queue.map((item) => [item]),
+              {
+                claimOf: ([item]) => {
+                  const project = sharedWebProjects[item!.projIndex]!.project;
+                  return unitClaim(
+                    item!.unit,
+                    config.scheduling,
+                    projectWorkers(project)
+                      ? [{ key: `project:${project.name}`, max: projectWorkers(project)! }]
+                      : undefined,
+                  );
+                },
+                locks: waveLocks,
+              },
+            );
 
             const runPoolWorker = async (slotIdx: number) => {
               const workerName = workerCount > 1 ? `Chromium #${slotIdx + 1}` : "web";
               const workerIndex = workerOffset + slotIdx;
               let currentDriverKey: string | null = null;
               let currentRuntime: RuntimeResult | null = null;
+              // hooks.beforeWorker / afterWorker run once per worker per project.
+              const workerHooksByProject = new Map<string, ReturnType<typeof createWorkerHooks>>();
+              const hooksFor = (sp: PreparedSharedWebProject) => {
+                let h = workerHooksByProject.get(sp.project.name);
+                if (!h) {
+                  h = createWorkerHooks(sp.projConfig.hooks, {
+                    workerIndex,
+                    parallelIndex: workerIndex,
+                    workerCount,
+                    platform: "web",
+                    project: sp.project.name,
+                  });
+                  workerHooksByProject.set(sp.project.name, h);
+                }
+                return h;
+              };
 
               try {
                 while (true) {
                   if (bailLimit !== undefined && failureCount >= bailLimit) break;
-                  const itemIdx = nextItemIdx++;
-                  if (itemIdx >= queue.length) break;
-                  const { projIndex, unit } = queue[itemIdx]!;
+                  const lease = await waveScheduler.next();
+                  if (!lease) break;
+                  const { projIndex, unit } = lease.unit[0]!;
                   const sp = sharedWebProjects[projIndex]!;
-
-                  if (unit.every((f) => Boolean(getFlowSkip(f, "web")))) {
-                    for (const f of unit) {
-                      const skip = getFlowSkip(f, "web")!;
-                      sp.results.push(skip);
-                      emitWaveResult(skip, workerName);
-                    }
-                    continue;
-                  }
-
                   try {
-                    const neededKey = getWebDriverReuseKey(sp.projConfig, workerIndex);
-                    if (currentDriverKey !== neededKey || !currentRuntime) {
-                      if (currentRuntime) {
-                        await currentRuntime.runtime.cleanup().catch(() => {});
-                        currentRuntime = null;
-                        currentDriverKey = null;
-                      }
-                      currentRuntime = await wavePool.acquireRuntime(
-                        slotIdx,
-                        sp.projConfig,
-                        workerIndex,
-                      );
-                      currentDriverKey = neededKey;
-                    }
-
-                    const flowEngineConfig: EngineConfig = {
-                      ...currentRuntime.engineConfig,
-                      debugOnFailure: opts.debugOnFailure,
-                      updateBaselines: opts.updateBaselines,
-                      workerIndex,
-                      parallelIndex: workerIndex,
-                    };
-                    const projRetries = opts.retries ?? sp.projConfig.defaults?.retries ?? 0;
-                    let serialFailed = false;
-
-                    for (const flow of unit) {
-                      if (serialFailed) {
-                        const skipped: TestResult = {
-                          name: flow.name,
-                          platform: "web",
-                          status: "skipped",
-                          skipReason: "Skipped because an earlier flow in this serial suite failed",
-                          durationMs: 0,
-                          ...(flow.config.tags ? { tags: flow.config.tags } : {}),
-                          ...(flow.config.annotations
-                            ? { annotations: flow.config.annotations }
-                            : {}),
-                        };
-                        sp.results.push(skipped);
-                        emitWaveResult(skipped, workerName);
-                        continue;
-                      }
-                      if (bailLimit !== undefined && failureCount >= bailLimit) {
-                        const skipped: TestResult = getFlowSkip(flow, "web") ?? {
-                          name: flow.name,
-                          platform: "web",
-                          status: "skipped",
-                          skipReason: "Skipped due to bail limit",
-                          durationMs: 0,
-                          ...(flow.config.tags ? { tags: flow.config.tags } : {}),
-                        };
-                        sp.results.push(skipped);
-                        emitWaveResult(skipped, workerName);
-                        continue;
-                      }
-                      const skip = getFlowSkip(flow, "web");
-                      if (skip) {
+                    if (unit.every((f) => Boolean(getFlowSkip(f, "web")))) {
+                      for (const f of unit) {
+                        const skip = getFlowSkip(f, "web")!;
                         sp.results.push(skip);
                         emitWaveResult(skip, workerName);
-                        continue;
+                      }
+                      continue;
+                    }
+
+                    try {
+                      const neededKey = getWebDriverReuseKey(sp.projConfig, workerIndex);
+                      if (currentDriverKey !== neededKey || !currentRuntime) {
+                        if (currentRuntime) {
+                          await currentRuntime.runtime.cleanup().catch(() => {});
+                          currentRuntime = null;
+                          currentDriverKey = null;
+                        }
+                        currentRuntime = await wavePool.acquireRuntime(
+                          slotIdx,
+                          sp.projConfig,
+                          workerIndex,
+                        );
+                        currentDriverKey = neededKey;
                       }
 
-                      const flowRetries = flow.config.retries ?? projRetries;
-                      for (const reporter of projReporters) {
-                        reporter.onFlowStart?.(flow.name, "web", workerName);
-                      }
-                      let res = await executeFlowSafely(
-                        flow,
-                        currentRuntime.runtime.driver,
-                        flowEngineConfig,
-                      );
-                      let attempts = 1;
-                      while (res.status === "failed" && attempts <= flowRetries) {
-                        if (bailLimit !== undefined && failureCount >= bailLimit) break;
-                        res = await executeFlowSafely(
+                      const flowEngineConfig: EngineConfig = {
+                        ...currentRuntime.engineConfig,
+                        debugOnFailure: opts.debugOnFailure,
+                        updateBaselines: opts.updateBaselines,
+                        workerIndex,
+                        parallelIndex: workerIndex,
+                      };
+                      const projRetries = opts.retries ?? sp.projConfig.defaults?.retries ?? 0;
+                      let serialFailed = false;
+
+                      for (const flow of unit) {
+                        if (serialFailed) {
+                          const skipped: TestResult = {
+                            name: flow.name,
+                            platform: "web",
+                            status: "skipped",
+                            skipReason:
+                              "Skipped because an earlier flow in this serial suite failed",
+                            durationMs: 0,
+                            ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+                            ...(flow.config.annotations
+                              ? { annotations: flow.config.annotations }
+                              : {}),
+                          };
+                          sp.results.push(skipped);
+                          emitWaveResult(skipped, workerName);
+                          continue;
+                        }
+                        if (bailLimit !== undefined && failureCount >= bailLimit) {
+                          const skipped: TestResult = getFlowSkip(flow, "web") ?? {
+                            name: flow.name,
+                            platform: "web",
+                            status: "skipped",
+                            skipReason: "Skipped due to bail limit",
+                            durationMs: 0,
+                            ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+                          };
+                          sp.results.push(skipped);
+                          emitWaveResult(skipped, workerName);
+                          continue;
+                        }
+                        const skip = getFlowSkip(flow, "web");
+                        if (skip) {
+                          sp.results.push(skip);
+                          emitWaveResult(skip, workerName);
+                          continue;
+                        }
+
+                        const flowRetries = flow.config.retries ?? projRetries;
+                        await hooksFor(sp).start();
+                        for (const reporter of projReporters) {
+                          reporter.onFlowStart?.(flow.name, "web", workerName);
+                        }
+                        let res = await executeFlowSafely(
                           flow,
                           currentRuntime.runtime.driver,
                           flowEngineConfig,
                         );
-                        attempts++;
+                        let attempts = 1;
+                        while (res.status === "failed" && attempts <= flowRetries) {
+                          if (bailLimit !== undefined && failureCount >= bailLimit) break;
+                          res = await executeFlowSafely(
+                            flow,
+                            currentRuntime.runtime.driver,
+                            flowEngineConfig,
+                          );
+                          attempts++;
+                        }
+                        if (res.status === "passed" && attempts > 1) {
+                          res.flaky = true;
+                        }
+                        res.attempts = attempts;
+                        const redacted = redactWaveResult(res);
+                        sp.results.push(redacted);
+                        if (redacted.status === "failed") {
+                          failureCount++;
+                          if (unit.length > 1) serialFailed = true;
+                        }
+                        emitWaveResult(redacted, workerName);
                       }
-                      if (res.status === "passed" && attempts > 1) {
-                        res.flaky = true;
-                      }
-                      res.attempts = attempts;
-                      const redacted = redactWaveResult(res);
-                      sp.results.push(redacted);
-                      if (redacted.status === "failed") {
+                    } catch (error) {
+                      // Browser launch, a driver swap or beforeWorker failed: fail this unit's flows
+                      // that have no result yet with the reason, drop the runtime, and keep pulling
+                      // work (a failed beforeWorker stops this worker).
+                      const reason = `worker ${workerName} failed: ${error instanceof Error ? error.message : String(error)}`;
+                      const lost = missingResults(
+                        unit.map((flow) => ({ flow, platform: "web" as const })),
+                        sp.results,
+                        () => reason,
+                      );
+                      for (const m of lost) {
+                        const redacted = redactWaveResult(m);
+                        sp.results.push(redacted);
                         failureCount++;
-                        if (unit.length > 1) serialFailed = true;
+                        emitWaveResult(redacted, workerName);
                       }
-                      emitWaveResult(redacted, workerName);
+                      if (currentRuntime) {
+                        await currentRuntime.runtime.cleanup().catch(() => {});
+                      }
+                      currentRuntime = null;
+                      currentDriverKey = null;
+                      if (error instanceof Error && error.name === "WorkerHookError") break;
                     }
-                  } catch (error) {
-                    // Browser launch or a driver swap failed: fail this unit's flows that have no
-                    // result yet with the reason, drop the runtime, and keep pulling work.
-                    const reason = `worker ${workerName} failed: ${error instanceof Error ? error.message : String(error)}`;
-                    const lost = missingResults(
-                      unit.map((flow) => ({ flow, platform: "web" as const })),
-                      sp.results,
-                      () => reason,
-                    );
-                    for (const m of lost) {
-                      const redacted = redactWaveResult(m);
-                      sp.results.push(redacted);
-                      failureCount++;
-                      emitWaveResult(redacted, workerName);
-                    }
-                    if (currentRuntime) {
-                      await currentRuntime.runtime.cleanup().catch(() => {});
-                    }
-                    currentRuntime = null;
-                    currentDriverKey = null;
+                  } finally {
+                    lease.release();
                   }
                 }
               } finally {
+                for (const h of workerHooksByProject.values()) await h.finish();
                 if (currentRuntime) {
                   await currentRuntime.runtime.cleanup().catch(() => {});
                 }
@@ -1944,11 +2041,13 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             };
 
             try {
-              await Promise.all(Array.from({ length: workerCount }, (_, s) => runPoolWorker(s)));
+              await Promise.all(
+                Array.from({ length: workerCount }, (_, s) => runPoolWorker(s)),
+              ).finally(() => waveScheduler.close());
 
               if (bailLimit !== undefined && failureCount >= bailLimit) {
-                while (nextItemIdx < queue.length) {
-                  const { projIndex, unit } = queue[nextItemIdx++]!;
+                for (const [item] of waveScheduler.takeRemaining()) {
+                  const { projIndex, unit } = item!;
                   const sp = sharedWebProjects[projIndex]!;
                   for (const flow of unit) {
                     const skipped: TestResult = getFlowSkip(flow, "web") ?? {
@@ -1989,7 +2088,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             console.log(
               `[project:${sp.project.name}] ${passed} passed, ${failed} failed, ${skipped} skipped`,
             );
-            if (failed > 0) waveOk = false;
+            if (failed > 0) outcomes.set(sp.project.name, false);
           }
         }
 
@@ -2013,31 +2112,51 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             while (true) {
               const idx = nextFbIdx++;
               if (idx >= fallbackProjects.length) break;
-              fallbackOutcomes[idx] = await executeProject(fallbackProjects[idx]!, slotBudget);
+              const fbProject = fallbackProjects[idx]!;
+              fallbackOutcomes[idx] = await executeProject(
+                fbProject,
+                Math.min(slotBudget, projectWorkers(fbProject) ?? slotBudget),
+                waveLocks,
+              );
             }
           };
           await Promise.all(Array.from({ length: maxConcurrentProjects }, (_, s) => runFbSlot(s)));
-          if (fallbackOutcomes.some((ok) => !ok)) waveOk = false;
+          fallbackProjects.forEach((p, i) => {
+            if (!fallbackOutcomes[i]) outcomes.set(p.name, false);
+          });
         }
 
-        return waveOk;
+        return outcomes;
       };
 
-      for (let waveIdx = 0; waveIdx < plan.waves.length; waveIdx++) {
-        const wavePassed = await executeWaveDynamicPool(plan.waves[waveIdx]!);
-        if (!wavePassed) {
-          allPassed = false;
-          const notRun = plan.waves.slice(waveIdx + 1).flat();
-          if (notRun.length > 0) {
+      // A project runs unless a project in its `dependencies` failed or was not run.
+      // `runAfter` only orders: a failure there does not stop this project (the run still fails).
+      const notOk = new Set<string>();
+      for (const wave of plan.waves) {
+        const runnable: typeof wave = [];
+        for (const project of wave) {
+          const failedDeps = (project.dependencies ?? []).filter((d) => notOk.has(d));
+          if (failedDeps.length > 0) {
+            notOk.add(project.name);
+            allPassed = false;
             console.log(
-              `\nNot running project(s) ${notRun.map((p) => p.name).join(", ")}: a project they depend on (or an earlier wave) failed. Their flows are not in the totals below.`,
+              `\nNot running project ${project.name}: it depends on ${failedDeps.join(", ")}, which failed or did not run. Its flows are not in the totals below. (Use \`runAfter\` instead of \`dependencies\` to run it after them regardless.)`,
             );
+          } else {
+            runnable.push(project);
           }
-          break;
+        }
+        if (runnable.length === 0) continue;
+        const outcomes = await executeWaveDynamicPool(runnable);
+        for (const [name, ok] of outcomes) {
+          if (!ok) {
+            notOk.add(name);
+            allPassed = false;
+          }
         }
       }
       for (const td of plan.teardowns) {
-        const tdOk = await executeProject(td, globalWorkerBudget);
+        const tdOk = await executeProject(td, projectWorkers(td) ?? globalWorkerBudget);
         if (!tdOk) allPassed = false;
       }
 
@@ -2253,6 +2372,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         );
         const queueServer = await startSharedFlowQueueServer(
           orderedUnits.map((unit) => unit.map((f) => f.name)),
+          { claimOf: queueClaimOf(orderedUnits.flat(), config.scheduling) },
         );
         const runTag = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
         const baseWarmScope = config.execution?.web?.warmBrowserScope ?? `mp-${runTag}`;
@@ -2379,6 +2499,8 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                   SPANA_OUTPUT_DIR: shardOutDir,
                   SPANA_WORKER_REPORT_PATH: reportPath,
                   SPANA_WORKER_INDEX_OFFSET: String(myOffset),
+                  SPANA_WORKER_COUNT: String(requestedWorkers),
+                  ...(workerCount === 1 ? { SPANA_WORKER_INDEX: String(myOffset) } : {}),
                   SPANA_WARM_SCOPE: `${baseWarmScope}-p${shardIndex}`,
                 },
                 reportJsonPath: reportPath,
@@ -2725,32 +2847,9 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     };
 
     // 5. Run with real-time reporter callbacks (pull indivisible work units from dynamic shared queue if spawned by multi-process pool)
-    let claimNextWorkUnit:
-      | (() => Promise<import("../api/flow.js").FlowDefinition[] | null>)
-      | undefined;
-    if (process.env.SPANA_QUEUE_URL) {
-      const flowByName = new Map<string, import("../api/flow.js").FlowDefinition[]>();
-      for (const f of selectedFlows) {
-        const list = flowByName.get(f.name) ?? [];
-        list.push(f);
-        flowByName.set(f.name, list);
-      }
-      const remoteClaim = createRemoteWorkUnitClaimer(process.env.SPANA_QUEUE_URL);
-      claimNextWorkUnit = async () => {
-        while (true) {
-          const names = await remoteClaim();
-          if (!names) return null;
-          const unit: import("../api/flow.js").FlowDefinition[] = [];
-          for (const name of names) {
-            const bucket = flowByName.get(name);
-            if (bucket && bucket.length > 0) {
-              unit.push(bucket.shift()!);
-            }
-          }
-          if (unit.length > 0) return unit;
-        }
-      };
-    }
+    const remoteQueue = process.env.SPANA_QUEUE_URL
+      ? createQueuedFlowClaimer(process.env.SPANA_QUEUE_URL, selectedFlows)
+      : undefined;
 
     const retries = opts.retries ?? config.defaults?.retries ?? 0;
     const retryDelay = config.defaults?.retryDelay ?? 0;
@@ -2760,7 +2859,9 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       retryDelay,
       bail: opts.bail,
       durationHintsMs: Object.keys(durationHintsMs).length > 0 ? durationHintsMs : undefined,
-      claimNextWorkUnit,
+      claimNextWorkUnit: remoteQueue?.claim,
+      releaseWorkUnit: remoteQueue?.release,
+      scheduling: config.scheduling,
       parallelPlatforms:
         opts.parallel || config.parallelPlatforms || !!opts.workers || !!opts.devices,
       onFlowStart(name, platform, workerName) {

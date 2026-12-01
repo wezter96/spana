@@ -94,6 +94,47 @@ Spana also persists per-flow durations in `spana-output/.spana/last-run.json`. O
 
 `--shard i/N` does **not** read `last-run.json`: every shard must split the suite the same way, and each machine's `last-run.json` holds different durations (each shard writes only its own flows). Before 0.29 it did, and shards could silently skip some flows and run others twice. To balance shards by duration, pass the same `--timings <path>` file to every shard (write it with `--write-timings` from a full run, or merge a directory of shard files). Each shard prints `shard plan <id>`; every shard of one run must print the same id. With `projects` in the config (or `--project`), the flows of all selected projects are split together; setup and teardown projects run in full on every shard that has flows (before 0.29, `--shard` was ignored there and every shard ran every flow).
 
+## Exclusive flows, locks and phases
+
+Let Spana schedule flows that must not overlap, instead of a lock the flows poll (a polling flow
+holds a worker while it waits):
+
+```ts
+export default defineConfig({
+  scheduling: {
+    exclusiveTags: ["@exclusive"], // run with nothing else: one window at the start
+    locks: { "@settings": ["instance"] }, // never two @settings flows at once
+  },
+  hooks: {
+    beforeWorker: async ({ workerIndex }) => {
+      /* per-worker tenant or user, keyed by workerIndex */
+    },
+  },
+});
+```
+
+- Locks hold for one `spana test` process tree: its workers and its worker processes
+  (`--processes`, or `--workers` above `maxWorkersPerProcess`, 8 by default). They do **not**
+  hold across `--shard` jobs. If flows on different shards share a resource, either put them on
+  one shard (with your own shard planner, assign by tag), or keep a lock outside Spana for them.
+- An exclusive flow idles the other workers of its run while it runs. Prefer a named lock when only
+  some flows conflict with it.
+
+To run a group of flows after the rest whether the rest passed or not, use a project with
+`runAfter` (not `dependencies`, which skips it when an earlier project fails), and `workers` to
+run it serially:
+
+```ts
+projects: [
+  { name: "main", excludeTags: ["exclusive"] },
+  { name: "exclusive", tags: ["exclusive"], runAfter: ["main"], workers: 1 },
+],
+```
+
+The run still exits `1` if any flow failed. With `--shard`, the flows of `main` and `exclusive`
+are split over shards together, and each shard runs its part of `exclusive` after its part of
+`main`.
+
 ## GitHub Actions
 
 ### Using the reusable action

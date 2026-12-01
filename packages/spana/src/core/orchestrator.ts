@@ -13,6 +13,15 @@ import {
 import { classifyError } from "../report/classify-error.js";
 import { runParallel, type DeviceWorkerConfig } from "./parallel.js";
 import { focusFlows, getFlowSkip } from "./runner.js";
+import { buildOrderedWorkUnits } from "./parallel.js";
+import {
+  createWorkScheduler,
+  unitClaim,
+  type ScheduleLocks,
+  type SchedulingConfig,
+  type UnitClaim,
+} from "./scheduling.js";
+import { createWorkerHooks, runWorkerCount } from "./worker-hooks.js";
 
 export interface PlatformConfig {
   platform: Platform;
@@ -34,7 +43,17 @@ export interface OrchestrateOptions {
   /** Optional dynamic cross-process flow claimer (for `spana test --workers N --processes M`). */
   claimNextFlow?: () => Promise<FlowDefinition | null>;
   /** Optional dynamic cross-process work-unit claimer preserving indivisible serial groups across `--processes M`. */
-  claimNextWorkUnit?: () => Promise<FlowDefinition[] | null>;
+  claimNextWorkUnit?: (finished?: FlowDefinition[]) => Promise<FlowDefinition[] | null>;
+  /** Give back a claimed unit's locks when a worker stops without claiming again. */
+  releaseWorkUnit?: (unit: FlowDefinition[]) => Promise<void>;
+  /** Exclusive flows / locks by tag (`config.scheduling`). */
+  scheduling?: SchedulingConfig;
+  /** The run's shared locks (projects that run at the same time). */
+  scheduleLocks?: ScheduleLocks;
+  /** Extra claim on every unit (a project's `workers` cap). */
+  extraClaim?: Pick<UnitClaim, "slots">;
+  /** Project name, for `hooks.beforeWorker` / `afterWorker`. */
+  project?: string;
   /** Called before each flow starts executing. */
   onFlowStart?: (name: string, platform: Platform, workerName?: string) => void;
   /** Called after each flow finishes (pass, fail, or skip). */
@@ -179,6 +198,11 @@ async function runPlatform(
       durationHintsMs: options?.durationHintsMs,
       claimNextFlow: options?.claimNextFlow,
       claimNextWorkUnit: options?.claimNextWorkUnit,
+      releaseWorkUnit: options?.releaseWorkUnit,
+      scheduling: options?.scheduling,
+      scheduleLocks: options?.scheduleLocks,
+      extraClaim: options?.extraClaim,
+      project: options?.project,
       onFlowStart: (name, workerName) => {
         options?.onFlowStart?.(name, platform, workerName);
       },
@@ -214,6 +238,13 @@ async function runPlatform(
     workerIndex,
     parallelIndex,
   };
+  const workerHooks = createWorkerHooks(hooks, {
+    workerIndex,
+    parallelIndex,
+    workerCount: runWorkerCount(1),
+    platform,
+    ...(options?.project ? { project: options.project } : {}),
+  });
   const failedSerialGroups = new Set<string>();
 
   const runSingleFlow = async (flow: FlowDefinition) => {
@@ -238,6 +269,7 @@ async function runPlatform(
       options?.onResult?.(skip);
       return;
     }
+    await workerHooks.start();
     const retries = flow.config.retries ?? options?.retries ?? 0;
     options?.onFlowStart?.(flow.name, platform);
     let result = await executeFlowSafely(flow, driver, singleEngineConfig);
@@ -280,12 +312,12 @@ async function runPlatform(
   // Flows this platform took on; each must end with a result (checked after the loop).
   const expected: FlowDefinition[] = [];
   let stopError: string | undefined;
-  const runClaimed = async (unit: FlowDefinition[]) => {
+  const runClaimed = async (unit: FlowDefinition[], track = true) => {
     const own = unit.filter((flow) => {
       const fp = flow.config.platforms;
       return !fp || fp.includes(platform);
     });
-    expected.push(...own);
+    if (track) expected.push(...own);
     for (const flow of own) {
       if (shouldBail()) {
         const skipped = bailSkip(flow);
@@ -297,12 +329,43 @@ async function runPlatform(
     }
   };
 
+  let held: FlowDefinition[] | undefined;
+  // One worker never overlaps itself, but exclusive flows still go first and, when other
+  // projects run at the same time, locks are shared with them.
+  const scheduled =
+    !options?.claimNextWorkUnit &&
+    !options?.claimNextFlow &&
+    (options?.scheduleLocks !== undefined ||
+      platformFlows.some((f) => Object.keys(unitClaim([f], options?.scheduling)).length > 0));
   try {
     if (options?.claimNextWorkUnit) {
       while (!shouldBail()) {
-        const unit = await options.claimNextWorkUnit();
+        const finished = held;
+        held = undefined;
+        const unit = await options.claimNextWorkUnit(finished);
         if (!unit || unit.length === 0) break;
+        held = unit;
         await runClaimed(unit);
+      }
+    } else if (scheduled) {
+      expected.push(...platformFlows);
+      const scheduler = createWorkScheduler(buildOrderedWorkUnits(platformFlows), {
+        claimOf: (unit) => unitClaim(unit, options?.scheduling, options?.extraClaim?.slots),
+        locks: options?.scheduleLocks,
+      });
+      try {
+        while (!shouldBail()) {
+          const lease = await scheduler.next();
+          if (!lease) break;
+          try {
+            await runClaimed(lease.unit, false);
+          } finally {
+            lease.release();
+          }
+        }
+        for (const unit of scheduler.takeRemaining()) await runClaimed(unit, false);
+      } finally {
+        scheduler.close();
       }
     } else if (options?.claimNextFlow) {
       while (!shouldBail()) {
@@ -334,7 +397,10 @@ async function runPlatform(
     }
   } catch (error) {
     stopError = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (held && options?.releaseWorkUnit) await options.releaseWorkUnit(held).catch(() => {});
   }
+  await workerHooks.finish();
 
   // Invariant: every flow this platform took on has a result; one without fails with a reason.
   const missing = missingResults(

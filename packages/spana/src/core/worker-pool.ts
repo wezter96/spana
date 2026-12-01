@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import type { TestResult } from "./engine.js";
 import type { Platform } from "../schemas/selector.js";
 import { missingResults, warnMissing } from "./result-invariant.js";
+import { createWorkScheduler, ScheduleLocks, type UnitClaim } from "./scheduling.js";
 
 export const DEFAULT_MAX_WORKERS_PER_PROCESS = 8;
 
@@ -23,8 +24,19 @@ export interface SharedFlowQueueServer {
   remaining(): number;
   /** Flow names claimed by the worker process that sent `x-spana-claimant: <id>`. */
   claims(claimant: string | number): string[];
+  /** Give back every unit a worker process still holds (it exited or crashed). */
+  releaseClaimant(claimant: string | number): void;
   /** Shut down the loopback queue server cleanly. */
   close(): Promise<void>;
+}
+
+export interface SharedFlowQueueOptions {
+  /** Scheduling claim of a unit (exclusive / locks / slots). Without it nothing is constrained. */
+  claimOf?: (flowNames: string[]) => UnitClaim;
+  /** The run's shared locks, when other pools run at the same time. */
+  locks?: ScheduleLocks;
+  /** How long one `/claim` waits for a conflicting unit to become free before answering `wait`. */
+  longPollMs?: number;
 }
 
 /**
@@ -32,31 +44,87 @@ export interface SharedFlowQueueServer {
  * (longest-first) list of flow names or indivisible serial-group work units to
  * `M` isolated OS worker processes.
  * Eliminates static `--shard` tail stragglers when running `spana test --workers N --processes M`.
+ *
+ * The queue owns the run's locks: a claim answers with a unit that conflicts with nothing any
+ * process runs (or `wait`), and a lease id the worker returns (`x-spana-done` on its next claim,
+ * or `/release`) when the unit is finished. A process that exits gives back what it held.
  */
 export async function startSharedFlowQueueServer(
   orderedItems: Array<string | string[]>,
+  options: SharedFlowQueueOptions = {},
 ): Promise<SharedFlowQueueServer> {
   const queue: string[][] = orderedItems
     .map((item) => (Array.isArray(item) ? [...item] : [item]))
     .filter((unit) => unit.length > 0);
-  let cursor = 0;
+  const locks = options.locks ?? new ScheduleLocks();
+  const scheduler = createWorkScheduler(queue, {
+    claimOf: options.claimOf ?? (() => ({})),
+    locks,
+    weightOf: (unit) => unit.length,
+  });
+  const longPollMs = options.longPollMs ?? 2000;
   const claimsByClaimant = new Map<string, string[]>();
+  const leases = new Map<string, { release: () => void; claimant?: string }>();
+  let nextLease = 1;
+  let closed = false;
+
+  const releaseLease = (id: string | undefined) => {
+    if (!id) return;
+    const lease = leases.get(id);
+    if (!lease) return;
+    leases.delete(id);
+    lease.release();
+  };
+
+  const claimWithin = async (deadline: number) => {
+    while (true) {
+      if (closed) return null;
+      const r = scheduler.tryNext();
+      if (r !== "wait") return r;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return "wait" as const;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        locks.changed(),
+        new Promise((wake) => (timer = setTimeout(wake, remaining))),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+  };
 
   const server = createServer((req, res) => {
+    const header = (name: string) => {
+      const v = req.headers[name];
+      return typeof v === "string" ? v : undefined;
+    };
+    if (req.url === "/release" && req.method === "POST") {
+      releaseLease(header("x-spana-done"));
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     if (req.url === "/claim" && (req.method === "POST" || req.method === "GET")) {
-      const unit = cursor < queue.length ? queue[cursor++]! : null;
-      const claimant = req.headers["x-spana-claimant"];
-      if (unit && typeof claimant === "string") {
-        const list = claimsByClaimant.get(claimant) ?? [];
-        list.push(...unit);
-        claimsByClaimant.set(claimant, list);
-      }
-      const body = JSON.stringify({
-        flowName: unit ? unit[0]! : null,
-        flowNames: unit,
+      releaseLease(header("x-spana-done"));
+      const claimant = header("x-spana-claimant");
+      void claimWithin(Date.now() + longPollMs).then((r) => {
+        let body: Record<string, unknown>;
+        if (r === "wait") {
+          body = { flowName: null, flowNames: null, wait: true };
+        } else if (r === null) {
+          body = { flowName: null, flowNames: null };
+        } else {
+          const leaseId = String(nextLease++);
+          leases.set(leaseId, { release: r.release, ...(claimant ? { claimant } : {}) });
+          if (claimant) {
+            const list = claimsByClaimant.get(claimant) ?? [];
+            list.push(...r.unit);
+            claimsByClaimant.set(claimant, list);
+          }
+          body = { flowName: r.unit[0]!, flowNames: r.unit, leaseId };
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
       });
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(body);
       return;
     }
     res.writeHead(404);
@@ -73,10 +141,18 @@ export async function startSharedFlowQueueServer(
 
   return {
     url,
-    remaining: () => Math.max(0, queue.length - cursor),
+    remaining: () => scheduler.remaining(),
     claims: (claimant) => [...(claimsByClaimant.get(String(claimant)) ?? [])],
+    releaseClaimant: (claimant) => {
+      for (const [id, lease] of leases) {
+        if (lease.claimant === String(claimant)) releaseLease(id);
+      }
+    },
     close: () =>
       new Promise<void>((resolve) => {
+        closed = true;
+        scheduler.close();
+        for (const id of leases.keys()) releaseLease(id);
         server.close(() => resolve());
       }),
   };
@@ -89,30 +165,65 @@ function claimHeaders(): Record<string, string> {
 }
 
 export function createRemoteFlowClaimer(queueUrl: string): () => Promise<string | null> {
-  const endpoint = `${queueUrl.replace(/\/+$/, "")}/claim`;
+  const claim = createRemoteWorkUnitClaimer(queueUrl);
+  let previous: string[] | undefined;
   return async () => {
-    const res = await fetch(endpoint, { method: "POST", headers: claimHeaders() });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { flowName?: string | null };
-    return typeof data.flowName === "string" ? data.flowName : null;
+    const names = await claim(previous);
+    previous = names ?? undefined;
+    return names ? names[0]! : null;
   };
 }
 
+export interface RemoteWorkUnitClaimer {
+  /**
+   * Claim the next indivisible work unit (single flow or serial group). Pass the unit this
+   * worker just finished so the queue releases its locks in the same request. Waits while every
+   * remaining unit conflicts with one running elsewhere; `null` when the queue is empty.
+   */
+  (finished?: string[]): Promise<string[] | null>;
+  /** Give back a claimed unit without claiming another (the worker stops). */
+  release(unit: string[]): Promise<void>;
+}
+
 /** Client helper for a worker process to claim the next indivisible work unit (single flow or serial group) from `SPANA_QUEUE_URL`. */
-export function createRemoteWorkUnitClaimer(queueUrl: string): () => Promise<string[] | null> {
-  const endpoint = `${queueUrl.replace(/\/+$/, "")}/claim`;
-  return async () => {
-    const res = await fetch(endpoint, { method: "POST", headers: claimHeaders() });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { flowName?: string | null; flowNames?: string[] | null };
-    if (Array.isArray(data.flowNames) && data.flowNames.length > 0) {
-      return data.flowNames;
-    }
-    if (typeof data.flowName === "string") {
-      return [data.flowName];
-    }
-    return null;
+export function createRemoteWorkUnitClaimer(queueUrl: string): RemoteWorkUnitClaimer {
+  const base = queueUrl.replace(/\/+$/, "");
+  const leaseOf = new WeakMap<string[], string>();
+  const doneHeader = (unit?: string[]): Record<string, string> => {
+    const id = unit ? leaseOf.get(unit) : undefined;
+    return id ? { "x-spana-done": id } : {};
   };
+  const claim = async (finished?: string[]): Promise<string[] | null> => {
+    let done = doneHeader(finished);
+    while (true) {
+      const res = await fetch(`${base}/claim`, {
+        method: "POST",
+        headers: { ...claimHeaders(), ...done },
+      });
+      done = {};
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        flowName?: string | null;
+        flowNames?: string[] | null;
+        leaseId?: string;
+        wait?: boolean;
+      };
+      if (data.wait) continue;
+      let unit: string[] | null = null;
+      if (Array.isArray(data.flowNames) && data.flowNames.length > 0) unit = data.flowNames;
+      else if (typeof data.flowName === "string") unit = [data.flowName];
+      if (unit && data.leaseId) leaseOf.set(unit, data.leaseId);
+      return unit;
+    }
+  };
+  return Object.assign(claim, {
+    release: async (unit: string[]) => {
+      const headers = doneHeader(unit);
+      if (!headers["x-spana-done"]) return;
+      leaseOf.delete(unit);
+      await fetch(`${base}/release`, { method: "POST", headers }).catch(() => {});
+    },
+  });
 }
 
 /**
@@ -322,6 +433,9 @@ export async function runMultiProcessPool(
           });
           child.on("error", reject);
           child.on("close", (code) => resolve(code));
+        }).finally(() => {
+          // The process is gone: give back any unit (and its locks) it still held.
+          options.queue?.releaseClaimant(shardIdx + 1);
         });
       } catch (err) {
         spawnError = err instanceof Error ? err.message : String(err);
