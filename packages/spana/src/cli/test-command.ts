@@ -1244,7 +1244,10 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
   }
   const { config, configPath, configDir, executionMode, resolveFromConfig } = ctxResult.context;
 
-  // No worker count anywhere: a headless local web-only run defaults to half the cores.
+  // One worker count drives every runner path (no projects, projects, worker processes,
+  // `--shard`): `--workers`, else `defaults.workers`, else, for a headless local web-only run,
+  // half the cores. It is resolved into `opts.workers` here so the in-process pool, which only
+  // looked at `--workers`, no longer runs `defaults.workers: 4` one flow at a time.
   {
     const basePlatforms: Platform[] =
       opts.platforms.length > 0
@@ -1268,7 +1271,17 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       listOnly: opts.listOnly,
       isWorkerProcess: Boolean(process.env.SPANA_WORKER_PROCESS),
     });
-    if (autoWorkers !== undefined) opts = { ...opts, workers: autoWorkers };
+    const configWorkers = config.defaults?.workers;
+    const resolvedWorkers = opts.workers ?? configWorkers ?? autoWorkers;
+    // `defaults.workers: 1` keeps the serial path, and `--device <id>` keeps its one device.
+    if (
+      opts.workers === undefined &&
+      resolvedWorkers !== undefined &&
+      (resolvedWorkers > 1 || configWorkers === undefined) &&
+      !opts.device
+    ) {
+      opts = { ...opts, workers: resolvedWorkers };
+    }
   }
 
   // Named projects DAG execution (`config.projects` or `--project <name>`)

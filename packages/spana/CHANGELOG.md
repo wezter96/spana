@@ -38,6 +38,14 @@ change instance-wide settings, which showed as ~100 s of idle per shard.
   `ctx.workerIndex`. Worker processes now get `SPANA_WORKER_COUNT`, and `SPANA_WORKER_INDEX` when a
   process runs one worker (`--processes` equal to `--workers`).
 
+### Fixed
+
+- **`defaults.workers: N` in the config now runs N flows at once in a run without projects.** Only
+  `--workers` made that run's in-process pool parallel, so `defaults.workers: 4` ran one flow at a
+  time (projects, worker processes and the 0.29 default of half the CPUs were not affected). One
+  resolved count (`--workers`, else `defaults.workers`, else half the CPUs on a headless local web
+  run) now drives every path; `defaults.workers: 1` stays serial.
+
 ### Leaner Chromium
 
 Same agent task as 0.30.0 (15 clean interleaved runs each, jarvis-linux): **6.8 s, 1.37 s CPU,
