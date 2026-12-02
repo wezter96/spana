@@ -9,7 +9,10 @@ export interface RuntimeHandle {
     platform: Platform;
     mode: "local" | "appium";
     adapter?: string;
+    engine?: string;
     deviceId?: string;
+    containerName?: string;
+    fromPool?: boolean;
     sessionId?: string;
     provider?: string;
     sessionCaps?: Record<string, unknown>;

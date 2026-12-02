@@ -141,6 +141,15 @@ export function resolveTargetDescriptor(
       domChannels: channels as Exclude<TargetChannel, "native-ax">[],
     };
   }
+  if (platform === "ios" && hostOs === "linux") {
+    return {
+      ...base,
+      channels: ["bridge", "native-ax"],
+      domChannels: ["bridge"],
+      notes:
+        "Linux iOS Simulator (agent-sim / x86Sim) accessibility tree + optional spana-bridge (no macOS / KVM / GPU required)",
+    };
+  }
   if (platform === "electrobun") {
     const renderer = config?.apps?.electrobun?.renderer ?? "native";
     const resolved = resolveElectrobunEngine(renderer, hostOs);

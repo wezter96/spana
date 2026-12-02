@@ -1,6 +1,7 @@
 import type { Platform } from "../schemas/selector.js";
 import { listAndroidDevices } from "./android.js";
 import { listIOSPhysicalDevices, listIOSSimulators } from "./ios.js";
+import { listLinuxIOSDevices } from "./linux-ios.js";
 
 export interface DiscoveredDevice {
   platform: Platform;
@@ -74,6 +75,16 @@ export function discoverDevices(platforms: Platform[]): DiscoveredDevice[] {
       devices.push({
         platform: "ios",
         id: s.udid,
+        name: `${s.name} (${s.runtime})`,
+        type: "simulator",
+        state: s.state,
+      });
+    }
+
+    for (const s of listLinuxIOSDevices()) {
+      devices.push({
+        platform: "ios",
+        id: s.id,
         name: `${s.name} (${s.runtime})`,
         type: "simulator",
         state: s.state,

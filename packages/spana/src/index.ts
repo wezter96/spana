@@ -98,6 +98,12 @@ export {
   type StorybookConfig,
   type StorybookValue,
   type WebExecutionConfig,
+  type AndroidExecutionEngine,
+  type RedroidConfig,
+  type AndroidExecutionConfig,
+  type IOSExecutionEngine,
+  type LinuxIOSSimulatorConfig,
+  type IOSExecutionConfig,
   type DeviceStateConfig,
   type LaunchOptions,
   type ArtifactConfig,
@@ -628,6 +634,42 @@ export {
   type WasmEvalContext,
 } from "./drivers/wasm.js";
 export type { WasmAppConfig } from "./schemas/config.js";
+
+// Linux Mobile CI — Redroid (Android) & x86Sim / agent-sim (iOS)
+export {
+  DEFAULT_REDROID_IMAGE,
+  DEFAULT_REDROID_ADB_PORT,
+  DEFAULT_REDROID_BOOT_TIMEOUT_MS,
+  probeRedroidSupport,
+  buildRedroidDockerArgs,
+  startRedroidContainer,
+  startRedroidPool,
+  type RedroidProbeResult,
+  type RedroidHandle,
+} from "./device/redroid.js";
+export {
+  resolveX86SimDataDir,
+  findAgentSimBinary,
+  findX86SimBinary,
+  resolveIOSEngine,
+  parseSimEnv,
+  listLinuxIOSDevices,
+  probeLinuxIOSSupport,
+  acquireLinuxIOSDevice,
+  type LinuxIOSBackend,
+  type LinuxIOSSimEnv,
+  type LinuxIOSDevice,
+  type LinuxIOSDeviceLease,
+  type LinuxIOSProbeResult,
+} from "./device/linux-ios.js";
+export {
+  createLinuxIOSDriver,
+  parseLinuxIOSHierarchy,
+  type LinuxIOSDriverOptions,
+  type LinuxIOSExecFn,
+  type LinuxIOSSnapshotElement,
+  type LinuxIOSSnapshotPayload,
+} from "./drivers/linux-ios/index.js";
 
 // Programmatic in-process test runner & portable CI timings (lazy-loaded to keep `spana-test` import time minimal)
 export { readDurationHintsFile, writeDurationHintsFile } from "./cli/iteration.js";

@@ -398,9 +398,91 @@ export interface AppiumExecutionConfig {
   autoStartArgs?: readonly string[];
 }
 
+export type AndroidExecutionEngine = "auto" | "adb" | "redroid" | "emulator";
+
+export interface RedroidConfig {
+  /** Docker image tag (default: `"redroid/redroid:14.0.0-latest"`). */
+  image?: string;
+  /** Starting host TCP port on 127.0.0.1 for ADB (default: 5555). */
+  adbPort?: number;
+  /** Virtual display width in pixels (default: 1080). */
+  width?: number;
+  /** Virtual display height in pixels (default: 2400). */
+  height?: number;
+  /** Virtual display density in DPI (default: 420). */
+  dpi?: number;
+  /** GPU rendering mode: `"guest"` (software, works on any Linux CI), `"host"`, or `"auto"` (default: `"guest"`). */
+  gpuMode?: "guest" | "host" | "auto";
+  /** Extra `androidboot.*` / kernel arguments appended after the Docker image. */
+  extraArgs?: string[];
+  /** Container name prefix (default: `"spana-redroid"`). */
+  containerName?: string;
+  /** Keep Redroid container(s) running after the test run finishes (default: false). */
+  keepAlive?: boolean;
+  /** Timeout in ms waiting for ADB connection and `sys.boot_completed=1` (default: 90_000). */
+  bootTimeout?: number;
+}
+
+export interface AndroidExecutionConfig {
+  /**
+   * Android device backend:
+   * - `"auto"` (default): use connected ADB device, else local AVD emulator, else Redroid on Linux when configured.
+   * - `"adb"`: only use connected ADB devices (USB, TCP, or pre-booted Redroid/Waydroid).
+   * - `"redroid"`: launch & manage headless Redroid Docker container(s) on Linux (native kernel, no KVM).
+   * - `"emulator"`: boot local Android SDK AVD emulator(s) (hardware KVM on Linux).
+   */
+  engine?: AndroidExecutionEngine;
+  /** Explicit TCP ADB endpoints to auto-connect before discovery (e.g. `["127.0.0.1:5555"]`). */
+  adbAddresses?: string[];
+  /** Redroid container settings when `engine: "redroid"` (or Linux auto-fallback). */
+  redroid?: RedroidConfig;
+  /** Disable window/transition/animator scales for faster, flake-free CI runs (default: true in CI). */
+  disableAnimations?: boolean;
+}
+
+export type IOSExecutionEngine = "auto" | "wda" | "x86sim" | "agent-sim";
+
+export interface LinuxIOSSimulatorConfig {
+  /** Explicit binary path (e.g. `/usr/local/bin/agent-sim`, `/usr/local/bin/x86sim`, or `./x86sim.AppImage`). */
+  binaryPath?: string;
+  /** Explicit phone/device name (default: pool lease if `usePool`, else first running/available phone). */
+  deviceName?: string;
+  /** Lease booted phones from a pre-warmed pool (`pool take` / `pool release`) for parallel CI. Default: true when pool is available. */
+  usePool?: boolean;
+  /** Named x86Sim pool (`--pool <name>`). */
+  poolName?: string;
+  /** Lease TTL in seconds when taking from an x86Sim pool (default: 1800). */
+  poolTtlSeconds?: number;
+  /** Auto-boot a stopped phone (`agent-sim up` / `x86sim-aot sim start`) when none is running (default: true). */
+  autoBoot?: boolean;
+  /** Saved phone snapshot name to restore before booting (`--snapshot` / `--from`). */
+  snapshot?: string;
+  /** Rendering fidelity (`"fast"` | `"high"` | `"compact"`). */
+  fidelity?: "fast" | "high" | "compact";
+  /** Override `X86SIM_DATA` directory (e.g. `"/mnt/x86sim"` on GitHub Actions runners). */
+  dataDir?: string;
+  /** Timeout in ms for individual CLI commands (default: 30_000). */
+  commandTimeout?: number;
+}
+
+export interface IOSExecutionConfig {
+  /**
+   * iOS automation backend:
+   * - `"auto"` (default): macOS uses direct WDA (`xcrun simctl` / USB); Linux uses `agent-sim` or `x86sim` when installed.
+   * - `"wda"`: macOS direct WebDriverAgent.
+   * - `"agent-sim"`: headless Linux iOS simulator via `agent-sim` (built on x86Sim, no Mac/KVM/GPU).
+   * - `"x86sim"`: Linux iOS simulator via `x86sim` CLI directly (no Mac/KVM/GPU).
+   */
+  engine?: IOSExecutionEngine;
+  /** Linux iOS simulator (`agent-sim` / `x86sim`) configuration. */
+  linuxSimulator?: LinuxIOSSimulatorConfig;
+}
+
 export interface ExecutionConfig {
   mode?: "local" | "appium";
   web?: WebExecutionConfig;
+  android?: AndroidExecutionConfig;
+  ios?: IOSExecutionConfig;
   appium?: AppiumExecutionConfig;
   /** In-app spana-bridge configuration shared across webview targets */
   bridge?: BridgeConfig;
@@ -883,10 +965,58 @@ const webExecutionConfigSchema = z
   })
   .strict();
 
+const redroidConfigSchema = z
+  .object({
+    image: z.string().min(1).optional(),
+    adbPort: z.number().int().positive().max(65535).optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+    dpi: z.number().int().positive().optional(),
+    gpuMode: z.enum(["guest", "host", "auto"]).optional(),
+    extraArgs: z.array(z.string().min(1)).optional(),
+    containerName: z.string().min(1).optional(),
+    keepAlive: z.boolean().optional(),
+    bootTimeout: z.number().positive().optional(),
+  })
+  .strict();
+
+const androidExecutionConfigSchema = z
+  .object({
+    engine: z.enum(["auto", "adb", "redroid", "emulator"]).optional(),
+    adbAddresses: z.array(z.string().min(1)).optional(),
+    redroid: redroidConfigSchema.optional(),
+    disableAnimations: z.boolean().optional(),
+  })
+  .strict();
+
+const linuxIOSSimulatorConfigSchema = z
+  .object({
+    binaryPath: z.string().min(1).optional(),
+    deviceName: z.string().min(1).optional(),
+    usePool: z.boolean().optional(),
+    poolName: z.string().min(1).optional(),
+    poolTtlSeconds: z.number().int().positive().optional(),
+    autoBoot: z.boolean().optional(),
+    snapshot: z.string().min(1).optional(),
+    fidelity: z.enum(["fast", "high", "compact"]).optional(),
+    dataDir: z.string().min(1).optional(),
+    commandTimeout: z.number().positive().optional(),
+  })
+  .strict();
+
+const iosExecutionConfigSchema = z
+  .object({
+    engine: z.enum(["auto", "wda", "x86sim", "agent-sim"]).optional(),
+    linuxSimulator: linuxIOSSimulatorConfigSchema.optional(),
+  })
+  .strict();
+
 const executionConfigSchema = z
   .object({
     mode: z.enum(["local", "appium"]).optional(),
     web: webExecutionConfigSchema.optional(),
+    android: androidExecutionConfigSchema.optional(),
+    ios: iosExecutionConfigSchema.optional(),
     appium: appiumExecutionConfigSchema.optional(),
     bridge: bridgeConfigSchema.optional(),
     warmDaemons: warmDaemonConfigSchema.optional(),

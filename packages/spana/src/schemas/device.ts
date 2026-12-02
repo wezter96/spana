@@ -11,6 +11,7 @@ export const DeviceInfo = Schema.Struct({
     "playwright",
     "uiautomator2",
     "wda",
+    "linux-ios",
     "appium",
     "electron",
     "electrobun",
