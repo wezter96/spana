@@ -200,6 +200,12 @@ export interface WebExecutionConfig {
   wsEndpoint?: string;
   /** Explicit browser executable path (e.g. system Chrome or custom Chromium binary). */
   executablePath?: string;
+  /**
+   * Path to a PEM CA certificate bundle trusted by `engine: "obscura"` (forwarded via
+   * `SSL_CERT_FILE` to the obscura child process, since obscura's rustls stack has no CDP
+   * Security domain for ignoring certificate errors).
+   */
+  caCertPath?: string;
   /** Browser release channel (e.g. "chrome", "chrome-beta", "msedge"). */
   channel?: string;
   /**
@@ -791,6 +797,7 @@ const webExecutionConfigSchema = z
     cdpUrl: z.string().url().optional(),
     wsEndpoint: z.string().url().optional(),
     executablePath: z.string().min(1).optional(),
+    caCertPath: z.string().min(1).optional(),
     channel: z.string().min(1).optional(),
     chromiumBinary: z.enum(["auto", "headless-shell", "chrome"]).optional(),
     headless: z.boolean().optional(),

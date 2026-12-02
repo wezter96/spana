@@ -286,9 +286,14 @@ Most of obscura's 73 MiB is Spana's own Node process; the engine itself used 10â
 
 Only tag flows that need nothing a light engine lacks. obscura 0.2.8 returns an error for WebAuthn
 (passkeys), HTTP auth (`Fetch.continueWithAuth`), network throttling and `Browser.setPermission`,
-accepts but ignores timezone and geolocation overrides, and has no coverage data. Spana starts it
-on `127.0.0.1` with `--allow-private-network`, so it reaches `localhost` sites; do the same if you
-start it yourself. Lightpanda 1.0.6
+accepts but ignores timezone and geolocation overrides, and has no coverage data. Because obscura
+does not render or load fonts, `document.fonts.check(...)` returns `true` unconditionally and
+`axe-core` accessibility audits only cover DOM/ARIA rules (layout-dependent checks such as
+`color-contrast`, `target-size`, and computed visibility cannot be trusted â€” run full audits on
+Chromium). For local HTTPS stacks with a dev CA, obscura's rustls stack has no CDP Security domain
+for ignoring certificate errors; set `execution.web.caCertPath` (or `SSL_CERT_FILE`) to your PEM CA
+bundle so obscura trusts it. Spana starts obscura on `127.0.0.1` with `--allow-private-network`, so
+it reaches `localhost` sites; do the same if you start it yourself. Lightpanda 1.0.6
 did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
 stops after the first page).
 

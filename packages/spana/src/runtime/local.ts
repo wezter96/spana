@@ -79,13 +79,16 @@ export function buildEngineConfig(
         failFastWhenIdle: config.defaults?.failFastWhenIdle,
         idleQuietMs: config.defaults?.idleQuietMs,
         idleStreams: config.defaults?.idleStreams,
-        // obscura draws nothing, so its requestAnimationFrame is a plain 17 ms timer and the 1-frame
-        // stability wait only adds time to each tap (~20 ms); the hit-test guard still runs.
+        // obscura draws nothing, so its requestAnimationFrame is a plain 17 ms timer (skipping the
+        // 1-frame stability wait saves ~20 ms per tap), and both elementFromPoint hit-testing and
+        // the post-click moving-target guard are meaningless on a non-rendering engine (saving
+        // 70–380 ms per tap on navigation).
         actionStableFrames:
           config.defaults?.actionStableFrames ??
           (isObscura(config) && process.env["SPANA_ACTION_STABLE_FRAMES"] === undefined
             ? 0
             : undefined),
+        checkHitTest: isObscura(config) ? false : undefined,
         fillVerifyMs: config.defaults?.fillVerifyMs,
       },
       waitForIdleTimeout: config.defaults?.waitForIdleTimeout,
@@ -95,6 +98,7 @@ export function buildEngineConfig(
       screenHeight: screenSize?.height,
       tapMode: config.defaults?.tapMode,
       platform,
+      webEngine: isObscura(config) ? "obscura" : undefined,
     },
     autoLaunch: true,
     profiling: Boolean(config.profiling?.enabled || config.execution?.web?.profiling),
@@ -159,7 +163,10 @@ function launchWebCdpBrowser(
   options: NonNullable<Parameters<typeof launchDirectCdpBrowser>[0]>,
 ): Promise<DirectCdpBrowserHandle> {
   return isObscura(config)
-    ? launchObscura({ launchTimeout: options.launchTimeout })
+    ? launchObscura({
+        launchTimeout: options.launchTimeout,
+        caCertPath: config.execution?.web?.caCertPath,
+      })
     : launchDirectCdpBrowser(options);
 }
 
@@ -586,6 +593,7 @@ export function getWebLaunchGroupKey(config: ProvConfig): string {
     engine: web?.engine === "obscura" ? "obscura" : engine,
     browser: web?.browser ?? "chromium",
     executablePath: web?.executablePath ?? null,
+    caCertPath: web?.caCertPath ?? null,
     channel: web?.channel ?? null,
     chromiumBinary: web?.chromiumBinary ?? null,
     headless: web?.headless ?? true,

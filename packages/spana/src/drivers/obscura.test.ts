@@ -1,8 +1,14 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installObscura, launchObscura, obscuraInstallDir } from "./obscura.js";
+import { Effect } from "effect";
+import {
+  buildObscuraSpawnEnv,
+  installObscura,
+  launchObscura,
+  obscuraInstallDir,
+} from "./obscura.js";
 import {
   buildEngineConfig,
   getWebLaunchGroupKey,
@@ -10,6 +16,8 @@ import {
   resolveWebEngine,
 } from "../runtime/local.js";
 import type { ProvConfig } from "../schemas/config.js";
+import { createCoordinator, resetObscuraAxeWarningForTest } from "../smart/coordinator.js";
+import type { RawDriverService } from "./raw-driver.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 describe('engine "obscura"', () => {
@@ -83,6 +91,109 @@ sleep 5
     } finally {
       if (savedFrames === undefined) delete process.env["SPANA_ACTION_STABLE_FRAMES"];
       else process.env["SPANA_ACTION_STABLE_FRAMES"] = savedFrames;
+    }
+  });
+
+  test("obscura defaults checkHitTest: false and webEngine: 'obscura', and forwards caCertPath via SSL_CERT_FILE", () => {
+    const obscura = {
+      execution: { web: { engine: "obscura", caCertPath: "/tmp/dev-ca.pem" } },
+    } as ProvConfig;
+    const chromium = { execution: { web: { engine: "cdp" } } } as ProvConfig;
+
+    const obsCfg = buildEngineConfig("", "web", JSON.parse, obscura).coordinatorConfig;
+    const chrCfg = buildEngineConfig("", "web", JSON.parse, chromium).coordinatorConfig;
+    expect(obsCfg.defaults?.checkHitTest).toBe(false);
+    expect(obsCfg.webEngine).toBe("obscura");
+    expect(chrCfg.defaults?.checkHitTest).toBeUndefined();
+    expect(chrCfg.webEngine).toBeUndefined();
+
+    const baseEnv: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    const envWithCa = buildObscuraSpawnEnv("/tmp/dev-ca.pem", baseEnv);
+    expect(envWithCa["SSL_CERT_FILE"]).toBe("/tmp/dev-ca.pem");
+    expect(baseEnv["SSL_CERT_FILE"]).toBeUndefined();
+    expect(buildObscuraSpawnEnv(undefined, baseEnv)).toBe(baseEnv);
+
+    const obscuraNoCa = { execution: { web: { engine: "obscura" } } } as ProvConfig;
+    expect(getWebLaunchGroupKey(obscura)).not.toBe(getWebLaunchGroupKey(obscuraNoCa));
+  });
+
+  test("coordinator skips elementFromPoint hit-test and post-tap guard when checkHitTest is false", async () => {
+    const waitOptsSeen: Array<Record<string, unknown>> = [];
+    let checkTapGuardCalls = 0;
+    let tapCalls = 0;
+
+    const fakeDriver = {
+      platform: "web",
+      tapAtCoordinate: () =>
+        Effect.sync(() => {
+          tapCalls += 1;
+        }),
+      domChannel: {
+        isConnected: () => true,
+        supportsInlineTapGuard: () => true,
+        checkTapGuard: async () => {
+          checkTapGuardCalls += 1;
+          return false;
+        },
+        waitForSelector: async (_sel: unknown, opts?: Record<string, unknown>) => {
+          waitOptsSeen.push(opts ?? {});
+          return [
+            {
+              rect: { x: 10, y: 10, width: 80, height: 30 },
+              clickPoint: { x: 50, y: 25 },
+              text: "Continue",
+              role: "button",
+              visible: true,
+              enabled: true,
+            },
+          ];
+        },
+        evaluate: async () => null,
+      },
+    } as unknown as RawDriverService;
+
+    const coord = createCoordinator(fakeDriver, {
+      parse: JSON.parse,
+      platform: "web",
+      webEngine: "obscura",
+      defaults: { platform: "web", actionStableFrames: 0, checkHitTest: false },
+    });
+
+    await Effect.runPromise(coord.tap({ testID: "continue" }));
+    expect(tapCalls).toBe(1);
+    expect(checkTapGuardCalls).toBe(0);
+    expect(waitOptsSeen).toHaveLength(1);
+    expect(waitOptsSeen[0]?.["checkHitTest"]).toBe(false);
+    expect(waitOptsSeen[0]?.["armTapGuard"]).toBeUndefined();
+  });
+
+  test("runAccessibilityAudit warns once on engine 'obscura' that layout-dependent axe rules cannot be trusted", async () => {
+    resetObscuraAxeWarningForTest();
+    const warnSpy = spyOn(console, "warn");
+
+    try {
+      const fakeDriver = {
+        platform: "web",
+        evaluate: () => Effect.succeed([]),
+        domChannel: {
+          isConnected: () => true,
+          evaluate: async () => [],
+        },
+      } as unknown as RawDriverService;
+
+      const obsCoord = createCoordinator(fakeDriver, {
+        parse: JSON.parse,
+        platform: "web",
+        webEngine: "obscura",
+      });
+      await Effect.runPromise(obsCoord.runAccessibilityAudit("web"));
+      await Effect.runPromise(obsCoord.runAccessibilityAudit("web"));
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? "")).toMatch(
+        /obscura.*DOM\/ARIA.*color-contrast/i,
+      );
+    } finally {
+      warnSpy.mockRestore();
     }
   });
 });

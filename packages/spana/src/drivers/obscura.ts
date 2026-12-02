@@ -142,6 +142,14 @@ interface ObscuraReadyRecord {
   websocket_path: string;
 }
 
+/** Build the child-process env for obscura, forwarding `caCertPath` as `SSL_CERT_FILE` when set. */
+export function buildObscuraSpawnEnv(
+  caCertPath?: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return caCertPath ? { ...baseEnv, SSL_CERT_FILE: caCertPath } : baseEnv;
+}
+
 /**
  * Start obscura on a port it picks itself (`--port 0`) and read the address from its
  * `--ready-file`, which obscura writes atomically after binding and starting V8. The record carries
@@ -150,7 +158,7 @@ interface ObscuraReadyRecord {
  * `close()` stops it.
  */
 export async function launchObscura(
-  options: { launchTimeout?: number; executablePath?: string } = {},
+  options: { launchTimeout?: number; executablePath?: string; caCertPath?: string } = {},
 ): Promise<DirectCdpBrowserHandle> {
   const bin = options.executablePath ?? findObscuraBinary();
   if (!bin) {
@@ -175,7 +183,7 @@ export async function launchObscura(
       readyFile,
     ],
     // stdout carries obscura's banner: never let it reach `spana mcp`'s JSON-RPC stdout.
-    { stdio: ["ignore", "ignore", "pipe"] },
+    { stdio: ["ignore", "ignore", "pipe"], env: buildObscuraSpawnEnv(options.caCertPath) },
   );
   let stderr = "";
   child.stderr?.on("data", (d: Buffer) => {

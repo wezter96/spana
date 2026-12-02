@@ -41,6 +41,8 @@ export interface WaitOptions {
   idleStreams?: "busy" | "quiet-after-message";
   /** Consecutive stable animation frames required before pointer actions on web. Default: 2. */
   actionStableFrames?: number;
+  /** Verify center point via `elementFromPoint` and arm the post-tap moving-target guard on web. Default: true (false on non-rendering engines like obscura). */
+  checkHitTest?: boolean;
   /** Post-fill remount verification delay in ms (default: 12). Set 0 for synchronous verify. */
   fillVerifyMs?: number;
   /** Skip actionability checks (enabled, hit-test, stability) when performing an action (Playwright `{ force: true }`). */
@@ -153,7 +155,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               timeoutMs: remaining,
               forAction,
               ...(opts?.force ? { force: true } : {}),
-              checkHitTest: opts?.force ? false : undefined,
+              checkHitTest: opts?.force ? false : opts?.checkHitTest,
               failFastWhenIdle: opts?.failFastWhenIdle,
               idleQuietMs: opts?.idleQuietMs,
               idleStreams: opts?.idleStreams,
@@ -328,6 +330,11 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               domChannel.waitForSelector!(selector as Selector, {
                 timeoutMs: Math.min(remaining, opts?.platform === "web" ? remaining : 1000),
                 forAction,
+                ...(opts?.force
+                  ? { checkHitTest: false }
+                  : opts?.checkHitTest !== undefined
+                    ? { checkHitTest: opts.checkHitTest }
+                    : {}),
                 failFastWhenIdle: opts?.failFastWhenIdle,
                 idleQuietMs: opts?.idleQuietMs,
                 idleStreams: opts?.idleStreams,

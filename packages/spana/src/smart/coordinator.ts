@@ -122,6 +122,12 @@ function withIncludeHiddenSelector<S extends ExtendedSelector>(selector: S): S {
   next["includeHidden"] = true;
   return next as S;
 }
+let warnedObscuraAxe = false;
+/** Reset the one-time obscura axe warning flag (for tests). */
+export function resetObscuraAxeWarningForTest(): void {
+  warnedObscuraAxe = false;
+}
+
 const DEFAULT_MAX_SCROLLS = 5;
 const DEFAULT_DISMISS_KEYBOARD_STRATEGY: KeyboardDismissStrategy = "auto";
 const DEFAULT_MAX_BACKS = 3;
@@ -163,6 +169,8 @@ export interface CoordinatorConfig {
   tapMode?: TapMode;
   /** Platform hint for DOM-to-screen coordinate conversion. */
   platform?: Platform;
+  /** Effective web engine when known (e.g. `"obscura"`), used for non-rendering fidelity warnings. */
+  webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura";
 }
 
 function isRelativeSelectorLike(selector: ExtendedSelector): boolean {
@@ -626,6 +634,12 @@ export function createCoordinator<T extends string = string, R extends string = 
       excludeSelectors?: string[];
     }): Effect.Effect<AccessibilityViolation[], DriverError> =>
       Effect.gen(function* () {
+        if (config.webEngine === "obscura" && !warnedObscuraAxe) {
+          warnedObscuraAxe = true;
+          console.warn(
+            '[spana] axe-core on engine "obscura" only verifies DOM/ARIA rules — layout-dependent checks (color-contrast, target-size, computed visibility) cannot be trusted without a rendering engine. Run accessibility audits on Chromium for full coverage.',
+          );
+        }
         const axeContext: Record<string, string[][]> = {};
         const includes = [
           ...(options.targetSelector ? [options.targetSelector] : []),
@@ -2287,8 +2301,9 @@ export function createCoordinator<T extends string = string, R extends string = 
         platform: opts?.platform ?? config.platform,
       };
       let attempts = 0;
+      const skipHitTestGuard = Boolean(opts?.force || mergedOpts.checkHitTest === false);
       const canInlineTapGuard =
-        !opts?.force &&
+        !skipHitTestGuard &&
         !(options?.allowDomTap && effectiveTapMode === "dom") &&
         (mergedOpts.platform === "web" || !mergedOpts.platform) &&
         (mergedOpts.settleTimeout ?? 0) === 0 &&
@@ -2354,7 +2369,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             ? resolved.domMatch.clickPoint
             : centerOf(resolved.element);
         const guardActive =
-          !opts?.force &&
+          !skipHitTestGuard &&
           resolved.channel === "dom" &&
           !isSystemUISelector(selector) &&
           driver.domChannel?.isConnected();
