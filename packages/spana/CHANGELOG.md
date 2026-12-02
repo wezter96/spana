@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.33.0
+
+`engine: "obscura"` polish from `uts-one` 0.32.0 feedback, plus regression test coverage for the
+per-tab WebAuthn virtual authenticator fix shipped in 0.32.0.
+
+### `engine: "obscura"`
+
+- **Taps skip the `elementFromPoint` hit-test and post-tap moving-target guard by default**
+  (`defaults.checkHitTest: false` on `engine: "obscura"`). Because obscura does not render or run a
+  layout/paint animation loop, `elementFromPoint` and the post-click `checkTapGuard()` evaluate only
+  added 70–380 ms per tap (especially on links that start a navigation).
+- **Custom CA support via `execution.web.caCertPath`:** forwards the given PEM CA bundle to the
+  obscura child process as `SSL_CERT_FILE`, so local HTTPS stacks with a dev CA work directly from
+  `spana.config.ts` (obscura's rustls stack has no CDP Security domain for ignoring certificate
+  errors).
+- **One-time `axe-core` fidelity warning:** running `accessibilityAudit()` or
+  `toPassAccessibilityAudit()` on `engine: "obscura"` now logs a one-time warning that only DOM/ARIA
+  rules are verified and layout-dependent checks (`color-contrast`, `target-size`, computed
+  visibility) require Chromium. Documented `caCertPath`, `document.fonts`, and `axe-core` limits in
+  the configuration and fast-flows guides.
+
+### Tests
+
+- Added mock-CDP and live-Chromium regression tests for per-tab WebAuthn virtual authenticator
+  tracking across `newTab()`, `switchToTab()`, `closeTab()`, and hot-cache `beginFlow()` resets.
+
 ## 0.32.0
 
 Released through the client canary. `engine: "obscura"`: Spana starts the obscura light engine
@@ -518,7 +544,7 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
   navigation commits before ours, or ours is aborted before it started, or a `Page.navigate` gets
   no reply and shows no sign of starting within 3 s, spana waits for the current document,
   stops the load and navigates again (at most twice, logged as `[spana] Page.navigate to …
-  navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
+navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
   off. `--site-per-process` on the shell stays: the hang also happened without it (collie repro
   pair, 10 runs each on 0.25.0: 2 hangs with the flag, 1 without, 1 with
   `--disable-site-isolation-trials`, 0 on full Chrome).
@@ -897,7 +923,7 @@ were dropped (see the end).
   restore that state and open the page setup ended on instead of running `setup`; flows that ask
   while setup runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
 - **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
-  "auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
+"auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
   in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
   body and occurrence, so a list read before and after a create replays both answers; polling
   past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
@@ -914,7 +940,7 @@ were dropped (see the end).
   module's top-level code do not tie every flow to every file (checked on a real esbuild bundle).
   A changed file no flow covers (backend, config, a lockfile, top-level-only code) runs every
   flow. Paths match exactly; for an app in a subfolder pass `coverageImpactFilter({ sourceRoot:
-  "apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
+"apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
   `--record-impact` run (e.g. nightly on main).
 
 ### Behaviour changes
