@@ -301,6 +301,165 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     expect(sent.some((m) => m.method === "WebAuthn.addVirtualAuthenticator")).toBe(true);
     expect(sent.some((m) => m.method === "Network.emulateNetworkConditions")).toBe(true);
   });
+
+  test("tracks virtual authenticator per tab across newTab, switchToTab, closeTab, and hot-cache beginFlow", async () => {
+    const sent: Array<{ method: string; params: Record<string, unknown>; sessionId?: string }> = [];
+    let ctxSeq = 1;
+    let targetSeq = 1;
+    let sessionSeq = 1;
+    let authSeq = 1;
+    // Map of sessionId -> Set of authenticatorIds currently attached to that session
+    const sessionAuths = new Map<string, Set<string>>();
+
+    const mockWs = {
+      readyState: 1,
+      listeners: new Map<string, Set<(e: any) => void>>(),
+      addEventListener(type: string, fn: (e: any) => void) {
+        let s = this.listeners.get(type);
+        if (!s) {
+          s = new Set();
+          this.listeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      send(raw: string) {
+        const req = JSON.parse(raw) as {
+          id: number;
+          method: string;
+          params: Record<string, unknown>;
+          sessionId?: string;
+        };
+        sent.push({ method: req.method, params: req.params, sessionId: req.sessionId });
+
+        let result: Record<string, unknown> = {};
+        let error: { code: number; message: string } | undefined;
+        if (req.method === "Target.createBrowserContext") {
+          result = { browserContextId: `ctx-${ctxSeq++}` };
+        } else if (req.method === "Target.createTarget") {
+          result = { targetId: `tgt-${targetSeq++}` };
+        } else if (req.method === "Target.attachToTarget") {
+          result = { sessionId: `sid-${sessionSeq++}` };
+        } else if (req.method === "WebAuthn.addVirtualAuthenticator") {
+          const authId = `auth-${authSeq++}`;
+          const sid = req.sessionId ?? "";
+          let set = sessionAuths.get(sid);
+          if (!set) {
+            set = new Set();
+            sessionAuths.set(sid, set);
+          }
+          set.add(authId);
+          result = { authenticatorId: authId };
+        } else if (req.method === "WebAuthn.disable") {
+          sessionAuths.delete(req.sessionId ?? "");
+        } else if (
+          req.method === "WebAuthn.getCredentials" ||
+          req.method === "WebAuthn.clearCredentials"
+        ) {
+          const authId = String(req.params.authenticatorId ?? "");
+          const known = sessionAuths.get(req.sessionId ?? "");
+          if (!known || !known.has(authId)) {
+            error = {
+              code: -32602,
+              message: `Could not find a Virtual Authenticator matching the ID (${authId})`,
+            };
+          } else if (req.method === "WebAuthn.getCredentials") {
+            result = { credentials: [] };
+          }
+        } else if (req.method === "Runtime.evaluate") {
+          result = { result: { type: "number", value: 1 } };
+        }
+
+        const msgListeners = this.listeners.get("message");
+        queueMicrotask(() => {
+          for (const fn of msgListeners ?? []) {
+            fn({ data: JSON.stringify(error ? { id: req.id, error } : { id: req.id, result }) });
+          }
+        });
+      },
+      close() {
+        this.readyState = 3;
+      },
+    };
+
+    const driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: "ws://127.0.0.1:9350/devtools/browser/abc",
+        useBrowserContexts: true,
+        freshContextPerFlow: true,
+        contextIsolation: "hot-cache",
+        virtualAuthenticator: true,
+        createWebSocket: () => mockWs,
+      }),
+    );
+
+    // Flow 1: tab 0 gets sid-1 / auth-1
+    await Effect.runPromise(driver.beginFlow!("flow-1"));
+    await Effect.runPromise(driver.getVirtualCredentials!());
+    expect(sent.at(-1)).toMatchObject({
+      method: "WebAuthn.getCredentials",
+      sessionId: "sid-1",
+      params: { authenticatorId: "auth-1" },
+    });
+
+    // newTab creates sid-2 / auth-2 and switches active authenticator to auth-2
+    await Effect.runPromise(driver.newTab!("https://example.com"));
+    await Effect.runPromise(driver.getVirtualCredentials!());
+    expect(sent.at(-1)).toMatchObject({
+      method: "WebAuthn.getCredentials",
+      sessionId: "sid-2",
+      params: { authenticatorId: "auth-2" },
+    });
+
+    // switchToTab(0) restores sid-1 / auth-1
+    await Effect.runPromise(driver.switchToTab!(0));
+    await Effect.runPromise(driver.getVirtualCredentials!());
+    expect(sent.at(-1)).toMatchObject({
+      method: "WebAuthn.getCredentials",
+      sessionId: "sid-1",
+      params: { authenticatorId: "auth-1" },
+    });
+
+    // closeTab() closes tab 0 and falls back to tab 1 (sid-2 / auth-2)
+    await Effect.runPromise(driver.closeTab!());
+    await Effect.runPromise(driver.getVirtualCredentials!());
+    expect(sent.at(-1)).toMatchObject({
+      method: "WebAuthn.getCredentials",
+      sessionId: "sid-2",
+      params: { authenticatorId: "auth-2" },
+    });
+
+    // Flow 2 (hot-cache): clears auth-2 on sid-2 without adding a duplicate authenticator
+    const addCountBeforeFlow2 = sent.filter(
+      (m) => m.method === "WebAuthn.addVirtualAuthenticator",
+    ).length;
+    await Effect.runPromise(driver.beginFlow!("flow-2"));
+    const clearCallsFlow2 = sent.filter((m) => m.method === "WebAuthn.clearCredentials");
+    expect(clearCallsFlow2.at(-1)).toMatchObject({
+      sessionId: "sid-2",
+      params: { authenticatorId: "auth-2" },
+    });
+    expect(sent.filter((m) => m.method === "WebAuthn.addVirtualAuthenticator").length).toBe(
+      addCountBeforeFlow2,
+    );
+    expect(sessionAuths.get("sid-2")?.size).toBe(1);
+
+    // Leaving an extra tab open at end of flow: beginFlow closes tab 1 and restores tab 0's auth-2
+    await Effect.runPromise(driver.newTab!("https://example.com/extra"));
+    const addCountBeforeFlow3 = sent.filter(
+      (m) => m.method === "WebAuthn.addVirtualAuthenticator",
+    ).length;
+    await Effect.runPromise(driver.beginFlow!("flow-3"));
+    const clearCallsFlow3 = sent.filter((m) => m.method === "WebAuthn.clearCredentials");
+    expect(clearCallsFlow3.at(-1)).toMatchObject({
+      sessionId: "sid-2",
+      params: { authenticatorId: "auth-2" },
+    });
+    expect(sent.filter((m) => m.method === "WebAuthn.addVirtualAuthenticator").length).toBe(
+      addCountBeforeFlow3,
+    );
+
+    await Effect.runPromise(driver.killApp(""));
+  });
 });
 
 describe("API setup client & per-persona auth cache", () => {
