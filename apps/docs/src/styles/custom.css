@@ -102,6 +102,16 @@
   height: auto;
 }
 
+.spana-video-frame {
+  margin-top: 0;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.24);
+}
+
+.spana-video-frame video {
+  aspect-ratio: 16 / 9;
+  background: #020617;
+}
+
 /* ---------- Install bar ---------- */
 .spana-install-bar {
   display: flex;
