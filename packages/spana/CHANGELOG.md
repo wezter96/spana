@@ -10,6 +10,12 @@
   `back()` used to take at least 80 ms. On the benchmark catalog flow `back()` went from 86–89 ms
   to 25–31 ms on Chromium and on obscura, and the whole flow from about 270 ms to about 215 ms.
   `spana_back` and the `back` step of `spana_batch` get the same speed-up.
+- **The CLI starts about 50 ms sooner on Node** (22.1+): `dist/cli.js` now turns on Node's module
+  compile cache (`module.enableCompileCache()`, in the OS temp folder) before it loads the rest of
+  Spana, so V8 does not compile Spana's ~6 MB of modules again on every run. One flow on the Mac:
+  about 170 → 125 ms before the first browser command, about 388 → 345 ms in total. The first run
+  after an install fills the cache. `NODE_COMPILE_CACHE` and `NODE_DISABLE_COMPILE_CACHE=1` work
+  as usual. Under Bun nothing changes (Bun started the same run in about 290 ms).
 - **A run never starts more workers than it has flows.** The default (half the cores, since 0.29)
   applied to a 1-flow run too, and each web worker opens its own context and page: one flow on a
   32-core machine opened 16 pages. Now it opens one (`spana test` of one flow on obscura: about

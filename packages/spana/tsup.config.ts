@@ -28,7 +28,7 @@ export default defineConfig({
     index: "src/index.ts",
     "gherkin/steps": "src/gherkin/steps.ts",
     "agent/index": "src/agent/index.ts",
-    cli: "src/cli/index.ts",
+    cli: "src/cli/bin.ts",
   },
   format: ["esm"],
   dts: false,
