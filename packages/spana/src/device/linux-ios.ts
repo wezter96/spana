@@ -545,6 +545,7 @@ export async function acquireLinuxIOSDevice(
 
   let deviceName = cfg.deviceName;
   let fromPool = false;
+  const resolvedPoolName = cfg.poolName ?? baseEnv["X86SIM_POOL"];
 
   // 1. Try pool lease first when no explicit deviceName was requested and usePool !== false
   if (!deviceName && cfg.usePool !== false) {
@@ -557,7 +558,7 @@ export async function acquireLinuxIOSDevice(
         }
       } else {
         const poolArgs = [...prefixArgs, "pool", "take"];
-        if (cfg.poolName) poolArgs.push("--pool", cfg.poolName);
+        if (resolvedPoolName) poolArgs.push("--pool", resolvedPoolName);
         poolArgs.push("--ttl", String(cfg.poolTtlSeconds ?? 1800));
         const leased = exec(binary, poolArgs, { timeout: 30_000, env }).trim();
         if (leased) {
@@ -618,8 +619,8 @@ export async function acquireLinuxIOSDevice(
     } else {
       const installArgs = [
         ...prefixArgs,
+        ...(deviceName !== "default" ? ["--phone", deviceName] : []),
         "install",
-        ...(deviceName !== "default" ? [deviceName] : []),
         opts.appPath,
       ];
       exec(binary, installArgs, { timeout, env });
@@ -636,7 +637,9 @@ export async function acquireLinuxIOSDevice(
       if (backend === "agent-sim") {
         exec(binary, ["pool", "release", deviceName!], { timeout: 15_000, env });
       } else {
-        exec(binary, [...prefixArgs, "pool", "release", deviceName!], { timeout: 15_000, env });
+        const releaseArgs = [...prefixArgs, "pool", "release", deviceName!];
+        if (resolvedPoolName) releaseArgs.push("--pool", resolvedPoolName);
+        exec(binary, releaseArgs, { timeout: 15_000, env });
       }
     } catch {
       /* best-effort release */

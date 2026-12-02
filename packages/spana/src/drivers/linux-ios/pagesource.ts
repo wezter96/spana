@@ -152,6 +152,7 @@ function toElement(raw: LinuxIOSSnapshotElement): Element {
   const clickable = CLICKABLE_ROLES.has(rawRole);
 
   const attributes: Record<string, string> = {};
+  if (role) attributes["role"] = role;
   if (raw.ref) attributes["ref"] = raw.ref;
   if (raw.role) attributes["rawRole"] = raw.role;
   if (raw.owner) attributes["owner"] = raw.owner;

@@ -219,6 +219,29 @@ SIMULATOR_RUNTIME_VERSION=27.2
 
     await lease.release();
     expect(cmds).toContain("/usr/local/bin/agent-sim pool release pool2");
+
+    // Verify x86sim pool take/release honors X86SIM_POOL and uses --phone for install
+    const x86Cmds: string[] = [];
+    const x86Lease = await acquireLinuxIOSDevice("x86sim", {
+      appPath: "/tmp/App.app",
+      config: { usePool: true, dataDir: "/mnt/x86sim" },
+      deps: {
+        env: { PATH: "/usr/local/bin", X86SIM_POOL: "ci" },
+        existsSync: (p) => p === "/usr/local/bin/x86sim" || p.endsWith("/sim.env"),
+        readFileSync: () =>
+          "SIMULATOR_MAINSCREEN_WIDTH=804\nSIMULATOR_MAINSCREEN_HEIGHT=1748\nSIMULATOR_MAINSCREEN_SCALE=2\n",
+        execFileSync: (file, args) => {
+          x86Cmds.push(`${file} ${args.join(" ")}`);
+          if (args[0] === "pool" && args[1] === "take") return "ci-1\n";
+          return "";
+        },
+      },
+    });
+    expect(x86Lease.deviceName).toBe("ci-1");
+    expect(x86Cmds).toContain("/usr/local/bin/x86sim pool take --pool ci --ttl 1800");
+    expect(x86Cmds).toContain("/usr/local/bin/x86sim --phone ci-1 install /tmp/App.app");
+    await x86Lease.release();
+    expect(x86Cmds).toContain("/usr/local/bin/x86sim pool release ci-1 --pool ci");
   });
 
   test("probeLinuxIOSSupport validates x86_64 Linux + binaries", () => {
@@ -259,6 +282,14 @@ describe("parseLinuxIOSHierarchy & Spana element matcher compatibility", () => {
     expect(signIn).not.toBeNull();
     expect(signIn!.id).toBe("login-button");
     expect(signIn!.clickable).toBe(true);
+
+    const byRoleSignIn = findElement(root, { role: "button", name: "Sign In" });
+    expect(byRoleSignIn).toBeDefined();
+    expect(byRoleSignIn!.id).toBe("login-button");
+
+    const byRoleEmail = findElement(root, { role: "textbox", name: "Email" });
+    expect(byRoleEmail).toBeDefined();
+    expect(byRoleEmail!.id).toBe("email-input");
 
     const disabledBtn = findElement(root, { testID: "disabled-btn" });
     expect(disabledBtn).not.toBeNull();
