@@ -492,7 +492,8 @@ Direct CDP already blocked this way (25 ms â†’ 23 ms).
 ## 7b. Run simple flows on a light engine
 
 A flow that only navigates, types, clicks and reads text does not need a full Chrome. Tag it, and
-route the tag to a project that attaches to a light CDP engine; every other flow stays on Chromium:
+route the tag to a project on the obscura light engine; every other flow stays on Chromium. Run
+`npx spana install obscura` once (it downloads obscura 0.2.8 and checks its SHA-256):
 
 ```ts
 // flows/catalog.flow.ts
@@ -502,8 +503,8 @@ export default flow("catalog search", { tags: ["light-engine"] }, async ({ app, 
 export default defineConfig({
   apps: { web: { url: "http://127.0.0.1:8765/" } },
   projects: [
-    // Tagged flows: attach to an already running light engine (it is not launched by Spana).
-    { name: "light", tags: ["light-engine"], use: { engine: "cdp", cdpUrl: "http://127.0.0.1:9230" } },
+    // Tagged flows: Spana starts obscura for the run and stops it after.
+    { name: "light", tags: ["light-engine"], use: { engine: "obscura" } },
     // Everything else: Chromium, as usual.
     { name: "chromium", excludeTags: ["light-engine"] },
   ],
@@ -511,7 +512,9 @@ export default defineConfig({
 ```
 
 The tag goes on the flow, so the same file runs on the light engine on every run and re-run.
-`spana test --project light` runs only the tagged flows.
+`spana test --project light` runs only the tagged flows. `engine: "obscura"` takes the binary from
+`spana install obscura`, else `obscura` on PATH; without one the run fails and says so (it never
+falls back to Chromium). To use an obscura you run yourself, keep `engine: "cdp"` with its `cdpUrl`.
 
 Measured on one 6-step catalog flow (Linux, Ryzen 9 9950X3D, 15 runs, medians, Spana 0.29 dev build):
 
@@ -525,8 +528,9 @@ Most of obscura's 73 MiB is Spana's own Node process; the engine itself used 10â
 
 Only tag flows that need nothing a light engine lacks. obscura 0.2.8 returns an error for WebAuthn
 (passkeys), HTTP auth (`Fetch.continueWithAuth`), network throttling and `Browser.setPermission`,
-accepts but ignores timezone and geolocation overrides, and has no coverage data. Start it with
-`--allow-private-network` to reach `localhost` sites, and bind it to `127.0.0.1`. Lightpanda 1.0.6
+accepts but ignores timezone and geolocation overrides, and has no coverage data. Spana starts it
+on `127.0.0.1` with `--allow-private-network`, so it reaches `localhost` sites; do the same if you
+start it yourself. Lightpanda 1.0.6
 did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
 stops after the first page).
 
@@ -658,7 +662,7 @@ export default defineConfig({
   execution: {
     web: {
       browser: "chromium",
-      engine: "playwright", // default; or "auto" | "cdp" | "lightpanda"
+      engine: "playwright", // default; or "auto" | "cdp" | "lightpanda" | "obscura"
       cdpUrl: undefined, // e.g. "http://127.0.0.1:9222" for Lightpanda or an existing CDP browser
       wsEndpoint: undefined, // e.g. BrowserStack Automate Web Playwright wsEndpoint
       headless: true,
@@ -804,7 +808,7 @@ execution?: {
   mode?: "local" | "appium";
   web?: {
     browser?: "chromium" | "firefox" | "webkit";
-    engine?: "playwright" | "auto" | "cdp" | "lightpanda";
+    engine?: "playwright" | "auto" | "cdp" | "lightpanda" | "obscura";
     cdpUrl?: string;
     wsEndpoint?: string;
     executablePath?: string;
@@ -873,7 +877,7 @@ Use `execution.web` to configure the local browser runtime for web flows.
 | Field                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `browser`               | Browser for local web runs: `chromium` (default), `firefox`, or `webkit`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `engine`                | `"playwright"` (default), `"cdp"` (direct CDP to Chromium, no Playwright pipe), `"lightpanda"` (connects to `cdpUrl`, default `http://127.0.0.1:9222`), or `"auto"` (see below)                                                                                                                                                                                                                                                                                                                                                                                       |
+| `engine`                | `"playwright"` (default), `"cdp"` (direct CDP to Chromium, no Playwright pipe), `"lightpanda"` (connects to `cdpUrl`, default `http://127.0.0.1:9222`), `"obscura"` (Spana starts the [obscura](https://github.com/h4ckf0r0day/obscura) light engine from `spana install obscura` and drives it over direct CDP; see [light engines](/guides/fast-flows/)), or `"auto"` (see below)                                                                                                                                                                                   |
 | `cdpUrl`                | Connect to an existing CDP browser or Lightpanda endpoint instead of launching one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `wsEndpoint`            | Connect to a remote Playwright server (e.g. BrowserStack Automate)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `executablePath`        | Explicit browser binary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -3757,9 +3761,9 @@ Agent time is mostly model time: each tool call that needs a new model turn cost
 
 ### A light engine for agent sessions
 
-`spana mcp` builds its browser from the `spana.config.ts` in its working folder, so an agent that only reads pages can drive a light engine such as [obscura](https://github.com/h4ckf0r0day/obscura) instead of Chromium. Start obscura (`obscura serve --port 9230`) and set `execution.web.cdpUrl: "http://127.0.0.1:9230"`.
+`spana mcp` builds its browser from the `spana.config.ts` in its working folder, so an agent that only reads pages can drive the [obscura](https://github.com/h4ckf0r0day/obscura) light engine instead of Chromium. Run `npx spana install obscura` once and set `execution.web.engine: "obscura"`; Spana starts obscura with the session and stops it with the session.
 
-On a 6-step catalog task (search, open results, go back, page 2; claude-opus-5-5, jarvis-linux; medians of 15 runs) it took the same agent time as Chromium, with less memory and CPU:
+On a 6-step catalog task (search, open results, go back, page 2; claude-opus-5-5, jarvis-linux; medians of 15 runs; obscura measured as a container behind `cdpUrl`, and with `engine: "obscura"` the peak memory was the same in 3 checks) it took the same agent time as Chromium, with less memory and CPU:
 
 | Browser behind `spana mcp` | Agent time | Local CPU | Peak memory (Spana + browser + agent CLI) |
 | -------------------------- | ---------- | --------- | ----------------------------------------- |
@@ -6227,7 +6231,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - run: npm ci
       - run: npm run dev &
       - run: npx wait-on http://localhost:3000
@@ -6244,7 +6248,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - run: npm ci
 
       - name: Set up Android emulator
@@ -6265,7 +6269,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - run: npm ci
 
       - name: Boot iOS Simulator
@@ -6314,7 +6318,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Install dependencies
         run: npm ci
@@ -6368,7 +6372,7 @@ e2e-android:
 
     - uses: actions/setup-node@v4
       with:
-        node-version: 24
+        node-version: 26
 
     - name: Install spana
       run: npm install -g spana-test
@@ -6401,7 +6405,7 @@ e2e-ios:
 
     - uses: actions/setup-node@v4
       with:
-        node-version: 24
+        node-version: 26
 
     - name: Install spana
       run: npm install -g spana-test
