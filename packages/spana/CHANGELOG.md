@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.32.0
+
+Released through the client canary. `engine: "obscura"`: Spana starts the obscura light engine
+itself (one process per worker, checksum-pinned install), and on the benchmark catalog flow it runs
+in about 120 ms against about 210 ms on Chromium. Faster everywhere: `back()`/`forward()` settle in
+20 ms instead of 80 ms, a run never opens more workers than flows, and the CLI starts about 50 ms
+sooner on Node through its compile cache. New: web-app performance profiling (`spana test --profile`).
 
 ### Behaviour changes
 
@@ -20,6 +26,13 @@
   applied to a 1-flow run too, and each web worker opens its own context and page: one flow on a
   32-core machine opened 16 pages. Now it opens one (`spana test` of one flow on obscura: about
   466 → 417 ms; on Chromium 15 fewer pages).
+
+### Web-app performance profiling
+
+- **`spana test --profile`** collects web performance data while flows run (LCP, INP, CLS, TTFB,
+  long tasks, DOM size, asset sizes, slow API calls) and writes `.spana/perf-report.json`. Budgets
+  go under `profiling` in the config (`failOnBudget` fails the run when one is exceeded); the MCP
+  tool `spana_perf_report` reads the report.
 
 ### `engine: "obscura"`
 
@@ -505,7 +518,7 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
   navigation commits before ours, or ours is aborted before it started, or a `Page.navigate` gets
   no reply and shows no sign of starting within 3 s, spana waits for the current document,
   stops the load and navigates again (at most twice, logged as `[spana] Page.navigate to …
-navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
+  navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
   off. `--site-per-process` on the shell stays: the hang also happened without it (collie repro
   pair, 10 runs each on 0.25.0: 2 hangs with the flag, 1 without, 1 with
   `--disable-site-isolation-trials`, 0 on full Chrome).
@@ -884,7 +897,7 @@ were dropped (see the end).
   restore that state and open the page setup ended on instead of running `setup`; flows that ask
   while setup runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
 - **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
-"auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
+  "auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
   in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
   body and occurrence, so a list read before and after a create replays both answers; polling
   past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
@@ -901,7 +914,7 @@ were dropped (see the end).
   module's top-level code do not tie every flow to every file (checked on a real esbuild bundle).
   A changed file no flow covers (backend, config, a lockfile, top-level-only code) runs every
   flow. Paths match exactly; for an app in a subfolder pass `coverageImpactFilter({ sourceRoot:
-"apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
+  "apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
   `--record-impact` run (e.g. nightly on main).
 
 ### Behaviour changes
