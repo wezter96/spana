@@ -74,6 +74,7 @@ export default defineConfig({
       linuxSimulator: {
         deviceName: process.env["SPANA_LINUX_IOS_DEVICE"] || undefined,
         usePool: !process.env["SPANA_LINUX_IOS_DEVICE"],
+        autoBoot: process.env["SPANA_LINUX_IOS_AUTOBOOT"] !== "0",
         poolName: process.env["X86SIM_POOL"] || undefined,
         fidelity: "fast",
         dataDir: process.env["X86SIM_DATA"] || undefined,

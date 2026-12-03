@@ -250,7 +250,7 @@ export async function collectDoctorReport(
   if (targetPlatforms.includes("android") || targetPlatforms.includes("ios")) {
     const capContent = probes.readCapacitorConfig(probes.cwd);
     if (capContent !== null) {
-      const hasAndroidDebug = /webContentsDebuggingEnabled\s*:\s*true/.test(capContent);
+      const hasAndroidDebug = /["']?webContentsDebuggingEnabled["']?\s*:\s*true/.test(capContent);
       checks.push({
         name: "capacitor-webview-config",
         status: hasAndroidDebug ? "ok" : "warn",

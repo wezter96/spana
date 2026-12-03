@@ -240,7 +240,7 @@ jobs:
           retention-days: 1
 
   capacitor-ios-linux:
-    name: Capacitor E2E — iOS on Linux (x86Sim, ubuntu-24.04)
+    name: Capacitor E2E — iOS on Linux (agent-sim / x86Sim, ubuntu-24.04)
     needs: capacitor-ios-build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -260,32 +260,33 @@ jobs:
           name: capacitor-ios-sim-app
           path: examples/capacitor-app/ios-artifact/App.app
 
-      - name: Boot Linux iOS Simulator via x86Sim (no Mac, no KVM, no GPU)
+      - name: Boot Linux iOS Simulator via agent-sim / x86Sim (no Mac, no KVM, no GPU)
         id: sim
-        uses: x86sim/x86sim@main
+        uses: Developing-Gamer/agent-sim@main
         with:
-          devices: ${{ inputs.ios_devices || '1' }}
+          phones: ${{ inputs.ios_devices || '1' }}
           fidelity: fast
+          agent-sim-version: latest
+          x86sim-version: "0.8.1"
+          data-dir: /mnt/x86sim
           cache: "true"
 
-      - name: Run Capacitor iOS E2E on Linux x86Sim
+      - name: Run Capacitor iOS E2E on Linux agent-sim / x86Sim
         working-directory: examples/capacitor-app
         env:
-          SPANA_IOS_ENGINE: x86sim
+          SPANA_IOS_ENGINE: agent-sim
           SPANA_CAPACITOR_IOS_APP: ${{ github.workspace }}/examples/capacitor-app/ios-artifact/App.app
-          X86SIM_POOL: ${{ steps.sim.outputs.pool }}
           SPANA_LINUX_IOS_DEVICE: ${{ steps.sim.outputs.device }}
+          SPANA_LINUX_IOS_AUTOBOOT: "0"
         run: |
           chmod +x ./ios-artifact/App.app/App || true
           bun ../../packages/spana/dist/cli.js doctor --platform ios --config ./spana.config.ts
           bun ../../packages/spana/dist/cli.js test --driver local --platform ios --config ./spana.config.ts
           grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"[^>]*failures="0"' ./spana-capacitor-output/junit-report.xml
 
-      - name: Cleanup Linux x86Sim devices
+      - name: Cleanup Linux iOS simulator pool
         if: always()
-        uses: x86sim/x86sim/ci/cleanup@main
-        with:
-          dir: examples/capacitor-app/spana-capacitor-output/x86sim-devices
+        uses: Developing-Gamer/agent-sim/cleanup@main
 
       - name: Upload Linux iOS artifacts on failure
         if: failure()
