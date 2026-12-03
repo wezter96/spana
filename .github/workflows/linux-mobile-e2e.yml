@@ -1,0 +1,307 @@
+name: Linux All-Platform Capacitor E2E (Web + Android + iOS)
+
+# Runs the same Spana Capacitor 8 E2E suite (`examples/capacitor-app/`) across:
+#   - Web:     ubuntu-24.04 Direct CDP (`chrome-headless-shell`)
+#   - Android: ubuntu-24.04 Redroid container (`binder_linux`, native kernel)
+#              with automatic fallback to KVM Android Emulator
+#   - iOS:     ubuntu-24.04 `x86Sim` (Apple's real iOS Simulator runtime on Linux —
+#              no Mac, no KVM, no GPU for test execution; lightweight cached macOS build
+#              produces the arm64 simulator App.app artifact)
+#
+# Runs automatically on pushes to `main` (and on PRs touching Linux mobile drivers/CI).
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - "packages/spana/src/device/**"
+      - "packages/spana/src/drivers/linux-ios/**"
+      - "packages/spana/src/runtime/local.ts"
+      - "packages/spana/src/schemas/config.ts"
+      - "packages/spana/src/cli/doctor-command.ts"
+      - "packages/spana/src/cli/test-command.ts"
+      - "examples/capacitor-app/**"
+      - ".github/workflows/linux-mobile-e2e.yml"
+  workflow_dispatch:
+    inputs:
+      android_engine:
+        description: "Android Linux backend: redroid (fastest, native kernel) or emulator (KVM)"
+        required: false
+        default: "redroid"
+        type: choice
+        options:
+          - redroid
+          - emulator
+      ios_devices:
+        description: "Number of Linux iOS simulator devices to boot via x86Sim"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-mobile-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capacitor-web:
+    name: Capacitor E2E — Web (ubuntu-24.04 Direct CDP)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies & build spana
+        run: |
+          bun install --frozen-lockfile
+          bun run --cwd packages/spana build
+
+      - name: Cache headless Chromium shell
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/spana/browsers
+          key: spana-browsers-${{ runner.os }}-${{ hashFiles('packages/spana/package.json') }}
+
+      - name: Ensure headless-shell is installed
+        run: bun packages/spana/dist/cli.js install headless-shell
+
+      - name: Run Capacitor E2E on Web
+        working-directory: examples/capacitor-app
+        run: |
+          bun ../../packages/spana/dist/cli.js doctor --platform web --config ./spana.config.ts
+          bun ../../packages/spana/dist/cli.js test --platform web --config ./spana.config.ts
+          grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"[^>]*failures="0"' ./spana-capacitor-output/junit-report.xml
+
+      - name: Upload Web artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capacitor-web-e2e-artifacts
+          path: examples/capacitor-app/spana-capacitor-output/
+          retention-days: 7
+
+  capacitor-android-linux:
+    name: Capacitor E2E — Android on Linux (Redroid / KVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies & build spana
+        run: |
+          bun install --frozen-lockfile
+          bun run --cwd packages/spana build
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Provide UiAutomator2 server APKs to Spana direct driver
+        run: |
+          npm install -g appium@2
+          appium driver install uiautomator2@4.2.9
+          APKS=$(find "$HOME/.appium" -type d -path '*appium-uiautomator2-server/apks' -print -quit)
+          test -n "$APKS" || { echo "::error::appium-uiautomator2-server APKs not found"; exit 1; }
+          mkdir -p packages/spana/drivers/android
+          cp "$APKS"/*.apk packages/spana/drivers/android/
+
+      - name: Build Capacitor 8 Android debug APK
+        working-directory: examples/capacitor-app
+        run: |
+          npm install --no-audit --no-fund
+          npx cap add android
+          npx cap sync android
+          cd android && ./gradlew :app:assembleDebug --no-daemon
+          test -f app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Enable binder_linux for Redroid (with automatic KVM fallback)
+        id: android-runtime
+        run: |
+          ENGINE="${{ inputs.android_engine || 'redroid' }}"
+          if [ "$ENGINE" = "redroid" ]; then
+            sudo apt-get update -qq
+            if sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && \
+               sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"; then
+              echo "engine=redroid" >> "$GITHUB_OUTPUT"
+              docker pull redroid/redroid:14.0.0-latest
+              exit 0
+            fi
+            echo "::warning::binder_linux unavailable on runner kernel $(uname -r); falling back to KVM emulator"
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "engine=emulator" >> "$GITHUB_OUTPUT"
+
+      - name: Run Capacitor Android E2E via Redroid (Spana-managed container)
+        if: steps.android-runtime.outputs.engine == 'redroid'
+        working-directory: examples/capacitor-app
+        env:
+          SPANA_ANDROID_ENGINE: redroid
+        run: |
+          bun ../../packages/spana/dist/cli.js doctor --platform android --config ./spana.config.ts
+          bun ../../packages/spana/dist/cli.js test --driver local --platform android --config ./spana.config.ts
+          grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"[^>]*failures="0"' ./spana-capacitor-output/junit-report.xml
+
+      - name: Run Capacitor Android E2E via KVM emulator (fallback)
+        if: steps.android-runtime.outputs.engine == 'emulator'
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SPANA_ANDROID_ENGINE: adb
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 3072M
+          cores: 4
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          working-directory: examples/capacitor-app
+          script: >-
+            adb shell "settings put global hidden_api_policy 1 && settings put secure anr_show_background 0 && am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS && am force-stop com.google.android.apps.nexuslauncher" &&
+            bun ../../packages/spana/dist/cli.js doctor --platform android --config ./spana.config.ts &&
+            bun ../../packages/spana/dist/cli.js test --driver local --platform android --config ./spana.config.ts &&
+            grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"[^>]*failures="0"' ./spana-capacitor-output/junit-report.xml
+
+      - name: Cleanup any leftover Redroid containers
+        if: always() && steps.android-runtime.outputs.engine == 'redroid'
+        run: |
+          docker ps -q --filter "name=spana-redroid-" | xargs -r docker rm -f
+
+      - name: Upload Android artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capacitor-android-e2e-artifacts
+          path: examples/capacitor-app/spana-capacitor-output/
+          retention-days: 7
+
+  capacitor-ios-build:
+    name: Capacitor Build — iOS arm64 Simulator .app (cached)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache built Capacitor iOS simulator .app
+        id: ios-app-cache
+        uses: actions/cache@v4
+        with:
+          path: examples/capacitor-app/ios-artifact/App.app
+          key: capacitor-ios-app-${{ hashFiles('examples/capacitor-app/package.json', 'examples/capacitor-app/capacitor.config.json', 'examples/capacitor-app/www/**') }}
+
+      - name: Build Capacitor 8 iOS simulator .app (SPM)
+        if: steps.ios-app-cache.outputs.cache-hit != 'true'
+        working-directory: examples/capacitor-app
+        run: |
+          npm install --no-audit --no-fund
+          npx cap add ios
+          npx cap sync ios
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath ios/build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p ios-artifact
+          cp -R ios/build/Build/Products/Debug-iphonesimulator/App.app ios-artifact/App.app
+
+      - name: Upload Capacitor iOS simulator .app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: capacitor-ios-sim-app
+          path: examples/capacitor-app/ios-artifact/App.app
+          retention-days: 1
+
+  capacitor-ios-linux:
+    name: Capacitor E2E — iOS on Linux (agent-sim / x86Sim, ubuntu-24.04)
+    needs: capacitor-ios-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies & build spana
+        run: |
+          bun install --frozen-lockfile
+          bun run --cwd packages/spana build
+
+      - name: Download Capacitor iOS simulator .app artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: capacitor-ios-sim-app
+          path: examples/capacitor-app/ios-artifact/App.app
+
+      - name: Boot Linux iOS Simulator via agent-sim / x86Sim (no Mac, no KVM, no GPU)
+        id: sim
+        uses: Developing-Gamer/agent-sim@main
+        with:
+          phones: ${{ inputs.ios_devices || '1' }}
+          fidelity: compact
+          agent-sim-version: latest
+          x86sim-version: "0.8.1"
+          data-dir: /mnt/x86sim
+          cache: "true"
+
+      - name: Diagnose agent-sim boot failure
+        if: failure()
+        run: |
+          journalctl --user -u 'agent-sim-phone-*' --no-pager -n 120 || true
+          free -h || true
+          df -h / /mnt || true
+          dmesg -T | grep -iE 'oom|killed|darling|x86sim' | tail -n 30 || true
+
+      - name: Run Capacitor iOS E2E on Linux agent-sim / x86Sim
+        working-directory: examples/capacitor-app
+        env:
+          SPANA_IOS_ENGINE: agent-sim
+          SPANA_CAPACITOR_IOS_APP: ${{ github.workspace }}/examples/capacitor-app/ios-artifact/App.app
+          SPANA_LINUX_IOS_DEVICE: ${{ steps.sim.outputs.device }}
+          SPANA_LINUX_IOS_AUTOBOOT: "0"
+        run: |
+          chmod +x ./ios-artifact/App.app/App || true
+          bun ../../packages/spana/dist/cli.js doctor --platform ios --config ./spana.config.ts
+          bun ../../packages/spana/dist/cli.js test --driver local --platform ios --config ./spana.config.ts
+          grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"[^>]*failures="0"' ./spana-capacitor-output/junit-report.xml
+
+      - name: Cleanup Linux iOS simulator pool
+        if: always()
+        uses: Developing-Gamer/agent-sim/cleanup@main
+
+      - name: Upload Linux iOS artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capacitor-ios-linux-e2e-artifacts
+          path: examples/capacitor-app/spana-capacitor-output/
+          retention-days: 7

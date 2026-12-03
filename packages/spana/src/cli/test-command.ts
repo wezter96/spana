@@ -33,7 +33,9 @@ import {
   buildElectronRuntime,
   buildElectrobunRuntime,
   buildLocalAndroidRuntime,
+  buildLocalAndroidRuntimePool,
   buildLocalIOSRuntime,
+  buildLocalIOSRuntimePool,
   createSharedWebWavePool,
   getWebDriverReuseKey,
   resolveWebEngine,
@@ -381,6 +383,112 @@ async function buildParallelPlatformConfigs(
           updateBaselines: opts.updateBaselines,
         },
       });
+    } else if (
+      platform === "android" &&
+      config.execution?.android?.engine === "redroid" &&
+      platformDevices.length === 0
+    ) {
+      const redroidWorkers = maxWorkers ?? 1;
+      const pooledResults = await buildLocalAndroidRuntimePool(
+        config,
+        redroidWorkers,
+        resolveFromConfig,
+      );
+      if (pooledResults.length === 0) {
+        console.log("No Redroid Android containers could be started. Skipping android platform.");
+        continue;
+      }
+      const primaryResult = pooledResults[0]!;
+      runtimes.push(primaryResult.runtime);
+      const additionalWorkers: DeviceWorkerConfig[] = [];
+      for (let i = 1; i < pooledResults.length; i++) {
+        const result = pooledResults[i]!;
+        runtimes.push(result.runtime);
+        additionalWorkers.push({
+          id: String(result.runtime.metadata?.["deviceId"] ?? `redroid-${i + 1}`),
+          name: String(result.runtime.metadata?.["containerName"] ?? `Redroid #${i + 1}`),
+          driver: result.runtime.driver,
+          engineConfig: {
+            ...result.engineConfig,
+            debugOnFailure: opts.debugOnFailure,
+            updateBaselines: opts.updateBaselines,
+          },
+        });
+      }
+      platformConfigs.push({
+        platform,
+        driver: primaryResult.runtime.driver,
+        engineConfig: {
+          ...primaryResult.engineConfig,
+          debugOnFailure: opts.debugOnFailure,
+          updateBaselines: opts.updateBaselines,
+        },
+        additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+      });
+    } else if (
+      platform === "ios" &&
+      !opts.devices?.length &&
+      config.execution?.ios?.linuxSimulator?.usePool !== false &&
+      (config.execution?.ios?.engine === "agent-sim" ||
+        config.execution?.ios?.engine === "x86sim" ||
+        (process.platform === "linux" && !config.execution?.ios?.engine)) &&
+      (platformDevices.length === 0 || (maxWorkers ?? 1) > 1)
+    ) {
+      const iosWorkers = maxWorkers ?? Math.max(1, platformDevices.length);
+      let pooledResults: RuntimeResult[] = [];
+      try {
+        pooledResults = await buildLocalIOSRuntimePool(config, iosWorkers, resolveFromConfig);
+      } catch {
+        // Pool not active — fall back to standard per-device setup below if devices were discovered
+      }
+      if (pooledResults.length > 0) {
+        const primaryResult = pooledResults[0]!;
+        runtimes.push(primaryResult.runtime);
+        const additionalWorkers: DeviceWorkerConfig[] = [];
+        for (let i = 1; i < pooledResults.length; i++) {
+          const result = pooledResults[i]!;
+          runtimes.push(result.runtime);
+          additionalWorkers.push({
+            id: String(result.runtime.metadata?.["deviceId"] ?? `linux-ios-${i + 1}`),
+            name: String(result.runtime.metadata?.["deviceId"] ?? `Linux iOS #${i + 1}`),
+            driver: result.runtime.driver,
+            engineConfig: {
+              ...result.engineConfig,
+              debugOnFailure: opts.debugOnFailure,
+              updateBaselines: opts.updateBaselines,
+            },
+          });
+        }
+        platformConfigs.push({
+          platform,
+          driver: primaryResult.runtime.driver,
+          engineConfig: {
+            ...primaryResult.engineConfig,
+            debugOnFailure: opts.debugOnFailure,
+            updateBaselines: opts.updateBaselines,
+          },
+          additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+        });
+      } else if (platformDevices.length === 0) {
+        console.log(`No ${platform} devices found. Skipping ${platform} platform.`);
+      } else {
+        const primaryResult = await buildLocalIOSRuntime(
+          config,
+          platformDevices[0]!,
+          resolveFromConfig,
+        );
+        if (!primaryResult) continue;
+        runtimes.push(primaryResult.runtime);
+        platformConfigs.push({
+          platform,
+          driver: primaryResult.runtime.driver,
+          engineConfig: {
+            ...primaryResult.engineConfig,
+            debugOnFailure: opts.debugOnFailure,
+            updateBaselines: opts.updateBaselines,
+          },
+        });
+      }
     } else if (platformDevices.length === 0) {
       console.log(`No ${platform} devices found. Skipping ${platform} platform.`);
     } else {
