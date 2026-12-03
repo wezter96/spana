@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { rejectionOf } from "../testing/rejection-of.js";
 import { isTcpAdbSerial } from "./android.js";
 import {
   buildRedroidDockerArgs,
@@ -164,34 +165,36 @@ describe("Android TCP serial & Redroid Linux lifecycle", () => {
     // Partial failure cleans up the surviving container
     const cleanedAfterFail: string[] = [];
     let runCount = 0;
-    await expect(
-      startRedroidPool(
-        2,
-        { adbPort: 5590, containerName: "fail-pool" },
-        {
-          deps: {
-            platform: "linux",
-            existsSync: (p) => p === "/dev/binderfs",
-            adbPath: () => "/usr/bin/adb",
-            adbConnect: () => true,
-            adbDisconnect: () => {},
-            adbDisableAnimations: () => {},
-            sleep: async () => {},
-            execFileSync: (file, args) => {
-              if (file === "docker" && args[0] === "run") {
-                runCount += 1;
-                if (runCount === 2) throw new Error("port already allocated");
-              }
-              if (file === "docker" && args[0] === "rm") {
-                cleanedAfterFail.push(args[2]!);
-              }
-              if (file === "/usr/bin/adb") return "1";
-              return "ok";
+    expect(
+      await rejectionOf(
+        startRedroidPool(
+          2,
+          { adbPort: 5590, containerName: "fail-pool" },
+          {
+            deps: {
+              platform: "linux",
+              existsSync: (p) => p === "/dev/binderfs",
+              adbPath: () => "/usr/bin/adb",
+              adbConnect: () => true,
+              adbDisconnect: () => {},
+              adbDisableAnimations: () => {},
+              sleep: async () => {},
+              execFileSync: (file, args) => {
+                if (file === "docker" && args[0] === "run") {
+                  runCount += 1;
+                  if (runCount === 2) throw new Error("port already allocated");
+                }
+                if (file === "docker" && args[0] === "rm") {
+                  cleanedAfterFail.push(args[2]!);
+                }
+                if (file === "/usr/bin/adb") return "1";
+                return "ok";
+              },
             },
           },
-        },
+        ),
       ),
-    ).rejects.toThrow(/Failed to start Redroid pool/);
+    ).toMatch(/Failed to start Redroid pool/);
     expect(cleanedAfterFail).toHaveLength(1);
   });
 });
