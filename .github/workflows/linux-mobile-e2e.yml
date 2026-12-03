@@ -170,12 +170,14 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_7
+          ram-size: 3072M
+          cores: 4
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: examples/capacitor-app
           script: >-
-            adb shell settings put global hidden_api_policy 1 &&
+            adb shell "settings put global hidden_api_policy 1 && settings put secure anr_show_background 0 && am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS && am force-stop com.google.android.apps.nexuslauncher" &&
             bun ../../packages/spana/dist/cli.js doctor --platform android --config ./spana.config.ts &&
             bun ../../packages/spana/dist/cli.js test --driver local --platform android --config ./spana.config.ts &&
             grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"[^>]*failures="0"' ./spana-capacitor-output/junit-report.xml
@@ -265,11 +267,19 @@ jobs:
         uses: Developing-Gamer/agent-sim@main
         with:
           phones: ${{ inputs.ios_devices || '1' }}
-          fidelity: fast
+          fidelity: compact
           agent-sim-version: latest
           x86sim-version: "0.8.1"
           data-dir: /mnt/x86sim
           cache: "true"
+
+      - name: Diagnose agent-sim boot failure
+        if: failure()
+        run: |
+          journalctl --user -u 'agent-sim-phone-*' --no-pager -n 120 || true
+          free -h || true
+          df -h / /mnt || true
+          dmesg -T | grep -iE 'oom|killed|darling|x86sim' | tail -n 30 || true
 
       - name: Run Capacitor iOS E2E on Linux agent-sim / x86Sim
         working-directory: examples/capacitor-app

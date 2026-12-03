@@ -103,8 +103,9 @@ export function adbDisconnect(address: string): void {
 }
 
 /**
- * Disable Android window/transition/animator scales and allow hidden API access
- * in one shell round-trip for faster, flake-free E2E runs in CI.
+ * Disable Android window/transition/animator scales, suppress background ANR
+ * popups, dismiss system dialogs, and allow hidden API access in one shell
+ * round-trip for faster, flake-free E2E runs in CI.
  */
 export function adbDisableAnimations(serial: string): void {
   const adb = findADB();
@@ -116,7 +117,7 @@ export function adbDisableAnimations(serial: string): void {
         "-s",
         serial,
         "shell",
-        "settings put global window_animation_scale 0 && settings put global transition_animation_scale 0 && settings put global animator_duration_scale 0 && settings put global hidden_api_policy 1",
+        "settings put global window_animation_scale 0 && settings put global transition_animation_scale 0 && settings put global animator_duration_scale 0 && settings put global hidden_api_policy 1 && settings put secure anr_show_background 0 && am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS",
       ],
       { stdio: "ignore", timeout: 10_000 },
     );
