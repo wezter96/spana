@@ -5,18 +5,34 @@ name: Driver conformance
 # two paths fails the job — this is the safety net for the cloud path
 # (BrowserStack et al.) that uses the Appium driver underneath.
 #
+# Runs post-merge on `main` (debounced via cancel-in-progress so rapid merges
+# only test the settled tip), on manual workflow_dispatch, or opt-in on a PR
+# by adding the `run-conformance` label. Heavy mobile simulator jobs never
+# block standard PR iteration.
+#
 # See:
 #   - packages/spana/flows/conformance/README.md
 #   - docs/internals/appium-endpoints.md
 #   - docs/internals/appium-local-dev.md
 
 on:
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - "packages/spana/src/drivers/**"
       - "packages/spana/src/runtime/appium**"
       - "packages/spana/flows/conformance/**"
       - "packages/spana/conformance.config.ts"
+      - "apps/native/**"
+      - ".github/workflows/driver-conformance.yml"
+  pull_request:
+    types: [opened, labeled, synchronize, reopened]
+    paths:
+      - "packages/spana/src/drivers/**"
+      - "packages/spana/src/runtime/appium**"
+      - "packages/spana/flows/conformance/**"
+      - "packages/spana/conformance.config.ts"
+      - "apps/native/**"
       - ".github/workflows/driver-conformance.yml"
   workflow_dispatch:
 
@@ -28,22 +44,95 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android:
-    name: Android — direct (UiAutomator2) + Appium
-    runs-on: ubuntu-latest
-    # Hardware-accel KVM is available on larger runners; default runner is OK
-    # for emulators but each boot is slow. Keep this job generous on timeout.
-    timeout-minutes: 60
+  android-build:
+    name: Android — build framework-app APK (cached)
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-conformance')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Cache built framework-app release APK
+        id: apk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/native/android/app/build/outputs/apk/release/app-release.apk
+          key: conformance-android-apk-v1-${{ hashFiles('apps/native/**', 'patches/**', 'package.json') }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+
+      - name: Cache Bun packages
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+        with:
+          packages: platform-tools ndk;27.1.12297006
+
+      - name: Build framework-app release APK
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+        run: |
+          bun install --frozen-lockfile
+          cd apps/native
+          bun run expo prebuild --platform android --no-install || true
+          cd android && ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Upload framework-app release APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: conformance-android-apk
+          path: apps/native/android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  android-test:
+    name: Android — ${{ matrix.mode == 'direct' && 'direct (UiAutomator2)' || 'Appium (local)' }}
+    needs: android-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [direct, appium]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
-      - name: Install workspace deps
-        run: bun install
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
 
-      - name: Build spana package
-        run: bun run --cwd packages/spana build
+      - name: Install workspace deps & build spana
+        run: |
+          bun install --frozen-lockfile
+          bun run --cwd packages/spana build
+
+      - name: Download framework-app release APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: conformance-android-apk
+          path: apps/native/android/app/build/outputs/apk/release
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -52,15 +141,26 @@ jobs:
 
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
-          packages: platform-tools ndk;27.1.12297006
+          packages: platform-tools
+
+      - name: Cache Appium UiAutomator2 driver
+        id: appium-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.appium
+          key: appium-uiautomator2-4.2.9-${{ runner.os }}
 
       - name: Install Appium + UiAutomator2 driver
+        if: matrix.mode == 'appium' || steps.appium-cache.outputs.cache-hit != 'true'
         run: |
           npm install -g appium@2
-          appium driver install uiautomator2@4.2.9
+          if [ "${{ steps.appium-cache.outputs.cache-hit }}" != "true" ]; then
+            appium driver install uiautomator2@4.2.9
+          fi
 
       # spana-test ships without the server APKs; reuse the ones the Appium driver installed.
       - name: Provide UiAutomator2 server APKs to direct driver
+        if: matrix.mode == 'direct'
         run: |
           APKS=$(find "$HOME/.appium" -type d -path '*appium-uiautomator2-server/apks' -print -quit)
           test -n "$APKS" || { echo "::error::appium-uiautomator2-server APKs not found under ~/.appium"; exit 1; }
@@ -75,14 +175,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Build framework-app release APK
-        run: |
-          cd apps/native
-          bun install
-          bun run expo prebuild --platform android --no-install || true
-          cd android && ./gradlew :app:assembleRelease --no-daemon
-
       - name: Run conformance — direct UiAutomator2
+        if: matrix.mode == 'direct'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         env:
           SPANA_OUTPUT_DIR: spana-conformance-output/direct-uiautomator2
@@ -105,6 +199,7 @@ jobs:
             { status=$?; adb logcat -d -s ActivityTaskManager AndroidRuntime ReactNativeJS; exit "$status"; }
 
       - name: Require direct UiAutomator2 results
+        if: matrix.mode == 'direct'
         working-directory: packages/spana
         run: |
           if ! grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' spana-conformance-output/direct-uiautomator2/junit-report.xml; then
@@ -113,6 +208,7 @@ jobs:
           fi
 
       - name: Run conformance — Appium (local server, auto-start)
+        if: matrix.mode == 'appium'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 33
@@ -134,54 +230,57 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: android-conformance-artifacts
+          name: android-conformance-${{ matrix.mode }}-artifacts
           path: |
             packages/spana/spana-conformance-output/
             packages/spana/spana-output/
           retention-days: 7
 
-  ios:
-    name: iOS — direct (WDA) + Appium
+  ios-build:
+    name: iOS — build framework-app Simulator .app (cached)
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-conformance')
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Cache built framework-app simulator .app
+        id: ios-app-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/native/ios-artifact/spana.app.tar
+          key: conformance-ios-app-v1-xcode26.3-${{ hashFiles('apps/native/**', 'patches/**', 'package.json') }}
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.ios-app-cache.outputs.cache-hit != 'true'
 
-      - name: Install workspace deps
-        run: bun install
+      - name: Cache Bun packages
+        if: steps.ios-app-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
 
-      - name: Build spana package
-        run: bun run --cwd packages/spana build
+      - name: Cache CocoaPods
+        if: steps.ios-app-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: conformance-cocoapods-v1-${{ hashFiles('apps/native/package.json', 'bun.lock') }}
+          restore-keys: conformance-cocoapods-v1-
 
       - name: Select Xcode
+        if: steps.ios-app-cache.outputs.cache-hit != 'true'
         run: sudo xcode-select -s /Applications/Xcode_26.3.app
 
-      - name: Install Appium + XCUITest driver
-        run: |
-          npm install -g appium@2
-          appium driver install xcuitest@9.10.5
-
-      # spana-test ships without WebDriverAgent; reuse the project the XCUITest driver installed.
-      - name: Provide WebDriverAgent to direct driver
-        run: |
-          PROJ=$(find "$HOME/.appium" -type d -name WebDriverAgent.xcodeproj -path '*appium-webdriveragent/*' -print -quit)
-          test -n "$PROJ" || { echo "::error::appium-webdriveragent not found under ~/.appium"; exit 1; }
-          mkdir -p packages/spana/drivers/ios
-          ln -s "$(dirname "$PROJ")" packages/spana/drivers/ios/WebDriverAgent
-
-      - name: Boot iOS simulator
-        run: |
-          UDID=$(xcrun simctl create "spana-conformance" com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-26-2)
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
-          echo "SPANA_IOS_UDID=$UDID" >> "$GITHUB_ENV"
-
       - name: Build framework-app for simulator
+        if: steps.ios-app-cache.outputs.cache-hit != 'true'
         run: |
+          bun install --frozen-lockfile
           cd apps/native
-          bun install
           bun run expo prebuild --platform ios --no-install
           cd ios
           pod install
@@ -190,19 +289,126 @@ jobs:
             -scheme spana \
             -configuration Release \
             -sdk iphonesimulator \
-            -destination "platform=iOS Simulator,id=${SPANA_IOS_UDID}" \
+            -destination "generic/platform=iOS Simulator" \
             -derivedDataPath build \
             ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
+          mkdir -p "$GITHUB_WORKSPACE/apps/native/ios-artifact"
+          tar -C build/Build/Products/Release-iphonesimulator \
+            -cf "$GITHUB_WORKSPACE/apps/native/ios-artifact/spana.app.tar" spana.app
+
+      - name: Upload framework-app simulator .app artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: conformance-ios-app
+          path: apps/native/ios-artifact/spana.app.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  ios-test:
+    name: iOS — ${{ matrix.mode == 'direct' && 'direct (WDA)' || 'Appium (local)' }}
+    needs: ios-build
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [direct, appium]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+
+      - name: Install workspace deps & build spana
+        run: |
+          bun install --frozen-lockfile
+          bun run --cwd packages/spana build
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app
+
+      - name: Download & extract framework-app simulator .app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: conformance-ios-app
+          path: apps/native/ios-artifact
+
+      - name: Extract spana.app bundle
+        run: tar -C apps/native/ios-artifact -xf apps/native/ios-artifact/spana.app.tar
+
+      - name: Cache Appium XCUITest driver
+        id: appium-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.appium
+          key: appium-xcuitest-9.10.5-${{ runner.os }}
+
+      - name: Install Appium + XCUITest driver
+        if: matrix.mode == 'appium' || steps.appium-cache.outputs.cache-hit != 'true'
+        run: |
+          npm install -g appium@2
+          if [ "${{ steps.appium-cache.outputs.cache-hit }}" != "true" ]; then
+            appium driver install xcuitest@9.10.5
+          fi
+
+      # spana-test ships without WebDriverAgent; reuse the project the XCUITest driver installed.
+      - name: Provide WebDriverAgent to direct driver
+        run: |
+          PROJ=$(find "$HOME/.appium" -type d -name WebDriverAgent.xcodeproj -path '*appium-webdriveragent/*' -print -quit)
+          test -n "$PROJ" || { echo "::error::appium-webdriveragent not found under ~/.appium"; exit 1; }
+          mkdir -p packages/spana/drivers/ios
+          ln -s "$(dirname "$PROJ")" packages/spana/drivers/ios/WebDriverAgent
+          echo "WDA_XCODEPROJ=$PROJ" >> "$GITHUB_ENV"
+
+      - name: Cache prebuilt WebDriverAgent DerivedData
+        id: wda-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/wda-derived-data
+          key: conformance-wda-v1-xcuitest9.10.5-xcode26.3
+
+      - name: Prebuild WebDriverAgent for simulator (on cache miss)
+        if: steps.wda-cache.outputs.cache-hit != 'true'
+        run: |
+          xcodebuild build-for-testing \
+            -project "$WDA_XCODEPROJ" \
+            -scheme WebDriverAgentRunner \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath /tmp/wda-derived-data \
+            ARCHS=arm64 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            GCC_TREAT_WARNINGS_AS_ERRORS=0
+
+      - name: Boot iOS simulator
+        run: |
+          UDID=$(xcrun simctl create "spana-conformance" com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-26-2)
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          echo "SPANA_IOS_UDID=$UDID" >> "$GITHUB_ENV"
 
       - name: Install app on simulator
         run: |
-          APP_PATH="$GITHUB_WORKSPACE/apps/native/ios/build/Build/Products/Release-iphonesimulator/spana.app"
+          APP_PATH="$GITHUB_WORKSPACE/apps/native/ios-artifact/spana.app"
           xcrun simctl install "$SPANA_IOS_UDID" "$APP_PATH"
           echo "SPANA_IOS_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP_PATH/Info.plist")" >> "$GITHUB_ENV"
 
+      - name: Link prebuilt WDA DerivedData for direct driver
+        if: matrix.mode == 'direct'
+        run: |
+          mkdir -p packages/spana/drivers/.wda-builds
+          ln -s /tmp/wda-derived-data "packages/spana/drivers/.wda-builds/$SPANA_IOS_UDID"
+
       - name: Run conformance — direct WDA
+        if: matrix.mode == 'direct'
         env:
           SPANA_WDA_LAUNCH_TIMEOUT_SECONDS: "240"
           SPANA_OUTPUT_DIR: spana-conformance-output/direct-wda
@@ -219,6 +425,7 @@ jobs:
           fi
 
       - name: Run conformance — Appium (local server, auto-start)
+        if: matrix.mode == 'appium'
         run: |
           cd packages/spana
           CAPS=$(jq -nc --arg udid "$SPANA_IOS_UDID" --arg bundleId "$SPANA_IOS_BUNDLE_ID" \
@@ -226,6 +433,8 @@ jobs:
               "appium:udid": $udid,
               "appium:bundleId": $bundleId,
               "appium:isHeadless": true,
+              "appium:derivedDataPath": "/tmp/wda-derived-data",
+              "appium:maxTypingFrequency": 20,
               "appium:wdaLaunchTimeout": 240000,
               "appium:showXcodeLog": true
             }')
@@ -240,7 +449,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ios-conformance-artifacts
+          name: ios-conformance-${{ matrix.mode }}-artifacts
           path: |
             packages/spana/spana-conformance-output/
             packages/spana/spana-output/

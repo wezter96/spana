@@ -14,12 +14,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # Nothing is built or published unless the client canary passed for exactly these sources:
   # release/canary/v<version>.json, signed on the canary host (see RELEASING.md).
   canary-gate:
     name: Client canary passed for these sources
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -29,30 +34,37 @@ jobs:
         run: bun scripts/canary/verify.ts --rev=HEAD
 
   build-native:
-    name: Build Rust native (${{ matrix.platform_arch }})
+    name: Build Rust native (${{ matrix.label }})
     needs: canary-gate
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15
+            label: darwin-arm64 + darwin-x64
+            targets: aarch64-apple-darwin, x86_64-apple-darwin
             target: aarch64-apple-darwin
             platform_arch: darwin-arm64
             file: libspana_native.dylib
-          - os: macos-15
-            target: x86_64-apple-darwin
-            platform_arch: darwin-x64
-            file: libspana_native.dylib
+            extra_target: x86_64-apple-darwin
+            extra_platform_arch: darwin-x64
           - os: ubuntu-latest
+            label: linux-x64
+            targets: x86_64-unknown-linux-gnu
             target: x86_64-unknown-linux-gnu
             platform_arch: linux-x64
             file: libspana_native.so
           - os: ubuntu-24.04-arm
+            label: linux-arm64
+            targets: aarch64-unknown-linux-gnu
             target: aarch64-unknown-linux-gnu
             platform_arch: linux-arm64
             file: libspana_native.so
           - os: windows-latest
+            label: win32-x64
+            targets: x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
             platform_arch: win32-x64
             file: spana_native.dll
@@ -61,7 +73,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -81,14 +93,108 @@ jobs:
         with:
           name: spana-native-${{ matrix.platform_arch }}
           path: staged-native/${{ matrix.platform_arch }}/${{ matrix.file }}
+          if-no-files-found: error
+
+      - name: Compile secondary spana-native (${{ matrix.extra_platform_arch }})
+        if: ${{ matrix.extra_target }}
+        working-directory: packages/spana-native
+        run: cargo build --release --target ${{ matrix.extra_target }}
+
+      - name: Stage secondary native binary
+        if: ${{ matrix.extra_target }}
+        shell: bash
+        run: |
+          mkdir -p staged-native/${{ matrix.extra_platform_arch }}
+          cp packages/spana-native/target/${{ matrix.extra_target }}/release/${{ matrix.file }} staged-native/${{ matrix.extra_platform_arch }}/
+
+      - name: Upload secondary native binary
+        if: ${{ matrix.extra_target }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: spana-native-${{ matrix.extra_platform_arch }}
+          path: staged-native/${{ matrix.extra_platform_arch }}/${{ matrix.file }}
+          if-no-files-found: error
+
+  verify-lint-types:
+    name: Verify lint & types
+    needs: canary-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint & typecheck
+        run: |
+          bun run lint
+          CI=1 bun run check-types
+
+  verify-test:
+    name: Verify tests (${{ matrix.shard }}/4)
+    needs: canary-gate
+    # Pinned: Playwright has no Chromium build for ubuntu-latest (26.04) yet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Read playwright-core version
+        id: pw-ver
+        run: >-
+          echo "version=$(bun -e "console.log(require('./packages/spana/node_modules/playwright-core/package.json').version)")"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw-ver.outputs.version }}
+
+      - name: Install Playwright Chromium + chrome-headless-shell for CI test suite
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: ./packages/spana/node_modules/.bin/playwright-core install chromium chromium-headless-shell
+
+      - name: Allow Chromium sandbox (Ubuntu 24.04 AppArmor userns restriction)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Run tests (shard ${{ matrix.shard }}/4)
+        run: bun test --isolate --shard=${{ matrix.shard }}/4 packages
 
   publish:
-    needs: build-native
+    needs: [build-native, verify-lint-types, verify-test]
     permissions:
       contents: read
       id-token: write # npm trusted publishing (OIDC) + provenance; no NPM_TOKEN needed
-    # Pinned: Playwright has no Chromium build for ubuntu-latest (26.04) yet.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -98,6 +204,13 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
 
       - name: Download prebuilt Rust native binaries
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -117,18 +230,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      - name: Install Playwright Chromium + chrome-headless-shell for CI test suite
-        run: ./packages/spana/node_modules/.bin/playwright-core install chromium chromium-headless-shell
-
-      - name: Allow Chromium sandbox (Ubuntu 24.04 AppArmor userns restriction)
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - name: Verify lint, types & tests
-        run: |
-          bun run lint
-          CI=1 bun run check-types
-          bun run test
 
       - name: Build Studio, spana-test & spana-bridge
         run: |
