@@ -9,36 +9,48 @@ on:
   pull_request:
     paths:
       - "packages/spana-native/**"
+      - ".github/workflows/build-native.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-native-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15
+            label: darwin-arm64 + darwin-x64
+            targets: aarch64-apple-darwin, x86_64-apple-darwin
             target: aarch64-apple-darwin
             artifact: spana-native-darwin-arm64
             file: libspana_native.dylib
-          - os: macos-15
-            target: x86_64-apple-darwin
-            artifact: spana-native-darwin-x64
-            file: libspana_native.dylib
+            extra_target: x86_64-apple-darwin
+            extra_artifact: spana-native-darwin-x64
           - os: ubuntu-latest
+            label: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
             target: x86_64-unknown-linux-gnu
             artifact: spana-native-linux-x64
             file: libspana_native.so
           - os: ubuntu-24.04-arm
+            label: aarch64-unknown-linux-gnu
+            targets: aarch64-unknown-linux-gnu
             target: aarch64-unknown-linux-gnu
             artifact: spana-native-linux-arm64
             file: libspana_native.so
           - os: windows-latest
+            label: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
             artifact: spana-native-win32-x64
             file: spana_native.dll
@@ -48,7 +60,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -63,4 +75,17 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: packages/spana-native/target/${{ matrix.target }}/release/${{ matrix.file }}
+          if-no-files-found: error
+
+      - name: Build secondary release cdylib (${{ matrix.extra_target }})
+        if: ${{ matrix.extra_target }}
+        working-directory: packages/spana-native
+        run: cargo build --release --target ${{ matrix.extra_target }}
+
+      - name: Upload secondary native binary artifact
+        if: ${{ matrix.extra_target }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.extra_artifact }}
+          path: packages/spana-native/target/${{ matrix.extra_target }}/release/${{ matrix.file }}
           if-no-files-found: error
