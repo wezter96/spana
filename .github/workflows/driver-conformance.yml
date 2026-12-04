@@ -103,7 +103,7 @@ jobs:
           if-no-files-found: error
 
   android-test:
-    name: Android — ${{ matrix.mode == 'direct' && 'direct (UiAutomator2)' || 'Appium (local)' }}
+    name: Android — conformance (${{ matrix.mode }})
     needs: android-build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -308,7 +308,7 @@ jobs:
           if-no-files-found: error
 
   ios-test:
-    name: iOS — ${{ matrix.mode == 'direct' && 'direct (WDA)' || 'Appium (local)' }}
+    name: iOS — conformance (${{ matrix.mode }})
     needs: ios-build
     runs-on: macos-15
     timeout-minutes: 30

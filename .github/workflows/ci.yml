@@ -90,14 +90,14 @@ jobs:
           (cd packages/spana-bridge && bun run build)
 
   test:
-    name: Tests (${{ matrix.shard }}/4)
+    name: Tests (${{ matrix.shard }}/6)
     # Pinned: Playwright has no Chromium build for ubuntu-latest (26.04) yet.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -133,5 +133,5 @@ jobs:
       - name: Allow Chromium sandbox (Ubuntu 24.04 AppArmor userns restriction)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - name: Run tests (shard ${{ matrix.shard }}/4)
-        run: bun test --isolate --shard=${{ matrix.shard }}/4 packages
+      - name: Run tests (shard ${{ matrix.shard }}/6)
+        run: bun test --isolate --shard=${{ matrix.shard }}/6 packages
