@@ -106,4 +106,4 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Run tests (shard ${{ matrix.shard }}/6)
-        run: bun test --isolate --shard=${{ matrix.shard }}/6 packages
+        run: bun test --parallel=2 --shard=${{ matrix.shard }}/6 packages
