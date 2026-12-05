@@ -1,0 +1,8 @@
+{
+  "appId": "com.spana.capacitor.e2e",
+  "appName": "Spana Capacitor E2E",
+  "webDir": "www",
+  "android": {
+    "webContentsDebuggingEnabled": true
+  }
+}

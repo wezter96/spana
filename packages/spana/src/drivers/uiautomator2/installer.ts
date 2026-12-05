@@ -29,14 +29,26 @@ function resolveOptionalPackageDir(packageName: string, subpath: string): string
 /** Find the UiAutomator2 server APKs */
 function findUiAutomator2APK(): { serverApk: string; testApk: string } | null {
   const appiumServerApks = resolveOptionalPackageDir("appium-uiautomator2-server", "apks");
+  const envDrivers = process.env["SPANA_ANDROID_DRIVERS_DIR"]
+    ? resolve(process.env["SPANA_ANDROID_DRIVERS_DIR"])
+    : null;
   const projectDrivers = resolve(process.cwd(), "drivers/android");
+  // Bundled CLI runs from `packages/spana/dist/`, where `../drivers/android` is `packages/spana/drivers/android`
+  const distPackageDrivers = resolve(__dirname, "../drivers/android");
   const provDrivers = resolve(__dirname, "../../../../drivers/android");
   const maestroRunnerDrivers = resolve(
     __dirname,
     "../../../../../../maestro-runner/drivers/android",
   );
 
-  for (const dir of [projectDrivers, provDrivers, maestroRunnerDrivers, appiumServerApks]) {
+  for (const dir of [
+    envDrivers,
+    projectDrivers,
+    distPackageDrivers,
+    provDrivers,
+    maestroRunnerDrivers,
+    appiumServerApks,
+  ]) {
     if (!dir) continue;
     if (!existsSync(dir)) continue;
     const files = readdirSync(dir);

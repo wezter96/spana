@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Spana Capacitor E2E</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: max(48px, env(safe-area-inset-top)) 20px 32px;
+        max-width: 480px;
+        margin-inline: auto;
+        line-height: 1.45;
+      }
+      h1 {
+        font-size: 24px;
+        margin: 0 0 16px;
+      }
+      section {
+        border: 1px solid #d4d4d8;
+        border-radius: 12px;
+        padding: 16px;
+        margin-bottom: 16px;
+      }
+      label {
+        display: block;
+        font-size: 14px;
+        font-weight: 600;
+        margin-bottom: 6px;
+      }
+      input[type="email"] {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        font-size: 16px;
+        padding: 10px 12px;
+        border: 1px solid #a1a1aa;
+        border-radius: 8px;
+        margin-bottom: 12px;
+      }
+      button {
+        font-size: 16px;
+        font-weight: 600;
+        padding: 12px 18px;
+        border-radius: 8px;
+        border: none;
+        background: #0284c7;
+        color: #ffffff;
+        cursor: pointer;
+        min-height: 44px;
+      }
+      .status {
+        margin-top: 10px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 data-testid="app-title">Spana Capacitor E2E</h1>
+
+      <section>
+        <p id="tap-count" data-testid="tap-count" class="status">Taps: 0</p>
+        <button id="increment-btn" type="button" data-testid="increment-btn" aria-label="Increment">
+          Increment
+        </button>
+      </section>
+
+      <section>
+        <form id="signin-form">
+          <label for="email-input">Email</label>
+          <input
+            id="email-input"
+            type="email"
+            data-testid="email-input"
+            aria-label="Email"
+            placeholder="Email"
+            autocomplete="off"
+          />
+          <button id="signin-btn" type="submit" data-testid="signin-btn" aria-label="Sign In">
+            Sign In
+          </button>
+        </form>
+        <p id="auth-status" data-testid="auth-status" class="status">Signed out</p>
+      </section>
+
+      <section>
+        <button
+          id="toggle-btn"
+          type="button"
+          data-testid="toggle-btn"
+          aria-label="Toggle Notifications"
+        >
+          Toggle Notifications
+        </button>
+        <p id="notif-status" data-testid="notif-status" class="status">Notifications: OFF</p>
+      </section>
+    </main>
+
+    <script>
+      let taps = 0;
+      let notificationsOn = false;
+
+      document.getElementById("increment-btn").addEventListener("click", () => {
+        taps += 1;
+        document.getElementById("tap-count").textContent = "Taps: " + taps;
+      });
+
+      document.getElementById("signin-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const email = document.getElementById("email-input").value.trim() || "guest@spana.dev";
+        document.getElementById("auth-status").textContent = "Signed in as " + email;
+      });
+
+      document.getElementById("toggle-btn").addEventListener("click", () => {
+        notificationsOn = !notificationsOn;
+        document.getElementById("notif-status").textContent =
+          "Notifications: " + (notificationsOn ? "ON" : "OFF");
+      });
+    </script>
+  </body>
+</html>

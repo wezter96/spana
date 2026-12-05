@@ -1,12 +1,28 @@
 export {
   findADB,
+  isTcpAdbSerial,
   listAndroidDevices,
   firstAndroidDevice,
+  adbConnect,
+  adbDisconnect,
+  adbDisableAnimations,
   adbForward,
   adbShell,
   adbInstall,
   type AndroidDevice,
 } from "./android.js";
+export {
+  DEFAULT_REDROID_IMAGE,
+  DEFAULT_REDROID_ADB_PORT,
+  DEFAULT_REDROID_BOOT_TIMEOUT_MS,
+  probeRedroidSupport,
+  buildRedroidDockerArgs,
+  startRedroidContainer,
+  startRedroidPool,
+  type RedroidProbeResult,
+  type RedroidHandle,
+  type RedroidExecDeps,
+} from "./redroid.js";
 export {
   listIOSSimulators,
   listBootedSimulators,
@@ -20,4 +36,23 @@ export {
   type IOSSimulator,
   type IOSDevice,
 } from "./ios.js";
+export {
+  resolveX86SimDataDir,
+  findAgentSimBinary,
+  findX86SimBinary,
+  findX86SimAotBinary,
+  resolveIOSEngine,
+  parseSimEnv,
+  readLinuxIOSSimEnv,
+  parseLinuxIOSStatusOutput,
+  listLinuxIOSDevices,
+  probeLinuxIOSSupport,
+  acquireLinuxIOSDevice,
+  type LinuxIOSBackend,
+  type LinuxIOSSimEnv,
+  type LinuxIOSDevice,
+  type LinuxIOSDeviceLease,
+  type LinuxIOSProbeResult,
+  type LinuxIOSDeps,
+} from "./linux-ios.js";
 export { discoverDevices, firstDeviceForPlatform, type DiscoveredDevice } from "./discover.js";

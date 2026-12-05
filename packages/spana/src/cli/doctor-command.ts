@@ -14,6 +14,8 @@ import { discoverAndroidWebViewSockets } from "../channels/android-cdp.js";
 import { isWebKitDebugProxyInstalled } from "../channels/webkit-inspector.js";
 import { listWarmDaemons, type WarmDaemonRecord } from "../runtime/daemon-manager.js";
 import { resolveElectrobunLaunchPlan } from "../drivers/electrobun.js";
+import { probeRedroidSupport, type RedroidProbeResult } from "../device/redroid.js";
+import { probeLinuxIOSSupport, type LinuxIOSProbeResult } from "../device/linux-ios.js";
 
 export interface DoctorCheck {
   name: string;
@@ -55,6 +57,10 @@ export interface DoctorProbes {
   findChromium: () => Promise<string | undefined>;
   /** The Electron binary a Direct CDP Electron launch would start, or undefined. */
   findElectron: (executablePath?: string) => Promise<string | undefined>;
+  /** Probe Linux Redroid (Docker + binderfs) and KVM readiness for Android CI. */
+  probeRedroid?: () => RedroidProbeResult;
+  /** Probe Linux iOS Simulator (`agent-sim` / `x86Sim`) readiness. */
+  probeLinuxIOS?: () => LinuxIOSProbeResult;
   probeHttp: (url: string) => Promise<boolean>;
   hostOs: HostOS;
   cwd: string;
@@ -182,6 +188,8 @@ async function buildDefaultProbes(): Promise<DoctorProbes> {
       const { resolveElectronExecutable } = await import("../drivers/electron-cdp.js");
       return resolveElectronExecutable(process.cwd());
     },
+    probeRedroid: () => probeRedroidSupport(),
+    probeLinuxIOS: () => probeLinuxIOSSupport(),
     probeHttp: defaultProbeHttp,
     hostOs:
       process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin",
@@ -242,7 +250,7 @@ export async function collectDoctorReport(
   if (targetPlatforms.includes("android") || targetPlatforms.includes("ios")) {
     const capContent = probes.readCapacitorConfig(probes.cwd);
     if (capContent !== null) {
-      const hasAndroidDebug = /webContentsDebuggingEnabled\s*:\s*true/.test(capContent);
+      const hasAndroidDebug = /["']?webContentsDebuggingEnabled["']?\s*:\s*true/.test(capContent);
       checks.push({
         name: "capacitor-webview-config",
         status: hasAndroidDebug ? "ok" : "warn",
@@ -319,12 +327,53 @@ export async function collectDoctorReport(
       }
     } else if (platform === "android") {
       const devices = probes.listAndroidDevices().filter((d) => d.state === "device");
+      const androidEngine = loadedConfig.execution?.android?.engine ?? "auto";
+      if (probes.hostOs === "linux") {
+        const redroid = (probes.probeRedroid ?? (() => probeRedroidSupport()))();
+        if (androidEngine === "redroid") {
+          checks.push({
+            name: "android-redroid",
+            status: redroid.supported ? "ok" : "fail",
+            message: redroid.supported
+              ? `Redroid ready (Docker + binderfs${redroid.hasKvm ? "; /dev/kvm also available" : ""})`
+              : `Redroid unavailable: ${redroid.reason}`,
+            fix: redroid.supported ? undefined : redroid.fix,
+          });
+          if (!redroid.supported) allGood = false;
+        } else {
+          checks.push({
+            name: "android-linux-runtime",
+            status: redroid.supported || redroid.hasKvm ? "ok" : "warn",
+            message: redroid.supported
+              ? `Linux Android fast path ready: Redroid (Docker + binderfs)${redroid.hasKvm ? " and /dev/kvm" : ""}`
+              : redroid.hasKvm
+                ? "/dev/kvm available for hardware-accelerated Android Emulator (Redroid unavailable: " +
+                  `${redroid.reason})`
+                : `Neither Redroid (${redroid.reason}) nor /dev/kvm detected on this Linux host`,
+            fix:
+              redroid.supported || redroid.hasKvm
+                ? undefined
+                : (redroid.fix ?? "Enable /dev/kvm or load binder_linux for Redroid containers."),
+          });
+        }
+      }
+
       if (devices.length === 0) {
+        const redroidReady =
+          probes.hostOs === "linux" &&
+          androidEngine === "redroid" &&
+          (probes.probeRedroid ?? (() => probeRedroidSupport()))().supported;
         checks.push({
           name: "android",
-          status: "warn",
-          message: "No Android devices or emulators connected",
-          fix: "Connect a USB device with USB debugging enabled or boot an Android emulator.",
+          status: redroidReady ? "ok" : "warn",
+          message: redroidReady
+            ? 'No Android device pre-connected (engine "redroid" will auto-boot container(s) on test start)'
+            : "No Android devices or emulators connected",
+          fix: redroidReady
+            ? undefined
+            : probes.hostOs === "linux"
+              ? 'Connect a device, boot a KVM emulator, or set `execution.android.engine: "redroid"`.'
+              : "Connect a USB device with USB debugging enabled or boot an Android emulator.",
         });
       } else {
         checks.push({
@@ -378,6 +427,32 @@ export async function collectDoctorReport(
         });
       }
     } else if (platform === "ios") {
+      const iosEngine = loadedConfig.execution?.ios?.engine ?? "auto";
+      if (probes.hostOs === "linux" && iosEngine !== "wda") {
+        const linuxIos = (
+          probes.probeLinuxIOS ??
+          (() => probeLinuxIOSSupport(loadedConfig.execution?.ios?.linuxSimulator))
+        )();
+        if (linuxIos.supported) {
+          const booted = linuxIos.devices.filter((d) => d.state === "Booted").length;
+          checks.push({
+            name: "ios",
+            status: "ok",
+            message: `Linux iOS Simulator ready via ${linuxIos.preferredBackend} (${linuxIos.devices.length} configured, ${booted} booted; data: ${linuxIos.dataDir})`,
+          });
+        } else {
+          const isExplicit = iosEngine === "agent-sim" || iosEngine === "x86sim";
+          checks.push({
+            name: "ios",
+            status: isExplicit ? "fail" : "warn",
+            message: `Linux iOS Simulator unavailable: ${linuxIos.reason}`,
+            fix: linuxIos.fix,
+          });
+          if (isExplicit) allGood = false;
+        }
+        continue;
+      }
+
       const physical = probes.listIOSPhysicalDevices();
       const simulators = probes.listIOSSimulators().filter((s) => s.isAvailable);
 

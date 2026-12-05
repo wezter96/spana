@@ -47,6 +47,11 @@ export function listAndroidDevices(): AndroidDevice[] {
   }
 }
 
+/** True for TCP ADB endpoints such as Redroid (`127.0.0.1:5555`) or Waydroid (`192.168.240.112:5555`). */
+export function isTcpAdbSerial(serial: string): boolean {
+  return /^[^:\s]+:\d+$/.test(serial);
+}
+
 function parseDeviceList(output: string): AndroidDevice[] {
   const devices: AndroidDevice[] = [];
   const lines = output.split("\n");
@@ -64,11 +69,61 @@ function parseDeviceList(output: string): AndroidDevice[] {
     devices.push({
       serial,
       state,
-      type: serial.startsWith("emulator-") ? "emulator" : "device",
+      type: serial.startsWith("emulator-") || isTcpAdbSerial(serial) ? "emulator" : "device",
     });
   }
 
   return devices;
+}
+
+/** Connect to an Android device or Redroid/Waydroid container over TCP ADB (`host:port`). */
+export function adbConnect(address: string): boolean {
+  const adb = findADB();
+  if (!adb) throw new Error("adb not found");
+  try {
+    const out = execFileSync(adb, ["connect", address], {
+      encoding: "utf-8",
+      timeout: 5_000,
+    });
+    return /connected to|already connected/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
+/** Disconnect a TCP ADB endpoint (best-effort). */
+export function adbDisconnect(address: string): void {
+  const adb = findADB();
+  if (!adb) return;
+  try {
+    execFileSync(adb, ["disconnect", address], { stdio: "ignore", timeout: 5_000 });
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+/**
+ * Disable Android window/transition/animator scales, suppress background ANR
+ * popups, dismiss system dialogs, and allow hidden API access in one shell
+ * round-trip for faster, flake-free E2E runs in CI.
+ */
+export function adbDisableAnimations(serial: string): void {
+  const adb = findADB();
+  if (!adb) return;
+  try {
+    execFileSync(
+      adb,
+      [
+        "-s",
+        serial,
+        "shell",
+        "settings put global window_animation_scale 0 && settings put global transition_animation_scale 0 && settings put global animator_duration_scale 0 && settings put global hidden_api_policy 1 && settings put secure anr_show_background 0 && am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS",
+      ],
+      { stdio: "ignore", timeout: 10_000 },
+    );
+  } catch {
+    // best-effort — some devices restrict hidden_api_policy
+  }
 }
 
 function shellQuote(value: string): string {
@@ -124,8 +179,22 @@ export function startEmulator(avdName: string, timeoutMs = 60_000): string {
   const emulator = findEmulator();
   if (!emulator) throw new Error("Android emulator not found");
 
+  const emulatorArgs = [
+    "-avd",
+    avdName,
+    "-no-snapshot-save",
+    "-no-audio",
+    "-no-window",
+    "-no-boot-anim",
+    "-camera-back",
+    "none",
+  ];
+  if (process.platform === "linux" && process.env["CI"]) {
+    emulatorArgs.push("-gpu", "swiftshader_indirect");
+  }
+
   // Launch in background
-  const proc = spawn(emulator, ["-avd", avdName, "-no-snapshot-save", "-no-audio", "-no-window"], {
+  const proc = spawn(emulator, emulatorArgs, {
     detached: true,
     stdio: "ignore",
   });

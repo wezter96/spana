@@ -1,0 +1,5 @@
+node_modules/
+android/
+ios/
+spana-capacitor-output/
+.spana/

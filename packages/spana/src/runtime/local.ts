@@ -1376,7 +1376,14 @@ export async function buildLocalAndroidRuntime(
     { createUiAutomator2Driver },
     { parseAndroidHierarchy },
     { setupUiAutomator2 },
-    { adbReverse, adbReverseRemove, ensureAndroidDevice },
+    {
+      adbConnect,
+      adbDisableAnimations,
+      adbReverse,
+      adbReverseRemove,
+      ensureAndroidDevice,
+      firstAndroidDevice,
+    },
   ] = await Promise.all([
     import("../drivers/uiautomator2/driver.js"),
     import("../drivers/uiautomator2/pagesource.js"),
@@ -1427,17 +1434,64 @@ export async function buildLocalAndroidRuntime(
     };
   }
 
-  const device =
-    targetDevice?.platform === "android"
-      ? {
-          serial: targetDevice.id,
-          state: "device" as const,
-          type: targetDevice.type as "emulator" | "device",
-        }
-      : ensureAndroidDevice();
+  const androidExec = config.execution?.android;
+  const disableAnims = androidExec?.disableAnimations ?? Boolean(process.env["CI"]);
+
+  // Auto-connect any explicitly configured TCP ADB endpoints (e.g. pre-booted Redroid/Waydroid)
+  if (!targetDevice && androidExec?.adbAddresses?.length) {
+    for (const addr of androidExec.adbAddresses) {
+      try {
+        adbConnect(addr);
+      } catch {
+        // best-effort; fallback below will handle missing devices
+      }
+    }
+  }
+
+  let redroidStop: (() => Promise<void>) | undefined;
+  let device: { serial: string; state: string; type: "emulator" | "device" } | null = null;
+
+  if (targetDevice?.platform === "android") {
+    device = {
+      serial: targetDevice.id,
+      state: "device",
+      type: targetDevice.type as "emulator" | "device",
+    };
+  } else if (androidExec?.engine === "redroid") {
+    const { startRedroidContainer } = await import("../device/redroid.js");
+    const handle = await startRedroidContainer(androidExec.redroid, {
+      disableAnimations: disableAnims,
+    });
+    redroidStop = handle.stop;
+    device = { serial: handle.serial, state: "device", type: "emulator" };
+  } else if (androidExec?.engine === "adb") {
+    device = firstAndroidDevice();
+  } else {
+    device = ensureAndroidDevice();
+    if (
+      !device &&
+      process.platform === "linux" &&
+      androidExec?.engine !== "emulator" &&
+      androidExec?.redroid
+    ) {
+      const { probeRedroidSupport, startRedroidContainer } = await import("../device/redroid.js");
+      if (probeRedroidSupport().supported) {
+        const handle = await startRedroidContainer(androidExec.redroid, {
+          disableAnimations: disableAnims,
+        });
+        redroidStop = handle.stop;
+        device = { serial: handle.serial, state: "device", type: "emulator" };
+      }
+    }
+  }
+
   if (!device) {
     console.log("No Android device/emulator available. Skipping android platform.");
     return null;
+  }
+
+  if (disableAnims && !redroidStop) {
+    adbDisableAnimations(device.serial);
   }
   const packageName = config.apps?.android?.packageName ?? "";
   const androidAppPath = config.apps?.android?.appPath;
@@ -1497,11 +1551,13 @@ export async function buildLocalAndroidRuntime(
               return Promise.resolve();
             },
             () => conn.cleanup?.() ?? Promise.resolve(),
+            () => redroidStop?.() ?? Promise.resolve(),
           ),
         metadata: {
           platform: "android",
           mode: "local",
           deviceId: device.serial,
+          ...(redroidStop ? { engine: "redroid" } : {}),
         },
       },
       engineConfig: buildEngineConfig(packageName, "android", parseAndroidHierarchy, config, {
@@ -1510,10 +1566,63 @@ export async function buildLocalAndroidRuntime(
       }),
     };
   } catch (e) {
-    await bridge?.disconnect().catch(() => {});
+    await safeCleanup(
+      () => bridge?.disconnect() ?? Promise.resolve(),
+      () => redroidStop?.() ?? Promise.resolve(),
+    );
     console.log(`Android setup failed on ${device.serial}: ${e instanceof Error ? e.message : e}`);
     return null;
   }
+}
+
+/**
+ * Boot `workerCount` parallel Redroid Android containers on Linux and wire each
+ * to its own UiAutomator2 driver + cleanup handle.
+ */
+export async function buildLocalAndroidRuntimePool(
+  config: ProvConfig,
+  workerCount: number,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult[]> {
+  const androidExec = config.execution?.android;
+  const disableAnims = androidExec?.disableAnimations ?? Boolean(process.env["CI"]);
+  const { startRedroidPool } = await import("../device/redroid.js");
+  const containers = await startRedroidPool(workerCount, androidExec?.redroid, {
+    disableAnimations: disableAnims,
+  });
+
+  const results: RuntimeResult[] = [];
+  for (const container of containers) {
+    const built = await buildLocalAndroidRuntime(
+      config,
+      {
+        platform: "android",
+        id: container.serial,
+        name: container.containerName,
+        type: "emulator",
+        state: "device",
+      },
+      resolveFromConfig,
+    );
+    if (!built) {
+      await container.stop().catch(() => {});
+      continue;
+    }
+    const innerCleanup = built.runtime.cleanup;
+    results.push({
+      ...built,
+      runtime: {
+        ...built.runtime,
+        cleanup: () => safeCleanup(innerCleanup, () => container.stop()),
+        metadata: {
+          ...built.runtime.metadata,
+          engine: "redroid",
+          containerName: container.containerName,
+        },
+      },
+    });
+  }
+  return results;
 }
 
 export async function buildLocalIOSRuntime(
@@ -1582,6 +1691,71 @@ export async function buildLocalIOSRuntime(
   const snapshotMaxDepth = config.defaults?.snapshotMaxDepth ?? 100;
   const warmDaemons = config.execution?.warmDaemons;
   const bridge = await maybeStartBridge(config.apps?.ios?.bridge, config.execution?.bridge);
+
+  // Route to Linux iOS Simulator (agent-sim / x86Sim) when explicitly configured or auto-detected on Linux
+  const { resolveIOSEngine, acquireLinuxIOSDevice } = await import("../device/linux-ios.js");
+  const iosEngine = resolveIOSEngine(config);
+  if (iosEngine === "agent-sim" || iosEngine === "x86sim") {
+    const linuxCfg = config.execution?.ios?.linuxSimulator;
+    const requestedDevice =
+      targetDevice?.platform === "ios" ? targetDevice.id : linuxCfg?.deviceName;
+    try {
+      const lease = await acquireLinuxIOSDevice(iosEngine, {
+        config: {
+          ...linuxCfg,
+          ...(requestedDevice ? { deviceName: requestedDevice, usePool: false } : {}),
+        },
+        appPath: iosAppPath ? resolveFromConfig(iosAppPath) : undefined,
+      });
+      const [{ createLinuxIOSDriver }, { parseLinuxIOSHierarchy }] = await Promise.all([
+        import("../drivers/linux-ios/driver.js"),
+        import("../drivers/linux-ios/pagesource.js"),
+      ]);
+      const driver = await Effect.runPromise(
+        createLinuxIOSDriver({
+          backend: lease.backend,
+          binary: lease.binary,
+          prefixArgs: lease.prefixArgs,
+          deviceName: lease.deviceName,
+          bundleId,
+          screenWidth: lease.screenWidth,
+          screenHeight: lease.screenHeight,
+          scale: lease.scale,
+          osVersion: lease.runtimeVersion,
+          dataDir: lease.dataDir,
+          commandTimeout: linuxCfg?.commandTimeout,
+          domChannel: bridge,
+        }),
+      );
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      return {
+        runtime: {
+          driver,
+          cleanup: () =>
+            safeCleanup(
+              () => Effect.runPromise(driver.killApp("")),
+              () => bridge?.disconnect() ?? Promise.resolve(),
+              () => lease.release(),
+            ),
+          metadata: {
+            platform: "ios",
+            mode: "local",
+            engine: lease.backend,
+            deviceId: lease.deviceName,
+            fromPool: lease.fromPool,
+          },
+        },
+        engineConfig: buildEngineConfig(bundleId, "ios", parseLinuxIOSHierarchy, config, {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        }),
+      };
+    } catch (e) {
+      await bridge?.disconnect().catch(() => {});
+      console.log(`Linux iOS (${iosEngine}) setup failed: ${e instanceof Error ? e.message : e}`);
+      return null;
+    }
+  }
 
   const createIOSRuntime = async (
     deviceId: string,
@@ -1750,4 +1924,89 @@ export async function buildLocalIOSRuntime(
     console.log(`iOS setup failed on ${simulator.name}: ${e instanceof Error ? e.message : e}`);
     return null;
   }
+}
+
+/**
+ * Acquire `workerCount` pooled Linux iOS Simulator phones (`agent-sim pool take` / `x86sim pool take`)
+ * for parallel multi-worker CI runs without a Mac.
+ */
+export async function buildLocalIOSRuntimePool(
+  config: ProvConfig,
+  workerCount: number,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult[]> {
+  const { resolveIOSEngine, acquireLinuxIOSDevice } = await import("../device/linux-ios.js");
+  const engine = resolveIOSEngine(config);
+  if (engine !== "agent-sim" && engine !== "x86sim") {
+    return [];
+  }
+
+  const [{ createLinuxIOSDriver }, { parseLinuxIOSHierarchy }] = await Promise.all([
+    import("../drivers/linux-ios/driver.js"),
+    import("../drivers/linux-ios/pagesource.js"),
+  ]);
+
+  const bundleId = config.apps?.ios?.bundleId ?? "";
+  const iosAppPath = config.apps?.ios?.appPath;
+  const resolvedAppPath = iosAppPath ? resolveFromConfig(iosAppPath) : undefined;
+  const linuxCfg = config.execution?.ios?.linuxSimulator;
+  const results: RuntimeResult[] = [];
+
+  for (let i = 0; i < workerCount; i++) {
+    try {
+      const lease = await acquireLinuxIOSDevice(engine, {
+        config: {
+          ...linuxCfg,
+          deviceName: undefined,
+          usePool: true,
+        },
+        appPath: resolvedAppPath,
+      });
+      const driver = await Effect.runPromise(
+        createLinuxIOSDriver({
+          backend: lease.backend,
+          binary: lease.binary,
+          prefixArgs: lease.prefixArgs,
+          deviceName: lease.deviceName,
+          bundleId,
+          screenWidth: lease.screenWidth,
+          screenHeight: lease.screenHeight,
+          scale: lease.scale,
+          osVersion: lease.runtimeVersion,
+          dataDir: lease.dataDir,
+          commandTimeout: linuxCfg?.commandTimeout,
+        }),
+      );
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      results.push({
+        runtime: {
+          driver,
+          cleanup: () =>
+            safeCleanup(
+              () => Effect.runPromise(driver.killApp("")),
+              () => lease.release(),
+            ),
+          metadata: {
+            platform: "ios",
+            mode: "local",
+            engine: lease.backend,
+            deviceId: lease.deviceName,
+            fromPool: lease.fromPool,
+          },
+        },
+        engineConfig: buildEngineConfig(bundleId, "ios", parseLinuxIOSHierarchy, config, {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        }),
+      });
+    } catch (err) {
+      if (results.length === 0) {
+        throw err;
+      }
+      // Pool ran out of phones after leasing `results.length` workers — proceed with what we got
+      break;
+    }
+  }
+
+  return results;
 }
