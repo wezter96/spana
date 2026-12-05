@@ -147,15 +147,49 @@ export async function setupUiAutomator2(
     }
   }
 
-  startUiAutomator2Server(serial);
+  // Android 16 (API 36)+ enforces hidden-API restrictions that break
+  // AccessibilityNodeInfo's `mSealed` reflection inside UiAutomator2 server.
+  // Relax the policy for the run (matching Appium's driver) and restore on exit.
+  const hiddenApiKeys = [
+    "hidden_api_policy",
+    "hidden_api_policy_pre_p_apps",
+    "hidden_api_policy_p_apps",
+  ];
+  for (const key of hiddenApiKeys) {
+    try {
+      adbShell(serial, `settings put global ${key} 1`);
+    } catch {
+      // Best-effort — older Android versions may ignore some keys
+    }
+  }
 
-  await new Promise((r) => setTimeout(r, 2000));
+  const restoreDeviceState = () => {
+    for (const pkg of ["io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test"]) {
+      try {
+        adbShell(serial, `am force-stop ${pkg}`);
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const key of hiddenApiKeys) {
+      try {
+        adbShell(serial, `settings delete global ${key}`);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  startUiAutomator2Server(serial);
 
   const devicePort = 6790;
   adbForward(serial, port, devicePort);
 
-  const maxRetries = 10;
-  for (let i = 0; i < maxRetries; i++) {
+  // Poll /status every 250ms from the start instead of sleeping a fixed 2s.
+  const timeoutSec = 12;
+  const pollMs = 250;
+  const deadline = Date.now() + timeoutSec * 1000;
+  while (Date.now() < deadline) {
     try {
       const res = await fetch(`http://localhost:${port}/status`);
       if (res.ok) {
@@ -174,6 +208,7 @@ export async function setupUiAutomator2(
         }
         const cleanup = () => {
           if (warm) return;
+          restoreDeviceState();
           try {
             if (adb)
               execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], {
@@ -189,9 +224,10 @@ export async function setupUiAutomator2(
     } catch {
       // Not ready yet
     }
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, pollMs));
   }
 
+  restoreDeviceState();
   releasePort(port);
-  throw new Error(`UiAutomator2 server did not start within ${maxRetries} seconds`);
+  throw new Error(`UiAutomator2 server did not start within ${timeoutSec} seconds`);
 }

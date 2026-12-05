@@ -1,6 +1,7 @@
 import { Context, Effect } from "effect";
 import type { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
+import type { Element } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
 import type { DomChannel } from "../channels/dom-channel.js";
 import type {
@@ -320,6 +321,16 @@ export interface RawDriverService<_T extends string = string, R extends string =
 
   // Hierarchy
   readonly dumpHierarchy: () => Effect.Effect<RawHierarchy, DriverError>;
+  /**
+   * Optional single-round-trip native element lookup (e.g. WDA predicate find
+   * with inline attributes). Returns:
+   * - `Element` when matched
+   * - `null` when the fast path ran and definitively found no match
+   * - `undefined` when this selector isn't supported by the fast path (fall back to `dumpHierarchy`)
+   */
+  readonly findNativeElement?: (
+    selector: Selector,
+  ) => Effect.Effect<Element | null | undefined, DriverError>;
 
   // Coordinate-level actions
   readonly tapAtCoordinate: (x: number, y: number) => Effect.Effect<void, DriverError>;
@@ -354,6 +365,8 @@ export interface RawDriverService<_T extends string = string, R extends string =
 
   // Text input & keyboard / pointer primitives
   readonly inputText: (text: string) => Effect.Effect<void, DriverError>;
+  /** Replace the focused native input's text in one driver call (e.g. UiAutomator2 `POST /keys` with `replace: true`). */
+  readonly replaceFocusedText?: (text: string) => Effect.Effect<void, DriverError>;
   readonly typeText?: (text: string, opts?: { delay?: number }) => Effect.Effect<void, DriverError>;
   readonly pressKey: (key: string) => Effect.Effect<void, DriverError>;
   readonly keyDown?: (key: string) => Effect.Effect<void, DriverError>;
@@ -438,6 +451,26 @@ export interface RawDriverService<_T extends string = string, R extends string =
   readonly stopApp: (bundleId: string) => Effect.Effect<void, DriverError>;
   readonly killApp: (bundleId: string) => Effect.Effect<void, DriverError>;
   readonly clearAppState: (bundleId: string) => Effect.Effect<void, DriverError>;
+  /** Send the app to the background (optional duration in seconds on iOS). */
+  readonly backgroundApp?: (durationSec?: number) => Effect.Effect<void, DriverError>;
+  /** Bring the app (or specified bundleId/packageName) to the foreground. */
+  readonly activateApp?: (bundleId?: string) => Effect.Effect<void, DriverError>;
+  /** Query the current lifecycle state of the app. */
+  readonly getAppState?: (
+    bundleId?: string,
+  ) => Effect.Effect<
+    | "not_installed"
+    | "not_running"
+    | "background_suspended"
+    | "background"
+    | "foreground"
+    | "unknown",
+    DriverError
+  >;
+  /** Accept an OS system alert (e.g. SpringBoard permissions). Returns `false` if no alert was present. */
+  readonly acceptSystemAlert?: () => Effect.Effect<boolean, DriverError>;
+  /** Dismiss an OS system alert. Returns `false` if no alert was present. */
+  readonly dismissSystemAlert?: () => Effect.Effect<boolean, DriverError>;
 
   // Navigation
   readonly openLink: (url: string) => Effect.Effect<void, DriverError>;
@@ -655,6 +688,7 @@ export function withBufferedDriverLogs(driver: RawDriverService): RawDriverServi
     },
     getDriverLogs: () => Effect.succeed([...logs]),
     dumpHierarchy: wrapLoggedMethod(logs, "dumpHierarchy", driver.dumpHierarchy),
+    findNativeElement: wrapOptionalMethod(logs, "findNativeElement", driver.findNativeElement),
     tapAtCoordinate: wrapLoggedMethod(logs, "tapAtCoordinate", driver.tapAtCoordinate),
     doubleTapAtCoordinate: wrapLoggedMethod(
       logs,
@@ -671,6 +705,7 @@ export function withBufferedDriverLogs(driver: RawDriverService): RawDriverServi
     zoom: wrapOptionalMethod(logs, "zoom", driver.zoom),
     multiTouch: wrapOptionalMethod(logs, "multiTouch", driver.multiTouch),
     inputText: wrapLoggedMethod(logs, "inputText", driver.inputText),
+    replaceFocusedText: wrapOptionalMethod(logs, "replaceFocusedText", driver.replaceFocusedText),
     typeText: wrapOptionalMethod(logs, "typeText", driver.typeText),
     pressKey: wrapLoggedMethod(logs, "pressKey", driver.pressKey),
     keyDown: wrapOptionalMethod(logs, "keyDown", driver.keyDown),
@@ -716,6 +751,11 @@ export function withBufferedDriverLogs(driver: RawDriverService): RawDriverServi
     stopApp: wrapLoggedMethod(logs, "stopApp", driver.stopApp),
     killApp: wrapLoggedMethod(logs, "killApp", driver.killApp),
     clearAppState: wrapLoggedMethod(logs, "clearAppState", driver.clearAppState),
+    backgroundApp: wrapOptionalMethod(logs, "backgroundApp", driver.backgroundApp),
+    activateApp: wrapOptionalMethod(logs, "activateApp", driver.activateApp),
+    getAppState: wrapOptionalMethod(logs, "getAppState", driver.getAppState),
+    acceptSystemAlert: wrapOptionalMethod(logs, "acceptSystemAlert", driver.acceptSystemAlert),
+    dismissSystemAlert: wrapOptionalMethod(logs, "dismissSystemAlert", driver.dismissSystemAlert),
     openLink: wrapLoggedMethod(logs, "openLink", driver.openLink),
     back: wrapLoggedMethod(logs, "back", driver.back),
     forward: wrapOptionalMethod(logs, "forward", driver.forward),

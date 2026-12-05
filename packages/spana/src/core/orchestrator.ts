@@ -1,5 +1,6 @@
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { FlowDefinition } from "../api/flow.js";
+import { reconcileSuiteAfterAllCounts } from "../api/suite.js";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import type { Platform } from "../schemas/selector.js";
@@ -106,6 +107,7 @@ async function runPlatform(
     const fp = f.config.platforms;
     return !fp || fp.includes(platform);
   });
+  reconcileSuiteAfterAllCounts(platformFlows);
 
   if (shouldBail()) {
     for (const flow of platformFlows) {

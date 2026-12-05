@@ -49,6 +49,11 @@ export interface WaitOptions {
   force?: boolean;
   /** Arm the moving-target tap guard inside `waitForSelector` so Direct CDP taps need 0 extra eval RTTs. */
   armTapGuard?: boolean;
+  /**
+   * Capture a full UI hierarchy dump for "did you mean" diagnostics when a wait times out.
+   * Default: `true`. Pass `false` for boolean probes like `isVisible()` that discard the error message.
+   */
+  diagnoseOnTimeout?: boolean;
 }
 
 const DEFAULT_TIMEOUT = 5000;
@@ -213,6 +218,13 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
       }
 
       if (sawEmptyArray || forAction || Date.now() - start >= timeout) {
+        if (opts?.diagnoseOnTimeout === false) {
+          return yield* new ElementNotFoundError({
+            message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
+            selector,
+            timeoutMs: timeout,
+          });
+        }
         const actionDiag = yield* Effect.tryPromise({
           try: () =>
             initialDomChannel.evaluate<{
@@ -378,6 +390,14 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
       const elapsed = Date.now() - start;
       const interval = nextInterval(elapsed, timeout, initialPollInterval, pollInterval);
       yield* Effect.sleep(Duration.millis(interval));
+    }
+
+    if (opts?.diagnoseOnTimeout === false) {
+      return yield* new ElementNotFoundError({
+        message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
+        selector,
+        timeoutMs: timeout,
+      });
     }
 
     // Capture diagnostic info from the last hierarchy

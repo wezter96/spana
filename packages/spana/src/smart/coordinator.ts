@@ -301,7 +301,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           driver,
           selector,
           parse,
-          { ...defaults, ...opts, timeout: probeTimeout },
+          { ...defaults, ...opts, timeout: probeTimeout, diagnoseOnTimeout: false },
           cache,
         ),
       );
@@ -2750,7 +2750,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           });
         }
 
-        // Native mobile fallback: tap to focus, then input text
+        // Native mobile fallback: tap to focus (skip if already focused), then replace or type text
         const element = yield* waitForActionElement(
           driver,
           selector,
@@ -2758,9 +2758,15 @@ export function createCoordinator<T extends string = string, R extends string = 
           { ...defaults, ...opts, platform: opts?.platform ?? config.platform },
           cache,
         );
-        const { x, y } = centerOf(element);
-        yield* driver.tapAtCoordinate(x, y);
-        yield* driver.inputText(text);
+        if (element.focused !== true) {
+          const { x, y } = centerOf(element);
+          yield* driver.tapAtCoordinate(x, y);
+        }
+        if (driver.replaceFocusedText) {
+          yield* driver.replaceFocusedText(text);
+        } else {
+          yield* driver.inputText(text);
+        }
         yield* afterMutation();
       }),
 

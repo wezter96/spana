@@ -10,6 +10,7 @@ export const DeviceInfo = Schema.Struct({
   driverType: Schema.Literals([
     "playwright",
     "uiautomator2",
+    "android-agent",
     "wda",
     "appium",
     "electron",

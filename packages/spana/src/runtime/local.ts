@@ -1470,6 +1470,71 @@ export async function buildLocalAndroidRuntime(
     }
   }
 
+  const androidEngine = config.apps?.android?.engine ?? "auto";
+  const tryLeanAgent = androidEngine === "auto" || androidEngine === "agent";
+
+  if (tryLeanAgent) {
+    try {
+      const [{ setupAndroidAgent }, { createAndroidAgentDriver, parseAndroidAgentHierarchy }] =
+        await Promise.all([
+          import("../drivers/android-agent/installer.js"),
+          import("../drivers/android-agent/driver.js"),
+        ]);
+      const conn = await setupAndroidAgent(device.serial, hostPort);
+      const driver = await Effect.runPromise(
+        createAndroidAgentDriver(conn.host, conn.port, device.serial, packageName, {
+          domChannel: bridge,
+          cdpPort: config.apps?.android?.cdpPort,
+        }),
+      );
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+
+      return {
+        runtime: {
+          driver,
+          cleanup: () =>
+            safeCleanup(
+              () => Effect.runPromise(driver.killApp("")),
+              () => bridge?.disconnect() ?? Promise.resolve(),
+              () => {
+                if (reversedBridgePort !== null) {
+                  adbReverseRemove(device.serial, reversedBridgePort);
+                }
+                return Promise.resolve();
+              },
+              () => conn.cleanup(),
+            ),
+          metadata: {
+            platform: "android",
+            mode: "local",
+            deviceId: device.serial,
+          },
+        },
+        engineConfig: buildEngineConfig(
+          packageName,
+          "android",
+          parseAndroidAgentHierarchy,
+          config,
+          {
+            width: deviceInfo.screenWidth,
+            height: deviceInfo.screenHeight,
+          },
+        ),
+      };
+    } catch (agentErr) {
+      if (androidEngine === "agent") {
+        await bridge?.disconnect().catch(() => {});
+        console.log(
+          `Spana Android agent setup failed on ${device.serial}: ${agentErr instanceof Error ? agentErr.message : agentErr}`,
+        );
+        return null;
+      }
+      console.log(
+        `Spana Android agent unavailable on ${device.serial} (${agentErr instanceof Error ? agentErr.message : agentErr}); falling back to UiAutomator2.`,
+      );
+    }
+  }
+
   try {
     const conn = await setupUiAutomator2(device.serial, hostPort, {
       warm: warmDaemons?.enabled,
@@ -1595,6 +1660,7 @@ export async function buildLocalIOSRuntime(
         webkitInspectorUrl: config.apps?.ios?.webkitInspectorUrl,
         webkitInspectorPort: config.apps?.ios?.webkitInspectorPort,
         autoStartInspectorProxy: true,
+        typingFrequency: config.defaults?.typingFrequency,
         warmSessionId: reuseSession ? conn.warmSessionId : undefined,
         onSessionCreated: reuseSession
           ? (sessionId) =>

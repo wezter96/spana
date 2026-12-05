@@ -124,9 +124,10 @@ export function installOnSimulator(udid: string, appPath: string): void {
   execFileSync("xcrun", ["simctl", "install", udid, appPath]);
 }
 
-/** Launch app on simulator */
-export function launchOnSimulator(udid: string, bundleId: string): void {
-  execFileSync("xcrun", ["simctl", "launch", udid, bundleId]);
+/** Launch app on simulator (with optional process launch arguments) */
+export function launchOnSimulator(udid: string, bundleId: string, args?: string[]): void {
+  const cmdArgs = ["simctl", "launch", udid, bundleId, ...(args ?? [])];
+  execFileSync("xcrun", cmdArgs);
 }
 
 /** Launch app on simulator with a deep link URL (bypasses system confirmation dialog) */
@@ -211,6 +212,44 @@ export interface IOSPhysicalDevice {
 }
 
 /**
+ * Parse `xcrun devicectl list devices --json-output` JSON and return only
+ * connected physical iOS devices (excluding booted simulators that Xcode 26+/27+
+ * also reports with `reality: "simulated"` or `transportType: "sameMachine"`).
+ */
+export function parseDevicectlPhysicalDevices(data: unknown): IOSPhysicalDevice[] {
+  const devices: IOSPhysicalDevice[] = [];
+  const rawDevices = (data as { result?: { devices?: any[] } })?.result?.devices ?? [];
+
+  for (const device of rawDevices) {
+    const deviceType = device.hardwareProperties?.deviceType ?? "";
+    const reality = device.hardwareProperties?.reality;
+    const transport = device.connectionProperties?.transportType;
+    const state = device.connectionProperties?.tunnelState;
+
+    // Xcode 26+/27+ devicectl also lists booted simulators with
+    // reality: "simulated" and transportType: "sameMachine". Never treat them
+    // as physical devices.
+    if (reality === "simulated" || transport === "sameMachine") {
+      continue;
+    }
+
+    // Only treat iPhones/iPads with an active tunnel as available physical
+    // devices. devicectl can report remembered Wi-Fi devices with a transport
+    // but tunnelState "disconnected", which should not trigger a device-first
+    // test run attempt.
+    if ((deviceType === "iPhone" || deviceType === "iPad") && transport && state === "connected") {
+      devices.push({
+        udid: device.hardwareProperties?.udid ?? device.identifier,
+        name: device.deviceProperties?.name ?? "Unknown",
+        connectionType: transport === "wired" ? "USB" : (transport ?? "unknown"),
+      });
+    }
+  }
+
+  return devices;
+}
+
+/**
  * List connected physical iOS devices using xcrun devicectl (Xcode 15+).
  * Falls back to system_profiler if devicectl is unavailable.
  */
@@ -230,31 +269,7 @@ export function listIOSPhysicalDevices(): IOSPhysicalDevice[] {
     }
 
     const data = JSON.parse(output);
-    const devices: IOSPhysicalDevice[] = [];
-
-    for (const device of data?.result?.devices ?? []) {
-      const deviceType = device.hardwareProperties?.deviceType ?? "";
-      const transport = device.connectionProperties?.transportType;
-      const state = device.connectionProperties?.tunnelState;
-
-      // Only treat iPhones/iPads with an active tunnel as available physical
-      // devices. devicectl can report remembered Wi-Fi devices with a transport
-      // but tunnelState "disconnected", which should not trigger a device-first
-      // test run attempt.
-      if (
-        (deviceType === "iPhone" || deviceType === "iPad") &&
-        transport &&
-        state === "connected"
-      ) {
-        devices.push({
-          udid: device.hardwareProperties?.udid ?? device.identifier,
-          name: device.deviceProperties?.name ?? "Unknown",
-          connectionType: transport === "wired" ? "USB" : (transport ?? "unknown"),
-        });
-      }
-    }
-
-    return devices;
+    return parseDevicectlPhysicalDevices(data);
   } catch {
     // Fall back to system_profiler for older Xcode
   }

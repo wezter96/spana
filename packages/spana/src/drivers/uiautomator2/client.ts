@@ -344,6 +344,19 @@ export class UiAutomator2Client {
   // Text / keyboard
   // ---------------------------------------------------------------------------
 
+  /**
+   * Replace the focused element's text in a single UiAutomator2 call
+   * (`POST /keys` with `replace: true`, triggering `ACTION_SET_TEXT`).
+   * Much faster than typing one W3C key action per character.
+   */
+  async setFocusedText(text: string): Promise<void> {
+    await this.request("POST", this.sessionPath("/keys"), {
+      text,
+      value: [text],
+      replace: true,
+    });
+  }
+
   async sendKeys(text: string): Promise<void> {
     // Check if text contains characters that UiAutomator2 can't synthesize via W3C Actions
     // (e.g., ZWJ emoji sequences, non-BMP characters)

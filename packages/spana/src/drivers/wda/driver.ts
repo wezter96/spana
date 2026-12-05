@@ -1,9 +1,12 @@
 import { Effect } from "effect";
 import { DriverError } from "../../errors.js";
+import type { Element } from "../../schemas/element.js";
+import type { Selector, SystemUIElementType } from "../../schemas/selector.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
+import { resolveIOSKey } from "../native-keys.js";
 import { deviceEffect, iosSimulatorControls } from "../device-controls.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
-import { WDAClient } from "./client.js";
+import { WDAClient, type WdaInlineElement } from "./client.js";
 import {
   installedUrlSchemesOnSimulator,
   launchOnSimulator,
@@ -38,6 +41,128 @@ export interface WDADriverOptions {
    * calls instead of terminating and cold-booting the simulator app (~800–2000ms). Default: true.
    */
   fastWebViewReset?: boolean;
+  /** WDA typing speed in keys/sec (0 = WDA default ~60/s). Default: 25. */
+  typingFrequency?: number;
+}
+
+const WDA_TEXT_FIELD_TYPES = new Set([
+  "XCUIElementTypeTextField",
+  "XCUIElementTypeSecureTextField",
+  "XCUIElementTypeTextView",
+  "XCUIElementTypeSearchField",
+]);
+
+const WDA_CLICKABLE_TYPES = new Set([
+  "XCUIElementTypeButton",
+  "XCUIElementTypeLink",
+  "XCUIElementTypeTextField",
+  "XCUIElementTypeSecureTextField",
+  "XCUIElementTypeSearchField",
+  "XCUIElementTypeSwitch",
+  "XCUIElementTypeSlider",
+  "XCUIElementTypeStepper",
+  "XCUIElementTypeSegmentedControl",
+  "XCUIElementTypeCell",
+  "XCUIElementTypeTab",
+  "XCUIElementTypeTabBar",
+  "XCUIElementTypeMenu",
+  "XCUIElementTypeMenuItem",
+  "XCUIElementTypePickerWheel",
+  "XCUIElementTypeDatePicker",
+  "XCUIElementTypeToggle",
+  "XCUIElementTypePageIndicator",
+]);
+
+const WDA_TYPE_PREDICATES: Record<SystemUIElementType, string> = {
+  textField:
+    "type == 'XCUIElementTypeTextField' OR type == 'XCUIElementTypeSearchField' OR type == 'XCUIElementTypeTextView'",
+  secureTextField: "type == 'XCUIElementTypeSecureTextField'",
+  button: "type == 'XCUIElementTypeButton'",
+  switch: "type == 'XCUIElementTypeSwitch' OR type == 'XCUIElementTypeToggle'",
+  link: "type == 'XCUIElementTypeLink'",
+  text: "type == 'XCUIElementTypeStaticText'",
+};
+
+/** Format `launchArguments` record into iOS `-Key value` process arguments. */
+export function formatIOSLaunchArguments(args?: Record<string, unknown>): string[] {
+  if (!args) return [];
+  const result: string[] = [];
+  for (const [key, value] of Object.entries(args)) {
+    if (value === undefined) continue;
+    result.push(key.startsWith("-") ? key : `-${key}`);
+    result.push(String(value));
+  }
+  return result;
+}
+
+function escapePredicateString(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
+}
+
+/** Build an NSPredicate for fast 1-RTT WDA `systemUI` lookup, or `null` to fall back to `/source`. */
+export function buildWdaSystemUIPredicate(selector: Selector): string | null {
+  if (typeof selector !== "object" || selector === null) return null;
+  if (!("systemUI" in selector) || selector.systemUI !== true) return null;
+  if (
+    selector.within ||
+    selector.frame ||
+    selector.has ||
+    selector.hasNot ||
+    selector.hasText !== undefined ||
+    selector.hasNotText !== undefined
+  ) {
+    return null;
+  }
+  if ("accessibilityLabel" in selector) {
+    return `label == '${escapePredicateString(selector.accessibilityLabel)}'`;
+  }
+  if ("type" in selector) {
+    return WDA_TYPE_PREDICATES[selector.type] ?? null;
+  }
+  return null;
+}
+
+/** Convert an inline-attribute WDA element response into Spana's shared `Element` shape. */
+export function wdaInlineElementToElement(raw: WdaInlineElement): Element {
+  const elementType = raw.type || undefined;
+  const id = raw.name || undefined;
+  const accessibilityLabel = raw.label || undefined;
+  const rawVal = raw["attribute/value"] ?? raw.value;
+  const isTextField = elementType !== undefined && WDA_TEXT_FIELD_TYPES.has(elementType);
+  const value = isTextField && rawVal ? String(rawVal) : undefined;
+  const text =
+    (rawVal ? String(rawVal) : undefined) ?? (!isTextField ? accessibilityLabel : undefined);
+  const rect = raw.rect ?? { x: 0, y: 0, width: 0, height: 0 };
+  const bounds = {
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height),
+  };
+  const clickable = elementType !== undefined ? WDA_CLICKABLE_TYPES.has(elementType) : undefined;
+
+  return {
+    ...(id !== undefined ? { id } : {}),
+    ...(text !== undefined ? { text } : {}),
+    ...(value !== undefined ? { value } : {}),
+    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
+    ...(elementType !== undefined ? { elementType } : {}),
+    bounds,
+    ...(raw.enabled !== undefined ? { enabled: Boolean(raw.enabled) } : {}),
+    visible: raw.visible !== false,
+    ...(clickable !== undefined ? { clickable } : {}),
+  };
+}
+
+function isNoAlertError(error: unknown): boolean {
+  const msg = String(error).toLowerCase();
+  return (
+    msg.includes("no such alert") ||
+    msg.includes("no alert") ||
+    msg.includes("does not have any alerts") ||
+    msg.includes("no open modal dialog") ||
+    /→\s*404/.test(msg)
+  );
 }
 
 /**
@@ -282,6 +407,46 @@ export function createWDADriver(
           catch: (e) => new DriverError({ message: `Failed to get page source: ${e}` }),
         }),
 
+      findNativeElement: (selector) => {
+        const predicate = buildWdaSystemUIPredicate(selector);
+        if (!predicate) {
+          return Effect.succeed(undefined);
+        }
+        return Effect.tryPromise({
+          try: async () => {
+            const rawMatches = await withSessionRecovery(() =>
+              client.findElementsByPredicate(predicate),
+            );
+            const elements = rawMatches
+              .map(wdaInlineElementToElement)
+              .filter(
+                (el) =>
+                  el.visible !== false &&
+                  el.bounds.width > 0 &&
+                  el.bounds.height > 0 &&
+                  el.bounds.x + el.bounds.width / 2 >= 0 &&
+                  el.bounds.y + el.bounds.height / 2 >= 0,
+              );
+            if (elements.length === 0) return null;
+            if (typeof selector === "object" && selector !== null && !("point" in selector)) {
+              if (selector.first) return elements[0] ?? null;
+              if (selector.last) return elements[elements.length - 1] ?? null;
+              if (selector.nth !== undefined) {
+                const idx = selector.nth < 0 ? elements.length + selector.nth : selector.nth;
+                return idx >= 0 && idx < elements.length ? (elements[idx] ?? null) : null;
+              }
+            }
+            const clickable = elements.filter((el) => el.clickable);
+            return (
+              (clickable.length > 0
+                ? clickable[clickable.length - 1]
+                : elements[elements.length - 1]) ?? null
+            );
+          },
+          catch: (e) => new DriverError({ message: `WDA predicate find failed: ${e}` }),
+        });
+      },
+
       // -----------------------------------------------------------------------
       // Coordinate-level actions
       // -----------------------------------------------------------------------
@@ -348,25 +513,22 @@ export function createWDADriver(
       // -----------------------------------------------------------------------
       inputText: (text) =>
         Effect.tryPromise({
-          try: () => withSessionRecovery(() => client.sendKeys(text)),
+          try: () =>
+            withSessionRecovery(() => client.sendKeys(text, driverOptions?.typingFrequency ?? 25)),
           catch: (e) => new DriverError({ message: `Input text failed: ${e}` }),
         }),
 
       pressKey: (key) =>
         Effect.tryPromise({
-          // WDA uses named hardware buttons; map common names, fall back to home
           try: async () => {
-            const buttonMap: Record<string, string> = {
-              home: "home",
-              volumeup: "volumeUp",
-              volumedown: "volumeDown",
-            };
-            const button = buttonMap[key.toLowerCase()];
-            if (button) {
-              await client.pressButton(button);
+            const resolved = resolveIOSKey(key);
+            if (resolved.kind === "button") {
+              await withSessionRecovery(() => client.pressButton(resolved.button));
+            } else {
+              await withSessionRecovery(() =>
+                client.sendKeys(resolved.text, driverOptions?.typingFrequency ?? 25),
+              );
             }
-            // Keys not mappable to a WDA button are silently ignored — callers
-            // targeting Android key codes should use the UiAutomator2 driver.
           },
           catch: (e) => new DriverError({ message: `Press key failed: ${e}` }),
         }),
@@ -415,8 +577,11 @@ export function createWDADriver(
       launchApp: (appBundleId, opts?: LaunchOptions) =>
         Effect.tryPromise({
           try: async () => {
-            // Fast WebView reset: when a DOM channel (spana-bridge / WebKit Inspector) is live
-            // after initial launch, reset storage & reload (~40ms) instead of killing & rebooting iOS app.
+            // Fast WebView reset: when a DOM channel is live after initial launch and
+            // no native relaunch flags are set, avoid killing & cold-booting the app.
+            // Only reload the WebView when `clearState` explicitly requests a reset —
+            // otherwise leave the running SPA intact so it doesn't reboot under the next step.
+            const launchArgs = formatIOSLaunchArguments(opts?.launchArguments);
             const canFastReset =
               hasLaunchedOnce &&
               driverOptions?.fastWebViewReset !== false &&
@@ -424,10 +589,13 @@ export function createWDADriver(
               !opts?.deepLink &&
               !opts?.clearKeychain &&
               !hasLaunchDeviceState(opts?.deviceState) &&
-              !(opts?.launchArguments && Object.keys(opts.launchArguments).length > 0);
+              launchArgs.length === 0;
             if (canFastReset) {
+              if (!opts?.clearState) {
+                return;
+              }
               try {
-                if (opts?.clearState && domChannel.clearStorage) {
+                if (domChannel.clearStorage) {
                   await domChannel.clearStorage({
                     localStorage: true,
                     sessionStorage: true,
@@ -440,6 +608,17 @@ export function createWDADriver(
                   await domChannel.reload();
                 } else {
                   await domChannel.evaluate("window.location.reload()");
+                }
+                // Wait briefly for the reloaded document to reach readyState complete
+                const readyDeadline = Date.now() + 5000;
+                while (Date.now() < readyDeadline) {
+                  try {
+                    const ready = await domChannel.evaluate<string>("document.readyState");
+                    if (ready === "complete" || ready === "interactive") break;
+                  } catch {
+                    // Page target still reloading
+                  }
+                  await sleep(50);
                 }
                 return;
               } catch {
@@ -467,13 +646,10 @@ export function createWDADriver(
             } else if (opts?.clearKeychain) {
               console.warn("clearKeychain is only supported on iOS simulators, skipping.");
             }
-            if (
-              hasLaunchDeviceState(opts?.deviceState) ||
-              (opts?.launchArguments && Object.keys(opts.launchArguments).length > 0)
-            ) {
+            if (hasLaunchDeviceState(opts?.deviceState)) {
               console.warn(
-                "launchArguments and deviceState are not supported in local iOS WDA mode yet. " +
-                  "Use Appium iOS mode when you need launch-time localization, timezone, or custom process arguments.",
+                "deviceState is not supported in local iOS WDA mode yet. " +
+                  "Use Appium iOS mode when you need launch-time localization or timezone overrides.",
               );
             }
 
@@ -481,6 +657,8 @@ export function createWDADriver(
               if (opts?.deepLink) {
                 await openSimulatorUrl(opts.deepLink, appBundleId);
               } else {
+                // Keep the webinspectord socket alive while terminating the old process
+                domChannel.detachPage?.();
                 // Terminate first to reset navigation state (ignore errors —
                 // app may not be running or session may be stale).
                 try {
@@ -494,11 +672,18 @@ export function createWDADriver(
                 }
                 // Relaunch via WDA to keep session attached
                 try {
-                  await client.launchApp(appBundleId);
+                  await client.launchApp(
+                    appBundleId,
+                    launchArgs.length > 0 ? launchArgs : undefined,
+                  );
                   await waitForWdaReady(500);
                 } catch {
                   // WDA launch failed — fall back to simctl + session recreation
-                  launchOnSimulator(simulatorUdid, appBundleId);
+                  launchOnSimulator(
+                    simulatorUdid,
+                    appBundleId,
+                    launchArgs.length > 0 ? launchArgs : undefined,
+                  );
                   await sleep(250);
                   try {
                     await client.deleteSession();
@@ -517,7 +702,9 @@ export function createWDADriver(
               return;
             }
 
-            await (opts?.deepLink ? client.openUrl(opts.deepLink) : client.launchApp(appBundleId));
+            await (opts?.deepLink
+              ? client.openUrl(opts.deepLink)
+              : client.launchApp(appBundleId, launchArgs.length > 0 ? launchArgs : undefined));
             hasLaunchedOnce = true;
           },
           catch: (e) => new DriverError({ message: `Launch app failed: ${e}` }),
@@ -539,8 +726,18 @@ export function createWDADriver(
       killApp: (appBundleId) =>
         Effect.tryPromise({
           try: async () => {
-            await domChannel.disconnect().catch(() => {});
-            if (!appBundleId) return;
+            if (!appBundleId) {
+              // Empty bundleId signals final runtime teardown — close the socket.
+              await domChannel.disconnect().catch(() => {});
+              return;
+            }
+            // Keep the simulator webinspectord socket alive across relaunches so
+            // webinspectord doesn't idle out between flows.
+            if (domChannel.detachPage) {
+              domChannel.detachPage();
+            } else {
+              await domChannel.disconnect().catch(() => {});
+            }
             if (simulatorUdid) {
               terminateOnSimulator(simulatorUdid, appBundleId);
               return;
@@ -549,6 +746,68 @@ export function createWDADriver(
             await client.terminateApp(appBundleId);
           },
           catch: (e) => new DriverError({ message: `Kill app failed: ${e}` }),
+        }),
+
+      backgroundApp: (durationSec) =>
+        Effect.tryPromise({
+          try: () => withSessionRecovery(() => client.deactivateApp(durationSec ?? -1)),
+          catch: (e) => new DriverError({ message: `Background app failed: ${e}` }),
+        }),
+
+      activateApp: (targetBundleId) =>
+        Effect.tryPromise({
+          try: () => withSessionRecovery(() => client.activateApp(targetBundleId ?? bundleId)),
+          catch: (e) => new DriverError({ message: `Activate app failed: ${e}` }),
+        }),
+
+      getAppState: (targetBundleId) =>
+        Effect.tryPromise({
+          try: async () => {
+            const code = await withSessionRecovery(() =>
+              client.queryAppState(targetBundleId ?? bundleId),
+            );
+            switch (code) {
+              case 1:
+                return "not_running" as const;
+              case 2:
+                return "background_suspended" as const;
+              case 3:
+                return "background" as const;
+              case 4:
+                return "foreground" as const;
+              default:
+                return "unknown" as const;
+            }
+          },
+          catch: (e) => new DriverError({ message: `Get app state failed: ${e}` }),
+        }),
+
+      acceptSystemAlert: () =>
+        Effect.tryPromise({
+          try: async () => {
+            try {
+              await withSessionRecovery(() => client.acceptAlert());
+              return true;
+            } catch (err) {
+              if (isNoAlertError(err)) return false;
+              throw err;
+            }
+          },
+          catch: (e) => new DriverError({ message: `Accept system alert failed: ${e}` }),
+        }),
+
+      dismissSystemAlert: () =>
+        Effect.tryPromise({
+          try: async () => {
+            try {
+              await withSessionRecovery(() => client.dismissAlert());
+              return true;
+            } catch (err) {
+              if (isNoAlertError(err)) return false;
+              throw err;
+            }
+          },
+          catch: (e) => new DriverError({ message: `Dismiss system alert failed: ${e}` }),
         }),
 
       clearAppState: (appBundleId) =>
@@ -634,12 +893,27 @@ export function createWDADriver(
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: () => domChannel.evaluate<T>(script, ...args),
-          catch: (e) =>
-            new DriverError({
+          catch: (e) => {
+            const cause = e instanceof Error ? e.message : String(e);
+            if (simulatorUdid) {
+              const diag = inspectorChannel.getSimulatorDiagnostics();
+              const sockNote = diag.socketPath ? `socket: ${diag.socketPath}` : "socket: not found";
+              const pagesNote =
+                diag.pages.length > 0
+                  ? `seen pages: ${diag.pages.map((p) => `${p.appId}#${p.pageId} ${p.url ?? ""}`).join(", ")}`
+                  : "seen pages: none";
+              return new DriverError({
+                message:
+                  `iOS simulator evaluate() failed via ${domChannel.kind}: ${cause} ` +
+                  `(${sockNote}; ${pagesNote}). Ensure WKWebView.isInspectable = true (iOS 16.4+) or include spana-bridge in test builds.`,
+              });
+            }
+            return new DriverError({
               message:
-                `iOS direct WDA evaluate() failed via ${domChannel.kind}: ${e instanceof Error ? e.message : e}. ` +
+                `iOS direct WDA evaluate() failed via ${domChannel.kind}: ${cause}. ` +
                 `Ensure WKWebView.isInspectable = true (iOS 16.4+) with ios_webkit_debug_proxy running, or include spana-bridge in test builds.`,
-            }),
+            });
+          },
         }),
 
       getContexts: () =>

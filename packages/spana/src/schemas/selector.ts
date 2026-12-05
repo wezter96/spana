@@ -4,6 +4,15 @@ export type Platform = "android" | "ios" | "web" | "electron" | "electrobun";
 
 export type TapMode = "native" | "dom";
 
+/** Cross-platform native control types supported by `systemUI({ type, nth })`. */
+export type SystemUIElementType =
+  | "textField"
+  | "secureTextField"
+  | "button"
+  | "switch"
+  | "link"
+  | "text";
+
 /**
  * Composable narrowing / scoping modifiers supported on any object selector.
  * Mirrors Playwright's locator composition (`locator(a).locator(b)`, `.nth()`, `.first()`,
@@ -43,6 +52,10 @@ const _AccessibilityLabelSelectorSchema = Schema.Struct({
   accessibilityLabel: Schema.String,
   systemUI: Schema.optional(Schema.Boolean),
 });
+const _SystemUITypeSelectorSchema = Schema.Struct({
+  type: Schema.Literals(["textField", "secureTextField", "button", "switch", "link", "text"]),
+  systemUI: Schema.optional(Schema.Boolean),
+});
 const _RoleSelectorSchema = Schema.Struct({
   role: Schema.String,
   name: Schema.optional(Schema.String),
@@ -67,6 +80,7 @@ export const SelectorSchema = Schema.Union([
   _TestIDSelectorSchema,
   _TextSelectorSchema,
   _AccessibilityLabelSelectorSchema,
+  _SystemUITypeSelectorSchema,
   _RoleSelectorSchema,
   _CssSelectorSchema,
   _PointSelectorSchema,
@@ -76,6 +90,7 @@ export type ObjectSelector<T extends string = string> =
   | ({ testID: T } & SelectorModifiers<T>)
   | ({ text: string | RegExp; systemUI?: boolean; exact?: boolean } & SelectorModifiers<T>)
   | ({ accessibilityLabel: string; systemUI?: boolean } & SelectorModifiers<T>)
+  | ({ type: SystemUIElementType; systemUI?: boolean } & SelectorModifiers<T>)
   | ({ label: string | RegExp; exact?: boolean } & SelectorModifiers<T>)
   | ({ placeholder: string | RegExp; exact?: boolean } & SelectorModifiers<T>)
   | ({ altText: string | RegExp; exact?: boolean } & SelectorModifiers<T>)
@@ -366,10 +381,13 @@ export function filterSelector<T extends string = string>(
  * (e.g. SFSafariViewController, ASWebAuthenticationSession, Chrome Custom Tabs,
  * OS permission alerts). Skips the DOM channel and suppresses brittle-text warnings.
  */
-export function systemUI(
-  selector: { text: string } | { accessibilityLabel: string },
-): { text: string; systemUI: true } | { accessibilityLabel: string; systemUI: true } {
-  return { ...selector, systemUI: true };
+export function systemUI<T extends string = string>(
+  selector:
+    | ({ text: string | RegExp; exact?: boolean } & SelectorModifiers<T>)
+    | ({ accessibilityLabel: string } & SelectorModifiers<T>)
+    | ({ type: SystemUIElementType } & SelectorModifiers<T>),
+): ObjectSelector<T> & { systemUI: true } {
+  return { ...selector, systemUI: true } as ObjectSelector<T> & { systemUI: true };
 }
 
 export function isSystemUISelector<T extends string = string>(sel: ExtendedSelector<T>): boolean {

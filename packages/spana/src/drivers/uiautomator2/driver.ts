@@ -5,6 +5,7 @@ import {
   adbForceStop,
   adbClearApp,
   adbOpenLink,
+  adbShell,
   adbSetAirplaneMode,
   adbSetNetworkProfile,
   adbSetCustomNetwork,
@@ -13,7 +14,10 @@ import {
   adbSetData,
 } from "../../device/android.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
+import { resolveAndroidKeyCode } from "../native-keys.js";
 import { androidDeviceControls, deviceEffect } from "../device-controls.js";
+import { parseAndroidHierarchy } from "./pagesource.js";
+import { centerOf, flattenElements } from "../../smart/element-matcher.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
 import { resolveNetworkConditions } from "../network-profiles.js";
 import { UiAutomator2Client } from "./client.js";
@@ -169,9 +173,15 @@ export function createUiAutomator2Driver(
           catch: (e) => new DriverError({ message: `Input text failed: ${e}` }),
         }),
 
+      replaceFocusedText: (text) =>
+        Effect.tryPromise({
+          try: () => client.setFocusedText(text),
+          catch: (e) => new DriverError({ message: `Replace focused text failed: ${e}` }),
+        }),
+
       pressKey: (key) =>
         Effect.tryPromise({
-          try: () => client.pressKeyCode(parseInt(key, 10) || 0),
+          try: () => client.pressKeyCode(resolveAndroidKeyCode(key)),
           catch: (e) => new DriverError({ message: `Press key failed: ${e}` }),
         }),
 
@@ -217,7 +227,8 @@ export function createUiAutomator2Driver(
         Effect.tryPromise({
           try: async () => {
             // Fast WebView reset path: skip cold adbForceStop + APK restart (~1–2s) when
-            // a DOM channel (spana-bridge / WebView CDP) is live and no native relaunch flags are requested.
+            // a DOM channel is live and no native relaunch flags are requested.
+            // Only reload when `clearState` explicitly requests a reset.
             const canFastReset =
               hasLaunchedOnce &&
               driverOptions?.fastWebViewReset !== false &&
@@ -227,8 +238,11 @@ export function createUiAutomator2Driver(
               !hasLaunchDeviceState(opts?.deviceState) &&
               !(opts?.launchArguments && Object.keys(opts.launchArguments).length > 0);
             if (canFastReset) {
+              if (!opts?.clearState) {
+                return;
+              }
               try {
-                if (opts?.clearState && domChannel!.clearStorage) {
+                if (domChannel!.clearStorage) {
                   await domChannel!.clearStorage({
                     localStorage: true,
                     sessionStorage: true,
@@ -249,6 +263,7 @@ export function createUiAutomator2Driver(
             }
 
             if (opts?.clearState) {
+              await domChannel?.disconnect().catch(() => {});
               adbClearApp(serial, bundleId);
             }
             if (opts?.clearKeychain) {
@@ -264,6 +279,9 @@ export function createUiAutomator2Driver(
               adbOpenLink(serial, opts.deepLink, bundleId);
               await waitForAndroidReady(500);
             } else {
+              // Disconnect old WebView CDP forward before force-stopping so dead
+              // `adb forward` entries don't leak across relaunches.
+              await domChannel?.disconnect().catch(() => {});
               adbForceStop(serial, bundleId);
               if (opts?.launchArguments && Object.keys(opts.launchArguments).length > 0) {
                 const { execFileSync } = await import("node:child_process");
@@ -299,9 +317,112 @@ export function createUiAutomator2Driver(
       stopApp: (bundleId) =>
         Effect.tryPromise({
           try: async () => {
+            await domChannel?.disconnect().catch(() => {});
             adbForceStop(serial, bundleId);
           },
           catch: (e) => new DriverError({ message: `Stop app failed: ${e}` }),
+        }),
+
+      backgroundApp: () =>
+        Effect.tryPromise({
+          try: () => client.pressKeyCode(3),
+          catch: (e) => new DriverError({ message: `Background app failed: ${e}` }),
+        }),
+
+      activateApp: (targetPackage) =>
+        Effect.tryPromise({
+          try: async () => {
+            const pkg = targetPackage ?? packageName;
+            if (!pkg) return;
+            try {
+              await client.activateApp(pkg);
+            } catch {
+              adbLaunchApp(serial, pkg);
+            }
+          },
+          catch: (e) => new DriverError({ message: `Activate app failed: ${e}` }),
+        }),
+
+      getAppState: (targetPackage) =>
+        Effect.tryPromise({
+          try: async () => {
+            const pkg = targetPackage ?? packageName;
+            if (!pkg) return "unknown" as const;
+            const pids = adbShell(serial, `pidof ${pkg}`).trim();
+            if (!pids) {
+              const installed = adbShell(serial, `pm list packages ${pkg}`).trim();
+              return installed.includes(pkg)
+                ? ("not_running" as const)
+                : ("not_installed" as const);
+            }
+            const focus = adbShell(serial, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'");
+            if (focus.includes(pkg)) return "foreground" as const;
+            return "background" as const;
+          },
+          catch: (e) => new DriverError({ message: `Get app state failed: ${e}` }),
+        }),
+
+      acceptSystemAlert: () =>
+        Effect.tryPromise({
+          try: async () => {
+            const xml = await client.getSource();
+            const root = parseAndroidHierarchy(xml);
+            const all = flattenElements(root);
+            const acceptIds = new Set([
+              "com.android.permissioncontroller:id/permission_allow_button",
+              "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
+              "com.android.permissioncontroller:id/permission_allow_one_time_button",
+              "com.android.packageinstaller:id/permission_allow_button",
+              "android:id/button1",
+            ]);
+            const match = all.find(
+              (el) =>
+                el.visible !== false &&
+                ((el.id !== undefined && acceptIds.has(el.id)) ||
+                  (el.clickable &&
+                    el.text !== undefined &&
+                    /^(allow|while using the app|ok)$/i.test(el.text.trim()) &&
+                    (el.attributes?.["package"] === "com.android.permissioncontroller" ||
+                      el.attributes?.["package"] === "com.google.android.permissioncontroller" ||
+                      el.attributes?.["package"] === "android"))),
+            );
+            if (!match) return false;
+            const { x, y } = centerOf(match);
+            await client.performTap(x, y);
+            return true;
+          },
+          catch: (e) => new DriverError({ message: `Accept system alert failed: ${e}` }),
+        }),
+
+      dismissSystemAlert: () =>
+        Effect.tryPromise({
+          try: async () => {
+            const xml = await client.getSource();
+            const root = parseAndroidHierarchy(xml);
+            const all = flattenElements(root);
+            const denyIds = new Set([
+              "com.android.permissioncontroller:id/permission_deny_button",
+              "com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button",
+              "com.android.packageinstaller:id/permission_deny_button",
+              "android:id/button2",
+            ]);
+            const match = all.find(
+              (el) =>
+                el.visible !== false &&
+                ((el.id !== undefined && denyIds.has(el.id)) ||
+                  (el.clickable &&
+                    el.text !== undefined &&
+                    /^(don't allow|deny|cancel)$/i.test(el.text.trim()) &&
+                    (el.attributes?.["package"] === "com.android.permissioncontroller" ||
+                      el.attributes?.["package"] === "com.google.android.permissioncontroller" ||
+                      el.attributes?.["package"] === "android"))),
+            );
+            if (!match) return false;
+            const { x, y } = centerOf(match);
+            await client.performTap(x, y);
+            return true;
+          },
+          catch: (e) => new DriverError({ message: `Dismiss system alert failed: ${e}` }),
         }),
 
       killApp: (bundleId) =>

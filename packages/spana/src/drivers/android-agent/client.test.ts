@@ -1,0 +1,192 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createServer, type AddressInfo, type Server } from "node:net";
+import { existsSync, statSync } from "node:fs";
+import { Effect } from "effect";
+import { AndroidAgentClient } from "./client.js";
+import {
+  buildAndroidAgentQuery,
+  createAndroidAgentDriver,
+  parseAndroidAgentHierarchy,
+} from "./driver.js";
+import { findAndroidAgentJar } from "./installer.js";
+import { systemUI } from "../../schemas/selector.js";
+import { validateConfig } from "../../schemas/config.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
+
+describe("Spana lean Android agent", () => {
+  let server: Server;
+  let port: number;
+  const receivedCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  beforeAll(async () => {
+    server = createServer((socket) => {
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf-8");
+        let nl = buf.indexOf("\n");
+        while (nl !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line) {
+            const req = JSON.parse(line) as {
+              id: number;
+              method: string;
+              params: Record<string, unknown>;
+            };
+            receivedCalls.push({ method: req.method, params: req.params });
+
+            let result: unknown = true;
+            let error: string | undefined;
+
+            switch (req.method) {
+              case "ping":
+                result = { ok: true, agent: "spana-android-agent" };
+                break;
+              case "windowSize":
+                result = { width: 1080, height: 2400 };
+                break;
+              case "dumpHierarchy":
+                result = {
+                  elementType: "android.widget.FrameLayout",
+                  bounds: { x: 0, y: 0, width: 1080, height: 2400 },
+                  children: [
+                    {
+                      id: "com.acme:id/email",
+                      elementType: "android.widget.EditText",
+                      bounds: { x: 40, y: 200, width: 1000, height: 120 },
+                      visible: true,
+                      enabled: true,
+                      clickable: true,
+                    },
+                  ],
+                };
+                break;
+              case "findElements":
+                result = [
+                  {
+                    elementType: "android.widget.EditText",
+                    bounds: { x: 40, y: 200, width: 1000, height: 120 },
+                    visible: true,
+                    enabled: true,
+                    clickable: true,
+                  },
+                  {
+                    elementType: "android.widget.EditText",
+                    bounds: { x: 40, y: 360, width: 1000, height: 120 },
+                    visible: true,
+                    enabled: true,
+                    clickable: true,
+                  },
+                ];
+                break;
+              case "screenshot":
+                result = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+                break;
+              case "acceptSystemAlert":
+                result = true;
+                break;
+              case "dismissSystemAlert":
+                result = false;
+                break;
+              case "boom":
+                error = "simulated agent failure";
+                break;
+              default:
+                result = true;
+            }
+
+            const resp = error !== undefined ? { id: req.id, error } : { id: req.id, result };
+            socket.write(`${JSON.stringify(resp)}\n`);
+          }
+          nl = buf.indexOf("\n");
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    port = (server.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  test("compiled spana-android-agent.jar DEX is present and compact", () => {
+    const jar = findAndroidAgentJar();
+    expect(jar).not.toBeNull();
+    expect(existsSync(jar!)).toBe(true);
+    // Lean DEX jar should stay tiny (well under 100 KB)
+    expect(statSync(jar!).size).toBeGreaterThan(1024);
+    expect(statSync(jar!).size).toBeLessThan(100 * 1024);
+  });
+
+  test("config schema accepts apps.android.engine auto | agent | uiautomator2", () => {
+    expect(validateConfig({ apps: { android: { engine: "auto" } } }).apps?.android?.engine).toBe(
+      "auto",
+    );
+    expect(validateConfig({ apps: { android: { engine: "agent" } } }).apps?.android?.engine).toBe(
+      "agent",
+    );
+    expect(
+      validateConfig({ apps: { android: { engine: "uiautomator2" } } }).apps?.android?.engine,
+    ).toBe("uiautomator2");
+  });
+
+  test("AndroidAgentClient speaks persistent NDJSON over TCP and surfaces agent errors", async () => {
+    receivedCalls.length = 0;
+    const client = new AndroidAgentClient("127.0.0.1", port);
+    try {
+      expect(await client.ping()).toBe(true);
+      expect(await client.getWindowSize()).toEqual({ width: 1080, height: 2400 });
+      await client.tap(100, 200);
+      await client.replaceFocusedText("hello@spana.dev");
+      await client.pressKeyCode(66);
+      const png = await client.getScreenshot();
+      expect(Array.from(png)).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      expect(await client.acceptSystemAlert()).toBe(true);
+      expect(await client.dismissSystemAlert()).toBe(false);
+      const errMsg = await rejectionOf(client.call("boom"));
+      expect(errMsg).toMatch(/simulated agent failure/);
+
+      expect(receivedCalls.map((c) => c.method)).toContain("replaceFocusedText");
+      expect(receivedCalls.find((c) => c.method === "tap")?.params).toEqual({ x: 100, y: 200 });
+    } finally {
+      client.close();
+    }
+  });
+
+  test("createAndroidAgentDriver supports 1-RTT findNativeElement, JSON hierarchy, and unified pressKey", async () => {
+    receivedCalls.length = 0;
+    const driver = await Effect.runPromise(
+      createAndroidAgentDriver("127.0.0.1", port, "emulator-5554", "com.acme.app", {
+        enableWebViewCdp: false,
+      }),
+    );
+
+    const info = await Effect.runPromise(driver.getDeviceInfo());
+    expect(info.driverType).toBe("android-agent");
+    expect(info.screenWidth).toBe(1080);
+    expect(info.screenHeight).toBe(2400);
+
+    // 1-RTT on-device query with nth
+    expect(buildAndroidAgentQuery(systemUI({ type: "textField", nth: 1 }))).toEqual({
+      classNames: ["android.widget.EditText", "android.widget.AutoCompleteTextView"],
+    });
+    const matched = await Effect.runPromise(
+      driver.findNativeElement!(systemUI({ type: "textField", nth: 1 })),
+    );
+    expect(matched?.bounds.y).toBe(360);
+
+    // Direct JSON hierarchy parsing (no XML)
+    const raw = await Effect.runPromise(driver.dumpHierarchy());
+    const root = parseAndroidAgentHierarchy(raw);
+    expect(root.children?.[0]?.id).toBe("com.acme:id/email");
+
+    // Unified pressKey + atomic replaceFocusedText
+    await Effect.runPromise(driver.replaceFocusedText!("test@example.com"));
+    await Effect.runPromise(driver.pressKey("Enter"));
+    expect(receivedCalls.find((c) => c.method === "pressKeyCode")?.params).toEqual({ keyCode: 66 });
+
+    await Effect.runPromise(driver.killApp(""));
+  });
+});

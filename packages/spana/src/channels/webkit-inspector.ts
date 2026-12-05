@@ -385,16 +385,28 @@ export class WebKitInspectorChannel implements DomChannel {
     script: string | ((...args: any[]) => T),
     ...args: any[]
   ): Promise<T> {
-    const expression = buildEvaluateExpression(script, args);
-    // WebKit Inspector Runtime.evaluate supports returnByValue and awaitPromise (on modern WebKit)
+    const rawExpression = buildEvaluateExpression(script, args);
+    const token = `__sp_${this.nextId}_${Date.now()}`;
+    // Single-round-trip wrapper: synchronous values return directly via returnByValue: true;
+    // only thenables (Promises) are parked on globalThis and awaited via Runtime.awaitPromise
+    // because WebKit's Runtime.evaluate ignores awaitPromise.
+    const wrappedExpression = `(() => {
+      const __v = (${rawExpression});
+      if (__v !== null && (typeof __v === "object" || typeof __v === "function") && typeof __v.then === "function") {
+        const __bag = (globalThis.__spanaPendingPromises ||= Object.create(null));
+        __bag[${JSON.stringify(token)}] = __v;
+        return { __spanaAsync: true, token: ${JSON.stringify(token)} };
+      }
+      return { __spanaAsync: false, value: __v };
+    })()`;
+
     const response = await this.sendCommand<{
-      result?: { type?: string; value?: T; description?: string };
+      result?: { type?: string; value?: any; description?: string; objectId?: string };
       wasThrown?: boolean;
       exceptionDetails?: { text?: string; exception?: { description?: string } };
     }>("Runtime.evaluate", {
-      expression,
+      expression: wrappedExpression,
       returnByValue: true,
-      awaitPromise: true,
       includeCommandLineAPI: false,
     });
 
@@ -411,7 +423,59 @@ export class WebKitInspectorChannel implements DomChannel {
       throw new Error(`WebKit Inspector evaluate failed: ${detail}`);
     }
 
-    return response?.result?.value as T;
+    const envelope = response?.result?.value;
+    if (envelope && typeof envelope === "object" && "__spanaAsync" in envelope) {
+      if (!envelope.__spanaAsync) {
+        return envelope.value as T;
+      }
+
+      // Await the parked Promise by reference via Runtime.awaitPromise
+      const refResp = await this.sendCommand<{
+        result?: { type?: string; objectId?: string; description?: string };
+        wasThrown?: boolean;
+      }>("Runtime.evaluate", {
+        expression: `(() => { const __b = globalThis.__spanaPendingPromises; const __p = __b && __b[${JSON.stringify(token)}]; if (__b) delete __b[${JSON.stringify(token)}]; return __p; })()`,
+        returnByValue: false,
+        includeCommandLineAPI: false,
+      });
+
+      const promiseObjectId = refResp?.result?.objectId;
+      if (!promiseObjectId) {
+        throw new Error("WebKit Inspector evaluate failed: could not obtain Promise objectId");
+      }
+
+      try {
+        const awaited = await this.sendCommand<{
+          result?: { type?: string; value?: T; description?: string };
+          wasThrown?: boolean;
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        }>("Runtime.awaitPromise", {
+          promiseObjectId,
+          returnByValue: true,
+        });
+
+        if (awaited?.wasThrown) {
+          throw new Error(
+            `WebKit Inspector evaluate failed: ${awaited.result?.description ?? "Promise rejected"}`,
+          );
+        }
+        if (awaited?.exceptionDetails) {
+          const detail =
+            awaited.exceptionDetails.exception?.description ??
+            awaited.exceptionDetails.text ??
+            "Promise rejected";
+          throw new Error(`WebKit Inspector evaluate failed: ${detail}`);
+        }
+
+        return awaited?.result?.value as T;
+      } finally {
+        await this.sendCommand("Runtime.releaseObject", { objectId: promiseObjectId }).catch(
+          () => {},
+        );
+      }
+    }
+
+    return envelope as T;
   }
 
   async query(selector: Selector): Promise<DomElementMatch[]> {
@@ -452,6 +516,28 @@ export class WebKitInspectorChannel implements DomChannel {
       await this.nativeInspector.disconnect();
       this.nativeInspector = null;
     }
+  }
+
+  /**
+   * Detach from the active WKWebView page while keeping the simulator
+   * `webinspectord` Unix socket open across app relaunches.
+   */
+  detachPage(): void {
+    this.nativeInspector?.detachPage();
+  }
+
+  /** Diagnostics about the simulator webinspectord socket and seen pages. */
+  getSimulatorDiagnostics(): {
+    socketPath: string | null;
+    pages: Array<{ appId: string; pageId: number; url?: string }>;
+  } {
+    if (this.nativeInspector) {
+      return this.nativeInspector.getDiagnostics();
+    }
+    return {
+      socketPath: findSimulatorWebInspectorSocket(this.udid),
+      pages: [],
+    };
   }
 
   async disconnect(): Promise<void> {

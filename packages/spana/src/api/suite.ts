@@ -89,6 +89,34 @@ function mergeFlowConfigs<R extends string>(
  * });
  * ```
  */
+const SUITE_AFTER_ALL_CONTROLLER = Symbol("spana.suiteAfterAllController");
+
+interface SuiteAfterAllController {
+  setExpectedRunCount(count: number): void;
+}
+
+/**
+ * Reconcile each suite's expected runnable-flow count with the actual list of
+ * flows selected to run (after `--grep`, `--tag`, `--shard`, `.only`, or
+ * platform filtering) so `suite.afterAll` fires on the last selected flow.
+ */
+export function reconcileSuiteAfterAllCounts(flows: readonly FlowDefinition<any, any>[]): void {
+  const counts = new Map<SuiteAfterAllController, number>();
+  for (const flow of flows) {
+    const ctrl = (flow as unknown as Record<symbol, SuiteAfterAllController | undefined>)[
+      SUITE_AFTER_ALL_CONTROLLER
+    ];
+    if (!ctrl) continue;
+    if (!counts.has(ctrl)) counts.set(ctrl, 0);
+    if (!flow.config.skip && !flow.config.fixme) {
+      counts.set(ctrl, (counts.get(ctrl) ?? 0) + 1);
+    }
+  }
+  for (const [ctrl, count] of counts) {
+    ctrl.setExpectedRunCount(count);
+  }
+}
+
 let serialGroupCounter = 0;
 
 export function suite<T extends string = string, R extends string = string>(
@@ -208,7 +236,12 @@ export function suite<T extends string = string, R extends string = string>(
 
   let ranBeforeAll = false;
   let completedCount = 0;
-  const totalRunnable = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
+  let expectedRunCount = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
+  const controller: SuiteAfterAllController = {
+    setExpectedRunCount(count: number) {
+      expectedRunCount = count;
+    },
+  };
 
   return rawFlows.map((entry) => {
     const innerFn = entry.fn;
@@ -234,7 +267,7 @@ export function suite<T extends string = string, R extends string = string>(
           await hook(ctx);
         }
         completedCount += 1;
-        if (completedCount >= Math.max(1, totalRunnable) && afterAllHooks.length > 0) {
+        if (completedCount >= Math.max(1, expectedRunCount) && afterAllHooks.length > 0) {
           for (const hook of afterAllHooks) {
             await hook(ctx);
           }
@@ -243,10 +276,13 @@ export function suite<T extends string = string, R extends string = string>(
       if (threw) throw flowError;
     };
 
-    return {
+    const flowDef: FlowDefinition<T, R> = {
       ...entry,
       fn: wrappedFn,
     };
+    (flowDef as unknown as Record<symbol, SuiteAfterAllController>)[SUITE_AFTER_ALL_CONTROLLER] =
+      controller;
+    return flowDef;
   });
 }
 

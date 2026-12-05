@@ -48,16 +48,24 @@ export function parseAndroidWebViewSockets(procNetUnixOutput: string): AndroidWe
 
 /**
  * Select the best WebView DevTools socket for a given package PID list.
+ *
+ * When `strictPackageMatch` is true (used when `packageName` is known), only
+ * sockets belonging to one of `packagePids` are returned — preventing a
+ * relaunched app from accidentally attaching to Chrome's Custom Tab socket.
  */
 export function selectAndroidWebViewSocket(
   sockets: AndroidWebViewSocket[],
   packagePids: number[] = [],
+  strictPackageMatch = false,
 ): AndroidWebViewSocket | undefined {
   if (sockets.length === 0) return undefined;
   if (packagePids.length > 0) {
     const pidSet = new Set(packagePids);
     const exact = sockets.find((s) => s.pid !== undefined && pidSet.has(s.pid));
     if (exact) return exact;
+  }
+  if (strictPackageMatch) {
+    return undefined;
   }
   return sockets.find((s) => s.socketName.startsWith("webview_devtools_remote")) ?? sockets[0];
 }
@@ -150,18 +158,32 @@ export class AndroidWebViewCdpChannel implements DomChannel {
 
     let socketName = this.options.socketName;
     if (!socketName) {
-      const sockets = discoverAndroidWebViewSockets(this.options.serial, this.options.runAdb);
-      const pids = this.options.packageName
-        ? resolveAndroidPackagePids(
-            this.options.serial,
-            this.options.packageName,
-            this.options.runAdb,
-          )
-        : [];
-      const chosen = selectAndroidWebViewSocket(sockets, pids);
+      const hasPackage = Boolean(this.options.packageName);
+      // When a packageName is known, poll up to 5s for the app's own
+      // `webview_devtools_remote_<pid>` socket (it typically appears ~0.9s after
+      // launch) rather than falling back to Chrome's socket.
+      const pollBudgetMs = hasPackage ? Math.min(this.options.timeoutMs ?? 5000, 5000) : 0;
+      const deadline = Date.now() + pollBudgetMs;
+      let chosen: AndroidWebViewSocket | undefined;
+
+      while (true) {
+        const sockets = discoverAndroidWebViewSockets(this.options.serial, this.options.runAdb);
+        const pids = this.options.packageName
+          ? resolveAndroidPackagePids(
+              this.options.serial,
+              this.options.packageName,
+              this.options.runAdb,
+            )
+          : [];
+        chosen = selectAndroidWebViewSocket(sockets, pids, hasPackage);
+        if (chosen || Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
       if (!chosen) {
+        const pkgNote = this.options.packageName ? ` for package ${this.options.packageName}` : "";
         throw new Error(
-          `No debuggable Android WebView socket found on ${this.options.serial}. ` +
+          `No debuggable Android WebView socket found${pkgNote} on ${this.options.serial}. ` +
             `Enable WebView.setWebContentsDebuggingEnabled(true) (Capacitor: webContentsDebuggingEnabled: true) ` +
             `or use spana-bridge.`,
         );

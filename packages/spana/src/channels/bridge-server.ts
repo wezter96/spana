@@ -334,6 +334,11 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
     disconnect: async () => {
       await Promise.allSettled(channels.map((c) => c.disconnect()));
     },
+    detachPage: () => {
+      for (const ch of channels) {
+        ch.detachPage?.();
+      }
+    },
     evaluate: async (script, ...args) => {
       const ch = await ensureOneConnected();
       return ch.evaluate(script, ...args);

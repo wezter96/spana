@@ -402,11 +402,27 @@ export async function setupWDA(
     buildWDA(simulatorUDID);
   }
 
+  // Terminate any stale WDA runner (e.g. left behind by an earlier Appium
+  // session) before launching ours so its port doesn't fool the /status check.
+  try {
+    execSync(
+      `xcrun simctl terminate "${simulatorUDID}" com.facebook.WebDriverAgentRunner.xctrunner`,
+      {
+        stdio: "ignore",
+        timeout: 5000,
+      },
+    );
+  } catch {
+    // Ignore — runner may not be running
+  }
+
   const wdaProcess = startWDA(simulatorUDID, actualPort, derivedDataPath);
 
   const launchTimeout = Number(process.env["SPANA_WDA_LAUNCH_TIMEOUT_SECONDS"]);
-  const maxRetries = Number.isSafeInteger(launchTimeout) && launchTimeout > 0 ? launchTimeout : 60;
-  for (let i = 0; i < maxRetries; i++) {
+  const timeoutSec = Number.isSafeInteger(launchTimeout) && launchTimeout > 0 ? launchTimeout : 60;
+  const pollMs = 250;
+  const deadline = Date.now() + timeoutSec * 1000;
+  while (Date.now() < deadline) {
     try {
       const res = await fetch(`http://localhost:${actualPort}/status`);
       if (res.ok) {
@@ -439,10 +455,10 @@ export async function setupWDA(
     } catch {
       // Not ready yet
     }
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, pollMs));
   }
 
   stopWDA(wdaProcess);
   releasePort(actualPort);
-  throw new Error(`WebDriverAgent did not start within ${maxRetries} seconds`);
+  throw new Error(`WebDriverAgent did not start within ${timeoutSec} seconds`);
 }

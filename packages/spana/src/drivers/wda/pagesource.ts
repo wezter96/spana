@@ -46,15 +46,18 @@ function rawNodeToElement(node: RawNode): Element {
   const id = a["name"] || undefined;
   // `label` is the human-readable accessibility label
   const accessibilityLabel = a["label"] || undefined;
-  // `value` is the current value (text content for text fields, etc.)
-  const text = a["value"] || undefined;
 
-  // For text fields, `value` is the input value
+  // For text fields, `value` is the input value (never fall back to `label`, which is the placeholder/field name)
   const isTextField =
     elementType === "XCUIElementTypeTextField" ||
     elementType === "XCUIElementTypeSecureTextField" ||
-    elementType === "XCUIElementTypeTextView";
+    elementType === "XCUIElementTypeTextView" ||
+    elementType === "XCUIElementTypeSearchField";
   const value = isTextField ? a["value"] || undefined : undefined;
+  // On iOS, buttons and static controls expose their visible caption via `label`
+  // with no `value`. Fall back to `label` for non-input elements so `{ text: "Continue" }`
+  // matches buttons on iOS just like Android.
+  const text = a["value"] || (!isTextField ? accessibilityLabel : undefined) || undefined;
 
   const x = a["x"] !== undefined ? parseInt(a["x"]!, 10) : 0;
   const y = a["y"] !== undefined ? parseInt(a["y"]!, 10) : 0;

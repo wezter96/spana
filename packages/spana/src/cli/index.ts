@@ -33,6 +33,8 @@ function printTestHelp(): void {
   console.log("  --config <path>            Path to spana.config.ts");
   console.log("  --workers <n>              Parallel workers per platform");
   console.log("  --processes <m>            OS worker processes with dynamic queue");
+  console.log("  --device <id>              Target a specific device or simulator by ID");
+  console.log("  --devices <id1>,<id2>      Select specific devices for parallel execution");
   console.log("  --parallel                 Auto-discover devices and run in parallel");
   console.log("  --retries <n>              Retry failed flows n times");
   console.log("  --bail <n>                 Stop after n failures");

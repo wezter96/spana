@@ -1,6 +1,39 @@
 import type { Element } from "../schemas/element.js";
-import type { Selector, ExtendedSelector, RelativeSelector } from "../schemas/selector.js";
+import type {
+  Selector,
+  ExtendedSelector,
+  RelativeSelector,
+  SystemUIElementType,
+} from "../schemas/selector.js";
 import { isRelativeSelector } from "../schemas/selector.js";
+
+const SYSTEM_UI_ELEMENT_TYPES: Record<SystemUIElementType, ReadonlySet<string>> = {
+  textField: new Set([
+    "xcuielementtypetextfield",
+    "xcuielementtypesearchfield",
+    "xcuielementtypetextview",
+    "android.widget.edittext",
+    "android.widget.autocompletetextview",
+    "input",
+    "textarea",
+  ]),
+  secureTextField: new Set(["xcuielementtypesecuretextfield", "android.widget.edittext"]),
+  button: new Set([
+    "xcuielementtypebutton",
+    "android.widget.button",
+    "android.widget.imagebutton",
+    "button",
+  ]),
+  switch: new Set([
+    "xcuielementtypeswitch",
+    "xcuielementtypetoggle",
+    "android.widget.switch",
+    "android.widget.checkbox",
+    "android.widget.togglebutton",
+  ]),
+  link: new Set(["xcuielementtypelink", "a"]),
+  text: new Set(["xcuielementtypestatictext", "android.widget.textview"]),
+};
 
 /** Flatten an element tree into a list (iterative DFS — avoids recursive spread allocation) */
 export function flattenElements(root: Element): Element[] {
@@ -88,6 +121,10 @@ export function matchesSelector(element: Element, selector: Selector): boolean {
       element.text !== undefined && matchTextSpec(element.text, selector.text, selector.exact);
   } else if ("accessibilityLabel" in selector) {
     baseMatch = element.accessibilityLabel === selector.accessibilityLabel;
+  } else if ("type" in selector) {
+    const allowed = SYSTEM_UI_ELEMENT_TYPES[selector.type];
+    const elType = (element.elementType ?? "").toLowerCase();
+    baseMatch = allowed ? allowed.has(elType) : false;
   } else if ("role" in selector) {
     // Playwright's role engine hides aria-hidden="true" subtrees but never reads `inert`.
     if (!selector.includeHidden && element.attributes?.["aria-hidden"] === "true") {
@@ -287,6 +324,7 @@ function formatSimpleSelector(sel: Selector): string {
   else if ("text" in sel)
     base = `text: ${sel.text instanceof RegExp ? sel.text.toString() : JSON.stringify(sel.text)}`;
   else if ("accessibilityLabel" in sel) base = `accessibilityLabel: "${sel.accessibilityLabel}"`;
+  else if ("type" in sel) base = `type: "${sel.type}"`;
   else if ("role" in sel) {
     const parts = [`role: "${sel.role}"`];
     if (sel.name !== undefined) {

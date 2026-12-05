@@ -205,6 +205,8 @@ export interface DomChannel {
   isConnected(): boolean;
   connect(): Promise<void>;
   disconnect(): Promise<void>;
+  /** Detach from the active page while keeping the underlying transport socket alive across relaunches. */
+  detachPage?(): void;
   evaluate<T = unknown>(script: string | ((...args: any[]) => T), ...args: any[]): Promise<T>;
   /**
    * Evaluate a function or expression inside an iframe matched by `frameSelector`.

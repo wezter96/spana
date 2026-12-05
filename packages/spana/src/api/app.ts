@@ -381,6 +381,25 @@ export interface PromiseApp<T extends string = string, R extends string = string
   stop(): Promise<void>;
   kill(): Promise<void>;
   clearState(): Promise<void>;
+  /** Send the app to the background (optional duration in seconds on iOS). */
+  background(durationSec?: number): Promise<void>;
+  /** Bring the app (or an explicit bundleId / packageName) to the foreground. */
+  activate(bundleId?: string): Promise<void>;
+  /** Query the current native lifecycle state of the app. */
+  state(
+    bundleId?: string,
+  ): Promise<
+    | "not_installed"
+    | "not_running"
+    | "background_suspended"
+    | "background"
+    | "foreground"
+    | "unknown"
+  >;
+  /** Accept a native OS system alert (e.g. SpringBoard permissions). Resolves `false` if no alert was present. */
+  acceptSystemAlert(): Promise<boolean>;
+  /** Dismiss a native OS system alert. Resolves `false` if no alert was present. */
+  dismissSystemAlert(): Promise<boolean>;
   openLink(url: R): Promise<void>;
   /** Return the HTTP status code of the most recent top-level document navigation (e.g. 200, 404, 500), or `null` if unavailable. */
   lastNavigationStatus(): number | null;
@@ -1750,6 +1769,37 @@ export function createPromiseApp<T extends string = string, R extends string = s
     kill: () => runStep("kill", () => run(driver.killApp(appId)), { captureScreenshot: true }),
     clearState: () =>
       runStep("clearState", () => run(driver.clearAppState(appId)), { captureScreenshot: true }),
+    background: (durationSec) =>
+      runStep(
+        "background",
+        () => run(optionalMethod("backgroundApp", driver.backgroundApp)(durationSec)),
+        { captureScreenshot: false },
+      ),
+    activate: (bundleId) =>
+      runStep(
+        "activate",
+        () => run(optionalMethod("activateApp", driver.activateApp)(bundleId ?? appId)),
+        { captureScreenshot: true },
+      ),
+    state: (bundleId) =>
+      runStep(
+        "state",
+        () => run(optionalMethod("getAppState", driver.getAppState)(bundleId ?? appId)),
+        { captureScreenshot: false },
+      ),
+    acceptSystemAlert: () =>
+      runStep(
+        "acceptSystemAlert",
+        () => (driver.acceptSystemAlert ? run(driver.acceptSystemAlert()) : Promise.resolve(false)),
+        { captureScreenshot: true },
+      ),
+    dismissSystemAlert: () =>
+      runStep(
+        "dismissSystemAlert",
+        () =>
+          driver.dismissSystemAlert ? run(driver.dismissSystemAlert()) : Promise.resolve(false),
+        { captureScreenshot: true },
+      ),
     openLink: (url) =>
       runStep(
         "openLink",
@@ -2458,6 +2508,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
                 timeout,
                 pollInterval: Math.min(100, timeout),
                 platform: config.platform,
+                diagnoseOnTimeout: false,
               },
               undefined,
             ),

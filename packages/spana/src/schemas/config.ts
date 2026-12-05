@@ -69,6 +69,14 @@ export interface AppConfig {
   cdpPort?: number;
   /** Pin device locale (e.g. "en_US", "sv_SE") for predictable system UI labels */
   locale?: string;
+  /**
+   * Android native driver engine:
+   * - `"auto"` (default): uses Spana's lean on-device `app_process` agent (`spana-android-agent.jar`)
+   *   and falls back seamlessly to Appium UiAutomator2 if unavailable.
+   * - `"agent"`: requires Spana's lean on-device Android agent.
+   * - `"uiautomator2"`: uses Appium UiAutomator2 server directly.
+   */
+  engine?: "auto" | "agent" | "uiautomator2";
   /** Optional spana-bridge override for this app target */
   bridge?: BridgeConfig;
 }
@@ -479,6 +487,8 @@ export interface ProvConfig {
     waitForIdleTimeout?: number;
     /** Delay between each character when typing. Default: 0 (instant). */
     typingDelay?: number;
+    /** iOS WebDriverAgent typing speed in keys/sec (0 = WDA default ~60/s). Default: 25. */
+    typingFrequency?: number;
     /** Starting poll interval for adaptive backoff. Default: 50ms. Set equal to pollInterval to disable adaptive backoff. */
     initialPollInterval?: number;
     /** Max age in ms before cached hierarchy is stale. Default: 100. Set to 0 to disable. */
@@ -667,6 +677,7 @@ const appConfigSchema = z
     webkitInspectorPort: z.number().int().positive().optional(),
     cdpPort: z.number().int().positive().optional(),
     locale: z.string().min(1).optional(),
+    engine: z.enum(["auto", "agent", "uiautomator2"]).optional(),
     bridge: bridgeConfigSchema.optional(),
   })
   .strict();
@@ -968,6 +979,7 @@ const provConfigZodSchema = z
         fillVerifyMs: z.number().int().nonnegative().optional(),
         timingsFile: z.string().min(1).optional(),
         toPassTimeout: z.number().positive().optional(),
+        typingFrequency: z.number().nonnegative().optional(),
       })
       .strict()
       .optional(),

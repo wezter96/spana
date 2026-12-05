@@ -1,0 +1,258 @@
+import { createConnection, type Socket } from "node:net";
+import type { Element } from "../../schemas/element.js";
+import type { TouchSequence } from "../raw-driver.js";
+
+export interface AndroidAgentFindQuery {
+  id?: string;
+  text?: string;
+  exact?: boolean;
+  accessibilityLabel?: string;
+  classNames?: string[];
+}
+
+export interface AndroidAgentClientOptions {
+  timeoutMs?: number;
+}
+
+interface PendingRequest {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Persistent NDJSON-over-TCP client for Spana's lean on-device Android agent
+ * (`com.spana.agent.SpanaAgent`).
+ *
+ * Uses a single TCP connection with `TCP_NODELAY` (no per-request HTTP overhead)
+ * and correlates requests/responses by numeric `id`.
+ */
+export class AndroidAgentClient {
+  private readonly host: string;
+  private readonly port: number;
+  private readonly timeoutMs: number;
+
+  private socket: Socket | null = null;
+  private connecting: Promise<void> | null = null;
+  private readBuffer = "";
+  private nextId = 1;
+  private pending = new Map<number, PendingRequest>();
+
+  constructor(host: string, port: number, options: AndroidAgentClientOptions = {}) {
+    this.host = host;
+    this.port = port;
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+  }
+
+  private async ensureConnected(): Promise<Socket> {
+    if (this.socket && !this.socket.destroyed) {
+      return this.socket;
+    }
+    if (this.connecting) {
+      await this.connecting;
+      return this.socket!;
+    }
+
+    this.connecting = new Promise<void>((resolve, reject) => {
+      const sock = createConnection({ host: this.host, port: this.port });
+      let settled = false;
+
+      const timer = setTimeout(
+        () => {
+          if (settled) return;
+          settled = true;
+          sock.destroy();
+          reject(new Error(`AndroidAgent connect timed out (${this.host}:${this.port})`));
+        },
+        Math.min(this.timeoutMs, 5000),
+      );
+
+      sock.once("connect", () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        sock.setNoDelay(true);
+        this.socket = sock;
+        resolve();
+      });
+
+      sock.once("error", (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+
+      sock.on("data", (chunk: Buffer) => {
+        this.readBuffer += chunk.toString("utf-8");
+        let nlIdx = this.readBuffer.indexOf("\n");
+        while (nlIdx !== -1) {
+          const line = this.readBuffer.slice(0, nlIdx).trim();
+          this.readBuffer = this.readBuffer.slice(nlIdx + 1);
+          if (line) this.handleLine(line);
+          nlIdx = this.readBuffer.indexOf("\n");
+        }
+      });
+
+      sock.on("close", () => {
+        if (this.socket === sock) {
+          this.socket = null;
+        }
+        this.readBuffer = "";
+        for (const [, entry] of this.pending) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error("AndroidAgent socket closed"));
+        }
+        this.pending.clear();
+      });
+    });
+
+    try {
+      await this.connecting;
+    } finally {
+      this.connecting = null;
+    }
+    return this.socket!;
+  }
+
+  private handleLine(line: string): void {
+    let parsed: { id?: number; result?: unknown; error?: string };
+    try {
+      parsed = JSON.parse(line) as { id?: number; result?: unknown; error?: string };
+    } catch {
+      return;
+    }
+    if (typeof parsed.id !== "number") return;
+    const entry = this.pending.get(parsed.id);
+    if (!entry) return;
+    this.pending.delete(parsed.id);
+    clearTimeout(entry.timer);
+    if (parsed.error !== undefined) {
+      entry.reject(new Error(`AndroidAgent error: ${parsed.error}`));
+    } else {
+      entry.resolve(parsed.result);
+    }
+  }
+
+  async call<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutOverrideMs?: number,
+  ): Promise<T> {
+    const sock = await this.ensureConnected();
+    const id = this.nextId++;
+    const timeout = timeoutOverrideMs ?? this.timeoutMs;
+    const payload = `${JSON.stringify({ id, method, params })}\n`;
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`AndroidAgent "${method}" timed out after ${timeout}ms`));
+      }, timeout);
+
+      this.pending.set(id, { resolve, reject, timer });
+      sock.write(payload, (err) => {
+        if (err) {
+          this.pending.delete(id);
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+    });
+  }
+
+  async ping(timeoutMs = 500): Promise<boolean> {
+    try {
+      const res = await this.call<{ ok?: boolean }>("ping", {}, timeoutMs);
+      return res?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async getWindowSize(): Promise<{ width: number; height: number }> {
+    return this.call<{ width: number; height: number }>("windowSize");
+  }
+
+  async dumpHierarchy(): Promise<Element> {
+    return this.call<Element>("dumpHierarchy");
+  }
+
+  async findElements(query: AndroidAgentFindQuery): Promise<Element[]> {
+    const res = await this.call<Element[]>("findElements", query as Record<string, unknown>);
+    return Array.isArray(res) ? res : [];
+  }
+
+  async tap(x: number, y: number): Promise<void> {
+    await this.call("tap", { x, y });
+  }
+
+  async doubleTap(x: number, y: number): Promise<void> {
+    await this.call("doubleTap", { x, y });
+  }
+
+  async longPress(x: number, y: number, duration: number): Promise<void> {
+    await this.call("longPress", { x, y, duration });
+  }
+
+  async swipe(
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    duration: number,
+  ): Promise<void> {
+    await this.call("swipe", { startX, startY, endX, endY, duration });
+  }
+
+  async multiTouch(sequences: TouchSequence[]): Promise<void> {
+    await this.call("multiTouch", { sequences });
+  }
+
+  async replaceFocusedText(text: string): Promise<boolean> {
+    return this.call<boolean>("replaceFocusedText", { text });
+  }
+
+  async inputText(text: string): Promise<boolean> {
+    return this.call<boolean>("inputText", { text });
+  }
+
+  async pressKeyCode(keyCode: number): Promise<void> {
+    await this.call("pressKeyCode", { keyCode });
+  }
+
+  async getScreenshot(): Promise<Uint8Array> {
+    const base64 = await this.call<string>("screenshot");
+    return new Uint8Array(Buffer.from(base64, "base64"));
+  }
+
+  async setOrientation(orientation: "PORTRAIT" | "LANDSCAPE"): Promise<void> {
+    await this.call("setOrientation", { orientation });
+  }
+
+  async acceptSystemAlert(): Promise<boolean> {
+    return this.call<boolean>("acceptSystemAlert");
+  }
+
+  async dismissSystemAlert(): Promise<boolean> {
+    return this.call<boolean>("dismissSystemAlert");
+  }
+
+  async shutdown(): Promise<void> {
+    try {
+      await this.call("shutdown", {}, 1000);
+    } catch {
+      // Agent may close socket immediately on exit
+    } finally {
+      this.close();
+    }
+  }
+
+  close(): void {
+    if (this.socket) {
+      this.socket.destroy();
+      this.socket = null;
+    }
+  }
+}

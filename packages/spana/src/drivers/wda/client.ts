@@ -16,9 +16,23 @@ interface WdaResponse {
   value: unknown;
 }
 
+export interface WdaInlineElement {
+  ELEMENT?: string;
+  "element-6066-11e4-a52e-4f735466cecf"?: string;
+  type?: string;
+  label?: string;
+  name?: string;
+  value?: string;
+  "attribute/value"?: string;
+  enabled?: boolean;
+  visible?: boolean;
+  rect?: { x: number; y: number; width: number; height: number };
+}
+
 export class WDAClient {
   private baseUrl: string;
   private sessionId: string | null = null;
+  private inlineAttrsSessionId: string | null = null;
 
   constructor(host: string, port: number) {
     this.baseUrl = `http://${host}:${port}`;
@@ -130,6 +144,7 @@ export class WDAClient {
     }
 
     this.sessionId = sessionId;
+    this.inlineAttrsSessionId = null;
     return sessionId;
   }
 
@@ -140,6 +155,7 @@ export class WDAClient {
       await fetch(`${this.baseUrl}${path}`, { method: "DELETE" });
     } finally {
       this.sessionId = null;
+      this.inlineAttrsSessionId = null;
     }
   }
 
@@ -191,6 +207,33 @@ export class WDAClient {
    */
   async setSnapshotMaxDepth(depth: number): Promise<void> {
     await this.updateSettings({ snapshotMaxDepth: depth });
+  }
+
+  /**
+   * Configure WDA once per session to return element attributes inline inside
+   * `/elements` responses (`shouldUseCompactResponses: false`), avoiding 5
+   * follow-up attribute round trips per match.
+   */
+  async ensureInlineElementAttributes(): Promise<void> {
+    if (!this.sessionId || this.inlineAttrsSessionId === this.sessionId) return;
+    await this.updateSettings({
+      shouldUseCompactResponses: false,
+      elementResponseAttributes: "type,label,rect,enabled,attribute/value",
+    });
+    this.inlineAttrsSessionId = this.sessionId;
+  }
+
+  /**
+   * Find elements matching an NSPredicate string in a single WDA round trip
+   * with inline attributes (`type`, `label`, `rect`, `enabled`, `attribute/value`).
+   */
+  async findElementsByPredicate(predicate: string): Promise<WdaInlineElement[]> {
+    await this.ensureInlineElementAttributes();
+    const result = await this.request<WdaInlineElement[]>("POST", this.sessionPath("/elements"), {
+      using: "predicate string",
+      value: predicate,
+    });
+    return Array.isArray(result) ? result : [];
   }
 
   // ---------------------------------------------------------------------------
@@ -486,6 +529,22 @@ export class WDAClient {
 
   async activateApp(bundleId: string): Promise<void> {
     await this.request("POST", this.sessionPath("/wda/apps/activate"), {
+      bundleId,
+    });
+  }
+
+  async deactivateApp(durationSec = -1): Promise<void> {
+    await this.request("POST", this.sessionPath("/wda/deactivateApp"), {
+      duration: durationSec,
+    });
+  }
+
+  /**
+   * Query WDA app state (`0` unknown, `1` not running, `2` background suspended,
+   * `3` background, `4` foreground).
+   */
+  async queryAppState(bundleId: string): Promise<number> {
+    return this.request<number>("POST", this.sessionPath("/wda/apps/state"), {
       bundleId,
     });
   }

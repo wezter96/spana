@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.34.0
+
+Native iOS & Android performance, Xcode 27 / Android 16 compatibility, and Spana's new **lean
+on-device Android agent** (`spana-android-agent.jar`, 10.9 KB DEX launched via `app_process` with
+automatic fallback to UiAutomator2).
+
+### Lean Android Agent (`apps.android.engine`)
+
+- **New zero-APK on-device Android automation agent (`spana-android-agent.jar`):** launched via
+  `app_process` over persistent NDJSON TCP (`TCP_NODELAY`), eliminating UiAutomator2's two-APK
+  install, JUnit runner startup, and XML serialization overhead.
+  - Direct JSON accessibility hierarchy (`parseAndroidAgentHierarchy`) and 1-RTT on-device
+    `findElements` queries.
+  - Direct `MotionEvent` / `KeyEvent` injection for taps, double-taps, long-presses, swipes,
+    multi-touch, and keys.
+  - Atomic `ACTION_SET_TEXT` focused text replacement, direct PNG screenshots, 1-call system alert
+    handling, and clean `UiAutomation.disconnect()` on exit.
+- **Automatic fallback (`apps.android.engine: "auto" | "agent" | "uiautomator2"`):** defaults to
+  `"auto"`, which tries the lean Android agent first and falls back seamlessly to Appium
+  UiAutomator2 if unavailable.
+
+### iOS Simulator & WebKit Inspector
+
+- **Xcode 26/27 simulator detection:** `listIOSPhysicalDevices()` now skips booted simulators
+  reported by `xcrun devicectl` (`reality: "simulated"` / `transportType: "sameMachine"`).
+- **Modern `webinspectord` protocol:** added a zero-dependency `bplist00` binary plist decoder,
+  `launchd_sim` Unix socket discovery via `ps` + `lsof`, `PID:<n>` ↔ `bundleId` application
+  mapping, and modern WebKit `Target.sendMessageToTarget` / `Target.dispatchMessageFromTarget`
+  framing.
+- **Persistent inspector socket across relaunches:** `killApp()` detaches the active page without
+  closing the simulator `webinspectord` socket, preventing idle-out reconnect stalls.
+- **1-RTT sync + async `Runtime.awaitPromise` evaluate:** synchronous expressions return in a
+  single round trip; Promises are parked and awaited via `Runtime.awaitPromise`.
+- **1-RTT `systemUI` predicate finds with inline attributes:** configures
+  `shouldUseCompactResponses: false` and `elementResponseAttributes` once per WDA session so
+  `systemUI({ accessibilityLabel })` and `systemUI({ type })` resolve without a full `/source`
+  dump or follow-up attribute calls.
+- **WDA `launchArguments` & `defaults.typingFrequency`:** `launch({ launchArguments })` now maps
+  to `-Key value` on both WDA and `simctl launch` paths; added `defaults.typingFrequency` (default
+  `25`).
+- **Stale WDA cleanup & faster startup polling:** terminates stale
+  `com.facebook.WebDriverAgentRunner.xctrunner` before starting WDA and polls `/status` every
+  250 ms.
+
+### Android & Cross-Platform Native
+
+- **Strict app-PID WebView CDP socket selection & zero `adb forward` leaks:** when `packageName`
+  is known, Android WebView CDP polls up to 5 s for the app's own `webview_devtools_remote_<pid>`
+  socket (never falling back to Chrome) and removes forwards before force-stopping.
+- **1-call Android native `fill` & focus-skip:** UiAutomator2 uses `POST /keys` with
+  `replace: true` (`ACTION_SET_TEXT`), and native `fill()` skips the focus tap when the element is
+  already focused.
+- **Android 16 hidden-API policy & clean teardown:** UiAutomator2 setup relaxes
+  `hidden_api_policy*` for Android 16 (API 36), polls `/status` every 250 ms without a 2 s sleep,
+  and force-stops `io.appium.uiautomator2.server(.test)` + restores settings on exit.
+- **Unified `pressKey` table & iOS `{ text }` on buttons:** `Enter`, `Tab`, `Backspace`, `Space`,
+  and `home` work consistently on iOS and Android (unsupported keys now throw instead of silently
+  no-oping); non-input iOS elements fall back to `label` for `{ text }`.
+- **New `App` methods & selectors:** added `app.acceptSystemAlert()`, `app.dismissSystemAlert()`,
+  `app.background()`, `app.activate()`, `app.state()`, and cross-platform
+  `systemUI({ type: "textField" | "secureTextField" | "button" | "switch" | "link" | "text", nth })`.
+- **No unconditional WebView reloads, faster `isVisible`, and CLI/suite fixes:** `launchApp()` no
+  longer reloads a live WebView unless `clearState` is set; `isVisible()` skips timeout hierarchy
+  diagnostics (`diagnoseOnTimeout: false`); `suite.afterAll` now runs on the last selected flow
+  under `--grep`; `--device` and `--devices` are listed in `spana test --help`.
+
 ## 0.33.0
 
 `engine: "obscura"` polish from `uts-one` 0.32.0 feedback, plus regression test coverage for the

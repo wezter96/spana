@@ -544,6 +544,17 @@ function resolvePlaywrightLocator(
     locator = scope.getByTestId(selector.testID);
   } else if ("accessibilityLabel" in selector) {
     locator = scope.getByLabel(selector.accessibilityLabel, { exact: true });
+  } else if ("type" in selector) {
+    const cssMap: Record<string, string> = {
+      textField:
+        'input:not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea',
+      secureTextField: 'input[type="password"]',
+      button: 'button, input[type="button"], input[type="submit"], [role="button"]',
+      switch: 'input[type="checkbox"], [role="switch"]',
+      link: 'a[href], [role="link"]',
+      text: "p, span, label, h1, h2, h3, h4, h5, h6",
+    };
+    locator = scope.locator(cssMap[selector.type] ?? "*");
   } else {
     locator = scope.getByLabel(selector.text, { exact: true });
   }

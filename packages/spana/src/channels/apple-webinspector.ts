@@ -1,16 +1,21 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
+import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
 
 /**
  * Zero-dependency Apple WebInspector RPC framing over Unix domain sockets
  * (iOS Simulator `com.apple.webinspector` / CoreSimulator tmp sockets).
  *
- * Apple's `webinspectord` exchanges length-prefixed XML/binary plist envelopes:
+ * Apple's `webinspectord` exchanges length-prefixed XML or binary (`bplist00`)
+ * plist envelopes:
  *   - 4-byte big-endian uint32 byte length
- *   - XML plist payload containing `__selector` + `__argument` dictionary
+ *   - XML or binary plist payload containing `__selector` + `__argument` dictionary
+ *
+ * Supports both legacy direct-page RPC and modern WebKit's `PID:<n>` app IDs
+ * + `Target.sendMessageToTarget` / `Target.dispatchMessageFromTarget` protocol.
  *
  * This lets Spana evaluate JS and query WKWebView DOMs on iOS Simulators even
  * when `ios_webkit_debug_proxy` is not installed.
@@ -24,9 +29,25 @@ export interface WebInspectorListingPage {
   type?: string;
 }
 
+export interface WebInspectorConnectedApp {
+  appId: string;
+  bundleId?: string;
+  name?: string;
+  isProxy?: boolean;
+}
+
 export interface WebInspectorRpcMessage {
   selector: string;
   args: Record<string, unknown>;
+}
+
+export interface ParsedWebInspectorFrame {
+  selector: string | null;
+  appId?: string;
+  bundleId?: string;
+  connectedApps?: WebInspectorConnectedApp[];
+  messageDataJson?: Record<string, any>;
+  pages?: WebInspectorListingPage[];
 }
 
 function escapeXml(value: string): string {
@@ -84,21 +105,20 @@ export function encodeWebInspectorPacket(selector: string, args: Record<string, 
 }
 
 /**
- * Decode complete 4-byte length-prefixed frames from a streaming byte buffer.
- * Returns decoded UTF-8 XML strings plus any trailing incomplete bytes.
+ * Decode complete 4-byte length-prefixed raw payload buffers from a streaming byte buffer.
+ * Preserves binary plist payloads without corrupting them via UTF-8 decoding.
  */
-export function decodeWebInspectorFrames(buffer: Buffer): {
-  frames: string[];
+export function decodeWebInspectorRawFrames(buffer: Buffer): {
+  frames: Buffer[];
   remaining: Buffer;
 } {
-  const frames: string[] = [];
+  const frames: Buffer[] = [];
   let offset = 0;
 
   while (buffer.length - offset >= 4) {
     const len = buffer.readUInt32BE(offset);
     if (buffer.length - offset < 4 + len) break;
-    const payload = buffer.subarray(offset + 4, offset + 4 + len);
-    frames.push(payload.toString("utf-8"));
+    frames.push(Buffer.from(buffer.subarray(offset + 4, offset + 4 + len)));
     offset += 4 + len;
   }
 
@@ -109,15 +129,134 @@ export function decodeWebInspectorFrames(buffer: Buffer): {
 }
 
 /**
+ * Decode complete 4-byte length-prefixed frames from a streaming byte buffer.
+ * Returns decoded UTF-8 XML strings plus any trailing incomplete bytes.
+ */
+export function decodeWebInspectorFrames(buffer: Buffer): {
+  frames: string[];
+  remaining: Buffer;
+} {
+  const { frames: rawFrames, remaining } = decodeWebInspectorRawFrames(buffer);
+  return {
+    frames: rawFrames.map((f) => f.toString("utf-8")),
+    remaining,
+  };
+}
+
+function parseConnectedAppEntry(
+  fallbackAppId: string | undefined,
+  raw: unknown,
+): WebInspectorConnectedApp | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const appId =
+    typeof obj["WIRApplicationIdentifierKey"] === "string"
+      ? obj["WIRApplicationIdentifierKey"]
+      : fallbackAppId;
+  if (!appId) return null;
+  return {
+    appId,
+    bundleId:
+      typeof obj["WIRApplicationBundleIdentifierKey"] === "string"
+        ? obj["WIRApplicationBundleIdentifierKey"]
+        : undefined,
+    name:
+      typeof obj["WIRApplicationNameKey"] === "string" ? obj["WIRApplicationNameKey"] : undefined,
+    isProxy:
+      typeof obj["WIRIsApplicationProxyKey"] === "boolean"
+        ? obj["WIRIsApplicationProxyKey"]
+        : undefined,
+  };
+}
+
+/**
+ * Extract fields from a decoded binary plist dictionary (`__selector` + `__argument`).
+ */
+export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWebInspectorFrame {
+  const decoded = parseBinaryPlist(raw);
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+    return { selector: null };
+  }
+  const root = decoded as Record<string, unknown>;
+  const selector = typeof root["__selector"] === "string" ? root["__selector"] : null;
+  const arg =
+    root["__argument"] && typeof root["__argument"] === "object"
+      ? (root["__argument"] as Record<string, unknown>)
+      : {};
+
+  const appId =
+    typeof arg["WIRApplicationIdentifierKey"] === "string"
+      ? arg["WIRApplicationIdentifierKey"]
+      : undefined;
+  const bundleId =
+    typeof arg["WIRApplicationBundleIdentifierKey"] === "string"
+      ? arg["WIRApplicationBundleIdentifierKey"]
+      : undefined;
+
+  let connectedApps: WebInspectorConnectedApp[] | undefined;
+  if (
+    selector === "_rpc_reportConnectedApplicationList:" &&
+    arg["WIRApplicationDictionaryKey"] &&
+    typeof arg["WIRApplicationDictionaryKey"] === "object"
+  ) {
+    connectedApps = [];
+    for (const [key, val] of Object.entries(
+      arg["WIRApplicationDictionaryKey"] as Record<string, unknown>,
+    )) {
+      const entry = parseConnectedAppEntry(key, val);
+      if (entry) connectedApps.push(entry);
+    }
+  } else if (selector === "_rpc_applicationConnected:") {
+    const entry = parseConnectedAppEntry(appId, arg);
+    if (entry) connectedApps = [entry];
+  }
+
+  let messageDataJson: Record<string, any> | undefined;
+  const msgData = arg["WIRMessageDataKey"];
+  if (Buffer.isBuffer(msgData) || msgData instanceof Uint8Array) {
+    try {
+      messageDataJson = JSON.parse(Buffer.from(msgData).toString("utf-8")) as Record<string, any>;
+    } catch {
+      // malformed JSON inside data block
+    }
+  } else if (typeof msgData === "string") {
+    try {
+      messageDataJson = JSON.parse(msgData) as Record<string, any>;
+    } catch {
+      // malformed JSON
+    }
+  }
+
+  let pages: WebInspectorListingPage[] | undefined;
+  if (selector === "_rpc_applicationSentListing:" && appId) {
+    pages = [];
+    const listing = arg["WIRListingKey"];
+    if (listing && typeof listing === "object") {
+      for (const value of Object.values(listing as Record<string, unknown>)) {
+        if (!value || typeof value !== "object") continue;
+        const pageObj = value as Record<string, unknown>;
+        const pageId = pageObj["WIRPageIdentifierKey"];
+        if (typeof pageId !== "number") continue;
+        pages.push({
+          appId,
+          pageId,
+          url: typeof pageObj["WIRURLKey"] === "string" ? pageObj["WIRURLKey"] : undefined,
+          title: typeof pageObj["WIRTitleKey"] === "string" ? pageObj["WIRTitleKey"] : undefined,
+          type:
+            typeof pageObj["WIRTypeKey"] === "string" ? pageObj["WIRTypeKey"] : "WIRTypeWebPage",
+        });
+      }
+    }
+  }
+
+  return { selector, appId, bundleId, connectedApps, messageDataJson, pages };
+}
+
+/**
  * Extract the `__selector` and key fields (`WIRApplicationIdentifierKey`,
  * `WIRMessageDataKey`, `WIRListingKey`) from a decoded XML plist frame.
  */
-export function parseWebInspectorXmlFrame(xml: string): {
-  selector: string | null;
-  appId?: string;
-  messageDataJson?: Record<string, any>;
-  pages?: WebInspectorListingPage[];
-} {
+export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame {
   const selectorMatch = xml.match(/<key>__selector<\/key>\s*<string>([^<]+)<\/string>/);
   const selector = selectorMatch?.[1] ?? null;
 
@@ -125,6 +264,30 @@ export function parseWebInspectorXmlFrame(xml: string): {
     /<key>WIRApplicationIdentifierKey<\/key>\s*<string>([^<]+)<\/string>/,
   );
   const appId = appIdMatch?.[1];
+
+  const bundleIdMatch = xml.match(
+    /<key>WIRApplicationBundleIdentifierKey<\/key>\s*<string>([^<]+)<\/string>/,
+  );
+  const bundleId = bundleIdMatch?.[1];
+
+  let connectedApps: WebInspectorConnectedApp[] | undefined;
+  if (selector === "_rpc_reportConnectedApplicationList:") {
+    connectedApps = [];
+    const appIds = [
+      ...xml.matchAll(/<key>WIRApplicationIdentifierKey<\/key>\s*<string>([^<]+)<\/string>/g),
+    ];
+    const bundleIds = [
+      ...xml.matchAll(/<key>WIRApplicationBundleIdentifierKey<\/key>\s*<string>([^<]*)<\/string>/g),
+    ];
+    for (let i = 0; i < appIds.length; i++) {
+      connectedApps.push({
+        appId: appIds[i]![1]!,
+        bundleId: bundleIds[i]?.[1] || undefined,
+      });
+    }
+  } else if (selector === "_rpc_applicationConnected:" && appId) {
+    connectedApps = [{ appId, bundleId }];
+  }
 
   let messageDataJson: Record<string, any> | undefined;
   const dataMatch = xml.match(/<key>WIRMessageDataKey<\/key>\s*<data>([\s\S]*?)<\/data>/);
@@ -156,7 +319,60 @@ export function parseWebInspectorXmlFrame(xml: string): {
     }
   }
 
-  return { selector, appId, messageDataJson, pages };
+  return { selector, appId, bundleId, connectedApps, messageDataJson, pages };
+}
+
+/** Parse either a binary (`bplist00`) or XML Apple WebInspector frame. */
+export function parseWebInspectorFrame(frame: Buffer | string): ParsedWebInspectorFrame {
+  if (Buffer.isBuffer(frame) && isBinaryPlist(frame)) {
+    return parseWebInspectorBinaryFrame(frame);
+  }
+  const xml = Buffer.isBuffer(frame) ? frame.toString("utf-8") : frame;
+  return parseWebInspectorXmlFrame(xml);
+}
+
+/**
+ * Parse `ps -axo pid=,args=` output to find the `launchd_sim` PID belonging to
+ * a booted iOS simulator (matching `udid` when provided).
+ */
+export function parseLaunchdSimPid(psOutput: string, udid?: string): number | null {
+  let fallbackPid: number | null = null;
+  for (const rawLine of psOutput.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || !line.includes("launchd_sim")) continue;
+    const match = line.match(/^(\d+)\s+(.+)$/);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1]!, 10);
+    const args = match[2]!;
+    if (!Number.isFinite(pid)) continue;
+    if (udid && args.includes(udid)) {
+      return pid;
+    }
+    if (fallbackPid === null) {
+      fallbackPid = pid;
+    }
+  }
+  return udid ? null : fallbackPid;
+}
+
+/**
+ * Parse `lsof -a -U -p <pid> -Fn` output to extract the simulator's
+ * `com.apple.webinspectord_sim.socket` Unix domain socket path.
+ */
+export function parseWebInspectorSocketFromLsof(lsofOutput: string): string | null {
+  let fallback: string | null = null;
+  for (const rawLine of lsofOutput.split("\n")) {
+    const line = rawLine.trim();
+    if (!line.startsWith("n/")) continue;
+    const path = line.slice(1);
+    if (path.includes("com.apple.webinspectord_sim.socket")) {
+      return path;
+    }
+    if (fallback === null && path.includes("webinspector")) {
+      fallback = path;
+    }
+  }
+  return fallback;
 }
 
 /**
@@ -198,6 +414,31 @@ export function findSimulatorWebInspectorSocket(udid?: string): string | null {
     }
   }
 
+  // Modern Xcode (Xcode 16+/26+/27+): each booted simulator's `launchd_sim`
+  // (whose argv names the device's CoreSimulator data directory) listens on
+  // `/private/var/tmp/com.apple.launchd.<rand>/com.apple.webinspectord_sim.socket`.
+  try {
+    const psOut = execFileSync("ps", ["-axo", "pid=,args="], {
+      encoding: "utf-8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const launchdPid = parseLaunchdSimPid(psOut, udid);
+    if (launchdPid !== null) {
+      const lsofOut = execFileSync("lsof", ["-a", "-U", "-p", String(launchdPid), "-Fn"], {
+        encoding: "utf-8",
+        timeout: 2000,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const sockPath = parseWebInspectorSocketFromLsof(lsofOut);
+      if (sockPath && existsSync(sockPath)) {
+        return sockPath;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   return null;
 }
 
@@ -205,6 +446,8 @@ export interface AppleWebInspectorClientOptions {
   socketPath: string;
   bundleId?: string;
   timeoutMs?: number;
+  /** How long (ms) to wait after `_rpc_forwardSocketSetup:` for a WebKit `Target.targetCreated` event. Default: 120. */
+  targetAttachWaitMs?: number;
   /** Injectable socket connector for unit tests */
   connectSocket?: (socketPath: string) => Socket;
 }
@@ -218,6 +461,7 @@ export class AppleWebInspectorClient {
   private readonly socketPath: string;
   private readonly bundleId?: string;
   private readonly timeoutMs: number;
+  private readonly targetAttachWaitMs: number;
   private readonly connectSocket: (path: string) => Socket;
 
   private readonly connectionId = randomUUID().toUpperCase();
@@ -226,8 +470,12 @@ export class AppleWebInspectorClient {
   private readBuffer: Buffer = Buffer.alloc(0);
   private connected = false;
   private nextRpcId = 1;
-  private pages: WebInspectorListingPage[] = [];
+  private pagesByAppId = new Map<string, WebInspectorListingPage[]>();
+  private appIdByBundleId = new Map<string, string>();
+  private bundleIdByAppId = new Map<string, string>();
   private activePage: WebInspectorListingPage | null = null;
+  private activeTargetId: string | null = null;
+  private outerToInnerRpc = new Map<number, number>();
   private pendingRpc = new Map<
     number,
     {
@@ -237,16 +485,55 @@ export class AppleWebInspectorClient {
     }
   >();
   private listingWaiters: Array<(pages: WebInspectorListingPage[]) => void> = [];
+  private targetWaiters: Array<(targetId: string) => void> = [];
 
   constructor(options: AppleWebInspectorClientOptions) {
     this.socketPath = options.socketPath;
     this.bundleId = options.bundleId;
     this.timeoutMs = options.timeoutMs ?? 8000;
+    this.targetAttachWaitMs = options.targetAttachWaitMs ?? 120;
     this.connectSocket = options.connectSocket ?? ((p) => createConnection(p));
   }
 
   isConnected(): boolean {
     return this.connected && this.socket !== null && !this.socket.destroyed;
+  }
+
+  /** Diagnostics snapshot for actionable error messages on simulators. */
+  getDiagnostics(): { socketPath: string; pages: WebInspectorListingPage[] } {
+    return {
+      socketPath: this.socketPath,
+      pages: this.getAllKnownPages(),
+    };
+  }
+
+  private getAllKnownPages(): WebInspectorListingPage[] {
+    const all: WebInspectorListingPage[] = [];
+    for (const list of this.pagesByAppId.values()) {
+      all.push(...list);
+    }
+    return all;
+  }
+
+  private resolveTargetAppId(): string | undefined {
+    if (!this.bundleId) return undefined;
+    return this.appIdByBundleId.get(this.bundleId) ?? this.bundleId;
+  }
+
+  private getMatchingPages(): WebInspectorListingPage[] {
+    if (!this.bundleId) {
+      return this.getAllKnownPages();
+    }
+    const mapped = this.appIdByBundleId.get(this.bundleId);
+    if (mapped) {
+      return this.pagesByAppId.get(mapped) ?? [];
+    }
+    // Legacy protocol where appId IS the bundleId
+    const direct = this.pagesByAppId.get(this.bundleId);
+    if (direct && direct.length > 0) {
+      return direct;
+    }
+    return [];
   }
 
   async connect(): Promise<void> {
@@ -288,7 +575,7 @@ export class AppleWebInspectorClient {
 
       sock.on("data", (chunk: Buffer) => {
         this.readBuffer = Buffer.concat([this.readBuffer, chunk]);
-        const { frames, remaining } = decodeWebInspectorFrames(this.readBuffer);
+        const { frames, remaining } = decodeWebInspectorRawFrames(this.readBuffer);
         this.readBuffer = remaining;
         for (const frame of frames) {
           this.handleFrame(frame);
@@ -297,54 +584,190 @@ export class AppleWebInspectorClient {
 
       sock.on("close", () => {
         this.connected = false;
-        for (const [, p] of this.pendingRpc) {
-          clearTimeout(p.timer);
-          p.reject(new Error("Apple webinspectord socket closed"));
-        }
-        this.pendingRpc.clear();
+        this.activePage = null;
+        this.activeTargetId = null;
+        this.rejectAllPending(new Error("Apple webinspectord socket closed"));
       });
     });
   }
 
-  private handleFrame(xml: string): void {
-    const parsed = parseWebInspectorXmlFrame(xml);
-    if (parsed.pages && parsed.pages.length > 0) {
-      this.pages = parsed.pages;
-      while (this.listingWaiters.length > 0) {
-        this.listingWaiters.shift()!(this.pages);
+  private rejectAllPending(error: Error): void {
+    for (const [, p] of this.pendingRpc) {
+      clearTimeout(p.timer);
+      p.reject(error);
+    }
+    this.pendingRpc.clear();
+    this.outerToInnerRpc.clear();
+  }
+
+  private resolvePendingRpc(msg: Record<string, any>): void {
+    const id = msg["id"];
+    if (typeof id !== "number") return;
+    const entry = this.pendingRpc.get(id);
+    if (!entry) {
+      // Check if an outer Target.sendMessageToTarget call itself failed
+      const innerId = this.outerToInnerRpc.get(id);
+      if (innerId !== undefined) {
+        this.outerToInnerRpc.delete(id);
+        if (msg["error"]) {
+          const innerEntry = this.pendingRpc.get(innerId);
+          if (innerEntry) {
+            this.pendingRpc.delete(innerId);
+            clearTimeout(innerEntry.timer);
+            innerEntry.reject(new Error(msg["error"].message ?? JSON.stringify(msg["error"])));
+          }
+        }
+      }
+      return;
+    }
+    this.pendingRpc.delete(id);
+    clearTimeout(entry.timer);
+    if (msg["error"]) {
+      entry.reject(new Error(msg["error"].message ?? JSON.stringify(msg["error"])));
+    } else {
+      entry.resolve(msg["result"]);
+    }
+  }
+
+  private handleFrame(raw: Buffer): void {
+    let parsed: ParsedWebInspectorFrame;
+    try {
+      parsed = parseWebInspectorFrame(raw);
+    } catch {
+      return;
+    }
+
+    // Track PID:<n> <-> bundleId mappings
+    if (parsed.connectedApps && parsed.connectedApps.length > 0) {
+      for (const app of parsed.connectedApps) {
+        if (app.bundleId) {
+          this.appIdByBundleId.set(app.bundleId, app.appId);
+          this.bundleIdByAppId.set(app.appId, app.bundleId);
+          // If this is our target app and someone is waiting for its listing, request it now
+          if (
+            this.bundleId &&
+            app.bundleId === this.bundleId &&
+            this.listingWaiters.length > 0 &&
+            this.isConnected()
+          ) {
+            this.socket!.write(
+              encodeWebInspectorPacket("_rpc_forwardGetListing:", {
+                WIRConnectionIdentifierKey: this.connectionId,
+                WIRApplicationIdentifierKey: app.appId,
+              }),
+            );
+          }
+        }
+      }
+      return;
+    }
+
+    // Handle app termination / disconnect without closing the webinspectord socket
+    if (parsed.selector === "_rpc_applicationDisconnected:" && parsed.appId) {
+      const disconnectedAppId = parsed.appId;
+      const prevBundle = this.bundleIdByAppId.get(disconnectedAppId);
+      if (prevBundle && this.appIdByBundleId.get(prevBundle) === disconnectedAppId) {
+        this.appIdByBundleId.delete(prevBundle);
+      }
+      this.bundleIdByAppId.delete(disconnectedAppId);
+      this.pagesByAppId.delete(disconnectedAppId);
+      if (this.activePage?.appId === disconnectedAppId) {
+        this.activePage = null;
+        this.activeTargetId = null;
+        this.rejectAllPending(
+          new Error(`WebInspector application ${disconnectedAppId} disconnected`),
+        );
+      }
+      return;
+    }
+
+    if (parsed.selector === "_rpc_applicationSentListing:" && parsed.appId && parsed.pages) {
+      // Ignore stale listing for an app we know is not our target bundleId
+      const appBundle = this.bundleIdByAppId.get(parsed.appId);
+      const isTargetApp =
+        !this.bundleId ||
+        parsed.appId === this.bundleId ||
+        appBundle === this.bundleId ||
+        this.appIdByBundleId.get(this.bundleId) === parsed.appId;
+
+      if (parsed.pages.length === 0) {
+        this.pagesByAppId.delete(parsed.appId);
+      } else {
+        this.pagesByAppId.set(parsed.appId, parsed.pages);
+      }
+
+      if (isTargetApp && parsed.pages.length > 0) {
+        const matching = this.getMatchingPages();
+        if (matching.length > 0) {
+          while (this.listingWaiters.length > 0) {
+            this.listingWaiters.shift()!(matching);
+          }
+        }
       }
       return;
     }
 
     const msg = parsed.messageDataJson;
-    if (msg && typeof msg["id"] === "number") {
-      const entry = this.pendingRpc.get(msg["id"]);
-      if (!entry) return;
-      this.pendingRpc.delete(msg["id"]);
-      clearTimeout(entry.timer);
-      if (msg["error"]) {
-        entry.reject(new Error(msg["error"].message ?? JSON.stringify(msg["error"])));
-      } else {
-        entry.resolve(msg["result"]);
+    if (!msg) return;
+
+    // Modern WebKit Target model events
+    if (msg["method"] === "Target.targetCreated") {
+      const info = msg["params"]?.["targetInfo"] as
+        | { targetId?: string; type?: string }
+        | undefined;
+      if (info?.targetId) {
+        const isPage = info.type === "page" || info.type === "web-page" || !info.type;
+        if (!this.activeTargetId || isPage) {
+          this.activeTargetId = info.targetId;
+          while (this.targetWaiters.length > 0) {
+            this.targetWaiters.shift()!(info.targetId);
+          }
+        }
       }
+      return;
     }
+
+    if (msg["method"] === "Target.targetDestroyed") {
+      const destroyedId = msg["params"]?.["targetId"];
+      if (typeof destroyedId === "string" && destroyedId === this.activeTargetId) {
+        this.activeTargetId = null;
+      }
+      return;
+    }
+
+    if (msg["method"] === "Target.dispatchMessageFromTarget") {
+      const rawInner = msg["params"]?.["message"];
+      if (typeof rawInner === "string") {
+        try {
+          const inner = JSON.parse(rawInner) as Record<string, any>;
+          this.resolvePendingRpc(inner);
+        } catch {
+          // ignore malformed inner JSON
+        }
+      }
+      return;
+    }
+
+    this.resolvePendingRpc(msg);
   }
 
   async listPages(): Promise<WebInspectorListingPage[]> {
     if (!this.isConnected()) await this.connect();
-    if (this.pages.length > 0) return this.pages;
+    const existing = this.getMatchingPages();
+    if (existing.length > 0) return existing;
 
-    if (this.bundleId) {
+    const targetAppId = this.resolveTargetAppId();
+    if (targetAppId) {
       this.socket!.write(
         encodeWebInspectorPacket("_rpc_forwardGetListing:", {
           WIRConnectionIdentifierKey: this.connectionId,
-          WIRApplicationIdentifierKey: this.bundleId,
+          WIRApplicationIdentifierKey: targetAppId,
         }),
       );
     }
 
     return new Promise<WebInspectorListingPage[]>((resolve) => {
-      const timer = setTimeout(() => resolve(this.pages), 1500);
+      const timer = setTimeout(() => resolve(this.getMatchingPages()), 1500);
       this.listingWaiters.push((pages) => {
         clearTimeout(timer);
         resolve(pages);
@@ -357,11 +780,17 @@ export class AppleWebInspectorClient {
     const pages = await this.listPages();
     const chosen = pages.find((p) => p.url && p.url !== "about:blank") ?? pages[0];
     if (!chosen) {
+      const seen = this.getAllKnownPages();
+      const seenSummary =
+        seen.length > 0
+          ? ` (seen pages: ${seen.map((p) => `${p.appId}#${p.pageId} ${p.url ?? ""}`).join(", ")})`
+          : " (no inspectable pages seen)";
       throw new Error(
-        `No inspectable WKWebView pages reported by webinspectord (${this.socketPath})`,
+        `No inspectable WKWebView pages reported by webinspectord (${this.socketPath})${seenSummary}`,
       );
     }
     this.activePage = chosen;
+    this.activeTargetId = null;
     this.socket!.write(
       encodeWebInspectorPacket("_rpc_forwardSocketSetup:", {
         WIRConnectionIdentifierKey: this.connectionId,
@@ -371,6 +800,25 @@ export class AppleWebInspectorClient {
         WIRAutomaticallyPause: false,
       }),
     );
+
+    // Give modern WebKit a brief window to deliver `Target.targetCreated` after
+    // socket setup. Resolves immediately once received; legacy WebKit / mocks
+    // that never send `Target.targetCreated` fall through after `targetAttachWaitMs`.
+    if (!this.activeTargetId && this.targetAttachWaitMs > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          const idx = this.targetWaiters.indexOf(onTarget);
+          if (idx >= 0) this.targetWaiters.splice(idx, 1);
+          resolve();
+        }, this.targetAttachWaitMs);
+        const onTarget = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        this.targetWaiters.push(onTarget);
+      });
+    }
+
     return chosen;
   }
 
@@ -379,16 +827,31 @@ export class AppleWebInspectorClient {
     params: Record<string, unknown> = {},
   ): Promise<T> {
     const page = await this.ensurePageAttached();
-    const id = this.nextRpcId++;
-    const payload = Buffer.from(JSON.stringify({ id, method, params }), "utf-8");
+    const innerId = this.nextRpcId++;
+    let wirePayload: Record<string, unknown>;
+    if (this.activeTargetId) {
+      const outerId = this.nextRpcId++;
+      this.outerToInnerRpc.set(outerId, innerId);
+      wirePayload = {
+        id: outerId,
+        method: "Target.sendMessageToTarget",
+        params: {
+          targetId: this.activeTargetId,
+          message: JSON.stringify({ id: innerId, method, params }),
+        },
+      };
+    } else {
+      wirePayload = { id: innerId, method, params };
+    }
+    const payload = Buffer.from(JSON.stringify(wirePayload), "utf-8");
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pendingRpc.delete(id);
+        this.pendingRpc.delete(innerId);
         reject(new Error(`webinspectord command "${method}" timed out after ${this.timeoutMs}ms`));
       }, this.timeoutMs);
 
-      this.pendingRpc.set(id, { resolve, reject, timer });
+      this.pendingRpc.set(innerId, { resolve, reject, timer });
       this.socket!.write(
         encodeWebInspectorPacket("_rpc_forwardSocketData:", {
           WIRConnectionIdentifierKey: this.connectionId,
@@ -401,9 +864,35 @@ export class AppleWebInspectorClient {
     });
   }
 
+  /**
+   * Detach from the current WKWebView page without closing the `webinspectord`
+   * Unix socket. Keeping the socket alive across app relaunches prevents
+   * `webinspectord` from idling out and stalling the next reconnect.
+   */
+  detachPage(): void {
+    const prevAppId = this.activePage?.appId;
+    this.activePage = null;
+    this.activeTargetId = null;
+    if (prevAppId) {
+      this.pagesByAppId.delete(prevAppId);
+    }
+    if (this.bundleId) {
+      const mapped = this.appIdByBundleId.get(this.bundleId);
+      if (mapped) {
+        this.pagesByAppId.delete(mapped);
+      }
+      this.pagesByAppId.delete(this.bundleId);
+    }
+    this.rejectAllPending(new Error("WebInspector page detached"));
+  }
+
   async disconnect(): Promise<void> {
     this.connected = false;
     this.activePage = null;
+    this.activeTargetId = null;
+    this.pagesByAppId.clear();
+    this.appIdByBundleId.clear();
+    this.bundleIdByAppId.clear();
     if (this.socket) {
       this.socket.destroy();
       this.socket = null;

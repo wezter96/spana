@@ -382,6 +382,22 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
     // Step 3: Query the native accessibility tree (handles system sheets,
     // SFSafariViewController, ASWebAuthenticationSession, Chrome Custom Tabs,
     // permission dialogs, and native chrome).
+    // Fast path: let native drivers (e.g. WDA predicate find with inline
+    // attributes) resolve simple systemUI selectors in 1 round trip without
+    // dumping the entire /source XML tree.
+    if (!isRelativeSelector(selector) && driver.findNativeElement) {
+      const fastMatch = yield* driver.findNativeElement(selector);
+      if (fastMatch !== undefined) {
+        if (fastMatch === null) {
+          return undefined;
+        }
+        return {
+          element: fastMatch,
+          channel: "native" as const,
+        };
+      }
+    }
+
     const nativeRoot = yield* getNativeHierarchy(driver, parse, cache);
     const nativeEl = forAction
       ? findActionElementExtended(nativeRoot, selector)
