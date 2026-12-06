@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.38.1
+
+Follow-up fixes from the `0.38.0` field report (iOS 27 Simulator, Android 16 Emulator, and HarmonyOS):
+
+- **Faster iOS `fill()` after direct HID taps:** removed the unconditional 80 ms initial sleep in
+  `waitForFocusAfterHidTap()`; `GET /element/active` is now polled immediately (0 ms delay) with a
+  tight 25 ms retry interval, eliminating the ~130 ms per-`fill()` overhead while keeping HID tap +
+  WDA typing race-free.
+- **HarmonyOS app lifecycle methods:** implemented `app.background()` (`uitest uiInput keyEvent Home`
+  - optional foreground restore), `app.activate()` (`aa start -a <ability> -b <bundle>`), and
+    `app.state()` (`aa dump -a` → `"foreground" | "background" | "not_running"`) on the HarmonyOS
+    driver. Also fixed `app.background()` / `app.activate()` / `app.state()` unsupported-driver error
+    messages to report `"not supported on <platform> with the current driver"` instead of
+    `"only supported on the web platform"`.
+- **HarmonyOS `appPath` install (`bm install -p`):** `hdcInstall()` now pushes the `.hap` to
+  `/data/local/tmp/spana_app.hap`, installs via `bm install -p /data/local/tmp/spana_app.hap`, cleans
+  up the temp file, and surfaces install errors instead of silently continuing against a stale build.
+- **`spana doctor --platform harmonyos`:** reports which target is selected by default when multiple
+  `hdc` targets are connected, and probes `http://127.0.0.1:<localPort>/json/version` via temporary
+  `hdc fport` when `webDebuggingPort` is configured.
+
 ## 0.38.0
 
 First-class **HarmonyOS** driver (`--platform harmonyos`) built on `hdc`, ArkWeb plain CDP over

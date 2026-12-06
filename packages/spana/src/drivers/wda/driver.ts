@@ -354,14 +354,11 @@ export function createWDADriver(
         return client.getActiveElement();
       }
       lastHidTapAt = 0;
-      const deadline = Date.now() + 450;
-      // Allow at least 80 ms after HID touch-up for UIKit focus & keyboard transition to begin
-      if (elapsed < 80) {
-        await sleep(80 - elapsed);
-      }
+      // Tight first check (0 ms initial sleep): return immediately if UIKit already focused the field.
       let activeId = await client.getActiveElement();
+      const deadline = Date.now() + 400;
       while (!activeId && Date.now() < deadline) {
-        await sleep(40);
+        await sleep(25);
         activeId = await client.getActiveElement();
       }
       return activeId;

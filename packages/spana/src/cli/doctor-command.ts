@@ -549,8 +549,10 @@ export async function collectDoctorReport(
         });
       }
     } else if (platform === "harmonyos") {
-      const { findHDC, listHarmonyTargets } = await import("../device/harmony.js");
+      const { findHDC, hdcFport, hdcFportRemove, listHarmonyTargets } =
+        await import("../device/harmony.js");
       const hdcPath = findHDC();
+      let targets: string[] = [];
       checks.push({
         name: "harmonyos-hdc",
         status: hdcPath ? "ok" : "fail",
@@ -562,14 +564,17 @@ export async function collectDoctorReport(
       if (!hdcPath) {
         allGood = false;
       } else {
-        const targets = listHarmonyTargets();
+        targets = listHarmonyTargets();
+        const activeTarget = loadedConfig.apps?.harmonyos?.hdcTarget ?? targets[0];
         checks.push({
           name: "harmonyos-targets",
           status: targets.length > 0 ? "ok" : "warn",
           message:
-            targets.length > 0
-              ? `${targets.length} HarmonyOS target(s) connected: ${targets.join(", ")}`
-              : "No HarmonyOS emulator or phone connected (`hdc list targets` is empty)",
+            targets.length > 1
+              ? `${targets.length} HarmonyOS targets connected (${targets.join(", ")}); default active target: ${activeTarget}`
+              : targets.length === 1
+                ? `1 HarmonyOS target connected: ${targets[0]}`
+                : "No HarmonyOS emulator or phone connected (`hdc list targets` is empty)",
           fix:
             targets.length > 0
               ? undefined
@@ -579,16 +584,50 @@ export async function collectDoctorReport(
 
       const harmonyCfg = loadedConfig.apps?.harmonyos;
       const devToolsPort = harmonyCfg?.webDebuggingPort ?? harmonyCfg?.cdpPort;
-      checks.push({
-        name: "harmonyos-arkweb-devtools",
-        status: devToolsPort ? "ok" : "warn",
-        message: devToolsPort
-          ? `ArkWeb CDP DevTools port configured: ${devToolsPort} (forwarded via \`hdc fport\`)`
-          : "No `apps.harmonyos.webDebuggingPort` configured (DOM queries will use native `uitest` or `spana-bridge`)",
-        fix: devToolsPort
-          ? undefined
-          : "Set `apps.harmonyos.webDebuggingPort` to match your ArkWeb debug port for direct CDP DOM access.",
-      });
+      const activeTarget = harmonyCfg?.hdcTarget ?? targets[0];
+      if (devToolsPort && activeTarget) {
+        let probeOk = false;
+        let browserVersion = "";
+        const { allocatePort, releasePort } = await import("../core/port-allocator.js");
+        const localProbePort = allocatePort(9350);
+        try {
+          hdcFport(activeTarget, localProbePort, devToolsPort);
+          const res = await fetch(`http://127.0.0.1:${localProbePort}/json/version`, {
+            signal: AbortSignal.timeout(2000),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { Browser?: string };
+            probeOk = true;
+            browserVersion = data.Browser ? ` (${data.Browser})` : "";
+          }
+        } catch {
+          // DevTools not listening yet
+        } finally {
+          hdcFportRemove(activeTarget, localProbePort, devToolsPort);
+          releasePort(localProbePort);
+        }
+        checks.push({
+          name: "harmonyos-arkweb-devtools",
+          status: probeOk ? "ok" : "warn",
+          message: probeOk
+            ? `ArkWeb CDP DevTools port ${devToolsPort} answered /json/version${browserVersion}`
+            : `ArkWeb CDP DevTools port ${devToolsPort} configured, but /json/version did not answer on ${activeTarget} (launch the debug app first)`,
+          fix: probeOk
+            ? undefined
+            : "Launch your HarmonyOS debug build with ArkWeb debugging enabled on `webDebuggingPort`.",
+        });
+      } else {
+        checks.push({
+          name: "harmonyos-arkweb-devtools",
+          status: devToolsPort ? "ok" : "warn",
+          message: devToolsPort
+            ? `ArkWeb CDP DevTools port configured: ${devToolsPort} (forwarded via \`hdc fport\`)`
+            : "No `apps.harmonyos.webDebuggingPort` configured (DOM queries will use native `uitest` or `spana-bridge`)",
+          fix: devToolsPort
+            ? undefined
+            : "Set `apps.harmonyos.webDebuggingPort` to match your ArkWeb debug port for direct CDP DOM access.",
+        });
+      }
       if (harmonyCfg?.appPath) {
         checks.push({
           name: "harmonyos-signing",

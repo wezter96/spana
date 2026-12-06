@@ -1772,19 +1772,28 @@ export function createPromiseApp<T extends string = string, R extends string = s
     background: (durationSec) =>
       runStep(
         "background",
-        () => run(optionalMethod("backgroundApp", driver.backgroundApp)(durationSec)),
+        () =>
+          driver.backgroundApp
+            ? run(driver.backgroundApp(durationSec))
+            : unsupportedNetworkFeature("backgroundApp"),
         { captureScreenshot: false },
       ),
     activate: (bundleId) =>
       runStep(
         "activate",
-        () => run(optionalMethod("activateApp", driver.activateApp)(bundleId ?? appId)),
+        () =>
+          driver.activateApp
+            ? run(driver.activateApp(bundleId ?? appId))
+            : unsupportedNetworkFeature("activateApp"),
         { captureScreenshot: true },
       ),
     state: (bundleId) =>
       runStep(
         "state",
-        () => run(optionalMethod("getAppState", driver.getAppState)(bundleId ?? appId)),
+        () =>
+          driver.getAppState
+            ? run(driver.getAppState(bundleId ?? appId))
+            : unsupportedNetworkFeature("getAppState"),
         { captureScreenshot: false },
       ),
     acceptSystemAlert: () =>

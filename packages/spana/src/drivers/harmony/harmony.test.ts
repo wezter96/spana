@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { Effect } from "effect";
 import { parseHdcTargets } from "../../device/harmony.js";
-import { createHarmonyDriver, parseHarmonyBounds, parseHarmonyLayout } from "./index.js";
+import {
+  createHarmonyDriver,
+  parseHarmonyAppState,
+  parseHarmonyBounds,
+  parseHarmonyLayout,
+} from "./index.js";
 
 const SAMPLE_LAYOUT = JSON.stringify({
   attributes: {
@@ -140,5 +145,54 @@ describe("HarmonyOS hdc & uitest layout", () => {
     ]);
     // acceptSystemAlert clicked center of "Allow" ([600,1500][1000,1600] -> 800, 1550)
     expect(recorded).toContainEqual(["shell", "uitest uiInput click 800 1550"]);
+  });
+
+  test("parseHarmonyAppState and lifecycle methods (backgroundApp, activateApp, getAppState)", async () => {
+    const fgDump = `Mission ID #12
+  AbilityRecord ID #34
+    bundle name [com.example.harmony]
+    main name [EntryAbility]
+    state #FOREGROUND
+`;
+    const bgDump = `Mission ID #12
+  AbilityRecord ID #34
+    bundle name [com.example.harmony]
+    main name [EntryAbility]
+    state #BACKGROUND
+`;
+    expect(parseHarmonyAppState(fgDump, "com.example.harmony")).toBe("foreground");
+    expect(parseHarmonyAppState(bgDump, "com.example.harmony")).toBe("background");
+    expect(parseHarmonyAppState(bgDump, "com.other.app")).toBe("not_running");
+
+    const recorded: string[][] = [];
+    let currentDump = fgDump;
+    const runner = async (args: string[]): Promise<string> => {
+      recorded.push(args);
+      if (args[0] === "shell" && args[1] === "aa dump -a") {
+        return currentDump;
+      }
+      return "";
+    };
+
+    const driver = await Effect.runPromise(
+      createHarmonyDriver("127.0.0.1:5555", "com.example.harmony", {
+        abilityName: "EntryAbility",
+        runner,
+      }),
+    );
+
+    expect(await Effect.runPromise(driver.getAppState!())).toBe("foreground");
+
+    await Effect.runPromise(driver.backgroundApp!());
+    expect(recorded).toContainEqual(["shell", "uitest uiInput keyEvent Home"]);
+
+    currentDump = bgDump;
+    expect(await Effect.runPromise(driver.getAppState!())).toBe("background");
+
+    await Effect.runPromise(driver.activateApp!());
+    expect(recorded).toContainEqual(["shell", "aa start -a EntryAbility -b com.example.harmony"]);
+
+    currentDump = "";
+    expect(await Effect.runPromise(driver.getAppState!())).toBe("not_running");
   });
 });

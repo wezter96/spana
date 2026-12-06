@@ -1980,13 +1980,7 @@ export async function buildLocalHarmonyRuntime(
   }
 
   if (harmonyCfg?.appPath) {
-    try {
-      hdcInstall(target, resolveFromConfig(harmonyCfg.appPath));
-    } catch (e) {
-      console.log(
-        `Warning: HarmonyOS HAP install failed on ${target}: ${e instanceof Error ? e.message : e}`,
-      );
-    }
+    hdcInstall(target, resolveFromConfig(harmonyCfg.appPath));
   }
 
   const bridge = await maybeStartBridge(harmonyCfg?.bridge, config.execution?.bridge);

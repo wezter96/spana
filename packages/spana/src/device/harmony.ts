@@ -84,13 +84,23 @@ export function hdcShell(target: string, command: string, timeoutMs = 15_000): s
   });
 }
 
-/** Install a signed `.hap` package on a HarmonyOS target (`hdc -t <target> install <hapPath>`). */
+/** Install a signed `.hap` package on a HarmonyOS target (`hdc file send` + `bm install -p`). */
 export function hdcInstall(target: string, hapPath: string): void {
   const hdc = requireHdc();
-  execFileSync(hdc, ["-t", target, "install", hapPath], {
+  const remoteHap = "/data/local/tmp/spana_app.hap";
+  execFileSync(hdc, ["-t", target, "file", "send", hapPath, remoteHap], {
     stdio: "inherit",
-    timeout: 120_000,
+    timeout: 60_000,
   });
+  try {
+    hdcShell(target, `bm install -p ${remoteHap}`, 120_000);
+  } finally {
+    try {
+      hdcShell(target, `rm -f ${remoteHap}`, 5000);
+    } catch {
+      // Best-effort cleanup
+    }
+  }
 }
 
 /** Launch a HarmonyOS ability (`aa start -a <ability> -b <bundle>`), with optional deep-link URL. */

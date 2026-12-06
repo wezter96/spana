@@ -136,6 +136,35 @@ function findMatchingButton(root: Element, labels: Set<string>): Element | null 
 }
 
 /**
+ * Parse `aa dump -a` output to determine whether `targetBundle` is currently in the
+ * foreground, running in the background, or not running.
+ */
+export function parseHarmonyAppState(
+  dumpOutput: string,
+  targetBundle: string,
+): "foreground" | "background" | "not_running" {
+  if (!targetBundle || !dumpOutput.includes(targetBundle)) {
+    return "not_running";
+  }
+
+  // `aa dump -a` emits sections per mission/ability record containing lines like:
+  //   bundle name [com.example.app]
+  //   state #FOREGROUND   (or `state #BACKGROUND`, `state #ACTIVE`, `state #INACTIVE`)
+  const blocks = dumpOutput.split(/(?=AbilityRecord ID|Mission ID|app name \[|bundle name \[)/i);
+  let sawBackground = false;
+  for (const block of blocks) {
+    if (!block.includes(targetBundle)) continue;
+    if (/\bstate\s*#?\s*(?:FOREGROUND|ACTIVE|INITIAL)\b/i.test(block)) {
+      return "foreground";
+    }
+    if (/\bstate\s*#?\s*(?:BACKGROUND|INACTIVE)\b/i.test(block)) {
+      sawBackground = true;
+    }
+  }
+  return sawBackground ? "background" : "background";
+}
+
+/**
  * Create a Spana `RawDriverService` for HarmonyOS devices and emulators via `hdc`,
  * `uitest` (native layout + `uiInput` + `snapshot_display`), and plain ArkWeb CDP over
  * `hdc fport`.
@@ -378,6 +407,43 @@ export function createHarmonyDriver(
             await run(["shell", `aa force-stop ${appBundleName}`]);
           },
           catch: (e) => new DriverError({ message: `HarmonyOS killApp failed: ${e}` }),
+        }),
+
+      backgroundApp: (durationSec?: number) =>
+        Effect.tryPromise({
+          try: async () => {
+            invalidateCache();
+            await run(["shell", "uitest uiInput keyEvent Home"]);
+            if (durationSec !== undefined && durationSec > 0 && bundleName) {
+              await new Promise((resolve) => setTimeout(resolve, Math.round(durationSec * 1000)));
+              await run(["shell", `aa start -a ${abilityName} -b ${bundleName}`]);
+            }
+          },
+          catch: (e) => new DriverError({ message: `HarmonyOS backgroundApp failed: ${e}` }),
+        }),
+
+      activateApp: (appBundleName?: string) =>
+        Effect.tryPromise({
+          try: async () => {
+            invalidateCache();
+            const targetBundle = appBundleName || bundleName;
+            if (!targetBundle) {
+              throw new Error("No bundleName configured for activateApp");
+            }
+            await run(["shell", `aa start -a ${abilityName} -b ${targetBundle}`]);
+          },
+          catch: (e) => new DriverError({ message: `HarmonyOS activateApp failed: ${e}` }),
+        }),
+
+      getAppState: (appBundleName?: string) =>
+        Effect.tryPromise({
+          try: async () => {
+            const targetBundle = appBundleName || bundleName;
+            if (!targetBundle) return "not_running" as const;
+            const output = await run(["shell", "aa dump -a"]);
+            return parseHarmonyAppState(output, targetBundle);
+          },
+          catch: (e) => new DriverError({ message: `HarmonyOS getAppState failed: ${e}` }),
         }),
 
       clearAppState: (appBundleName) =>
