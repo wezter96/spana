@@ -184,16 +184,16 @@ export class AndroidAgentClient {
     return Array.isArray(res) ? res : [];
   }
 
-  async tap(x: number, y: number): Promise<void> {
-    await this.call("tap", { x, y });
+  async tap(x: number, y: number, sync = false): Promise<void> {
+    await this.call("tap", { x, y, sync });
   }
 
-  async doubleTap(x: number, y: number): Promise<void> {
-    await this.call("doubleTap", { x, y });
+  async doubleTap(x: number, y: number, sync = false): Promise<void> {
+    await this.call("doubleTap", { x, y, sync });
   }
 
-  async longPress(x: number, y: number, duration: number): Promise<void> {
-    await this.call("longPress", { x, y, duration });
+  async longPress(x: number, y: number, duration: number, sync = false): Promise<void> {
+    await this.call("longPress", { x, y, duration, sync });
   }
 
   async swipe(
@@ -202,8 +202,9 @@ export class AndroidAgentClient {
     endX: number,
     endY: number,
     duration: number,
+    sync = false,
   ): Promise<void> {
-    await this.call("swipe", { startX, startY, endX, endY, duration });
+    await this.call("swipe", { startX, startY, endX, endY, duration, sync });
   }
 
   async multiTouch(sequences: TouchSequence[]): Promise<void> {
@@ -222,8 +223,11 @@ export class AndroidAgentClient {
     await this.call("pressKeyCode", { keyCode });
   }
 
-  async getScreenshot(): Promise<Uint8Array> {
-    const base64 = await this.call<string>("screenshot");
+  async getScreenshot(opts?: { format?: "png" | "jpeg"; quality?: number }): Promise<Uint8Array> {
+    const base64 = await this.call<string>("screenshot", {
+      format: opts?.format ?? "png",
+      quality: opts?.quality ?? 80,
+    });
     return new Uint8Array(Buffer.from(base64, "base64"));
   }
 

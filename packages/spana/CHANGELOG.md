@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.34.2
+
+Further Android lean-agent speedups (verified live on Android emulator), configurable input sync and
+screenshot format, and multi-client socket handling.
+
+### Lean Android Agent
+
+- **Async input injection by default (`apps.android.syncInput`, default `false`):** `tap`,
+  `doubleTap`, `longPress`, and `swipe` now pass `sync = false` on `ACTION_UP` so gestures avoid
+  Android's ~1 s synchronous input-dispatcher wait (250 ms swipe dropped from ~1,366 ms to ~303 ms;
+  tap ~56 ms). Set `apps.android.syncInput: true` if a device needs synchronous input waits.
+- **Configurable screenshot format (`apps.android.screenshotFormat: "png" | "jpeg"`,
+  `screenshotQuality: 10–100`):** defaults to lossless `"png"`; opt into `"jpeg"` (default quality
+  `80`) for ~6× faster screenshot encoding (~70 ms vs ~410 ms) and ~2× smaller payloads.
+- **Warm daemon reuse for `android-agent`:** `execution.warmDaemons.enabled: true` now reuses a
+  healthy warm `SpanaAgent` over TCP `ping`, cutting startup from ~360–1,040 ms to ~6 ms.
+- **Concurrent client connections in `SpanaAgent.java`:** each accepted TCP client now runs on its
+  own daemon thread with synchronized `UiAutomation` access so health probes never block an active
+  session.
+
 ## 0.34.1
 
 Fixes five native iOS & Android regressions reported on `0.34.0`, plus accurate driver naming in

@@ -34,6 +34,15 @@ export interface AndroidAgentDriverOptions {
   enableWebViewCdp?: boolean;
   /** Reuse live WebView via fast storage clear + reload on `launchApp({ clearState: true })`. Default: true. */
   fastWebViewReset?: boolean;
+  /**
+   * Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP`.
+   * Default: `false` (async — ~3–5× faster swipes/taps). Set `true` if a device drops rapid input.
+   */
+  syncInput?: boolean;
+  /** Screenshot encoding format: `"png"` (default, lossless) or `"jpeg"` (~4× faster encoding). */
+  screenshotFormat?: "png" | "jpeg";
+  /** JPEG quality (10–100) when `screenshotFormat: "jpeg"`. Default: 80. */
+  screenshotQuality?: number;
 }
 
 const ANDROID_SYSTEM_UI_CLASSES: Record<SystemUIElementType, string[]> = {
@@ -188,25 +197,25 @@ export function createAndroidAgentDriver(
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
-          try: () => client.tap(x, y),
+          try: () => client.tap(x, y, driverOptions?.syncInput ?? false),
           catch: (e) => new DriverError({ message: `Tap failed: ${e}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         Effect.tryPromise({
-          try: () => client.doubleTap(x, y),
+          try: () => client.doubleTap(x, y, driverOptions?.syncInput ?? false),
           catch: (e) => new DriverError({ message: `Double tap failed: ${e}` }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
         Effect.tryPromise({
-          try: () => client.longPress(x, y, duration),
+          try: () => client.longPress(x, y, duration, driverOptions?.syncInput ?? false),
           catch: (e) => new DriverError({ message: `Long press failed: ${e}` }),
         }),
 
       swipe: (sx, sy, ex, ey, dur) =>
         Effect.tryPromise({
-          try: () => client.swipe(sx, sy, ex, ey, dur),
+          try: () => client.swipe(sx, sy, ex, ey, dur, driverOptions?.syncInput ?? false),
           catch: (e) => new DriverError({ message: `Swipe failed: ${e}` }),
         }),
 
@@ -302,7 +311,11 @@ export function createAndroidAgentDriver(
 
       takeScreenshot: () =>
         Effect.tryPromise({
-          try: () => client.getScreenshot(),
+          try: () =>
+            client.getScreenshot({
+              format: driverOptions?.screenshotFormat ?? "png",
+              quality: driverOptions?.screenshotQuality ?? 80,
+            }),
           catch: (e) => new DriverError({ message: `Screenshot failed: ${e}` }),
         }),
 

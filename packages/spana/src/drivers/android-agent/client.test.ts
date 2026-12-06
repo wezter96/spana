@@ -124,9 +124,23 @@ describe("Spana lean Android agent", () => {
     expect(validateConfig({ apps: { android: { engine: "auto" } } }).apps?.android?.engine).toBe(
       "auto",
     );
-    expect(validateConfig({ apps: { android: { engine: "agent" } } }).apps?.android?.engine).toBe(
-      "agent",
-    );
+    expect(
+      validateConfig({
+        apps: {
+          android: {
+            engine: "agent",
+            syncInput: true,
+            screenshotFormat: "jpeg",
+            screenshotQuality: 75,
+          },
+        },
+      }).apps?.android,
+    ).toEqual({
+      engine: "agent",
+      syncInput: true,
+      screenshotFormat: "jpeg",
+      screenshotQuality: 75,
+    });
     expect(
       validateConfig({ apps: { android: { engine: "uiautomator2" } } }).apps?.android?.engine,
     ).toBe("uiautomator2");
@@ -149,7 +163,15 @@ describe("Spana lean Android agent", () => {
       expect(errMsg).toMatch(/simulated agent failure/);
 
       expect(receivedCalls.map((c) => c.method)).toContain("replaceFocusedText");
-      expect(receivedCalls.find((c) => c.method === "tap")?.params).toEqual({ x: 100, y: 200 });
+      expect(receivedCalls.find((c) => c.method === "tap")?.params).toEqual({
+        x: 100,
+        y: 200,
+        sync: false,
+      });
+      expect(receivedCalls.find((c) => c.method === "screenshot")?.params).toEqual({
+        format: "png",
+        quality: 80,
+      });
     } finally {
       client.close();
     }

@@ -77,6 +77,12 @@ export interface AppConfig {
    * - `"uiautomator2"`: uses Appium UiAutomator2 server directly.
    */
   engine?: "auto" | "agent" | "uiautomator2";
+  /** Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP` (lean agent). Default: `false` (faster). */
+  syncInput?: boolean;
+  /** Android lean agent screenshot format: `"png"` (default, lossless) or `"jpeg"` (~4× faster encoding). */
+  screenshotFormat?: "png" | "jpeg";
+  /** JPEG quality (10–100) when `screenshotFormat: "jpeg"`. Default: 80. */
+  screenshotQuality?: number;
   /** Optional spana-bridge override for this app target */
   bridge?: BridgeConfig;
 }
@@ -678,6 +684,9 @@ const appConfigSchema = z
     cdpPort: z.number().int().positive().optional(),
     locale: z.string().min(1).optional(),
     engine: z.enum(["auto", "agent", "uiautomator2"]).optional(),
+    syncInput: z.boolean().optional(),
+    screenshotFormat: z.enum(["png", "jpeg"]).optional(),
+    screenshotQuality: z.number().int().min(10).max(100).optional(),
     bridge: bridgeConfigSchema.optional(),
   })
   .strict();

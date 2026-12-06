@@ -1482,11 +1482,17 @@ export async function buildLocalAndroidRuntime(
           import("../drivers/android-agent/installer.js"),
           import("../drivers/android-agent/driver.js"),
         ]);
-      const conn = await setupAndroidAgent(device.serial, hostPort);
+      const conn = await setupAndroidAgent(device.serial, hostPort, {
+        warm: warmDaemons?.enabled,
+        daemonStateFile: warmDaemons?.stateFile,
+      });
       const driver = await Effect.runPromise(
         createAndroidAgentDriver(conn.host, conn.port, device.serial, packageName, {
           domChannel: bridge,
           cdpPort: config.apps?.android?.cdpPort,
+          syncInput: config.apps?.android?.syncInput,
+          screenshotFormat: config.apps?.android?.screenshotFormat,
+          screenshotQuality: config.apps?.android?.screenshotQuality,
         }),
       );
       const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());

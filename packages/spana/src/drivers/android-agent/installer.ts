@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adbForward, adbShell, findADB } from "../../device/android.js";
 import { allocatePort, releasePort } from "../../core/port-allocator.js";
+import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 import { AndroidAgentClient } from "./client.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
@@ -23,6 +24,10 @@ export interface AndroidAgentSetupOptions {
   devicePort?: number;
   /** Startup readiness timeout in ms (default: 5000). */
   timeoutMs?: number;
+  /** Reuse a healthy warm Android agent across runs (skips ~1s app_process startup). */
+  warm?: boolean;
+  /** Optional custom daemon registry file path. */
+  daemonStateFile?: string;
 }
 
 /** Locate the compiled `spana-android-agent.jar` DEX archive. */
@@ -70,7 +75,39 @@ export async function setupAndroidAgent(
   serial: string,
   hostPort?: number,
   options: AndroidAgentSetupOptions = {},
-): Promise<{ host: string; port: number; cleanup: () => Promise<void> }> {
+): Promise<{
+  host: string;
+  port: number;
+  cleanup: () => Promise<void>;
+  reusedWarmDaemon?: boolean;
+}> {
+  const warm = options.warm ?? process.env["SPANA_WARM_DAEMON"] === "1";
+
+  if (warm) {
+    const existing = await getHealthyWarmDaemon("android-agent", serial, {
+      stateFile: options.daemonStateFile,
+      probeHealth: async (rec) => {
+        const probeClient = new AndroidAgentClient(rec.host, rec.port, { timeoutMs: 400 });
+        try {
+          return await probeClient.ping(350);
+        } finally {
+          probeClient.close();
+        }
+      },
+    });
+    if (existing) {
+      console.log(`Reusing warm Spana Android agent on ${existing.host}:${existing.port}`);
+      return {
+        host: existing.host,
+        port: existing.port,
+        reusedWarmDaemon: true,
+        cleanup: async () => {
+          // Keep warm agent alive between runs
+        },
+      };
+    }
+  }
+
   const adb = findADB();
   if (!adb) {
     throw new Error("adb not found on PATH or ANDROID_HOME");
@@ -137,7 +174,21 @@ export async function setupAndroidAgent(
     if (await probe.ping(300)) {
       probe.close();
       console.log(`Spana Android agent ready on port ${port}`);
+      if (warm) {
+        registerWarmDaemon(
+          {
+            kind: "android-agent",
+            deviceId: serial,
+            host: "127.0.0.1",
+            port,
+            pid: agentProc?.pid,
+            startedAt: new Date().toISOString(),
+          },
+          options.daemonStateFile,
+        );
+      }
       const cleanup = async () => {
+        if (warm) return;
         const shutdownClient = new AndroidAgentClient("127.0.0.1", port, { timeoutMs: 1000 });
         await shutdownClient.shutdown().catch(() => {});
         try {
@@ -166,7 +217,7 @@ export async function setupAndroidAgent(
         }
         releasePort(port);
       };
-      return { host: "127.0.0.1", port, cleanup };
+      return { host: "127.0.0.1", port, cleanup, reusedWarmDaemon: false };
     }
     await new Promise((r) => setTimeout(r, 50));
   }

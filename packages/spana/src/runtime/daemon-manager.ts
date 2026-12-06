@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-export type WarmDaemonKind = "wda" | "uiautomator2" | "iproxy" | "chromium";
+export type WarmDaemonKind = "wda" | "uiautomator2" | "android-agent" | "iproxy" | "chromium";
 
 export const DEFAULT_WARM_DAEMON_IDLE_TTL_MS = 30 * 60 * 1000;
 
@@ -382,6 +382,8 @@ export async function getHealthyWarmDaemon(
     timeoutMs?: number;
     /** HTTP health endpoint path (default: "/status", use "/json/version" for chromium). */
     statusPath?: string;
+    /** Optional custom health probe (e.g. TCP NDJSON ping for `android-agent`). */
+    probeHealth?: (record: WarmDaemonRecord) => Promise<boolean>;
     /** Idle TTL in ms (default: 30 minutes or `SPANA_DAEMON_IDLE_TTL_MS`). Pass 0 to disable. */
     idleTtlMs?: number;
     /** Current wall-clock time in ms (for deterministic testing). */
@@ -411,36 +413,42 @@ export async function getHealthyWarmDaemon(
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetchFn(`http://${record.host}:${record.port}${statusPath}`, {
-        signal: controller.signal,
-      });
-      if (res.ok) {
-        const touched: WarmDaemonRecord = {
-          ...record,
-          lastUsedAt: new Date(nowMs).toISOString(),
-        };
-        if (isUsingDefaultStateFile(stateFile)) {
-          try {
-            atomicWriteJson(scopeRecordPath(kind, deviceId), touched);
-          } catch {
-            // ignore touch errors
-          }
-        } else {
-          try {
-            const registry = loadDaemonRegistry(stateFile);
-            registry.daemons[daemonKey(kind, deviceId)] = touched;
-            saveDaemonRegistry(registry, stateFile);
-          } catch {
-            // ignore touch errors
-          }
-        }
-        return touched;
+    let ok = false;
+    if (options.probeHealth) {
+      ok = await options.probeHealth(record);
+    } else {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetchFn(`http://${record.host}:${record.port}${statusPath}`, {
+          signal: controller.signal,
+        });
+        ok = res.ok;
+      } finally {
+        clearTimeout(timer);
       }
-    } finally {
-      clearTimeout(timer);
+    }
+    if (ok) {
+      const touched: WarmDaemonRecord = {
+        ...record,
+        lastUsedAt: new Date(nowMs).toISOString(),
+      };
+      if (isUsingDefaultStateFile(stateFile)) {
+        try {
+          atomicWriteJson(scopeRecordPath(kind, deviceId), touched);
+        } catch {
+          // ignore touch errors
+        }
+      } else {
+        try {
+          const registry = loadDaemonRegistry(stateFile);
+          registry.daemons[daemonKey(kind, deviceId)] = touched;
+          saveDaemonRegistry(registry, stateFile);
+        } catch {
+          // ignore touch errors
+        }
+      }
+      return touched;
     }
   } catch {
     // unreachable — prune stale entry

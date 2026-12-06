@@ -98,7 +98,10 @@ public final class SpanaAgent {
           continue;
         }
         client.setTcpNoDelay(true);
-        handleClient(client);
+        final Socket accepted = client;
+        Thread t = new Thread(() -> handleClient(accepted), "spana-client");
+        t.setDaemon(true);
+        t.start();
       }
     } catch (Throwable t) {
       t.printStackTrace(System.err);
@@ -205,14 +208,22 @@ public final class SpanaAgent {
     }
   }
 
+  private static final Object METHOD_LOCK = new Object();
+
   private static Object handleMethod(String method, JSONObject params) throws Exception {
+    if ("ping".equals(method)) {
+      JSONObject res = new JSONObject();
+      res.put("ok", true);
+      res.put("agent", "spana-android-agent");
+      return res;
+    }
+    synchronized (METHOD_LOCK) {
+      return handleMethodLocked(method, params);
+    }
+  }
+
+  private static Object handleMethodLocked(String method, JSONObject params) throws Exception {
     switch (method) {
-      case "ping": {
-        JSONObject res = new JSONObject();
-        res.put("ok", true);
-        res.put("agent", "spana-android-agent");
-        return res;
-      }
       case "shutdown": {
         running = false;
         new Thread(() -> {
@@ -231,21 +242,27 @@ public final class SpanaAgent {
       case "findElements":
         return findElements(params);
       case "tap":
-        injectTap((float) params.getDouble("x"), (float) params.getDouble("y"), 20);
+        injectTap(
+            (float) params.getDouble("x"),
+            (float) params.getDouble("y"),
+            20,
+            params.optBoolean("sync", false));
         return true;
       case "doubleTap": {
         float x = (float) params.getDouble("x");
         float y = (float) params.getDouble("y");
-        injectTap(x, y, 20);
+        boolean sync = params.optBoolean("sync", false);
+        injectTap(x, y, 20, sync);
         SystemClock.sleep(45);
-        injectTap(x, y, 20);
+        injectTap(x, y, 20, sync);
         return true;
       }
       case "longPress":
         injectTap(
             (float) params.getDouble("x"),
             (float) params.getDouble("y"),
-            Math.max(50, params.optInt("duration", 800)));
+            Math.max(50, params.optInt("duration", 800)),
+            params.optBoolean("sync", false));
         return true;
       case "swipe":
         injectSwipe(
@@ -253,7 +270,8 @@ public final class SpanaAgent {
             (float) params.getDouble("startY"),
             (float) params.getDouble("endX"),
             (float) params.getDouble("endY"),
-            Math.max(50, params.optInt("duration", 300)));
+            Math.max(50, params.optInt("duration", 300)),
+            params.optBoolean("sync", false));
         return true;
       case "multiTouch":
         injectMultiTouch(params.getJSONArray("sequences"));
@@ -266,7 +284,9 @@ public final class SpanaAgent {
         injectKeyCode(params.getInt("keyCode"));
         return true;
       case "screenshot":
-        return takeScreenshotBase64();
+        return takeScreenshotBase64(
+            params.optString("format", "png"),
+            params.optInt("quality", 80));
       case "setOrientation":
         setOrientation(params.getString("orientation"));
         return true;
@@ -603,7 +623,7 @@ public final class SpanaAgent {
             Rect r = new Rect();
             btn.getBoundsInScreen(r);
             if (r.width() > 0 && r.height() > 0) {
-              injectTap(r.exactCenterX(), r.exactCenterY(), 20);
+              injectTap(r.exactCenterX(), r.exactCenterY(), 20, false);
               return true;
             }
             return btn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
@@ -682,16 +702,17 @@ public final class SpanaAgent {
     }
   }
 
-  private static void injectTap(float x, float y, int holdMs) {
+  private static void injectTap(float x, float y, int holdMs, boolean syncEnd) {
     long downTime = SystemClock.uptimeMillis();
     injectMotion(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, false);
     if (holdMs > 0) {
       SystemClock.sleep(holdMs);
     }
-    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, true);
+    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, syncEnd);
   }
 
-  private static void injectSwipe(float sx, float sy, float ex, float ey, int durationMs) {
+  private static void injectSwipe(
+      float sx, float sy, float ex, float ey, int durationMs, boolean syncEnd) {
     int steps = Math.max(5, Math.min(30, durationMs / 16));
     long stepMs = Math.max(1, durationMs / steps);
     long downTime = SystemClock.uptimeMillis();
@@ -704,7 +725,7 @@ public final class SpanaAgent {
       float cy = sy + (ey - sy) * t;
       injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, cx, cy, false);
     }
-    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, ex, ey, true);
+    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, ex, ey, syncEnd);
   }
 
   private static void injectMultiTouch(JSONArray sequences) throws Exception {
@@ -868,14 +889,19 @@ public final class SpanaAgent {
   // Screenshot
   // ---------------------------------------------------------------------------
 
-  private static String takeScreenshotBase64() throws Exception {
+  private static String takeScreenshotBase64(String format, int quality) throws Exception {
     Bitmap bitmap = uiAutomation.takeScreenshot();
     if (bitmap == null) {
       throw new IllegalStateException("UiAutomation.takeScreenshot() returned null");
     }
     try {
       ByteArrayOutputStream baos = new ByteArrayOutputStream();
-      bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos);
+      boolean useJpeg =
+          "jpeg".equalsIgnoreCase(format) || "jpg".equalsIgnoreCase(format);
+      Bitmap.CompressFormat compressFormat =
+          useJpeg ? Bitmap.CompressFormat.JPEG : Bitmap.CompressFormat.PNG;
+      int clampedQuality = Math.max(10, Math.min(100, quality));
+      bitmap.compress(compressFormat, useJpeg ? clampedQuality : 100, baos);
       return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
     } finally {
       bitmap.recycle();
