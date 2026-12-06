@@ -25,7 +25,27 @@ function formatDuration(ms: number): string {
   return (ms / 1000).toFixed(1) + "s";
 }
 
-function driverName(platform: string): string {
+export function driverName(platform: string, driverType?: string): string {
+  switch (driverType) {
+    case "android-agent":
+      return "Spana Android Agent";
+    case "uiautomator2":
+      return "UiAutomator2";
+    case "wda":
+      return "WebDriverAgent";
+    case "appium":
+      return "Appium";
+    case "cdp":
+      return "Direct CDP";
+    case "playwright":
+      return "Playwright";
+    case "electron":
+      return "Electron";
+    case "electrobun":
+      return "Electrobun";
+    case "wasm":
+      return "WASM";
+  }
   switch (platform) {
     case "web":
       return "Playwright";
@@ -73,7 +93,7 @@ function renderFinalScreenshot(result: FlowResult): string {
   if (!img) return "";
   const dataUri = toBase64DataUri(img.path);
   if (!dataUri) return "";
-  return `<div class="final-card"><img src="${dataUri}" alt="${escapeHtml(result.platform)} final"><div class="label">${escapeHtml(result.platform)} (${driverName(result.platform)}) &bull; ${formatDuration(result.durationMs)}</div></div>`;
+  return `<div class="final-card"><img src="${dataUri}" alt="${escapeHtml(result.platform)} final"><div class="label">${escapeHtml(result.platform)} (${driverName(result.platform, result.driverType)}) &bull; ${formatDuration(result.durationMs)}</div></div>`;
 }
 
 function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
@@ -318,7 +338,7 @@ function renderPlatform(result: FlowResult, outputDir: string): string {
   return `
 <div class="platform">
   <div class="platform-header">
-    <div class="platform-name">${escapeHtml(result.platform)} <span style="color:#525252;font-weight:400">(${driverName(result.platform)})</span></div>
+    <div class="platform-name">${escapeHtml(result.platform)} <span style="color:#525252;font-weight:400">(${driverName(result.platform, result.driverType)})</span></div>
     <div style="display:flex;align-items:center;gap:1rem;">
       <span class="platform-time">${formatDuration(result.durationMs)}</span>
       ${statusBadge(result.status)}

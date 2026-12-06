@@ -63,10 +63,12 @@ export function buildEngineConfig(
   parseFn: CoordinatorConfig["parse"],
   config: ProvConfig,
   screenSize?: { width: number; height: number },
+  driverType?: string,
 ): EngineConfig {
   return {
     appId,
     platform,
+    ...(driverType ? { driverType } : {}),
     coordinatorConfig: {
       parse: parseFn,
       defaults: {
@@ -1519,6 +1521,7 @@ export async function buildLocalAndroidRuntime(
             width: deviceInfo.screenWidth,
             height: deviceInfo.screenHeight,
           },
+          deviceInfo.driverType,
         ),
       };
     } catch (agentErr) {
@@ -1569,10 +1572,17 @@ export async function buildLocalAndroidRuntime(
           deviceId: device.serial,
         },
       },
-      engineConfig: buildEngineConfig(packageName, "android", parseAndroidHierarchy, config, {
-        width: deviceInfo.screenWidth,
-        height: deviceInfo.screenHeight,
-      }),
+      engineConfig: buildEngineConfig(
+        packageName,
+        "android",
+        parseAndroidHierarchy,
+        config,
+        {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        },
+        deviceInfo.driverType,
+      ),
     };
   } catch (e) {
     await bridge?.disconnect().catch(() => {});
@@ -1685,10 +1695,17 @@ export async function buildLocalIOSRuntime(
           deviceId,
         },
       },
-      engineConfig: buildEngineConfig(bundleId, "ios", parseIOSHierarchy, config, {
-        width: deviceInfo.screenWidth,
-        height: deviceInfo.screenHeight,
-      }),
+      engineConfig: buildEngineConfig(
+        bundleId,
+        "ios",
+        parseIOSHierarchy,
+        config,
+        {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        },
+        deviceInfo.driverType,
+      ),
     };
   };
 

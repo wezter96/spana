@@ -72,6 +72,13 @@ public final class SpanaAgent {
   }
 
   public static void main(String[] args) {
+    // app_process has no main looper by default; Android 16's
+    // AccessibilityInteractionClient constructs a Handler on Looper.getMainLooper()
+    // while UiAutomation connects (otherwise throws NPE on Looper.mQueue).
+    if (Looper.getMainLooper() == null) {
+      Looper.prepareMainLooper();
+    }
+
     int port = args.length > 0 ? Integer.parseInt(args[0]) : 6791;
 
     Runtime.getRuntime().addShutdownHook(new Thread(SpanaAgent::cleanup));
@@ -664,11 +671,12 @@ public final class SpanaAgent {
   // Input injection (touch, swipe, multi-touch, keys, text)
   // ---------------------------------------------------------------------------
 
-  private static void injectMotion(long downTime, long eventTime, int action, float x, float y) {
+  private static void injectMotion(
+      long downTime, long eventTime, int action, float x, float y, boolean sync) {
     MotionEvent event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0);
     event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
     try {
-      uiAutomation.injectInputEvent(event, true);
+      uiAutomation.injectInputEvent(event, sync);
     } finally {
       event.recycle();
     }
@@ -676,27 +684,27 @@ public final class SpanaAgent {
 
   private static void injectTap(float x, float y, int holdMs) {
     long downTime = SystemClock.uptimeMillis();
-    injectMotion(downTime, downTime, MotionEvent.ACTION_DOWN, x, y);
+    injectMotion(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, false);
     if (holdMs > 0) {
       SystemClock.sleep(holdMs);
     }
-    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y);
+    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, true);
   }
 
   private static void injectSwipe(float sx, float sy, float ex, float ey, int durationMs) {
-    int steps = Math.max(5, Math.min(60, durationMs / 10));
+    int steps = Math.max(5, Math.min(30, durationMs / 16));
     long stepMs = Math.max(1, durationMs / steps);
     long downTime = SystemClock.uptimeMillis();
 
-    injectMotion(downTime, downTime, MotionEvent.ACTION_DOWN, sx, sy);
+    injectMotion(downTime, downTime, MotionEvent.ACTION_DOWN, sx, sy, false);
     for (int i = 1; i <= steps; i++) {
       SystemClock.sleep(stepMs);
       float t = (float) i / (float) steps;
       float cx = sx + (ex - sx) * t;
       float cy = sy + (ey - sy) * t;
-      injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, cx, cy);
+      injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, cx, cy, false);
     }
-    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, ex, ey);
+    injectMotion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, ex, ey, true);
   }
 
   private static void injectMultiTouch(JSONArray sequences) throws Exception {

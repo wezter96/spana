@@ -410,17 +410,49 @@ export class WebKitInspectorChannel implements DomChannel {
       includeCommandLineAPI: false,
     });
 
-    if (response?.wasThrown) {
-      throw new Error(
-        `WebKit Inspector evaluate failed: ${response.result?.description ?? "Evaluation threw"}`,
-      );
-    }
-    if (response?.exceptionDetails) {
-      const detail =
-        response.exceptionDetails.exception?.description ??
-        response.exceptionDetails.text ??
-        "Evaluation threw";
-      throw new Error(`WebKit Inspector evaluate failed: ${detail}`);
+    const isSyntaxErr = (msg: string | undefined): boolean =>
+      typeof msg === "string" && /\bSyntaxError\b/i.test(msg);
+
+    const throwIfError = (resp: {
+      result?: { description?: string };
+      wasThrown?: boolean;
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+    }): string | null => {
+      if (resp?.wasThrown) {
+        return resp.result?.description ?? "Evaluation threw";
+      }
+      if (resp?.exceptionDetails) {
+        return (
+          resp.exceptionDetails.exception?.description ??
+          resp.exceptionDetails.text ??
+          "Evaluation threw"
+        );
+      }
+      return null;
+    };
+
+    const initialErr = throwIfError(response);
+    if (initialErr !== null) {
+      // Program strings containing statements (e.g. `const x = 1; x + 2;`) are invalid inside `(...)`.
+      // On a SyntaxError for a raw string script, retry once as-is so its completion value returns by value.
+      // Never retry a function script's own SyntaxError.
+      if (typeof script === "string" && isSyntaxErr(initialErr)) {
+        const directResp = await this.sendCommand<{
+          result?: { type?: string; value?: T; description?: string };
+          wasThrown?: boolean;
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        }>("Runtime.evaluate", {
+          expression: rawExpression,
+          returnByValue: true,
+          includeCommandLineAPI: false,
+        });
+        const directErr = throwIfError(directResp);
+        if (directErr !== null) {
+          throw new Error(`WebKit Inspector evaluate failed: ${directErr}`);
+        }
+        return directResp?.result?.value as T;
+      }
+      throw new Error(`WebKit Inspector evaluate failed: ${initialErr}`);
     }
 
     const envelope = response?.result?.value;

@@ -48,6 +48,10 @@ export interface DoctorProbes {
   listAndroidDevices: () => Array<{ serial: string; state: string; type: "emulator" | "device" }>;
   getAndroidWebViewVersion: (serial: string) => string | null;
   getAndroidWebViewSockets: (serial: string) => Array<{ socketName: string; pid?: number }>;
+  getIOSWebViewInspector?: (udid: string) => Promise<{
+    socketPath: string | null;
+    pages: Array<{ appId: string; pageId: number; url?: string; title?: string }>;
+  }>;
   listWarmDaemons: () => WarmDaemonRecord[];
   readCapacitorConfig: (cwd: string) => string | null;
   checkPlaywright: () => Promise<{ available: boolean; hasElectron: boolean }>;
@@ -417,6 +421,50 @@ export async function collectDoctorReport(
           status: "warn",
           message: "No iOS simulators or USB devices available",
           fix: "Install Xcode Simulator runtimes or connect an iPhone via USB.",
+        });
+      }
+
+      // Inspectable WKWebView pages on booted iOS simulators (matching android-webview-inspectable)
+      const bootedSims = simulators.filter((s) => s.state === "Booted");
+      for (const sim of bootedSims) {
+        let info: {
+          socketPath: string | null;
+          pages: Array<{ appId: string; pageId: number; url?: string; title?: string }>;
+        };
+        if (probes.getIOSWebViewInspector) {
+          info = await probes.getIOSWebViewInspector(sim.udid);
+        } else {
+          const { AppleWebInspectorClient, findSimulatorWebInspectorSocket } =
+            await import("../channels/apple-webinspector.js");
+          const socketPath = findSimulatorWebInspectorSocket(sim.udid);
+          if (!socketPath) {
+            info = { socketPath: null, pages: [] };
+          } else {
+            const client = new AppleWebInspectorClient({ socketPath, timeoutMs: 2000 });
+            try {
+              await client.connect();
+              const pages = await client.listPages();
+              info = { socketPath, pages };
+            } catch {
+              info = { socketPath, pages: [] };
+            } finally {
+              await client.disconnect().catch(() => {});
+            }
+          }
+        }
+        checks.push({
+          name: `ios-webview-inspectable (${sim.udid})`,
+          status: info.pages.length > 0 ? "ok" : "warn",
+          message:
+            info.pages.length > 0
+              ? `${info.pages.length} inspectable WKWebView page(s) on ${info.socketPath}: ${info.pages.map((p) => p.url || `${p.appId}#${p.pageId}`).join(", ")}`
+              : info.socketPath
+                ? `webinspectord socket found (${info.socketPath}) but no inspectable WKWebView pages currently reported`
+                : "No simulator webinspectord socket found for booted simulator",
+          fix:
+            info.pages.length > 0
+              ? undefined
+              : "Launch your debug build with WKWebView.isInspectable = true (iOS 16.4+), or bundle spana-bridge.",
         });
       }
 

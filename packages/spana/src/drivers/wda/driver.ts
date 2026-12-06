@@ -165,6 +165,78 @@ function isNoAlertError(error: unknown): boolean {
   );
 }
 
+/** Pure decision for whether `launchApp()` may take the fast WebView reset path instead of a native launch. */
+export function canFastResetLaunch(state: {
+  hasLaunchedOnce: boolean;
+  appStopped: boolean;
+  fastWebViewReset?: boolean;
+  domConnected: boolean;
+  opts?: LaunchOptions;
+}): boolean {
+  if (!state.hasLaunchedOnce || state.appStopped) return false;
+  if (state.fastWebViewReset === false) return false;
+  if (!state.domConnected) return false;
+  const opts = state.opts;
+  if (opts?.deepLink || opts?.clearKeychain || hasLaunchDeviceState(opts?.deviceState)) {
+    return false;
+  }
+  if (opts?.launchArguments && Object.keys(opts.launchArguments).length > 0) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Execute a WDA system alert action (`accept` or `dismiss`) and verify via
+ * `getAlertText()` that the alert actually disappeared. WDA can return 200
+ * while an alert is still animating in and ignore the tap; retry up to
+ * `maxAttempts` times (default 3) and throw if the alert never clears.
+ */
+export async function settleSystemAlertAction(params: {
+  action: () => Promise<void>;
+  getAlertText: () => Promise<string>;
+  label: "accept" | "dismiss";
+  maxAttempts?: number;
+  settleTimeoutMs?: number;
+  pollIntervalMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+}): Promise<boolean> {
+  const maxAttempts = params.maxAttempts ?? 3;
+  const settleTimeoutMs = params.settleTimeoutMs ?? 1500;
+  const pollIntervalMs = params.pollIntervalMs ?? 150;
+  const sleepFn = params.sleepFn ?? sleep;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await params.action();
+    } catch (err) {
+      if (isNoAlertError(err)) {
+        // On attempt 1, no alert was present at all; on retry, the previous attempt cleared it.
+        return attempt > 1;
+      }
+      throw err;
+    }
+
+    const deadline = Date.now() + settleTimeoutMs;
+    while (true) {
+      try {
+        await params.getAlertText();
+      } catch (err) {
+        if (isNoAlertError(err)) {
+          return true;
+        }
+        throw err;
+      }
+      if (Date.now() >= deadline) break;
+      await sleepFn(Math.min(pollIntervalMs, Math.max(10, deadline - Date.now())));
+    }
+  }
+
+  throw new Error(
+    `iOS system alert remained on screen after ${maxAttempts} ${params.label} attempts`,
+  );
+}
+
 /**
  * Converts a millisecond duration (spana convention) to seconds (WDA convention).
  */
@@ -205,6 +277,7 @@ export function createWDADriver(
     const client = new WDAClient(host, port);
     let currentContext = "NATIVE_APP";
     let hasLaunchedOnce = false;
+    let appStopped = false;
 
     const waitForWdaReady = async (maxMs: number): Promise<void> => {
       const deadline = Date.now() + maxMs;
@@ -582,14 +655,13 @@ export function createWDADriver(
             // Only reload the WebView when `clearState` explicitly requests a reset —
             // otherwise leave the running SPA intact so it doesn't reboot under the next step.
             const launchArgs = formatIOSLaunchArguments(opts?.launchArguments);
-            const canFastReset =
-              hasLaunchedOnce &&
-              driverOptions?.fastWebViewReset !== false &&
-              domChannel.isConnected() &&
-              !opts?.deepLink &&
-              !opts?.clearKeychain &&
-              !hasLaunchDeviceState(opts?.deviceState) &&
-              launchArgs.length === 0;
+            const canFastReset = canFastResetLaunch({
+              hasLaunchedOnce,
+              appStopped,
+              fastWebViewReset: driverOptions?.fastWebViewReset,
+              domConnected: domChannel.isConnected(),
+              opts,
+            });
             if (canFastReset) {
               if (!opts?.clearState) {
                 return;
@@ -699,6 +771,7 @@ export function createWDADriver(
                 }
               }
               hasLaunchedOnce = true;
+              appStopped = false;
               return;
             }
 
@@ -706,6 +779,7 @@ export function createWDADriver(
               ? client.openUrl(opts.deepLink)
               : client.launchApp(appBundleId, launchArgs.length > 0 ? launchArgs : undefined));
             hasLaunchedOnce = true;
+            appStopped = false;
           },
           catch: (e) => new DriverError({ message: `Launch app failed: ${e}` }),
         }),
@@ -713,6 +787,7 @@ export function createWDADriver(
       stopApp: (appBundleId) =>
         Effect.tryPromise({
           try: () => {
+            appStopped = true;
             if (simulatorUdid) {
               terminateOnSimulator(simulatorUdid, appBundleId);
               return Promise.resolve();
@@ -731,6 +806,7 @@ export function createWDADriver(
               await domChannel.disconnect().catch(() => {});
               return;
             }
+            appStopped = true;
             // Keep the simulator webinspectord socket alive across relaunches so
             // webinspectord doesn't idle out between flows.
             if (domChannel.detachPage) {
@@ -784,29 +860,23 @@ export function createWDADriver(
 
       acceptSystemAlert: () =>
         Effect.tryPromise({
-          try: async () => {
-            try {
-              await withSessionRecovery(() => client.acceptAlert());
-              return true;
-            } catch (err) {
-              if (isNoAlertError(err)) return false;
-              throw err;
-            }
-          },
+          try: () =>
+            settleSystemAlertAction({
+              label: "accept",
+              action: () => withSessionRecovery(() => client.acceptAlert()),
+              getAlertText: () => withSessionRecovery(() => client.getAlertText()),
+            }),
           catch: (e) => new DriverError({ message: `Accept system alert failed: ${e}` }),
         }),
 
       dismissSystemAlert: () =>
         Effect.tryPromise({
-          try: async () => {
-            try {
-              await withSessionRecovery(() => client.dismissAlert());
-              return true;
-            } catch (err) {
-              if (isNoAlertError(err)) return false;
-              throw err;
-            }
-          },
+          try: () =>
+            settleSystemAlertAction({
+              label: "dismiss",
+              action: () => withSessionRecovery(() => client.dismissAlert()),
+              getAlertText: () => withSessionRecovery(() => client.getAlertText()),
+            }),
           catch: (e) => new DriverError({ message: `Dismiss system alert failed: ${e}` }),
         }),
 

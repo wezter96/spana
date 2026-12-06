@@ -96,6 +96,8 @@ export interface FlowResult {
   name: string;
   /** Platform this flow ran on. */
   platform: Platform;
+  /** Underlying driver/engine used for this flow (e.g. `"android-agent"`, `"uiautomator2"`, `"wda"`, `"cdp"`). */
+  driverType?: string;
   /** Final status after all retry attempts. */
   status: "passed" | "failed" | "skipped";
   /** Declaration responsible for skipping the flow, if explicitly skipped. */

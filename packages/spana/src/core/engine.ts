@@ -84,6 +84,8 @@ function buildPlaybackStepMarkers(steps: StepResult[]): PlaybackStepMarker[] {
 export interface TestResult {
   name: string;
   platform: Platform;
+  /** Underlying driver/engine used for this flow (e.g. `"android-agent"`, `"uiautomator2"`, `"wda"`). */
+  driverType?: string;
   status: "passed" | "failed" | "skipped";
   modifier?: "skip" | "fixme";
   skipReason?: string;
@@ -105,6 +107,8 @@ export interface TestResult {
 export interface EngineConfig {
   appId: string;
   platform: Platform;
+  /** Underlying driver/engine label for reports (e.g. `"android-agent"`, `"uiautomator2"`, `"wda"`). */
+  driverType?: string;
   coordinatorConfig: CoordinatorConfig;
   autoLaunch?: boolean;
   /** Capture a WebPerfSnapshot at the end of web flows (`spana test --profile`). */
@@ -861,6 +865,9 @@ export async function executeFlow(
     }
   }
 
+  if (config.driverType) {
+    result.driverType = config.driverType;
+  }
   result.timings = flowTimer.snapshot();
   return result;
 }

@@ -51,6 +51,7 @@ export function createUiAutomator2Driver(
     const client = new UiAutomator2Client(host, port);
     let currentContext = "NATIVE_APP";
     let hasLaunchedOnce = false;
+    let appStopped = false;
 
     const waitForAndroidReady = async (maxMs: number): Promise<void> => {
       const deadline = Date.now() + maxMs;
@@ -231,6 +232,7 @@ export function createUiAutomator2Driver(
             // Only reload when `clearState` explicitly requests a reset.
             const canFastReset =
               hasLaunchedOnce &&
+              !appStopped &&
               driverOptions?.fastWebViewReset !== false &&
               domChannel?.isConnected() &&
               !opts?.deepLink &&
@@ -310,6 +312,7 @@ export function createUiAutomator2Driver(
               await waitForAndroidReady(800);
             }
             hasLaunchedOnce = true;
+            appStopped = false;
           },
           catch: (e) => new DriverError({ message: `Launch app failed: ${e}` }),
         }),
@@ -317,6 +320,7 @@ export function createUiAutomator2Driver(
       stopApp: (bundleId) =>
         Effect.tryPromise({
           try: async () => {
+            appStopped = true;
             await domChannel?.disconnect().catch(() => {});
             adbForceStop(serial, bundleId);
           },
@@ -430,6 +434,7 @@ export function createUiAutomator2Driver(
           try: async () => {
             await domChannel?.disconnect().catch(() => {});
             if (!bundleId) return;
+            appStopped = true;
             adbForceStop(serial, bundleId);
           },
           catch: (e) => new DriverError({ message: `Kill app failed: ${e}` }),

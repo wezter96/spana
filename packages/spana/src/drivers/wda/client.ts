@@ -562,6 +562,10 @@ export class WDAClient {
   // Alerts
   // ---------------------------------------------------------------------------
 
+  async getAlertText(): Promise<string> {
+    return this.request<string>("GET", this.sessionPath("/alert/text"));
+  }
+
   async acceptAlert(): Promise<void> {
     await this.request("POST", this.sessionPath("/alert/accept"), undefined);
   }

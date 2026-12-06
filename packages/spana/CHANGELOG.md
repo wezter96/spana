@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.34.1
+
+Fixes five native iOS & Android regressions reported on `0.34.0`, plus accurate driver naming in
+HTML reports and an iOS WebView check in `spana doctor`.
+
+### Fixes
+
+- **Android lean agent on Android 16 (`SpanaAgent.java` + rebuilt `spana-android-agent.jar`):**
+  call `Looper.prepareMainLooper()` in `main()` before `UiAutomation` connects so
+  `AccessibilityInteractionClient` no longer hits an NPE on `Looper.mQueue` when launched via
+  `app_process` (agent now starts cleanly with ~13 ms ping instead of falling back to UiAutomator2).
+- **iOS `launchApp()` after `killApp()` / `stopApp()`:** track an `appStopped` flag (tested via
+  pure `canFastResetLaunch()`) so a killed app always performs a real native launch even while the
+  simulator `webinspectord` Unix socket stays connected.
+- **iOS `_rpc_applicationUpdated:` handling:** parse `_rpc_applicationUpdated:` like
+  `_rpc_applicationConnected:` in both binary and XML `webinspectord` frames so relaunched app
+  processes are always picked up.
+- **iOS `evaluate()` with multi-statement program strings:** when a raw string script fails inside
+  the 1-RTT expression wrapper with a `SyntaxError`, retry once as-is and return its completion
+  value directly (never retrying a function's own `SyntaxError`).
+- **iOS `acceptSystemAlert()` / `dismissSystemAlert()` settle verification:** poll `GET /alert/text`
+  (up to 1.5 s) after accepting/dismissing and retry up to 3 times if the alert was still animating
+  in; throws if the alert never clears instead of returning `true`.
+- **HTML report `driverName` & `spana doctor` iOS WebView check:** HTML reports now show the actual
+  engine used (`Spana Android Agent` vs `UiAutomator2`); `spana doctor` now reports
+  `ios-webview-inspectable` for booted simulators.
+
 ## 0.34.0
 
 Native iOS & Android performance, Xcode 27 / Android 16 compatibility, and Spana's new **lean
@@ -610,7 +637,7 @@ suites before the tag was allowed (see [RELEASING.md](../../RELEASING.md)).
   navigation commits before ours, or ours is aborted before it started, or a `Page.navigate` gets
   no reply and shows no sign of starting within 3 s, spana waits for the current document,
   stops the load and navigates again (at most twice, logged as `[spana] Page.navigate to …
-navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
+  navigating again`). `SPANA_NAVIGATE_STALL_MS` sets the stall window; `0` turns the recovery
   off. `--site-per-process` on the shell stays: the hang also happened without it (collie repro
   pair, 10 runs each on 0.25.0: 2 hangs with the flag, 1 without, 1 with
   `--disable-site-isolation-trials`, 0 on full Chrome).
@@ -989,7 +1016,7 @@ were dropped (see the end).
   restore that state and open the page setup ended on instead of running `setup`; flows that ask
   while setup runs wait for it. Memory only, for this run. Benchmark: **6.8 s → 4.55 s (−33%)**.
 - **Per-flow network cassettes: `execution.web.networkCassette`.** `{ mode: "record" | "replay" |
-"auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
+  "auto", match: "**/api/**", dir? }` records each flow's fetch/XHR calls (text responses),
   in order, through the page, and replays them in later runs. Each call is keyed by method, URL,
   body and occurrence, so a list read before and after a create replays both answers; polling
   past the recording gets the last answer; a replay miss fails the flow. Opt-in: a replayed flow
@@ -1006,7 +1033,7 @@ were dropped (see the end).
   module's top-level code do not tie every flow to every file (checked on a real esbuild bundle).
   A changed file no flow covers (backend, config, a lockfile, top-level-only code) runs every
   flow. Paths match exactly; for an app in a subfolder pass `coverageImpactFilter({ sourceRoot:
-"apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
+  "apps/web" })`. Commit the map, or keep it in a CI cache, and refresh it with a full
   `--record-impact` run (e.g. nightly on main).
 
 ### Behaviour changes

@@ -206,7 +206,7 @@ export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWe
       const entry = parseConnectedAppEntry(key, val);
       if (entry) connectedApps.push(entry);
     }
-  } else if (selector === "_rpc_applicationConnected:") {
+  } else if (selector === "_rpc_applicationConnected:" || selector === "_rpc_applicationUpdated:") {
     const entry = parseConnectedAppEntry(appId, arg);
     if (entry) connectedApps = [entry];
   }
@@ -285,7 +285,10 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
         bundleId: bundleIds[i]?.[1] || undefined,
       });
     }
-  } else if (selector === "_rpc_applicationConnected:" && appId) {
+  } else if (
+    (selector === "_rpc_applicationConnected:" || selector === "_rpc_applicationUpdated:") &&
+    appId
+  ) {
     connectedApps = [{ appId, bundleId }];
   }
 
