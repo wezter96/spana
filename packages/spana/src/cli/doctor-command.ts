@@ -548,6 +548,54 @@ export async function collectDoctorReport(
           fix: `Inspect with \`lsof -i :${wdaPort}\` or enable \`execution.warmDaemons.enabled = true\`.`,
         });
       }
+    } else if (platform === "harmonyos") {
+      const { findHDC, listHarmonyTargets } = await import("../device/harmony.js");
+      const hdcPath = findHDC();
+      checks.push({
+        name: "harmonyos-hdc",
+        status: hdcPath ? "ok" : "fail",
+        message: hdcPath ? `hdc found at ${hdcPath}` : "HarmonyOS `hdc` CLI not found on PATH",
+        fix: hdcPath
+          ? undefined
+          : "Install DevEco Studio / Command Line Tools and add `hdc` to PATH (or set `SPANA_HDC_PATH`).",
+      });
+      if (!hdcPath) {
+        allGood = false;
+      } else {
+        const targets = listHarmonyTargets();
+        checks.push({
+          name: "harmonyos-targets",
+          status: targets.length > 0 ? "ok" : "warn",
+          message:
+            targets.length > 0
+              ? `${targets.length} HarmonyOS target(s) connected: ${targets.join(", ")}`
+              : "No HarmonyOS emulator or phone connected (`hdc list targets` is empty)",
+          fix:
+            targets.length > 0
+              ? undefined
+              : "Boot a HarmonyOS emulator in DevEco Studio or connect a phone with USB debugging enabled.",
+        });
+      }
+
+      const harmonyCfg = loadedConfig.apps?.harmonyos;
+      const devToolsPort = harmonyCfg?.webDebuggingPort ?? harmonyCfg?.cdpPort;
+      checks.push({
+        name: "harmonyos-arkweb-devtools",
+        status: devToolsPort ? "ok" : "warn",
+        message: devToolsPort
+          ? `ArkWeb CDP DevTools port configured: ${devToolsPort} (forwarded via \`hdc fport\`)`
+          : "No `apps.harmonyos.webDebuggingPort` configured (DOM queries will use native `uitest` or `spana-bridge`)",
+        fix: devToolsPort
+          ? undefined
+          : "Set `apps.harmonyos.webDebuggingPort` to match your ArkWeb debug port for direct CDP DOM access.",
+      });
+      if (harmonyCfg?.appPath) {
+        checks.push({
+          name: "harmonyos-signing",
+          status: "ok",
+          message: `HAP configured at ${harmonyCfg.appPath} (ensure it is signed with a debug cert + profile for physical phones)`,
+        });
+      }
     } else if (platform === "electron") {
       const electronCfg = loadedConfig.apps?.electron;
       const hasConfig = Boolean(

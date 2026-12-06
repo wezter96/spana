@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 
 export const DeviceInfo = Schema.Struct({
-  platform: Schema.Literals(["android", "ios", "web", "electron", "electrobun"]),
+  platform: Schema.Literals(["android", "ios", "harmonyos", "web", "electron", "electrobun"]),
   deviceId: Schema.String,
   name: Schema.String,
   isEmulator: Schema.Boolean,
@@ -13,6 +13,7 @@ export const DeviceInfo = Schema.Struct({
     "android-agent",
     "wda",
     "agent-sim",
+    "harmonyos",
     "appium",
     "electron",
     "electrobun",

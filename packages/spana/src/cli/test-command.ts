@@ -33,6 +33,7 @@ import {
   buildElectronRuntime,
   buildElectrobunRuntime,
   buildLocalAndroidRuntime,
+  buildLocalHarmonyRuntime,
   buildLocalIOSRuntime,
   createSharedWebWavePool,
   getWebDriverReuseKey,
@@ -274,7 +275,7 @@ async function buildParallelPlatformConfigs(
   let allDevices: import("../device/discover.js").DiscoveredDevice[] = [];
   const needsMobileDiscovery =
     Boolean(opts.devices && opts.devices.length > 0) ||
-    platforms.some((p) => p === "android" || p === "ios");
+    platforms.some((p) => p === "android" || p === "ios" || p === "harmonyos");
   if (needsMobileDiscovery) {
     const { discoverDevices, findDeviceById } = await import("../device/discover.js");
     if (opts.devices) {
@@ -381,7 +382,7 @@ async function buildParallelPlatformConfigs(
           updateBaselines: opts.updateBaselines,
         },
       });
-    } else if (platform === "android" || platform === "ios") {
+    } else if (platform === "android" || platform === "ios" || platform === "harmonyos") {
       // Auto-expand mobile worker pool when `--workers N` exceeds discovered devices:
       // - Linux iOS (`agent-sim`): check out additional phones via `agent-sim pool take`
       // - macOS iOS Simulator: clone & boot temporary simulators via `xcrun simctl clone`
@@ -471,7 +472,12 @@ async function buildParallelPlatformConfigs(
       }
 
       // Build runtimes for all worker devices in parallel
-      const builder = platform === "android" ? buildLocalAndroidRuntime : buildLocalIOSRuntime;
+      const builder =
+        platform === "android"
+          ? buildLocalAndroidRuntime
+          : platform === "harmonyos"
+            ? buildLocalHarmonyRuntime
+            : buildLocalIOSRuntime;
       const settled = await Promise.all(
         platformDevices.map(async (device) => {
           try {
@@ -615,6 +621,19 @@ async function buildSerialPlatformConfigs(
       });
     } else if (platform === "ios") {
       const result = await buildLocalIOSRuntime(config, targetDevice, resolveFromConfig);
+      if (!result) continue;
+      runtimes.push(result.runtime);
+      platformConfigs.push({
+        platform,
+        driver: result.runtime.driver,
+        engineConfig: {
+          ...result.engineConfig,
+          debugOnFailure: opts.debugOnFailure,
+          updateBaselines: opts.updateBaselines,
+        },
+      });
+    } else if (platform === "harmonyos") {
+      const result = await buildLocalHarmonyRuntime(config, targetDevice, resolveFromConfig);
       if (!result) continue;
       runtimes.push(result.runtime);
       platformConfigs.push({

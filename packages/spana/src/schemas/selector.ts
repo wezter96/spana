@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-export type Platform = "android" | "ios" | "web" | "electron" | "electrobun";
+export type Platform = "android" | "ios" | "harmonyos" | "web" | "electron" | "electrobun";
 
 export type TapMode = "native" | "dom";
 

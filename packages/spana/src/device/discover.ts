@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import type { Platform } from "../schemas/selector.js";
 import { listAndroidDevices } from "./android.js";
+import { listHarmonyTargets } from "./harmony.js";
 import { listIOSPhysicalDevices, listIOSSimulators } from "./ios.js";
 
 export interface DiscoveredDevice {
@@ -125,6 +126,19 @@ export function discoverDevices(platforms: Platform[]): DiscoveredDevice[] {
     }
   }
 
+  if (platforms.includes("harmonyos")) {
+    for (const target of listHarmonyTargets()) {
+      const isEmulator = target.startsWith("127.0.0.1:") || target.startsWith("localhost:");
+      devices.push({
+        platform: "harmonyos",
+        id: target,
+        name: `HarmonyOS (${target})`,
+        type: isEmulator ? "emulator" : "device",
+        state: "connected",
+      });
+    }
+  }
+
   return devices;
 }
 
@@ -136,6 +150,6 @@ export function firstDeviceForPlatform(platform: Platform): DiscoveredDevice | n
 
 /** Find a specific device by ID across all platforms */
 export function findDeviceById(id: string): DiscoveredDevice | null {
-  const devices = discoverDevices(["web", "android", "ios", "electron", "electrobun"]);
+  const devices = discoverDevices(["web", "android", "ios", "harmonyos", "electron", "electrobun"]);
   return devices.find((d) => d.id === id) ?? null;
 }

@@ -1913,3 +1913,136 @@ export async function buildLocalIOSRuntime(
     return null;
   }
 }
+
+export async function buildLocalHarmonyRuntime(
+  config: ProvConfig,
+  targetDevice: DiscoveredDevice | null,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult | null> {
+  const [
+    { createHarmonyDriver, parseHarmonyLayout },
+    { firstHarmonyTarget, hdcInstall, hdcRport, hdcRportRemove },
+  ] = await Promise.all([import("../drivers/harmony/index.js"), import("../device/harmony.js")]);
+
+  const harmonyCfg = config.apps?.harmonyos;
+  const bundleName = harmonyCfg?.bundleId ?? harmonyCfg?.packageName ?? "";
+  const customAdapter = resolveDriverAdapter("harmonyos");
+  if (customAdapter) {
+    const bridge = await maybeStartBridge(harmonyCfg?.bridge, config.execution?.bridge);
+    const handle = await customAdapter.create({
+      platform: "harmonyos",
+      appId: bundleName,
+      config,
+      domChannel: bridge,
+      resolvePath: resolveFromConfig,
+    });
+    const driver =
+      bridge && !handle.driver.domChannel
+        ? { ...handle.driver, domChannel: bridge }
+        : handle.driver;
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    return {
+      runtime: {
+        driver,
+        cleanup: () =>
+          safeCleanup(
+            () => handle.cleanup(),
+            () => bridge?.disconnect() ?? Promise.resolve(),
+          ),
+        metadata: {
+          platform: "harmonyos",
+          mode: "local",
+          adapter: customAdapter.name,
+          ...handle.metadata,
+        },
+      },
+      engineConfig: buildEngineConfig(
+        bundleName,
+        "harmonyos",
+        handle.parseHierarchy ?? parseHarmonyLayout,
+        config,
+        {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        },
+        deviceInfo.driverType,
+      ),
+    };
+  }
+
+  const target =
+    (targetDevice?.platform === "harmonyos" ? targetDevice.id : undefined) ??
+    harmonyCfg?.hdcTarget ??
+    firstHarmonyTarget();
+  if (!target) {
+    console.log("No HarmonyOS target found via `hdc list targets`. Skipping harmonyos platform.");
+    return null;
+  }
+
+  if (harmonyCfg?.appPath) {
+    try {
+      hdcInstall(target, resolveFromConfig(harmonyCfg.appPath));
+    } catch (e) {
+      console.log(
+        `Warning: HarmonyOS HAP install failed on ${target}: ${e instanceof Error ? e.message : e}`,
+      );
+    }
+  }
+
+  const bridge = await maybeStartBridge(harmonyCfg?.bridge, config.execution?.bridge);
+  const reversedBridgePort = bridge?.port ?? null;
+  if (reversedBridgePort !== null) {
+    try {
+      hdcRport(target, reversedBridgePort, reversedBridgePort);
+    } catch {
+      // Best-effort — emulator may still reach host directly
+    }
+  }
+
+  try {
+    const driver = await Effect.runPromise(
+      createHarmonyDriver(target, bundleName, {
+        abilityName: harmonyCfg?.abilityName,
+        webDebuggingPort: harmonyCfg?.webDebuggingPort ?? harmonyCfg?.cdpPort,
+        domChannel: bridge,
+      }),
+    );
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    return {
+      runtime: {
+        driver,
+        cleanup: () =>
+          safeCleanup(
+            () => Effect.runPromise(driver.killApp("")),
+            () => bridge?.disconnect() ?? Promise.resolve(),
+            () => {
+              if (reversedBridgePort !== null) {
+                hdcRportRemove(target, reversedBridgePort, reversedBridgePort);
+              }
+              return Promise.resolve();
+            },
+          ),
+        metadata: {
+          platform: "harmonyos",
+          mode: "local",
+          deviceId: target,
+        },
+      },
+      engineConfig: buildEngineConfig(
+        bundleName,
+        "harmonyos",
+        parseHarmonyLayout,
+        config,
+        {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        },
+        deviceInfo.driverType,
+      ),
+    };
+  } catch (e) {
+    await bridge?.disconnect().catch(() => {});
+    console.log(`HarmonyOS setup failed on ${target}: ${e instanceof Error ? e.message : e}`);
+    return null;
+  }
+}

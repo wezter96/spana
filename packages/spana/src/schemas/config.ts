@@ -103,6 +103,12 @@ export interface AppConfig {
   hidBinaryPath?: string;
   /** Override path to `SpanaIosHid.swift` source (or set `SPANA_IOS_HID_SOURCE`). */
   hidSourcePath?: string;
+  /** HarmonyOS entry ability name for `aa start` (default: `"EntryAbility"`). */
+  abilityName?: string;
+  /** HarmonyOS ArkWeb fixed DevTools TCP port (`webDebuggingPort`), forwarded via `hdc fport`. */
+  webDebuggingPort?: number;
+  /** Explicit HarmonyOS `hdc -t <target>` ID (e.g. `"127.0.0.1:5555"` or phone serial). */
+  hdcTarget?: string;
   /** Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP` (lean agent). Default: `false` (faster). */
   syncInput?: boolean;
   /** Screenshot encoding format: `"png"` (default, lossless) or `"jpeg"` (faster encoding on Android agent and iOS WDA). */
@@ -503,6 +509,7 @@ export interface ProvConfig {
     web?: AppConfig;
     android?: AppConfig;
     ios?: AppConfig;
+    harmonyos?: AppConfig;
     electron?: ElectronAppConfig;
     electrobun?: ElectrobunAppConfig;
   };
@@ -664,7 +671,7 @@ export interface ProvConfig {
   };
 }
 
-const platformSchema = z.enum(["web", "android", "ios", "electron", "electrobun"]);
+const platformSchema = z.enum(["web", "android", "ios", "harmonyos", "electron", "electrobun"]);
 const reporterSchema = z.string().min(1);
 const hookSchema = z.custom<(...args: unknown[]) => Promise<void>>(
   (value) => typeof value === "function",
@@ -725,6 +732,9 @@ const appConfigSchema = z
     agentJarPath: z.string().min(1).optional(),
     hidBinaryPath: z.string().min(1).optional(),
     hidSourcePath: z.string().min(1).optional(),
+    abilityName: z.string().min(1).optional(),
+    webDebuggingPort: z.number().int().positive().optional(),
+    hdcTarget: z.string().min(1).optional(),
     syncInput: z.boolean().optional(),
     screenshotFormat: z.enum(["png", "jpeg"]).optional(),
     screenshotQuality: z.number().int().min(10).max(100).optional(),
@@ -1000,6 +1010,7 @@ const provConfigZodSchema = z
         web: appConfigSchema.optional(),
         android: appConfigSchema.optional(),
         ios: appConfigSchema.optional(),
+        harmonyos: appConfigSchema.optional(),
         electron: electronAppConfigSchema.optional(),
         electrobun: electrobunAppConfigSchema.optional(),
       })

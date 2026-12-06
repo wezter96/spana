@@ -153,6 +153,7 @@ export default defineConfig({
             { label: "Debugging", slug: "guides/debugging" },
             { label: "CI/CD Integration", slug: "guides/ci-integration" },
             { label: "Linux iOS & Android CI", slug: "guides/linux-mobile-ci" },
+            { label: "HarmonyOS Testing", slug: "guides/harmonyos" },
             { label: "Fast TypeScript Toolchain", slug: "guides/fast-toolchain" },
           ],
         },

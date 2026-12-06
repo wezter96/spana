@@ -53,6 +53,7 @@ const driverNames: Record<Platform, string> = {
   web: "Playwright",
   android: "UiAutomator2",
   ios: "WebDriverAgent",
+  harmonyos: "HarmonyOS (hdc/uitest)",
   electron: "Electron",
   electrobun: "Electrobun",
 };

@@ -138,7 +138,8 @@ export function normalizeRole(
       }
       return WEB_TAG_ROLE_MAP[tag] ?? "generic";
     }
-    case "android": {
+    case "android":
+    case "harmonyos": {
       return ANDROID_CLASS_ROLE_MAP[elementType] ?? elementType;
     }
     case "ios": {
@@ -187,7 +188,8 @@ export function isFocusable(
       }
       return false;
     }
-    case "android": {
+    case "android":
+    case "harmonyos": {
       return element["focused"] === true || element["clickable"] === true;
     }
     case "ios": {

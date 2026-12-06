@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.38.0
+
+First-class **HarmonyOS** driver (`--platform harmonyos`) built on `hdc`, ArkWeb plain CDP over
+`hdc fport`, and `uitest`.
+
+### HarmonyOS Driver (`--platform harmonyos`)
+
+- **Transport (`packages/spana/src/device/harmony.ts`):** discovers HarmonyOS emulators and phones
+  via `hdc list targets`, installs `.hap` packages (`hdc install`), launches abilities
+  (`aa start -a <ability> -b <bundle>` + `-U <url>` deep links), stops (`aa force-stop`), and
+  provides `hdc fport` / `hdc rport` TCP forwarding helpers.
+- **ArkWeb plain CDP DOM channel:** forwards `apps.harmonyos.webDebuggingPort` via `hdc fport` and
+  attaches Spana's standard `CdpDomChannel` (supporting `/json/version`, `/json/list`, CSS
+  selectors, `evaluate()`, and secondary in-app ArkWeb sign-in targets).
+- **Native `uitest` driver (`packages/spana/src/drivers/harmony/`):** parses `uitest dumpLayout`
+  JSON (`[x1,y1][x2,y2]` bounds, cached per step), drives input via
+  `uitest uiInput click|doubleClick|longClick|swipe|text|keyEvent`, captures screenshots via
+  `snapshot_display -f`, and dismisses system permission/update dialogs via
+  `acceptSystemAlert()` / `dismissSystemAlert()`.
+- **`spana doctor --platform harmonyos`:** checks `hdc`, connected targets, ArkWeb DevTools port,
+  and HAP signing reminder.
+- **Docs:** added [HarmonyOS Testing](/guides/harmonyos/) guide (including the in-app ArkWeb sign-in
+  proxy note).
+
 ## 0.37.1
 
 Fixes every issue reported in the `0.37.0` native iOS/Android field report (Capacitor 9 on Xcode

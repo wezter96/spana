@@ -66,6 +66,17 @@ export const TARGET_CHANNEL_MATRIX: Record<Platform, TargetDescriptor> = {
     notes:
       "Direct WDA native tree + spana-bridge or WebKit Remote Inspector (isInspectable = true, iOS 16.4+; SFSafariViewController via native-ax)",
   },
+  harmonyos: {
+    platform: "harmonyos",
+    shell: "capacitor",
+    engine: "chromium",
+    channels: ["bridge", "cdp", "native-ax"],
+    domChannels: ["bridge", "cdp"],
+    nativeChannel: "native-ax",
+    supportsSystemSheets: true,
+    notes:
+      "HarmonyOS hdc + uitest native layout + ArkWeb plain CDP over hdc fport (fixed webDebuggingPort; in-app ArkWeb sign-in view as secondary CDP target)",
+  },
   electron: {
     platform: "electron",
     shell: "electron",

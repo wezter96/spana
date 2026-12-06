@@ -91,6 +91,13 @@ const HARNESS_PROFILES: Record<Platform, LatencyProfile> = {
     oauthRedirectMs: 480,
     bridgeStorageReloadMs: 35,
   },
+  harmonyos: {
+    domQueryMs: 2,
+    nativeDumpMs: 450,
+    nativeTapMs: 95,
+    oauthRedirectMs: 450,
+    bridgeStorageReloadMs: 35,
+  },
   electron: {
     domQueryMs: 1,
     nativeDumpMs: 5,
