@@ -388,6 +388,15 @@ export class IosHidClient {
     await this.call("button", { name });
   }
 
+  async pressKey(usageCode: number, shift = false): Promise<void> {
+    await this.call("key", { usageCode, shift });
+  }
+
+  async typeText(text: string, keyDelayMs = 12): Promise<void> {
+    const estimatedMs = text.length * Math.max(12, keyDelayMs) + 5000;
+    await this.call("type", { text, keyDelayMs }, Math.max(this.requestTimeoutMs, estimatedMs));
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     try {

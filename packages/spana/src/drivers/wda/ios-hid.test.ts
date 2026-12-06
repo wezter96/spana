@@ -127,6 +127,8 @@ describe("IosHidClient", () => {
     await hidClient.swipe(100, 600, 100, 200, 200);
     await hidClient.pinch(200, 400, 120, 20, 250);
     await hidClient.pressButton("home");
+    await hidClient.pressKey(0x28);
+    await hidClient.typeText("Hello_123", 12);
 
     const errMsg = await rejectionOf(hidClient.tap(-999, 10));
     expect(errMsg).toContain("simulated HID fault");

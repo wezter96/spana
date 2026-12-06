@@ -56,6 +56,11 @@ export interface WDADriverOptions {
   tapStrategy?: "actions" | "wda";
   /** WDA screenshot format: `"png"` (default, lossless) or `"jpeg"` (~3–5× faster via WDA screenshotQuality=2). */
   screenshotFormat?: "png" | "jpeg";
+  /**
+   * Capture Simulator PNG screenshots directly via `xcrun simctl io screenshot` (~127 ms,
+   * bypassing WDA HTTP+base64 overhead) with automatic fallback to WDA. Default: `true` on macOS Simulator.
+   */
+  fastSimulatorScreenshot?: boolean;
   /** Optional pre-connected HID client (primarily for testing). */
   hidClient?: IosHidClient;
 }
@@ -722,7 +727,39 @@ export function createWDADriver(
       // -----------------------------------------------------------------------
       takeScreenshot: () =>
         Effect.tryPromise({
-          try: () => withSessionRecovery(() => client.getScreenshot()),
+          try: async () => {
+            if (
+              simulatorUdid &&
+              process.platform === "darwin" &&
+              driverOptions?.fastSimulatorScreenshot !== false &&
+              driverOptions?.screenshotFormat !== "jpeg"
+            ) {
+              try {
+                const { execFile } = await import("node:child_process");
+                const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+                const { tmpdir } = await import("node:os");
+                const { join } = await import("node:path");
+                const dir = mkdtempSync(join(tmpdir(), "spana-ios-shot-"));
+                try {
+                  const outPath = join(dir, "screen.png");
+                  await new Promise<void>((resolve, reject) => {
+                    execFile(
+                      "xcrun",
+                      ["simctl", "io", simulatorUdid, "screenshot", "--type=png", outPath],
+                      { timeout: 10_000 },
+                      (err) => (err ? reject(err) : resolve()),
+                    );
+                  });
+                  return new Uint8Array(readFileSync(outPath));
+                } finally {
+                  rmSync(dir, { recursive: true, force: true });
+                }
+              } catch {
+                // Fall back to WDA /screenshot below
+              }
+            }
+            return await withSessionRecovery(() => client.getScreenshot());
+          },
           catch: (e) => new DriverError({ message: `Screenshot failed: ${e}` }),
         }),
 

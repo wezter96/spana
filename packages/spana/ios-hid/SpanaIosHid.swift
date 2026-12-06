@@ -133,6 +133,59 @@ private protocol HidTransport {
   func sendSingleTouch(phase: TouchPhase, ratioX: Double, ratioY: Double) throws
   func sendTwoFingerTouch(phase: TouchPhase, r1x: Double, r1y: Double, r2x: Double, r2y: Double) throws
   func sendButton(name: String, down: Bool) throws
+  func sendKey(usageCode: UInt32, down: Bool) throws
+}
+
+// MARK: - US QWERTY ASCII -> USB HID Usage Page 7 mapping
+
+private func hidKeyUsage(for scalar: Unicode.Scalar) -> (usage: UInt32, shift: Bool)? {
+  let v = scalar.value
+  switch v {
+  case 0x61...0x7A: // a-z
+    return (0x04 + (v - 0x61), false)
+  case 0x41...0x5A: // A-Z
+    return (0x04 + (v - 0x41), true)
+  case 0x31...0x39: // 1-9
+    return (0x1E + (v - 0x31), false)
+  case 0x30: return (0x27, false) // 0
+  case 0x0A, 0x0D: return (0x28, false) // Return
+  case 0x08, 0x7F: return (0x2A, false) // Backspace
+  case 0x09: return (0x2B, false) // Tab
+  case 0x20: return (0x2C, false) // Space
+  case 0x2D: return (0x2D, false) // -
+  case 0x5F: return (0x2D, true)  // _
+  case 0x3D: return (0x2E, false) // =
+  case 0x2B: return (0x2E, true)  // +
+  case 0x5B: return (0x2F, false) // [
+  case 0x7B: return (0x2F, true)  // {
+  case 0x5D: return (0x30, false) // ]
+  case 0x7D: return (0x30, true)  // }
+  case 0x5C: return (0x31, false) // backslash
+  case 0x7C: return (0x31, true)  // |
+  case 0x3B: return (0x33, false) // ;
+  case 0x3A: return (0x33, true)  // :
+  case 0x27: return (0x34, false) // '
+  case 0x22: return (0x34, true)  // "
+  case 0x60: return (0x35, false) // `
+  case 0x7E: return (0x35, true)  // ~
+  case 0x2C: return (0x36, false) // ,
+  case 0x3C: return (0x36, true)  // <
+  case 0x2E: return (0x37, false) // .
+  case 0x3E: return (0x37, true)  // >
+  case 0x2F: return (0x38, false) // /
+  case 0x3F: return (0x38, true)  // ?
+  case 0x21: return (0x1E, true)  // !
+  case 0x40: return (0x1F, true)  // @
+  case 0x23: return (0x20, true)  // #
+  case 0x24: return (0x21, true)  // $
+  case 0x25: return (0x22, true)  // %
+  case 0x5E: return (0x23, true)  // ^
+  case 0x26: return (0x24, true)  // &
+  case 0x2A: return (0x25, true)  // *
+  case 0x28: return (0x26, true)  // (
+  case 0x29: return (0x27, true)  // )
+  default: return nil
+  }
 }
 
 // MARK: - IndigoHID transport (CoreSimulator < 1155.4, Xcode 15-26)
@@ -150,11 +203,13 @@ private final class IndigoHidTransport: HidTransport {
   ) -> UnsafeMutableRawPointer?
 
   private typealias MessageForButtonFn = @convention(c) (Int32, Int32, Int32) -> UnsafeMutableRawPointer?
+  private typealias MessageForKeyboardArbitraryFn = @convention(c) (Int32, Int32) -> UnsafeMutableRawPointer?
 
   private let client: AnyObject
   private let queue = DispatchQueue(label: "dev.spana.ios-hid.indigo")
   private let messageForMouseNSEvent: MessageForMouseNSEventFn
   private let messageForButton: MessageForButtonFn
+  private let messageForKeyboardArbitrary: MessageForKeyboardArbitraryFn
 
   init(device: AnyObject, simKitHandle: UnsafeMutableRawPointer?) throws {
     guard let handle = simKitHandle else {
@@ -166,8 +221,12 @@ private final class IndigoHidTransport: HidTransport {
     guard let buttonSym = dlsym(handle, "IndigoHIDMessageForButton") else {
       throw HidError.message("Missing symbol IndigoHIDMessageForButton")
     }
+    guard let kbSym = dlsym(handle, "IndigoHIDMessageForKeyboardArbitrary") else {
+      throw HidError.message("Missing symbol IndigoHIDMessageForKeyboardArbitrary")
+    }
     self.messageForMouseNSEvent = unsafeBitCast(mouseSym, to: MessageForMouseNSEventFn.self)
     self.messageForButton = unsafeBitCast(buttonSym, to: MessageForButtonFn.self)
+    self.messageForKeyboardArbitrary = unsafeBitCast(kbSym, to: MessageForKeyboardArbitraryFn.self)
 
     guard let cls: AnyClass = NSClassFromString("SimulatorKit.SimDeviceLegacyHIDClient")
             ?? NSClassFromString("_TtC12SimulatorKit24SimDeviceLegacyHIDClient") else {
@@ -268,8 +327,16 @@ private final class IndigoHidTransport: HidTransport {
       throw HidError.message("Unsupported HID button: \(name)")
     }
     let op: Int32 = down ? 1 : 2
-    guard let msg = messageForButton(0x33, op, source) else {
+    guard let msg = messageForButton(source, op, 0x33) else {
       throw HidError.message("IndigoHIDMessageForButton returned nil")
+    }
+    try sendRaw(msg)
+  }
+
+  func sendKey(usageCode: UInt32, down: Bool) throws {
+    let op: Int32 = down ? 1 : 2
+    guard let msg = messageForKeyboardArbitrary(Int32(bitPattern: usageCode), op) else {
+      throw HidError.message("IndigoHIDMessageForKeyboardArbitrary returned nil")
     }
     try sendRaw(msg)
   }
@@ -403,6 +470,14 @@ private final class DtuHidTransport: HidTransport {
     xpc_dictionary_set_uint64(payload, "state", down ? 1 : 2)
 
     try sendDict(buildEnvelope(messageType: "IndigoButtonEvent", payload: payload), flush: !down)
+  }
+
+  func sendKey(usageCode: UInt32, down: Bool) throws {
+    let payload = xpc_dictionary_create(nil, nil, 0)
+    xpc_dictionary_set_uint64(payload, "usageCode", UInt64(usageCode))
+    xpc_dictionary_set_uint64(payload, "state", down ? 1 : 2)
+
+    try sendDict(buildEnvelope(messageType: "IndigoKeyboardButtonEvent", payload: payload), flush: !down)
   }
 }
 
@@ -612,6 +687,43 @@ struct SpanaIosHid {
             sleepMs(40)
             try transport.sendButton(name: btn, down: false)
             writeJSON(["id": id, "ok": true])
+
+          case "key":
+            let usage = (req["usageCode"] as? NSNumber)?.uint32Value ?? 0
+            let shift = (req["shift"] as? Bool) ?? false
+            if shift { try transport.sendKey(usageCode: 0xE1, down: true) }
+            try transport.sendKey(usageCode: usage, down: true)
+            sleepMs(10)
+            try transport.sendKey(usageCode: usage, down: false)
+            if shift { try transport.sendKey(usageCode: 0xE1, down: false) }
+            writeJSON(["id": id, "ok": true])
+
+          case "type":
+            let text = (req["text"] as? String) ?? ""
+            let keyDelayMs = (req["keyDelayMs"] as? NSNumber)?.doubleValue ?? 12
+            var mapped: [(usage: UInt32, shift: Bool)] = []
+            mapped.reserveCapacity(text.unicodeScalars.count)
+            var supported = true
+            for scalar in text.unicodeScalars {
+              guard let pair = hidKeyUsage(for: scalar) else {
+                supported = false
+                break
+              }
+              mapped.append(pair)
+            }
+            if !supported {
+              writeJSON(["id": id, "ok": false, "error": "non-ascii"])
+            } else {
+              for pair in mapped {
+                if pair.shift { try transport.sendKey(usageCode: 0xE1, down: true) }
+                try transport.sendKey(usageCode: pair.usage, down: true)
+                sleepMs(max(4, keyDelayMs / 2))
+                try transport.sendKey(usageCode: pair.usage, down: false)
+                if pair.shift { try transport.sendKey(usageCode: 0xE1, down: false) }
+                if keyDelayMs > 0 { sleepMs(keyDelayMs / 2) }
+              }
+              writeJSON(["id": id, "ok": true])
+            }
 
           case "quit":
             writeJSON(["id": id, "ok": true])

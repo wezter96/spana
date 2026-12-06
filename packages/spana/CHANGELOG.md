@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.35.1
+
+Wave 2 iOS Simulator polish & diagnostics:
+
+- **Direct `simctl` PNG screenshots on macOS Simulators (`fastSimulatorScreenshot`, default `true`):**
+  captures lossless Simulator PNGs directly via `xcrun simctl io screenshot` (~127 ms, bypassing
+  WDA HTTP/base64 overhead), with automatic fallback to WDA `/screenshot`.
+- **Direct HID keyboard & hardware button fixes in `SpanaIosHid.swift`:** fixed
+  `IndigoHIDMessageForButton` parameter ordering (`source, op, target`) and added `pressKey` +
+  `typeText` (US-QWERTY ASCII → USB HID Usage Page 7) on both IndigoHID (Xcode 15–26) and DTUHID
+  (Xcode 27+).
+- **`spana doctor` iOS engine checks:** reports `ios-simulator-hid` readiness on macOS and
+  `ios-agent-sim` availability on Linux.
+
 ## 0.35.0
 
 Major iOS Simulator performance overhaul across all three tiers — portable WDA speedups, direct

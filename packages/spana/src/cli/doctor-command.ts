@@ -468,6 +468,31 @@ export async function collectDoctorReport(
         });
       }
 
+      // Fast Simulator input / Linux simulator checks
+      if (process.platform === "darwin") {
+        const hasSwiftc = probes.commandExists("swiftc");
+        checks.push({
+          name: "ios-simulator-hid",
+          status: hasSwiftc ? "ok" : "warn",
+          message: hasSwiftc
+            ? "Direct macOS Simulator HID injection ready (swiftc available; ~15–40 ms taps)"
+            : "swiftc not found; iOS Simulator taps will fall back to WDA",
+          fix: hasSwiftc ? undefined : "Install Xcode Command Line Tools: `xcode-select --install`",
+        });
+      } else if (process.platform === "linux") {
+        const hasAgentSim = probes.commandExists("agent-sim");
+        checks.push({
+          name: "ios-agent-sim",
+          status: hasAgentSim ? "ok" : "warn",
+          message: hasAgentSim
+            ? "agent-sim available for native iOS Simulators on Linux"
+            : "agent-sim not found (install to run iOS Simulators on Linux without a Mac)",
+          fix: hasAgentSim
+            ? undefined
+            : "Install agent-sim (https://github.com/Developing-Gamer/agent-sim) and run `agent-sim setup`.",
+        });
+      }
+
       // iproxy check
       const hasIproxy = probes.commandExists("iproxy");
       checks.push({
