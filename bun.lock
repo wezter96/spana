@@ -162,7 +162,7 @@
     },
     "packages/spana": {
       "name": "spana-test",
-      "version": "0.34.2",
+      "version": "0.35.0",
       "bin": {
         "spana": "dist/cli.js",
       },

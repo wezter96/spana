@@ -12,6 +12,7 @@ export const DeviceInfo = Schema.Struct({
     "uiautomator2",
     "android-agent",
     "wda",
+    "agent-sim",
     "appium",
     "electron",
     "electrobun",

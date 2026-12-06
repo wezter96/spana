@@ -1,0 +1,405 @@
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export interface IosHidReadyInfo {
+  transport: "indigo" | "dtuhid";
+  coreSimulatorVersion: string;
+  screenWidth: number;
+  screenHeight: number;
+  scale: number;
+}
+
+export interface IosHidClientOptions {
+  /** Override path to the compiled helper binary (used in tests or prebuilt setups). */
+  binaryPath?: string;
+  /** Override cache directory for the compiled binary (default: `~/.spana/cache/ios-hid`). */
+  cacheDir?: string;
+  /** Startup readiness timeout in ms (default: 5000). */
+  startTimeoutMs?: number;
+  /** Per-request timeout in ms (default: 10000). */
+  requestTimeoutMs?: number;
+}
+
+export interface IosHidActionOptions {
+  orientation?: "portrait" | "landscape";
+  holdMs?: number;
+}
+
+const DEFAULT_START_TIMEOUT_MS = 5000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+
+/** Resolve the bundled `SpanaIosHid.swift` source path from either `src/` or compiled `dist/`. */
+export function resolveIosHidSourcePath(fromUrl = import.meta.url): string | null {
+  const here = dirname(fileURLToPath(fromUrl));
+  const candidates = [
+    resolve(here, "../../../ios-hid/SpanaIosHid.swift"),
+    resolve(here, "../../../../ios-hid/SpanaIosHid.swift"),
+    resolve(here, "../../ios-hid/SpanaIosHid.swift"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Compile `SpanaIosHid.swift` once per source hash into `~/.spana/cache/ios-hid/` and return
+ * the cached binary path. Returns `null` on non-macOS hosts or if `swiftc` is unavailable.
+ */
+export function ensureIosHidBinary(options?: {
+  sourcePath?: string;
+  cacheDir?: string;
+}): string | null {
+  if (process.platform !== "darwin") return null;
+
+  const sourcePath = options?.sourcePath ?? resolveIosHidSourcePath();
+  if (!sourcePath || !existsSync(sourcePath)) return null;
+
+  const source = readFileSync(sourcePath);
+  const hash = createHash("sha256").update(source).digest("hex").slice(0, 12);
+  const cacheDir = options?.cacheDir ?? join(homedir(), ".spana", "cache", "ios-hid");
+  const binPath = join(cacheDir, `spana-ios-hid-${hash}`);
+
+  if (existsSync(binPath)) {
+    try {
+      if (statSync(binPath).size > 0) return binPath;
+    } catch {
+      // Rebuild below
+    }
+  }
+
+  mkdirSync(cacheDir, { recursive: true });
+  const tmpPath = `${binPath}.${process.pid}.tmp`;
+  const compile = spawnSync(
+    "/usr/bin/swiftc",
+    ["-O", "-parse-as-library", sourcePath, "-o", tmpPath],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  if (compile.status !== 0 || !existsSync(tmpPath)) {
+    return null;
+  }
+
+  // Atomic rename into cache so concurrent workers never observe a half-written binary
+  try {
+    renameSync(tmpPath, binPath);
+    return binPath;
+  } catch {
+    return existsSync(binPath) ? binPath : tmpPath;
+  }
+}
+
+interface PendingCall {
+  resolve: (value: Record<string, unknown>) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Persistent NDJSON client for `SpanaIosHid`, delivering direct CoreSimulator/SimulatorKit
+ * HID touch & button events (~15–40 ms per tap vs ~350–500 ms through WDA/XCTest).
+ *
+ * Supports both legacy IndigoHID (`CoreSimulator < 1155.4`, Xcode 15–26) and modern
+ * DTUHID (`CoreSimulator >= 1155.4`, Xcode 27+).
+ */
+export class IosHidClient {
+  readonly info: IosHidReadyInfo;
+  private proc: ChildProcessWithoutNullStreams;
+  private nextId = 1;
+  private closed = false;
+  private buffer = "";
+  private pending = new Map<number, PendingCall>();
+  private requestTimeoutMs: number;
+
+  private constructor(
+    proc: ChildProcessWithoutNullStreams,
+    info: IosHidReadyInfo,
+    requestTimeoutMs: number,
+  ) {
+    this.proc = proc;
+    this.info = info;
+    this.requestTimeoutMs = requestTimeoutMs;
+
+    proc.stdout.on("data", (chunk: Buffer) => {
+      this.buffer += chunk.toString("utf8");
+      while (true) {
+        const idx = this.buffer.indexOf("\n");
+        if (idx === -1) break;
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        if (!line) continue;
+        this.handleLine(line);
+      }
+    });
+
+    proc.on("exit", (code, signal) => {
+      this.closed = true;
+      const err = new Error(
+        `spana-ios-hid exited (code=${code ?? "null"}, signal=${signal ?? "none"})`,
+      );
+      for (const [, call] of this.pending) {
+        clearTimeout(call.timer);
+        call.reject(err);
+      }
+      this.pending.clear();
+    });
+  }
+
+  /**
+   * Launch and connect `spana-ios-hid` to a booted iOS Simulator UDID.
+   * Throws if the helper cannot start or connect (callers in `"auto"` mode catch and fall back to WDA).
+   */
+  static async connect(
+    simulatorUdid: string,
+    options?: IosHidClientOptions,
+  ): Promise<IosHidClient> {
+    const binaryPath = options?.binaryPath ?? ensureIosHidBinary({ cacheDir: options?.cacheDir });
+    if (!binaryPath) {
+      throw new Error("spana-ios-hid binary unavailable on this host");
+    }
+
+    const startTimeoutMs = options?.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS;
+    const requestTimeoutMs = options?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const proc = spawn(binaryPath, [simulatorUdid], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const ready = await new Promise<IosHidReadyInfo>((resolveReady, rejectReady) => {
+      let buf = "";
+      let stderrBuf = "";
+      let settled = false;
+
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        proc.stdout.off("data", onStdout);
+        proc.stderr.off("data", onStderr);
+        proc.off("error", onError);
+        proc.off("exit", onExit);
+        fn();
+      };
+
+      const timer = setTimeout(() => {
+        finish(() => {
+          proc.kill("SIGKILL");
+          rejectReady(new Error(`spana-ios-hid did not become ready within ${startTimeoutMs}ms`));
+        });
+      }, startTimeoutMs);
+
+      const onStderr = (chunk: Buffer) => {
+        stderrBuf += chunk.toString("utf8");
+      };
+
+      const onError = (err: Error) => {
+        finish(() => rejectReady(err));
+      };
+
+      const onExit = (code: number | null) => {
+        finish(() =>
+          rejectReady(
+            new Error(
+              `spana-ios-hid exited before ready (code=${code ?? "null"})${stderrBuf ? `: ${stderrBuf.trim()}` : ""}`,
+            ),
+          ),
+        );
+      };
+
+      const onStdout = (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        const idx = buf.indexOf("\n");
+        if (idx === -1) return;
+        const line = buf.slice(0, idx).trim();
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          finish(() => {
+            proc.kill("SIGKILL");
+            rejectReady(new Error(`spana-ios-hid invalid ready payload: ${line}`));
+          });
+          return;
+        }
+        if (parsed["ready"] !== true) {
+          finish(() => {
+            proc.kill("SIGKILL");
+            rejectReady(
+              new Error(`spana-ios-hid startup failed: ${String(parsed["error"] ?? "unknown")}`),
+            );
+          });
+          return;
+        }
+        finish(() =>
+          resolveReady({
+            transport: parsed["transport"] === "dtuhid" ? "dtuhid" : "indigo",
+            coreSimulatorVersion: String(parsed["coreSimulatorVersion"] ?? "unknown"),
+            screenWidth: Number(parsed["screenWidth"] ?? 0),
+            screenHeight: Number(parsed["screenHeight"] ?? 0),
+            scale: Number(parsed["scale"] ?? 1),
+          }),
+        );
+      };
+
+      proc.stdout.on("data", onStdout);
+      proc.stderr.on("data", onStderr);
+      proc.on("error", onError);
+      proc.on("exit", onExit);
+    });
+
+    return new IosHidClient(proc, ready, requestTimeoutMs);
+  }
+
+  private handleLine(line: string): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const id = Number(parsed["id"]);
+    const call = this.pending.get(id);
+    if (!call) return;
+    this.pending.delete(id);
+    clearTimeout(call.timer);
+    if (parsed["ok"] === true) {
+      call.resolve(parsed);
+    } else {
+      call.reject(new Error(`spana-ios-hid: ${String(parsed["error"] ?? "unknown error")}`));
+    }
+  }
+
+  private call(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs?: number,
+  ): Promise<Record<string, unknown>> {
+    if (this.closed) {
+      return Promise.reject(new Error("spana-ios-hid client is closed"));
+    }
+    const id = this.nextId++;
+    const effectiveTimeout = timeoutMs ?? this.requestTimeoutMs;
+    return new Promise((resolveCall, rejectCall) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectCall(new Error(`spana-ios-hid ${method} timed out after ${effectiveTimeout}ms`));
+      }, effectiveTimeout);
+      this.pending.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      try {
+        this.proc.stdin.write(`${JSON.stringify({ id, method, ...params })}\n`);
+      } catch (err) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        rejectCall(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  isAlive(): boolean {
+    return !this.closed;
+  }
+
+  async ping(): Promise<void> {
+    await this.call("ping");
+  }
+
+  async tap(x: number, y: number, opts?: IosHidActionOptions): Promise<void> {
+    await this.call("tap", {
+      x,
+      y,
+      ...(opts?.holdMs !== undefined ? { holdMs: opts.holdMs } : {}),
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
+  }
+
+  async doubleTap(x: number, y: number, opts?: IosHidActionOptions): Promise<void> {
+    await this.call("doubleTap", {
+      x,
+      y,
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
+  }
+
+  async longPress(
+    x: number,
+    y: number,
+    durationMs: number,
+    opts?: IosHidActionOptions,
+  ): Promise<void> {
+    await this.call(
+      "longPress",
+      {
+        x,
+        y,
+        durationMs,
+        ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      },
+      Math.max(this.requestTimeoutMs, durationMs + 5000),
+    );
+  }
+
+  async swipe(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    durationMs: number,
+    opts?: IosHidActionOptions,
+  ): Promise<void> {
+    await this.call(
+      "swipe",
+      {
+        fromX,
+        fromY,
+        toX,
+        toY,
+        durationMs,
+        ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      },
+      Math.max(this.requestTimeoutMs, durationMs + 5000),
+    );
+  }
+
+  async pinch(
+    cx: number,
+    cy: number,
+    r1: number,
+    r2: number,
+    durationMs: number,
+    opts?: IosHidActionOptions,
+  ): Promise<void> {
+    await this.call(
+      "pinch",
+      {
+        cx,
+        cy,
+        r1,
+        r2,
+        durationMs,
+        ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      },
+      Math.max(this.requestTimeoutMs, durationMs + 5000),
+    );
+  }
+
+  async pressButton(name: string): Promise<void> {
+    await this.call("button", { name });
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    try {
+      await this.call("quit", {}, 1000);
+    } catch {
+      try {
+        this.proc.kill("SIGTERM");
+      } catch {
+        // already exited
+      }
+    } finally {
+      this.closed = true;
+    }
+  }
+}

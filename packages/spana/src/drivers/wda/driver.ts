@@ -7,6 +7,7 @@ import { resolveIOSKey } from "../native-keys.js";
 import { deviceEffect, iosSimulatorControls } from "../device-controls.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
 import { WDAClient, type WdaInlineElement } from "./client.js";
+import { IosHidClient } from "./ios-hid.js";
 import {
   installedUrlSchemesOnSimulator,
   launchOnSimulator,
@@ -43,6 +44,20 @@ export interface WDADriverOptions {
   fastWebViewReset?: boolean;
   /** WDA typing speed in keys/sec (0 = WDA default ~60/s). Default: 25. */
   typingFrequency?: number;
+  /**
+   * iOS Simulator touch/gesture input engine:
+   * - `"auto"` (default): uses direct CoreSimulator/SimulatorKit HID injection (`spana-ios-hid`,
+   *   ~15–40 ms per tap) on macOS Simulators and falls back seamlessly to WDA if unavailable.
+   * - `"hid"`: requires direct Simulator HID injection.
+   * - `"wda"`: sends all touches through WDA HTTP endpoints.
+   */
+  inputEngine?: "auto" | "hid" | "wda";
+  /** WDA tap strategy when not using Simulator HID: `"actions"` (default, W3C POST /actions) or `"wda"` (POST /wda/tap). */
+  tapStrategy?: "actions" | "wda";
+  /** WDA screenshot format: `"png"` (default, lossless) or `"jpeg"` (~3–5× faster via WDA screenshotQuality=2). */
+  screenshotFormat?: "png" | "jpeg";
+  /** Optional pre-connected HID client (primarily for testing). */
+  hidClient?: IosHidClient;
 }
 
 const WDA_TEXT_FIELD_TYPES = new Set([
@@ -274,16 +289,69 @@ export function createWDADriver(
   driverOptions?: WDADriverOptions,
 ): Effect.Effect<RawDriverService, DriverError> {
   return Effect.gen(function* () {
-    const client = new WDAClient(host, port);
+    const client = new WDAClient(host, port, {
+      tapStrategy: driverOptions?.tapStrategy,
+      screenshotFormat: driverOptions?.screenshotFormat,
+    });
     let currentContext = "NATIVE_APP";
+    let currentOrientation: "portrait" | "landscape" = "portrait";
     let hasLaunchedOnce = false;
     let appStopped = false;
+
+    const inputEngine = driverOptions?.inputEngine ?? "auto";
+    let hidClient: IosHidClient | null = driverOptions?.hidClient ?? null;
+    const ownedHid = !driverOptions?.hidClient;
+
+    if (!hidClient && simulatorUdid && inputEngine !== "wda" && process.platform === "darwin") {
+      const connected = yield* Effect.tryPromise({
+        try: () => IosHidClient.connect(simulatorUdid),
+        catch: (e) =>
+          new DriverError({
+            message: `Failed to connect iOS Simulator HID helper: ${e}`,
+          }),
+      }).pipe(
+        Effect.catch((err) => {
+          if (inputEngine === "hid") {
+            return Effect.fail(err);
+          }
+          return Effect.succeed(null);
+        }),
+      );
+      hidClient = connected;
+    }
+
+    const withHidFallback = async (
+      hidFn: (hid: IosHidClient) => Promise<void>,
+      wdaFn: () => Promise<void>,
+    ): Promise<void> => {
+      if (hidClient && hidClient.isAlive()) {
+        try {
+          await hidFn(hidClient);
+          return;
+        } catch (err) {
+          if (inputEngine === "hid") {
+            throw err;
+          }
+          // Auto mode: disable failing HID client and fall back to WDA cleanly
+          const failingHid = hidClient;
+          hidClient = null;
+          if (ownedHid) {
+            try {
+              await failingHid.close();
+            } catch {
+              /* helper already exited */
+            }
+          }
+        }
+      }
+      await withSessionRecovery(wdaFn);
+    };
 
     const waitForWdaReady = async (maxMs: number): Promise<void> => {
       const deadline = Date.now() + maxMs;
       while (Date.now() < deadline) {
         try {
-          await client.getWindowSize();
+          await client.getWindowSize(true);
           return;
         } catch {
           await sleep(40);
@@ -464,11 +532,12 @@ export function createWDADriver(
     const service: RawDriverService = {
       ...iosSimulatorControls(simulatorUdid),
       setOrientation: (orientation) =>
-        deviceEffect("setOrientation", () =>
-          withSessionRecovery(() =>
+        deviceEffect("setOrientation", async () => {
+          await withSessionRecovery(() =>
             client.setOrientation(orientation === "portrait" ? "PORTRAIT" : "LANDSCAPE"),
-          ),
-        ),
+          );
+          currentOrientation = orientation;
+        }),
       domChannel,
 
       // -----------------------------------------------------------------------
@@ -521,24 +590,36 @@ export function createWDADriver(
       },
 
       // -----------------------------------------------------------------------
-      // Coordinate-level actions
+      // Coordinate-level actions (direct Simulator HID when active, WDA fallback)
       // -----------------------------------------------------------------------
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
-          try: () => withSessionRecovery(() => client.tap(x, y)),
+          try: () =>
+            withHidFallback(
+              (hid) => hid.tap(x, y, { orientation: currentOrientation }),
+              () => client.tap(x, y),
+            ),
           catch: (e) => new DriverError({ message: `Tap failed: ${e}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         Effect.tryPromise({
-          try: () => withSessionRecovery(() => client.doubleTap(x, y)),
+          try: () =>
+            withHidFallback(
+              (hid) => hid.doubleTap(x, y, { orientation: currentOrientation }),
+              () => client.doubleTap(x, y),
+            ),
           catch: (e) => new DriverError({ message: `Double tap failed: ${e}` }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
         Effect.tryPromise({
           // duration arrives in ms (spana convention) → convert to seconds for WDA
-          try: () => withSessionRecovery(() => client.longPress(x, y, msToSec(duration))),
+          try: () =>
+            withHidFallback(
+              (hid) => hid.longPress(x, y, duration, { orientation: currentOrientation }),
+              () => client.longPress(x, y, msToSec(duration)),
+            ),
           catch: (e) => new DriverError({ message: `Long press failed: ${e}` }),
         }),
 
@@ -558,20 +639,33 @@ export function createWDADriver(
             } catch {
               /* use original coordinates if getWindowSize fails */
             }
-            await client.swipe(sx, csy, ex, cey, msToSec(dur));
+            await withHidFallback(
+              (hid) => hid.swipe(sx, csy, ex, cey, dur, { orientation: currentOrientation }),
+              () => client.swipe(sx, csy, ex, cey, msToSec(dur)),
+            );
           },
           catch: (e) => new DriverError({ message: `Swipe failed: ${e}` }),
         }),
 
       pinch: (cx, cy, scale, duration) =>
         Effect.tryPromise({
-          try: () => withSessionRecovery(() => client.pinch(cx, cy, scale, msToSec(duration))),
+          try: () =>
+            withHidFallback(
+              (hid) =>
+                hid.pinch(cx, cy, 200 * scale, 10, duration, { orientation: currentOrientation }),
+              () => client.pinch(cx, cy, scale, msToSec(duration)),
+            ),
           catch: (e) => new DriverError({ message: `Pinch failed: ${e}` }),
         }),
 
       zoom: (cx, cy, scale, duration) =>
         Effect.tryPromise({
-          try: () => withSessionRecovery(() => client.zoom(cx, cy, scale, msToSec(duration))),
+          try: () =>
+            withHidFallback(
+              (hid) =>
+                hid.pinch(cx, cy, 10, 200 * scale, duration, { orientation: currentOrientation }),
+              () => client.zoom(cx, cy, scale, msToSec(duration)),
+            ),
           catch: (e) => new DriverError({ message: `Zoom failed: ${e}` }),
         }),
 
@@ -612,7 +706,12 @@ export function createWDADriver(
           // The previous approach (pressHome) backgrounds the app on iOS.
           try: async () => {
             const size = await client.getWindowSize();
-            await client.tap(size.width / 2, Math.round(size.height * 0.2));
+            const tx = size.width / 2;
+            const ty = Math.round(size.height * 0.2);
+            await withHidFallback(
+              (hid) => hid.tap(tx, ty, { orientation: currentOrientation }),
+              () => client.tap(tx, ty),
+            );
             await sleep(300);
           },
           catch: (e) => new DriverError({ message: `Hide keyboard failed: ${e}` }),
@@ -802,7 +901,11 @@ export function createWDADriver(
         Effect.tryPromise({
           try: async () => {
             if (!appBundleId) {
-              // Empty bundleId signals final runtime teardown — close the socket.
+              // Empty bundleId signals final runtime teardown — close sockets & HID helper.
+              if (hidClient && ownedHid) {
+                await hidClient.close().catch(() => {});
+                hidClient = null;
+              }
               await domChannel.disconnect().catch(() => {});
               return;
             }

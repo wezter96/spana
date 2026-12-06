@@ -1,0 +1,163 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { rejectionOf } from "../../testing/rejection-of.js";
+import { createWDADriver } from "./driver.js";
+import { IosHidClient, resolveIosHidSourcePath } from "./ios-hid.js";
+
+let tempDir: string;
+let helperScriptPath: string;
+let failingHelperPath: string;
+let hidClient: IosHidClient;
+let wdaServer: Server;
+let wdaPort: number;
+const wdaCalls: Array<{ method: string; path: string; body: string }> = [];
+
+beforeAll(async () => {
+  tempDir = mkdtempSync(join(tmpdir(), "spana-ios-hid-test-"));
+
+  // Minimal NDJSON helper echoing requests so we test the real stdio transport
+  helperScriptPath = join(tempDir, "fake-hid.js");
+  writeFileSync(
+    helperScriptPath,
+    `#!/usr/bin/env bun
+console.log(JSON.stringify({ ready: true, transport: "indigo", coreSimulatorVersion: "1051.49", screenWidth: 402, screenHeight: 874, scale: 3 }));
+const decoder = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+  buf += decoder.decode(chunk);
+  while (buf.includes("\\n")) {
+    const idx = buf.indexOf("\\n");
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const req = JSON.parse(line);
+    if (req.method === "quit") {
+      console.log(JSON.stringify({ id: req.id, ok: true }));
+      process.exit(0);
+    }
+    if (req.x === -999) {
+      console.log(JSON.stringify({ id: req.id, ok: false, error: "simulated HID fault" }));
+      continue;
+    }
+    console.log(JSON.stringify({ id: req.id, ok: true, echo: req }));
+  }
+}
+`,
+    "utf8",
+  );
+  chmodSync(helperScriptPath, 0o755);
+
+  failingHelperPath = join(tempDir, "fail-hid.js");
+  writeFileSync(
+    failingHelperPath,
+    `#!/usr/bin/env bun
+console.log(JSON.stringify({ ready: false, error: "Simulator not booted" }));
+process.exit(1);
+`,
+    "utf8",
+  );
+  chmodSync(failingHelperPath, 0o755);
+
+  // Pre-connect in beforeAll to avoid spawning inside test()
+  hidClient = await IosHidClient.connect("TEST-UDID-1234", {
+    binaryPath: helperScriptPath,
+    startTimeoutMs: 5000,
+    requestTimeoutMs: 5000,
+  });
+
+  // Real local HTTP server standing in for WDA
+  wdaServer = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const path = req.url ?? "/";
+      wdaCalls.push({
+        method: req.method ?? "GET",
+        path,
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (path === "/session") {
+        res.end(JSON.stringify({ sessionId: "hid-test-sess", value: {} }));
+      } else if (path.endsWith("/window/size")) {
+        res.end(JSON.stringify({ value: { width: 402, height: 874 } }));
+      } else {
+        res.end(JSON.stringify({ value: null }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => wdaServer.listen(0, "127.0.0.1", resolve));
+  wdaPort = (wdaServer.address() as AddressInfo).port;
+});
+
+afterAll(async () => {
+  await hidClient?.close();
+  if (wdaServer) {
+    await new Promise<void>((resolve) => wdaServer.close(() => resolve()));
+  }
+  rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe("IosHidClient", () => {
+  test("resolves bundled SpanaIosHid.swift source file", () => {
+    const src = resolveIosHidSourcePath();
+    expect(src).not.toBeNull();
+    expect(src?.endsWith("ios-hid/SpanaIosHid.swift")).toBe(true);
+  });
+
+  test("parses ready metadata and executes tap, doubleTap, longPress, swipe, pinch, button over NDJSON", async () => {
+    expect(hidClient.info).toEqual({
+      transport: "indigo",
+      coreSimulatorVersion: "1051.49",
+      screenWidth: 402,
+      screenHeight: 874,
+      scale: 3,
+    });
+    expect(hidClient.isAlive()).toBe(true);
+
+    await hidClient.ping();
+    await hidClient.tap(100, 200, { holdMs: 25, orientation: "portrait" });
+    await hidClient.doubleTap(100, 200);
+    await hidClient.longPress(100, 200, 500);
+    await hidClient.swipe(100, 600, 100, 200, 200);
+    await hidClient.pinch(200, 400, 120, 20, 250);
+    await hidClient.pressButton("home");
+
+    const errMsg = await rejectionOf(hidClient.tap(-999, 10));
+    expect(errMsg).toContain("simulated HID fault");
+  });
+
+  test("routes WDA driver touches through HID without hitting WDA tap/swipe endpoints, and falls back on HID failure", async () => {
+    wdaCalls.length = 0;
+    const driver = await Effect.runPromise(
+      createWDADriver("127.0.0.1", wdaPort, "com.example.app", undefined, 100, {
+        hidClient,
+        inputEngine: "auto",
+      }),
+    );
+
+    const beforeCalls = wdaCalls.length;
+    await Effect.runPromise(driver.tapAtCoordinate(150, 300));
+    await Effect.runPromise(driver.doubleTapAtCoordinate(150, 300));
+    await Effect.runPromise(driver.longPressAtCoordinate(150, 300, 400));
+    // No WDA tap/actions HTTP calls should have been made
+    expect(wdaCalls.slice(beforeCalls)).toHaveLength(0);
+
+    // Triggering a simulated HID fault in auto mode falls back cleanly to WDA /actions
+    await Effect.runPromise(driver.tapAtCoordinate(-999, 300));
+    const fallbackCall = wdaCalls.at(-1);
+    expect(fallbackCall?.path).toBe("/session/hid-test-sess/actions");
+  });
+
+  test("rejects startup cleanly when helper reports ready: false", async () => {
+    const errMsg = await rejectionOf(
+      IosHidClient.connect("BAD-UDID", { binaryPath: failingHelperPath }),
+    );
+    expect(errMsg).toContain("Simulator not booted");
+  });
+});

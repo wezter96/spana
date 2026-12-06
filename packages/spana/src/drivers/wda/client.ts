@@ -29,13 +29,43 @@ export interface WdaInlineElement {
   rect?: { x: number; y: number; width: number; height: number };
 }
 
+export interface WDAClientOptions {
+  /**
+   * Tap endpoint strategy:
+   * - `"actions"` (default): W3C `POST /actions` (`XCSynthesizedEventRecord`), avoids `/wda/tap` overhead
+   *   and automatically falls back to `/wda/tap` if an older WDA build does not support `/actions`.
+   * - `"wda"`: legacy `POST /wda/tap`.
+   */
+  tapStrategy?: "actions" | "wda";
+  /** Screenshot encoding: `"png"` (default, lossless) or `"jpeg"` (faster via WDA `screenshotQuality: 2`). */
+  screenshotFormat?: "png" | "jpeg";
+}
+
+function isUnsupportedActionsError(error: unknown): boolean {
+  const msg = String(error).toLowerCase();
+  return (
+    msg.includes("unknown command") ||
+    msg.includes("unimplemented") ||
+    msg.includes("not implemented") ||
+    /→\s*(404|405|501)\b/.test(msg)
+  );
+}
+
 export class WDAClient {
   private baseUrl: string;
   private sessionId: string | null = null;
   private inlineAttrsSessionId: string | null = null;
+  private screenshotSettingsSessionId: string | null = null;
+  private cachedWindowSize: { sessionId: string; size: { width: number; height: number } } | null =
+    null;
+  private tapStrategy: "actions" | "wda";
+  private screenshotFormat: "png" | "jpeg";
+  private actionsTapUnsupported = false;
 
-  constructor(host: string, port: number) {
+  constructor(host: string, port: number, options?: WDAClientOptions) {
     this.baseUrl = `http://${host}:${port}`;
+    this.tapStrategy = options?.tapStrategy ?? "actions";
+    this.screenshotFormat = options?.screenshotFormat ?? "png";
   }
 
   // ---------------------------------------------------------------------------
@@ -145,6 +175,8 @@ export class WDAClient {
 
     this.sessionId = sessionId;
     this.inlineAttrsSessionId = null;
+    this.screenshotSettingsSessionId = null;
+    this.cachedWindowSize = null;
     return sessionId;
   }
 
@@ -156,6 +188,8 @@ export class WDAClient {
     } finally {
       this.sessionId = null;
       this.inlineAttrsSessionId = null;
+      this.screenshotSettingsSessionId = null;
+      this.cachedWindowSize = null;
     }
   }
 
@@ -170,16 +204,20 @@ export class WDAClient {
   /** Reattach to an existing warm WDA session ID without paying `POST /session` latency. */
   attachSession(sessionId: string): void {
     this.sessionId = sessionId;
+    this.inlineAttrsSessionId = null;
+    this.screenshotSettingsSessionId = null;
+    this.cachedWindowSize = null;
   }
 
   /** Probe whether the currently attached session still responds cleanly. */
   async isSessionAlive(): Promise<boolean> {
     if (!this.sessionId) return false;
     try {
-      await this.getWindowSize();
+      await this.getWindowSize(true);
       return true;
     } catch {
       this.sessionId = null;
+      this.cachedWindowSize = null;
       return false;
     }
   }
@@ -247,34 +285,84 @@ export class WDAClient {
   }
 
   /**
-   * Captures the screen and returns PNG bytes.
+   * Configure WDA screenshot encoding once per session when JPEG mode is requested.
+   * WDA `screenshotQuality`: 0 = lossless PNG (default), 2 = fast medium-quality JPEG.
+   */
+  async ensureScreenshotSettings(): Promise<void> {
+    if (this.screenshotFormat !== "jpeg") return;
+    if (!this.sessionId || this.screenshotSettingsSessionId === this.sessionId) return;
+    await this.updateSettings({ screenshotQuality: 2 });
+    this.screenshotSettingsSessionId = this.sessionId;
+  }
+
+  /**
+   * Captures the screen and returns PNG (default) or JPEG bytes.
    *
    * The Go client calls GET /session/{id}/screenshot (session-prefixed) and
    * decodes the base64 value. We follow the same pattern.
    */
   async getScreenshot(): Promise<Uint8Array> {
+    await this.ensureScreenshotSettings();
     const base64 = await this.request<string>("GET", this.sessionPath("/screenshot"));
     return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   }
 
-  /** Returns the screen dimensions in logical points. */
-  async getWindowSize(): Promise<{ width: number; height: number }> {
+  /** Returns the screen dimensions in logical points (cached per session until orientation/session changes). */
+  async getWindowSize(forceRefresh = false): Promise<{ width: number; height: number }> {
+    if (
+      !forceRefresh &&
+      this.sessionId !== null &&
+      this.cachedWindowSize !== null &&
+      this.cachedWindowSize.sessionId === this.sessionId
+    ) {
+      return this.cachedWindowSize.size;
+    }
     const value = await this.request<{ width: number; height: number }>(
       "GET",
       this.sessionPath("/window/size"),
     );
+    if (this.sessionId !== null) {
+      this.cachedWindowSize = { sessionId: this.sessionId, size: value };
+    }
     return value;
   }
 
   async setOrientation(orientation: "PORTRAIT" | "LANDSCAPE"): Promise<void> {
+    this.cachedWindowSize = null;
     await this.request("POST", this.sessionPath("/orientation"), { orientation });
   }
 
   // ---------------------------------------------------------------------------
-  // Touch actions — WDA-specific endpoints
+  // Touch actions — W3C Actions & WDA endpoints
   // ---------------------------------------------------------------------------
 
   async tap(x: number, y: number): Promise<void> {
+    if (this.tapStrategy === "actions" && !this.actionsTapUnsupported) {
+      const rx = Math.round(x);
+      const ry = Math.round(y);
+      try {
+        await this.request("POST", this.sessionPath("/actions"), {
+          actions: [
+            {
+              type: "pointer",
+              id: "finger1",
+              parameters: { pointerType: "touch" },
+              actions: [
+                { type: "pointerMove", duration: 0, x: rx, y: ry },
+                { type: "pointerDown", button: 0 },
+                { type: "pointerUp", button: 0 },
+              ],
+            },
+          ],
+        });
+        return;
+      } catch (err) {
+        if (!isUnsupportedActionsError(err)) {
+          throw err;
+        }
+        this.actionsTapUnsupported = true;
+      }
+    }
     await this.request("POST", this.sessionPath("/wda/tap"), { x, y });
   }
 

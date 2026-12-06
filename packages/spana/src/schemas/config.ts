@@ -70,18 +70,34 @@ export interface AppConfig {
   /** Pin device locale (e.g. "en_US", "sv_SE") for predictable system UI labels */
   locale?: string;
   /**
-   * Android native driver engine:
-   * - `"auto"` (default): uses Spana's lean on-device `app_process` agent (`spana-android-agent.jar`)
-   *   and falls back seamlessly to Appium UiAutomator2 if unavailable.
-   * - `"agent"`: requires Spana's lean on-device Android agent.
-   * - `"uiautomator2"`: uses Appium UiAutomator2 server directly.
+   * Native mobile driver engine:
+   * - Android: `"auto"` (default, lean on-device `app_process` agent with UiAutomator2 fallback),
+   *   `"agent"` (lean agent required), or `"uiautomator2"`.
+   * - iOS: `"auto"` (default, WDA on macOS or `agent-sim` on Linux when available), `"wda"`, or
+   *   `"agent-sim"` (Linux iOS Simulator via `Developing-Gamer/agent-sim`).
    */
-  engine?: "auto" | "agent" | "uiautomator2";
+  engine?: "auto" | "agent" | "uiautomator2" | "wda" | "agent-sim";
+  /**
+   * iOS Simulator touch/gesture input engine (macOS):
+   * - `"auto"` (default): direct CoreSimulator/SimulatorKit HID injection (`spana-ios-hid`,
+   *   ~15–40 ms per tap) with seamless fallback to WDA if unavailable.
+   * - `"hid"`: require direct Simulator HID injection.
+   * - `"wda"`: route all touches through WDA HTTP endpoints.
+   */
+  inputEngine?: "auto" | "hid" | "wda";
+  /**
+   * iOS WDA tap endpoint strategy when not using Simulator HID:
+   * - `"actions"` (default): W3C `POST /actions` (`XCSynthesizedEventRecord`) with automatic fallback to `/wda/tap`.
+   * - `"wda"`: legacy `POST /wda/tap`.
+   */
+  tapStrategy?: "actions" | "wda";
+  /** Optional `agent-sim` phone name (`--device <name>`) when using `engine: "agent-sim"` on Linux. */
+  agentSimDevice?: string;
   /** Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP` (lean agent). Default: `false` (faster). */
   syncInput?: boolean;
-  /** Android lean agent screenshot format: `"png"` (default, lossless) or `"jpeg"` (~4× faster encoding). */
+  /** Screenshot encoding format: `"png"` (default, lossless) or `"jpeg"` (faster encoding on Android agent and iOS WDA). */
   screenshotFormat?: "png" | "jpeg";
-  /** JPEG quality (10–100) when `screenshotFormat: "jpeg"`. Default: 80. */
+  /** JPEG quality (10–100) when `screenshotFormat: "jpeg"` (Android lean agent). Default: 80. */
   screenshotQuality?: number;
   /** Optional spana-bridge override for this app target */
   bridge?: BridgeConfig;

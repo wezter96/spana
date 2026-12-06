@@ -1664,6 +1664,50 @@ export async function buildLocalIOSRuntime(
   const warmDaemons = config.execution?.warmDaemons;
   const bridge = await maybeStartBridge(config.apps?.ios?.bridge, config.execution?.bridge);
 
+  const iosEngine = config.apps?.ios?.engine ?? "auto";
+  if (iosEngine === "agent-sim" || (iosEngine === "auto" && process.platform === "linux")) {
+    const { createAgentSimDriver, isAgentSimAvailable, parseAgentSimHierarchy } =
+      await import("../drivers/agent-sim/index.js");
+    if (iosEngine === "agent-sim" || isAgentSimAvailable()) {
+      const agentSimDevice = config.apps?.ios?.agentSimDevice;
+      if (iosAppPath) {
+        const resolvedAppPath = resolveFromConfig(iosAppPath);
+        const { execFileSync } = await import("node:child_process");
+        const installArgs = agentSimDevice
+          ? ["--device", agentSimDevice, "install", resolvedAppPath]
+          : ["install", resolvedAppPath];
+        execFileSync("agent-sim", installArgs, { stdio: "inherit", timeout: 120_000 });
+      }
+      const driver = await Effect.runPromise(
+        createAgentSimDriver(bundleId, {
+          device: agentSimDevice,
+          domChannel: bridge,
+        }),
+      );
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      return {
+        runtime: {
+          driver,
+          cleanup: () =>
+            safeCleanup(
+              () => Effect.runPromise(driver.killApp("")),
+              () => bridge?.disconnect() ?? Promise.resolve(),
+            ),
+          metadata: {
+            platform: "ios",
+            mode: "local",
+            adapter: "agent-sim",
+            deviceId: deviceInfo.deviceId,
+          },
+        },
+        engineConfig: buildEngineConfig(bundleId, "ios", parseAgentSimHierarchy, config, {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        }),
+      };
+    }
+  }
+
   const createIOSRuntime = async (
     deviceId: string,
     conn: { host: string; port: number; cleanup?: () => void; warmSessionId?: string },
@@ -1677,6 +1721,9 @@ export async function buildLocalIOSRuntime(
         webkitInspectorPort: config.apps?.ios?.webkitInspectorPort,
         autoStartInspectorProxy: true,
         typingFrequency: config.defaults?.typingFrequency,
+        inputEngine: config.apps?.ios?.inputEngine,
+        tapStrategy: config.apps?.ios?.tapStrategy,
+        screenshotFormat: config.apps?.ios?.screenshotFormat,
         warmSessionId: reuseSession ? conn.warmSessionId : undefined,
         onSessionCreated: reuseSession
           ? (sessionId) =>

@@ -123,7 +123,98 @@ describe("WDA client", () => {
     const requestError = await captureError(() => client.tap(10, 20));
 
     expect(embeddedError.message).toBe("WDA error: bad source");
-    expect(requestError.message).toBe("WDA POST /session/session-2/wda/tap → 500: tap exploded");
+    expect(requestError.message).toBe("WDA POST /session/session-2/actions → 500: tap exploded");
+  });
+
+  test("taps via W3C /actions by default and falls back to /wda/tap if unsupported", async () => {
+    queue.push(
+      { body: { sessionId: "session-4", value: {} } },
+      { body: { value: null } },
+      { status: 404, body: { value: { error: "unknown command", message: "not found" } } },
+      { body: { value: null } },
+      { body: { value: null } },
+    );
+    const client = new WDAClient("127.0.0.1", port);
+    await client.createSession("com.example.app");
+
+    await client.tap(12.4, 34.6);
+    expect(calls[1]?.path).toBe("/session/session-4/actions");
+    expect(JSON.parse(calls[1]!.body)).toEqual({
+      actions: [
+        {
+          type: "pointer",
+          id: "finger1",
+          parameters: { pointerType: "touch" },
+          actions: [
+            { type: "pointerMove", duration: 0, x: 12, y: 35 },
+            { type: "pointerDown", button: 0 },
+            { type: "pointerUp", button: 0 },
+          ],
+        },
+      ],
+    });
+
+    // When /actions returns 404, fall back to /wda/tap and remember it for the session
+    await client.tap(50, 60);
+    await client.tap(70, 80);
+    expect(calls[2]?.path).toBe("/session/session-4/actions");
+    expect(calls[3]?.path).toBe("/session/session-4/wda/tap");
+    expect(calls[4]?.path).toBe("/session/session-4/wda/tap");
+  });
+
+  test("honors explicit tapStrategy: wda", async () => {
+    queue.push({ body: { sessionId: "session-5", value: {} } }, { body: { value: null } });
+    const client = new WDAClient("127.0.0.1", port, { tapStrategy: "wda" });
+    await client.createSession("com.example.app");
+
+    await client.tap(10, 20);
+    expect(calls[1]?.path).toBe("/session/session-5/wda/tap");
+  });
+
+  test("caches getWindowSize per session and invalidates on setOrientation or forceRefresh", async () => {
+    queue.push(
+      { body: { sessionId: "session-6", value: {} } },
+      { body: { value: { width: 393, height: 852 } } },
+      { body: { value: null } },
+      { body: { value: { width: 852, height: 393 } } },
+      { body: { value: { width: 852, height: 393 } } },
+    );
+    const client = new WDAClient("127.0.0.1", port);
+    await client.createSession("com.example.app");
+
+    const first = await client.getWindowSize();
+    const second = await client.getWindowSize();
+    expect(first).toEqual({ width: 393, height: 852 });
+    expect(second).toEqual({ width: 393, height: 852 });
+    // Only one GET /window/size call made so far
+    expect(calls.filter((c) => c.path.endsWith("/window/size"))).toHaveLength(1);
+
+    await client.setOrientation("LANDSCAPE");
+    const landscape = await client.getWindowSize();
+    expect(landscape).toEqual({ width: 852, height: 393 });
+    expect(calls.filter((c) => c.path.endsWith("/window/size"))).toHaveLength(2);
+
+    await client.getWindowSize(true);
+    expect(calls.filter((c) => c.path.endsWith("/window/size"))).toHaveLength(3);
+  });
+
+  test("configures WDA screenshotQuality once per session when screenshotFormat is jpeg", async () => {
+    queue.push(
+      { body: { sessionId: "session-7", value: {} } },
+      { body: { value: {} } },
+      { body: { value: Buffer.from([0xff, 0xd8]).toString("base64") } },
+      { body: { value: Buffer.from([0xff, 0xd8]).toString("base64") } },
+    );
+    const client = new WDAClient("127.0.0.1", port, { screenshotFormat: "jpeg" });
+    await client.createSession("com.example.app");
+
+    const shot1 = await client.getScreenshot();
+    const shot2 = await client.getScreenshot();
+    expect(Array.from(shot1)).toEqual([0xff, 0xd8]);
+    expect(Array.from(shot2)).toEqual([0xff, 0xd8]);
+    expect(calls[1]?.path).toBe("/session/session-7/appium/settings");
+    expect(JSON.parse(calls[1]!.body)).toEqual({ settings: { screenshotQuality: 2 } });
+    expect(calls.filter((c) => c.path.endsWith("/appium/settings"))).toHaveLength(1);
   });
 
   test("reports parse failures for non-JSON responses", async () => {

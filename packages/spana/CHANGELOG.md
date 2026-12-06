@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.35.0
+
+Major iOS Simulator performance overhaul across all three tiers — portable WDA speedups, direct
+macOS Simulator HID injection (`spana-ios-hid`), and Linux iOS Simulator support via
+`Developing-Gamer/agent-sim`.
+
+### Direct macOS Simulator HID Injection (`spana-ios-hid`)
+
+- **~10× faster Simulator taps & gestures (`apps.ios.inputEngine`, default `"auto"`):** on macOS
+  Simulators, Spana now compiles and caches a tiny 116 KB persistent Swift helper
+  (`ios-hid/SpanaIosHid.swift`) that injects touch, double-tap, long-press, swipe, and pinch/zoom
+  events directly into the Simulator's HID service (~38 ms live taps, ~244 ms 200 ms swipes on
+  iOS 26.4 Simulator vs ~350–500 ms through WDA/XCTest), with automatic fallback to WDA if
+  unavailable.
+- **Dual Xcode 15–26 & Xcode 27+ transport support:** inspects `CoreSimulator`'s `CFBundleVersion`
+  at runtime and uses `SimDeviceLegacyHIDClient` (`IndigoHID`) on `< 1155.4` (Xcode 15–26) and
+  `dtuhidd` XPC (`com.apple.coredevice.feature.remote.hid.digitizer`) on `>= 1155.4` (Xcode 27+).
+- Configurable via `apps.ios.inputEngine: "auto" | "hid" | "wda"`.
+
+### Portable iOS WDA Speedups (Simulators & Physical Devices)
+
+- **W3C `POST /actions` tap by default (`apps.ios.tapStrategy: "actions" | "wda"`):** uses W3C
+  pointer actions (`XCSynthesizedEventRecord`) instead of `/wda/tap`, automatically falling back to
+  `/wda/tap` on older WDA builds that return 404/unknown command.
+- **Per-session `getWindowSize()` cache:** eliminates redundant `GET /window/size` HTTP round trips
+  before every `swipe()` and `hideKeyboard()`, invalidating automatically on session reset or
+  `setOrientation()` (while liveness/readiness probes still bypass the cache).
+- **Configurable WDA JPEG screenshots (`apps.ios.screenshotFormat: "png" | "jpeg"`):** opt into
+  `"jpeg"` to configure WDA `screenshotQuality: 2` once per session for faster screenshot transfer.
+
+### Linux iOS Simulator Driver (`agent-sim`)
+
+- **Native `agent-sim` driver (`apps.ios.engine: "auto" | "wda" | "agent-sim"`,
+  `apps.ios.agentSimDevice`):** drives iOS Simulators on x86-64 Linux via
+  [`Developing-Gamer/agent-sim`](https://github.com/Developing-Gamer/agent-sim) (`x86Sim`),
+  mapping `agent-sim snapshot --json` elements (native + WebKit WebContent) onto Spana's
+  `XCUIElementType*` element model so existing iOS selectors work unchanged.
+
 ## 0.34.2
 
 Further Android lean-agent speedups (verified live on Android emulator), configurable input sync and
