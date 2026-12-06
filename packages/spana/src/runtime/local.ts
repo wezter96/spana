@@ -1489,6 +1489,9 @@ export async function buildLocalAndroidRuntime(
           import("../drivers/android-agent/driver.js"),
         ]);
       const conn = await setupAndroidAgent(device.serial, hostPort, {
+        jarPath: config.apps?.android?.agentJarPath
+          ? resolveFromConfig(config.apps.android.agentJarPath)
+          : undefined,
         warm: warmDaemons?.enabled,
         daemonStateFile: warmDaemons?.stateFile,
       });
@@ -1741,6 +1744,12 @@ export async function buildLocalIOSRuntime(
         inputEngine: config.apps?.ios?.inputEngine,
         tapStrategy: config.apps?.ios?.tapStrategy,
         screenshotFormat: config.apps?.ios?.screenshotFormat,
+        hidBinaryPath: config.apps?.ios?.hidBinaryPath
+          ? resolveFromConfig(config.apps.ios.hidBinaryPath)
+          : undefined,
+        hidSourcePath: config.apps?.ios?.hidSourcePath
+          ? resolveFromConfig(config.apps.ios.hidSourcePath)
+          : undefined,
         warmSessionId: reuseSession ? conn.warmSessionId : undefined,
         onSessionCreated: reuseSession
           ? (sessionId) =>

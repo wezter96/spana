@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Effect } from "effect";
 import { rejectionOf } from "../../testing/rejection-of.js";
 import { createWDADriver } from "./driver.js";
@@ -86,6 +87,8 @@ process.exit(1);
         res.end(JSON.stringify({ sessionId: "hid-test-sess", value: {} }));
       } else if (path.endsWith("/window/size")) {
         res.end(JSON.stringify({ value: { width: 402, height: 874 } }));
+      } else if (path.endsWith("/element/active")) {
+        res.end(JSON.stringify({ value: { ELEMENT: "active-el-1" } }));
       } else {
         res.end(JSON.stringify({ value: null }));
       }
@@ -104,10 +107,37 @@ afterAll(async () => {
 });
 
 describe("IosHidClient", () => {
-  test("resolves bundled SpanaIosHid.swift source file", () => {
+  test("resolves bundled SpanaIosHid.swift source file from both src/ and dist/chunk-*.js", () => {
     const src = resolveIosHidSourcePath();
     expect(src).not.toBeNull();
     expect(src?.endsWith("ios-hid/SpanaIosHid.swift")).toBe(true);
+
+    // Simulate a bundled npm install running from <package>/dist/chunk-abc.js
+    const pkgRoot = src!.replace(/\/ios-hid\/SpanaIosHid\.swift$/, "");
+    const bundledUrl = pathToFileURL(join(pkgRoot, "dist", "chunk-abc.js")).href;
+    const fromBundle = resolveIosHidSourcePath(bundledUrl);
+    expect(fromBundle).toBe(src);
+  });
+
+  test("WDA replaceFocusedText waits for focus after HID tap, clears active element, and sends keys", async () => {
+    wdaCalls.length = 0;
+    const driver = await Effect.runPromise(
+      createWDADriver("127.0.0.1", wdaPort, "com.example.app", undefined, 100, {
+        hidClient,
+        inputEngine: "auto",
+      }),
+    );
+
+    const before = wdaCalls.length;
+    await Effect.runPromise(driver.tapAtCoordinate(200, 300));
+    await Effect.runPromise(driver.replaceFocusedText!("219733"));
+
+    const afterCalls = wdaCalls.slice(before).map((c) => `${c.method} ${c.path}`);
+    expect(afterCalls).toEqual([
+      "GET /session/hid-test-sess/element/active",
+      "POST /session/hid-test-sess/element/active-el-1/clear",
+      "POST /session/hid-test-sess/wda/keys",
+    ]);
   });
 
   test("parses ready metadata and executes tap, doubleTap, longPress, swipe, pinch, button over NDJSON", async () => {

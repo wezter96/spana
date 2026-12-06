@@ -63,6 +63,10 @@ export interface WDADriverOptions {
   fastSimulatorScreenshot?: boolean;
   /** Optional pre-connected HID client (primarily for testing). */
   hidClient?: IosHidClient;
+  /** Override path to precompiled `spana-ios-hid` binary. */
+  hidBinaryPath?: string;
+  /** Override path to `SpanaIosHid.swift` source. */
+  hidSourcePath?: string;
 }
 
 const WDA_TEXT_FIELD_TYPES = new Set([
@@ -306,10 +310,15 @@ export function createWDADriver(
     const inputEngine = driverOptions?.inputEngine ?? "auto";
     let hidClient: IosHidClient | null = driverOptions?.hidClient ?? null;
     const ownedHid = !driverOptions?.hidClient;
+    let lastHidTapAt = 0;
 
     if (!hidClient && simulatorUdid && inputEngine !== "wda" && process.platform === "darwin") {
       const connected = yield* Effect.tryPromise({
-        try: () => IosHidClient.connect(simulatorUdid),
+        try: () =>
+          IosHidClient.connect(simulatorUdid, {
+            binaryPath: driverOptions?.hidBinaryPath,
+            sourcePath: driverOptions?.hidSourcePath,
+          }),
         catch: (e) =>
           new DriverError({
             message: `Failed to connect iOS Simulator HID helper: ${e}`,
@@ -319,11 +328,44 @@ export function createWDADriver(
           if (inputEngine === "hid") {
             return Effect.fail(err);
           }
+          console.log(
+            `iOS Simulator input: falling back to WDA (${err instanceof Error ? err.message : String(err)})`,
+          );
           return Effect.succeed(null);
         }),
       );
       hidClient = connected;
+      if (hidClient) {
+        console.log(
+          `iOS Simulator input: direct HID (${hidClient.info.transport}, CoreSimulator ${hidClient.info.coreSimulatorVersion})`,
+        );
+      }
     }
+
+    /**
+     * A direct HID tap returns as soon as the touch-up event is injected (~38 ms),
+     * before iOS finishes moving focus and raising the keyboard for a system-UI field.
+     * Wait briefly for an active focused element before WDA `sendKeys` starts typing
+     * so the first character is never duplicated or interleaved.
+     */
+    const waitForFocusAfterHidTap = async (): Promise<string | null> => {
+      const elapsed = Date.now() - lastHidTapAt;
+      if (lastHidTapAt === 0 || elapsed > 600) {
+        return client.getActiveElement();
+      }
+      lastHidTapAt = 0;
+      const deadline = Date.now() + 450;
+      // Allow at least 80 ms after HID touch-up for UIKit focus & keyboard transition to begin
+      if (elapsed < 80) {
+        await sleep(80 - elapsed);
+      }
+      let activeId = await client.getActiveElement();
+      while (!activeId && Date.now() < deadline) {
+        await sleep(40);
+        activeId = await client.getActiveElement();
+      }
+      return activeId;
+    };
 
     const withHidFallback = async (
       hidFn: (hid: IosHidClient) => Promise<void>,
@@ -600,7 +642,10 @@ export function createWDADriver(
         Effect.tryPromise({
           try: () =>
             withHidFallback(
-              (hid) => hid.tap(x, y, { orientation: currentOrientation }),
+              async (hid) => {
+                await hid.tap(x, y, { orientation: currentOrientation });
+                lastHidTapAt = Date.now();
+              },
               () => client.tap(x, y),
             ),
           catch: (e) => new DriverError({ message: `Tap failed: ${e}` }),
@@ -610,7 +655,10 @@ export function createWDADriver(
         Effect.tryPromise({
           try: () =>
             withHidFallback(
-              (hid) => hid.doubleTap(x, y, { orientation: currentOrientation }),
+              async (hid) => {
+                await hid.doubleTap(x, y, { orientation: currentOrientation });
+                lastHidTapAt = Date.now();
+              },
               () => client.doubleTap(x, y),
             ),
           catch: (e) => new DriverError({ message: `Double tap failed: ${e}` }),
@@ -685,8 +733,30 @@ export function createWDADriver(
       inputText: (text) =>
         Effect.tryPromise({
           try: () =>
-            withSessionRecovery(() => client.sendKeys(text, driverOptions?.typingFrequency ?? 25)),
+            withSessionRecovery(async () => {
+              await waitForFocusAfterHidTap();
+              await client.sendKeys(text, driverOptions?.typingFrequency ?? 25);
+            }),
           catch: (e) => new DriverError({ message: `Input text failed: ${e}` }),
+        }),
+
+      replaceFocusedText: (text) =>
+        Effect.tryPromise({
+          try: () =>
+            withSessionRecovery(async () => {
+              const activeId = await waitForFocusAfterHidTap();
+              if (activeId) {
+                try {
+                  await client.clearElement(activeId);
+                } catch {
+                  // Best-effort clear — some system fields reject /clear when already empty
+                }
+              }
+              if (text.length > 0) {
+                await client.sendKeys(text, driverOptions?.typingFrequency ?? 25);
+              }
+            }),
+          catch: (e) => new DriverError({ message: `Replace focused text failed: ${e}` }),
         }),
 
       pressKey: (key) =>

@@ -32,7 +32,8 @@ export interface AndroidAgentSetupOptions {
 
 /** Locate the compiled `spana-android-agent.jar` DEX archive. */
 export function findAndroidAgentJar(explicitPath?: string): string | null {
-  if (explicitPath && existsSync(explicitPath)) return explicitPath;
+  const override = explicitPath ?? process.env["SPANA_ANDROID_AGENT_JAR"];
+  if (override && existsSync(override)) return override;
 
   const candidates = [
     resolve(__dirname, "../../../../drivers/android/spana-android-agent.jar"),
@@ -188,7 +189,12 @@ export async function setupAndroidAgent(
         );
       }
       const cleanup = async () => {
-        if (warm) return;
+        if (warm) {
+          console.log(
+            `ℹ Android warm daemon kept alive on ${serial} (holds the device's single UiAutomation connection; stop with \`adb -s ${serial} shell pkill -f com.spana.agent.SpanaAgent\`).`,
+          );
+          return;
+        }
         const shutdownClient = new AndroidAgentClient("127.0.0.1", port, { timeoutMs: 1000 });
         await shutdownClient.shutdown().catch(() => {});
         try {

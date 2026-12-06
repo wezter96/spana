@@ -14,8 +14,10 @@ export interface IosHidReadyInfo {
 }
 
 export interface IosHidClientOptions {
-  /** Override path to the compiled helper binary (used in tests or prebuilt setups). */
+  /** Override path to the compiled helper binary (used in tests or prebuilt setups; or `SPANA_IOS_HID_BINARY`). */
   binaryPath?: string;
+  /** Override path to `SpanaIosHid.swift` source (or `SPANA_IOS_HID_SOURCE`). */
+  sourcePath?: string;
   /** Override cache directory for the compiled binary (default: `~/.spana/cache/ios-hid`). */
   cacheDir?: string;
   /** Startup readiness timeout in ms (default: 5000). */
@@ -32,13 +34,22 @@ export interface IosHidActionOptions {
 const DEFAULT_START_TIMEOUT_MS = 5000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 
-/** Resolve the bundled `SpanaIosHid.swift` source path from either `src/` or compiled `dist/`. */
-export function resolveIosHidSourcePath(fromUrl = import.meta.url): string | null {
+/** Resolve the bundled `SpanaIosHid.swift` source path from either `src/` or bundled `dist/chunk-*.js`. */
+export function resolveIosHidSourcePath(
+  fromUrl = import.meta.url,
+  explicitSourcePath?: string,
+): string | null {
+  const override = explicitSourcePath ?? process.env["SPANA_IOS_HID_SOURCE"];
+  if (override && existsSync(override)) return override;
+
   const here = dirname(fileURLToPath(fromUrl));
   const candidates = [
+    // Bundled npm package: <pkg>/dist/chunk-*.js -> <pkg>/ios-hid/SpanaIosHid.swift
+    resolve(here, "../ios-hid/SpanaIosHid.swift"),
+    resolve(here, "../../ios-hid/SpanaIosHid.swift"),
+    // Source checkout: packages/spana/src/drivers/wda/ios-hid.ts -> packages/spana/ios-hid/SpanaIosHid.swift
     resolve(here, "../../../ios-hid/SpanaIosHid.swift"),
     resolve(here, "../../../../ios-hid/SpanaIosHid.swift"),
-    resolve(here, "../../ios-hid/SpanaIosHid.swift"),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
@@ -156,7 +167,11 @@ export class IosHidClient {
     simulatorUdid: string,
     options?: IosHidClientOptions,
   ): Promise<IosHidClient> {
-    const binaryPath = options?.binaryPath ?? ensureIosHidBinary({ cacheDir: options?.cacheDir });
+    const envBinary = process.env["SPANA_IOS_HID_BINARY"];
+    const binaryPath =
+      options?.binaryPath ??
+      (envBinary && existsSync(envBinary) ? envBinary : undefined) ??
+      ensureIosHidBinary({ cacheDir: options?.cacheDir, sourcePath: options?.sourcePath });
     if (!binaryPath) {
       throw new Error("spana-ios-hid binary unavailable on this host");
     }

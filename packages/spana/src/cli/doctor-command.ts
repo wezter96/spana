@@ -471,13 +471,22 @@ export async function collectDoctorReport(
       // Fast Simulator input / Linux simulator checks
       if (process.platform === "darwin") {
         const hasSwiftc = probes.commandExists("swiftc");
+        const { resolveIosHidSourcePath } = await import("../drivers/wda/ios-hid.js");
+        const hidSource = resolveIosHidSourcePath();
+        const hidReady = hasSwiftc && Boolean(hidSource);
         checks.push({
           name: "ios-simulator-hid",
-          status: hasSwiftc ? "ok" : "warn",
-          message: hasSwiftc
-            ? "Direct macOS Simulator HID injection ready (swiftc available; ~15–40 ms taps)"
-            : "swiftc not found; iOS Simulator taps will fall back to WDA",
-          fix: hasSwiftc ? undefined : "Install Xcode Command Line Tools: `xcode-select --install`",
+          status: hidReady ? "ok" : "warn",
+          message: hidReady
+            ? `Direct macOS Simulator HID injection ready (${hidSource}; ~38 ms taps)`
+            : !hasSwiftc
+              ? "swiftc not found; iOS Simulator taps will fall back to WDA"
+              : "SpanaIosHid.swift not found in package; iOS Simulator taps will fall back to WDA",
+          fix: hidReady
+            ? undefined
+            : !hasSwiftc
+              ? "Install Xcode Command Line Tools: `xcode-select --install`"
+              : "Set `apps.ios.hidSourcePath` / `SPANA_IOS_HID_SOURCE` or reinstall `spana-test`.",
         });
       } else if (process.platform === "linux") {
         const hasAgentSim = probes.commandExists("agent-sim");

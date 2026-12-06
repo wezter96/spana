@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.37.1
+
+Fixes every issue reported in the `0.37.0` native iOS/Android field report (Capacitor 9 on Xcode
+27.2 iOS 27 Simulator + Android 16 Emulator):
+
+- **Fixed bundled `ios-hid` source lookup in npm installs (`resolveIosHidSourcePath`):** added
+  `../ios-hid/SpanaIosHid.swift` relative to `<pkg>/dist/chunk-*.js` so npm installs actually find
+  and compile `SpanaIosHid.swift` instead of silently falling back to WDA; added startup logging of
+  the active iOS Simulator input engine (`direct HID` vs `WDA fallback`) and verified the source
+  path inside `spana doctor`.
+- **Fixed HID tap + WDA typing race on iOS system-UI fields:** `inputText()` and
+  `replaceFocusedText()` now wait for focus (`GET /element/active`) after a direct HID tap so WDA
+  `sendKeys` never fires before the field is focused and the keyboard is up (eliminating duplicated
+  first characters and interleaved input on OTP/email sheets).
+- **Added WDA `replaceFocusedText()`:** iOS `fill()` now clears the focused element via WDA
+  (`GET /element/active` → `POST /element/{id}/clear`) before typing instead of appending to existing
+  text, matching Android's `ACTION_SET_TEXT` behavior.
+- **Fixed strict Zod config schema parity (`config-schema-parity.test.ts`):** added
+  `defaults.disableAnimations`, `apps.*.disableAnimations`, `apps.*.reduceMotion`,
+  `apps.*.inputEngine`, `apps.*.tapStrategy`, `apps.*.agentSimDevice`, `engine: "wda" | "agent-sim"`,
+  and binary path overrides (`agentJarPath`, `hidBinaryPath`, `hidSourcePath`) to the runtime Zod
+  schemas, guarded by an exhaustive `satisfies Required<...>` parity test.
+- **Overridable binary paths:** `apps.android.agentJarPath` / `SPANA_ANDROID_AGENT_JAR` and
+  `apps.ios.hidBinaryPath` / `hidSourcePath` / `SPANA_IOS_HID_BINARY` / `SPANA_IOS_HID_SOURCE`.
+- **Warm Android daemon & Apple licence docs:** logs a clear note when `warmDaemons` keeps Android's
+  single `UiAutomation` connection alive (with the stop command), and adds an Apple Xcode/macOS
+  licence caution at the top of the Linux iOS CI section.
+
 ## 0.37.0
 
 Automatic mobile worker pools for parallel CI scaling and unified cross-platform animation disabling.

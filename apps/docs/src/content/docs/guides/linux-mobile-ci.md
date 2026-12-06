@@ -40,7 +40,24 @@ export default defineConfig({
 });
 ```
 
+:::note[Warm Android daemon & `UiAutomation`]
+When `execution.warmDaemons.enabled: true` is set on Android, `SpanaAgent` stays running after the
+test run and holds the device's single `UiAutomation` connection (so `uiautomator dump`, Appium, or
+another runner on the same device will fail until it is stopped). That is ideal on dedicated CI
+emulators; on shared devices, stop it with:
+
+```bash
+adb -s <serial> shell pkill -f com.spana.agent.SpanaAgent
+```
+:::
+
 ## iOS on Linux CI (`agent-sim` / `x86Sim`)
+
+:::caution[Apple Xcode & macOS licence]
+Apple's Xcode and macOS software licences restrict running the iOS Simulator to Apple-branded
+hardware. Teams with strict licence compliance reviews should keep iOS CI on macOS runners (using
+Spana's `spana-ios-hid` + `simctl clone` pools below) and use Linux runners for Web and Android.
+:::
 
 Spana integrates directly with
 [`Developing-Gamer/agent-sim`](https://github.com/Developing-Gamer/agent-sim) (built on `x86Sim`),

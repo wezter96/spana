@@ -601,6 +601,31 @@ export class WDAClient {
   // ---------------------------------------------------------------------------
 
   /**
+   * Return the WDA element ID of the currently focused element (`GET /element/active`),
+   * or `null` if no element is focused or WDA reports no such element.
+   */
+  async getActiveElement(): Promise<string | null> {
+    try {
+      const value = await this.request<Record<string, unknown> | null>(
+        "GET",
+        this.sessionPath("/element/active"),
+      );
+      if (!value || typeof value !== "object") return null;
+      const id =
+        (value["element-6066-11e4-a52e-4f735466cecf"] as string | undefined) ??
+        (value["ELEMENT"] as string | undefined);
+      return id || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Clear the contents of a WDA element (`POST /element/{id}/clear`). */
+  async clearElement(elementId: string): Promise<void> {
+    await this.request("POST", this.sessionPath(`/element/${elementId}/clear`), {});
+  }
+
+  /**
    * Types text. WDA expects the value as an array of individual characters.
    *
    * @param frequency - typing speed in keys/sec (0 = WDA default ~60/s)

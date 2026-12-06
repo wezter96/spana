@@ -97,6 +97,12 @@ export interface AppConfig {
   reduceMotion?: boolean;
   /** Disable Android window/transition/animator scales via `adb shell settings` for faster, flake-free navigation. Default: `false`. */
   disableAnimations?: boolean;
+  /** Override path to `spana-android-agent.jar` (or set `SPANA_ANDROID_AGENT_JAR`). */
+  agentJarPath?: string;
+  /** Override path to a precompiled `spana-ios-hid` binary (or set `SPANA_IOS_HID_BINARY`). */
+  hidBinaryPath?: string;
+  /** Override path to `SpanaIosHid.swift` source (or set `SPANA_IOS_HID_SOURCE`). */
+  hidSourcePath?: string;
   /** Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP` (lean agent). Default: `false` (faster). */
   syncInput?: boolean;
   /** Screenshot encoding format: `"png"` (default, lossless) or `"jpeg"` (faster encoding on Android agent and iOS WDA). */
@@ -710,7 +716,15 @@ const appConfigSchema = z
     webkitInspectorPort: z.number().int().positive().optional(),
     cdpPort: z.number().int().positive().optional(),
     locale: z.string().min(1).optional(),
-    engine: z.enum(["auto", "agent", "uiautomator2"]).optional(),
+    engine: z.enum(["auto", "agent", "uiautomator2", "wda", "agent-sim"]).optional(),
+    inputEngine: z.enum(["auto", "hid", "wda"]).optional(),
+    tapStrategy: z.enum(["actions", "wda"]).optional(),
+    agentSimDevice: z.string().min(1).optional(),
+    reduceMotion: z.boolean().optional(),
+    disableAnimations: z.boolean().optional(),
+    agentJarPath: z.string().min(1).optional(),
+    hidBinaryPath: z.string().min(1).optional(),
+    hidSourcePath: z.string().min(1).optional(),
     syncInput: z.boolean().optional(),
     screenshotFormat: z.enum(["png", "jpeg"]).optional(),
     screenshotQuality: z.number().int().min(10).max(100).optional(),
@@ -1008,6 +1022,7 @@ const provConfigZodSchema = z
         maxWorkersPerProcess: z.number().int().positive().optional(),
         tapMode: z.enum(["native", "dom"]).optional(),
         locale: z.string().min(1).optional(),
+        disableAnimations: z.boolean().optional(),
         failFastWhenIdle: z.boolean().optional(),
         idleQuietMs: z.number().int().positive().optional(),
         idleStreams: z.enum(["busy", "quiet-after-message"]).optional(),
