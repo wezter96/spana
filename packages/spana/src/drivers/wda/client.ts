@@ -240,6 +240,39 @@ export class WDAClient {
   }
 
   /**
+   * Configure all performance-relevant WDA session settings in a single HTTP round trip
+   * (disabling quiescence & animation cool-off waits, capping snapshot timeout, setting
+   * `snapshotMaxDepth`, enabling inline `/elements` attributes, and optional JPEG screenshots).
+   */
+  async configureSessionSettings(options?: {
+    snapshotMaxDepth?: number;
+    screenshotFormat?: "png" | "jpeg";
+  }): Promise<void> {
+    if (!this.sessionId) return;
+    const settings: Record<string, unknown> = {
+      shouldWaitForQuiescence: false,
+      waitForIdleTimeout: 0,
+      animationCoolOffTimeout: 0,
+      boundElementsByIndex: true,
+      customSnapshotTimeout: 5,
+      shouldUseCompactResponses: false,
+      elementResponseAttributes: "type,label,rect,enabled,attribute/value",
+    };
+    if (options?.snapshotMaxDepth !== undefined) {
+      settings["snapshotMaxDepth"] = options.snapshotMaxDepth;
+    }
+    const fmt = options?.screenshotFormat ?? this.screenshotFormat;
+    if (fmt === "jpeg") {
+      settings["screenshotQuality"] = 2;
+    }
+    await this.updateSettings(settings);
+    this.inlineAttrsSessionId = this.sessionId;
+    if (fmt === "jpeg") {
+      this.screenshotSettingsSessionId = this.sessionId;
+    }
+  }
+
+  /**
    * Sets the maximum depth for UI hierarchy snapshots.
    * Higher values (e.g. 100) are required for deeply nested React Native apps.
    */

@@ -8,6 +8,12 @@ import type { DomChannel } from "../../channels/dom-channel.js";
 import type { LaunchOptions, RawDriverService } from "../raw-driver.js";
 import { formatIOSLaunchArguments } from "../wda/driver.js";
 import type { AgentSimSnapshot } from "./snapshot.js";
+import {
+  readAgentSimScreenInfo,
+  resolveSimHidSocketPath,
+  SimHidSocketClient,
+  type AgentSimOrientation,
+} from "./simhid.js";
 
 export type AgentSimRunner = (args: string[], timeoutMs?: number) => Promise<string>;
 
@@ -20,6 +26,8 @@ export interface AgentSimDriverOptions {
   domChannel?: DomChannel;
   /** Custom command runner (primarily for unit tests). */
   runner?: AgentSimRunner;
+  /** Optional direct `simhid.sock` path (or `false` to force CLI-only input). Auto-detected when omitted. */
+  simHidSocketPath?: string | false;
   /** Default logical screen size fallback if not yet observed from a screenshot. */
   defaultScreenSize?: { width: number; height: number };
 }
@@ -110,9 +118,43 @@ export function createAgentSimDriver(
     const device = options?.device ?? process.env["AGENT_SIM_DEVICE"] ?? undefined;
     const run = options?.runner ?? createExecRunner(binaryPath, device);
     let currentContext = "NATIVE_APP";
-    let screenSize = options?.defaultScreenSize ?? DEFAULT_SCREEN;
+    let currentOrientation: AgentSimOrientation = "portrait";
+    const simEnvScreen = options?.runner ? null : readAgentSimScreenInfo(device);
+    let screenSize =
+      options?.defaultScreenSize ??
+      (simEnvScreen ? { width: simEnvScreen.width, height: simEnvScreen.height } : DEFAULT_SCREEN);
+    const hasExactScreenSize = Boolean(options?.defaultScreenSize || simEnvScreen);
+    const deviceDisplayName =
+      simEnvScreen?.deviceName ??
+      (device ? `iOS Simulator (${device})` : "iOS Simulator (agent-sim)");
+
+    const resolvedSimHidPath =
+      options?.simHidSocketPath === false
+        ? null
+        : (options?.simHidSocketPath ?? (options?.runner ? null : resolveSimHidSocketPath(device)));
+    let simHid: SimHidSocketClient | null = resolvedSimHidPath
+      ? new SimHidSocketClient(resolvedSimHidPath)
+      : null;
+
+    const withSimHidFallback = async (
+      hidFn: (hid: SimHidSocketClient) => Promise<void>,
+      cliFn: () => Promise<void>,
+    ): Promise<void> => {
+      if (simHid) {
+        try {
+          await hidFn(simHid);
+          return;
+        } catch {
+          // Fall back to agent-sim CLI if simhid.sock disconnects or rejects
+          simHid.close();
+          simHid = null;
+        }
+      }
+      await cliFn();
+    };
 
     const inferScreenSizeFromSnapshot = (rawJson: string): void => {
+      if (hasExactScreenSize) return;
       try {
         const snap = JSON.parse(rawJson) as AgentSimSnapshot;
         if (!Array.isArray(snap.elements) || snap.elements.length === 0) return;
@@ -155,84 +197,155 @@ export function createAgentSimDriver(
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
-          try: async () => {
-            await run(["tap", String(Math.round(x)), String(Math.round(y))]);
-          },
+          try: () =>
+            withSimHidFallback(
+              (hid) =>
+                hid.tap(x, y, screenSize.width, screenSize.height, {
+                  orientation: currentOrientation,
+                }),
+              async () => {
+                await run(["tap", String(Math.round(x)), String(Math.round(y))]);
+              },
+            ),
           catch: (e) => new DriverError({ message: `agent-sim tap failed: ${e}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         Effect.tryPromise({
-          try: async () => {
-            const rx = String(Math.round(x));
-            const ry = String(Math.round(y));
-            await run(["tap", rx, ry]);
-            await sleep(50);
-            await run(["tap", rx, ry]);
-          },
+          try: () =>
+            withSimHidFallback(
+              async (hid) => {
+                await hid.tap(x, y, screenSize.width, screenSize.height, {
+                  orientation: currentOrientation,
+                });
+                await sleep(50);
+                await hid.tap(x, y, screenSize.width, screenSize.height, {
+                  orientation: currentOrientation,
+                });
+              },
+              async () => {
+                const rx = String(Math.round(x));
+                const ry = String(Math.round(y));
+                await run(["tap", rx, ry]);
+                await sleep(50);
+                await run(["tap", rx, ry]);
+              },
+            ),
           catch: (e) => new DriverError({ message: `agent-sim doubleTap failed: ${e}` }),
         }),
 
       longPressAtCoordinate: (x, y, durationMs) =>
         Effect.tryPromise({
-          try: async () => {
-            await run([
-              "tap",
-              String(Math.round(x)),
-              String(Math.round(y)),
-              "--hold-ms",
-              String(Math.max(80, Math.round(durationMs))),
-            ]);
-          },
+          try: () =>
+            withSimHidFallback(
+              (hid) =>
+                hid.tap(x, y, screenSize.width, screenSize.height, {
+                  holdMs: Math.max(80, Math.round(durationMs)),
+                  orientation: currentOrientation,
+                }),
+              async () => {
+                await run([
+                  "tap",
+                  String(Math.round(x)),
+                  String(Math.round(y)),
+                  "--hold-ms",
+                  String(Math.max(80, Math.round(durationMs))),
+                ]);
+              },
+            ),
           catch: (e) => new DriverError({ message: `agent-sim longPress failed: ${e}` }),
         }),
 
       swipe: (sx, sy, ex, ey, durationMs) =>
         Effect.tryPromise({
-          try: async () => {
-            await run([
-              "swipe",
-              String(Math.round(sx)),
-              String(Math.round(sy)),
-              String(Math.round(ex)),
-              String(Math.round(ey)),
-              "--ms",
-              String(Math.max(50, Math.round(durationMs))),
-            ]);
-          },
+          try: () =>
+            withSimHidFallback(
+              (hid) =>
+                hid.swipe(
+                  sx,
+                  sy,
+                  ex,
+                  ey,
+                  durationMs,
+                  screenSize.width,
+                  screenSize.height,
+                  currentOrientation,
+                ),
+              async () => {
+                await run([
+                  "swipe",
+                  String(Math.round(sx)),
+                  String(Math.round(sy)),
+                  String(Math.round(ex)),
+                  String(Math.round(ey)),
+                  "--ms",
+                  String(Math.max(50, Math.round(durationMs))),
+                ]);
+              },
+            ),
           catch: (e) => new DriverError({ message: `agent-sim swipe failed: ${e}` }),
         }),
 
       pinch: (cx, cy, scale, durationMs) =>
         Effect.tryPromise({
-          try: async () => {
+          try: () => {
             const r1 = Math.max(20, Math.round(200 * scale));
-            await run([
-              "pinch",
-              String(Math.round(cx)),
-              String(Math.round(cy)),
-              String(r1),
-              "10",
-              "--ms",
-              String(Math.max(50, Math.round(durationMs))),
-            ]);
+            return withSimHidFallback(
+              (hid) =>
+                hid.pinch(
+                  cx,
+                  cy,
+                  r1,
+                  10,
+                  durationMs,
+                  screenSize.width,
+                  screenSize.height,
+                  currentOrientation,
+                ),
+              async () => {
+                await run([
+                  "pinch",
+                  String(Math.round(cx)),
+                  String(Math.round(cy)),
+                  String(r1),
+                  "10",
+                  "--ms",
+                  String(Math.max(50, Math.round(durationMs))),
+                ]);
+              },
+            );
           },
           catch: (e) => new DriverError({ message: `agent-sim pinch failed: ${e}` }),
         }),
 
       zoom: (cx, cy, scale, durationMs) =>
         Effect.tryPromise({
-          try: async () => {
+          try: () => {
             const r2 = Math.max(20, Math.round(200 * scale));
-            await run([
-              "pinch",
-              String(Math.round(cx)),
-              String(Math.round(cy)),
-              "10",
-              String(r2),
-              "--ms",
-              String(Math.max(50, Math.round(durationMs))),
-            ]);
+            return withSimHidFallback(
+              (hid) =>
+                hid.pinch(
+                  cx,
+                  cy,
+                  10,
+                  r2,
+                  durationMs,
+                  screenSize.width,
+                  screenSize.height,
+                  currentOrientation,
+                ),
+              async () => {
+                await run([
+                  "pinch",
+                  String(Math.round(cx)),
+                  String(Math.round(cy)),
+                  "10",
+                  String(r2),
+                  "--ms",
+                  String(Math.max(50, Math.round(durationMs))),
+                ]);
+              },
+            );
           },
           catch: (e) => new DriverError({ message: `agent-sim zoom failed: ${e}` }),
         }),
@@ -295,7 +408,7 @@ export function createAgentSimDriver(
             return {
               platform: "ios" as const,
               deviceId: device ?? "agent-sim",
-              name: device ? `iOS Simulator (${device})` : "iOS Simulator (agent-sim)",
+              name: deviceDisplayName,
               isEmulator: true,
               screenWidth: screenSize.width,
               screenHeight: screenSize.height,
@@ -308,8 +421,10 @@ export function createAgentSimDriver(
       launchApp: (appBundleId, opts?: LaunchOptions) =>
         Effect.tryPromise({
           try: async () => {
+            // `agent-sim launch` only foregrounds an already-running app, leaving stale state.
+            // Terminate first so every flow starts clean.
+            await run(["terminate", appBundleId]).catch(() => {});
             if (opts?.clearState) {
-              await run(["terminate", appBundleId]).catch(() => {});
               await run(["privacy", "reset", "all", appBundleId]).catch(() => {});
             }
             if (opts?.clearKeychain) {
@@ -342,6 +457,8 @@ export function createAgentSimDriver(
         Effect.tryPromise({
           try: async () => {
             if (!appBundleId) {
+              simHid?.close();
+              simHid = null;
               await options?.domChannel?.disconnect().catch(() => {});
               return;
             }
@@ -377,7 +494,10 @@ export function createAgentSimDriver(
       setOrientation: (orientation) =>
         Effect.tryPromise({
           try: async () => {
-            await run(["orientation", orientation === "portrait" ? "portrait" : "landscapeLeft"]);
+            const next: AgentSimOrientation =
+              orientation === "portrait" ? "portrait" : "landscapeLeft";
+            await run(["orientation", next]);
+            currentOrientation = next;
           },
           catch: (e) => new DriverError({ message: `agent-sim setOrientation failed: ${e}` }),
         }),

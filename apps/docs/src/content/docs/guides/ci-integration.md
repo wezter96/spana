@@ -5,6 +5,10 @@ description: Run spana tests in continuous integration pipelines with structured
 
 spana is designed for CI from the ground up. It ships as a single npm package (`spana-test`), produces machine-readable output via JSON and JUnit reporters, and uses standard exit codes so your pipeline can react to results without parsing logs.
 
+:::tip[Run both iOS & Android on Linux CI runners]
+Want to run 99% of your mobile suite on fast, inexpensive x86-64 Linux runners instead of macOS VMs? See the [Running iOS & Android on Linux CI Runners](/guides/linux-mobile-ci/) guide.
+:::
+
 ## Exit codes
 
 | Code | Meaning                                                                                                                                                      |

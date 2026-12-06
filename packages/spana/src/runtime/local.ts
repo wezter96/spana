@@ -1606,7 +1606,13 @@ export async function buildLocalIOSRuntime(
     { createWDADriver },
     { parseIOSHierarchy },
     { setupWDA },
-    { ensureIOSSimulator, firstIOSPhysicalDevice, connectPhysicalDevice, ensureAppInstalled },
+    {
+      ensureIOSSimulator,
+      firstIOSPhysicalDevice,
+      connectPhysicalDevice,
+      ensureAppInstalled,
+      setSimulatorReduceMotion,
+    },
   ] = await Promise.all([
     import("../drivers/wda/driver.js"),
     import("../drivers/wda/pagesource.js"),
@@ -1714,6 +1720,9 @@ export async function buildLocalIOSRuntime(
     simulatorUdid?: string,
   ): Promise<RuntimeResult> => {
     const reuseSession = warmDaemons?.enabled && warmDaemons.reuseSession !== false;
+    if (simulatorUdid && config.apps?.ios?.reduceMotion) {
+      setSimulatorReduceMotion(simulatorUdid, true);
+    }
     const driver = await Effect.runPromise(
       createWDADriver(conn.host, conn.port, bundleId, simulatorUdid, snapshotMaxDepth, {
         domChannel: bridge,

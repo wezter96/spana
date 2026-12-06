@@ -217,6 +217,38 @@ describe("WDA client", () => {
     expect(calls.filter((c) => c.path.endsWith("/appium/settings"))).toHaveLength(1);
   });
 
+  test("configureSessionSettings batches quiescence, animationCoolOff, inline attrs, and JPEG into one settings call", async () => {
+    queue.push(
+      { body: { sessionId: "session-8", value: {} } },
+      { body: { value: {} } },
+      { body: { value: [] } },
+      { body: { value: Buffer.from([0xff, 0xd8]).toString("base64") } },
+    );
+    const client = new WDAClient("127.0.0.1", port, { screenshotFormat: "jpeg" });
+    await client.createSession("com.example.app");
+
+    await client.configureSessionSettings({ snapshotMaxDepth: 80, screenshotFormat: "jpeg" });
+    await client.findElementsByPredicate("type == 'XCUIElementTypeButton'");
+    await client.getScreenshot();
+
+    // Only ONE /appium/settings call across configure + findElementsByPredicate + getScreenshot
+    const settingsCalls = calls.filter((c) => c.path.endsWith("/appium/settings"));
+    expect(settingsCalls).toHaveLength(1);
+    expect(JSON.parse(settingsCalls[0]!.body)).toEqual({
+      settings: {
+        shouldWaitForQuiescence: false,
+        waitForIdleTimeout: 0,
+        animationCoolOffTimeout: 0,
+        boundElementsByIndex: true,
+        customSnapshotTimeout: 5,
+        snapshotMaxDepth: 80,
+        shouldUseCompactResponses: false,
+        elementResponseAttributes: "type,label,rect,enabled,attribute/value",
+        screenshotQuality: 2,
+      },
+    });
+  });
+
   test("reports parse failures for non-JSON responses", async () => {
     queue.push({ body: "not-json" });
     const client = new WDAClient("127.0.0.1", port);

@@ -521,16 +521,15 @@ export function createWDADriver(
       });
       driverOptions?.onSessionCreated?.(createdId);
 
-      // Disable quiescence to prevent XCTest crashes on animated UIs
+      // Batch quiescence, animation cool-off, snapshot depth, inline element attributes,
+      // and optional JPEG screenshot quality into a single WDA settings round trip.
       yield* Effect.tryPromise({
-        try: () => client.disableQuiescence(),
-        catch: (e) => new DriverError({ message: `Failed to disable quiescence: ${e}` }),
-      });
-
-      // Set snapshot depth to support deep React Native trees
-      yield* Effect.tryPromise({
-        try: () => client.setSnapshotMaxDepth(snapshotMaxDepth),
-        catch: (e) => new DriverError({ message: `Failed to set snapshot depth: ${e}` }),
+        try: () =>
+          client.configureSessionSettings({
+            snapshotMaxDepth,
+            screenshotFormat: driverOptions?.screenshotFormat,
+          }),
+        catch: (e) => new DriverError({ message: `Failed to configure WDA settings: ${e}` }),
       });
     }
 

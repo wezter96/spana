@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.36.0
+
+Direct `simhid.sock` transport for Linux iOS Simulators, batched WDA session settings, macOS
+Simulator Reduce Motion, and updated site benchmarks & Linux Mobile CI docs.
+
+### Linux iOS Simulator (`agent-sim` / `x86Sim`)
+
+- **Direct `simhid.sock` Unix socket transport (`packages/spana/src/drivers/agent-sim/simhid.ts`):**
+  streams taps (~42 ms with 40 ms hold, `0.1–0.4 ms` write), swipes, long-presses, pinches, and
+  hardware buttons straight to `x86Sim`'s `simhid.sock` with zero CLI process spawn overhead and
+  automatic fallback to the `agent-sim` CLI.
+- **Exact logical screen size from `sim.env` (`readAgentSimScreenInfo()`):** reads
+  `SIMULATOR_MAINSCREEN_WIDTH`, `SIMULATOR_MAINSCREEN_HEIGHT`, `SIMULATOR_MAINSCREEN_SCALE`, and
+  `SIMULATOR_DEVICE_NAME` directly from x86Sim's `sim.env` (e.g., exact `402×874` pt on iPhone 17
+  Pro) instead of approximating from visible element bounding boxes.
+- **Clean relaunch in `launchApp()`:** terminates the target bundle before launching so already-running
+  apps start clean instead of foregrounding stale state.
+
+### macOS iOS Simulator & WDA
+
+- **Batched WDA session settings (`WDAClient.configureSessionSettings()`):** combines quiescence,
+  `animationCoolOffTimeout: 0`, `boundElementsByIndex: true`, `customSnapshotTimeout: 5`,
+  `snapshotMaxDepth`, inline `/elements` attributes, and optional JPEG `screenshotQuality: 2` into
+  a single `POST /appium/settings` round trip on session startup.
+- **Opt-in Simulator Reduce Motion (`apps.ios.reduceMotion: true`):** writes
+  `ReduceMotionEnabled=1` on booted macOS Simulators to skip 350–500 ms push/modal slide animations.
+- **Faster Simulator discovery (`firstIOSSimulatorWithApp()`):** single `xcrun simctl list` call
+  instead of up to 4 redundant spawns.
+
+### Docs & Comparisons
+
+- Added [Running iOS & Android on Linux CI Runners](/guides/linux-mobile-ci/),
+  [Spana vs Appium & WebdriverIO](/compare/spana-vs-appium-webdriverio/), and
+  [Spana vs Maestro & Detox](/compare/spana-vs-maestro-detox/), plus updated homepage and
+  comparison tables with live-measured Android, macOS Simulator, and Linux `agent-sim` benchmarks.
+
 ## 0.35.1
 
 Wave 2 iOS Simulator polish & diagnostics:

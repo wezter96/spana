@@ -78,19 +78,46 @@ export function hasAppInstalledOnSimulator(udid: string, bundleId: string): bool
   }
 }
 
-/** Prefer a simulator that already has the requested app installed */
+/** Prefer a simulator that already has the requested app installed (single `simctl list` call). */
 export function firstIOSSimulatorWithApp(bundleId: string): IOSSimulator | null {
-  const bootedWithApp = listBootedSimulators().find((sim) =>
-    hasAppInstalledOnSimulator(sim.udid, bundleId),
-  );
+  const all = listIOSSimulators().filter((sim) => sim.isAvailable);
+  const booted = all.filter((sim) => sim.state === "Booted");
+
+  const bootedWithApp = booted.find((sim) => hasAppInstalledOnSimulator(sim.udid, bundleId));
   if (bootedWithApp) return bootedWithApp;
 
-  const availableWithApp = listIOSSimulators()
-    .filter((sim) => sim.isAvailable)
-    .find((sim) => hasAppInstalledOnSimulator(sim.udid, bundleId));
+  const availableWithApp = all.find(
+    (sim) => sim.state !== "Booted" && hasAppInstalledOnSimulator(sim.udid, bundleId),
+  );
   if (availableWithApp) return availableWithApp;
 
-  return firstIOSSimulator();
+  return booted[0] ?? all[0] ?? null;
+}
+
+/**
+ * Enable or disable Reduce Motion on a booted iOS Simulator so push/modal transitions
+ * complete as instant cross-fades instead of 350–500 ms slide animations.
+ */
+export function setSimulatorReduceMotion(udid: string, enabled: boolean): void {
+  try {
+    execFileSync(
+      "xcrun",
+      [
+        "simctl",
+        "spawn",
+        udid,
+        "defaults",
+        "write",
+        "com.apple.Accessibility",
+        "ReduceMotionEnabled",
+        "-int",
+        enabled ? "1" : "0",
+      ],
+      { stdio: "ignore", timeout: 5000 },
+    );
+  } catch {
+    // Non-critical — older runtimes or shut-down simulators may reject defaults write
+  }
 }
 
 /**

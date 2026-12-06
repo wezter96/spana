@@ -76,6 +76,10 @@ export default flow("user can log in", async ({ app, expect }) => {
     <span>than Playwright on Chromium — up to 3.8× with hot-cache reset</span>
   </div>
   <div class="spana-stat">
+    <strong>3× – 13× faster</strong>
+    <span>native Android &amp; iOS simulator runners vs UiAutomator2 &amp; WDA/XCTest</span>
+  </div>
+  <div class="spana-stat">
     <strong>19.2× faster</strong>
     <span>1080p PNG visual diffs via the bundled Rust accelerator</span>
   </div>
@@ -109,10 +113,10 @@ export default flow("user can log in", async ({ app, expect }) => {
       </p>
     </div>
     <div class="spana-benefit">
-      <h3>Direct native drivers</h3>
+      <h3>Direct native drivers &amp; Linux iOS CI</h3>
       <p>
-        Spana talks to the iOS and Android drivers directly — or use BrowserStack and Sauce Labs
-        for cloud devices.
+        Lean on-device Android agent, direct macOS Simulator HID (~38 ms taps), and Linux iOS
+        Simulators via <code>agent-sim</code> — zero Appium server required.
       </p>
     </div>
     <div class="spana-benefit">

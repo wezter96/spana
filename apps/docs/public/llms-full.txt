@@ -164,9 +164,9 @@ to the next one only when the "Does not apply when" column matches you.
 | 3b  | Web, fully isolated flows                                | `execution.web.engine: "auto"` (direct CDP for Chromium) plus `execution.web.freshContextPerFlow: true` (defaults to fast `"hot-cache"` isolation; set `contextIsolation: "fresh"` for brand-new browser contexts) | You need `wsEndpoint`, a browser `channel`, HAR artifacts or a non-Chromium browser: `"auto"` then falls back to Playwright.                 |
 | 4   | Hybrid, Electron or Electrobun: spana-bridge             | `execution.bridge.enabled: true` in config, and call `initSpanaBridge()` from `spana-bridge` in the app's test build                                                                                               | You cannot change the app. Pure native React Native screens (no WebView DOM). Multi-worker web runs (use #3).                                |
 | 5   | Skip UI sign-in                                          | Web: `execution.web.storageState: "./auth/user.json"`                                                                                                                                                              | Not web. On mobile and desktop, use the bridge (#4) to inject sign-in state.                                                                 |
-| 6   | Keep drivers warm between runs                           | Web: `execution.web.warmBrowser: true` (Chromium only). Mobile: `execution.warmDaemons.enabled: true`                                                                                                              | Not Chromium. `cdpUrl` or `wsEndpoint` is set.                                                                                               |
-| 7   | Local devices, cold start                                | `spana test --platform android,ios`                                                                                                                                                                                | You need real devices you do not have locally.                                                                                               |
-| 8   | Appium server or device cloud (slowest)                  | `--driver appium --appium-url <url>`, or [BrowserStack / Sauce Labs](/guides/cloud-providers/)                                                                                                                     | —                                                                                                                                            |
+| 6   | Keep drivers warm between runs                           | Web: `execution.web.warmBrowser: true` (Chromium only). Mobile: `execution.warmDaemons.enabled: true` (6 ms warm Android agent reconnect)                                                                          | Not Chromium. `cdpUrl` or `wsEndpoint` is set.                                                                                               |
+| 7   | Fast mobile simulators & emulators (99% of runs)         | Android: `apps.android.engine: "auto"` (lean `app_process` agent, `syncInput: false`, `screenshotFormat: "jpeg"`). iOS macOS: `inputEngine: "auto"` (`spana-ios-hid`, 38 ms taps) + `reduceMotion: true`. iOS Linux CI: `apps.ios.engine: "agent-sim"` ([guide](/guides/linux-mobile-ci/)). | You need a real physical phone for hardware-specific checks (1% gate).                                                                       |
+| 8   | Physical devices or device cloud (1% gate)               | USB: `spana test --platform android,ios` (direct lean agent / WDA). Cloud: `--driver appium --appium-url <url>`, or [BrowserStack / Sauce Labs](/guides/cloud-providers/)                                         | —                                                                                                                                            |
 
 Measured on the 20-flow web benchmark: shared pool with 4 workers 3.04 s, bridge with 1 worker
 3.92 s, direct CDP with a fresh context per flow and 4 workers 7.66 s, Playwright with 4 workers
@@ -528,9 +528,14 @@ Most of obscura's 73 MiB is Spana's own Node process; the engine itself used 10�
 
 Only tag flows that need nothing a light engine lacks. obscura 0.2.8 returns an error for WebAuthn
 (passkeys), HTTP auth (`Fetch.continueWithAuth`), network throttling and `Browser.setPermission`,
-accepts but ignores timezone and geolocation overrides, and has no coverage data. Spana starts it
-on `127.0.0.1` with `--allow-private-network`, so it reaches `localhost` sites; do the same if you
-start it yourself. Lightpanda 1.0.6
+accepts but ignores timezone and geolocation overrides, and has no coverage data. Because obscura
+does not render or load fonts, `document.fonts.check(...)` returns `true` unconditionally and
+`axe-core` accessibility audits only cover DOM/ARIA rules (layout-dependent checks such as
+`color-contrast`, `target-size`, and computed visibility cannot be trusted — run full audits on
+Chromium). For local HTTPS stacks with a dev CA, obscura's rustls stack has no CDP Security domain
+for ignoring certificate errors; set `execution.web.caCertPath` (or `SSL_CERT_FILE`) to your PEM CA
+bundle so obscura trusts it. Spana starts obscura on `127.0.0.1` with `--allow-private-network`, so
+it reaches `localhost` sites; do the same if you start it yourself. Lightpanda 1.0.6
 did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
 stops after the first page).
 
@@ -881,6 +886,7 @@ Use `execution.web` to configure the local browser runtime for web flows.
 | `cdpUrl`                | Connect to an existing CDP browser or Lightpanda endpoint instead of launching one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `wsEndpoint`            | Connect to a remote Playwright server (e.g. BrowserStack Automate)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `executablePath`        | Explicit browser binary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `caCertPath`            | Path to a PEM CA certificate bundle trusted by `engine: "obscura"` (forwarded via `SSL_CERT_FILE` to the obscura child process, since obscura's rustls stack has no CDP Security domain for ignoring certificate errors)                                                                                                                                                                                                                                                                                                                                              |
 | `channel`               | Playwright browser channel such as `"chrome"` or `"msedge"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `chromiumBinary`        | Chromium binary when `executablePath`/`channel` are unset. `"auto"` (default since 0.24): `chrome-headless-shell` for headless runs, full Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a one-line warning when the shell is not installed. `"chrome"` pins full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH` points at a shell outside Playwright's cache                                                                                                                        |
 | `headless`              | Run without a visible browser window (default `true`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -1505,7 +1511,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">iOS Apps (Simulators &amp; USB Devices)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Direct WebDriverAgent (simulators + signed USB)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Direct Simulator HID (~38 ms taps) + WDA (USB) + Linux <code>agent-sim</code></span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">WebKit viewport emulation only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Viewport emulation only</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Full iOS support, requires Appium server</span></td>
@@ -1518,7 +1524,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">Android Apps (Emulators &amp; USB Devices)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Direct UiAutomator2 (emulators &amp; USB)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Lean on-device <code>app_process</code> agent (~56 ms taps) + UiAutomator2 fallback</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Chrome &amp; WebView via ADB</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native Android driver</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Full Android support, requires Appium server</span></td>
@@ -2002,6 +2008,51 @@ Every single flow gets full actionability checks and zero skipped flows:
 
 - **1920×1080 PNG visual regression diff:** Pure-JS `pixelmatch` `215.0 ms` → **Spana Rust FFI `11.2 ms`** (**19.2× faster**).
 - **Verified Replay Cache (`--strict-cache`) vs live local LLM (`qwen2.5:1.5b`):** `7,924 ms` → **`27 ms`** (**293.5× faster**, 0 LLM calls).
+
+### Native Mobile Runners: Spana Lean Engines vs UiAutomator2, WDA/XCTest & Appium
+
+Beyond removing the Appium HTTP proxy hop, Spana replaces the slow UiAutomator2 and XCTest input/query paths with lean native engines on **Android**, **macOS iOS Simulators**, and **Linux iOS Simulators** ([Linux iOS & Android CI guide →](/guides/linux-mobile-ci/)).
+
+#### Android Emulator: Spana Lean Agent (`spana-android-agent`) vs UiAutomator2
+
+Measured live on an Android 15 emulator (`sokhem35`), zero APK install:
+
+| Operation | Spana Lean Agent (`0.34.2+`) | UiAutomator2 / Appium | Speedup |
+| --- | ---: | ---: | --- |
+| **Cold startup / warm daemon reuse** | **362 ms** cold / **6 ms** warm | ~1,040–3,000 ms | **3–170× faster** |
+| **Hierarchy dump** | **21–83 ms** (direct JSON) | ~250–600 ms (XML + HTTP) | **5–10× faster** |
+| **Native element find (1-RTT)** | **4–5 ms** | ~150–400 ms | **30–80× faster** |
+| **Tap** | **56 ms** (async `ACTION_UP`) | ~180–350 ms | **3–6× faster** |
+| **Swipe (250 ms gesture)** | **303 ms** | ~1,366–3,892 ms | **4.5–12× faster** |
+| **Screenshot** | **70 ms** JPEG(80) / **410 ms** PNG | ~450–900 ms PNG | **6–12× faster** (JPEG) |
+
+On a real 95-flow Capacitor hybrid app suite (Android 16 emulator, same device/timeouts/assertions), Spana's lean Android agent ran in **736 s** vs **860 s** on WebdriverIO + Appium even before the `0.34.2` async-gesture, warm-daemon, and JPEG speedups.
+
+#### iOS Simulator on macOS: `spana-ios-hid` + `simctl` vs WDA / XCTest
+
+Measured live on `iPhone 17` Simulator (iOS 26.4, Xcode 26.4). `spana-ios-hid` supports both **IndigoHID** (`CoreSimulator < 1155.4`, Xcode 15–26) and **DTUHID** (`>= 1155.4`, Xcode 27+) with automatic WDA fallback:
+
+| Operation | Spana (`0.35.1+`, HID + `simctl`) | Standard WDA / XCTest | Speedup |
+| --- | ---: | ---: | --- |
+| **HID connect (cached 116 KB binary)** | **162 ms** (once per run) | — | — |
+| **Tap** | **37.7 ms** (`16.9 ms` w/ 15 ms hold) | ~350–500 ms (`/wda/tap`) | **9–13× faster** |
+| **Swipe (200 ms gesture)** | **243.5 ms** | ~700–1,200 ms | **3–5× faster** |
+| **Screenshot (lossless PNG)** | **127.3 ms** (`simctl io`) | ~250–600 ms (HTTP + base64) | **2–4.5× faster** |
+| **WDA session settings** | **1** batched RTT (+ `animationCoolOffTimeout: 0`) | 4 sequential RTTs | **4× fewer RTTs** |
+
+#### iOS Simulator on Linux: `agent-sim` (`x86Sim`) + `simhid.sock` vs macOS WDA / XCTest
+
+Measured live on an x86-64 Linux runner (AMD Ryzen 9 9950X3D Zen 5, 32 threads, iPhone 17 Pro / iOS 27.2 — **zero Mac, zero XCTest, zero WDA**):
+
+| Operation | Spana + `agent-sim` (Linux Zen 5) | Standard macOS WDA / XCTest | Speedup |
+| --- | ---: | ---: | --- |
+| **Cold boot to Home** | **18.6 s** | ~6–15 s + WDA build/start | Comparable |
+| **Hierarchy dump (`snapshot --json`)** | **34–104 ms** (median **77.7 ms**) | ~200–600 ms (`/source`) | **3–8× faster** |
+| **Tap** | **81.8 ms** CLI / **~42 ms** `simhid.sock` | ~350–500 ms (`/wda/tap`) | **8–12× faster** |
+| **Swipe (300 ms gesture)** | **290–292 ms** | ~700–1,200 ms | **2.5–4× faster** |
+| **Screenshot (PNG)** | **143–154 ms** (804×1748, 176 KB) | ~250–600 ms | **2–4× faster** |
+| **Typing (`inputText`)** | **168–253 ms** (`UIKeyInput`) | ~300–600 ms (`/wda/keys`) | **~2× faster** |
+| **Parallel CI workers** | **4–8+ phones** (`agent-sim pool`) | 1–2 simulators / Mac | **4–8× throughput** |
 
 ### Mobile (Live Measured — Physical iPhone 17 Pro, Physical Pixel 8 Pro & iOS Simulator)
 
@@ -6082,6 +6133,10 @@ jobs:
 ## CI/CD Integration
 
 spana is designed for CI from the ground up. It ships as a single npm package (`spana-test`), produces machine-readable output via JSON and JUnit reporters, and uses standard exit codes so your pipeline can react to results without parsing logs.
+
+:::tip[Run both iOS & Android on Linux CI runners]
+Want to run 99% of your mobile suite on fast, inexpensive x86-64 Linux runners instead of macOS VMs? See the [Running iOS & Android on Linux CI Runners](/guides/linux-mobile-ci/) guide.
+:::
 
 ## Exit codes
 

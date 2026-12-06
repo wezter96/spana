@@ -112,6 +112,8 @@ export default defineConfig({
             { label: "Configuration", slug: "getting-started/configuration" },
             { label: "Performance: run it fastest", slug: "getting-started/fastest-path" },
             { label: "Compare with other tools", slug: "compare" },
+            { label: "Spana vs Appium & WebdriverIO", slug: "compare/spana-vs-appium-webdriverio" },
+            { label: "Spana vs Maestro & Detox", slug: "compare/spana-vs-maestro-detox" },
           ],
         },
         {
@@ -150,6 +152,7 @@ export default defineConfig({
             { label: "Write fast flows", slug: "guides/fast-flows" },
             { label: "Debugging", slug: "guides/debugging" },
             { label: "CI/CD Integration", slug: "guides/ci-integration" },
+            { label: "Linux iOS & Android CI", slug: "guides/linux-mobile-ci" },
             { label: "Fast TypeScript Toolchain", slug: "guides/fast-toolchain" },
           ],
         },

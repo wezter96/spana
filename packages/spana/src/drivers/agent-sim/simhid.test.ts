@@ -1,0 +1,132 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import {
+  createAgentSimDriver,
+  readAgentSimScreenInfo,
+  SimHidSocketClient,
+  uprightToPanelRatio,
+} from "./index.js";
+
+let tempDir: string;
+let socketPath: string;
+let server: Server;
+const receivedLines: string[] = [];
+const lineWaiters: Array<{ predicate: (line: string) => boolean; resolve: () => void }> = [];
+
+function waitForLine(predicate: (line: string) => boolean): Promise<void> {
+  if (receivedLines.some(predicate)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    lineWaiters.push({ predicate, resolve });
+  });
+}
+
+beforeAll(async () => {
+  tempDir = mkdtempSync(join(tmpdir(), "spana-simhid-test-"));
+  socketPath = join(tempDir, "simhid.sock");
+  server = createServer((conn) => {
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      while (buf.includes("\n")) {
+        const idx = buf.indexOf("\n");
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        receivedLines.push(line);
+        for (let i = lineWaiters.length - 1; i >= 0; i--) {
+          if (lineWaiters[i]!.predicate(line)) {
+            const waiter = lineWaiters.splice(i, 1)[0]!;
+            waiter.resolve();
+          }
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe("SimHidSocketClient", () => {
+  test("reads exact logical screen dimensions and device name from x86Sim sim.env", () => {
+    const dataDir = join(tempDir, "x86sim-data");
+    const devDir = join(dataDir, "var", "device-a64-p");
+    mkdirSync(devDir, { recursive: true });
+    writeFileSync(
+      join(devDir, "sim.env"),
+      [
+        "SIMULATOR_DEVICE_NAME=iPhone 17 Pro",
+        "SIMULATOR_MAINSCREEN_WIDTH=804",
+        "SIMULATOR_MAINSCREEN_HEIGHT=1748",
+        "SIMULATOR_MAINSCREEN_SCALE=2",
+      ].join("\n"),
+      "utf8",
+    );
+
+    expect(readAgentSimScreenInfo("p", dataDir)).toEqual({
+      width: 402,
+      height: 874,
+      scale: 2,
+      deviceName: "iPhone 17 Pro",
+    });
+  });
+
+  test("maps upright coordinates to physical panel ratios across orientations", () => {
+    expect(uprightToPanelRatio(200, 400, 400, 800, "portrait")).toEqual([0.5, 0.5]);
+    expect(uprightToPanelRatio(0, 0, 400, 800, "landscapeLeft")).toEqual([1, 0]);
+    expect(uprightToPanelRatio(0, 0, 400, 800, "landscapeRight")).toEqual([0, 1]);
+    expect(uprightToPanelRatio(100, 200, 400, 800, "portraitUpsideDown")).toEqual([0.75, 0.75]);
+  });
+
+  test("streams touch, swipe, pinch, and button commands over a real Unix socket", async () => {
+    receivedLines.length = 0;
+    const client = new SimHidSocketClient(socketPath);
+    try {
+      await client.tap(200, 400, 400, 800, { holdMs: 80 });
+      await client.swipe(200, 600, 200, 200, 60, 400, 800);
+      await client.pinch(200, 400, 100, 20, 60, 400, 800);
+      await client.pressButton("home");
+      await waitForLine((l) => l === "button home up");
+    } finally {
+      client.close();
+    }
+
+    expect(receivedLines[0]).toBe("touch down 0.50000 0.50000 none");
+    expect(receivedLines[1]).toBe("touch up 0.50000 0.50000");
+    expect(receivedLines.some((l) => l.startsWith("touch move "))).toBe(true);
+    expect(receivedLines.some((l) => l.startsWith("touch2 down "))).toBe(true);
+    expect(receivedLines.some((l) => l.startsWith("touch2 up "))).toBe(true);
+    expect(receivedLines).toContain("button home down");
+    expect(receivedLines).toContain("button home up");
+  });
+
+  test("agent-sim driver routes taps directly to simhid.sock without invoking the CLI", async () => {
+    receivedLines.length = 0;
+    const cliCalls: string[][] = [];
+    const driver = await Effect.runPromise(
+      createAgentSimDriver("com.example.app", {
+        simHidSocketPath: socketPath,
+        defaultScreenSize: { width: 400, height: 800 },
+        runner: async (args) => {
+          cliCalls.push(args);
+          return "";
+        },
+      }),
+    );
+
+    await Effect.runPromise(driver.tapAtCoordinate(100, 200));
+    await waitForLine((l) => l === "touch up 0.25000 0.25000");
+    await Effect.runPromise(driver.killApp(""));
+
+    expect(cliCalls).toHaveLength(0);
+    expect(receivedLines).toContain("touch down 0.25000 0.25000 none");
+    expect(receivedLines).toContain("touch up 0.25000 0.25000");
+  });
+});

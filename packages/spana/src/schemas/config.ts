@@ -93,6 +93,8 @@ export interface AppConfig {
   tapStrategy?: "actions" | "wda";
   /** Optional `agent-sim` phone name (`--device <name>`) when using `engine: "agent-sim"` on Linux. */
   agentSimDevice?: string;
+  /** Enable Reduce Motion on macOS iOS Simulators to skip 350–500 ms push/modal animations. Default: `false`. */
+  reduceMotion?: boolean;
   /** Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP` (lean agent). Default: `false` (faster). */
   syncInput?: boolean;
   /** Screenshot encoding format: `"png"` (default, lossless) or `"jpeg"` (faster encoding on Android agent and iOS WDA). */
