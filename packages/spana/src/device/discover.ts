@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import type { Platform } from "../schemas/selector.js";
 import { listAndroidDevices } from "./android.js";
 import { listIOSPhysicalDevices, listIOSSimulators } from "./ios.js";
@@ -8,6 +9,45 @@ export interface DiscoveredDevice {
   name: string;
   type: "emulator" | "simulator" | "device" | "browser" | "desktop";
   state: string;
+}
+
+/**
+ * Parse `agent-sim status` output (`<name>\t<state>\t<model>`) into `DiscoveredDevice` entries.
+ * Only includes running phones (or phones ready to drive), skipping saved snapshots.
+ */
+export function parseAgentSimStatusOutput(output: string): DiscoveredDevice[] {
+  const devices: DiscoveredDevice[] = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("no phones")) continue;
+    const [name, state, model] = line.split("\t");
+    if (!name || !state) continue;
+    if (state.startsWith("saved")) continue;
+    if (state !== "running") continue;
+    devices.push({
+      platform: "ios",
+      id: name,
+      name: model ? `${name} (${model}, agent-sim)` : `${name} (agent-sim)`,
+      type: "simulator",
+      state: "Booted",
+    });
+  }
+  return devices;
+}
+
+/** List running Linux iOS Simulators managed by `agent-sim` (`x86Sim`). */
+export function listAgentSimDevices(binaryPath = "agent-sim"): DiscoveredDevice[] {
+  if (process.platform !== "linux") return [];
+  try {
+    const output = execFileSync(binaryPath, ["status"], {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parseAgentSimStatusOutput(output);
+  } catch {
+    return [];
+  }
 }
 
 /** Discover all available devices across requested platforms */
@@ -78,6 +118,10 @@ export function discoverDevices(platforms: Platform[]): DiscoveredDevice[] {
         type: "simulator",
         state: s.state,
       });
+    }
+
+    if (process.platform === "linux") {
+      devices.push(...listAgentSimDevices());
     }
   }
 

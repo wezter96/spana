@@ -95,6 +95,8 @@ export interface AppConfig {
   agentSimDevice?: string;
   /** Enable Reduce Motion on macOS iOS Simulators to skip 350–500 ms push/modal animations. Default: `false`. */
   reduceMotion?: boolean;
+  /** Disable Android window/transition/animator scales via `adb shell settings` for faster, flake-free navigation. Default: `false`. */
+  disableAnimations?: boolean;
   /** Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP` (lean agent). Default: `false` (faster). */
   syncInput?: boolean;
   /** Screenshot encoding format: `"png"` (default, lossless) or `"jpeg"` (faster encoding on Android agent and iOS WDA). */
@@ -535,6 +537,13 @@ export interface ProvConfig {
     tapMode?: TapMode;
     /** Pin device locale across targets so system UI sheet labels stay deterministic. */
     locale?: string;
+    /**
+     * Disable UI animations across all platforms for faster, flake-free runs:
+     * - Web: enables `instantAnimations` (0.001 ms CSS transitions)
+     * - Android: sets `window_animation_scale`, `transition_animation_scale`, and `animator_duration_scale` to `0`
+     * - iOS Simulator: enables `ReduceMotionEnabled`
+     */
+    disableAnimations?: boolean;
     /**
      * Fail web element waits early when the page is idle & readyState === "complete" instead of
      * waiting the full waitTimeout. Idle means no DOM mutation, animation or network activity

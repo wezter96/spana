@@ -381,51 +381,157 @@ async function buildParallelPlatformConfigs(
           updateBaselines: opts.updateBaselines,
         },
       });
-    } else if (platformDevices.length === 0) {
-      console.log(`No ${platform} devices found. Skipping ${platform} platform.`);
-    } else {
-      if (platformDevices.length === 1) {
+    } else if (platform === "android" || platform === "ios") {
+      // Auto-expand mobile worker pool when `--workers N` exceeds discovered devices:
+      // - Linux iOS (`agent-sim`): check out additional phones via `agent-sim pool take`
+      // - macOS iOS Simulator: clone & boot temporary simulators via `xcrun simctl clone`
+      const poolCleanups: Array<() => void> = [];
+      if (maxWorkers && maxWorkers > platformDevices.length && !opts.devices) {
+        if (platform === "ios" && process.platform === "linux") {
+          const { execFileSync } = await import("node:child_process");
+          const needed = maxWorkers - platformDevices.length;
+          for (let i = 0; i < needed; i++) {
+            try {
+              const taken = execFileSync("agent-sim", ["pool", "take"], {
+                encoding: "utf8",
+                timeout: 10_000,
+                stdio: ["ignore", "pipe", "ignore"],
+              }).trim();
+              if (taken && !platformDevices.some((d) => d.id === taken)) {
+                platformDevices.push({
+                  platform: "ios",
+                  id: taken,
+                  name: `${taken} (agent-sim pool)`,
+                  type: "simulator",
+                  state: "Booted",
+                });
+                poolCleanups.push(() => {
+                  try {
+                    execFileSync("agent-sim", ["pool", "release", taken], {
+                      stdio: "ignore",
+                      timeout: 15_000,
+                    });
+                  } catch {
+                    /* ignore release errors on teardown */
+                  }
+                });
+              }
+            } catch {
+              break; // no more free pool phones available
+            }
+          }
+        } else if (
+          platform === "ios" &&
+          process.platform === "darwin" &&
+          platformDevices.length > 0
+        ) {
+          const baseSim = platformDevices.find((d) => d.type === "simulator");
+          if (baseSim) {
+            const { bootSimulator, cloneIOSSimulator, deleteIOSSimulator } =
+              await import("../device/ios.js");
+            const needed = maxWorkers - platformDevices.length;
+            for (let i = 0; i < needed; i++) {
+              try {
+                const cloneName = `spana-worker-${process.pid}-${i + 1}`;
+                const clonedUdid = cloneIOSSimulator(baseSim.id, cloneName);
+                bootSimulator(clonedUdid);
+                platformDevices.push({
+                  platform: "ios",
+                  id: clonedUdid,
+                  name: cloneName,
+                  type: "simulator",
+                  state: "Booted",
+                });
+                poolCleanups.push(() => {
+                  try {
+                    deleteIOSSimulator(clonedUdid);
+                  } catch {
+                    /* ignore delete errors on teardown */
+                  }
+                });
+              } catch {
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (platformDevices.length === 0) {
+        console.log(`No ${platform} devices found. Skipping ${platform} platform.`);
+        continue;
+      }
+
+      if (platformDevices.length === 1 && maxWorkers && maxWorkers > 1) {
         console.log(
-          `ℹ Only 1 ${platform} device found — connect more devices for parallel execution.`,
+          platform === "ios" && process.platform === "linux"
+            ? `ℹ Only 1 agent-sim phone running — run \`agent-sim pool up ${maxWorkers}\` for ${maxWorkers}-way parallel iOS execution.`
+            : `ℹ Only 1 ${platform} device found — boot/connect more devices for parallel execution.`,
         );
       }
 
-      // Build runtime for first device (primary worker)
+      // Build runtimes for all worker devices in parallel
       const builder = platform === "android" ? buildLocalAndroidRuntime : buildLocalIOSRuntime;
-      const primaryResult = await builder(config, platformDevices[0]!, resolveFromConfig);
-      if (!primaryResult) continue;
-      runtimes.push(primaryResult.runtime);
-
-      // Build runtimes for additional devices (additional workers)
-      const additionalWorkers: DeviceWorkerConfig[] = [];
-      for (const device of platformDevices.slice(1)) {
-        try {
-          const result = await builder(config, device, resolveFromConfig);
-          if (result) {
-            runtimes.push(result.runtime);
-            additionalWorkers.push({
-              id: device.id,
-              name: device.name,
-              driver: result.runtime.driver,
-              engineConfig: {
-                ...result.engineConfig,
-                debugOnFailure: opts.debugOnFailure,
-                updateBaselines: opts.updateBaselines,
-              },
-            });
+      const settled = await Promise.all(
+        platformDevices.map(async (device) => {
+          try {
+            const result = await builder(config, device, resolveFromConfig);
+            return { device, result };
+          } catch (err) {
+            console.log(
+              `Warning: Failed to set up ${platform} device ${device.name}: ${err instanceof Error ? err.message : err}`,
+            );
+            return { device, result: null };
           }
-        } catch (err) {
-          console.log(
-            `Warning: Failed to set up ${platform} device ${device.name}: ${err instanceof Error ? err.message : err}`,
-          );
-        }
+        }),
+      );
+
+      const ready = settled.filter(
+        (
+          entry,
+        ): entry is {
+          device: (typeof platformDevices)[number];
+          result: NonNullable<typeof entry.result>;
+        } => entry.result !== null,
+      );
+      if (ready.length === 0) {
+        for (const fn of poolCleanups) fn();
+        continue;
+      }
+
+      const primary = ready[0]!;
+      const primaryRuntime =
+        poolCleanups.length > 0
+          ? {
+              ...primary.result.runtime,
+              cleanup: async () => {
+                await primary.result.runtime.cleanup();
+                for (const fn of poolCleanups) fn();
+              },
+            }
+          : primary.result.runtime;
+      runtimes.push(primaryRuntime);
+
+      const additionalWorkers: DeviceWorkerConfig[] = [];
+      for (const entry of ready.slice(1)) {
+        runtimes.push(entry.result.runtime);
+        additionalWorkers.push({
+          id: entry.device.id,
+          name: entry.device.name,
+          driver: entry.result.runtime.driver,
+          engineConfig: {
+            ...entry.result.engineConfig,
+            debugOnFailure: opts.debugOnFailure,
+            updateBaselines: opts.updateBaselines,
+          },
+        });
       }
 
       platformConfigs.push({
         platform,
-        driver: primaryResult.runtime.driver,
+        driver: primaryRuntime.driver,
         engineConfig: {
-          ...primaryResult.engineConfig,
+          ...primary.result.engineConfig,
           debugOnFailure: opts.debugOnFailure,
           updateBaselines: opts.updateBaselines,
         },

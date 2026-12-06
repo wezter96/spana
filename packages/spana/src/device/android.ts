@@ -81,6 +81,42 @@ export function firstAndroidDevice(): AndroidDevice | null {
   return devices.find((d) => d.state === "device") ?? null;
 }
 
+/**
+ * Enable or disable Android window/transition/animator animations via `adb shell settings`.
+ * Disabling animations removes 200–400 ms transition stalls per navigation and prevents
+ * mid-transition tap drops on emulators.
+ */
+export function setAndroidAnimations(serial: string, enabled: boolean): void {
+  const adb = findADB();
+  if (!adb) return;
+  const scale = enabled ? "1" : "0";
+  try {
+    execFileSync(
+      adb,
+      [
+        "-s",
+        serial,
+        "shell",
+        `settings put global window_animation_scale ${scale} && settings put global transition_animation_scale ${scale} && settings put global animator_duration_scale ${scale}`,
+      ],
+      { stdio: "ignore", timeout: 5000 },
+    );
+  } catch {
+    // Non-critical — some locked physical devices restrict global settings writes
+  }
+}
+
+/** Stop an Android emulator cleanly via `adb -s <serial> emu kill`. */
+export function killAndroidEmulator(serial: string): void {
+  const adb = findADB();
+  if (!adb || !serial.startsWith("emulator-")) return;
+  try {
+    execFileSync(adb, ["-s", serial, "emu", "kill"], { stdio: "ignore", timeout: 5000 });
+  } catch {
+    // already stopped
+  }
+}
+
 /** Find the emulator binary */
 export function findEmulator(): string | null {
   const candidates = [

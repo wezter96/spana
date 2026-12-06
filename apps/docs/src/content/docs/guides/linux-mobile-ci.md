@@ -65,10 +65,11 @@ agent-sim setup      # one-time (~20–30 min): installs x86Sim, iOS runtime, de
 agent-sim up         # boots to home screen in ~12–19 s on Zen 5
 ```
 
-For parallel CI shards on a multi-core Linux host:
+For parallel CI shards on a multi-core Linux host, pre-boot a pool of phones and pass `--workers N` — Spana automatically checks out phones via `agent-sim pool take` and releases them on teardown:
 
 ```bash
-agent-sim pool up 4  # keep 4 booted iOS simulators ready in parallel
+agent-sim pool up 4                      # keep 4 booted iOS simulators ready in parallel
+npx spana test --platform ios --workers 4 # Spana auto-takes 4 pool phones & releases on exit
 ```
 
 ### 3. Configure Spana
@@ -80,6 +81,9 @@ pin it explicitly with `engine: "agent-sim"`):
 import { defineConfig } from "spana-test";
 
 export default defineConfig({
+  defaults: {
+    disableAnimations: true, // Web instantAnimations + Android animation_scale=0 + iOS ReduceMotion
+  },
   apps: {
     ios: {
       bundleId: "com.example.app",

@@ -493,7 +493,7 @@ export async function buildWebRuntime(
           freshContextPerFlow: webExecution?.freshContextPerFlow,
           contextIsolation: webExecution?.contextIsolation,
           waitUntil: webExecution?.waitUntil,
-          instantAnimations: webExecution?.instantAnimations,
+          instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
           profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
           blockResources: webExecution?.blockResources,
           virtualAuthenticator: webExecution?.virtualAuthenticator,
@@ -542,7 +542,7 @@ export async function buildWebRuntime(
         recordHar: Boolean(config.artifacts?.har),
         waitUntil: webExecution?.waitUntil,
         navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
-        instantAnimations: webExecution?.instantAnimations,
+        instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
         profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
         blockResources: webExecution?.blockResources,
         freshContextPerFlow: webExecution?.freshContextPerFlow,
@@ -631,7 +631,7 @@ export function getWebDriverReuseKey(config: ProvConfig, workerIndex: number): s
     timezoneId: web?.timezoneId ?? null,
     storageState: web?.storageState ?? null,
     virtualAuthenticator: web?.virtualAuthenticator ?? null,
-    instantAnimations: web?.instantAnimations ?? null,
+    instantAnimations: web?.instantAnimations ?? config.defaults?.disableAnimations ?? null,
     blockResources: web?.blockResources ?? null,
     waitUntil: web?.waitUntil ?? null,
     freshContextPerFlow: web?.freshContextPerFlow ?? null,
@@ -781,7 +781,8 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
             freshContextPerFlow: webExecution?.freshContextPerFlow,
             contextIsolation: webExecution?.contextIsolation,
             waitUntil: webExecution?.waitUntil,
-            instantAnimations: webExecution?.instantAnimations,
+            instantAnimations:
+              webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
             profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
             blockResources: webExecution?.blockResources,
             virtualAuthenticator: webExecution?.virtualAuthenticator,
@@ -971,7 +972,8 @@ export async function buildWebRuntimePool(
               freshContextPerFlow: webExecution?.freshContextPerFlow,
               contextIsolation: webExecution?.contextIsolation,
               waitUntil: webExecution?.waitUntil,
-              instantAnimations: webExecution?.instantAnimations,
+              instantAnimations:
+                webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
               profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
               blockResources: webExecution?.blockResources,
               virtualAuthenticator: webExecution?.virtualAuthenticator,
@@ -1126,7 +1128,7 @@ export async function buildWebRuntimePool(
         recordHar: Boolean(config.artifacts?.har),
         waitUntil: webExecution?.waitUntil,
         navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
-        instantAnimations: webExecution?.instantAnimations,
+        instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
         profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
         blockResources: webExecution?.blockResources,
         freshContextPerFlow: webExecution?.freshContextPerFlow,
@@ -1441,6 +1443,10 @@ export async function buildLocalAndroidRuntime(
     console.log("No Android device/emulator available. Skipping android platform.");
     return null;
   }
+  if (config.apps?.android?.disableAnimations || config.defaults?.disableAnimations) {
+    const { setAndroidAnimations } = await import("../device/android.js");
+    setAndroidAnimations(device.serial, false);
+  }
   const packageName = config.apps?.android?.packageName ?? "";
   const androidAppPath = config.apps?.android?.appPath;
   if (androidAppPath && packageName) {
@@ -1675,7 +1681,9 @@ export async function buildLocalIOSRuntime(
     const { createAgentSimDriver, isAgentSimAvailable, parseAgentSimHierarchy } =
       await import("../drivers/agent-sim/index.js");
     if (iosEngine === "agent-sim" || isAgentSimAvailable()) {
-      const agentSimDevice = config.apps?.ios?.agentSimDevice;
+      const agentSimDevice =
+        (targetDevice?.platform === "ios" ? targetDevice.id : undefined) ??
+        config.apps?.ios?.agentSimDevice;
       if (iosAppPath) {
         const resolvedAppPath = resolveFromConfig(iosAppPath);
         const { execFileSync } = await import("node:child_process");
@@ -1720,7 +1728,7 @@ export async function buildLocalIOSRuntime(
     simulatorUdid?: string,
   ): Promise<RuntimeResult> => {
     const reuseSession = warmDaemons?.enabled && warmDaemons.reuseSession !== false;
-    if (simulatorUdid && config.apps?.ios?.reduceMotion) {
+    if (simulatorUdid && (config.apps?.ios?.reduceMotion || config.defaults?.disableAnimations)) {
       setSimulatorReduceMotion(simulatorUdid, true);
     }
     const driver = await Effect.runPromise(

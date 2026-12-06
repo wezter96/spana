@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { parseAgentSimStatusOutput } from "../../device/discover.js";
 import {
   createAgentSimDriver,
   readAgentSimScreenInfo,
@@ -76,6 +77,31 @@ describe("SimHidSocketClient", () => {
       scale: 2,
       deviceName: "iPhone 17 Pro",
     });
+  });
+
+  test("parseAgentSimStatusOutput discovers running pool phones and skips stopped/saved snapshots", () => {
+    const out = [
+      "p\tstopped\tiPhone18,1",
+      "pool1\trunning\tiPhone18,1",
+      "pool2\trunning\tiPhone18,1",
+      "snap-clean\tsaved (snapshot-phone)\tiPhone18,1",
+    ].join("\n");
+    expect(parseAgentSimStatusOutput(out)).toEqual([
+      {
+        platform: "ios",
+        id: "pool1",
+        name: "pool1 (iPhone18,1, agent-sim)",
+        type: "simulator",
+        state: "Booted",
+      },
+      {
+        platform: "ios",
+        id: "pool2",
+        name: "pool2 (iPhone18,1, agent-sim)",
+        type: "simulator",
+        state: "Booted",
+      },
+    ]);
   });
 
   test("maps upright coordinates to physical panel ratios across orientations", () => {

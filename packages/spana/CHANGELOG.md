@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.37.0
+
+Automatic mobile worker pools for parallel CI scaling and unified cross-platform animation disabling.
+
+### Automatic Mobile Worker Pools (`--workers N`)
+
+- **Linux iOS (`agent-sim pool`):** `discoverDevices()` now discovers running `agent-sim` phones
+  (`listAgentSimDevices()`), and `--workers N` automatically checks out additional phones via
+  `agent-sim pool take` (releasing them cleanly via `agent-sim pool release` on teardown), routing
+  each worker to its own phone.
+- **macOS iOS Simulator auto-cloning:** when `--workers N` exceeds the number of booted simulators,
+  Spana clones & boots temporary simulators via `xcrun simctl clone` and deletes them on teardown.
+- **Parallel mobile runtime initialization:** additional Android & iOS worker runtimes now initialize
+  concurrently via `Promise.all` instead of sequentially.
+
+### Unified `disableAnimations`
+
+- **`defaults.disableAnimations: true`:** disables UI animations across every platform with a single
+  flag — Web (`instantAnimations`), Android (`window_animation_scale`, `transition_animation_scale`,
+  and `animator_duration_scale` set to `0` via `adb shell settings`), and macOS iOS Simulator
+  (`ReduceMotionEnabled = 1`). Also configurable per-platform via `apps.android.disableAnimations`
+  and `apps.ios.reduceMotion`.
+
 ## 0.36.0
 
 Direct `simhid.sock` transport for Linux iOS Simulators, batched WDA session settings, macOS
