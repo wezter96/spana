@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "package": "spana-test",
+  "version": "0.34.1",
+  "gitSha": "27c4f20adb05cca142ff7443a59d215e42ce113b",
+  "sourceDigest": "119429527063af4079a69f694989c790abec3a0d25d93a102686febefc9a5972",
+  "cleanTree": true,
+  "tarball": {
+    "file": "spana-test-0.34.1.tgz",
+    "sha512": "sha512-NlRpdhJV6rWNPMUEgpapQ+6f1zWZWg97ZUbShGAbVYBg3WAHyBD2u/7FHMWUiDwZNtCYbOtVKGs81WD1dxklKQ=="
+  },
+  "host": "jarvis-linux",
+  "startedAt": "2026-12-06T10:49:44.903Z",
+  "finishedAt": "2026-12-06T10:56:31.887Z",
+  "durationMs": 406984,
+  "status": "pass",
+  "clients": [
+    {
+      "name": "bolagy",
+      "repo": "/home/anton/repos/monotirith",
+      "ref": "origin/main",
+      "sha": "1e69d78df3147868a2e24604718d22bc4d1a74a3",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 73233,
+      "covers": [
+        "role names",
+        "modal dialogs",
+        "popovers",
+        "uploads",
+        "chat streams",
+        "drag-and-drop"
+      ],
+      "summary": "49/50 passed, 0 failed, 1 skipped (67.1s)"
+    },
+    {
+      "name": "wez-outreach-studio",
+      "repo": "/home/anton/wez-outreach",
+      "ref": "feat/spana-e2e",
+      "sha": "f14253b0daf621056e869d7fe24b5aaf2a817b0e",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 85319,
+      "covers": [
+        "role names",
+        "native dialogs",
+        "iframes (OOPIF)",
+        "screencast",
+        "forms"
+      ],
+      "summary": "5/5 passed, 0 failed (62.7s)"
+    },
+    {
+      "name": "lingo-web",
+      "repo": "/home/anton/repos/lingo",
+      "ref": "origin/master",
+      "sha": "359f72155f51732ddaeeccd81b5f57f0f7032c59",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 120929,
+      "covers": [
+        "role names",
+        "dialogs",
+        "uploads",
+        "a11y (axe)",
+        "storage state",
+        "projects"
+      ],
+      "summary": "200/200 passed, 0 failed (115.5s)"
+    },
+    {
+      "name": "wez",
+      "repo": "/home/anton/repos/wez",
+      "ref": "origin/main",
+      "sha": "7a482c2f89c707abca0456f9634ea19043dda0a2",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 125651,
+      "covers": [
+        "low-level CDP API (CdpDomChannel, multiplexer)",
+        "uploads",
+        "role names",
+        "modals",
+        "native dialogs"
+      ],
+      "summary": "297/297 checks passed"
+    }
+  ]
+}
