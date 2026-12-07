@@ -45,7 +45,37 @@ import AgentPrompts from "../../components/AgentPrompts.astro";
   </span>
 </div>
 
-<section class="spana-section" style="margin-top: 0">
+<section id="product-film" class="spana-section spana-film" style="margin-top: 0">
+  <div class="spana-section-header">
+    <span class="spana-eyebrow">Watch</span>
+    <h2>One test, carried through every screen</h2>
+    <p>
+      A 22-second product film: one selector resolves across Web, iOS, Android, Electron,
+      Electrobun and WASM, then lands on the shared-pool benchmark.
+    </p>
+  </div>
+
+  <div class="spana-visual-frame spana-video-frame">
+    <video
+      controls
+      preload="metadata"
+      poster="/assets/spana-one-test-every-screen-poster.jpg"
+      aria-label="spana product film: One test. Every screen."
+    >
+      <source src="/assets/spana-one-test-every-screen.mp4" type="video/mp4" />
+      <track
+        kind="captions"
+        label="English"
+        srclang="en"
+        src="/assets/spana-one-test-every-screen.vtt"
+        default
+      />
+      <a href="/assets/spana-one-test-every-screen.mp4">Download the spana product film</a>
+    </video>
+  </div>
+</section>
+
+<section class="spana-section">
   <div class="spana-section-header">
     <span class="spana-eyebrow">How it looks</span>
     <h2>A test is a typed TypeScript function</h2>
