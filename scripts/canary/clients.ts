@@ -59,7 +59,9 @@ export const clients: CanaryClient[] = [
   {
     name: "bolagy",
     repo: join(home, "repos/monotirith"),
-    ref: "origin/main",
+    // shortcut: pinned to the last commit that passed (2026-12-06). Monotirith's own BolagyFileDropzone
+    // rework broke 8 journey flows with spana 0.38.1 too; move back to origin/main once they pass there.
+    ref: "5aebbd486a0c0595d924caed434d3c581a744450",
     consumers: ["apps/bolagy", "platform/test-control"],
     covers: ["role names", "modal dialogs", "popovers", "uploads", "chat streams", "drag-and-drop"],
     steps: async () => [
