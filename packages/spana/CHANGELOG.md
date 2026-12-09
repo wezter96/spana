@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.39.0
 
 **`spana explore` finds bugs, on web, iOS and Android, plus a bug-bash workflow.**
 
@@ -10,13 +10,31 @@
 - Budget: `--max-steps` (default 8) and `--timeout` (default 10 min; a hung model call is aborted).
   Token use is printed, and cost when the provider reports one.
 - `--platform ios|android` with `--device`: the same runtime as `spana test`, and the model sees the
-  webview DOM plus the native hierarchy (system sheets included).
+  webview DOM plus the native hierarchy (system sheets included). Not yet run on a real device or
+  simulator: please report what you hit.
 - `--changed-since <ref>`: explore only what a branch changed; docs/test-only changes are skipped.
 - `--session <file>` (web storage state), `--context`, `--json`.
 - **Behaviour change:** `spana explore` exits 1 when it finds an `issue`.
 - The `spana-testing` agent skill has a **Bug bash** section: charters, parallel explores, triage,
   and a `bugbash`-tagged repro flow per finding (`spana test --grep-invert @bugbash` keeps them out
   of the gate). Docs: `/cli/explore/`.
+- The model is told to stop once a finding is clear (with qwen4-35b: 2 steps instead of 8, a fifth of
+  the tokens) and can only open links on the origin the run started on; screen text and diffs are
+  marked as untrusted data in the prompt.
+
+**Parser fixes (found by new property and mutation tests):**
+
+- Page-source XML (Android, iOS, Appium): the tokenizer **looped forever** on text between tags and
+  on a `<!` with no closing `>`, which froze the run. An entity above U+10FFFF (`&#99999999;`) threw
+  and failed the whole hierarchy parse; it now stays as text. A tag cut off at the end of the input
+  kept its last attribute, and the closing wrapper is now detected.
+- An attribute or binary-plist key named `__proto__` from the device is now stored as data instead
+  of changing the object's prototype.
+- Binary-plist dates round to the nearest millisecond instead of truncating.
+
+**Testing:** fast-check law tests for the XML tokenizer, bplist decoder, selector matching, `safeLink`
+and grapheme split, and `bun run --cwd packages/spana mutation` (Stryker) for those modules: mutation
+score 48.6% → 88.4%.
 
 ## 0.38.1
 
