@@ -82,3 +82,7 @@ packages/spana/native/
 
 # spana local state: impact map, network cassettes (may hold API data)
 .spana/
+
+# Stryker mutation testing (bun run mutation)
+.stryker-tmp
+packages/spana/reports/

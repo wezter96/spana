@@ -1,0 +1,19 @@
+{
+  "testRunner": "command",
+  "commandRunner": {
+    "command": "bun test src/drivers/common src/drivers/uiautomator2/pagesource src/drivers/wda/pagesource src/channels/bplist src/smart src/core/graphemes"
+  },
+  "mutate": [
+    "src/drivers/common/xml-tokenizer.ts",
+    "src/channels/bplist.ts",
+    "src/smart/element-matcher.ts",
+    "src/core/graphemes.ts"
+  ],
+  "coverageAnalysis": "off",
+  "concurrency": 8,
+  "timeoutMS": 20000,
+  "reporters": ["clear-text", "html", "json"],
+  "htmlReporter": { "fileName": "reports/mutation/index.html" },
+  "jsonReporter": { "fileName": "reports/mutation/mutation.json" },
+  "ignorePatterns": ["dist", ".turbo", "reports", "node_modules/.cache"]
+}
