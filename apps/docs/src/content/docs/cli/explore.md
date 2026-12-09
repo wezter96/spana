@@ -49,4 +49,4 @@ A bug bash runs many explores in parallel, one per area, then confirms each find
 4. Write a `.flow.ts` repro per remaining finding, tagged `bugbash`. A finding is confirmed only when its repro fails on the defect.
 5. Keep repros out of the merge gate: `spana test --grep-invert @bugbash`.
 
-Screenshots are not masked: check them before sharing a report.
+Screenshots are not masked: check them before sharing a report. The model sees screen text and, with `--changed-since`, the diff and commit messages; it may only open links on the start origin, so injected text cannot send it to another site.

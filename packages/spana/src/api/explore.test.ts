@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PromiseApp } from "./app.js";
 import type { AgentChatFn } from "./agent-fixture.js";
-import { formatExploreReport, isNonAppChange, runExploreLoop } from "./explore.js";
+import { formatExploreReport, isNonAppChange, runExploreLoop, safeLink } from "./explore.js";
 import { parseExploreArgs } from "../cli/explore-command.js";
 
 function stubApp(calls: string[], failTap = false): PromiseApp {
@@ -216,5 +216,17 @@ describe("parseExploreArgs", () => {
     );
     expect(parseExploreArgs(["g", "--max-steps", "x"])).toHaveProperty("error");
     expect(parseExploreArgs([])).toHaveProperty("error");
+  });
+});
+
+describe("safeLink", () => {
+  it("keeps openLink on the start origin", () => {
+    const o = "http://localhost:3000";
+    expect(safeLink("/cart?x=1", o)).toBe("http://localhost:3000/cart?x=1");
+    expect(safeLink("http://localhost:3000/a", o)).toBe("http://localhost:3000/a");
+    expect(safeLink("https://evil.example/?d=secret", o)).toBeUndefined();
+    expect(safeLink("javascript:alert(1)", o)).toBeUndefined();
+    expect(safeLink("myapp://x", o)).toBeUndefined();
+    expect(safeLink("/cart", undefined)).toBeUndefined();
   });
 });
