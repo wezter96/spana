@@ -509,7 +509,17 @@ export {
   type FlowAgent,
   type CreateFlowAgentOptions,
   type ExploreSessionResult,
+  type AgentChatFn,
+  type AgentChatUsage,
 } from "./api/agent-fixture.js";
+export {
+  runExploreLoop,
+  formatExploreReport,
+  type ExploreFinding,
+  type ExploreRunOptions,
+  type ExploreRunResult,
+  type ExploreChanges,
+} from "./api/explore.js";
 export {
   inspectReplayCache,
   clearReplayCache,

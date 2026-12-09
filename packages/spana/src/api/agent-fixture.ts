@@ -73,6 +73,20 @@ export interface AgentProviderConfig {
   fetchFn?: typeof fetch;
 }
 
+export interface AgentChatUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  /** Provider-reported cost in USD, when the provider sends one. */
+  cost?: number;
+}
+
+export type AgentChatFn = (
+  systemPrompt: string,
+  userPrompt: string,
+  signal?: AbortSignal,
+) => Promise<{ json: Record<string, unknown>; usage?: AgentChatUsage }>;
+
 export interface FlowAgent {
   /**
    * Perform a natural-language goal using Spana's verified replay cache first (0 LLM calls on hit),
@@ -154,7 +168,7 @@ function parseJsonObject(raw: string): Record<string, unknown> {
   return JSON.parse(candidate) as Record<string, unknown>;
 }
 
-async function captureCompactScreenSummary(app: PromiseApp): Promise<string> {
+export async function captureCompactScreenSummary(app: PromiseApp): Promise<string> {
   try {
     const url = await app.url().catch(() => "");
     const summary = await app
@@ -189,6 +203,8 @@ async function captureCompactScreenSummary(app: PromiseApp): Promise<string> {
  */
 export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig = {}): {
   executor: AgentActExecutor;
+  /** Raw JSON chat call with token usage (used by `spana explore`). */
+  chat: AgentChatFn;
   ask: (input: {
     kind: "verify" | "extract";
     prompt: string;
@@ -217,13 +233,15 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     return key;
   };
 
-  const chatJson = async (
+  const chatWithUsage = async (
     systemPrompt: string,
     userPrompt: string,
-  ): Promise<Record<string, unknown>> => {
+    signal?: AbortSignal,
+  ): Promise<{ json: Record<string, unknown>; usage?: AgentChatUsage }> => {
     const apiKey = resolveApiKey();
     const res = await fetchFn(`${baseUrl}/chat/completions`, {
       method: "POST",
+      signal,
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${apiKey}`,
@@ -243,10 +261,33 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     }
     const payload = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+        cost?: number;
+      };
     };
     const content = payload.choices?.[0]?.message?.content ?? "{}";
-    return parseJsonObject(content);
+    const u = payload.usage;
+    const usage: AgentChatUsage | undefined = u
+      ? {
+          promptTokens: u.prompt_tokens ?? 0,
+          completionTokens: u.completion_tokens ?? 0,
+          totalTokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
+          // Only some providers (e.g. OpenRouter) report cost; never estimate it.
+          ...(typeof u.cost === "number" ? { cost: u.cost } : {}),
+        }
+      : undefined;
+    try {
+      return { json: parseJsonObject(content), usage };
+    } catch (err) {
+      // The tokens were spent even when the reply is not JSON; let the caller count them.
+      throw Object.assign(err as Error, { usage });
+    }
   };
+  const chatJson = async (systemPrompt: string, userPrompt: string) =>
+    (await chatWithUsage(systemPrompt, userPrompt)).json;
 
   const executor: AgentActExecutor = {
     async act({ goal, app, handoffReason }) {
@@ -295,10 +336,10 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     );
   };
 
-  return { executor, ask };
+  return { executor, ask, chat: chatWithUsage };
 }
 
-async function executeSingleAction(app: PromiseApp, action: RecordedAction): Promise<void> {
+export async function executeSingleAction(app: PromiseApp, action: RecordedAction): Promise<void> {
   switch (action.kind) {
     case "tap":
       await app.tap(action.selector);

@@ -134,6 +134,7 @@ export default defineConfig({
             { label: "Init", slug: "cli/init" },
             { label: "Studio", slug: "cli/studio" },
             { label: "Agent Commands", slug: "cli/agent-commands" },
+            { label: "Explore", slug: "cli/explore" },
           ],
         },
         {

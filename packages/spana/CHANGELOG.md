@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+**`spana explore` finds bugs, on web, iOS and Android, plus a bug-bash workflow.**
+
+- `spana explore "<goal>"` now reports **findings** (`issue` / `warning`, with URL and screenshot)
+  and an assessment, and writes `report.md` + `report.json` to `--output-dir`. It still emits the
+  `.flow.ts` draft (stdout, or `--output`).
+- Budget: `--max-steps` (default 8) and `--timeout` (default 10 min; a hung model call is aborted).
+  Token use is printed, and cost when the provider reports one.
+- `--platform ios|android` with `--device`: the same runtime as `spana test`, and the model sees the
+  webview DOM plus the native hierarchy (system sheets included).
+- `--changed-since <ref>`: explore only what a branch changed; docs/test-only changes are skipped.
+- `--session <file>` (web storage state), `--context`, `--json`.
+- **Behaviour change:** `spana explore` exits 1 when it finds an `issue`.
+- The `spana-testing` agent skill has a **Bug bash** section: charters, parallel explores, triage,
+  and a `bugbash`-tagged repro flow per finding (`spana test --grep-invert @bugbash` keeps them out
+  of the gate). Docs: `/cli/explore/`.
+
 ## 0.38.1
 
 Follow-up fixes from the `0.38.0` field report (iOS 27 Simulator, Android 16 Emulator, and HarmonyOS):

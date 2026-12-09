@@ -439,72 +439,8 @@ if (command === "test") {
   }
   process.exit(0);
 } else if (command === "explore") {
-  let goal: string | undefined;
-  let url: string | undefined;
-  let outputFile: string | undefined;
-  let headed = false;
-  let configPath: string | undefined;
-  for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--url" && args[i + 1]) url = args[++i];
-    else if (arg === "--output" && args[i + 1]) outputFile = args[++i];
-    else if (arg === "--headed") headed = true;
-    else if (arg === "--config" && args[i + 1]) configPath = args[++i];
-    else if (!arg.startsWith("--") && !goal) goal = arg;
-  }
-  if (!goal) {
-    console.log(
-      'Usage: spana explore "<goal>" [--url <url>] [--output flows/explored.flow.ts] [--headed]',
-    );
-    process.exit(1);
-  }
-  const { loadConfig } = await import("./config-loader.js");
-  const { config } = await loadConfig({ configPath, allowMissing: true });
-  const { buildWebRuntime } = await import("../runtime/local.js");
-  const { createPromiseApp } = await import("../api/app.js");
-  const { runExploreSession } = await import("../api/agent-fixture.js");
-  const { writeFileSync, mkdirSync } = await import("node:fs");
-  const { dirname, resolve } = await import("node:path");
-
-  const mergedConfig = {
-    ...config,
-    apps: { ...config.apps, web: { ...config.apps?.web, ...(url ? { url } : {}) } },
-    execution: {
-      ...config.execution,
-      web: { ...config.execution?.web, ...(headed ? { headless: false } : {}) },
-    },
-  };
-  const { runtime, engineConfig } = await buildWebRuntime(mergedConfig);
-  try {
-    const app = createPromiseApp(
-      runtime.driver,
-      engineConfig.appId,
-      engineConfig.coordinatorConfig,
-      undefined,
-      {
-        platform: "web",
-      },
-    );
-    if (url || config.apps?.web?.url) {
-      const cfgUrl = config.apps?.web?.url;
-      const resolvedUrl =
-        url ??
-        (typeof cfgUrl === "function" ? cfgUrl({ workerIndex: 0, parallelIndex: 0 }) : cfgUrl!);
-      await app.openLink(resolvedUrl);
-    }
-    const result = await runExploreSession({ goal, app, provider: config.agent });
-    if (outputFile) {
-      const absOut = resolve(outputFile);
-      mkdirSync(dirname(absOut), { recursive: true });
-      writeFileSync(absOut, result.flowCode, "utf8");
-      console.log(`✓ Wrote explored flow (${result.actions.length} actions) to ${absOut}`);
-    } else {
-      console.log(result.flowCode);
-    }
-  } finally {
-    await runtime.cleanup();
-  }
-  process.exit(0);
+  const { runExploreCommand } = await import("./explore-command.js");
+  process.exit(await runExploreCommand(args.slice(1)));
 } else if (command === "hierarchy" || command === "selectors") {
   let platform: Platform = "web";
   let pretty = false;
@@ -940,7 +876,7 @@ if (command === "test") {
     "  spana cache [inspect|clear]    Inspect or clear verified replay cache (.spana/cache)",
   );
   console.log(
-    "  spana explore <goal>           Autonomously explore and emit a verified .flow.ts file",
+    "  spana explore <goal>           Explore toward a goal, report findings, emit a .flow.ts draft",
   );
   console.log("  spana mcp                      Start stdio MCP server for coding agents");
   console.log("  spana hierarchy --platform <p> Dump element hierarchy as JSON");
