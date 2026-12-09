@@ -164,7 +164,8 @@ export function parseBinaryPlist(input: Buffer | Uint8Array): unknown {
           throw new Error(`bplist: unsupported date marker 0x${marker.toString(16)}`);
         }
         const seconds = buf.readDoubleBE(offset + 1);
-        result = new Date(APPLE_EPOCH_MS + seconds * 1000);
+        // Round: Date truncates, so a float like 1999.9999 s would lose 1 ms.
+        result = new Date(Math.round(APPLE_EPOCH_MS + seconds * 1000));
         break;
       }
       case 0x40: {
@@ -212,7 +213,13 @@ export function parseBinaryPlist(input: Buffer | Uint8Array): unknown {
           const keyRef = readUIntBE(buf, nextOffset + i * objectRefSize, objectRefSize);
           const valRef = readUIntBE(buf, valuesOffset + i * objectRefSize, objectRefSize);
           const key = String(parseObject(keyRef, depth + 1));
-          dict[key] = parseObject(valRef, depth + 1);
+          // defineProperty: a "__proto__" key from the device must stay data, not set the prototype.
+          Object.defineProperty(dict, key, {
+            value: parseObject(valRef, depth + 1),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
         }
         return dict;
       }

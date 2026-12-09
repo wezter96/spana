@@ -49,7 +49,8 @@ function decodeXmlEntities(value: string): string {
  * Works on the raw text of an opening tag (after stripping the tag name).
  */
 export function parseAttributes(tagContent: string): ParsedAttr {
-  const attrs: ParsedAttr = {};
+  // Null prototype: an attribute named "__proto__" from the device stays plain data.
+  const attrs: ParsedAttr = Object.create(null) as ParsedAttr;
   // Match: key="value" — value may contain XML entities
   const re = /([\w-]+)="([^"]*)"/g;
   let m: RegExpExecArray | null;
@@ -77,8 +78,11 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
     skipWhitespace();
     if (pos >= xml.length) return null;
 
-    // Expect '<'
-    if (xml[pos] !== "<") return null;
+    // Text content: skip it, or the children loop below never moves forward.
+    if (xml[pos] !== "<") {
+      pos++;
+      return null;
+    }
     pos++; // consume '<'
 
     // Skip XML declaration, comments, processing instructions
@@ -188,7 +192,8 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
 
     if (peekName.startsWith("?") || peekName.startsWith("!")) {
       const close = xml.indexOf(">", pos);
-      if (close !== -1) pos = close + 1;
+      if (close === -1) break; // no ">" left: nothing more to parse
+      pos = close + 1;
       continue;
     }
 
