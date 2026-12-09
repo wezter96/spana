@@ -1,0 +1,356 @@
+// Edge cases the Stryker run (bun run mutation) showed no test covered.
+import { describe, expect, test } from "bun:test";
+import type { Element } from "../schemas/element.js";
+import type { Selector } from "../schemas/selector.js";
+import {
+  findActionElement,
+  findElement,
+  findElementExtended,
+  findElements,
+  formatSelector,
+  matchesSelector,
+} from "./element-matcher.js";
+
+const el = (o: Partial<Element> = {}): Element => ({
+  elementType: "View",
+  bounds: { x: 0, y: 0, width: 100, height: 100 },
+  ...o,
+});
+const tree = (...children: Element[]): Element => el({ id: "root", children });
+const ids = (els: Element[]) => els.map((e) => e.id);
+
+describe("system UI type selectors", () => {
+  const table: Array<[Selector, string[], string[]]> = [
+    [
+      { type: "textField" },
+      [
+        "XCUIElementTypeTextField",
+        "XCUIElementTypeSearchField",
+        "XCUIElementTypeTextView",
+        "android.widget.EditText",
+        "android.widget.AutoCompleteTextView",
+        "input",
+        "textarea",
+      ],
+      ["XCUIElementTypeSecureTextField", "button"],
+    ],
+    [
+      { type: "secureTextField" },
+      ["XCUIElementTypeSecureTextField", "android.widget.EditText"],
+      ["XCUIElementTypeTextField"],
+    ],
+    [
+      { type: "button" },
+      ["XCUIElementTypeButton", "android.widget.Button", "android.widget.ImageButton", "button"],
+      ["a", "android.widget.TextView"],
+    ],
+    [
+      { type: "switch" },
+      [
+        "XCUIElementTypeSwitch",
+        "XCUIElementTypeToggle",
+        "android.widget.Switch",
+        "android.widget.CheckBox",
+        "android.widget.ToggleButton",
+      ],
+      ["XCUIElementTypeButton"],
+    ],
+    [{ type: "link" }, ["XCUIElementTypeLink", "a"], ["button"]],
+    [
+      { type: "text" },
+      ["XCUIElementTypeStaticText", "android.widget.TextView"],
+      ["android.widget.EditText"],
+    ],
+  ];
+  for (const [sel, yes, no] of table) {
+    test(`${JSON.stringify(sel)} matches its native types, case-insensitively`, () => {
+      for (const t of yes) expect(matchesSelector(el({ elementType: t }), sel)).toBe(true);
+      for (const t of no) expect(matchesSelector(el({ elementType: t }), sel)).toBe(false);
+    });
+  }
+  test("an element without a type does not match", () => {
+    expect(matchesSelector(el({ elementType: undefined }), { type: "button" })).toBe(false);
+  });
+  test("an unknown type matches nothing", () => {
+    expect(matchesSelector(el({ elementType: "button" }), { type: "nope" } as never)).toBe(false);
+  });
+});
+
+describe("text selectors", () => {
+  test("a RegExp matches the raw or the whitespace-normalized text", () => {
+    expect(matchesSelector(el({ text: "Pay  now" }), { text: /^Pay now$/ })).toBe(true);
+    expect(matchesSelector(el({ text: "Pay  now" }), { text: /Pay {2}now/ })).toBe(true);
+    expect(matchesSelector(el({ text: "Pay now" }), { text: /later/ })).toBe(false);
+  });
+  test("exact compares the whole normalized text, case included", () => {
+    expect(matchesSelector(el({ text: " Pay now " }), { text: "Pay now", exact: true })).toBe(true);
+    expect(matchesSelector(el({ text: "Pay now!" }), { text: "Pay now", exact: true })).toBe(false);
+    expect(matchesSelector(el({ text: "pay now" }), { text: "Pay now", exact: true })).toBe(false);
+  });
+  test("without exact it is a case-insensitive substring", () => {
+    expect(matchesSelector(el({ text: "Please PAY NOW" }), { text: "pay now" })).toBe(true);
+    expect(matchesSelector(el({}), { text: "x" })).toBe(false);
+    expect(matchesSelector(el({}), "x")).toBe(false);
+  });
+  test("accessibilityLabel and testID compare exactly", () => {
+    expect(
+      matchesSelector(el({ accessibilityLabel: "Close" }), { accessibilityLabel: "Close" }),
+    ).toBe(true);
+    expect(
+      matchesSelector(el({ accessibilityLabel: "Close" }), { accessibilityLabel: "close" }),
+    ).toBe(false);
+    expect(matchesSelector(el({ id: "a" }), { testID: "b" })).toBe(false);
+  });
+});
+
+describe("role selectors and the accessible name", () => {
+  const btn = (o: Partial<Element> = {}) => el({ attributes: { role: "button" }, ...o });
+
+  test("role compares to the role attribute, else the element type, case-insensitively", () => {
+    expect(matchesSelector(btn(), { role: "BUTTON" })).toBe(true);
+    expect(matchesSelector(el({ elementType: "Button" }), { role: "button" })).toBe(true);
+    expect(matchesSelector(el({ elementType: undefined }), { role: "button" })).toBe(false);
+    expect(matchesSelector(btn(), { role: "link" })).toBe(false);
+  });
+
+  test("aria-hidden elements are skipped unless includeHidden", () => {
+    const hidden = btn({ attributes: { role: "button", "aria-hidden": "true" } });
+    expect(matchesSelector(hidden, { role: "button" })).toBe(false);
+    expect(matchesSelector(hidden, { role: "button", includeHidden: true })).toBe(true);
+  });
+
+  test("findElements prunes aria-hidden subtrees for role selectors only", () => {
+    const root = tree(
+      el({
+        id: "hid",
+        attributes: { "aria-hidden": "true" },
+        children: [btn({ id: "in", text: "Go" })],
+      }),
+      btn({ id: "out", text: "Go" }),
+    );
+    expect(ids(findElements(root, { role: "button" }))).toEqual(["out"]);
+    expect(ids(findElements(root, { role: "button", includeHidden: true }))).toEqual(["in", "out"]);
+    expect(ids(findElements(root, "Go"))).toEqual(["in", "out"]);
+  });
+
+  test("pressed checks aria-pressed", () => {
+    const on = btn({ attributes: { role: "button", "aria-pressed": " TRUE " } });
+    const off = btn({ attributes: { role: "button", "aria-pressed": "false" } });
+    const none = btn();
+    expect(matchesSelector(on, { role: "button", pressed: true })).toBe(true);
+    expect(matchesSelector(off, { role: "button", pressed: true })).toBe(false);
+    expect(matchesSelector(off, { role: "button", pressed: false })).toBe(true);
+    expect(matchesSelector(on, { role: "button", pressed: false })).toBe(false);
+    expect(matchesSelector(none, { role: "button", pressed: false })).toBe(false);
+  });
+
+  test("name prefers accessibilityLabel, then aria-label, then text", () => {
+    const all = btn({
+      accessibilityLabel: "A11y",
+      attributes: { role: "button", "aria-label": "Aria" },
+      text: "Text",
+    });
+    expect(matchesSelector(all, { role: "button", name: "A11y", exact: true })).toBe(true);
+    expect(matchesSelector(all, { role: "button", name: "Aria" })).toBe(false);
+    const aria = btn({
+      accessibilityLabel: "  ",
+      attributes: { role: "button", "aria-label": "Aria" },
+      text: "T",
+    });
+    expect(matchesSelector(aria, { role: "button", name: "Aria", exact: true })).toBe(true);
+    const text = btn({ attributes: { role: "button", "aria-label": " " }, text: " Text " });
+    expect(matchesSelector(text, { role: "button", name: "Text", exact: true })).toBe(true);
+  });
+
+  test("with no own name, the name joins visible descendants in order", () => {
+    const b = btn({
+      children: [
+        el({ text: "Buy" }),
+        el({ text: "hidden", visible: false }),
+        el({ text: "aria-hidden", attributes: { "aria-hidden": "true" } }),
+        el({ accessibilityLabel: "two", children: [el({ text: "skipped under a label" })] }),
+        el({ attributes: { "aria-label": "items" } }),
+        el({ text: " ", children: [el({ text: "now" })] }),
+      ],
+    });
+    expect(matchesSelector(b, { role: "button", name: "Buy two items now", exact: true })).toBe(
+      true,
+    );
+    expect(matchesSelector(btn(), { role: "button", name: "", exact: true })).toBe(true);
+    expect(matchesSelector(btn(), { role: "button", name: "x" })).toBe(false);
+  });
+});
+
+describe("other selector kinds", () => {
+  test("css never matches in the native tree", () => {
+    expect(matchesSelector(el({ id: "a" }), { css: "*" })).toBe(false);
+  });
+  test("anyOf matches when one branch matches", () => {
+    expect(matchesSelector(el({ id: "b" }), { anyOf: [{ testID: "a" }, { testID: "b" }] })).toBe(
+      true,
+    );
+    expect(matchesSelector(el({ id: "c" }), { anyOf: [{ testID: "a" }, { testID: "b" }] })).toBe(
+      false,
+    );
+  });
+  test("point includes the edges of the bounds", () => {
+    const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
+    expect(matchesSelector(e, { point: { x: 10, y: 20 } })).toBe(true);
+    expect(matchesSelector(e, { point: { x: 40, y: 60 } })).toBe(true);
+    expect(matchesSelector(e, { point: { x: 9, y: 30 } })).toBe(false);
+    expect(matchesSelector(e, { point: { x: 41, y: 30 } })).toBe(false);
+    expect(matchesSelector(e, { point: { x: 20, y: 19 } })).toBe(false);
+    expect(matchesSelector(e, { point: { x: 20, y: 61 } })).toBe(false);
+  });
+});
+
+describe("selector modifiers", () => {
+  test("hasText and hasNotText read text, else accessibilityLabel", () => {
+    const e = el({ id: "a", accessibilityLabel: "Save draft" });
+    expect(matchesSelector(e, { testID: "a", hasText: "draft" })).toBe(true);
+    expect(matchesSelector(e, { testID: "a", hasText: "send" })).toBe(false);
+    expect(matchesSelector(e, { testID: "a", hasNotText: "draft" })).toBe(false);
+    expect(matchesSelector(e, { testID: "a", hasNotText: "send" })).toBe(true);
+    expect(matchesSelector(el({ id: "a" }), { testID: "a", hasText: "x" })).toBe(false);
+  });
+  test("has and hasNot look at descendants only, not the element itself", () => {
+    const e = el({ id: "a", text: "self", children: [el({ children: [el({ id: "deep" })] })] });
+    expect(matchesSelector(e, { testID: "a", has: { testID: "deep" } })).toBe(true);
+    expect(matchesSelector(e, { testID: "a", has: { testID: "a" } })).toBe(false);
+    expect(matchesSelector(e, { testID: "a", hasNot: { testID: "deep" } })).toBe(false);
+    expect(matchesSelector(e, { testID: "a", hasNot: { testID: "a" } })).toBe(true);
+  });
+  test("first, last and nth pick from the matches in tree order", () => {
+    const root = tree(
+      el({ id: "x", text: "row 1" }),
+      el({ id: "y", text: "row 2" }),
+      el({ id: "z", text: "row 3" }),
+    );
+    expect(ids(findElements(root, { text: "row", first: true }))).toEqual(["x"]);
+    expect(ids(findElements(root, { text: "row", last: true }))).toEqual(["z"]);
+    expect(ids(findElements(root, { text: "row", nth: 1 }))).toEqual(["y"]);
+    expect(ids(findElements(root, { text: "row", nth: -1 }))).toEqual(["z"]);
+    expect(ids(findElements(root, { text: "row", nth: 3 }))).toEqual([]);
+    expect(ids(findElements(root, { text: "row", nth: -4 }))).toEqual([]);
+    expect(ids(findElements(root, { text: "none", first: true }))).toEqual([]);
+    expect(ids(findElements(root, { text: "none", last: true }))).toEqual([]);
+    expect(ids(findElements(root, "row"))).toEqual(["x", "y", "z"]);
+  });
+});
+
+describe("findElement and findActionElement", () => {
+  test("skips invisible, zero-size and off-screen matches", () => {
+    const at = (id: string, x: number, y: number, w = 10, h = 10, o: Partial<Element> = {}) =>
+      el({ id, text: "t", bounds: { x, y, width: w, height: h }, ...o });
+    expect(findElement(tree(at("a", 0, 0, 10, 10, { visible: false })), "t")).toBeUndefined();
+    expect(findElement(tree(at("a", 0, 0, 0, 10)), "t")).toBeUndefined();
+    expect(findElement(tree(at("a", 0, 0, 10, 0)), "t")).toBeUndefined();
+    expect(findElement(tree(at("a", -20, 0)), "t")).toBeUndefined();
+    expect(findElement(tree(at("a", 0, -20)), "t")).toBeUndefined();
+    expect(findElement(tree(at("a", -5, -5)), "t")?.id).toBe("a");
+  });
+  test("prefers the last clickable match, else the last match", () => {
+    const root = tree(
+      el({ id: "c1", text: "t", clickable: true }),
+      el({ id: "c2", text: "t", clickable: true }),
+      el({ id: "plain", text: "t" }),
+    );
+    expect(findElement(root, "t")?.id).toBe("c2");
+    expect(
+      findElement(tree(el({ id: "p1", text: "t" }), el({ id: "p2", text: "t" })), "t")?.id,
+    ).toBe("p2");
+  });
+  test("findActionElement climbs to the nearest actionable ancestor", () => {
+    const label = el({ id: "label", text: "Pay" });
+    const root = tree(
+      el({
+        id: "outer",
+        clickable: true,
+        children: [el({ id: "inner", clickable: true, enabled: false, children: [label] })],
+      }),
+    );
+    expect(findActionElement(root, "Pay")?.id).toBe("outer");
+    expect(findActionElement(tree(el({ id: "solo", text: "Pay" })), "Pay")?.id).toBe("solo");
+    expect(findActionElement(root, "missing")).toBeUndefined();
+  });
+});
+
+describe("relative selectors", () => {
+  const box = (id: string, x: number, y: number, o: Partial<Element> = {}) =>
+    el({ id, text: id.replace(/\d/, ""), bounds: { x, y, width: 10, height: 10 }, ...o });
+  const grid = tree(
+    box("anchor", 50, 50),
+    box("cell1", 50, 70),
+    box("cell2", 50, 62),
+    box("cell3", 50, 30),
+    box("cell4", 50, 38),
+    box("cell5", 30, 50),
+    box("cell6", 38, 50),
+    box("cell7", 70, 50),
+    box("cell8", 62, 50),
+  );
+  test("below, above, leftOf and rightOf pick the closest candidate", () => {
+    expect(findElementExtended(grid, { selector: "cell", below: "anchor" })?.id).toBe("cell2");
+    expect(findElementExtended(grid, { selector: "cell", above: "anchor" })?.id).toBe("cell4");
+    expect(findElementExtended(grid, { selector: "cell", leftOf: "anchor" })?.id).toBe("cell6");
+    expect(findElementExtended(grid, { selector: "cell", rightOf: "anchor" })?.id).toBe("cell8");
+  });
+  test("a missing anchor or no candidate gives undefined", () => {
+    for (const key of ["below", "above", "leftOf", "rightOf", "childOf"] as const) {
+      expect(findElementExtended(grid, { selector: "cell", [key]: "missing" })).toBeUndefined();
+    }
+    expect(findElementExtended(grid, { selector: "missing", below: "anchor" })).toBeUndefined();
+  });
+  test("childOf keeps descendants of the parent, not the parent itself", () => {
+    const root = tree(
+      el({ id: "list", text: "item list", children: [el({ id: "inside", text: "item" })] }),
+      el({ id: "outside", text: "item" }),
+    );
+    expect(findElementExtended(root, { selector: "item", childOf: { testID: "list" } })?.id).toBe(
+      "inside",
+    );
+  });
+  test("invisible or off-screen candidates are ignored", () => {
+    const root = tree(
+      box("anchor", 50, 50),
+      box("cell1", 50, 62, { visible: false }),
+      box("cell2", 50, 80),
+    );
+    expect(findElementExtended(root, { selector: "cell", below: "anchor" })?.id).toBe("cell2");
+  });
+});
+
+describe("formatSelector", () => {
+  test("formats every selector kind and modifier", () => {
+    expect(formatSelector({ text: /a+/ })).toBe("text: /a+/");
+    expect(formatSelector({ type: "button" })).toBe('type: "button"');
+    expect(formatSelector({ role: "button" })).toBe('role: "button"');
+    expect(formatSelector({ role: "heading", name: /Hi/, level: 2 })).toBe(
+      'role: "heading", name: /Hi/, level: 2',
+    );
+    expect(formatSelector({ role: "button", name: "Go" })).toBe('role: "button", name: "Go"');
+    expect(formatSelector({ css: ".x" })).toBe('css: ".x"');
+    expect(formatSelector({ anyOf: [{ testID: "a" }, "b"] })).toBe('or(testID: "a", "b")');
+    expect(
+      formatSelector({
+        testID: "a",
+        frame: { css: "iframe" },
+        within: { testID: "w" },
+        hasText: "t",
+        hasNotText: /n/,
+        has: { testID: "h" },
+        hasNot: { testID: "hn" },
+        first: true,
+      }),
+    ).toBe(
+      'testID: "a" [inFrame(css: "iframe"), within(testID: "w"), hasText("t"), hasNotText(/n/), has(testID: "h"), hasNot(testID: "hn"), first]',
+    );
+    expect(formatSelector({ testID: "a", hasText: /x/, hasNotText: "y", last: true })).toBe(
+      'testID: "a" [hasText(/x/), hasNotText("y"), last]',
+    );
+    expect(formatSelector({ testID: "a", nth: 0 })).toBe('testID: "a" [nth(0)]');
+    expect(
+      formatSelector({ selector: "a", above: "b", leftOf: "c", rightOf: "d", childOf: "e" }),
+    ).toBe('"a" above "b" leftOf "c" rightOf "d" childOf "e"');
+  });
+});

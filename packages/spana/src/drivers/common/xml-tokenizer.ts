@@ -29,16 +29,14 @@ function decodeXmlEntities(value: string): string {
           return '"';
         case "apos":
           return "'";
-        default:
-          if (entity.startsWith("#x") || entity.startsWith("#X")) {
-            const cp = Number.parseInt(entity.slice(2), 16);
-            return Number.isFinite(cp) ? String.fromCodePoint(cp) : match;
-          }
-          if (entity.startsWith("#")) {
-            const cp = Number.parseInt(entity.slice(1), 10);
-            return Number.isFinite(cp) ? String.fromCodePoint(cp) : match;
-          }
-          return match;
+        default: {
+          // The regex only lets "#x<hex>" and "#<digits>" reach here.
+          const cp = entity.startsWith("#x")
+            ? Number.parseInt(entity.slice(2), 16)
+            : Number.parseInt(entity.slice(1), 10);
+          // Above U+10FFFF String.fromCodePoint throws: keep the text as-is.
+          return cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+        }
       }
     },
   );
@@ -109,6 +107,7 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
     // Read until end of opening tag
     const tagBodyStart = pos;
     let selfClosing = false;
+    let bodyEnd = xml.length; // stays at the end when the tag is cut off
     // Find the closing '>' (may span chars including quoted strings)
     let inQuote = false;
     let quoteChar = "";
@@ -122,9 +121,11 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
           quoteChar = ch;
         } else if (ch === "/" && xml[pos + 1] === ">") {
           selfClosing = true;
+          bodyEnd = pos;
           pos += 2;
           break;
         } else if (ch === ">") {
+          bodyEnd = pos;
           pos++;
           break;
         }
@@ -132,7 +133,7 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
       pos++;
     }
 
-    const tagBody = xml.slice(tagBodyStart, selfClosing ? pos - 2 : pos - 1);
+    const tagBody = xml.slice(tagBodyStart, bodyEnd);
     const attrs = parseAttributes(tagBody);
 
     const node: RawNode = { tagName, attrs, children: [] };
@@ -172,7 +173,7 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
 
     // Peek at tag name
     const peek = pos + 1;
-    let nameEnd = peek;
+    let nameEnd = xml[peek] === "/" ? peek + 1 : peek; // keep the "/" of a closing tag in the name
     while (nameEnd < xml.length && !/[\s/>]/.test(xml[nameEnd]!)) nameEnd++;
     const peekName = xml.slice(peek, nameEnd);
 

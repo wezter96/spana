@@ -82,3 +82,72 @@ test("text inside a tag does not hang the tokenizer (found by the law above)", (
   expect(tokenizeXML("T l~<>By", "hierarchy")).toEqual([{ tagName: "", attrs: {}, children: [] }]);
   expect(tokenizeXML("<!/", "hierarchy")).toEqual([]);
 });
+
+describe("tokenizeXML edge cases", () => {
+  const one = (inner: string) => tokenizeXML(`<hierarchy>${inner}</hierarchy>`, "hierarchy");
+  const attrsOf = (inner: string) => ({ ...one(inner)[0]!.attrs });
+
+  test("decodes every named and numeric entity", () => {
+    expect(attrsOf(`<a v="&amp;&lt;&gt;&quot;&apos;&#65;&#x42;&#x1F600;"/>`)).toEqual({
+      v: `&<>"'AB😀`,
+    });
+  });
+  test("leaves unknown and out-of-range entities as text", () => {
+    expect(attrsOf(`<a v="&nbsp; &#99999999; &#x110000; &#X41; &amp"/>`)).toEqual({
+      v: "&nbsp; &#99999999; &#x110000; &#X41; &amp",
+    });
+  });
+  test("quoted > and /> inside a value do not end the tag", () => {
+    expect(one(`<a v="x>y" w='a/>b' k="1"><b/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: { v: "x>y", k: "1" },
+        children: [{ tagName: "b", attrs: {}, children: [] }],
+      },
+    ]);
+  });
+  test("comments, declarations and text between children are skipped", () => {
+    expect(one(`<a> text <!-- c --><?pi x?><b/> more <c></c></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [
+          { tagName: "b", attrs: {}, children: [] },
+          { tagName: "c", attrs: {}, children: [] },
+        ],
+      },
+    ]);
+  });
+  test("anything after the closing wrapper is ignored", () => {
+    expect(tokenizeXML(`<hierarchy><a/></hierarchy><b/>`, "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+  test("roots without a wrapper still parse, and comments at the top are skipped", () => {
+    expect(tokenizeXML(`<!-- x --><?xml?>\n<a/>\n<b k="v"></b>`, "AppiumAUT")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+      { tagName: "b", attrs: { k: "v" }, children: [] },
+    ]);
+  });
+  test("truncated input returns what was parsed so far", () => {
+    expect(one(`<a k="v"><b/>`.slice(0))).toEqual([
+      { tagName: "a", attrs: { k: "v" }, children: [{ tagName: "b", attrs: {}, children: [] }] },
+    ]);
+    expect(tokenizeXML(`<hierarchy><a k="v"`, "hierarchy")).toEqual([
+      { tagName: "a", attrs: { k: "v" }, children: [] },
+    ]);
+    expect(tokenizeXML(`<hierarchy`, "hierarchy")).toEqual([]);
+    expect(tokenizeXML(`<hierarchy><a></`, "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+    expect(tokenizeXML(`<hierarchy><a><!-- open`, "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+  test("a closing tag with spaces still closes its parent", () => {
+    expect(one(`<a><b></b ></a ><c/>`)).toEqual([
+      { tagName: "a", attrs: {}, children: [{ tagName: "b", attrs: {}, children: [] }] },
+      { tagName: "c", attrs: {}, children: [] },
+    ]);
+  });
+});
