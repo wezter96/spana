@@ -483,7 +483,7 @@ A worker that never gets a flow does not run it. Use it for per-worker data, key
 (`--processes` equal to `--workers`), since workers in one process share `process.env`. Otherwise
 use `ctx.workerIndex`, and pass it on to tools you start from a flow.
 
-`beforeEach` and `afterEach` receive `app` and `platform`, plus `result` in `afterEach`. `beforeAll` and `afterAll` run outside any flow, so they receive `platform` (and `summary` in `afterAll`) but no `app`. `beforeEach` runs before the flow's automatic launch.
+`beforeEach` and `afterEach` receive `app`, `expect`, `platform`, `workerIndex`, and `parallelIndex`. `beforeEach` also receives `skip` (`ctx.skip("reason")`, or `ctx.skip(condition, "reason")`). `afterEach` also receives `result` (`name`, `status`, and `error.message`). `beforeAll` and `afterAll` receive `platform`, `workerIndex`, and `parallelIndex`, and `app` when a driver is up; `afterAll` also receives `summary.results`. `beforeEach` runs before the flow's automatic launch.
 
 ### Error handling
 

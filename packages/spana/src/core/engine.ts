@@ -245,7 +245,9 @@ export async function executeFlow(
     cacheMode: config.strictCache ? "strict" : config.replayCache?.mode,
     provider: config.agent,
   });
-  const skipRuntime = (reasonOrCondition?: string | boolean, maybeReason?: string) => {
+  function skipRuntime(reason?: string): never;
+  function skipRuntime(condition: boolean, reason?: string): void;
+  function skipRuntime(reasonOrCondition?: string | boolean, maybeReason?: string): void {
     if (typeof reasonOrCondition === "boolean") {
       if (reasonOrCondition) {
         throw new FlowSkippedError(maybeReason);
@@ -253,7 +255,7 @@ export async function executeFlow(
       return;
     }
     throw new FlowSkippedError(reasonOrCondition);
-  };
+  }
   const flowTimer = new FlowTimer({ sourcePath: flow.sourcePath });
   const flowCtx: any = {
     app: flowTimer.instrument(app, "app"),
@@ -604,7 +606,7 @@ export async function executeFlow(
           workerIndex,
           parallelIndex,
           skip: skipRuntime,
-        } as any),
+        }),
       );
     } catch (error) {
       if (isFlowSkippedError(error)) {
@@ -837,7 +839,7 @@ export async function executeFlow(
         workerIndex,
         parallelIndex,
         result,
-      } as any);
+      });
     } catch (hookError) {
       console.warn(
         `afterEach hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,
