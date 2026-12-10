@@ -48,7 +48,7 @@ export async function getOrCreateSession(
   return session;
 }
 
-export async function disconnectSession(platform: Platform, deviceId?: string): Promise<void> {
+async function disconnectSession(platform: Platform, deviceId?: string): Promise<void> {
   const key = sessionKey(platform, deviceId);
   const session = sessions.get(key);
   sessions.delete(key);

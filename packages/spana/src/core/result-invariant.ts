@@ -12,7 +12,7 @@ function errorMessage(error: unknown): string {
 }
 
 /** A failed result for a flow that has no result of its own. */
-export function noResultFailure(
+function noResultFailure(
   flow: Pick<FlowDefinition, "name"> & { config?: FlowDefinition["config"] },
   platform: Platform,
   reason: string,

@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import {
   buildDomFillScript,
   buildDomFrameEvaluateScript,
@@ -56,7 +56,6 @@ import { resolveNetworkConditions } from "./network-profiles.js";
 import type { BrowserName, WebViewportConfig } from "../schemas/config.js";
 import type { Selector } from "../schemas/selector.js";
 import {
-  RawDriver,
   type RawDriverService,
   type RawHierarchy,
   type LaunchOptions,
@@ -3117,10 +3116,4 @@ export function makePlaywrightDriver(
 
     return service;
   });
-}
-
-export function PlaywrightDriverLive(
-  config: PlaywrightConfig = {},
-): Layer.Layer<RawDriver, DriverError> {
-  return Layer.effect(RawDriver, makePlaywrightDriver(config));
 }

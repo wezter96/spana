@@ -38,10 +38,6 @@ function toSuggestedSelectors(root: Element) {
     }));
 }
 
-export function resetDebugReplState(): void {
-  didStartDebugRepl = false;
-}
-
 export async function runDebugReplOnce(context: DebugReplContext): Promise<boolean> {
   if (didStartDebugRepl) {
     return false;

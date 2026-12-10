@@ -108,7 +108,7 @@ export function encodeWebInspectorPacket(selector: string, args: Record<string, 
  * Decode complete 4-byte length-prefixed raw payload buffers from a streaming byte buffer.
  * Preserves binary plist payloads without corrupting them via UTF-8 decoding.
  */
-export function decodeWebInspectorRawFrames(buffer: Buffer): {
+function decodeWebInspectorRawFrames(buffer: Buffer): {
   frames: Buffer[];
   remaining: Buffer;
 } {
@@ -172,7 +172,7 @@ function parseConnectedAppEntry(
 /**
  * Extract fields from a decoded binary plist dictionary (`__selector` + `__argument`).
  */
-export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWebInspectorFrame {
+function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWebInspectorFrame {
   const decoded = parseBinaryPlist(raw);
   if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
     return { selector: null };
@@ -326,7 +326,7 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
 }
 
 /** Parse either a binary (`bplist00`) or XML Apple WebInspector frame. */
-export function parseWebInspectorFrame(frame: Buffer | string): ParsedWebInspectorFrame {
+function parseWebInspectorFrame(frame: Buffer | string): ParsedWebInspectorFrame {
   if (Buffer.isBuffer(frame) && isBinaryPlist(frame)) {
     return parseWebInspectorBinaryFrame(frame);
   }

@@ -23,7 +23,7 @@ export interface FlatElement {
 }
 
 /** Flatten an Element tree into a list with depth and path info. */
-export function flattenTree(root: Element, depth = 0, path: number[] = []): FlatElement[] {
+function flattenTree(root: Element, depth = 0, path: number[] = []): FlatElement[] {
   const result: FlatElement[] = [{ element: root, depth, path }];
   if (root.children) {
     for (let i = 0; i < root.children.length; i++) {

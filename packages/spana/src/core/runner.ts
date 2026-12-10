@@ -13,7 +13,7 @@ export interface DiscoverOptions {
   stepFiles?: string[];
 }
 
-export function compileGrepPattern(pattern: string | RegExp): RegExp {
+function compileGrepPattern(pattern: string | RegExp): RegExp {
   if (pattern instanceof RegExp) return pattern;
   // Support /pattern/flags literal syntax
   const slashMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);
@@ -33,28 +33,6 @@ function flowGrepHaystack(flow: FlowDefinition): string {
 export interface ShardOptions {
   current: number;
   total: number;
-}
-
-export async function loadFlowFile(filePath: string): Promise<FlowDefinition> {
-  const absolutePath = resolve(filePath);
-  const mod = await import(absolutePath);
-
-  if (!mod.default) {
-    throw new Error(`No default export found in ${filePath}`);
-  }
-
-  const flowDef = mod.default as FlowDefinition;
-  if (!flowDef.name || typeof flowDef.fn !== "function") {
-    throw new Error(`Invalid flow definition in ${filePath}`);
-  }
-
-  // Merge exported settings if present
-  if (mod.settings) {
-    Object.assign(flowDef.config, mod.settings as FlowConfig);
-  }
-
-  flowDef.sourcePath ??= absolutePath;
-  return flowDef;
 }
 
 /**

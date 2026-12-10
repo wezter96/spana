@@ -51,12 +51,12 @@ export function listIOSSimulators(): IOSSimulator[] {
 }
 
 /** List booted iOS simulators */
-export function listBootedSimulators(): IOSSimulator[] {
+function listBootedSimulators(): IOSSimulator[] {
   return listIOSSimulators().filter((s) => s.state === "Booted" && s.isAvailable);
 }
 
 /** Get first booted simulator, or first available if none booted */
-export function firstIOSSimulator(): IOSSimulator | null {
+function firstIOSSimulator(): IOSSimulator | null {
   const booted = listBootedSimulators();
   if (booted.length > 0) return booted[0]!;
 
@@ -65,7 +65,7 @@ export function firstIOSSimulator(): IOSSimulator | null {
 }
 
 /** Check whether an app is installed on a simulator */
-export function hasAppInstalledOnSimulator(udid: string, bundleId: string): boolean {
+function hasAppInstalledOnSimulator(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
 
   try {
@@ -147,7 +147,7 @@ export function bootSimulator(udid: string): void {
 }
 
 /** Install app on simulator */
-export function installOnSimulator(udid: string, appPath: string): void {
+function installOnSimulator(udid: string, appPath: string): void {
   execFileSync("xcrun", ["simctl", "install", udid, appPath]);
 }
 
@@ -187,11 +187,6 @@ export function installedUrlSchemesOnSimulator(udid: string, bundleId: string): 
   } catch {
     return [];
   }
-}
-
-/** Open a URL or deep link on simulator */
-export function openUrlOnSimulator(udid: string, url: string): void {
-  execFileSync("xcrun", ["simctl", "openurl", udid, url], { stdio: "ignore" });
 }
 
 /** Terminate app on simulator */
@@ -413,7 +408,7 @@ export function connectPhysicalDevice(
  * Install an app on a physical iOS device using xcrun devicectl (Xcode 15+).
  * Accepts .app bundles or .ipa files.
  */
-export function installOnPhysicalDevice(udid: string, appPath: string): void {
+function installOnPhysicalDevice(udid: string, appPath: string): void {
   try {
     execFileSync("xcrun", ["devicectl", "device", "install", "app", "--device", udid, appPath], {
       stdio: "inherit",
@@ -429,7 +424,7 @@ export function installOnPhysicalDevice(udid: string, appPath: string): void {
 /**
  * Check if an app is installed on a physical device.
  */
-export function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
+function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
   try {
     const tmpFile = `/tmp/spana-applist-${Date.now()}.json`;
@@ -458,7 +453,7 @@ export function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean 
 // Requires sudo.
 
 /** pfctl anchor name used by spana for network rules */
-export const SPANA_ANCHOR = "com.spana.network";
+const SPANA_ANCHOR = "com.spana.network";
 
 /**
  * Block or unblock all outbound network traffic using pfctl.

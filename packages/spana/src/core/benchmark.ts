@@ -123,7 +123,7 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  *   - Bridge sign-in: `setStorage({ localStorage: { auth_token } })` -> `reload()`
  *     -> `waitForIdle()` -> `assertVisible({ testID: "profile-id" })`
  */
-export async function runSignInJourneyBenchmark(
+async function runSignInJourneyBenchmark(
   platform: Platform,
   scaleFactor = 1,
 ): Promise<SignInBenchmarkRow> {

@@ -23,7 +23,7 @@ export class TextMismatchError extends Schema.TaggedError<TextMismatchError>()(
 
 // Timeout errors
 
-export class TimeoutError extends Schema.TaggedError<TimeoutError>()("TimeoutError", {
+class TimeoutError extends Schema.TaggedError<TimeoutError>()("TimeoutError", {
   message: Schema.String,
   operation: Schema.String,
   timeoutMs: Schema.Number,
@@ -45,7 +45,7 @@ export class DriverError extends Schema.TaggedError<DriverError>()("DriverError"
   stderr: Schema.optional(Schema.String),
 }) {}
 
-export class DeviceDisconnectedError extends Schema.TaggedError<DeviceDisconnectedError>()(
+class DeviceDisconnectedError extends Schema.TaggedError<DeviceDisconnectedError>()(
   "DeviceDisconnectedError",
   {
     message: Schema.String,
@@ -56,13 +56,13 @@ export class DeviceDisconnectedError extends Schema.TaggedError<DeviceDisconnect
 
 // App errors
 
-export class AppCrashedError extends Schema.TaggedError<AppCrashedError>()("AppCrashedError", {
+class AppCrashedError extends Schema.TaggedError<AppCrashedError>()("AppCrashedError", {
   message: Schema.String,
   appId: Schema.optional(Schema.String),
   platform: Schema.optional(Schema.String),
 }) {}
 
-export class AppNotInstalledError extends Schema.TaggedError<AppNotInstalledError>()(
+class AppNotInstalledError extends Schema.TaggedError<AppNotInstalledError>()(
   "AppNotInstalledError",
   {
     message: Schema.String,
@@ -73,21 +73,18 @@ export class AppNotInstalledError extends Schema.TaggedError<AppNotInstalledErro
 
 // Config errors
 
-export class FlowSyntaxError extends Schema.TaggedError<FlowSyntaxError>()("FlowSyntaxError", {
+class FlowSyntaxError extends Schema.TaggedError<FlowSyntaxError>()("FlowSyntaxError", {
   message: Schema.String,
   filePath: Schema.String,
 }) {}
 
-export class DeviceNotFoundError extends Schema.TaggedError<DeviceNotFoundError>()(
-  "DeviceNotFoundError",
-  {
-    message: Schema.String,
-    platform: Schema.optional(Schema.String),
-    deviceId: Schema.optional(Schema.String),
-  },
-) {}
+class DeviceNotFoundError extends Schema.TaggedError<DeviceNotFoundError>()("DeviceNotFoundError", {
+  message: Schema.String,
+  platform: Schema.optional(Schema.String),
+  deviceId: Schema.optional(Schema.String),
+}) {}
 
-export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", {
+class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", {
   message: Schema.String,
   filePath: Schema.optional(Schema.String),
 }) {}

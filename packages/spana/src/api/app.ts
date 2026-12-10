@@ -704,7 +704,7 @@ const describeMatcher = (matcher: BrowserRouteMatcher) =>
  * outside the viewport is skipped (unless `includeLazy`): the browser does not load it until it is
  * scrolled to, so it would never finish.
  */
-export function pendingImagesScript(includeLazy: boolean): string {
+function pendingImagesScript(includeLazy: boolean): string {
   return `(() => {
     const vw = window.innerWidth, vh = window.innerHeight, out = [];
     for (const img of Array.from(document.images)) {

@@ -881,7 +881,7 @@ interface CdpRouteRule {
  * literal. (The old chained replace turned the `.*` from `**` into `.[^/]*`, so `**` matched one
  * segment only.) Unanchored, as spana's string matchers always were.
  */
-export function urlGlobToRegexSource(glob: string): string {
+function urlGlobToRegexSource(glob: string): string {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;
