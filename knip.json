@@ -1,0 +1,57 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": [
+    "benchmarks/**",
+    "examples/**",
+    "micro-*/**",
+    "packages/spana/flows/framework-app/steps/**",
+    "packages/spana/src/drivers/fixtures/**"
+  ],
+  "ignoreBinaries": ["adb", "iproxy", "ios_webkit_debug_proxy", "apt-cache", "javac"],
+  "ignoreDependencies": ["@effect/language-service"],
+  "ignoreExportsUsedInFile": true,
+  "rules": {
+    "exports": "warn",
+    "types": "warn",
+    "duplicates": "warn"
+  },
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/**/*.ts"],
+      "ignoreDependencies": ["@spana/env", "dotenv", "zod", "tsrs"]
+    },
+    "packages/spana": {
+      "entry": ["scripts/*.ts", "flows/**/*.flow.ts", "spana.config.ts", "conformance.config.ts"]
+    },
+    "packages/env": {
+      "ignoreDependencies": ["dotenv"]
+    },
+    "apps/web": {
+      "entry": ["flows/**/*.flow.ts", "spana.config.ts"],
+      "ignoreDependencies": [
+        "@hookform/resolvers",
+        "@spana/config",
+        "@spana/env",
+        "dotenv",
+        "postcss",
+        "sonner",
+        "tailwindcss",
+        "zod"
+      ]
+    },
+    "apps/native": {
+      "ignoreDependencies": [
+        "@spana/config",
+        "@spana/env",
+        "@tanstack/react-query",
+        "dotenv",
+        "expo-crypto",
+        "expo-network",
+        "expo-secure-store",
+        "expo-updates",
+        "expo-web-browser",
+        "zod"
+      ]
+    }
+  }
+}
