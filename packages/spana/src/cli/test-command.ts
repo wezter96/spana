@@ -2663,7 +2663,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           // Run global config.hooks.beforeAll once in parent process (3.11)
           if (config.hooks?.beforeAll) {
             const hookCtx = await createParentHookContext();
-            await config.hooks.beforeAll(hookCtx as any);
+            await config.hooks.beforeAll(hookCtx);
             // If no afterAll hook exists, release the hook runtime before spawning child workers
             if (!config.hooks.afterAll && parentHookRuntime) {
               await parentHookRuntime.runtime.cleanup().catch(() => {});
@@ -2809,7 +2809,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
               await config.hooks.afterAll({
                 ...afterHookCtx,
                 summary: { results: redactedResults },
-              } as any);
+              });
             } catch (hookError) {
               console.warn(
                 `afterAll hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,

@@ -400,12 +400,20 @@ describe("engine", () => {
 
     const config: EngineConfig = {
       ...createConfig(join(tempDir, "hooks-order")),
+      workerIndex: 3,
+      parallelIndex: 1,
       hooks: {
-        beforeEach: async () => {
+        beforeEach: async (ctx) => {
           calls.push("beforeEach");
+          expect(ctx.workerIndex).toBe(3);
+          expect(ctx.parallelIndex).toBe(1);
+          expect(ctx.platform).toBe("web");
+          expect(typeof ctx.skip).toBe("function");
         },
-        afterEach: async () => {
+        afterEach: async (ctx) => {
           calls.push("afterEach");
+          expect(ctx.result?.name).toBe("Hooks order");
+          expect(ctx.result?.status).toBe("passed");
         },
       },
     };

@@ -160,7 +160,7 @@ async function runPlatform(
 
   if (hooks?.beforeAll && !isChildWorkerProcess) {
     try {
-      await hooks.beforeAll(createHookContext() as any);
+      await hooks.beforeAll(createHookContext());
     } catch (error) {
       for (const flow of platformFlows) {
         const result: TestResult = getFlowSkip(flow, platform) ?? {
@@ -221,7 +221,7 @@ async function runPlatform(
         await hooks.afterAll({
           ...createHookContext(),
           summary: { results: parallelResult.results },
-        } as any);
+        });
       } catch (hookError) {
         console.warn(
           `afterAll hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,
@@ -425,7 +425,7 @@ async function runPlatform(
       await hooks.afterAll({
         ...createHookContext(),
         summary: { results },
-      } as any);
+      });
     } catch (hookError) {
       console.warn(
         `afterAll hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,

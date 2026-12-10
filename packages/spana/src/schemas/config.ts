@@ -8,6 +8,8 @@ import type { WebServerConfig } from "../runtime/web-server.js";
 import type { ProjectConfig } from "../core/projects.js";
 import type { SchedulingConfig } from "../core/scheduling.js";
 import type { AgentProviderConfig } from "../api/agent-fixture.js";
+import type { PromiseApp } from "../api/app.js";
+import type { PromiseExpectFn } from "../api/expect.js";
 import { z } from "zod";
 
 export type {
@@ -483,12 +485,41 @@ export interface ArtifactConfig {
   nativeLogs?: boolean;
 }
 
-export interface HookContext {
-  app: unknown; // Will be typed properly when App is defined
-  expect?: unknown;
+/** Flow outcome passed to `hooks.afterEach` (`result`) and `hooks.afterAll` (`summary.results`). */
+export interface HookFlowResult {
+  name: string;
+  status: "passed" | "failed" | "skipped";
   platform?: Platform;
-  result?: unknown;
-  summary?: unknown;
+  durationMs?: number;
+  error?: { message: string };
+}
+
+/**
+ * Skip the current flow from `beforeEach`.
+ * `ctx.skip("reason")` skips immediately; `ctx.skip(condition, "reason")` skips when `condition` is true.
+ */
+export interface HookSkip {
+  (reason?: string): never;
+  (condition: boolean, reason?: string): void;
+}
+
+/**
+ * Argument shared by `hooks.beforeAll` / `beforeEach` / `afterEach` / `afterAll`.
+ * `app` is omitted only when a parent `beforeAll` / `afterAll` has no driver
+ * (a local Android or iOS runtime that did not start). `skip` is set on `beforeEach`,
+ * `result` on `afterEach`, and `summary` on `afterAll`.
+ */
+export interface HookContext {
+  app?: PromiseApp;
+  expect?: PromiseExpectFn;
+  platform?: Platform;
+  /** Zero-based worker index, the same value as `ctx.workerIndex` inside a flow. */
+  workerIndex?: number;
+  /** Same as `workerIndex`. */
+  parallelIndex?: number;
+  result?: HookFlowResult;
+  summary?: { results: readonly HookFlowResult[] };
+  skip?: HookSkip;
 }
 
 /** Context of `hooks.beforeWorker` / `hooks.afterWorker`. */
@@ -604,9 +635,11 @@ export interface ProvConfig {
   reporters?: string[];
   hooks?: {
     beforeAll?: (ctx: HookContext) => Promise<void>;
-    beforeEach?: (ctx: HookContext) => Promise<void>;
-    afterEach?: (ctx: HookContext) => Promise<void>;
-    afterAll?: (ctx: HookContext) => Promise<void>;
+    beforeEach?: (ctx: HookContext & { app: PromiseApp; skip: HookSkip }) => Promise<void>;
+    afterEach?: (ctx: HookContext & { app: PromiseApp; result: HookFlowResult }) => Promise<void>;
+    afterAll?: (
+      ctx: HookContext & { summary: { results: readonly HookFlowResult[] } },
+    ) => Promise<void>;
     /**
      * Once per worker, before its first flow (in every worker process; with projects, once per
      * worker per project). Use it for per-worker data: a tenant, a user, a seed keyed by
