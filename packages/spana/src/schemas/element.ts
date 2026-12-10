@@ -32,7 +32,7 @@ export const Element = Schema.Struct({
 });
 export type Element = typeof Element.Type;
 
-export const ViewHierarchy = Schema.Struct({
+const ViewHierarchy = Schema.Struct({
   root: Element,
   timestamp: Schema.Number,
 });

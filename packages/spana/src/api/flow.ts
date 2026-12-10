@@ -227,8 +227,3 @@ export namespace flow {
   export const only = modifyFlow("only");
   export const fail = modifyFlow("fail");
 }
-
-/** Helper to create a typed flow function for your project. */
-export function createFlow<T extends string = string, R extends string = string>() {
-  return flow<T, R>;
-}

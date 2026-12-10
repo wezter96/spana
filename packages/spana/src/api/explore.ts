@@ -81,8 +81,8 @@ export interface ExploreRunResult {
   durationMs: number;
 }
 
-export const EXPLORE_DEFAULT_MAX_STEPS = 8;
-export const EXPLORE_DEFAULT_TIMEOUT_MS = 600_000;
+const EXPLORE_DEFAULT_MAX_STEPS = 8;
+const EXPLORE_DEFAULT_TIMEOUT_MS = 600_000;
 const MAX_DIFF_CHARS = 20_000;
 const ACTION_KINDS = new Set([
   "tap",

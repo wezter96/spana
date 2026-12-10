@@ -183,7 +183,7 @@ export function stopWDA(proc: ChildProcess | null | undefined): void {
 }
 
 /** Build WDA for a physical device with code signing */
-export function buildWDAForDevice(
+function buildWDAForDevice(
   deviceUDID: string,
   teamId: string,
   signingIdentity = "Apple Development",
@@ -223,7 +223,7 @@ export function buildWDAForDevice(
 }
 
 /** Start WDA on a physical device */
-export function startWDAOnDevice(
+function startWDAOnDevice(
   deviceUDID: string,
   port: number = 8100,
   derivedDataPath?: string,

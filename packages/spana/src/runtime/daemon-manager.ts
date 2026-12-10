@@ -50,7 +50,7 @@ interface DaemonRegistryFile {
 // shared tmp dir on Linux is not safe for that.
 const userTag = typeof process.getuid === "function" ? String(process.getuid()) : "user";
 
-export function defaultDaemonStatePath(): string {
+function defaultDaemonStatePath(): string {
   return join(defaultDaemonStateDir(), "registry.json");
 }
 
@@ -170,7 +170,7 @@ function killPidTree(pid: number | undefined): void {
   }
 }
 
-export function loadDaemonRegistry(stateFile = defaultDaemonStatePath()): DaemonRegistryFile {
+function loadDaemonRegistry(stateFile = defaultDaemonStatePath()): DaemonRegistryFile {
   const merged: Record<string, WarmDaemonRecord> = {};
   // The default registry is trusted only inside the private per-user dir.
   if (dirname(stateFile) === defaultDaemonStateDir() && !ensurePrivateStateDir()) {
@@ -193,7 +193,7 @@ export function loadDaemonRegistry(stateFile = defaultDaemonStatePath()): Daemon
   return { version: 1, daemons: merged };
 }
 
-export function saveDaemonRegistry(
+function saveDaemonRegistry(
   registry: DaemonRegistryFile,
   stateFile = defaultDaemonStatePath(),
 ): void {

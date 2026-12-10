@@ -460,7 +460,7 @@ export function buildDomFrameEvaluateScript(
  * Convert a `Selector` (which may contain RegExp values in `name`, `hasText`, `hasNotText`,
  * and nested `within` / `frame` selectors) into a JSON-safe payload for remote DOM evaluation.
  */
-export function serializeSelectorForDom(sel: unknown): unknown {
+function serializeSelectorForDom(sel: unknown): unknown {
   if (sel instanceof RegExp) {
     return { __spanaRegex: sel.source, flags: sel.flags };
   }

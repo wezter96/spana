@@ -106,19 +106,8 @@ export function setAndroidAnimations(serial: string, enabled: boolean): void {
   }
 }
 
-/** Stop an Android emulator cleanly via `adb -s <serial> emu kill`. */
-export function killAndroidEmulator(serial: string): void {
-  const adb = findADB();
-  if (!adb || !serial.startsWith("emulator-")) return;
-  try {
-    execFileSync(adb, ["-s", serial, "emu", "kill"], { stdio: "ignore", timeout: 5000 });
-  } catch {
-    // already stopped
-  }
-}
-
 /** Find the emulator binary */
-export function findEmulator(): string | null {
+function findEmulator(): string | null {
   const candidates = [
     "emulator",
     process.env.ANDROID_HOME ? `${process.env.ANDROID_HOME}/emulator/emulator` : "",
@@ -138,7 +127,7 @@ export function findEmulator(): string | null {
 }
 
 /** List available Android Virtual Devices */
-export function listAVDs(): string[] {
+function listAVDs(): string[] {
   const emulator = findEmulator();
   if (!emulator) return [];
   try {
@@ -156,7 +145,7 @@ export function listAVDs(): string[] {
  * Start an Android emulator and wait for it to boot.
  * Returns the device serial (e.g. "emulator-5554") once ready.
  */
-export function startEmulator(avdName: string, timeoutMs = 60_000): string {
+function startEmulator(avdName: string, timeoutMs = 60_000): string {
   const emulator = findEmulator();
   if (!emulator) throw new Error("Android emulator not found");
 
@@ -298,7 +287,7 @@ export function adbClearApp(serial: string, packageName: string): void {
 // ── Network control helpers ──────────────────────────────────────────
 
 /** Maps friendly profile names to ADB emulator network presets */
-export const ADB_PROFILE_MAP: Record<string, { speed: string; delay: string }> = {
+const ADB_PROFILE_MAP: Record<string, { speed: string; delay: string }> = {
   "2g": { speed: "gprs", delay: "gprs" },
   edge: { speed: "edge", delay: "edge" },
   "3g": { speed: "umts", delay: "umts" },

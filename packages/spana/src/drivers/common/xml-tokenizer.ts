@@ -46,7 +46,7 @@ function decodeXmlEntities(value: string): string {
  * Extracts all XML attributes from a tag string as a key→value map.
  * Works on the raw text of an opening tag (after stripping the tag name).
  */
-export function parseAttributes(tagContent: string): ParsedAttr {
+function parseAttributes(tagContent: string): ParsedAttr {
   // Null prototype: an attribute named "__proto__" from the device stays plain data.
   const attrs: ParsedAttr = Object.create(null) as ParsedAttr;
   // Match: key="value" — value may contain XML entities

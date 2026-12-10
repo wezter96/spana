@@ -310,9 +310,9 @@ export function selectImpactedFlows(
   };
 }
 
-export const DEFAULT_IMPACT_MAP_FILE = ".spana/impact-map.json";
+const DEFAULT_IMPACT_MAP_FILE = ".spana/impact-map.json";
 
-export function readImpactMap(path: string): ImpactMap | undefined {
+function readImpactMap(path: string): ImpactMap | undefined {
   if (!existsSync(path)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as ImpactMap;

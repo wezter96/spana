@@ -26,7 +26,7 @@ export interface ResolvedArtifactConfig {
   nativeLogs: boolean;
 }
 
-export const DEFAULT_ARTIFACT_CONFIG: ResolvedArtifactConfig = {
+const DEFAULT_ARTIFACT_CONFIG: ResolvedArtifactConfig = {
   outputDir: "./spana-output",
   captureOnFailure: true,
   captureOnSuccess: false,

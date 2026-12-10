@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": [
+    "benchmarks/**",
+    "micro-*/**",
+    "examples/**",
+    "**/*.flow.ts",
+    "**/spana*.config.ts",
+    "packages/spana/scripts/**"
+  ],
+  "ignoreBinaries": ["ios_webkit_debug_proxy", "adb", "iproxy", "apt-cache"],
+  "ignoreDependencies": ["@effect/language-service", "expo-updates", "tsrs", "@spana/config"],
+  "workspaces": {
+    "packages/spana": {
+      "entry": ["src/gherkin/steps.ts"],
+      "project": ["src/**/*.ts"]
+    }
+  }
+}

@@ -80,7 +80,7 @@ export function discoverAndroidWebViewSockets(
   return parseAndroidWebViewSockets(output);
 }
 
-export function resolveAndroidPackagePids(
+function resolveAndroidPackagePids(
   serial: string,
   packageName: string,
   runAdb?: (args: string) => string,

@@ -503,7 +503,7 @@ function needsCompositorSync(opts?: {
 const MAIN_FRAME_FIRST_MS = 1000;
 
 /** User code was running when a navigation destroyed its document; it was not re-run. */
-export class EvalInterruptedError extends Error {
+class EvalInterruptedError extends Error {
   constructor(readonly detail: string) {
     super(
       `the page navigated while the function was running, so its execution context was destroyed (${detail}). The function was not re-run on the new page because it may have side effects. Wait for the navigation first (app.waitForURL() / app.waitForLoadState()), then evaluate.`,
@@ -517,7 +517,7 @@ export class EvalInterruptedError extends Error {
  * it until it is navigated again, so without this each one waited out its own timeout (10 s per
  * `Runtime.evaluate`, a 60 s wait for a minute). Playwright fails the same way ("Target crashed").
  */
-export class PageCrashedError extends Error {
+class PageCrashedError extends Error {
   constructor(readonly command: string) {
     super(
       `Page crashed: the browser's renderer process for this page died (Target crashed) while ` +
@@ -539,10 +539,10 @@ export function setLivenessProbeTimeoutsForTesting(
 }
 
 /** Message prefix of every error caused by a lost browser connection (matched by wait loops). */
-export const BROWSER_CONNECTION_LOST = "Browser connection lost";
+const BROWSER_CONNECTION_LOST = "Browser connection lost";
 
 /** The message the channel fails every command with once its browser connection is gone. */
-export function browserConnectionLostMessage(detail: string): string {
+function browserConnectionLostMessage(detail: string): string {
   return (
     `${BROWSER_CONNECTION_LOST}: ${detail}. The browser exited, crashed, was killed, or stopped ` +
     `answering, so this step fails now instead of waiting out its timeouts; the next flow gets a new browser.`
