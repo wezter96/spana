@@ -19,6 +19,8 @@ export default flow("Home page", { platforms: ["web"] }, async ({ app, expect })
 
   const jsErrors = await app.getJSErrors();
   if (jsErrors.length > 0) {
-    throw new Error(`Unexpected JavaScript errors: ${jsErrors.map((entry) => entry.message).join(", ")}`);
+    throw new Error(
+      `Unexpected JavaScript errors: ${jsErrors.map((entry) => entry.message).join(", ")}`,
+    );
   }
 });

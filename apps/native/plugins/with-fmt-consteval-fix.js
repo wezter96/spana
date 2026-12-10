@@ -25,8 +25,7 @@ function injectFmtPatch(podfileContents) {
     end
 `;
 
-  const reactNativePostInstallCall =
-    /(\s*react_native_post_install\([\s\S]*?\n\s*\)\n)/m;
+  const reactNativePostInstallCall = /(\s*react_native_post_install\([\s\S]*?\n\s*\)\n)/m;
 
   if (!reactNativePostInstallCall.test(podfileContents)) {
     throw new Error("Unable to find react_native_post_install(...) in ios/Podfile");
