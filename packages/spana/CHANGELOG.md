@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.1
+
+**Release fix: sync `bun.lock` with the cleaned-up catalog so CI and the release workflow install with `--frozen-lockfile`.**
+
+- No product code changes. `dotenv` left the catalog in 0.40.0 but the lockfile was not refreshed, so the release workflow refused the tagged sources.
+
 ## 0.40.0
 
 **Effect-native core: scoped resources, Stream events, Effect flows, and an Effect-based parallel runner.**
