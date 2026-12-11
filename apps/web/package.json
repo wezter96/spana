@@ -12,18 +12,13 @@
     "test:e2e": "bun run --cwd ../../packages/spana build && bun ../../packages/spana/dist/cli.js test --config ./spana.config.ts"
   },
   "dependencies": {
-    "@hookform/resolvers": "^5.9.2",
-    "@spana/env": "workspace:*",
     "@spana/ui": "workspace:*",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-router": "^1.170.46",
-    "dotenv": "catalog:",
     "lucide-react": "catalog:",
     "next-themes": "catalog:",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "sonner": "catalog:",
-    "zod": "catalog:"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@spana/config": "workspace:*",

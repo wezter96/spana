@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.40.0
+
+**Effect-native core: scoped resources, Stream events, Effect flows, and an Effect-based parallel runner.**
+
+- **`effectFlow()` / `effectify()`** (new): author flows as Effect programs. Async `app` methods
+  (and nested namespaces) become `yield*`-able with a typed `DriverError`, so `Effect.all`,
+  `Effect.timeout` and `Effect.retry` compose with the flow API. The promise `flow()` API is unchanged.
+- **Parallel runner on Effect fibers:** workers run through `Effect.forEach`, retry delays use
+  `Effect.sleep`, leases and the scheduler close via `Effect.ensuring`, and worker failures are
+  captured as `Cause`s. Scheduling, serial groups, remote claims and bail semantics are unchanged.
+- **Scoped, idempotent cleanup:** runtime handles share one memoized cleanup, browser sessions and
+  CLI run cleanups are registered on Effect `Scope`s, and repeated or concurrent cleanup calls run
+  the finalizers once.
+- **Event streams:** new `fromListener()` turns listener-style emitters into a `Stream` whose
+  subscription is released on completion, failure or interruption; `waitForRequest` in the CDP and
+  Playwright drivers uses it instead of a manual listener plus timer.
+- **No nested Effect runtimes:** isolated browser contexts compose `make*Driver` and `openLink`
+  with `yield*`, and coordinator pauses use `Effect.sleep` instead of `setTimeout` promises.
+- **Development tooling:** Effect LSP configured once, type-aware oxlint through `@effect/tsgo`'s
+  strict preset with a debt ratchet (`.oxlint-debt-baseline.json`), vendored anti-slop Effect
+  rules, knip for unused files/dependencies, and Lean 4 proofs plus a differential attribute
+  oracle under `verification/lean/` (`bun run lean:verify`).
+
 ## 0.39.0
 
 **`spana explore` finds bugs, on web, iOS and Android, plus a bug-bash workflow.**

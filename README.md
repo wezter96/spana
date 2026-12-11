@@ -5,13 +5,14 @@
 <h1 align="center">spana</h1>
 
 <p align="center">
-  <strong>One test. Every screen.</strong><br />TypeScript E2E testing for Web, iOS &amp; Android (Capacitor / React Native), Electron, and Electrobun — one <code>{ testID }</code> selector and an MCP server your coding agent can drive.
+  <strong>One test. Every screen.</strong><br />Effect-native TypeScript E2E testing for Web, iOS &amp; Android (Capacitor / React Native), Electron, and Electrobun — one <code>{ testID }</code> selector and an MCP server your coding agent can drive.
 </p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/spana-test"><img src="https://img.shields.io/npm/v/spana-test?color=06b6d4&label=spana-test" alt="npm" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-10b981" alt="License" /></a>
   <a href="#platforms"><img src="https://img.shields.io/badge/targets-Web%20%C2%B7%20iOS%20%C2%B7%20Android%20%C2%B7%20Electron%20%C2%B7%20Electrobun-38bdf8" alt="Targets" /></a>
+  <a href="https://effect.website/"><img src="https://img.shields.io/badge/built%20with-Effect-7c3aed" alt="Built with Effect" /></a>
 </p>
 
 <p align="center">
@@ -26,6 +27,7 @@
 
 ## Features
 
+- **Effect-native core:** every driver operation returns an `Effect`, resources are acquired and released in `Scope`s, event sources are `Stream`s, and the Studio backend runs on `ManagedRuntime` + `Layer`; strict type-aware Effect lint keeps it idiomatic
 - **5 targets from one suite:** Web (Playwright, warm Chromium daemon, or CDP-direct Lightpanda), Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun
 - **Dual-channel web-first engine (zero Appium required):** ~1 ms DOM queries via built-in `PlaywrightDomChannel`, `spana-bridge`, Android CDP, iOS WebKit Inspector, or Apple `webinspectord` (with Shadow DOM & same-origin `<iframe>` piercing), paired with direct UiAutomator2 / WebDriverAgent for real native touches and OS sheets (`systemUI()`)
 - **Engineered for raw speed:** `MutationObserver` reactive DOM waits + optional `failFastWhenIdle`, speculative CLI browser pre-launch, persistent warm Chromium / WDA / UiAutomator2 daemons (`spana daemon`), single-browser multi-context worker pools, `instantAnimations` / `blockResources`, auto-persisted longest-first `--parallel` scheduling, and byte-identical screenshot short-circuiting

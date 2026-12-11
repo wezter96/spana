@@ -1,10 +1,32 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "extends": ["./node_modules/@interfere/landmines/configs/recommended.json"],
-  "plugins": ["typescript", "unicorn", "oxc"],
+  "extends": [
+    "./node_modules/@interfere/landmines/configs/recommended.json",
+    "./node_modules/@effect/tsgo/oxlint-presets/strict.json"
+  ],
+  "jsPlugins": [
+    {
+      "name": "anti-slop-effect",
+      "specifier": "./tools/oxlint/anti-slop/effect/index.ts"
+    }
+  ],
+  "plugins": [
+    "typescript",
+    "unicorn",
+    "oxc"
+  ],
+  "options": {
+    "typeAware": true,
+    "reportUnusedDisableDirectives": "error"
+  },
+  "ignorePatterns": [
+    "apps/web/src/routeTree.gen.ts",
+    "tools/oxlint/anti-slop/**"
+  ],
   "categories": {
     "correctness": "error",
-    "suspicious": "error"
+    "suspicious": "error",
+    "perf": "error"
   },
   "rules": {
     "unicorn/prefer-string-replace-all": "error",
@@ -13,7 +35,43 @@
     "unicorn/consistent-function-scoping": "off",
     "landmines/no-github-scripts": "error",
     "landmines/package-exports": "error",
-    "landmines/test-dir-only-cross-functional": "error"
+    "landmines/test-dir-only-cross-functional": "error",
+    "typescript/restrict-template-expressions": "off",
+    "typescript/no-base-to-string": "off",
+    "effecttsgo/catch-to-or-else-succeed": "off",
+    "effecttsgo/schema-number": "off",
+    "typescript/no-redundant-type-constituents": "off",
+    "effecttsgo/catch-conditional-refail-to-catch-if": "off",
+    "typescript/no-meaningless-void-operator": "off",
+    "effecttsgo/schema-class-missing-brand": "off",
+    "typescript/no-implied-eval": "off",
+    "effecttsgo/lazy-effect": "off",
+    "effecttsgo/run-effect-inside-effect": "off",
+    "typescript/no-floating-promises": "off",
+    "typescript/unbound-method": "off",
+    "typescript/await-thenable": "off",
+    "typescript/require-array-sort-compare": "off",
+    "effecttsgo/effect-succeed-with-undefined": "off",
+    "effecttsgo/catch-to-ignore": "off",
+    "typescript/no-misused-spread": "off",
+    "effecttsgo/any-unknown-in-error-context": "off",
+    "effecttsgo/unsafe-effect-type-assertion": "off",
+    "typescript/no-useless-default-assignment": "off",
+    "effecttsgo/effect-try-without-catch": "off",
+    "eslint/no-await-in-loop": "off",
+    "oxc/no-accumulating-spread": "off",
+    "oxc/no-map-spread": "off",
+    "typescript/consistent-return": "off",
+    "typescript/no-unnecessary-boolean-literal-compare": "off",
+    "typescript/no-unnecessary-template-expression": "off",
+    "typescript/no-unnecessary-type-arguments": "off",
+    "typescript/no-unnecessary-type-assertion": "off",
+    "typescript/no-unnecessary-type-conversion": "off",
+    "typescript/no-unnecessary-type-parameters": "off",
+    "typescript/no-unsafe-class-instance-assignment": "off",
+    "typescript/no-unsafe-type-assertion": "off",
+    "unicorn/no-array-sort": "off",
+    "unicorn/prefer-array-find": "off"
   },
   "env": {
     "builtin": true

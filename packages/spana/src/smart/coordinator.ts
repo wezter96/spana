@@ -262,7 +262,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             catch: () => undefined,
           }).pipe(Effect.catch(() => Effect.void));
         } else {
-          yield* Effect.promise(() => new Promise((r) => setTimeout(r, 100)));
+          yield* Effect.sleep(Duration.millis(100));
         }
       }
       yield* afterMutation();
@@ -2536,7 +2536,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             ? driver.doubleTapAtCoordinate(x, y)
             : Effect.gen(function* () {
                 yield* driver.tapAtCoordinate(x, y);
-                yield* Effect.promise(() => new Promise((r) => setTimeout(r, 200)));
+                yield* Effect.sleep(Duration.millis(200));
                 yield* driver.tapAtCoordinate(x, y);
               }),
         ),

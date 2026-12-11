@@ -1,0 +1,53 @@
+import { Effect, Exit, Schema, Scope } from "effect";
+
+/**
+ * Promise facade over an Effect `Scope` for imperative driver lifecycles.
+ *
+ * Finalizers run LIFO when the scope closes, every finalizer runs even when an
+ * earlier one fails, and closing twice is a no-op. A finalizer added after close
+ * runs immediately in the background, matching `Scope` semantics.
+ */
+class FinalizerFailure extends Schema.TaggedError<FinalizerFailure>()("FinalizerFailure", {
+  message: Schema.String,
+}) {}
+
+export interface FinalizerScope {
+  add(finalizer: () => Promise<void> | void): void;
+  close(): Promise<void>;
+}
+
+export function createFinalizerScope(): FinalizerScope {
+  const scope = Scope.makeUnsafe();
+  let closed = false;
+
+  const asFinalizer = (finalizer: () => Promise<void> | void) =>
+    Effect.tryPromise({
+      try: async () => finalizer(),
+      catch: (error) =>
+        new FinalizerFailure({
+          message: error instanceof Error ? error.message : String(error),
+        }),
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() =>
+          console.warn(`FinalizerScope: finalizer failed: ${error.message}`),
+        ),
+      ),
+    );
+
+  return {
+    add(finalizer) {
+      const effect = asFinalizer(finalizer);
+      if (closed) {
+        void Effect.runPromise(effect);
+        return;
+      }
+      Effect.runSync(Scope.addFinalizer(scope, effect));
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    },
+  };
+}

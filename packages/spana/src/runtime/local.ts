@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { Effect } from "effect";
+import { cleanupOnce } from "./cleanup.js";
 import type { Browser } from "playwright-core";
 import type { BridgeConfig, ProvConfig, WebExecutionConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
@@ -27,16 +28,6 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 
 /** Document loads and history navigations get their own limit, apart from `defaults.waitTimeout`. */
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
-
-async function safeCleanup(...fns: Array<() => Promise<unknown>>): Promise<void> {
-  for (const fn of fns) {
-    try {
-      await fn();
-    } catch {
-      /* swallow */
-    }
-  }
-}
 
 async function maybeStartBridge(
   appBridge?: BridgeConfig,
@@ -402,8 +393,7 @@ export async function buildWebRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => handle.cleanup(),
             () => bridge?.disconnect() ?? Promise.resolve(),
           ),
@@ -564,8 +554,7 @@ export async function buildWebRuntime(
   return {
     runtime: {
       driver,
-      cleanup: () =>
-        safeCleanup(
+      cleanup: cleanupOnce(
           () => Effect.runPromise(driver.killApp("")),
           () =>
             prelaunchedBrowser && prelaunched?.ownsBrowser
@@ -804,14 +793,10 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
         : undefined;
       const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
       const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
-      let cleaned = false;
       return {
         runtime: {
           driver,
-          cleanup: () =>
-            safeCleanup(async () => {
-              if (cleaned) return;
-              cleaned = true;
+          cleanup: cleanupOnce(async () => {
               await Effect.runPromise(driver.killApp(""));
               await recovery?.close();
             }),
@@ -994,14 +979,10 @@ export async function buildWebRuntimePool(
           : undefined;
         const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
         const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
-        let cleaned = false;
-        return {
+          return {
           runtime: {
             driver,
-            cleanup: () =>
-              safeCleanup(async () => {
-                if (cleaned) return;
-                cleaned = true;
+            cleanup: cleanupOnce(async () => {
                 await Effect.runPromise(driver.killApp(""));
                 await recovery?.close();
                 bucket.remaining -= 1;
@@ -1138,15 +1119,11 @@ export async function buildWebRuntimePool(
       }),
     );
     const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
-    let cleaned = false;
 
     results.push({
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(async () => {
-            if (cleaned) return;
-            cleaned = true;
+        cleanup: cleanupOnce(async () => {
             await Effect.runPromise(driver.killApp(""));
             bucket.remaining -= 1;
             if (bucket.remaining <= 0 && bucket.owns) {
@@ -1194,8 +1171,7 @@ export async function buildElectronRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => handle.cleanup(),
             () => bridge?.disconnect() ?? Promise.resolve(),
           ),
@@ -1247,8 +1223,7 @@ export async function buildElectronRuntime(
   return {
     runtime: {
       driver,
-      cleanup: () =>
-        safeCleanup(
+      cleanup: cleanupOnce(
           () => Effect.runPromise(driver.killApp("")),
           () => bridge?.disconnect() ?? Promise.resolve(),
         ),
@@ -1296,8 +1271,7 @@ export async function buildElectrobunRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => handle.cleanup(),
             () => bridge?.disconnect() ?? Promise.resolve(),
           ),
@@ -1347,8 +1321,7 @@ export async function buildElectrobunRuntime(
   return {
     runtime: {
       driver,
-      cleanup: () =>
-        safeCleanup(
+      cleanup: cleanupOnce(
           () => Effect.runPromise(driver.killApp("")),
           () => bridge?.disconnect() ?? Promise.resolve(),
         ),
@@ -1406,8 +1379,7 @@ export async function buildLocalAndroidRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => handle.cleanup(),
             () => bridge?.disconnect() ?? Promise.resolve(),
           ),
@@ -1509,8 +1481,7 @@ export async function buildLocalAndroidRuntime(
       return {
         runtime: {
           driver,
-          cleanup: () =>
-            safeCleanup(
+          cleanup: cleanupOnce(
               () => Effect.runPromise(driver.killApp("")),
               () => bridge?.disconnect() ?? Promise.resolve(),
               () => {
@@ -1569,8 +1540,7 @@ export async function buildLocalAndroidRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => Effect.runPromise(driver.killApp("")),
             () => bridge?.disconnect() ?? Promise.resolve(),
             () => {
@@ -1647,8 +1617,7 @@ export async function buildLocalIOSRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => handle.cleanup(),
             () => bridge?.disconnect() ?? Promise.resolve(),
           ),
@@ -1705,8 +1674,7 @@ export async function buildLocalIOSRuntime(
       return {
         runtime: {
           driver,
-          cleanup: () =>
-            safeCleanup(
+          cleanup: cleanupOnce(
               () => Effect.runPromise(driver.killApp("")),
               () => bridge?.disconnect() ?? Promise.resolve(),
             ),
@@ -1762,8 +1730,7 @@ export async function buildLocalIOSRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => Effect.runPromise(driver.killApp("")),
             () => bridge?.disconnect() ?? Promise.resolve(),
             () => conn.cleanup?.() ?? Promise.resolve(),
@@ -1944,8 +1911,7 @@ export async function buildLocalHarmonyRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => handle.cleanup(),
             () => bridge?.disconnect() ?? Promise.resolve(),
           ),
@@ -2005,8 +1971,7 @@ export async function buildLocalHarmonyRuntime(
     return {
       runtime: {
         driver,
-        cleanup: () =>
-          safeCleanup(
+        cleanup: cleanupOnce(
             () => Effect.runPromise(driver.killApp("")),
             () => bridge?.disconnect() ?? Promise.resolve(),
             () => {

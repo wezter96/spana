@@ -1,0 +1,152 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreWorkspaces": [
+    "examples/varar"
+  ],
+  "ignoreBinaries": [
+    "adb",
+    "apt-cache",
+    "ios_webkit_debug_proxy",
+    "iproxy",
+    "javac",
+    "plutil",
+    "ssh-keygen",
+    "system_profiler"
+  ],
+  "ignoreIssues": {
+    "packages/spana/src/drivers/cdp-embed.ts": [
+      "duplicates"
+    ],
+    "packages/spana/src/studio/procedures.ts": [
+      "duplicates"
+    ]
+  },
+  "rules": {
+    "exports": "warn",
+    "types": "warn"
+  },
+  "workspaces": {
+    ".": {
+      "entry": [
+        "scripts/**/*.ts",
+        "benchmarks/**/*.ts"
+      ],
+      "project": [
+        "scripts/**/*.ts",
+        "benchmarks/**/*.ts"
+      ],
+      "ignoreDependencies": [
+        "tsrs",
+        "@effect/language-service"
+      ]
+    },
+    "packages/*": {
+      "entry": [
+        "src/index.ts",
+        "src/*.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/config": {},
+    "packages/spana": {
+      "entry": [
+        "src/*/index.ts",
+        "scripts/**/*.ts",
+        "flows/**/*.ts",
+        "spana.config.ts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "scripts/**/*.ts",
+        "flows/**/*.ts"
+      ]
+    },
+    "packages/spana-bridge": {
+      "entry": [
+        "src/index.ts",
+        "src/capacitor.ts",
+        "src/electron.ts",
+        "src/protocol.ts",
+        "src/wasm.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/env": {
+      "entry": [
+        "src/*.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/ui": {
+      "entry": [
+        "src/**/*.{ts,tsx}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx}"
+      ]
+    },
+    "apps/native": {
+      "entry": [
+        "app/**/*.{ts,tsx}",
+        "**/*.config.{ts,mjs,js}"
+      ],
+      "project": [
+        "**/*.{ts,tsx}"
+      ],
+      "ignoreDependencies": [
+        "@spana/config",
+        "expo-updates"
+      ]
+    },
+    "apps/web": {
+      "entry": [
+        "src/**/*.{ts,tsx}",
+        "flows/**/*.ts",
+        "spana.config.ts",
+        "**/*.config.{ts,mjs,js}"
+      ],
+      "project": [
+        "**/*.{ts,tsx}"
+      ],
+      "ignoreDependencies": [
+        "@spana/config",
+        "postcss",
+        "tailwindcss"
+      ]
+    },
+    "apps/studio": {
+      "entry": [
+        "src/**/*.{ts,tsx}",
+        "**/*.config.{ts,mjs,js}"
+      ],
+      "project": [
+        "**/*.{ts,tsx}"
+      ],
+      "ignoreDependencies": [
+        "tailwindcss"
+      ]
+    },
+    "apps/docs": {
+      "entry": [
+        "src/**/*.{ts,tsx}"
+      ],
+      "project": [
+        "**/*.{ts,tsx}"
+      ]
+    },
+    "apps/tui": {
+      "entry": [
+        "src/**/*.{ts,tsx}"
+      ],
+      "project": [
+        "**/*.{ts,tsx}"
+      ]
+    }
+  }
+}

@@ -8,7 +8,6 @@
       "packages/*"
     ],
     "catalog": {
-      "dotenv": "^17.4.2",
       "zod": "^4.6.7",
       "lucide-react": "^0.546.0",
       "next-themes": "^0.4.6",
@@ -22,7 +21,7 @@
     "dev": "turbo dev",
     "build": "turbo build",
     "prepare": "lefthook install && effect-tsgo patch",
-    "lint": "oxlint .",
+    "lint": "effect-tsgo --tsrs-lint oxlint .",
     "test": "bun test --isolate packages",
     "check-types": "turbo check-types",
     "dev:native": "turbo -F native dev",
@@ -34,19 +33,19 @@
     "check": "bun run lint && oxfmt --write",
     "canary": "bun scripts/canary/run.ts",
     "canary:verify": "bun scripts/canary/verify.ts",
-    "release:tag": "bun scripts/release-tag.ts"
+    "release:tag": "bun scripts/release-tag.ts",
+    "lint:debt": "bun scripts/lint-ratchet.ts",
+    "knip": "knip",
+    "lean:verify": "(cd verification/lean && $HOME/.elan/bin/lake build attrs-oracle) && bun test packages/spana/src/drivers/common/attrs-oracle.test.ts"
   },
-  "dependencies": {
-    "@spana/env": "workspace:*",
-    "dotenv": "catalog:",
-    "zod": "catalog:"
-  },
+  "dependencies": {},
   "devDependencies": {
-    "@babel/code-frame": "^7.29.7",
     "@effect/tsgo": "^0.74.1",
     "@interfere/landmines": "^0.4.0",
+    "@oxlint/plugins": "1.95.0",
     "@spana/config": "workspace:*",
     "@types/node": "^25.9.12",
+    "knip": "6.45.1",
     "lefthook": "^2.2.4",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",

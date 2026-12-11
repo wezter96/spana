@@ -7,8 +7,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { copyFile, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { DriverError } from "../errors.js";
+import { fromListener } from "../channels/event-stream.js";
 import {
   getHealthyWarmDaemon,
   registerWarmDaemon,
@@ -5622,80 +5623,75 @@ export function makeLightweightCdpDriver(
       },
 
       waitForRequest: (matcher, waitOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const timeoutMs = waitOpts?.timeout ?? 15_000;
-            const sessions = activeSlot
-              ? activeSlot.tabs.map((t) => t.sessionId)
-              : [null as string | null];
-            await Promise.all(sessions.map((sid) => ensureNetworkEnabled(sid)));
-            return await new Promise<BrowserRequestInfo>((resolve, reject) => {
-              let settled = false;
-              const cleanup = () => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                requestListeners.delete(onReq);
-              };
-              const timer = setTimeout(() => {
-                cleanup();
-                reject(new Error(`Timed out waiting for request after ${timeoutMs}ms`));
-              }, timeoutMs);
-              const onReq = (req: BrowserRequestInfo) => {
-                const matched =
-                  typeof matcher === "function" ? matcher(req) : matchUrl(matcher, req.url);
-                if (matched) {
-                  cleanup();
-                  resolve(req);
-                }
-              };
-              requestListeners.add(onReq);
+        Effect.gen(function* () {
+          const timeoutMs = waitOpts?.timeout ?? 15_000;
+          const sessions = activeSlot
+            ? activeSlot.tabs.map((t) => t.sessionId)
+            : [null as string | null];
+          yield* Effect.forEach(sessions, (sid) => Effect.promise(() => ensureNetworkEnabled(sid)), {
+            discard: true,
+          });
+          const request = yield* fromListener<BrowserRequestInfo>((emit) => {
+            const listener = (req: BrowserRequestInfo) => emit(req);
+            requestListeners.add(listener);
+            return () => requestListeners.delete(listener);
+          }).pipe(
+            Stream.filter((req) =>
+              typeof matcher === "function" ? matcher(req) : matchUrl(matcher, req.url),
+            ),
+            Stream.take(1),
+            Stream.runHead,
+            Effect.timeoutOption(timeoutMs),
+          );
+          if (Option.isNone(request) || Option.isNone(request.value)) {
+            return yield* new DriverError({
+              message: `Timed out waiting for request after ${timeoutMs}ms`,
             });
-          },
-          catch: (e) => new DriverError({ message: `CDP waitForRequest failed: ${e}` }),
+          }
+          return request.value.value;
         }),
 
       createIsolatedContext: (ctxOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const childEmulation =
-              ctxOpts?.locale || ctxOpts?.userAgent
-                ? {
-                    ...options.emulation,
-                    ...(ctxOpts.locale ? { locale: ctxOpts.locale } : {}),
-                    ...(ctxOpts.userAgent ? { userAgent: ctxOpts.userAgent } : {}),
-                  }
-                : options.emulation;
-            const childDriver = await Effect.runPromise(
-              makeLightweightCdpDriver({
-                ...options,
-                cdpUrl: connectWsUrl ?? options.cdpUrl,
-                useBrowserContexts: true,
-                freshContextPerFlow: false,
-                _markClosedOnKill: true,
-                ...(ctxOpts?.viewport ? { viewport: ctxOpts.viewport } : {}),
-                ...(ctxOpts?.deviceScaleFactor !== undefined
-                  ? { deviceScaleFactor: ctxOpts.deviceScaleFactor }
-                  : {}),
-                ...(ctxOpts?.mobile !== undefined ? { mobile: ctxOpts.mobile } : {}),
-                ...(ctxOpts?.isMobile !== undefined ? { isMobile: ctxOpts.isMobile } : {}),
-                ...(ctxOpts?.hasTouch !== undefined ? { hasTouch: ctxOpts.hasTouch } : {}),
-                ...(ctxOpts?.httpCredentials ? { httpCredentials: ctxOpts.httpCredentials } : {}),
-                ...(childEmulation ? { emulation: childEmulation } : {}),
-              }),
-            );
-            if (ctxOpts?.url) {
-              await Effect.runPromise(childDriver.openLink(ctxOpts.url));
-            }
-            return {
-              driver: childDriver,
-              close: async () => {
-                await Effect.runPromise(childDriver.killApp("isolated-context")).catch(() => {});
-              },
-            };
-          },
-          catch: (e) => new DriverError({ message: `CDP createIsolatedContext failed: ${e}` }),
-        }),
+        Effect.gen(function* () {
+          const runtimeContext = yield* Effect.context();
+          const childEmulation =
+            ctxOpts?.locale || ctxOpts?.userAgent
+              ? {
+                  ...options.emulation,
+                  ...(ctxOpts.locale ? { locale: ctxOpts.locale } : {}),
+                  ...(ctxOpts.userAgent ? { userAgent: ctxOpts.userAgent } : {}),
+                }
+              : options.emulation;
+          const childDriver = yield* makeLightweightCdpDriver({
+            ...options,
+            cdpUrl: connectWsUrl ?? options.cdpUrl,
+            useBrowserContexts: true,
+            freshContextPerFlow: false,
+            _markClosedOnKill: true,
+            ...(ctxOpts?.viewport ? { viewport: ctxOpts.viewport } : {}),
+            ...(ctxOpts?.deviceScaleFactor !== undefined
+              ? { deviceScaleFactor: ctxOpts.deviceScaleFactor }
+              : {}),
+            ...(ctxOpts?.mobile !== undefined ? { mobile: ctxOpts.mobile } : {}),
+            ...(ctxOpts?.isMobile !== undefined ? { isMobile: ctxOpts.isMobile } : {}),
+            ...(ctxOpts?.hasTouch !== undefined ? { hasTouch: ctxOpts.hasTouch } : {}),
+            ...(ctxOpts?.httpCredentials ? { httpCredentials: ctxOpts.httpCredentials } : {}),
+            ...(childEmulation ? { emulation: childEmulation } : {}),
+          });
+          if (ctxOpts?.url) {
+            yield* childDriver.openLink(ctxOpts.url);
+          }
+          return {
+            driver: childDriver,
+            close: async () => {
+              await Effect.runPromiseWith(runtimeContext)(childDriver.killApp("isolated-context")).catch(
+                () => {},
+              );
+            },
+          };
+        }).pipe(
+          Effect.mapError((e) => new DriverError({ message: `CDP createIsolatedContext failed: ${e}` })),
+        ),
 
       saveAuthState: (path) =>
         Effect.tryPromise({

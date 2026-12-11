@@ -50,6 +50,26 @@ export default flow(
 );
 ```
 
+## Effect-native flows
+
+`effectFlow()` takes the same arguments as `flow()` but the body returns an `Effect`. Every async `app` method is `yield*`-able and fails with `DriverError`; `expect` keeps its promise API.
+
+```ts
+import { effectFlow } from "spana-test";
+import { Effect } from "effect";
+
+export default effectFlow("user can log in", (ctx) =>
+  Effect.gen(function* () {
+    yield* ctx.app.tap({ testID: "email-input" });
+    yield* ctx.app.inputText("user@example.com");
+    yield* ctx.app.tap({ testID: "login-button" });
+    yield* Effect.promise(() => ctx.expect({ testID: "home-screen" }).toBeVisible());
+  }),
+);
+```
+
+Use it when you want Effect combinators (`Effect.all`, `Effect.timeout`, `Effect.retry`) around app actions.
+
 ## FlowContext
 
 The function receives a `FlowContext` object:

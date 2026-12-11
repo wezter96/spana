@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { createFinalizerScope, type FinalizerScope } from "./finalizer-scope.js";
 import { createPromiseApp } from "../api/app.js";
 import type { PromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
@@ -81,36 +82,31 @@ export function createSessions(
 }
 
 export class SessionManager {
-  private sessions: Array<{ session: SecondarySession; cleanup: () => Promise<void> }> = [];
+  private sessions = new Map<string, SecondarySession>();
+  private scope: FinalizerScope = createFinalizerScope();
+  private closed = false;
 
   all(): SecondarySession[] {
-    return this.sessions.map((s) => s.session);
+    return [...this.sessions.values()];
   }
 
   register(session: SecondarySession, cleanup: () => Promise<void>): void {
-    this.sessions.push({ session, cleanup });
+    if (this.closed) throw new Error("SessionManager is already closed");
+    const { name } = session;
+    this.sessions.set(name, session);
+    this.scope.add(async () => {
+      if (!this.sessions.delete(name)) return;
+      await cleanup();
+    });
   }
 
   remove(name: string): void {
-    this.sessions = this.sessions.filter((s) => s.session.name !== name);
+    this.sessions.delete(name);
   }
 
   async disconnectAll(): Promise<void> {
-    const errors: unknown[] = [];
-    // Disconnect in reverse order (LIFO)
-    for (const entry of [...this.sessions].toReversed()) {
-      try {
-        await entry.cleanup();
-      } catch (err) {
-        errors.push(err);
-      }
-    }
-    this.sessions = [];
-    if (errors.length > 0) {
-      console.warn(
-        `SessionManager: ${errors.length} error(s) during cleanup:`,
-        errors.map((e) => (e instanceof Error ? e.message : String(e))),
-      );
-    }
+    this.closed = true;
+    await this.scope.close();
+    this.sessions.clear();
   }
 }

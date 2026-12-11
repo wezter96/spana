@@ -3,6 +3,8 @@ title: Drivers
 description: Driver architecture — Playwright, direct CDP, UiAutomator2, WebDriverAgent, and the thin client model.
 ---
 
+Drivers are Effect services: every operation returns `Effect<A, DriverError>`, and runtime resources are acquired and released through `Scope`s. Event sources exposed to flows are consumed as `Stream`s.
+
 All platform interaction in spana flows through the `RawDriverService` interface. Platform-specific drivers implement this interface as thin clients (HTTP for UiAutomator2 / WebDriverAgent / Appium, CDP or Playwright for browsers and desktop webviews). The core methods carry no selection logic, no auto-wait, no retry — just raw platform calls.
 
 ## RawDriverService interface

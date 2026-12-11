@@ -73,6 +73,7 @@ import { join } from "node:path";
 import { startWebServers } from "../runtime/web-server.js";
 import { filterFlowsForProject, resolveProjectExecutionPlan } from "../core/projects.js";
 import { createWorkScheduler, ScheduleLocks, unitClaim } from "../core/scheduling.js";
+import { createFinalizerScope } from "../core/finalizer-scope.js";
 import { createWorkerHooks } from "../core/worker-hooks.js";
 
 export interface TestCommandOptions {
@@ -2922,17 +2923,11 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
   // 3. Setup platform drivers via runtime builders
   const runtimes: RuntimeHandle[] = [];
   const platformConfigs: PlatformConfig[] = [];
-  const runCleanups: Array<() => Promise<void>> = [];
+  const cleanupScope = createFinalizerScope();
 
   // Signal handling for graceful cleanup
   const handleSignal = () => {
-    for (const cleanup of runCleanups) {
-      try {
-        void cleanup();
-      } catch {
-        /* ignore */
-      }
-    }
+    void cleanupScope.close();
     for (const rt of runtimes) {
       try {
         void rt.cleanup();
@@ -2948,7 +2943,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
   try {
     if (config.webServer && !process.env.SPANA_WORKER_PROCESS) {
       const startedServers = await startWebServers(config.webServer, { cwd: configDir });
-      runCleanups.push(() => startedServers.stopAll());
+      cleanupScope.add(() => startedServers.stopAll());
     }
 
     const appiumConfig = config.execution?.appium ?? {};
@@ -2971,7 +2966,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         log: (line) => console.log(line),
       });
       appiumUrl = started.url;
-      runCleanups.push(() => started.stop());
+      cleanupScope.add(() => started.stop());
     }
 
     const shouldReportToProvider =
@@ -2986,7 +2981,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     // platformCapabilities merging can apply. We pass appiumConfig through.
 
     if (cloudHelper) {
-      runCleanups.push(() => cloudHelper.cleanup());
+      cleanupScope.add(() => cloudHelper.cleanup());
     }
 
     if (opts.parallel || opts.workers || opts.devices) {
@@ -3170,7 +3165,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
   } finally {
     // 7. Cleanup — always runs in parallel even if orchestration/reporting fails
     await Promise.allSettled(runtimes.map((rt) => rt.cleanup()));
-    await Promise.allSettled(runCleanups.map((cleanup) => cleanup()));
+    await cleanupScope.close();
     process.removeListener("SIGINT", handleSignal);
     process.removeListener("SIGTERM", handleSignal);
   }
