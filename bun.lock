@@ -144,7 +144,7 @@
     },
     "packages/spana": {
       "name": "spana-test",
-      "version": "0.39.0",
+      "version": "0.40.0",
       "bin": {
         "spana": "dist/cli.js",
       },
@@ -227,7 +227,6 @@
   },
   "catalog": {
     "@types/react-dom": "^19.3.0",
-    "dotenv": "^17.4.2",
     "lucide-react": "^0.546.0",
     "next-themes": "^0.4.6",
     "sonner": "^2.0.8",
