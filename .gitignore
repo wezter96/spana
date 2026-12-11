@@ -86,3 +86,6 @@ packages/spana/native/
 # Stryker mutation testing (bun run mutation)
 .stryker-tmp
 packages/spana/reports/
+
+# Lean verification build output
+verification/lean/.lake/

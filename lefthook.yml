@@ -15,6 +15,10 @@ pre-push:
   jobs:
     - name: lint
       run: bun run lint
+    - name: lint-debt
+      run: bun run lint:debt
+    - name: knip
+      run: bun run knip
     - name: check-types
       run: CI=1 bun run check-types
     - name: tests

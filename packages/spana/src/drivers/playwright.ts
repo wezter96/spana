@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option, Stream } from "effect";
 import {
   buildDomFillScript,
   buildDomFrameEvaluateScript,
@@ -38,6 +38,7 @@ import type {
   Route,
 } from "playwright-core";
 import { DriverError } from "../errors.js";
+import { fromListener } from "../channels/event-stream.js";
 import { NetworkIdleTracker } from "../channels/network-idle-tracker.js";
 import {
   buildDirectChromiumLaunchArgs,
@@ -2730,74 +2731,67 @@ export function makePlaywrightDriver(
       },
 
       waitForRequest: (matcher, waitOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const timeout = waitOpts?.timeout ?? 15_000;
-            return await new Promise<BrowserRequestInfo>((resolve, reject) => {
-              let settled = false;
-              const cleanup = () => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                requestListeners.delete(onReq);
-              };
-              const timer = setTimeout(() => {
-                cleanup();
-                reject(new Error(`Timed out waiting for request after ${timeout}ms`));
-              }, timeout);
-              const onReq = (req: BrowserRequestInfo) => {
-                const matched =
-                  typeof matcher === "function"
-                    ? matcher(req)
-                    : matcher instanceof RegExp
-                      ? matcher.test(req.url)
-                      : req.url.includes(matcher);
-                if (matched) {
-                  cleanup();
-                  resolve(req);
-                }
-              };
-              requestListeners.add(onReq);
+        Effect.gen(function* () {
+          const timeout = waitOpts?.timeout ?? 15_000;
+          const request = yield* fromListener<BrowserRequestInfo>((emit) => {
+            const listener = (req: BrowserRequestInfo) => emit(req);
+            requestListeners.add(listener);
+            return () => requestListeners.delete(listener);
+          }).pipe(
+            Stream.filter((req) =>
+              typeof matcher === "function"
+                ? matcher(req)
+                : matcher instanceof RegExp
+                  ? matcher.test(req.url)
+                  : req.url.includes(matcher),
+            ),
+            Stream.take(1),
+            Stream.runHead,
+            Effect.timeoutOption(timeout),
+          );
+          if (Option.isNone(request) || Option.isNone(request.value)) {
+            return yield* new DriverError({
+              message: `Timed out waiting for request after ${timeout}ms`,
             });
-          },
-          catch: (e) => new DriverError({ message: `waitForRequest() failed: ${e}` }),
+          }
+          return request.value.value;
         }),
 
       createIsolatedContext: (ctxOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const childDriver = await Effect.runPromise(
-              makePlaywrightDriver({
-                ...config,
-                sharedBrowser: browser,
-                freshContextPerFlow: false,
-                warmBrowser: false,
-                cdpEndpoint: undefined,
-                wsEndpoint: undefined,
-                ...(ctxOpts?.viewport ? { viewport: ctxOpts.viewport } : {}),
-                ...(ctxOpts?.deviceScaleFactor !== undefined
-                  ? { deviceScaleFactor: ctxOpts.deviceScaleFactor }
-                  : {}),
-                ...(ctxOpts?.mobile !== undefined ? { mobile: ctxOpts.mobile } : {}),
-                ...(ctxOpts?.isMobile !== undefined ? { isMobile: ctxOpts.isMobile } : {}),
-                ...(ctxOpts?.hasTouch !== undefined ? { hasTouch: ctxOpts.hasTouch } : {}),
-                ...(ctxOpts?.httpCredentials ? { httpCredentials: ctxOpts.httpCredentials } : {}),
-                ...(ctxOpts?.locale ? { locale: ctxOpts.locale } : {}),
-                ...(ctxOpts?.userAgent ? { userAgent: ctxOpts.userAgent } : {}),
-              }),
-            );
-            if (ctxOpts?.url) {
-              await Effect.runPromise(childDriver.openLink(ctxOpts.url));
-            }
-            return {
-              driver: childDriver,
-              close: async () => {
-                await Effect.runPromise(childDriver.killApp("isolated-context")).catch(() => {});
-              },
-            };
-          },
-          catch: (e) => new DriverError({ message: `createIsolatedContext() failed: ${e}` }),
-        }),
+        Effect.gen(function* () {
+          const runtimeContext = yield* Effect.context();
+          const childDriver = yield* makePlaywrightDriver({
+            ...config,
+            sharedBrowser: browser,
+            freshContextPerFlow: false,
+            warmBrowser: false,
+            cdpEndpoint: undefined,
+            wsEndpoint: undefined,
+            ...(ctxOpts?.viewport ? { viewport: ctxOpts.viewport } : {}),
+            ...(ctxOpts?.deviceScaleFactor !== undefined
+              ? { deviceScaleFactor: ctxOpts.deviceScaleFactor }
+              : {}),
+            ...(ctxOpts?.mobile !== undefined ? { mobile: ctxOpts.mobile } : {}),
+            ...(ctxOpts?.isMobile !== undefined ? { isMobile: ctxOpts.isMobile } : {}),
+            ...(ctxOpts?.hasTouch !== undefined ? { hasTouch: ctxOpts.hasTouch } : {}),
+            ...(ctxOpts?.httpCredentials ? { httpCredentials: ctxOpts.httpCredentials } : {}),
+            ...(ctxOpts?.locale ? { locale: ctxOpts.locale } : {}),
+            ...(ctxOpts?.userAgent ? { userAgent: ctxOpts.userAgent } : {}),
+          });
+          if (ctxOpts?.url) {
+            yield* childDriver.openLink(ctxOpts.url);
+          }
+          return {
+            driver: childDriver,
+            close: async () => {
+              await Effect.runPromiseWith(runtimeContext)(childDriver.killApp("isolated-context")).catch(
+                () => {},
+              );
+            },
+          };
+        }).pipe(
+          Effect.mapError((e) => new DriverError({ message: `createIsolatedContext() failed: ${e}` })),
+        ),
 
       saveAuthState: (path) =>
         Effect.tryPromise({

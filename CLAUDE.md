@@ -45,3 +45,22 @@ Covers: flow authoring, selectors, CLI commands (`spana selectors`, `spana valid
   TypeScript 5 because it cannot load the repo's TypeScript 7.
 - The full suite needs Playwright Chromium. Without it 13 browser tests fail and the pre-push hook
   blocks; jarvis-linux has it.
+
+## Quality gates and the Effect LSP
+
+- **Effect LSP:** `@effect/language-service` is configured once in
+  `packages/config/tsconfig.base.json` with `diagnostics: false`; the oxlint Effect rules own
+  diagnostics. VS Code uses the tsgo settings in `.vscode/settings.json`.
+- **`bun run lint`:** type-aware oxlint through `effect-tsgo --tsrs-lint oxlint`, extending
+  `@effect/tsgo`'s strict preset plus the landmines config. Fix errors; do not add disables.
+- **`bun run lint:debt`:** the ratchet for rules that still have known hits. Baseline:
+  `.oxlint-debt-baseline.json`; a count may only go down. After lowering one, run
+  `bun scripts/lint-ratchet.ts --update`.
+- **`bun run knip`:** unused files, dependencies, binaries and catalog entries. The remaining
+  `exports`/`types` warnings are a triage backlog, not a pass.
+- **Anti-slop Effect rules:** vendored in `tools/oxlint/anti-slop/` (see its `UPSTREAM.md`),
+  enabled through the debt config.
+- **Lean verification:** `bun run lean:verify` checks the scheduler proofs and the attribute
+  parser oracle in `verification/lean/`. It is optional (skips without elan).
+
+These are development-time checks only: they do not touch Spana's runtime hot path.

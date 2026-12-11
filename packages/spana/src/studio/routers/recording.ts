@@ -54,7 +54,6 @@ export const recordingRouter = {
       }),
     )
     .handler(async ({ input }) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const action = store.addAction(input.sessionId, input.action as any);
       if (!action) throw new Error(`Session not found: ${input.sessionId}`);
       return { actionId: action.id };
@@ -135,7 +134,6 @@ export const recordingRouter = {
     .handler(async ({ input, context }) => {
       const agentSession = await getOrCreateSession(input.platform, context.config, input.deviceId);
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const sel = input.selector as any;
       const params = input.params ?? {};
 

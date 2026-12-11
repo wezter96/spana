@@ -13,6 +13,13 @@ export {
   type FlowDefinition,
 } from "./api/flow.js";
 export {
+  effectFlow,
+  effectify,
+  type EffectFlowContext,
+  type EffectFlowFn,
+  type Effectified,
+} from "./api/effect-flow.js";
+export {
   createPromiseApp,
   type PromiseApp,
   type PromiseAppOptions,

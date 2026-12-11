@@ -175,7 +175,7 @@ export function RunnerPage() {
   // Persist results to sessionStorage when run completes
   useEffect(() => {
     saveResults(liveResults, runCompleted);
-  }, [runCompleted, liveResults.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [runCompleted, liveResults.length]);
 
   const onRunStarted = useCallback(
     (newRunId: string) => {
@@ -205,7 +205,7 @@ export function RunnerPage() {
     if (flows.length > 0 && selectedFlows.size === 0) {
       setSelectedFlows(new Set(flows.map((f) => f.name)));
     }
-  }, [flows.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [flows.length]);
 
   const handleRun = useCallback(async () => {
     setSelectedResult(undefined);
