@@ -58,6 +58,7 @@ import {
   type ScrollUntilVisibleOptions,
   type UrlExpectation,
 } from "../smart/coordinator.js";
+import { waitForTruthy } from "../smart/wait-for-function.js";
 import { waitForElement, type WaitOptions } from "../smart/auto-wait.js";
 import { resolveElementAcrossChannels } from "../smart/channel-resolver.js";
 import { formatSelector } from "../smart/element-matcher.js";
@@ -415,7 +416,7 @@ export interface PromiseApp<T extends string = string, R extends string = string
     matcher: BrowserRouteMatcher | ((res: BrowserResponseInfo) => boolean),
     opts?: { timeout?: number },
   ): Promise<BrowserResponseInfo>;
-  /** Poll a predicate function in the page until it returns a truthy value. */
+  /** Poll until a truthy value: adaptive 25–100 ms by default, or an explicit fixed pollInterval. */
   waitForFunction<Result = unknown>(
     fn: ((...args: any[]) => Result | Promise<Result>) | string,
     arg?: unknown,
@@ -1567,13 +1568,17 @@ export function createPromiseApp<T extends string = string, R extends string = s
       captureScreenshot: true,
     });
 
-  const evalDriver = async <V>(
+  // The existing unchecked generic Promise API has one type boundary. Keep it at the raw
+  // evaluation edge; the native API returns unknown / decodes a Schema instead.
+  const evalEffect = <V>(
     script: ((...args: any[]) => unknown) | string,
     ...args: unknown[]
-  ): Promise<V> => {
-    const res = await run(driver.evaluate(script, ...args));
-    return res as V;
-  };
+  ): Effect.Effect<V, DriverError> =>
+    driver.evaluate(script, ...args).pipe(Effect.map((value) => value as V));
+  const evalDriver = <V>(
+    script: ((...args: any[]) => unknown) | string,
+    ...args: unknown[]
+  ): Promise<V> => run(evalEffect<V>(script, ...args));
 
   const appObj: PromiseApp<T, R> = {
     setGeolocation: (point) => runDeviceStep("setGeolocation", driver.setGeolocation, point),
@@ -1928,37 +1933,22 @@ export function createPromiseApp<T extends string = string, R extends string = s
       arg?: unknown,
       opts?: { timeout?: number; pollInterval?: number },
     ): Promise<Awaited<Result>> =>
-      runStep(`waitForFunction`, async (): Promise<Awaited<Result>> => {
-        const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5000;
-        const pollInterval = opts?.pollInterval ?? 100;
-        const deadline = Date.now() + timeout;
-        let lastTransientErr: unknown;
-        while (Date.now() < deadline) {
-          try {
-            const val =
-              arg === undefined
-                ? await evalDriver<Awaited<Result>>(fn)
-                : await evalDriver<Awaited<Result>>(fn, arg);
-            if (val) return val;
-            lastTransientErr = undefined;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            const isNavContextDestroyed =
-              /Execution context was destroyed|Cannot find context with specified id|Inspected target navigated or closed/i.test(
-                msg,
-              );
-            if (!isNavContextDestroyed) throw err;
-            lastTransientErr = err;
-          }
-          await new Promise((r) =>
-            setTimeout(r, Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
-          );
-        }
-        const detail = lastTransientErr instanceof Error ? ` (${lastTransientErr.message})` : "";
-        throw new DriverError({
-          message: `waitForFunction() timed out after ${timeout}ms${detail}`,
-        });
-      }),
+      runStep(
+        "waitForFunction",
+        async (): Promise<Awaited<Result>> =>
+          await run(
+            waitForTruthy(
+              () =>
+                arg === undefined
+                  ? evalEffect<Awaited<Result>>(fn)
+                  : evalEffect<Awaited<Result>>(fn, arg),
+              {
+                timeout: opts?.timeout ?? config.defaults?.timeout ?? 5000,
+                pollInterval: opts?.pollInterval,
+              },
+            ),
+          ),
+      ),
     waitForPopup: (triggerFn, opts) =>
       runStep("waitForPopup", () =>
         run(optionalMethod("waitForPopup", driver.waitForPopup)(triggerFn, opts)),

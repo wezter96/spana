@@ -2,7 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Schema, Scope, Tracer } from "effect";
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Schema,
+  Scope,
+  Tracer,
+} from "effect";
+import { TestClock } from "effect/testing";
+import { waitForTruthy } from "../smart/wait-for-function.js";
 import { resolveArtifactConfig } from "../core/artifacts.js";
 import { executeFlow, type EngineConfig } from "../core/engine.js";
 import { createStepRecorder } from "../core/step-recorder.js";
@@ -940,5 +953,178 @@ describe("flow runner timeout with Effect bodies", () => {
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("shared waitForFunction polling", () => {
+  test("adaptive fast probes use the Effect clock and rerun lazily", async () => {
+    const seen: number[] = [];
+    const value = await Effect.runPromise(
+      Effect.gen(function* () {
+        const waiting = waitForTruthy(
+          () =>
+            Effect.gen(function* () {
+              seen.push(yield* Clock.currentTimeMillis);
+              return seen.length === 4 ? "ready" : "";
+            }),
+          { timeout: 500 },
+        );
+        expect(seen).toHaveLength(0);
+        const fiber = yield* Effect.forkChild(waiting);
+        yield* TestClock.adjust(100);
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(value).toBe("ready");
+    expect(seen).toEqual([0, 25, 50, 75]);
+  });
+
+  test("adaptive long waits bound extra startup probes and do not accumulate evaluation drift", async () => {
+    const seen: number[] = [];
+    const value = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          waitForTruthy(
+            () =>
+              Effect.gen(function* () {
+                const now = yield* Clock.currentTimeMillis;
+                seen.push(now);
+                yield* Effect.sleep(5);
+                return now >= 750 ? "long-ready" : "";
+              }),
+            { timeout: 1000 },
+          ),
+        );
+        yield* TestClock.adjust(900);
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(value).toBe("long-ready");
+    expect(seen).toEqual([0, 25, 50, 75, 100, 200, 300, 400, 500, 600, 700, 800]);
+  });
+
+  test("an explicit fixed interval is unchanged and never overlaps async evaluations", async () => {
+    const seen: number[] = [];
+    const value = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          waitForTruthy(
+            () =>
+              Effect.gen(function* () {
+                seen.push(yield* Clock.currentTimeMillis);
+                yield* Effect.sleep(5);
+                return seen.length === 3 ? 42 : 0;
+              }),
+            { timeout: 500, pollInterval: 10 },
+          ),
+        );
+        yield* TestClock.adjust(100);
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(value).toBe(42);
+    expect(seen).toEqual([0, 15, 30]);
+  });
+
+  test("retries navigation failures and preserves timeout causes; other failures are immediate", async () => {
+    const navigation = new DriverError({ message: "Execution context was destroyed" });
+    const original = new DriverError({
+      message: "predicate exploded",
+      cause: new Error("original"),
+    });
+    const errors = await Effect.runPromise(
+      Effect.gen(function* () {
+        let calls = 0;
+        const transient = yield* Effect.forkChild(
+          Effect.flip(
+            waitForTruthy(
+              () => {
+                calls += 1;
+                return Effect.fail(navigation);
+              },
+              { timeout: 60 },
+            ),
+          ),
+        );
+        yield* TestClock.adjust(60);
+        const timedOut = yield* Fiber.join(transient);
+        const failure = yield* Effect.flip(waitForTruthy(() => Effect.fail(original)));
+        let attempts = 0;
+        const success = yield* Effect.forkChild(
+          waitForTruthy(() =>
+            ++attempts === 1 ? Effect.fail(navigation) : Effect.succeed("recovered"),
+          ),
+        );
+        yield* TestClock.adjust(25);
+        return { timedOut, failure, calls, value: yield* Fiber.join(success) };
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(errors.timedOut.cause).toBe(navigation);
+    expect(errors.timedOut.message).toContain("timed out after 60ms");
+    expect(errors.failure).toBe(original);
+    expect(errors.calls).toBe(3);
+    expect(errors.value).toBe("recovered");
+  });
+
+  test("bounds a hanging evaluation and interruption stops future probes", async () => {
+    let calls = 0;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const hang = yield* Effect.forkChild(
+          Effect.flip(waitForTruthy(() => Effect.never, { timeout: 50 })),
+        );
+        yield* TestClock.adjust(50);
+        expect((yield* Fiber.join(hang)).message).toContain("timed out after 50ms");
+        const started = yield* Deferred.make<void>();
+        const pending = yield* Effect.forkChild(
+          waitForTruthy(
+            () =>
+              Effect.gen(function* () {
+                calls += 1;
+                yield* Deferred.succeed(started, undefined);
+                return false;
+              }),
+            { timeout: 1000 },
+          ),
+        );
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(pending);
+        yield* TestClock.adjust(1000);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(calls).toBe(1);
+  });
+
+  test("invalid timings fail lazily, and zero timeout performs no evaluation", async () => {
+    let calls = 0;
+    const evaluate = () => Effect.sync(() => ++calls);
+    const errors = await Effect.runPromise(
+      Effect.all([
+        Effect.flip(waitForTruthy(evaluate, { timeout: 0 })),
+        Effect.flip(waitForTruthy(evaluate, { timeout: NaN })),
+        Effect.flip(waitForTruthy(evaluate, { pollInterval: 0 })),
+      ]),
+    );
+    expect(calls).toBe(0);
+    expect(errors.every((error) => error instanceof DriverError)).toBe(true);
+  });
+
+  test("Promise and native APIs share truthy-value, argument and report semantics", async () => {
+    const args: unknown[][] = [];
+    const { driver } = fakeDriver({
+      extra: {
+        evaluate: (_script, ...passed) =>
+          Effect.sync(() => {
+            args.push(passed);
+            return JSON.parse('{"ready":true}');
+          }),
+      },
+    });
+    const app = createPromiseApp(driver, "https://app.test", coordinator);
+    const a = await app.waitForFunction<{ ready: boolean }>("expression", { input: 1 });
+    const b = await run(Spana.waitForFunction("expression", { input: 1 }), driver);
+    expect(a).toEqual({ ready: true });
+    expect(b).toEqual(a);
+    expect(args).toEqual([[{ input: 1 }], [{ input: 1 }]]);
   });
 });

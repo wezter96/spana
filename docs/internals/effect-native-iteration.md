@@ -21,7 +21,7 @@ Fresh sandbox initially lacked Git, Chromium libraries and `ps`; installed via H
 - [x] Scoped sessions/contexts: cleanup on interruption, body/acquisition failures, custom service injection and bounded concurrency tests.
 - [x] Experimental entry export/build/type wiring and supported runner example (`docs/examples/effect-native.md`).
 - [x] Refresh Fetch patterns on partial unroute.
-- [ ] **ACTIVE:** Measure and improve waitForFunction polling, retaining explicit interval semantics and navigation retry behavior.
+- [x] Measure and improve waitForFunction polling, retaining explicit interval semantics and navigation retry behavior.
 - [ ] Schema-validated evaluation; Effect-capable network/dialog handlers where supported.
 - [ ] Reproducible semantic/overhead samples (microbenchmarks explicitly not whole-E2E results).
 - [ ] Full gates per landed iteration: focused tests, lint, lint:debt, knip (record warning backlog), workspace check-types, complete tests.
@@ -75,3 +75,11 @@ No product blocker identified. Platform/opt-in skips are not verified platforms.
 - Focused deterministic suite **5 pass** (3 new regressions): RegExp-to-string narrowing/dedup, handler identity/no-op, existing popup sessions, final disable and auth retention. Full suite **1,252 pass, 19 skip, 0 fail** (155.36 s); lint 0/0 (297 rules), debt 237/6, Knip zero, workspace types 8/8.
 - Actual before-source vs after-source microbenchmark: seven rotating-order rounds, 50 serial no-store fetches, 5 routed requests, semantic sum55 both. Pauses **50 → 5** every sample; median **130.03 → 100.63 ms** (**22.6% less time**, not whole-E2E). Reproduction and raw samples: `benchmarks/effect/README.md`.
 - Native iteration landed: [85a053a](https://github.com/wezter96/spana/commit/85a053abd932d823a22599489867ca48586a3230).
+
+## Iteration 4 — shared predicate waiter (validated, pending commit)
+
+`smart/wait-for-function.ts` is shared by Promise and native `waitForFunction`: Effect Clock monotonic timing, serial evaluations, fast 25 ms startup slots then aligned100ms cadence, explicit fixed interval preserved, finite timing validation, overall timeout includes hanging evaluation, navigation retry with preserved cause, other errors retained, no post-interruption host probes. Native path has no PromiseApp boundary; the Promise API retains its one existing unchecked generic evaluation boundary (no new unsafe assertion debt).
+
+Seven new deterministic regressions (Effect TestClock) cover timing policy, non-overlap, drift, explicit cadence, transient/nontransient errors, hanging predicate, interruption, zero/invalid timing, generic arguments and Promise/native semantic parity. Focused API suite **35 pass**. Complete suite **1,259 pass, 19 skip, 0 fail** (155.00 s); lint0/0, debt237/6, Knip0, workspace types8/8.
+
+Measured final-policy browser samples: 5/25 ms predicates **~103 → ~26.7 ms** (~74% less), 70ms **103.34 →76.68ms**, 250ms **306.88→302.11ms**,750ms **817.18→802.24ms**. Counts2→2,2→2,2→4,4→7,9→12 respectively; explicit100ms control remains near old behavior. Initial continuously-ramped design regressed the750ms case and was rejected; raw prototype/final samples and caveats retained under `benchmarks/effect`. Not whole-E2E results. Interception iteration landed [ef777aa](https://github.com/wezter96/spana/commit/ef777aacde1c4cffd88fed16db08e84bff17fb1f).

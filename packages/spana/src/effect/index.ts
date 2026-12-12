@@ -34,6 +34,7 @@ export {
   pressKey,
   takeScreenshot,
   tap,
+  waitForFunction,
   type LocateError,
   type Locator,
 } from "./operations.js";
@@ -55,3 +56,5 @@ export type { RawDriverService } from "../drivers/raw-driver.js";
 export type { CoordinatorConfig } from "../smart/coordinator.js";
 export type { ExtendedSelector, Selector } from "../schemas/selector.js";
 export type { WaitOptions } from "../smart/auto-wait.js";
+
+export type { FunctionWaitOptions } from "../smart/wait-for-function.js";

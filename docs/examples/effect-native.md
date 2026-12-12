@@ -56,6 +56,10 @@ export default Spana.flow(
   `isolatedContext` needs a web driver with isolated contexts (it fails with a `DriverError`
   naming the platform elsewhere). The surface is deliberately small: use the Promise API for
   everything else.
+- **Predicate waits.** `yield* Spana.waitForFunction("document.readyState === 'complete'")`
+  uses the same interruptible two-stage host polling as the Promise API (25 ms startup slots,
+  then 100 ms). Set a positive `pollInterval` to keep a fixed interval. The result is `unknown`;
+  decode it with a Schema. This does not make Promise-backed driver evaluation cancellable.
 - **Skipping.** `yield* Spana.skipFlow("reason")` reports the flow as skipped.
 
 ## With `@effect/vitest` (outside the flow runner)

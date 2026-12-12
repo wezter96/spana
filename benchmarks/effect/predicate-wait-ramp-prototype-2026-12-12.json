@@ -1,0 +1,1110 @@
+{
+  "kind": "predicate-detection microbenchmark, not whole-E2E",
+  "recordedAt": "2026-12-12T12:54:31.583Z",
+  "bun": "1.4.5",
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "HeadlessChrome/159.0.8154.6",
+    "revision": "@98a2592026af8d673b9fa83b626ac68bdf4ae78a",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+    "jsVersion": "15.9.128.1"
+  },
+  "baseline": "ef777aacde1c4cffd88fed16db08e84bff17fb1f",
+  "rounds": 7,
+  "delays": [
+    5,
+    25,
+    70,
+    250,
+    750
+  ],
+  "samples": [
+    {
+      "round": 0,
+      "name": "before-fixed100",
+      "delay": 5,
+      "elapsedMs": 106.98543799999999,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "after-adaptive",
+      "delay": 5,
+      "elapsedMs": 30.776178999999956,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "native-adaptive",
+      "delay": 5,
+      "elapsedMs": 30.05365900000004,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "after-fixed100",
+      "delay": 5,
+      "elapsedMs": 105.79157800000007,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "before-fixed100",
+      "delay": 25,
+      "elapsedMs": 103.80796699999996,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "after-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.194999999999936,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "native-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.443947999999978,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "after-fixed100",
+      "delay": 25,
+      "elapsedMs": 102.99516699999992,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "before-fixed100",
+      "delay": 70,
+      "elapsedMs": 107.55160599999988,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "after-adaptive",
+      "delay": 70,
+      "elapsedMs": 82.90882799999986,
+      "calls": 4
+    },
+    {
+      "round": 0,
+      "name": "native-adaptive",
+      "delay": 70,
+      "elapsedMs": 83.07963700000005,
+      "calls": 4
+    },
+    {
+      "round": 0,
+      "name": "after-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.99401699999999,
+      "calls": 2
+    },
+    {
+      "round": 0,
+      "name": "before-fixed100",
+      "delay": 250,
+      "elapsedMs": 306.56457,
+      "calls": 4
+    },
+    {
+      "round": 0,
+      "name": "after-adaptive",
+      "delay": 250,
+      "elapsedMs": 271.121533,
+      "calls": 9
+    },
+    {
+      "round": 0,
+      "name": "native-adaptive",
+      "delay": 250,
+      "elapsedMs": 281.8561460000001,
+      "calls": 9
+    },
+    {
+      "round": 0,
+      "name": "after-fixed100",
+      "delay": 250,
+      "elapsedMs": 309.257646,
+      "calls": 4
+    },
+    {
+      "round": 0,
+      "name": "before-fixed100",
+      "delay": 750,
+      "elapsedMs": 821.1521739999998,
+      "calls": 9
+    },
+    {
+      "round": 0,
+      "name": "after-adaptive",
+      "delay": 750,
+      "elapsedMs": 840.6673299999998,
+      "calls": 15
+    },
+    {
+      "round": 0,
+      "name": "native-adaptive",
+      "delay": 750,
+      "elapsedMs": 842.1174019999999,
+      "calls": 15
+    },
+    {
+      "round": 0,
+      "name": "after-fixed100",
+      "delay": 750,
+      "elapsedMs": 817.8833599999998,
+      "calls": 9
+    },
+    {
+      "round": 1,
+      "name": "after-adaptive",
+      "delay": 5,
+      "elapsedMs": 28.843418999999813,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "native-adaptive",
+      "delay": 5,
+      "elapsedMs": 29.00318900000002,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "after-fixed100",
+      "delay": 5,
+      "elapsedMs": 102.98716799999966,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "before-fixed100",
+      "delay": 5,
+      "elapsedMs": 104.58523799999966,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "after-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.155910000000404,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "native-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.098219000000427,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "after-fixed100",
+      "delay": 25,
+      "elapsedMs": 102.36789799999951,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "before-fixed100",
+      "delay": 25,
+      "elapsedMs": 103.51180699999986,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "after-adaptive",
+      "delay": 70,
+      "elapsedMs": 80.40203800000018,
+      "calls": 4
+    },
+    {
+      "round": 1,
+      "name": "native-adaptive",
+      "delay": 70,
+      "elapsedMs": 82.23760799999945,
+      "calls": 4
+    },
+    {
+      "round": 1,
+      "name": "after-fixed100",
+      "delay": 70,
+      "elapsedMs": 102.93270799999937,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "before-fixed100",
+      "delay": 70,
+      "elapsedMs": 102.9792980000002,
+      "calls": 2
+    },
+    {
+      "round": 1,
+      "name": "after-adaptive",
+      "delay": 250,
+      "elapsedMs": 271.9420339999997,
+      "calls": 9
+    },
+    {
+      "round": 1,
+      "name": "native-adaptive",
+      "delay": 250,
+      "elapsedMs": 279.82263299999977,
+      "calls": 9
+    },
+    {
+      "round": 1,
+      "name": "after-fixed100",
+      "delay": 250,
+      "elapsedMs": 308.4756430000007,
+      "calls": 4
+    },
+    {
+      "round": 1,
+      "name": "before-fixed100",
+      "delay": 250,
+      "elapsedMs": 306.7499830000006,
+      "calls": 4
+    },
+    {
+      "round": 1,
+      "name": "after-adaptive",
+      "delay": 750,
+      "elapsedMs": 754.8678119999995,
+      "calls": 14
+    },
+    {
+      "round": 1,
+      "name": "native-adaptive",
+      "delay": 750,
+      "elapsedMs": 847.6269009999996,
+      "calls": 15
+    },
+    {
+      "round": 1,
+      "name": "after-fixed100",
+      "delay": 750,
+      "elapsedMs": 820.2809619999989,
+      "calls": 9
+    },
+    {
+      "round": 1,
+      "name": "before-fixed100",
+      "delay": 750,
+      "elapsedMs": 821.6507110000002,
+      "calls": 9
+    },
+    {
+      "round": 2,
+      "name": "native-adaptive",
+      "delay": 5,
+      "elapsedMs": 29.131609000000026,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "after-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.0820470000017,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "before-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.4206180000001,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "after-adaptive",
+      "delay": 5,
+      "elapsedMs": 28.166708999999173,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "native-adaptive",
+      "delay": 25,
+      "elapsedMs": 29.151459000000614,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "after-fixed100",
+      "delay": 25,
+      "elapsedMs": 103.72993799999858,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "before-fixed100",
+      "delay": 25,
+      "elapsedMs": 103.60030700000061,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "after-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.140018999998574,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "native-adaptive",
+      "delay": 70,
+      "elapsedMs": 82.03164800000013,
+      "calls": 4
+    },
+    {
+      "round": 2,
+      "name": "after-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.18216799999936,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "before-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.14120700000058,
+      "calls": 2
+    },
+    {
+      "round": 2,
+      "name": "after-adaptive",
+      "delay": 70,
+      "elapsedMs": 85.67043800000101,
+      "calls": 4
+    },
+    {
+      "round": 2,
+      "name": "native-adaptive",
+      "delay": 250,
+      "elapsedMs": 278.5212940000001,
+      "calls": 9
+    },
+    {
+      "round": 2,
+      "name": "after-fixed100",
+      "delay": 250,
+      "elapsedMs": 308.15170299999954,
+      "calls": 4
+    },
+    {
+      "round": 2,
+      "name": "before-fixed100",
+      "delay": 250,
+      "elapsedMs": 306.23533300000054,
+      "calls": 4
+    },
+    {
+      "round": 2,
+      "name": "after-adaptive",
+      "delay": 250,
+      "elapsedMs": 276.19968300000073,
+      "calls": 9
+    },
+    {
+      "round": 2,
+      "name": "native-adaptive",
+      "delay": 750,
+      "elapsedMs": 845.6111380000002,
+      "calls": 15
+    },
+    {
+      "round": 2,
+      "name": "after-fixed100",
+      "delay": 750,
+      "elapsedMs": 820.8682740000004,
+      "calls": 9
+    },
+    {
+      "round": 2,
+      "name": "before-fixed100",
+      "delay": 750,
+      "elapsedMs": 823.4725190000008,
+      "calls": 9
+    },
+    {
+      "round": 2,
+      "name": "after-adaptive",
+      "delay": 750,
+      "elapsedMs": 849.7616810000018,
+      "calls": 15
+    },
+    {
+      "round": 3,
+      "name": "after-fixed100",
+      "delay": 5,
+      "elapsedMs": 102.97474800000055,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "before-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.0559170000015,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "after-adaptive",
+      "delay": 5,
+      "elapsedMs": 29.11685000000216,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "native-adaptive",
+      "delay": 5,
+      "elapsedMs": 29.749799000001076,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "after-fixed100",
+      "delay": 25,
+      "elapsedMs": 104.00116799999887,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "before-fixed100",
+      "delay": 25,
+      "elapsedMs": 105.15095700000165,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "after-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.752990000000864,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "native-adaptive",
+      "delay": 25,
+      "elapsedMs": 29.968469000003097,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "after-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.00301799999943,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "before-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.0978679999971,
+      "calls": 2
+    },
+    {
+      "round": 3,
+      "name": "after-adaptive",
+      "delay": 70,
+      "elapsedMs": 84.74825799999962,
+      "calls": 4
+    },
+    {
+      "round": 3,
+      "name": "native-adaptive",
+      "delay": 70,
+      "elapsedMs": 82.88045799999963,
+      "calls": 4
+    },
+    {
+      "round": 3,
+      "name": "after-fixed100",
+      "delay": 250,
+      "elapsedMs": 306.2670829999988,
+      "calls": 4
+    },
+    {
+      "round": 3,
+      "name": "before-fixed100",
+      "delay": 250,
+      "elapsedMs": 309.69266300000163,
+      "calls": 4
+    },
+    {
+      "round": 3,
+      "name": "after-adaptive",
+      "delay": 250,
+      "elapsedMs": 277.69430400000056,
+      "calls": 9
+    },
+    {
+      "round": 3,
+      "name": "native-adaptive",
+      "delay": 250,
+      "elapsedMs": 276.3866330000019,
+      "calls": 9
+    },
+    {
+      "round": 3,
+      "name": "after-fixed100",
+      "delay": 750,
+      "elapsedMs": 824.4912900000018,
+      "calls": 9
+    },
+    {
+      "round": 3,
+      "name": "before-fixed100",
+      "delay": 750,
+      "elapsedMs": 818.0530660000004,
+      "calls": 9
+    },
+    {
+      "round": 3,
+      "name": "after-adaptive",
+      "delay": 750,
+      "elapsedMs": 839.6390799999972,
+      "calls": 15
+    },
+    {
+      "round": 3,
+      "name": "native-adaptive",
+      "delay": 750,
+      "elapsedMs": 847.6428149999992,
+      "calls": 15
+    },
+    {
+      "round": 4,
+      "name": "before-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.50467600000047,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "after-adaptive",
+      "delay": 5,
+      "elapsedMs": 27.846119000001636,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "native-adaptive",
+      "delay": 5,
+      "elapsedMs": 27.93916899999749,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "after-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.70811700000195,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "before-fixed100",
+      "delay": 25,
+      "elapsedMs": 103.72942599999806,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "after-adaptive",
+      "delay": 25,
+      "elapsedMs": 27.349528999999166,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "native-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.227378999999928,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "after-fixed100",
+      "delay": 25,
+      "elapsedMs": 102.74851699999999,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "before-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.02378699999826,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "after-adaptive",
+      "delay": 70,
+      "elapsedMs": 82.34928700000091,
+      "calls": 4
+    },
+    {
+      "round": 4,
+      "name": "native-adaptive",
+      "delay": 70,
+      "elapsedMs": 81.65826699999889,
+      "calls": 4
+    },
+    {
+      "round": 4,
+      "name": "after-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.2265980000011,
+      "calls": 2
+    },
+    {
+      "round": 4,
+      "name": "before-fixed100",
+      "delay": 250,
+      "elapsedMs": 309.04540599999746,
+      "calls": 4
+    },
+    {
+      "round": 4,
+      "name": "after-adaptive",
+      "delay": 250,
+      "elapsedMs": 277.48197699999946,
+      "calls": 9
+    },
+    {
+      "round": 4,
+      "name": "native-adaptive",
+      "delay": 250,
+      "elapsedMs": 278.88910699999906,
+      "calls": 9
+    },
+    {
+      "round": 4,
+      "name": "after-fixed100",
+      "delay": 250,
+      "elapsedMs": 310.34302200000093,
+      "calls": 4
+    },
+    {
+      "round": 4,
+      "name": "before-fixed100",
+      "delay": 750,
+      "elapsedMs": 815.262031000002,
+      "calls": 9
+    },
+    {
+      "round": 4,
+      "name": "after-adaptive",
+      "delay": 750,
+      "elapsedMs": 845.3818920000012,
+      "calls": 15
+    },
+    {
+      "round": 4,
+      "name": "native-adaptive",
+      "delay": 750,
+      "elapsedMs": 840.1060500000021,
+      "calls": 15
+    },
+    {
+      "round": 4,
+      "name": "after-fixed100",
+      "delay": 750,
+      "elapsedMs": 820.2207920000001,
+      "calls": 9
+    },
+    {
+      "round": 5,
+      "name": "after-adaptive",
+      "delay": 5,
+      "elapsedMs": 29.769979000000603,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "native-adaptive",
+      "delay": 5,
+      "elapsedMs": 28.10424899999998,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "after-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.96687799999927,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "before-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.2755279999983,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "after-adaptive",
+      "delay": 25,
+      "elapsedMs": 27.80895899999814,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "native-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.36196999999811,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "after-fixed100",
+      "delay": 25,
+      "elapsedMs": 103.16336799999772,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "before-fixed100",
+      "delay": 25,
+      "elapsedMs": 102.8659770000013,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "after-adaptive",
+      "delay": 70,
+      "elapsedMs": 85.9509369999978,
+      "calls": 4
+    },
+    {
+      "round": 5,
+      "name": "native-adaptive",
+      "delay": 70,
+      "elapsedMs": 82.68226800000048,
+      "calls": 4
+    },
+    {
+      "round": 5,
+      "name": "after-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.19493599999987,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "before-fixed100",
+      "delay": 70,
+      "elapsedMs": 102.69464600000356,
+      "calls": 2
+    },
+    {
+      "round": 5,
+      "name": "after-adaptive",
+      "delay": 250,
+      "elapsedMs": 267.1742610000001,
+      "calls": 9
+    },
+    {
+      "round": 5,
+      "name": "native-adaptive",
+      "delay": 250,
+      "elapsedMs": 275.23539099999834,
+      "calls": 9
+    },
+    {
+      "round": 5,
+      "name": "after-fixed100",
+      "delay": 250,
+      "elapsedMs": 309.06304199999795,
+      "calls": 4
+    },
+    {
+      "round": 5,
+      "name": "before-fixed100",
+      "delay": 250,
+      "elapsedMs": 305.98759300000165,
+      "calls": 4
+    },
+    {
+      "round": 5,
+      "name": "after-adaptive",
+      "delay": 750,
+      "elapsedMs": 841.3321259999975,
+      "calls": 15
+    },
+    {
+      "round": 5,
+      "name": "native-adaptive",
+      "delay": 750,
+      "elapsedMs": 847.4022229999973,
+      "calls": 15
+    },
+    {
+      "round": 5,
+      "name": "after-fixed100",
+      "delay": 750,
+      "elapsedMs": 814.5504359999977,
+      "calls": 9
+    },
+    {
+      "round": 5,
+      "name": "before-fixed100",
+      "delay": 750,
+      "elapsedMs": 813.969208999999,
+      "calls": 9
+    },
+    {
+      "round": 6,
+      "name": "native-adaptive",
+      "delay": 5,
+      "elapsedMs": 28.716669999994338,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "after-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.32998799999768,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "before-fixed100",
+      "delay": 5,
+      "elapsedMs": 103.28841800000373,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "after-adaptive",
+      "delay": 5,
+      "elapsedMs": 28.239848999997776,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "native-adaptive",
+      "delay": 25,
+      "elapsedMs": 28.110828999997466,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "after-fixed100",
+      "delay": 25,
+      "elapsedMs": 103.79894800000329,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "before-fixed100",
+      "delay": 25,
+      "elapsedMs": 102.284547999996,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "after-adaptive",
+      "delay": 25,
+      "elapsedMs": 27.7287490000017,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "native-adaptive",
+      "delay": 70,
+      "elapsedMs": 82.29953800000658,
+      "calls": 4
+    },
+    {
+      "round": 6,
+      "name": "after-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.52101799999946,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "before-fixed100",
+      "delay": 70,
+      "elapsedMs": 103.26069699999789,
+      "calls": 2
+    },
+    {
+      "round": 6,
+      "name": "after-adaptive",
+      "delay": 70,
+      "elapsedMs": 81.88925899999595,
+      "calls": 4
+    },
+    {
+      "round": 6,
+      "name": "native-adaptive",
+      "delay": 250,
+      "elapsedMs": 276.64460300000064,
+      "calls": 9
+    },
+    {
+      "round": 6,
+      "name": "after-fixed100",
+      "delay": 250,
+      "elapsedMs": 307.58755299999757,
+      "calls": 4
+    },
+    {
+      "round": 6,
+      "name": "before-fixed100",
+      "delay": 250,
+      "elapsedMs": 307.4426820000008,
+      "calls": 4
+    },
+    {
+      "round": 6,
+      "name": "after-adaptive",
+      "delay": 250,
+      "elapsedMs": 276.26891199999955,
+      "calls": 9
+    },
+    {
+      "round": 6,
+      "name": "native-adaptive",
+      "delay": 750,
+      "elapsedMs": 843.8904019999973,
+      "calls": 15
+    },
+    {
+      "round": 6,
+      "name": "after-fixed100",
+      "delay": 750,
+      "elapsedMs": 819.4262630000012,
+      "calls": 9
+    },
+    {
+      "round": 6,
+      "name": "before-fixed100",
+      "delay": 750,
+      "elapsedMs": 820.2539039999974,
+      "calls": 9
+    },
+    {
+      "round": 6,
+      "name": "after-adaptive",
+      "delay": 750,
+      "elapsedMs": 770.6460079999961,
+      "calls": 14
+    }
+  ],
+  "medians": [
+    {
+      "delay": 5,
+      "paths": {
+        "before-fixed100": {
+          "ms": 103.4206180000001,
+          "calls": 2
+        },
+        "after-adaptive": {
+          "ms": 28.843418999999813,
+          "calls": 2
+        },
+        "native-adaptive": {
+          "ms": 29.00318900000002,
+          "calls": 2
+        },
+        "after-fixed100": {
+          "ms": 103.32998799999768,
+          "calls": 2
+        }
+      }
+    },
+    {
+      "delay": 25,
+      "paths": {
+        "before-fixed100": {
+          "ms": 103.60030700000061,
+          "calls": 2
+        },
+        "after-adaptive": {
+          "ms": 28.140018999998574,
+          "calls": 2
+        },
+        "native-adaptive": {
+          "ms": 28.36196999999811,
+          "calls": 2
+        },
+        "after-fixed100": {
+          "ms": 103.16336799999772,
+          "calls": 2
+        }
+      }
+    },
+    {
+      "delay": 70,
+      "paths": {
+        "before-fixed100": {
+          "ms": 103.0978679999971,
+          "calls": 2
+        },
+        "after-adaptive": {
+          "ms": 82.90882799999986,
+          "calls": 4
+        },
+        "native-adaptive": {
+          "ms": 82.29953800000658,
+          "calls": 4
+        },
+        "after-fixed100": {
+          "ms": 103.19493599999987,
+          "calls": 2
+        }
+      }
+    },
+    {
+      "delay": 250,
+      "paths": {
+        "before-fixed100": {
+          "ms": 306.7499830000006,
+          "calls": 4
+        },
+        "after-adaptive": {
+          "ms": 276.19968300000073,
+          "calls": 9
+        },
+        "native-adaptive": {
+          "ms": 278.5212940000001,
+          "calls": 9
+        },
+        "after-fixed100": {
+          "ms": 308.4756430000007,
+          "calls": 4
+        }
+      }
+    },
+    {
+      "delay": 750,
+      "paths": {
+        "before-fixed100": {
+          "ms": 820.2539039999974,
+          "calls": 9
+        },
+        "after-adaptive": {
+          "ms": 840.6673299999998,
+          "calls": 15
+        },
+        "native-adaptive": {
+          "ms": 845.6111380000002,
+          "calls": 15
+        },
+        "after-fixed100": {
+          "ms": 820.2207920000001,
+          "calls": 9
+        }
+      }
+    }
+  ]
+}

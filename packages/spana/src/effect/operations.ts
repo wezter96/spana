@@ -8,6 +8,7 @@ import {
   type WaitTimeoutError,
 } from "../errors.js";
 import type { ExtendedSelector } from "../schemas/selector.js";
+import { waitForTruthy, type FunctionWaitOptions } from "../smart/wait-for-function.js";
 import type { WaitOptions } from "../smart/auto-wait.js";
 import { AppSession, type AppSessionShape } from "./session.js";
 
@@ -152,6 +153,22 @@ export const evaluate = (
   ...args: unknown[]
 ): Effect.Effect<unknown, DriverError, AppSession> =>
   operation(formatEvaluateCommand(script), (s) => s.driver.evaluate(script, ...args));
+
+/** Wait for a truthy page value using the shared interruptible adaptive waiter. */
+export const waitForFunction = (
+  script: ((...args: any[]) => unknown) | string,
+  arg?: unknown,
+  options: FunctionWaitOptions = {},
+): Effect.Effect<unknown, DriverError, AppSession> =>
+  operation("waitForFunction", (s) =>
+    waitForTruthy(
+      () => (arg === undefined ? s.driver.evaluate(script) : s.driver.evaluate(script, arg)),
+      {
+        timeout: options.timeout ?? s.coordinatorConfig.defaults?.timeout ?? 5000,
+        pollInterval: options.pollInterval,
+      },
+    ),
+  );
 
 /** Evaluate a script and decode its result with `schema` (fails with `Schema.SchemaError`). */
 export const evaluateSchema = <S extends Schema.Top>(
