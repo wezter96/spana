@@ -65,7 +65,11 @@ export interface AppSessionOptions {
   /** Operations allowed to run at once against this session: a positive integer, default 1. */
   readonly maxConcurrentActions?: number;
   readonly onActiveDriver?: (driver: RawDriverService) => void;
-  /** How long closing a scoped session may take before it is abandoned (logged). Default 5000. */
+  /**
+   * How long closing a scoped session may take before it is abandoned (logged): a positive finite
+   * number of milliseconds, default 5000. Abandoning stops waiting; a Promise-backed close that
+   * is already running is not cancelled.
+   */
   readonly releaseTimeoutMs?: number;
 }
 
@@ -78,13 +82,22 @@ export function validateMaxConcurrentActions(value: number | undefined): number 
   return permits;
 }
 
+const RELEASE_TIMEOUT_MS = 5_000;
+
+/** Validate a release timeout: a positive finite number (programmer error otherwise). */
+function validateReleaseTimeoutMs(value: number | undefined): number {
+  const ms = value ?? RELEASE_TIMEOUT_MS;
+  if (!Number.isFinite(ms) || ms <= 0) {
+    throw new RangeError(`releaseTimeoutMs must be a positive finite number, got ${String(value)}`);
+  }
+  return ms;
+}
+
 /** A driver plus how to close it, for scoped acquisition. */
 export interface DriverResource {
   readonly driver: RawDriverService;
   readonly close: Effect.Effect<void, DriverError>;
 }
-
-const RELEASE_TIMEOUT_MS = 5_000;
 
 function build(
   driver: RawDriverService,
@@ -124,7 +137,8 @@ export function makeAppSession(
  * Acquire a driver for the current scope and wrap it in a session. Once `acquire` succeeds, the
  * driver is closed when the scope closes (success, failure, interruption, or a later setup step
  * failing); `acquire` itself runs uninterruptibly, so an interruption cannot strand a driver it
- * returns. `acquire` must clean up after its own partial failures: a driver it half-creates
+ * returns. The flip side: an interruption (a flow timeout, say) waits for a hanging `acquire` to
+ * finish; bound slow acquisitions inside `acquire` itself. `acquire` must clean up after its own partial failures: a driver it half-creates
  * before failing is not known here. Closing is interruptible, bounded by `releaseTimeoutMs` and
  * logged on failure, never replacing the scope's own result. After release the session rejects
  * further operations, including ones already queued for a permit.
@@ -134,13 +148,16 @@ export function scopedAppSession<E, R>(
   options: AppSessionOptions,
 ): Effect.Effect<AppSessionShape, E, R | Scope.Scope> {
   return Effect.gen(function* () {
+    const releaseTimeoutMs = yield* Effect.sync(() =>
+      validateReleaseTimeoutMs(options.releaseTimeoutMs),
+    );
     const state = { open: true };
     const resource = yield* Effect.acquireRelease(acquire, (res) =>
       Effect.suspend(() => {
         state.open = false;
         // Finalizers run uninterruptibly; the close must be interruptible for the timeout to bite.
         return Effect.interruptible(res.close).pipe(
-          Effect.timeout(options.releaseTimeoutMs ?? RELEASE_TIMEOUT_MS),
+          Effect.timeout(releaseTimeoutMs),
           Effect.catchCause((cause) =>
             Effect.logWarning("spana-test/effect: closing a session failed", cause),
           ),

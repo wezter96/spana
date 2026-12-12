@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, ManagedRuntime, type Scope } from "effect";
+import { Context, Deferred, Effect, Layer, ManagedRuntime, type Scope } from "effect";
 import { getNativeFlowRuntime, markInterruptibleFlow } from "../api/native-runtime.js";
 import {
   flow as defineFlow,
@@ -7,6 +7,7 @@ import {
   type FlowDefinition,
 } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
+import { HandlerFailures, type HandlerError } from "./handler-context.js";
 import { driverSessionLayer, validateMaxConcurrentActions, type AppSession } from "./session.js";
 
 /** Metadata of the running flow. */
@@ -29,6 +30,23 @@ export const skipFlow = (reason?: string): Effect.Effect<never> =>
   Effect.die(new FlowSkippedError(reason)).pipe(Effect.withSpan("Spana.skipFlow"));
 
 /**
+ * Run a flow body in its own scope, failing it with the first failure of a scoped route or dialog
+ * handler registered inside it (the body is then interrupted and its finalizers run).
+ */
+function withHandlerFailures<E, R>(
+  body: Effect.Effect<unknown, E, R>,
+): Effect.Effect<void, E | HandlerError, Exclude<R, Scope.Scope>> {
+  return Effect.gen(function* () {
+    const failures = yield* Deferred.make<never, HandlerError>();
+    return yield* Effect.scoped(
+      Effect.raceFirst(Effect.asVoid(body), Deferred.await(failures)).pipe(
+        Effect.provideService(HandlerFailures, failures),
+      ),
+    );
+  });
+}
+
+/**
  * Flow configuration. Custom services are injected the Effect way, inside the body:
  * `body.pipe(Effect.provide(MyServiceLayer))`; such layers may themselves require `AppSession`.
  */
@@ -41,6 +59,8 @@ export interface NativeFlowConfig<R extends string = string> extends FlowConfig<
  * Define a flow whose body is an Effect program over native operations. The runner provides
  * `AppSession` (the flow's driver, coordinator and report recorder), `FlowInfo` and a `Scope`
  * that closes when the body ends; a runner timeout interrupts the body, running its finalizers.
+ * A failing scoped `route`/`onDialog` handler fails the flow with its `RouteHandlerError` /
+ * `DialogHandlerError`.
  */
 export function flow<E>(
   name: string,
@@ -91,7 +111,7 @@ export function flow<E>(
     // The flow is the composition root: one runtime per flow, disposed when the body ends.
     const flowRuntime = ManagedRuntime.make(services);
     try {
-      await flowRuntime.runPromise(Effect.asVoid(Effect.scoped(body)), { signal: ctx.signal });
+      await flowRuntime.runPromise(withHandlerFailures(body), { signal: ctx.signal });
     } finally {
       await flowRuntime.dispose();
     }
