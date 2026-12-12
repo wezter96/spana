@@ -49,6 +49,79 @@ export interface CanaryResult {
   clients: ClientResult[];
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parseCanaryResult(raw: unknown): CanaryResult | undefined {
+  if (!isRecord(raw)) return undefined;
+  const tarball = raw["tarball"];
+  if (
+    raw["schema"] !== 1 ||
+    raw["package"] !== "spana-test" ||
+    typeof raw["version"] !== "string" ||
+    typeof raw["gitSha"] !== "string" ||
+    typeof raw["sourceDigest"] !== "string" ||
+    typeof raw["cleanTree"] !== "boolean" ||
+    !isRecord(tarball) ||
+    typeof tarball["file"] !== "string" ||
+    typeof tarball["sha512"] !== "string" ||
+    typeof raw["host"] !== "string" ||
+    typeof raw["startedAt"] !== "string" ||
+    typeof raw["finishedAt"] !== "string" ||
+    typeof raw["durationMs"] !== "number" ||
+    (raw["status"] !== "pass" && raw["status"] !== "fail") ||
+    !Array.isArray(raw["clients"])
+  ) {
+    return undefined;
+  }
+  const clients: ClientResult[] = [];
+  for (const item of raw["clients"]) {
+    if (
+      !isRecord(item) ||
+      typeof item["name"] !== "string" ||
+      typeof item["repo"] !== "string" ||
+      typeof item["ref"] !== "string" ||
+      typeof item["sha"] !== "string" ||
+      (item["status"] !== "pass" && item["status"] !== "fail") ||
+      (item["exitCode"] !== null && typeof item["exitCode"] !== "number") ||
+      typeof item["timedOut"] !== "boolean" ||
+      typeof item["durationMs"] !== "number" ||
+      typeof item["summary"] !== "string" ||
+      !Array.isArray(item["covers"])
+    ) {
+      return undefined;
+    }
+    clients.push({
+      name: item["name"],
+      repo: item["repo"],
+      ref: item["ref"],
+      sha: item["sha"],
+      status: item["status"],
+      exitCode: item["exitCode"],
+      timedOut: item["timedOut"],
+      durationMs: item["durationMs"],
+      summary: item["summary"],
+      covers: item["covers"].filter((c): c is string => typeof c === "string"),
+    });
+  }
+  return {
+    schema: 1,
+    package: "spana-test",
+    version: raw["version"],
+    gitSha: raw["gitSha"],
+    sourceDigest: raw["sourceDigest"],
+    cleanTree: raw["cleanTree"],
+    tarball: { file: tarball["file"], sha512: tarball["sha512"] },
+    host: raw["host"],
+    startedAt: raw["startedAt"],
+    finishedAt: raw["finishedAt"],
+    durationMs: raw["durationMs"],
+    status: raw["status"],
+    clients,
+  };
+}
+
 export function git(args: string[], cwd = repoRoot): string {
   const res = spawnSync("git", args, { cwd, encoding: "utf8" });
   if (res.status !== 0) {
@@ -94,7 +167,11 @@ export function packageVersion(rev?: string): string {
   const raw = rev
     ? git(["show", `${rev}:packages/spana/package.json`])
     : readFileSync(join(repoRoot, "packages/spana/package.json"), "utf8");
-  return (JSON.parse(raw) as { version: string }).version;
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed) || typeof parsed["version"] !== "string") {
+    throw new Error("packages/spana/package.json is missing a string version");
+  }
+  return parsed["version"];
 }
 
 export function resultFile(version: string): string {
@@ -159,9 +236,13 @@ export async function verifyCanary(
   }
   let result: CanaryResult | undefined;
   try {
-    result = JSON.parse(readFileSync(file, "utf8")) as CanaryResult;
+    result = parseCanaryResult(JSON.parse(readFileSync(file, "utf8")));
   } catch (e) {
     problems.push(`result is not JSON: ${String(e)}`);
+    return { ok: false, problems };
+  }
+  if (!result) {
+    problems.push("result JSON does not match CanaryResult schema");
     return { ok: false, problems };
   }
   if (result.version !== version)

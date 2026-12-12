@@ -2,7 +2,15 @@ import { addStepTiming, timedPhase } from "../core/step-timing.js";
 import { Duration, Effect, Predicate, Result } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
-import type { ExtendedSelector, Platform, Selector, TapMode } from "../schemas/selector.js";
+import type {
+  ExtendedSelector,
+  ObjectSelector,
+  Platform,
+  RelativeSelector,
+  Selector,
+  SelectorModifiers,
+  TapMode,
+} from "../schemas/selector.js";
 import { isSystemUISelector } from "../schemas/selector.js";
 import {
   buildDomActionabilityDiagScript,
@@ -11,6 +19,7 @@ import {
   buildDomFocusScript,
   buildDomSelectEditableContentsScript,
   buildDomSelectOptionScript,
+  type DomChannel,
   type DomWaitForMatchOptions,
   type SelectOptionInput,
 } from "../channels/dom-channel.js";
@@ -98,34 +107,105 @@ export async function loadCachedAxeSource(): Promise<string> {
   return cachedAxeSource;
 }
 
-/** Recursively mark object/role/composite selectors with `includeHidden: true` when requested. */
-function withIncludeHiddenSelector<S extends ExtendedSelector>(selector: S): S {
-  if (typeof selector !== "object" || selector === null) return selector;
-  const obj = selector as Record<string, unknown>;
-  const next: Record<string, unknown> = { ...obj };
-  if ("role" in next) next["includeHidden"] = true;
-  if ("includeHidden" in next || "role" in next) next["includeHidden"] = true;
-  if (next["within"] && typeof next["within"] === "object") {
-    next["within"] = withIncludeHiddenSelector(next["within"] as ExtendedSelector);
+function toAccessibilitySeverity(
+  impact: string | null | undefined,
+): AccessibilityViolation["severity"] {
+  switch (impact) {
+    case "critical":
+    case "serious":
+    case "moderate":
+    case "minor":
+      return impact;
+    default:
+      return "minor";
   }
-  if (next["target"] && typeof next["target"] === "object") {
-    next["target"] = withIncludeHiddenSelector(next["target"] as ExtendedSelector);
+}
+
+function toPlatform(value: string): Platform {
+  switch (value) {
+    case "android":
+    case "ios":
+    case "harmonyos":
+    case "web":
+    case "electron":
+    case "electrobun":
+      return value;
+    default:
+      return "web";
   }
-  if (next["has"] && typeof next["has"] === "object") {
-    next["has"] = withIncludeHiddenSelector(next["has"] as ExtendedSelector);
+}
+
+function hasEvaluateFast(
+  channel: DomChannel,
+): channel is DomChannel & { evaluateFast: <U>(script: string) => Promise<U> } {
+  return "evaluateFast" in channel && typeof channel.evaluateFast === "function";
+}
+
+function withIncludeHiddenObjectSelector(selector: ObjectSelector): ObjectSelector {
+  if ("point" in selector) return selector;
+  const modifiers: SelectorModifiers = {
+    ...(selector.within !== undefined
+      ? { within: withIncludeHiddenSelector(selector.within) }
+      : {}),
+    ...(selector.frame !== undefined ? { frame: withIncludeHiddenSelector(selector.frame) } : {}),
+    ...(selector.has !== undefined ? { has: withIncludeHiddenSelector(selector.has) } : {}),
+    ...(selector.hasNot !== undefined
+      ? { hasNot: withIncludeHiddenSelector(selector.hasNot) }
+      : {}),
+  };
+  if ("anyOf" in selector) {
+    return Object.assign(
+      {},
+      selector,
+      modifiers,
+      { anyOf: selector.anyOf.map((s) => withIncludeHiddenSelector(s)) },
+      { includeHidden: true },
+    );
   }
-  if (next["hasNot"] && typeof next["hasNot"] === "object") {
-    next["hasNot"] = withIncludeHiddenSelector(next["hasNot"] as ExtendedSelector);
-  }
-  if (Array.isArray(next["or"])) {
-    next["or"] = (next["or"] as ExtendedSelector[]).map((s) => withIncludeHiddenSelector(s));
-  }
-  if (Array.isArray(next["and"])) {
-    next["and"] = (next["and"] as ExtendedSelector[]).map((s) => withIncludeHiddenSelector(s));
+  if ("allOf" in selector) {
+    return Object.assign(
+      {},
+      selector,
+      modifiers,
+      { allOf: selector.allOf.map((s) => withIncludeHiddenSelector(s)) },
+      { includeHidden: true },
+    );
   }
   // Always set top-level includeHidden so slicing/query paths skip hidden pruning
-  next["includeHidden"] = true;
-  return next as S;
+  return Object.assign({}, selector, modifiers, { includeHidden: true });
+}
+
+/** Recursively mark object/role/composite selectors with `includeHidden: true` when requested. */
+function withIncludeHiddenSelector(selector: Selector): Selector;
+function withIncludeHiddenSelector(selector: ExtendedSelector): ExtendedSelector;
+function withIncludeHiddenSelector(selector: ExtendedSelector): ExtendedSelector {
+  if (typeof selector === "string") return selector;
+  if (isRelativeSelectorLike(selector)) {
+    return Object.assign(
+      {},
+      selector,
+      {
+        selector: withIncludeHiddenSelector(selector.selector),
+        ...(selector.below !== undefined
+          ? { below: withIncludeHiddenSelector(selector.below) }
+          : {}),
+        ...(selector.above !== undefined
+          ? { above: withIncludeHiddenSelector(selector.above) }
+          : {}),
+        ...(selector.leftOf !== undefined
+          ? { leftOf: withIncludeHiddenSelector(selector.leftOf) }
+          : {}),
+        ...(selector.rightOf !== undefined
+          ? { rightOf: withIncludeHiddenSelector(selector.rightOf) }
+          : {}),
+        ...(selector.childOf !== undefined
+          ? { childOf: withIncludeHiddenSelector(selector.childOf) }
+          : {}),
+      },
+      { includeHidden: true },
+    );
+  }
+  return withIncludeHiddenObjectSelector(selector);
 }
 let warnedObscuraAxe = false;
 /** Reset the one-time obscura axe warning flag (for tests). */
@@ -178,9 +258,10 @@ export interface CoordinatorConfig {
   webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura";
 }
 
-function isRelativeSelectorLike(selector: ExtendedSelector): boolean {
+function isRelativeSelectorLike(selector: ExtendedSelector): selector is RelativeSelector {
   if (typeof selector !== "object" || selector === null) return false;
   return (
+    "selector" in selector ||
     "below" in selector ||
     "above" in selector ||
     "leftOf" in selector ||
@@ -286,7 +367,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         domChannel?.isConnected()
       ) {
         const matches = yield* Effect.tryPromise({
-          try: () => domChannel.query(selector as Selector),
+          try: () => domChannel.query(selector),
           catch: (err) =>
             isNonRetryableDomError(err)
               ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
@@ -342,7 +423,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       }
       if (!isSystemUISelector(selector) && domChannel?.isConnected()) {
         const matches = yield* Effect.tryPromise({
-          try: () => domChannel.query(selector as Selector),
+          try: () => domChannel.query(selector),
           catch: (err) =>
             isNonRetryableDomError(err)
               ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
@@ -358,7 +439,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         }
       }
       const root = parse(yield* driver.dumpHierarchy());
-      return findElements(root, selector as Selector)
+      return findElements(root, selector)
         .filter((el) => el.visible !== false)
         .map((el) => el.bounds);
     });
@@ -437,7 +518,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const remaining = Math.max(10, deadline - Date.now());
           const reactive = yield* Effect.tryPromise({
             try: () =>
-              domChannel.waitForMatch!(selector as Selector, {
+              domChannel.waitForMatch!(selector, {
                 ...domMatchSpec,
                 ...(negate ? { negate: true } : {}),
                 timeoutMs: remaining,
@@ -519,7 +600,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           domChannel?.isConnected()
         ) {
           const domMatches = yield* Effect.tryPromise({
-            try: () => domChannel.query(selector as Selector),
+            try: () => domChannel.query(selector),
             catch: (err) =>
               isNonRetryableDomError(err)
                 ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
@@ -720,7 +801,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         const axeResult = rawResult;
         return (axeResult?.violations ?? []).map((v) => ({
           ruleId: v.id,
-          severity: (v.impact ?? "minor") as AccessibilityViolation["severity"],
+          severity: toAccessibilitySeverity(v.impact),
           description: v.description,
           helpUrl: v.helpUrl,
           wcagCriteria: v.tags.filter((t) => t.startsWith("wcag")),
@@ -887,7 +968,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             domChannel?.isConnected()
           ) {
             const matches = yield* Effect.tryPromise({
-              try: () => domChannel.query(effectiveSelector as Selector),
+              try: () => domChannel.query(effectiveSelector),
               catch: (err) =>
                 isNonRetryableDomError(err)
                   ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
@@ -917,7 +998,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             );
             return resolved ? 1 : 0;
           }
-          const matched = findElements(root, effectiveSelector as Selector);
+          const matched = findElements(root, effectiveSelector);
           return visibleOnly ? matched.filter((el) => el.visible !== false).length : matched.length;
         }),
 
@@ -934,7 +1015,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           ) {
             const timeout = opts.timeout ?? defaults?.timeout ?? 5000;
             const pollInterval = opts.pollInterval ?? defaults?.pollInterval ?? 100;
-            const effectiveSelector = withIncludeHiddenSelector(selector) as Selector;
+            const effectiveSelector = withIncludeHiddenSelector(selector);
             const domCh = driver.domChannel;
             if (domCh.waitForSelector) {
               const reactiveMatches = yield* Effect.tryPromise({
@@ -1001,9 +1082,9 @@ export function createCoordinator<T extends string = string, R extends string = 
             !isRelativeSelectorLike(selector) &&
             domChannel?.isConnected()
           ) {
-            const effectiveSelector = (
-              opts?.includeHidden ? withIncludeHiddenSelector(selector) : selector
-            ) as Selector;
+            const effectiveSelector = opts?.includeHidden
+              ? withIncludeHiddenSelector(selector)
+              : selector;
             const includeHiddenInWait = opts?.includeHidden !== false;
             if (domChannel.waitForSelector) {
               const reactiveMatches = yield* Effect.tryPromise({
@@ -1183,7 +1264,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const remaining = Math.max(50, deadline - Date.now());
               const reactive = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForMatch!(selector as Selector, {
+                  domChannel.waitForMatch!(selector, {
                     kind: "attached",
                     ...(negate ? { negate: true } : {}),
                     timeoutMs: remaining,
@@ -1217,7 +1298,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               domChannel?.isConnected()
             ) {
               const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(selector as Selector),
+                try: () => domChannel.query(selector),
                 catch: (err) =>
                   isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
@@ -1234,7 +1315,9 @@ export function createCoordinator<T extends string = string, R extends string = 
             } else {
               const raw = yield* driver.dumpHierarchy();
               const root = parse(raw);
-              attached = findElements(root, selector as Selector).length > 0;
+              attached =
+                findElements(root, isRelativeSelectorLike(selector) ? selector.selector : selector)
+                  .length > 0;
             }
             lastActual = attached ? "attached" : "detached";
             if (negate ? !attached : attached) return undefined;
@@ -1322,7 +1405,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           selector,
           opts,
           (el) => {
-            const raw = (el as unknown as Record<string, unknown>)[propertyName];
+            const raw: unknown = Reflect.get(el, propertyName);
             const matched = JSON.stringify(raw) === JSON.stringify(expectedValue);
             return {
               matched,
@@ -1387,7 +1470,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             !isRelativeSelectorLike(effectiveSelector) &&
             domChannel?.isConnected()
           ) {
-            const domSelector = effectiveSelector as Selector;
+            const domSelector = effectiveSelector;
             const includeHiddenInWait = opts?.includeHidden !== false;
             if (domChannel.waitForSelector) {
               const reactiveMatches = yield* Effect.tryPromise({
@@ -2027,7 +2110,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const remaining = Math.max(50, deadline - Date.now());
               const reactive = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForMatch!(selector as Selector, {
+                  domChannel.waitForMatch!(selector, {
                     kind: "count",
                     expectedCount,
                     ...(visibleOnly ? { visibleOnly: true } : {}),
@@ -2063,7 +2146,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               domChannel?.isConnected()
             ) {
               const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(selector as Selector),
+                try: () => domChannel.query(selector),
                 catch: (err) =>
                   isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
@@ -2091,7 +2174,10 @@ export function createCoordinator<T extends string = string, R extends string = 
 
             const raw = yield* driver.dumpHierarchy();
             const root = parse(raw);
-            const matched = findElements(root, selector as Selector);
+            const matched = findElements(
+              root,
+              isRelativeSelectorLike(selector) ? selector.selector : selector,
+            );
             const count = visibleOnly
               ? matched.filter((el) => el.visible !== false).length
               : matched.length;
@@ -2249,7 +2335,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             opts,
             (el) => {
               const focusable = isFocusable(el, {
-                platform: platform as import("../schemas/selector.js").Platform,
+                platform: toPlatform(platform),
               });
               return { matched: focusable, actual: focusable ? "focusable" : "not focusable" };
             },
@@ -2280,11 +2366,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             (el) => {
               const actual =
                 el.role ??
-                normalizeRole(
-                  platform as import("../schemas/selector.js").Platform,
-                  el.elementType ?? "",
-                  el.attributes ?? {},
-                );
+                normalizeRole(toPlatform(platform), el.elementType ?? "", el.attributes ?? {});
               return { matched: actual === expectedRole, actual };
             },
             (actual, timeout) => ({
@@ -2450,10 +2532,11 @@ export function createCoordinator<T extends string = string, R extends string = 
           options?.allowDomTap &&
           resolved.channel === "dom" &&
           effectiveTapMode === "dom" &&
+          !isRelativeSelectorLike(selector) &&
           driver.domChannel
         ) {
           const tapped = yield* Effect.tryPromise({
-            try: () => driver.domChannel!.tapDom(selector as Selector),
+            try: () => driver.domChannel!.tapDom(selector),
             catch: (e) => new DriverError({ message: `DOM tap failed: ${formatUnknownError(e)}` }),
           });
           if (tapped) {
@@ -2495,9 +2578,8 @@ export function createCoordinator<T extends string = string, R extends string = 
             });
           }
         } else if (guardActive) {
-          const isRel = isRelativeSelectorLike(selector);
-          const armScript = !isRel
-            ? buildDomArmTapGuardBySelectorScript(selector as Selector)
+          const armScript = !isRelativeSelectorLike(selector)
+            ? buildDomArmTapGuardBySelectorScript(selector)
             : `((tx, ty, expectedId, expectedTag, expectedText) => {
                   try {
                     const hit = document.elementFromPoint(tx, ty);
@@ -2576,9 +2658,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           yield* timedPhase("dispatch", performPointer(x, y, resolved));
 
           if (armed) {
-            const fastEval = (
-              driver.domChannel as { evaluateFast?: <T>(script: string) => Promise<T> }
-            ).evaluateFast;
+            const domCh = driver.domChannel!;
             const checkScript = `(() => {
                     const m = Boolean(window.__spanaTapMissed);
                     if (window.__spanaTapGuardCleanup) window.__spanaTapGuardCleanup();
@@ -2587,9 +2667,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                   })()`;
             const missed = yield* Effect.tryPromise({
               try: () =>
-                fastEval
-                  ? fastEval.call(driver.domChannel, checkScript)
-                  : driver.domChannel!.evaluate<boolean>(checkScript),
+                hasEvaluateFast(domCh)
+                  ? domCh.evaluateFast<boolean>(checkScript)
+                  : domCh.evaluate<boolean>(checkScript),
               catch: () => false,
             }).pipe(Effect.orElseSucceed(() => false));
 
@@ -2759,7 +2839,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const fillAttempt = yield* Effect.result(
             Effect.tryPromise({
               try: () =>
-                domChannel.fillDom!(selector as Selector, text, {
+                domChannel.fillDom!(selector, text, {
                   timeoutMs: timeout,
                   ...(verifyDelayMs !== undefined ? { verifyDelayMs } : {}),
                 }),
@@ -2776,10 +2856,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           // Playwright: focus, select the contents, insertText — no pointer action, so an editor
           // under a popover is filled too.
           const editable = yield* Effect.tryPromise({
-            try: () =>
-              domChannel.evaluate<string>(
-                buildDomSelectEditableContentsScript(selector as Selector),
-              ),
+            try: () => domChannel.evaluate<string>(buildDomSelectEditableContentsScript(selector)),
             catch: () => null,
           }).pipe(Effect.orElseSucceed(() => null));
           if (editable === "selected") {
@@ -2827,7 +2904,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 visible?: boolean;
                 enabled?: boolean;
                 obstructedBy?: string;
-              }>(buildDomActionabilityDiagScript(selector as Selector)),
+              }>(buildDomActionabilityDiagScript(selector)),
             catch: () => null,
           }).pipe(Effect.orElseSucceed(() => null));
 
@@ -2956,7 +3033,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
           const deadline = Date.now() + timeout;
           const script = `(() => {
-            const el = ${buildDomFindElementScript(selector as Selector)};
+            const el = ${buildDomFindElementScript(selector)};
             if (el && typeof el.blur === "function") { el.blur(); return true; }
             return false;
           })()`;
@@ -2983,7 +3060,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         );
         if (!isRelativeSelectorLike(selector) && !isSystemUISelector(selector)) {
           const script = `(() => {
-            const el = ${buildDomFindElementScript(selector as Selector)};
+            const el = ${buildDomFindElementScript(selector)};
             if (el && typeof el.blur === "function") { el.blur(); return true; }
             if (document.activeElement && typeof document.activeElement.blur === "function") {
               document.activeElement.blur();
@@ -3016,7 +3093,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             message: "selectOption() requires a DOM selector targeting a <select> element",
           });
         }
-        const script = buildDomSelectOptionScript(selector as Selector, option);
+        const script = buildDomSelectOptionScript(selector, option);
         const effectiveTimeout = opts?.timeout ?? defaults?.timeout ?? 10_000;
         const deadline = Date.now() + effectiveTimeout;
         let res: { ok: boolean; selected?: string[]; error?: string } | undefined;
@@ -3062,14 +3139,12 @@ export function createCoordinator<T extends string = string, R extends string = 
           const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
           const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
           const deadline = Date.now() + timeout;
-          const script = buildDomFocusScript(selector as Selector);
+          const script = buildDomFocusScript(selector);
           const channel = driver.domChannel;
           while (true) {
             const ok = yield* Effect.tryPromise({
               try: () =>
-                channel.focusDom
-                  ? channel.focusDom(selector as Selector)
-                  : channel.evaluate<boolean>(script),
+                channel.focusDom ? channel.focusDom(selector) : channel.evaluate<boolean>(script),
               catch: () => false,
             }).pipe(Effect.orElseSucceed(() => false));
             if (ok) {
@@ -3101,7 +3176,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           cache,
         );
         if (!isRelativeSelectorLike(selector) && !isSystemUISelector(selector)) {
-          const script = buildDomFocusScript(selector as Selector);
+          const script = buildDomFocusScript(selector);
           const ok = yield* driver
             .evaluate<boolean>(script)
             .pipe(Effect.orElseSucceed(() => false));
@@ -3201,11 +3276,13 @@ export function createCoordinator<T extends string = string, R extends string = 
         let scrollCount = 0;
 
         const domChannel = driver.domChannel;
-        const isWebDom =
+        const webDomSelector: Selector | undefined =
           (config.platform === "web" || !config.platform) &&
           !isSystemUISelector(selector) &&
           !isRelativeSelectorLike(selector) &&
-          Boolean(domChannel?.isConnected());
+          domChannel?.isConnected()
+            ? selector
+            : undefined;
 
         const isRectInViewport = (m: {
           rect: { x: number; y: number; width: number; height: number };
@@ -3228,9 +3305,9 @@ export function createCoordinator<T extends string = string, R extends string = 
 
         const probeVisibleInViewport = (): Effect.Effect<boolean, DriverError> =>
           Effect.gen(function* () {
-            if (isWebDom && domChannel) {
+            if (webDomSelector !== undefined && domChannel) {
               const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(selector as Selector),
+                try: () => domChannel.query(webDomSelector),
                 catch: (err) =>
                   isNonRetryableDomError(err)
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
@@ -3247,7 +3324,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 if (visibleMatches.some(isRectInViewport)) return true;
                 if (domChannel.scrollIntoView) {
                   const scrolled = yield* Effect.tryPromise({
-                    try: () => domChannel.scrollIntoView!(selector as Selector),
+                    try: () => domChannel.scrollIntoView!(webDomSelector),
                     catch: () => null,
                   }).pipe(Effect.orElseSucceed(() => null));
                   if (scrolled && scrolled.visible && isRectInViewport(scrolled)) {

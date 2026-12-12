@@ -70,10 +70,11 @@ describe("element matcher laws", () => {
   test("a text match ignores case and repeated whitespace", () => {
     fc.assert(
       fc.property(fc.stringMatching(/^[a-z]{1,6}( [a-z]{1,6}){0,2}$/), (t) => {
-        const el = {
+        const el: Element = {
           text: t.toUpperCase().replaceAll(" ", "   "),
+          bounds: { x: 0, y: 0, width: 100, height: 24 },
           children: [],
-        } as unknown as Element;
+        };
         expect(matchesSelector(el, { text: t })).toBe(true);
       }),
     );

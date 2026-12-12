@@ -37,7 +37,9 @@ import {
   defaultSigningKey,
   dirtyPaths,
   git,
+  isRecord,
   packageVersion,
+  parseCanaryResult,
   repoRoot,
   resultFile,
   resultsDir,
@@ -107,7 +109,13 @@ async function main(): Promise<number> {
     encoding: "utf8",
   });
   if (packOut.status !== 0) throw new Error(`npm pack failed: ${packOut.stderr}`);
-  const packed = (JSON.parse(packOut.stdout) as Array<{ filename: string }>)[0]!.filename;
+  const packJson: unknown = JSON.parse(packOut.stdout);
+  const firstPack = Array.isArray(packJson) ? packJson[0] : undefined;
+  const packed =
+    isRecord(firstPack) && typeof firstPack["filename"] === "string"
+      ? firstPack["filename"]
+      : undefined;
+  if (!packed) throw new Error(`npm pack output missing filename: ${packOut.stdout}`);
   const tarball = join(runDir, packed);
   const sha512 = createHash("sha512").update(readFileSync(tarball)).digest("base64");
   const extracted = join(runDir, "candidate");
@@ -116,11 +124,14 @@ async function main(): Promise<number> {
   if (untar.status !== 0) throw new Error(`tar failed: ${untar.stderr?.toString("utf8") ?? ""}`);
   // A package manager marks the `bin` targets executable on install (the tarball has them 0644);
   // our copy has to do the same, or `node_modules/.bin/spana` fails with exit 126.
-  const manifest = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8")) as {
-    bin?: string | Record<string, string>;
-  };
+  const rawManifest: unknown = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8"));
+  const rawBin = isRecord(rawManifest) ? rawManifest["bin"] : undefined;
   const bins =
-    typeof manifest.bin === "string" ? [manifest.bin] : Object.values(manifest.bin ?? {});
+    typeof rawBin === "string"
+      ? [rawBin]
+      : isRecord(rawBin)
+        ? Object.values(rawBin).filter((v): v is string => typeof v === "string")
+        : [];
   for (const bin of bins) chmodSync(join(extracted, bin), 0o755);
   // Lets each client prove at run time that it resolved this build.
   writeFileSync(join(extracted, "canary.json"), JSON.stringify({ runId, gitSha, digest }));
@@ -187,8 +198,8 @@ async function main(): Promise<number> {
     );
   } else if (status !== "pass" && existsSync(target)) {
     // A pass for these exact sources no longer stands once a run of them failed.
-    const prior = JSON.parse(readFileSync(target, "utf8")) as CanaryResult;
-    if (prior.sourceDigest === digest) {
+    const prior = parseCanaryResult(JSON.parse(readFileSync(target, "utf8")));
+    if (prior?.sourceDigest === digest) {
       rmSync(target, { force: true });
       rmSync(`${target}.sig`, { force: true });
       log(`removed the earlier pass for these sources (${resultsDir}/v${version}.json)`);
@@ -316,8 +327,10 @@ function assertResolvesCandidate(worktree: string, consumer: string, runId: stri
     ],
     { cwd, encoding: "utf8" },
   );
-  const marker = res.status === 0 ? (JSON.parse(res.stdout) as { runId?: string }) : {};
-  if (marker.runId !== runId) {
+  const rawMarker: unknown = res.status === 0 ? JSON.parse(res.stdout) : {};
+  const markerRunId =
+    isRecord(rawMarker) && typeof rawMarker["runId"] === "string" ? rawMarker["runId"] : undefined;
+  if (markerRunId !== runId) {
     throw new Error(
       `${consumer} does not resolve the candidate spana-test: ${res.stderr || res.stdout}`,
     );
@@ -382,7 +395,12 @@ function freePort(): Promise<number> {
     const srv = createServer();
     srv.once("error", reject);
     srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address() as { port: number };
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") {
+        srv.close(() => reject(new Error("Expected TCP AddressInfo")));
+        return;
+      }
+      const { port } = addr;
       srv.close(() => resolve(port));
     });
   });

@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { unlinkSync } from "node:fs";
 import { resolve } from "node:path";
+import { isRecord } from "../../core/type-guards.js";
 import { publicProcedure } from "../procedures.js";
 import {
   discoverFlows,
@@ -122,17 +124,39 @@ async function discoverAndLoad(flowDir: string): Promise<FlowDefinition[]> {
       timeout: 15_000,
       cwd: dir,
     }).trim();
-    const metadata = JSON.parse(json) as Array<{
-      name: string;
-      tags: string[];
-      platforms: string[];
-    }>;
+    const parsed: unknown = JSON.parse(json);
+    const toPlatform = (value: unknown): Platform | null => {
+      switch (value) {
+        case "web":
+        case "ios":
+        case "android":
+        case "electron":
+        case "electrobun":
+        case "harmonyos":
+          return value;
+        default:
+          return null;
+      }
+    };
+    const flows: FlowDefinition[] = [];
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!isRecord(item) || typeof item["name"] !== "string") continue;
+        const tags = Array.isArray(item["tags"])
+          ? item["tags"].filter((t): t is string => typeof t === "string")
+          : [];
+        const platforms = Array.isArray(item["platforms"])
+          ? item["platforms"].map(toPlatform).filter((p): p is Platform => p !== null)
+          : [];
+        flows.push({
+          name: item["name"],
+          fn: async () => {},
+          config: { tags, platforms },
+        });
+      }
+    }
     // Return as minimal FlowDefinitions (metadata only — enough for listing)
-    return metadata.map((m) => ({
-      name: m.name,
-      fn: async () => {},
-      config: { tags: m.tags, platforms: m.platforms as Platform[] },
-    }));
+    return flows;
   } catch {
     // Fallback: try direct import (works under Bun runtime)
     const flowPaths = await discoverFlows(dir);
@@ -345,7 +369,6 @@ export const testsRouter = {
             // Clean up temp config
             if (tmpConfig) {
               try {
-                const { unlinkSync } = require("node:fs") as typeof import("node:fs");
                 unlinkSync(tmpConfig);
               } catch {}
             }

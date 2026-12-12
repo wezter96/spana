@@ -55,18 +55,58 @@ if (exitCode !== 0 && exitCode !== 1) {
   process.exit(exitCode);
 }
 
-const parsed = JSON.parse(output) as { diagnostics?: Diagnostic[] };
-const byRule = countDiagnostics(parsed.diagnostics ?? []);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseDiagnostics(raw: unknown): Diagnostic[] {
+  if (!isRecord(raw) || !Array.isArray(raw["diagnostics"])) return [];
+  const out: Diagnostic[] = [];
+  for (const item of raw["diagnostics"]) {
+    if (!isRecord(item)) continue;
+    const labels: Array<{ span?: { line?: number; column?: number } }> = [];
+    if (Array.isArray(item["labels"])) {
+      for (const lbl of item["labels"]) {
+        if (!isRecord(lbl)) continue;
+        const span = isRecord(lbl["span"])
+          ? {
+              line: typeof lbl["span"]["line"] === "number" ? lbl["span"]["line"] : undefined,
+              column: typeof lbl["span"]["column"] === "number" ? lbl["span"]["column"] : undefined,
+            }
+          : undefined;
+        labels.push({ span });
+      }
+    }
+    out.push({
+      code: typeof item["code"] === "string" ? item["code"] : undefined,
+      filename: typeof item["filename"] === "string" ? item["filename"] : undefined,
+      labels,
+    });
+  }
+  return out;
+}
+
+const rawOutput: unknown = JSON.parse(output);
+const allDiagnostics = parseDiagnostics(rawOutput);
+const byRule = countDiagnostics(allDiagnostics);
 const counts = new Map([...byRule].map(([rule, diagnostics]) => [rule, diagnostics.length]));
 
 if (update) {
   const sorted = Object.fromEntries([...counts].toSorted(([a], [b]) => a.localeCompare(b)));
   writeFileSync(baselinePath, `${JSON.stringify(sorted, null, 2)}\n`);
-  console.log(`lint-ratchet: baseline updated (${counts.size} rules, ${parsed.diagnostics?.length ?? 0} hits)`);
+  console.log(
+    `lint-ratchet: baseline updated (${counts.size} rules, ${allDiagnostics.length} hits)`,
+  );
   process.exit(0);
 }
 
-const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as Record<string, number>;
+const rawBaseline: unknown = JSON.parse(readFileSync(baselinePath, "utf8"));
+const baseline: Record<string, number> = {};
+if (isRecord(rawBaseline)) {
+  for (const [k, v] of Object.entries(rawBaseline)) {
+    if (typeof v === "number") baseline[k] = v;
+  }
+}
 let regressions = 0;
 const improvements: string[] = [];
 
@@ -75,7 +115,8 @@ for (const [rule, diagnostics] of byRule) {
   if (diagnostics.length > allowed) {
     regressions += 1;
     console.error(`lint-ratchet: ${rule}: ${diagnostics.length} hits, baseline ${allowed}`);
-    for (const diagnostic of diagnostics.slice(0, 3)) console.error(`  ${formatLocation(diagnostic)}`);
+    for (const diagnostic of diagnostics.slice(0, 3))
+      console.error(`  ${formatLocation(diagnostic)}`);
   } else if (diagnostics.length < allowed) {
     improvements.push(`${rule}: ${allowed} -> ${diagnostics.length}`);
   }
@@ -86,7 +127,9 @@ for (const [rule, allowed] of Object.entries(baseline)) {
 
 for (const improvement of improvements) console.log(`lint-ratchet: improved ${improvement}`);
 if (regressions > 0) {
-  console.error(`lint-ratchet: ${regressions} rule(s) above baseline; fix them or justify a baseline update`);
+  console.error(
+    `lint-ratchet: ${regressions} rule(s) above baseline; fix them or justify a baseline update`,
+  );
   process.exit(1);
 }
-console.log(`lint-ratchet: ok (${parsed.diagnostics?.length ?? 0} known hits across ${counts.size} rules)`);
+console.log(`lint-ratchet: ok (${allDiagnostics.length} known hits across ${counts.size} rules)`);
