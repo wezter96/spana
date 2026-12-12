@@ -12,12 +12,12 @@ head:
   - tag: meta
     attrs:
       name: twitter:description
-      content: "The fastest AI-native E2E framework. Write one TypeScript test and run it across Web, iOS, Android, Electron, Electrobun, and WASM."
-description: The fastest AI-native E2E framework. Write one TypeScript test and run it across Web, iOS, Android, Electron, Electrobun, and WASM.
+      content: "The fastest AI-native, Effect-native E2E framework. Write one TypeScript test and run it across Web, iOS, Android, Electron, Electrobun, and WASM."
+description: The fastest AI-native, Effect-native E2E framework. Write one TypeScript test and run it across Web, iOS, Android, Electron, Electrobun, and WASM.
 template: splash
 hero:
   title: One test. Every screen.
-  tagline: One TypeScript E2E flow across Web, iOS, Android, Electron and Electrobun — driven by you or your coding agent.
+  tagline: One TypeScript E2E flow across Web, iOS, Android, Electron and Electrobun, built on Effect — driven by you or your coding agent.
   image:
     file: ../../assets/spana-scout.jpg
     alt: Spana scout mascot looking at web, mobile and desktop screens through a telescope
@@ -147,6 +147,14 @@ export default flow("user can log in", async ({ app, expect }) => {
       <p>
         Lean on-device Android agent, direct macOS Simulator HID (~38 ms taps), and Linux iOS
         Simulators via <code>agent-sim</code> — zero Appium server required.
+      </p>
+    </div>
+    <div class="spana-benefit">
+      <h3>Effect-native core</h3>
+      <p>
+        Driver operations are <code>Effect</code>s, resources are <code>Scope</code>-managed and
+        events are <code>Stream</code>s. Write flows with <code>effectFlow()</code> or plain
+        promises. Built on <a href="https://effect.website/">Effect</a>.
       </p>
     </div>
     <div class="spana-benefit">

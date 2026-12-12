@@ -11,7 +11,7 @@
 
 ## Introduction
 
-**spana** (`spana-test`) is a web-first, TypeScript-native end-to-end testing framework across **Web, Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun** — one `{ testID }` selector model, zero Appium required locally.
+**spana** (`spana-test`) is a web-first, TypeScript-native end-to-end testing framework built on [Effect](https://effect.website/) across **Web, Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun** — one `{ testID }` selector model, zero Appium required locally.
 
 ## Why spana
 
@@ -27,6 +27,7 @@ Spana bridges both worlds with a **Dual-Channel Web-First Engine**:
 
 ## Key principles
 
+- **Effect-native core.** Driver operations are `Effect`s with typed `DriverError`s, resources are acquired and released in `Scope`s, event sources are `Stream`s, and the Studio backend runs on `ManagedRuntime` + `Layer`.
 - **Pure TypeScript (plus optional Gherkin / BDD).** Full autocomplete, imports, composable lazy fixtures (`createFlowWithFixtures`), and named setups (`defineSetup`). Works with both Bun and Node.js 20+.
 - **Zero-setup fast path, opt-in superpowers.** Works with zero app modification out of the box, and supports an opt-in `spana-bridge` WebSocket package for instant storage injection, fast reset, network mocking, and lazy idle detection across hybrid mobile and desktop shells.
 - **Agent-native from day one.** Ships a model-free stdio MCP server (`spana mcp`), a Verified Replay Cache for agentic steps (`.spana/cache/`), pluggable CI Filters (`filters` + `--changed-since`, including an optional LLM decision judge), and versioned `--json` envelopes on agent-facing commands.
@@ -1089,7 +1090,7 @@ A worker that never gets a flow does not run it. Use it for per-worker data, key
 (`--processes` equal to `--workers`), since workers in one process share `process.env`. Otherwise
 use `ctx.workerIndex`, and pass it on to tools you start from a flow.
 
-`beforeEach` and `afterEach` receive `app` and `platform`, plus `result` in `afterEach`. `beforeAll` and `afterAll` run outside any flow, so they receive `platform` (and `summary` in `afterAll`) but no `app`. `beforeEach` runs before the flow's automatic launch.
+`beforeEach` and `afterEach` receive `app`, `expect`, `platform`, `workerIndex`, and `parallelIndex`. `beforeEach` also receives `skip` (`ctx.skip("reason")`, or `ctx.skip(condition, "reason")`). `afterEach` also receives `result` (`name`, `status`, and `error.message`). `beforeAll` and `afterAll` receive `platform`, `workerIndex`, and `parallelIndex`, and `app` when a driver is up; `afterAll` also receives `summary.results`. `beforeEach` runs before the flow's automatic launch.
 
 ### Error handling
 
@@ -2165,6 +2166,26 @@ export default flow(
   },
 );
 ```
+
+## Effect-native flows
+
+`effectFlow()` takes the same arguments as `flow()` but the body returns an `Effect`. Every async `app` method is `yield*`-able and fails with `DriverError`; `expect` keeps its promise API.
+
+```ts
+import { effectFlow } from "spana-test";
+import { Effect } from "effect";
+
+export default effectFlow("user can log in", (ctx) =>
+  Effect.gen(function* () {
+    yield* ctx.app.tap({ testID: "email-input" });
+    yield* ctx.app.inputText("user@example.com");
+    yield* ctx.app.tap({ testID: "login-button" });
+    yield* Effect.promise(() => ctx.expect({ testID: "home-screen" }).toBeVisible());
+  }),
+);
+```
+
+Use it when you want Effect combinators (`Effect.all`, `Effect.timeout`, `Effect.retry`) around app actions.
 
 ## FlowContext
 
@@ -5302,6 +5323,8 @@ graph TD
 ---
 
 ## Drivers
+
+Drivers are Effect services: every operation returns `Effect<A, DriverError>`, and runtime resources are acquired and released through `Scope`s. Event sources exposed to flows are consumed as `Stream`s.
 
 All platform interaction in spana flows through the `RawDriverService` interface. Platform-specific drivers implement this interface as thin clients (HTTP for UiAutomator2 / WebDriverAgent / Appium, CDP or Playwright for browsers and desktop webviews). The core methods carry no selection logic, no auto-wait, no retry — just raw platform calls.
 
