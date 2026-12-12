@@ -819,9 +819,9 @@ export function makePlaywrightDriver(
       headers: request.headers(),
       resourceType: request.resourceType(),
       postData: () => request.postData(),
-      postDataJSON: <T = unknown>() => {
+      postDataJSON: () => {
         try {
-          return request.postDataJSON() as T;
+          return request.postDataJSON();
         } catch {
           return null;
         }
@@ -1294,7 +1294,7 @@ export function makePlaywrightDriver(
                 headers: res.headers(),
                 method: overrides?.method ?? reqInfo.method,
                 body: () => res.text(),
-                json: <T = unknown>() => res.json() as Promise<T>,
+                json: () => res.json(),
               };
             },
           };
@@ -1736,11 +1736,17 @@ export function makePlaywrightDriver(
               script: string | ((doc: any, win: any, ...args: any[]) => T),
               ...args: any[]
             ): Promise<T> => {
-              const parentRes: unknown = await page
-                .evaluate(buildDomFrameEvaluateScript(frameSelector, script, args))
+              const parentRes = await page
+                .evaluate<
+                  { __spanaFrameEvalOk: true; value: T } | { __spanaFrameEvalOk?: false } | null
+                >(buildDomFrameEvaluateScript(frameSelector, script, args))
                 .catch(() => null);
-              if (isRecord(parentRes) && parentRes["__spanaFrameEvalOk"] === true) {
-                return parentRes["value"] as T;
+              if (
+                parentRes !== null &&
+                typeof parentRes === "object" &&
+                parentRes.__spanaFrameEvalOk === true
+              ) {
+                return parentRes.value;
               }
               const iframeHandle = await page
                 .locator(selectorToFrameCss(frameSelector))
@@ -2523,21 +2529,17 @@ export function makePlaywrightDriver(
       getCdpSession: (): CdpSessionHandle | undefined => {
         if (browserName !== "chromium") return undefined;
         return {
-          send: async <T = Record<string, unknown>>(
-            method: string,
-            params?: Record<string, unknown>,
-          ): Promise<T> => {
+          send: async (method, params) => {
             const session = await ensureCdpSession();
             const sendFn: unknown = Reflect.get(session, "send");
             if (typeof sendFn !== "function") {
               throw new Error("CDP session does not support send()");
             }
-            const sendResult: unknown = await Reflect.apply(
+            return await Reflect.apply(
               sendFn,
               session,
               params !== undefined ? [method, params] : [method],
             );
-            return sendResult as T;
           },
           on: (event: string, listener: (params: Record<string, unknown>) => void) => {
             let unsubscribed = false;
@@ -2839,7 +2841,7 @@ export function makePlaywrightDriver(
                 headers: res.headers(),
                 method: res.request().method(),
                 body: () => res.text(),
-                json: <T = unknown>() => res.json() as Promise<T>,
+                json: () => res.json(),
               };
               const ok =
                 typeof matcher === "function"

@@ -42,8 +42,9 @@ function makeSnapshot(overrides: Partial<WebPerfSnapshot> = {}): WebPerfSnapshot
 
 describe("web-perf collector, analyzer & fix brief", () => {
   test("init script and snapshot expression are valid JavaScript", () => {
-    expect(() => new Function(WEB_PERF_INIT_SCRIPT)).not.toThrow();
-    expect(() => new Function(`return (${WEB_PERF_SNAPSHOT_EXPR});`)).not.toThrow();
+    const transpiler = new Bun.Transpiler({ loader: "js" });
+    expect(() => transpiler.transformSync(WEB_PERF_INIT_SCRIPT)).not.toThrow();
+    expect(() => transpiler.transformSync(`(${WEB_PERF_SNAPSHOT_EXPR});`)).not.toThrow();
     expect(WEB_PERF_INIT_SCRIPT).toContain("largest-contentful-paint");
     expect(WEB_PERF_INIT_SCRIPT).toContain("layout-shift");
     expect(WEB_PERF_INIT_SCRIPT).toContain("long-animation-frame");

@@ -163,13 +163,14 @@ describe("Electrobun target driver & engine flag verification", () => {
       isConnected: () => true,
       connect: async () => {},
       disconnect: async () => {},
-      evaluate: async <T = unknown>(script: string | ((...args: unknown[]) => T)): Promise<T> => {
-        const result: unknown =
-          typeof script === "string" && script.includes("innerWidth")
-            ? { width: 1024, height: 768 }
-            : "electrobun-ok";
-        return result as T;
-      },
+      evaluate: async (script) =>
+        JSON.parse(
+          JSON.stringify(
+            typeof script === "string" && script.includes("innerWidth")
+              ? { width: 1024, height: 768 }
+              : "electrobun-ok",
+          ),
+        ),
       query: async () => [],
       tapDom: async () => true,
       clearStorage: async () => {

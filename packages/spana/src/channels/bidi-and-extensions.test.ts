@@ -122,19 +122,19 @@ describe("WebDriver BiDi client & Browser Extensions / OAuth helpers", () => {
       expect(args.some((a) => a.startsWith("--load-extension="))).toBe(true);
       expect(args.some((a) => a.startsWith("--disable-extensions-except="))).toBe(true);
 
+      const mockTargetsJson = JSON.stringify({
+        targetInfos: [
+          {
+            targetId: "t1",
+            type: "service_worker",
+            url: "chrome-extension://abcdefghijklmnop/bg.js",
+            title: "Spana Demo Ext",
+          },
+          { targetId: "t2", type: "page", url: "https://example.com/" },
+        ],
+      });
       const loaded = await getLoadedExtensions({
-        send: async () =>
-          ({
-            targetInfos: [
-              {
-                targetId: "t1",
-                type: "service_worker",
-                url: "chrome-extension://abcdefghijklmnop/bg.js",
-                title: "Spana Demo Ext",
-              },
-              { targetId: "t2", type: "page", url: "https://example.com/" },
-            ],
-          }) as never,
+        send: async () => JSON.parse(mockTargetsJson),
       });
       expect(loaded).toHaveLength(1);
       expect(loaded[0]?.extensionId).toBe("abcdefghijklmnop");

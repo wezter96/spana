@@ -188,10 +188,13 @@ describe("Playwright migration feedback — unit coverage", () => {
       expect(resolveDriverAdapter("web", "servo")?.name).toBe("servo-browser");
       expect(listDriverAdapters().some((a) => a.name === "servo-browser")).toBe(true);
 
-      const built = await buildWebRuntime({
-        apps: { web: { url: "https://example.test" } },
-        execution: { web: { engine: "servo" as any } },
-      });
+      const customEngineConfig: Parameters<typeof buildWebRuntime>[0] = JSON.parse(
+        JSON.stringify({
+          apps: { web: { url: "https://example.test" } },
+          execution: { web: { engine: "servo" } },
+        }),
+      );
+      const built = await buildWebRuntime(customEngineConfig);
       expect(built.runtime.metadata.adapter).toBe("servo-browser");
       expect(calls).toContain("create:web:servo:https://example.test");
       await built.runtime.cleanup();

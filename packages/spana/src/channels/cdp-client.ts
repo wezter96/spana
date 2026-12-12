@@ -1178,7 +1178,7 @@ export class CdpDomChannel implements DomChannel {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let off: (() => void) | undefined;
     let abortOnClose: ((err: Error) => void) | undefined;
-    let resolveFn: ((val: T) => void) | undefined;
+    let rejectFn: ((err: Error) => void) | undefined;
 
     const cleanup = () => {
       if (timer !== undefined) {
@@ -1196,7 +1196,7 @@ export class CdpDomChannel implements DomChannel {
     };
 
     const promise = new Promise<T>((resolve, reject) => {
-      resolveFn = resolve;
+      rejectFn = reject;
       timer = setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -1223,7 +1223,8 @@ export class CdpDomChannel implements DomChannel {
       if (settled) return;
       settled = true;
       cleanup();
-      resolveFn?.(undefined as unknown as T);
+      promise.catch(handledByLaterAwait);
+      rejectFn?.(new Error(`CDP event "${method}" cancelled`));
     };
 
     return { promise, cancel };
@@ -1346,7 +1347,7 @@ export class CdpDomChannel implements DomChannel {
           evalParams["contextId"] = contextId;
         }
         const evalPromise = this.sendCommand<{
-          result?: { type?: string; value?: T; description?: string };
+          result: { type?: string; value: T; description?: string };
           exceptionDetails?: { text?: string; exception?: { description?: string } };
           wasThrown?: boolean;
         }>("Runtime.evaluate", evalParams, sessionId, remaining);
@@ -1407,7 +1408,7 @@ export class CdpDomChannel implements DomChannel {
           );
         }
 
-        return response?.result?.value as T;
+        return response.result.value;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isContextDestroyed =

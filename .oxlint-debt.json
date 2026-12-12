@@ -5,9 +5,7 @@
     "typescript/no-implied-eval": "error",
     "effecttsgo/lazy-effect": "error",
     "typescript/no-unnecessary-type-parameters": "error",
-    "typescript/no-unsafe-type-assertion": "error",
-    "anti-slop-effect/no-test-code-in-src": "error",
-    "anti-slop-effect/require-service-make-layer": "error"
+    "typescript/no-unsafe-type-assertion": "error"
   },
   "ignorePatterns": ["apps/web/src/routeTree.gen.ts", "tools/oxlint/anti-slop/**"]
 }

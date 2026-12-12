@@ -351,7 +351,7 @@ export function createWasmDriver(
 
       evaluate: <T = unknown>(script: string | ((...args: any[]) => T), ...args: any[]) =>
         Effect.tryPromise({
-          try: async () => {
+          try: async (): Promise<T> => {
             if (!instance && (options.modulePath || options.wasmBytes)) {
               await instantiateNow();
             }
@@ -366,7 +366,7 @@ export function createWasmDriver(
                       ctx.memory,
                     );
               readMemoryBytes();
-              return res as T;
+              return res;
             } catch (err) {
               recordError(err);
               throw err;

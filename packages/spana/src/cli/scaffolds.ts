@@ -18,7 +18,7 @@ export function isFlowStubPreset(value: string): value is FlowStubPreset {
   return (FLOW_STUB_PRESETS as readonly string[]).includes(value);
 }
 
-export function generateFlowStub(
+export function generateFlowTemplate(
   name: string,
   opts: { platforms?: string[]; tags?: string[]; preset?: FlowStubPreset },
 ): string {

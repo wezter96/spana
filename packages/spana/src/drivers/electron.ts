@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { _electron, Browser, ElectronApplication, Page } from "playwright-core";
 import { DriverError, formatError } from "../errors.js";
-import type { DomChannel } from "../channels/dom-channel.js";
+import { serializeEvaluateArg, type DomChannel } from "../channels/dom-channel.js";
 import type {
   BrowserConsoleLog,
   BrowserJSError,
@@ -450,15 +450,18 @@ export function makeElectronDriver(
               return await domChannel.evaluate<T>(script, ...args);
             }
             if (typeof script === "function") {
-              return (await page.evaluate(
-                ({ fnSource, fnArgs }: { fnSource: string; fnArgs: unknown[] }) => {
-                  const fn = new Function(`return (${fnSource})`)();
-                  return fn(...fnArgs);
-                },
-                { fnSource: script.toString(), fnArgs: args },
-              )) as T;
+              if (args.length === 0) {
+                const zeroArgFn: () => T = script;
+                return await page.evaluate<T>(zeroArgFn);
+              }
+              if (args.length === 1) {
+                const oneArgFn: (arg: unknown) => T = script;
+                return await page.evaluate<T, unknown>(oneArgFn, args[0]);
+              }
+              const serializedArgs = args.map((arg) => serializeEvaluateArg(arg)).join(", ");
+              return await page.evaluate<T>(`(${script.toString()})(${serializedArgs})`);
             }
-            return (await page.evaluate(script)) as T;
+            return await page.evaluate<T>(script);
           },
           catch: (e) => new DriverError({ message: `Electron evaluate failed: ${formatError(e)}` }),
         }),

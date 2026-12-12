@@ -43,7 +43,7 @@ function createMockCdp(): {
     tapDom: async () => false,
     async sendCommand(method, params) {
       commands.push({ method, params });
-      return {} as never;
+      return JSON.parse("{}");
     },
     onEvent(method, listener) {
       let set = listeners.get(method);

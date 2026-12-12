@@ -59,9 +59,10 @@ describe("Argent-inspired live diagnostics & profiling", () => {
     expect(treeScript).toContain("__vue_app__");
     expect(perfScript).toContain("largest-contentful-paint");
     expect(perfScript).toContain("layout-shift");
-    // Validate syntactically with Function constructor
-    expect(() => new Function(`return ${treeScript}`)).not.toThrow();
-    expect(() => new Function(`return ${perfScript}`)).not.toThrow();
+    // Validate syntactically with Bun's JS parser
+    const transpiler = new Bun.Transpiler({ loader: "js" });
+    expect(() => transpiler.transformSync(`(${treeScript});`)).not.toThrow();
+    expect(() => transpiler.transformSync(`(${perfScript});`)).not.toThrow();
   });
 
   it("captures Android logcat (via mock execFile) and iOS simulator crash logs", async () => {

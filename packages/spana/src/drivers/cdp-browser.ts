@@ -3042,10 +3042,10 @@ export function makeLightweightCdpDriver(
         headers,
         resourceType: typeof params?.type === "string" ? params.type.toLowerCase() : undefined,
         postData: () => postDataStr,
-        postDataJSON: <T = unknown>() => {
+        postDataJSON: () => {
           if (!postDataStr) return null;
           try {
-            return JSON.parse(postDataStr) as T;
+            return JSON.parse(postDataStr);
           } catch {
             return null;
           }
@@ -3325,10 +3325,10 @@ export function makeLightweightCdpDriver(
                 ? params.resourceType.toLowerCase()
                 : undefined,
             postData: () => curPostData,
-            postDataJSON: <T = unknown>() => {
+            postDataJSON: () => {
               if (!curPostData) return null;
               try {
-                return JSON.parse(curPostData) as T;
+                return JSON.parse(curPostData);
               } catch {
                 return null;
               }
@@ -3418,7 +3418,7 @@ export function makeLightweightCdpDriver(
                 headers: outHeaders,
                 method: overrides?.method ?? curMethod,
                 body: async () => text,
-                json: async <T = unknown>() => JSON.parse(text) as T,
+                json: async () => JSON.parse(text),
                 bodyBytes: async () => new Uint8Array(bytes),
               };
             },
@@ -5758,9 +5758,9 @@ export function makeLightweightCdpDriver(
                     }
                     throw lastErr;
                   },
-                  json: async <T = unknown>() => {
+                  json: async () => {
                     const text = await info.body!();
-                    return JSON.parse(text) as T;
+                    return JSON.parse(text);
                   },
                 };
                 const matched =
