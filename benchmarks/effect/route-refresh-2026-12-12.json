@@ -1,0 +1,96 @@
+{
+  "kind": "route-refresh microbenchmark, not whole-E2E",
+  "recordedAt": "2026-12-12T12:48:08.974Z",
+  "bun": "1.4.5",
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "HeadlessChrome/159.0.8154.6",
+    "revision": "@98a2592026af8d673b9fa83b626ac68bdf4ae78a",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+    "jsVersion": "15.9.128.1"
+  },
+  "cpu": "unknown",
+  "baseline": "85a053abd932d823a22599489867ca48586a3230",
+  "rounds": 7,
+  "requests": 50,
+  "samples": {
+    "before": [
+      {
+        "ms": 114.02507800000001,
+        "pauses": 50,
+        "value": 55
+      },
+      {
+        "ms": 136.39337699999987,
+        "pauses": 50,
+        "value": 55
+      },
+      {
+        "ms": 130.5765570000001,
+        "pauses": 50,
+        "value": 55
+      },
+      {
+        "ms": 112.54720700000007,
+        "pauses": 50,
+        "value": 55
+      },
+      {
+        "ms": 130.03163700000005,
+        "pauses": 50,
+        "value": 55
+      },
+      {
+        "ms": 114.42973600000005,
+        "pauses": 50,
+        "value": 55
+      },
+      {
+        "ms": 133.14110699999992,
+        "pauses": 50,
+        "value": 55
+      }
+    ],
+    "after": [
+      {
+        "ms": 94.46502800000007,
+        "pauses": 5,
+        "value": 55
+      },
+      {
+        "ms": 100.62605699999995,
+        "pauses": 5,
+        "value": 55
+      },
+      {
+        "ms": 102.44082700000013,
+        "pauses": 5,
+        "value": 55
+      },
+      {
+        "ms": 95.68414800000005,
+        "pauses": 5,
+        "value": 55
+      },
+      {
+        "ms": 117.10252700000001,
+        "pauses": 5,
+        "value": 55
+      },
+      {
+        "ms": 103.86208800000031,
+        "pauses": 5,
+        "value": 55
+      },
+      {
+        "ms": 96.70566800000006,
+        "pauses": 5,
+        "value": 55
+      }
+    ]
+  },
+  "medianMs": {
+    "before": 130.03163700000005,
+    "after": 100.62605699999995
+  }
+}

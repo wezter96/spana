@@ -20,8 +20,8 @@ Fresh sandbox initially lacked Git, Chromium libraries and `ps`; installed via H
 - [x] Build genuinely Effect-native operations over shared coordinator/raw driver, reusable selectors, environment services, Effect assertions and preserved tagged errors/causes (iteration 2, pending parent review/landing).
 - [x] Scoped sessions/contexts: cleanup on interruption, body/acquisition failures, custom service injection and bounded concurrency tests.
 - [x] Experimental entry export/build/type wiring and supported runner example (`docs/examples/effect-native.md`).
-- [ ] Refresh Fetch patterns on partial unroute.
-- [ ] Measure and improve waitForFunction polling, retaining explicit interval semantics and navigation retry behavior.
+- [x] Refresh Fetch patterns on partial unroute.
+- [ ] **ACTIVE:** Measure and improve waitForFunction polling, retaining explicit interval semantics and navigation retry behavior.
 - [ ] Schema-validated evaluation; Effect-capable network/dialog handlers where supported.
 - [ ] Reproducible semantic/overhead samples (microbenchmarks explicitly not whole-E2E results).
 - [ ] Full gates per landed iteration: focused tests, lint, lint:debt, knip (record warning backlog), workspace check-types, complete tests.
@@ -68,3 +68,10 @@ Compatibility limitation: known DriverError identity is preserved; other tagged 
 ## Remaining gaps / blockers
 
 No product blocker identified. Platform/opt-in skips are not verified platforms. Complete gates and measurements are required before landing.
+
+## Iteration 3 — partial unroute (validated, pending commit)
+
+- Refresh remaining patterns after actual removal; refresh all previously-enabled sessions and active tabs; skip no-ops; retain auth interception. No new frame/mobile interception capability is asserted.
+- Focused deterministic suite **5 pass** (3 new regressions): RegExp-to-string narrowing/dedup, handler identity/no-op, existing popup sessions, final disable and auth retention. Full suite **1,252 pass, 19 skip, 0 fail** (155.36 s); lint 0/0 (297 rules), debt 237/6, Knip zero, workspace types 8/8.
+- Actual before-source vs after-source microbenchmark: seven rotating-order rounds, 50 serial no-store fetches, 5 routed requests, semantic sum55 both. Pauses **50 → 5** every sample; median **130.03 → 100.63 ms** (**22.6% less time**, not whole-E2E). Reproduction and raw samples: `benchmarks/effect/README.md`.
+- Native iteration landed: [85a053a](https://github.com/wezter96/spana/commit/85a053abd932d823a22599489867ca48586a3230).

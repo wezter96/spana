@@ -5,7 +5,13 @@ import type { MinimalWebSocket } from "../channels/cdp-client.js";
 import { isRecord } from "../core/type-guards.js";
 
 function createFakeCdpSocket() {
-  const sent: Array<{ id: number; method: string; params?: Record<string, unknown> }> = [];
+  const sent: Array<{
+    id: number;
+    method: string;
+    params?: Record<string, unknown>;
+    sessionId?: string;
+  }> = [];
+  const commandWaiters: Array<{ method: string; sessionId: string; resolve: () => void }> = [];
   const listeners = new Map<string, Set<(event: any) => void>>();
   let readyState = 1;
 
@@ -32,12 +38,17 @@ function createFakeCdpSocket() {
         id: number;
         method: string;
         params?: Record<string, unknown>;
+        sessionId?: string;
       } = {
         id: parsed["id"],
         method: parsed["method"],
+        ...(typeof parsed["sessionId"] === "string" ? { sessionId: parsed["sessionId"] } : {}),
         ...(isRecord(parsed["params"]) ? { params: parsed["params"] } : {}),
       };
       sent.push(msg);
+      for (const waiter of commandWaiters) {
+        if (waiter.method === msg.method && waiter.sessionId === msg.sessionId) waiter.resolve();
+      }
 
       let result: Record<string, unknown> = {};
       if (msg.method === "Runtime.evaluate") {
@@ -73,12 +84,24 @@ function createFakeCdpSocket() {
             },
           };
         }
+      } else if (msg.method === "Target.createBrowserContext") {
+        result = { browserContextId: "context-1" };
+      } else if (msg.method === "Target.createTarget") {
+        result = { targetId: "main-target" };
+      } else if (msg.method === "Target.attachToTarget") {
+        result = { sessionId: "main-session" };
       } else if (msg.method === "Page.captureScreenshot") {
         result = { data: Buffer.from("png-bytes").toString("base64") };
       }
 
       queueMicrotask(() => {
-        emit("message", { data: JSON.stringify({ id: msg.id, result }) });
+        emit("message", {
+          data: JSON.stringify({
+            id: msg.id,
+            result,
+            ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+          }),
+        });
       });
     },
     close() {
@@ -101,7 +124,18 @@ function createFakeCdpSocket() {
     },
   };
 
-  return { ws, sent };
+  return {
+    ws,
+    sent,
+    event: (method: string, params: Record<string, unknown>) =>
+      emit("message", { data: JSON.stringify({ method, params }) }),
+    waitForCommand: (method: string, sessionId: string) =>
+      sent.some((m) => m.method === method && m.sessionId === sessionId)
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            commandWaiters.push({ method, sessionId, resolve });
+          }),
+  };
 }
 
 describe("makeLightweightCdpDriver", () => {
@@ -145,6 +179,101 @@ describe("makeLightweightCdpDriver", () => {
     );
 
     await Effect.runPromise(driver.killApp(""));
+  });
+
+  test("partial unroute refreshes narrowed Fetch patterns, preserves handler identity and skips no-ops", async () => {
+    const { ws, sent } = createFakeCdpSocket();
+    const driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: "ws://127.0.0.1:9222/devtools/page/1",
+        createWebSocket: () => ws,
+      }),
+    );
+    const first = async () => {};
+    const second = async () => {};
+    try {
+      await Effect.runPromise(driver.route!("**/api/keep", first));
+      await Effect.runPromise(driver.route!("**/api/keep", second));
+      await Effect.runPromise(driver.route!(/remove/, first));
+      expect(sent.findLast((m) => m.method === "Fetch.enable")?.params).toEqual({
+        patterns: [{ urlPattern: "http://*" }, { urlPattern: "https://*" }],
+      });
+      await Effect.runPromise(driver.unroute!(/remove/, second));
+      expect(sent.filter((m) => m.method === "Fetch.enable")).toHaveLength(3);
+      await Effect.runPromise(driver.unroute!(/remove/, first));
+      expect(sent.findLast((m) => m.method === "Fetch.enable")?.params).toEqual({
+        patterns: [{ urlPattern: "*/api/keep*" }],
+      });
+      await Effect.runPromise(driver.unroute!("**/api/keep", first));
+      expect(sent.filter((m) => m.method === "Fetch.enable")).toHaveLength(5);
+      expect(sent.filter((m) => m.method === "Fetch.disable")).toHaveLength(0);
+      await Effect.runPromise(driver.unroute!("**/api/keep", second));
+      expect(sent.filter((m) => m.method === "Fetch.disable")).toHaveLength(1);
+    } finally {
+      await Effect.runPromise(driver.killApp(""));
+    }
+  });
+
+  test("partial unroute refreshes already-attached popup sessions as well as the main page", async () => {
+    const fake = createFakeCdpSocket();
+    const driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: "ws://127.0.0.1:9222/devtools/browser/1",
+        useBrowserContexts: true,
+        createWebSocket: () => fake.ws,
+      }),
+    );
+    try {
+      await Effect.runPromise(driver.launchApp("about:blank"));
+      await Effect.runPromise(driver.route!("**/api/keep", async () => {}));
+      await Effect.runPromise(driver.route!(/remove/, async () => {}));
+      fake.event("Target.attachedToTarget", {
+        sessionId: "popup-session",
+        targetInfo: {
+          type: "page",
+          targetId: "popup-target",
+          openerId: "main-target",
+          browserContextId: "context-1",
+          url: "https://frame.test/",
+        },
+      });
+      await fake.waitForCommand("Fetch.enable", "popup-session");
+      await Effect.runPromise(driver.unroute!(/remove/));
+      const enables = fake.sent.filter((m) => m.method === "Fetch.enable");
+      expect(enables.filter((m) => m.sessionId === "popup-session")).toHaveLength(2);
+      expect(enables.findLast((m) => m.sessionId === "popup-session")?.params).toEqual({
+        patterns: [{ urlPattern: "*/api/keep*" }],
+      });
+      expect(enables.findLast((m) => m.sessionId === "main-session")?.params).toEqual({
+        patterns: [{ urlPattern: "*/api/keep*" }],
+      });
+    } finally {
+      await Effect.runPromise(driver.killApp(""));
+    }
+  });
+
+  test("unroute keeps HTTP authentication interception enabled", async () => {
+    const { ws, sent } = createFakeCdpSocket();
+    const driver = await Effect.runPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: "ws://127.0.0.1:9222/devtools/page/1",
+        createWebSocket: () => ws,
+        httpCredentials: { username: "user", password: "secret" },
+      }),
+    );
+    try {
+      await Effect.runPromise(driver.route!("**/api/keep", async () => {}));
+      await Effect.runPromise(driver.route!("**/api/remove", async () => {}));
+      await Effect.runPromise(driver.unroute!("**/api/remove"));
+      expect(sent.findLast((m) => m.method === "Fetch.enable")?.params).toEqual({
+        patterns: [{ urlPattern: "http://*" }, { urlPattern: "https://*" }],
+        handleAuthRequests: true,
+      });
+      await Effect.runPromise(driver.unroute!("**/api/keep"));
+      expect(sent.filter((m) => m.method === "Fetch.disable")).toHaveLength(0);
+    } finally {
+      await Effect.runPromise(driver.killApp(""));
+    }
   });
 });
 

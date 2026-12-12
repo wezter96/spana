@@ -3725,9 +3725,16 @@ export function makeLightweightCdpDriver(
     };
 
     const ensureFetchIntercept = async () => {
-      const sessions: Array<string | null> = activeSlot
-        ? Array.from(new Set([activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]))
-        : [null];
+      // Refresh every session where Spana enabled Fetch, not only the currently selected tab.
+      // Otherwise removing a broad route can leave an already-enabled session over-intercepted.
+      const sessions: Array<string | null> = Array.from(
+        new Set([
+          ...fetchEnabledSessions,
+          ...(activeSlot
+            ? [activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]
+            : [null]),
+        ]),
+      );
       const enableParams = buildFetchEnableParams();
       for (const sid of sessions) fetchEnabledSessions.add(sid);
       await Promise.all(
@@ -5537,14 +5544,18 @@ export function makeLightweightCdpDriver(
               a instanceof RegExp && b instanceof RegExp
                 ? a.source === b.source && a.flags === b.flags
                 : a === b;
+            const previousCount = routeRules.length;
             for (let i = routeRules.length - 1; i >= 0; i--) {
               const r = routeRules[i]!;
               if (matchersEqual(r.matcher, matcher) && (!handler || r.handler === handler)) {
                 routeRules.splice(i, 1);
               }
             }
+            if (routeRules.length === previousCount) return;
             if (routeRules.length === 0) {
               await disableAllFetchInterception();
+            } else {
+              await ensureFetchIntercept();
             }
           },
           catch: (e) => new DriverError({ message: `CDP unroute failed: ${formatError(e)}` }),
