@@ -1,10 +1,10 @@
 import { Schema } from "effect";
 
 export const Bounds = Schema.Struct({
-  x: Schema.Number,
-  y: Schema.Number,
-  width: Schema.Number,
-  height: Schema.Number,
+  x: Schema.Finite,
+  y: Schema.Finite,
+  width: Schema.Finite,
+  height: Schema.Finite,
 });
 export type Bounds = typeof Bounds.Type;
 
@@ -34,6 +34,6 @@ export type Element = typeof Element.Type;
 
 export const ViewHierarchy = Schema.Struct({
   root: Element,
-  timestamp: Schema.Number,
+  timestamp: Schema.Finite,
 });
 export type ViewHierarchy = typeof ViewHierarchy.Type;

@@ -113,8 +113,8 @@ for (const [engine, driver] of engines) {
       const app = appFor(driver());
       await app.openLink(`${base}/in-view`);
       const error = await rejectionOf(app.waitForImages({ timeout: 500 }));
-      expect(String(error)).toContain("/hang-inview.png");
-      expect(String(error)).toMatch(/timed out/i);
+      expect(error).toContain("/hang-inview.png");
+      expect(error).toMatch(/timed out/i);
     });
   });
 }
@@ -136,7 +136,10 @@ describe("time sinks with a real driver", () => {
     expect(sinks.sleepMs).toBeGreaterThanOrEqual(110);
     expect(sinks.navigationMs).toBeGreaterThan(0);
     const calls = sinks.sites.filter((s) => s.kind === "timeout").map((s) => s.call);
-    expect(calls.toSorted()).toEqual(["app.isVisible", "app.tap"]);
+    expect(calls.toSorted((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual([
+      "app.isVisible",
+      "app.tap",
+    ]);
     for (const site of sinks.sites) {
       expect(site.site).toMatch(/v0290-lab-insights\.browser\.test\.ts:\d+$/);
     }

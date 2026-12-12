@@ -109,13 +109,7 @@ beforeAll(async () => {
   server = http.createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     const page =
-      path === "/upload"
-        ? UPLOAD_PAGE
-        : path === "/popover"
-          ? POPOVER_PAGE
-          : path === "/roles"
-            ? ROLES_PAGE
-            : EVAL_PAGE;
+      { "/upload": UPLOAD_PAGE, "/popover": POPOVER_PAGE, "/roles": ROLES_PAGE }[path] ?? EVAL_PAGE;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(page);
   });

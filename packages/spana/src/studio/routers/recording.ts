@@ -148,20 +148,24 @@ export const recordingRouter = {
           if (sel) await agentSession.longPress(sel);
           break;
         case "inputText":
-          await agentSession.inputText(String(params.text ?? ""));
+          await agentSession.inputText(typeof params.text === "string" ? params.text : "");
           break;
         case "scroll":
           await agentSession.scroll(
-            String(params.direction ?? "down") as Parameters<typeof agentSession.scroll>[0],
+            (typeof params.direction === "string" ? params.direction : "down") as Parameters<
+              typeof agentSession.scroll
+            >[0],
           );
           break;
         case "swipe":
           await agentSession.swipe(
-            String(params.direction ?? "left") as Parameters<typeof agentSession.swipe>[0],
+            (typeof params.direction === "string" ? params.direction : "left") as Parameters<
+              typeof agentSession.swipe
+            >[0],
           );
           break;
         case "pressKey":
-          await agentSession.pressKey(String(params.key ?? ""));
+          await agentSession.pressKey(typeof params.key === "string" ? params.key : "");
           break;
         case "back":
           await agentSession.back();

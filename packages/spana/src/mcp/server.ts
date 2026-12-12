@@ -452,7 +452,7 @@ export class SpanaMcpServer {
           };
 
         case "tools/call": {
-          const name = String(req.params?.["name"] ?? "");
+          const name = typeof req.params?.["name"] === "string" ? req.params["name"] : "";
           const args = (req.params?.["arguments"] ?? {}) as Record<string, unknown>;
           const toolResult = await this.callTool(name, args);
           return { jsonrpc: "2.0", id, result: toolResult };
@@ -542,7 +542,7 @@ export class SpanaMcpServer {
 
         case "spana_input_text": {
           const session = this.requireSession();
-          const text = String(args["text"] ?? "");
+          const text = typeof args["text"] === "string" ? args["text"] : "";
           await session.inputText(text);
           const codeLine = `await app.inputText(${JSON.stringify(text)});`;
           this.recordedLines.push(codeLine);
@@ -552,7 +552,7 @@ export class SpanaMcpServer {
         case "spana_fill": {
           const session = this.requireSession();
           const selector = args["selector"] as ExtendedSelector;
-          const value = String(args["value"] ?? "");
+          const value = typeof args["value"] === "string" ? args["value"] : "";
           await session.tap(selector);
           await session.inputText(value);
           const codeLine = `await app.fill(${formatSelectorCode(selector)}, ${JSON.stringify(value)});`;
@@ -590,7 +590,7 @@ export class SpanaMcpServer {
 
         case "spana_assert_screenshot": {
           const session = this.requireSession();
-          const shotName = String(args["name"] ?? "screen");
+          const shotName = typeof args["name"] === "string" ? args["name"] : "screen";
           const png = await session.screenshot();
           const optsObj: Record<string, unknown> = {};
           if (typeof args["maxDiffPixelRatio"] === "number") {
@@ -652,7 +652,7 @@ export class SpanaMcpServer {
 
         case "spana_open_link": {
           const session = this.requireSession();
-          const url = String(args["url"] ?? "");
+          const url = typeof args["url"] === "string" ? args["url"] : "";
           await session.openLink(url);
           const codeLine = `await app.openLink(${JSON.stringify(url)});`;
           this.recordedLines.push(codeLine);
@@ -712,7 +712,7 @@ export class SpanaMcpServer {
         }
 
         case "spana_run_flow": {
-          const flowPath = String(args["flowPath"] ?? "");
+          const flowPath = typeof args["flowPath"] === "string" ? args["flowPath"] : "";
           const platform = args["platform"] as Platform | undefined;
           const passed = await this.runFlowFn({ flowPath, platform });
           return this.jsonResult({ flowPath, platform: platform ?? "default", passed });
@@ -886,9 +886,9 @@ export class SpanaMcpServer {
     const app = await session.flowApp();
     const done: string[] = [];
     for (const [i, step] of steps.entries()) {
-      const action = String(step["action"] ?? "");
+      const action = typeof step["action"] === "string" ? step["action"] : "";
       const selector = step["selector"] as ExtendedSelector | undefined;
-      const value = String(step["value"] ?? "");
+      const value = typeof step["value"] === "string" ? step["value"] : "";
       const sel = () => {
         if (!selector) throw new Error(`step ${i + 1} (${action}) needs a selector`);
         return selector;
@@ -918,7 +918,8 @@ export class SpanaMcpServer {
             codeLine = `await app.pressKey(${JSON.stringify(value)});`;
             break;
           case "open_link": {
-            const url = String(step["url"] ?? step["value"] ?? "");
+            const rawUrl = step["url"] ?? step["value"];
+            const url = typeof rawUrl === "string" ? rawUrl : "";
             await app.openLink(url);
             codeLine = `await app.openLink(${JSON.stringify(url)});`;
             break;

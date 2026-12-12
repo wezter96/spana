@@ -5,8 +5,8 @@ export const DeviceInfo = Schema.Struct({
   deviceId: Schema.String,
   name: Schema.String,
   isEmulator: Schema.Boolean,
-  screenWidth: Schema.Number,
-  screenHeight: Schema.Number,
+  screenWidth: Schema.Finite,
+  screenHeight: Schema.Finite,
   driverType: Schema.Literals([
     "playwright",
     "uiautomator2",

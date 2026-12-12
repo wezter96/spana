@@ -285,7 +285,7 @@ export function createFailureBundle(
         if (Array.isArray(errs)) {
           jsErrorCount = errs.length;
           for (const e of errs.slice(-5)) {
-            const msg = e.message ?? e.text ?? String(e);
+            const msg = e.message ?? e.text ?? JSON.stringify(e);
             if (msg) recentJsErrors.push(msg);
           }
         }

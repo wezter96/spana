@@ -26,7 +26,8 @@ function printResultAttachments(result: FlowResult, write: (line: string) => voi
 
 function printScenarioSteps(steps: ScenarioStepResult[], write: (line: string) => void): void {
   for (const step of steps) {
-    const icon = step.status === "passed" ? "✓" : step.status === "failed" ? "✗" : "○";
+    const iconByStatus: Record<string, string> = { passed: "✓", failed: "✗" };
+    const icon = iconByStatus[step.status] ?? "○";
     const duration = step.durationMs > 0 ? ` (${step.durationMs}ms)` : "";
     write(`      ${icon} ${step.keyword} ${step.text}${duration}`);
     if (step.error) {

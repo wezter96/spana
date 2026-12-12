@@ -132,13 +132,9 @@ beforeAll(async () => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(
-      path === "/inert"
-        ? INERT_PAGE
-        : path === "/labels"
-          ? LABELS_PAGE
-          : path === "/view-transition"
-            ? VIEW_TRANSITION_PAGE
-            : COVERED_PAGE,
+      { "/inert": INERT_PAGE, "/labels": LABELS_PAGE, "/view-transition": VIEW_TRANSITION_PAGE }[
+        path
+      ] ?? COVERED_PAGE,
     );
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -276,7 +272,7 @@ describe.each(engines)(
       const app = appFor(driver());
       await app.openLink(`${base}/covered`);
       const err = await rejectionOf(app.tap(byCss("#name"), { timeout: 800 }));
-      expect(String(err)).toMatch(/covered|obscured|intercept|not (found|visible|actionable)/i);
+      expect(err).toMatch(/covered|obscured|intercept|not (found|visible|actionable)/i);
       expect(await app.evaluate<number>("window.__popClicks")).toBe(0);
     });
   },

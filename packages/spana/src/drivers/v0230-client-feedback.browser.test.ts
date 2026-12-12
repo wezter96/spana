@@ -41,16 +41,19 @@ function startServer() {
           "content-type": "text/plain",
           "set-cookie": "sid=s3cret; Path=/; HttpOnly",
         });
-        return res.end("ok");
+        res.end("ok");
+        return;
       }
       if (path === "/api/me") {
         const ok = /(^|; )sid=s3cret/.test(req.headers.cookie ?? "");
         res.writeHead(ok ? 200 : 401, { "content-type": "text/plain" });
-        return res.end(ok ? "ada" : "no session");
+        res.end(ok ? "ada" : "no session");
+        return;
       }
       if (path === "/api/bin") {
         res.writeHead(200, { "content-type": "application/octet-stream" });
-        return res.end(Buffer.from([0xff, 0x00, 0x80]));
+        res.end(Buffer.from([0xff, 0x00, 0x80]));
+        return;
       }
       res.writeHead(200, { "content-type": "text/html" });
       res.end(PAGE);
@@ -257,12 +260,16 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://x").pathname;
-      if (path === "/slow") return void setTimeout(() => res.end("ok"), 2500);
+      if (path === "/slow") {
+        setTimeout(() => res.end("ok"), 2500);
+        return;
+      }
       res.writeHead(200, { "content-type": "text/html" });
       if (path === "/inner") {
-        return res.end(
+        res.end(
           '<!doctype html><h1 data-testid="title">Iframe title</h1><input data-testid="name"><p data-testid="only-inner">inner</p>',
         );
+        return;
       }
       res.end(`<!doctype html><body><div id="main"></div>
         <iframe src="http://localhost:${p}/inner"></iframe>

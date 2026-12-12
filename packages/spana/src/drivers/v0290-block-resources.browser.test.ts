@@ -22,12 +22,14 @@ beforeAll(async () => {
         "content-type": "text/javascript",
         "cache-control": "public, max-age=3600",
       });
-      return res.end("window.__ready = 1;");
+      res.end("window.__ready = 1;");
+      return;
     }
     if (req.url?.startsWith("/logo.png")) {
       hits.image++;
       res.writeHead(200, { "content-type": "image/png" });
-      return res.end();
+      res.end();
+      return;
     }
     res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
     res.end(`<!doctype html><img src="/logo.png?v=2"><script src="/app.js"></script>`);

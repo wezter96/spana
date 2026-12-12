@@ -79,12 +79,11 @@ export async function startStudio(options: StudioOptions) {
       if (info.isFile()) {
         const content = await readFile(filePath);
         const ext = filePath.substring(filePath.lastIndexOf("."));
-        const mime =
-          ext === ".png"
-            ? "image/png"
-            : ext === ".json"
-              ? "application/json"
-              : "application/octet-stream";
+        const mimeByExt: Record<string, string> = {
+          ".png": "image/png",
+          ".json": "application/json",
+        };
+        const mime = mimeByExt[ext] ?? "application/octet-stream";
         return c.body(content, 200, { "Content-Type": mime });
       }
     } catch {
@@ -138,12 +137,16 @@ export async function startStudio(options: StudioOptions) {
   if (open) {
     const { execFile } = await import("node:child_process");
     const url = `http://localhost:${port}`;
-    const [cmd, args] =
-      process.platform === "darwin"
-        ? ["open", [url]]
-        : process.platform === "win32"
-          ? ["cmd", ["/c", "start", "", url]]
-          : ["xdg-open", [url]];
+    const [cmd, args]: [string, string[]] = (() => {
+      switch (process.platform) {
+        case "darwin":
+          return ["open", [url]];
+        case "win32":
+          return ["cmd", ["/c", "start", "", url]];
+        default:
+          return ["xdg-open", [url]];
+      }
+    })();
     execFile(cmd, args, (error) => {
       if (error) {
         console.warn(`[studio] Failed to open browser:`, error.message);

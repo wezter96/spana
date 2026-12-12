@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import { startLocalAppium } from "./appium-server.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
@@ -131,6 +131,4 @@ describe("startLocalAppium", () => {
   });
 });
 
-// Suppress unused-import TS checks
-void createServer;
 export type _Server = Server;

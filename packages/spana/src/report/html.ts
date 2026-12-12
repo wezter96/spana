@@ -212,15 +212,16 @@ function renderDiagnosticSections(result: FlowResult): string {
 }
 
 function renderScenarioStep(step: ScenarioStepResult): string {
-  const icon = step.status === "passed" ? "✓" : step.status === "failed" ? "✗" : "○";
-  const statusClass =
-    step.status === "passed" ? "pass" : step.status === "failed" ? "fail" : "skip";
+  const iconByStatus: Record<string, string> = { passed: "✓", failed: "✗" };
+  const icon = iconByStatus[step.status] ?? "○";
+  const classByStatus: Record<string, string> = { passed: "pass", failed: "fail" };
+  const statusClass = classByStatus[step.status] ?? "skip";
   const duration =
     step.durationMs > 0 ? `<span class="step-selector">(${step.durationMs}ms)</span>` : "";
   const error = step.error
     ? `<div class="error-msg" style="margin:0.25rem 0 0.5rem 2.25rem;padding:0.5rem;font-size:.75rem">${escapeHtml(step.error)}</div>`
     : "";
-  return `<div class="step"><span class="step-num" style="color:${statusClass === "pass" ? "#22c55e" : statusClass === "fail" ? "#ef4444" : "#525252"}">${icon}</span><span class="step-action"><strong>${escapeHtml(step.keyword)}</strong> ${escapeHtml(step.text)}</span>${duration}</div>${error}`;
+  return `<div class="step"><span class="step-num" style="color:${{ pass: "#22c55e", fail: "#ef4444" }[statusClass] ?? "#525252"}">${icon}</span><span class="step-action"><strong>${escapeHtml(step.keyword)}</strong> ${escapeHtml(step.text)}</span>${duration}</div>${error}`;
 }
 
 let playbackWidgetCounter = 0;

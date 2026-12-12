@@ -1,10 +1,20 @@
 import { describe, it, expect } from "bun:test";
+import {
+  AppCrashedError,
+  AppNotInstalledError,
+  ConfigError,
+  DeviceDisconnectedError,
+  DriverError,
+  ElementNotFoundError,
+  TextMismatchError,
+  WaitTimeoutError,
+} from "../errors.js";
 import { classifyError } from "./classify-error.js";
 
 describe("classifyError", () => {
   it("classifies ElementNotFoundError by tag", () => {
-    const error = Object.assign(new Error("not found"), {
-      _tag: "ElementNotFoundError",
+    const error = new ElementNotFoundError({
+      message: "not found",
       selector: { testID: "login-btn" },
       timeoutMs: 5000,
     });
@@ -15,8 +25,8 @@ describe("classifyError", () => {
   });
 
   it("classifies WaitTimeoutError by tag", () => {
-    const error = Object.assign(new Error("wait timeout"), {
-      _tag: "WaitTimeoutError",
+    const error = new WaitTimeoutError({
+      message: "wait timeout",
       selector: { text: "Welcome" },
       timeoutMs: 3000,
     });
@@ -26,8 +36,8 @@ describe("classifyError", () => {
   });
 
   it("classifies TextMismatchError by tag", () => {
-    const error = Object.assign(new Error("mismatch"), {
-      _tag: "TextMismatchError",
+    const error = new TextMismatchError({
+      message: "mismatch",
       expected: "Hello",
       actual: "Goodbye",
       selector: { testID: "title" },
@@ -39,8 +49,8 @@ describe("classifyError", () => {
   });
 
   it("classifies DeviceDisconnectedError by tag", () => {
-    const error = Object.assign(new Error("lost"), {
-      _tag: "DeviceDisconnectedError",
+    const error = new DeviceDisconnectedError({
+      message: "lost",
       deviceId: "emulator-5554",
     });
     const result = classifyError(error);
@@ -49,8 +59,8 @@ describe("classifyError", () => {
   });
 
   it("classifies AppCrashedError by tag", () => {
-    const error = Object.assign(new Error("crash"), {
-      _tag: "AppCrashedError",
+    const error = new AppCrashedError({
+      message: "crash",
       appId: "com.example.app",
     });
     const result = classifyError(error);
@@ -59,18 +69,17 @@ describe("classifyError", () => {
   });
 
   it("classifies a crashed page renderer as app-crashed, even inside a DriverError", () => {
-    const error = Object.assign(
-      new Error("Page crashed: the browser's renderer process for this page died (Target crashed)"),
-      { _tag: "DriverError" },
-    );
+    const error = new DriverError({
+      message: "Page crashed: the browser's renderer process for this page died (Target crashed)",
+    });
     const result = classifyError(error);
     expect(result.category).toBe("app-crashed");
     expect(result.suggestion).toContain("renderer process");
   });
 
   it("classifies AppNotInstalledError by tag", () => {
-    const error = Object.assign(new Error("not installed"), {
-      _tag: "AppNotInstalledError",
+    const error = new AppNotInstalledError({
+      message: "not installed",
       appId: "com.example.app",
     });
     const result = classifyError(error);
@@ -79,8 +88,8 @@ describe("classifyError", () => {
   });
 
   it("classifies DriverError by tag", () => {
-    const error = Object.assign(new Error("driver fail"), {
-      _tag: "DriverError",
+    const error = new DriverError({
+      message: "driver fail",
       command: "tap",
     });
     const result = classifyError(error);
@@ -89,16 +98,12 @@ describe("classifyError", () => {
   });
 
   it("adds scroll-specific guidance for scrollUntilVisible failures", () => {
-    const error = Object.assign(
-      new Error(
+    const error = new ElementNotFoundError({
+      message:
         'Element not found after 5 scroll(s) toward down — selector: testID: "playground-sentinel"',
-      ),
-      {
-        _tag: "ElementNotFoundError",
-        selector: { testID: "playground-sentinel" },
-        timeoutMs: 5000,
-      },
-    );
+      selector: { testID: "playground-sentinel" },
+      timeoutMs: 5000,
+    });
     const result = classifyError(error);
     expect(result.category).toBe("element-not-found");
     expect(result.suggestion).toContain("stayed off-screen while scrolling");
@@ -106,16 +111,12 @@ describe("classifyError", () => {
   });
 
   it("adds back-navigation guidance for backUntilVisible failures", () => {
-    const error = Object.assign(
-      new Error(
+    const error = new ElementNotFoundError({
+      message:
         'Element not found after 2 back action(s) — selector: testID: "home-title". If this screen uses an in-app close or back control, tap that element instead of relying on system back.',
-      ),
-      {
-        _tag: "ElementNotFoundError",
-        selector: { testID: "home-title" },
-        timeoutMs: 5000,
-      },
-    );
+      selector: { testID: "home-title" },
+      timeoutMs: 5000,
+    });
     const result = classifyError(error);
     expect(result.category).toBe("element-not-found");
     expect(result.suggestion).toContain("navigating back");
@@ -123,14 +124,10 @@ describe("classifyError", () => {
   });
 
   it("adds keyboard dismissal guidance for DriverError messages", () => {
-    const error = Object.assign(
-      new Error(
+    const error = new DriverError({
+      message:
         'dismissKeyboard() failed with strategy "auto" on android. hideKeyboard(): nope. back(): nope.',
-      ),
-      {
-        _tag: "DriverError",
-      },
-    );
+    });
     const result = classifyError(error);
     expect(result.category).toBe("driver-error");
     expect(result.suggestion).toContain("Keyboard dismissal failed");
@@ -138,7 +135,7 @@ describe("classifyError", () => {
   });
 
   it("classifies ConfigError by tag", () => {
-    const error = Object.assign(new Error("bad config"), { _tag: "ConfigError" });
+    const error = new ConfigError({ message: "bad config" });
     const result = classifyError(error);
     expect(result.category).toBe("config-error");
     expect(result.suggestion).toContain("validate-config");

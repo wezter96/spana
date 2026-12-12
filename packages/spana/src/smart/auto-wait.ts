@@ -506,7 +506,7 @@ export function waitForNotVisible<T extends string = string, R extends string = 
           ),
         );
 
-        if (hidden === true) return;
+        if (hidden === true) return undefined;
         if (hidden === false && Date.now() - start >= timeout) {
           return yield* new WaitTimeoutError({
             message: `Element still visible after ${timeout}ms — selector: ${formatSelector(selector)}`,
@@ -529,7 +529,7 @@ export function waitForNotVisible<T extends string = string, R extends string = 
         forAction: false,
         platform: opts?.platform,
       });
-      if (!resolved) return;
+      if (!resolved) return undefined;
 
       if (!waitedForIdle && driver.domChannel?.isConnected() && driver.domChannel.waitForIdle) {
         waitedForIdle = true;

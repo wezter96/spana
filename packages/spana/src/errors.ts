@@ -2,92 +2,110 @@ import { Schema } from "effect";
 
 // Assertion errors
 
-export class ElementNotFoundError extends Schema.TaggedError<ElementNotFoundError>()(
-  "ElementNotFoundError",
-  {
-    message: Schema.String,
-    selector: Schema.Unknown,
-    timeoutMs: Schema.optional(Schema.Number),
-  },
-) {}
+export class ElementNotFoundError extends Schema.TaggedError<
+  ElementNotFoundError,
+  { readonly brand: unique symbol }
+>()("ElementNotFoundError", {
+  message: Schema.String,
+  selector: Schema.Unknown,
+  timeoutMs: Schema.optional(Schema.Finite),
+}) {}
 
-export class TextMismatchError extends Schema.TaggedError<TextMismatchError>()(
-  "TextMismatchError",
-  {
-    message: Schema.String,
-    expected: Schema.String,
-    actual: Schema.optional(Schema.String),
-    selector: Schema.Unknown,
-  },
-) {}
+export class TextMismatchError extends Schema.TaggedError<
+  TextMismatchError,
+  { readonly brand: unique symbol }
+>()("TextMismatchError", {
+  message: Schema.String,
+  expected: Schema.String,
+  actual: Schema.optional(Schema.String),
+  selector: Schema.Unknown,
+}) {}
 
 // Timeout errors
 
-export class TimeoutError extends Schema.TaggedError<TimeoutError>()("TimeoutError", {
+export class TimeoutError extends Schema.TaggedError<
+  TimeoutError,
+  { readonly brand: unique symbol }
+>()("TimeoutError", {
   message: Schema.String,
   operation: Schema.String,
-  timeoutMs: Schema.Number,
+  timeoutMs: Schema.Finite,
 }) {}
 
-export class WaitTimeoutError extends Schema.TaggedError<WaitTimeoutError>()("WaitTimeoutError", {
+export class WaitTimeoutError extends Schema.TaggedError<
+  WaitTimeoutError,
+  { readonly brand: unique symbol }
+>()("WaitTimeoutError", {
   message: Schema.String,
   selector: Schema.Unknown,
-  timeoutMs: Schema.Number,
+  timeoutMs: Schema.Finite,
 }) {}
 
 // Connection errors
 
-export class DriverError extends Schema.TaggedError<DriverError>()("DriverError", {
+export class DriverError extends Schema.TaggedError<
+  DriverError,
+  { readonly brand: unique symbol }
+>()("DriverError", {
   message: Schema.String,
   command: Schema.optional(Schema.String),
-  exitCode: Schema.optional(Schema.Number),
+  exitCode: Schema.optional(Schema.Finite),
   stdout: Schema.optional(Schema.String),
   stderr: Schema.optional(Schema.String),
 }) {}
 
-export class DeviceDisconnectedError extends Schema.TaggedError<DeviceDisconnectedError>()(
-  "DeviceDisconnectedError",
-  {
-    message: Schema.String,
-    deviceId: Schema.optional(Schema.String),
-    platform: Schema.optional(Schema.String),
-  },
-) {}
+export class DeviceDisconnectedError extends Schema.TaggedError<
+  DeviceDisconnectedError,
+  { readonly brand: unique symbol }
+>()("DeviceDisconnectedError", {
+  message: Schema.String,
+  deviceId: Schema.optional(Schema.String),
+  platform: Schema.optional(Schema.String),
+}) {}
 
 // App errors
 
-export class AppCrashedError extends Schema.TaggedError<AppCrashedError>()("AppCrashedError", {
+export class AppCrashedError extends Schema.TaggedError<
+  AppCrashedError,
+  { readonly brand: unique symbol }
+>()("AppCrashedError", {
   message: Schema.String,
   appId: Schema.optional(Schema.String),
   platform: Schema.optional(Schema.String),
 }) {}
 
-export class AppNotInstalledError extends Schema.TaggedError<AppNotInstalledError>()(
-  "AppNotInstalledError",
-  {
-    message: Schema.String,
-    appId: Schema.String,
-    platform: Schema.optional(Schema.String),
-  },
-) {}
+export class AppNotInstalledError extends Schema.TaggedError<
+  AppNotInstalledError,
+  { readonly brand: unique symbol }
+>()("AppNotInstalledError", {
+  message: Schema.String,
+  appId: Schema.String,
+  platform: Schema.optional(Schema.String),
+}) {}
 
 // Config errors
 
-export class FlowSyntaxError extends Schema.TaggedError<FlowSyntaxError>()("FlowSyntaxError", {
+export class FlowSyntaxError extends Schema.TaggedError<
+  FlowSyntaxError,
+  { readonly brand: unique symbol }
+>()("FlowSyntaxError", {
   message: Schema.String,
   filePath: Schema.String,
 }) {}
 
-export class DeviceNotFoundError extends Schema.TaggedError<DeviceNotFoundError>()(
-  "DeviceNotFoundError",
-  {
-    message: Schema.String,
-    platform: Schema.optional(Schema.String),
-    deviceId: Schema.optional(Schema.String),
-  },
-) {}
+export class DeviceNotFoundError extends Schema.TaggedError<
+  DeviceNotFoundError,
+  { readonly brand: unique symbol }
+>()("DeviceNotFoundError", {
+  message: Schema.String,
+  platform: Schema.optional(Schema.String),
+  deviceId: Schema.optional(Schema.String),
+}) {}
 
-export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", {
+export class ConfigError extends Schema.TaggedError<
+  ConfigError,
+  { readonly brand: unique symbol }
+>()("ConfigError", {
   message: Schema.String,
   filePath: Schema.optional(Schema.String),
 }) {}
