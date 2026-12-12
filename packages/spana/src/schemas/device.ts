@@ -9,6 +9,7 @@ export const DeviceInfo = Schema.Struct({
   screenHeight: Schema.Finite,
   driverType: Schema.Literals([
     "playwright",
+    "cdp",
     "uiautomator2",
     "android-agent",
     "wda",
