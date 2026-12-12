@@ -1,4 +1,4 @@
-import { eslintCompatPlugin } from "@oxlint/plugins";
+import { definePlugin } from "@oxlint/plugins";
 
 import { noManualEffectErrorTagRule } from "./rules/no-manual-effect-error-tag.ts";
 import { noManualTagComparisonRule } from "./rules/no-manual-tag-comparison.ts";
@@ -21,28 +21,28 @@ import { throwInEffectGenRule } from "./rules/throw-in-effect-gen.ts";
 import { withModes } from "../modes/wrap.ts";
 
 /** Opt-in Oxlint rules for Effect service and Layer architecture. */
-const antiSlopEffectPlugin = eslintCompatPlugin({
-	meta: { name: "anti-slop-effect" },
-	rules: {
-		"no-manual-effect-error-tag": noManualEffectErrorTagRule,
-		"no-manual-tag-comparison": noManualTagComparisonRule,
-		"no-manual-tagged-construction": noManualTaggedConstructionRule,
-		"no-manual-tagged-type": noManualTaggedTypeRule,
-		"no-ordie-in-service-construction": noOrDieInServiceConstructionRule,
-		"no-service-constructor-imports": noServiceConstructorImportsRule,
-		"no-service-parameters": noServiceParametersRule,
-		"no-static-effect-service-forwarders": noStaticEffectServiceForwardersRule,
-		"no-test-code-in-src": noTestCodeInSrcRule,
-		"no-unbounded-retry": noUnboundedRetryRule,
-		"prefer-effect-match": preferEffectMatchRule,
-		"prefer-tagged-error-handling": preferTaggedErrorHandlingRule,
-		"prefer-yield-service": preferYieldServiceRule,
-		"require-cause-when-narrowing": requireCauseWhenNarrowingRule,
-		"require-operation-span": requireOperationSpanRule,
-		"require-service-make-layer": requireServiceMakeLayerRule,
-		"stream-large-files": streamLargeFilesRule,
-		"throw-in-effect-gen": throwInEffectGenRule,
-	},
+const antiSlopEffectPlugin = definePlugin({
+  meta: { name: "anti-slop-effect" },
+  rules: {
+    "no-manual-effect-error-tag": noManualEffectErrorTagRule,
+    "no-manual-tag-comparison": noManualTagComparisonRule,
+    "no-manual-tagged-construction": noManualTaggedConstructionRule,
+    "no-manual-tagged-type": noManualTaggedTypeRule,
+    "no-ordie-in-service-construction": noOrDieInServiceConstructionRule,
+    "no-service-constructor-imports": noServiceConstructorImportsRule,
+    "no-service-parameters": noServiceParametersRule,
+    "no-static-effect-service-forwarders": noStaticEffectServiceForwardersRule,
+    "no-test-code-in-src": noTestCodeInSrcRule,
+    "no-unbounded-retry": noUnboundedRetryRule,
+    "prefer-effect-match": preferEffectMatchRule,
+    "prefer-tagged-error-handling": preferTaggedErrorHandlingRule,
+    "prefer-yield-service": preferYieldServiceRule,
+    "require-cause-when-narrowing": requireCauseWhenNarrowingRule,
+    "require-operation-span": requireOperationSpanRule,
+    "require-service-make-layer": requireServiceMakeLayerRule,
+    "stream-large-files": streamLargeFilesRule,
+    "throw-in-effect-gen": throwInEffectGenRule,
+  },
 });
 
 /** Every rule also takes `mode` in its options and reports only the first line it spans; see `modes/wrap.ts`. */
