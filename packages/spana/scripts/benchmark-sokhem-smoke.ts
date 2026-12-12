@@ -10,7 +10,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import type { Browser } from "playwright-core";
 import { Effect } from "effect";
-import { launchPlaywrightBrowser, makePlaywrightDriver } from "../src/drivers/playwright.js";
+import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { createCoordinator } from "../src/smart/coordinator.js";
 
@@ -26,7 +26,7 @@ function findChromiumExecutable(): string | undefined {
 type SpanaDriver = Awaited<ReturnType<typeof runMakeDriver>>;
 async function runMakeDriver(sharedBrowser: Browser) {
   return Effect.runPromise(
-    makePlaywrightDriver({
+    createPlaywrightDriver({
       sharedBrowser,
       baseUrl: BASE_URL,
       headless: true,
@@ -96,8 +96,8 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
     name: "Auth modal opens when sign-in link is clicked",
     async run({ driver, coord, goto, waitForJs }) {
       await goto("/");
-      const triggerCoords = (await Effect.runPromise(
-        driver.evaluate(`(() => {
+      const triggerCoords = await Effect.runPromise(
+        driver.evaluate<{ x: number; y: number } | null>(`(() => {
           const el = Array.from(document.querySelectorAll("button, a")).find(
             e => /Logga in|Skapa konto|Sign in/i.test(e.textContent || "") && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0
           );
@@ -105,7 +105,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
           const r = el.getBoundingClientRect();
           return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         })()`),
-      )) as { x: number; y: number } | null;
+      );
 
       if (triggerCoords) {
         const deadline = Date.now() + 20_000;
@@ -120,8 +120,8 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
           );
           if (opened) break;
           // Re-read coordinates each attempt so Vite dev-mode CSS injection shifts never miss
-          const liveCoords = (await Effect.runPromise(
-            driver.evaluate(`(() => {
+          const liveCoords = await Effect.runPromise(
+            driver.evaluate<{ x: number; y: number } | null>(`(() => {
               const el = Array.from(document.querySelectorAll("button, a")).find(
                 e => /Logga in|Skapa konto|Sign in/i.test(e.textContent || "") && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0
               );
@@ -129,7 +129,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
               const r = el.getBoundingClientRect();
               return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
             })()`),
-          )) as { x: number; y: number } | null;
+          );
           if (liveCoords) {
             await Effect.runPromise(coord.tapXY(liveCoords.x, liveCoords.y));
           }

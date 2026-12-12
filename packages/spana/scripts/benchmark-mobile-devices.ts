@@ -21,7 +21,7 @@ import { createUiAutomator2Driver } from "../src/drivers/uiautomator2/driver.js"
 import { parseAndroidHierarchy } from "../src/drivers/uiautomator2/pagesource.js";
 import { createWDADriver } from "../src/drivers/wda/driver.js";
 import { parseIOSHierarchy } from "../src/drivers/wda/pagesource.js";
-import { makeLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
+import { createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { allocateFreePort } from "../src/core/port-allocator.js";
 
@@ -293,7 +293,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
       await new Promise((r) => setTimeout(r, 1200));
 
       const cdpDriver = await Effect.runPromise(
-        makeLightweightCdpDriver({
+        createLightweightCdpDriver({
           cdpUrl: `http://127.0.0.1:${cdpHostPort}`,
           baseUrl: `http://127.0.0.1:${webPort}`,
           engineLabel: "android-chrome-cdp",
@@ -369,7 +369,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
       }
     } catch (err) {
       console.warn(
-        `  Pixel Chrome CDP benchmark skipped: ${err instanceof Error ? err.message : err}`,
+        `  Pixel Chrome CDP benchmark skipped: ${err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err)}`,
       );
     }
 

@@ -232,8 +232,8 @@ function deepEqual(a: unknown, b: unknown): boolean {
     }
     return true;
   }
-  const aKeys = Object.keys(a as Record<string, unknown>);
-  const bKeys = Object.keys(b as Record<string, unknown>);
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
   if (aKeys.length !== bKeys.length) return false;
   for (const k of aKeys) {
     if (

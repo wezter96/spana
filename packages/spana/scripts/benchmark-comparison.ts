@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Browser, Page } from "playwright-core";
 import { Effect } from "effect";
-import { launchPlaywrightBrowser, makePlaywrightDriver } from "../src/drivers/playwright.js";
-import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
+import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
+import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import { startCdpScreencastRecorder, type CdpScreencastLike } from "../src/core/video-recorder.js";
 import { comparePngNative, isNativeAcceleratorActive } from "../src/core/native-accel.js";
 import { PNG } from "pngjs";
@@ -525,7 +525,7 @@ async function runWdioMultiStepSuite(
       headers: { "Content-Type": "application/json" },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
-    const parsed = (await res.json()) as any;
+    const parsed = await res.json();
     if (!res.ok) throw new Error(`WDIO ${method} ${path} failed: ${JSON.stringify(parsed)}`);
     return parsed.value;
   };
@@ -668,7 +668,7 @@ async function runSpanaBridgeMultiStepSuite(
 ): Promise<{ totalMs: number; avgFlowMs: number; flowCount: number }> {
   const start = performance.now();
   const rawDriver = await Effect.runPromise(
-    makePlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
+    createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
   );
   const driver = { ...rawDriver, domChannel: bridge };
   const coord = createCoordinator(driver, {
@@ -730,7 +730,7 @@ async function runSpanaSharedPoolMultiStepSuite(
   const actualWorkers = Math.min(workerCount, flows.length);
   const drivers = await Promise.all(
     Array.from({ length: actualWorkers }, () =>
-      Effect.runPromise(makePlaywrightDriver({ sharedBrowser, baseUrl: appUrl })),
+      Effect.runPromise(createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl })),
     ),
   );
 
@@ -798,7 +798,7 @@ async function runSpanaDirectCdpMultiStepSuite(
   const drivers = await Promise.all(
     Array.from({ length: actualWorkers }, (_v, idx) =>
       Effect.runPromise(
-        makeLightweightCdpDriver({
+        createLightweightCdpDriver({
           cdpUrl: browserWsUrls[idx % browserWsUrls.length]!,
           baseUrl: appUrl,
           useBrowserContexts: true,
@@ -957,7 +957,7 @@ async function runAgenticVsReplayCacheBenchmark(
   const tempDir = mkdtempSync(join(tmpdir(), "spana-bench-cache-"));
   const store = new ReplayCacheStore(tempDir);
   const rawDriver = await Effect.runPromise(
-    makePlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
+    createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
   );
   const driver = { ...rawDriver, domChannel: bridge };
   const coord = createCoordinator(driver, {

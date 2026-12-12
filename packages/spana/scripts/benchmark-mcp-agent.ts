@@ -18,7 +18,7 @@ import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Effect } from "effect";
-import { launchPlaywrightBrowser, makePlaywrightDriver } from "../src/drivers/playwright.js";
+import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { Session } from "../src/agent/session.js";
 import { SpanaMcpServer, SPANA_MCP_TOOLS } from "../src/mcp/server.js";
@@ -474,7 +474,7 @@ const createMcp = () =>
     connectFn: async (opts) => {
       const targetUrl = opts.baseUrl ?? appUrl;
       const driver = await Effect.runPromise(
-        makePlaywrightDriver({
+        createPlaywrightDriver({
           sharedBrowser: browser,
           baseUrl: targetUrl,
           headless: true,

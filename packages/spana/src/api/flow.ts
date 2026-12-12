@@ -211,8 +211,7 @@ function skipModifierOrRuntime<T extends string = string, R extends string = str
   // Static flow definition modifier: flow.skip(name, fn) or flow.skip(name, config, fn)
   const config =
     typeof configOrFnOrReason === "function" ? {} : (configOrFnOrReason as FlowConfig<R>);
-  const fn =
-    typeof configOrFnOrReason === "function" ? (configOrFnOrReason as FlowFn<T, R>) : maybeFn!;
+  const fn = typeof configOrFnOrReason === "function" ? configOrFnOrReason : maybeFn!;
   return flow(nameOrCondition, { ...config, skip: config.skip ?? true }, fn);
 }
 

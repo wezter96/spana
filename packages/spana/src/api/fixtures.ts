@@ -41,7 +41,7 @@ export async function applyNamedSetup<T extends string = string, R extends strin
   setup: NamedSetupDefinition<T, R>,
   ctx: FlowContext<T, R>,
 ): Promise<void> {
-  const app = ctx.app as PromiseApp<T, R>;
+  const app = ctx.app;
 
   if (setup.storageStatePath && ctx.platform === "web") {
     await app.loadAuthState(setup.storageStatePath);
@@ -660,7 +660,7 @@ export class PersonaAuthCache {
     ctx: FlowContext<T, R>,
   ): Promise<CachedPersonaState> {
     const key = this.keyFor(persona);
-    const app = ctx.app as PromiseApp<T, R>;
+    const app = ctx.app;
     let state = this.cache.get(key);
     let wasMiss = false;
 

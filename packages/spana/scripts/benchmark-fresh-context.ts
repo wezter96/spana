@@ -13,7 +13,7 @@
  * MODES=hot-cache,fresh,fresh-warm (fresh-warm = fresh with the experimental freshCacheWarm)
  */
 import { Effect } from "effect";
-import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
+import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 
 const BASE_URL = (process.env.BASE_URL ?? "http://localhost:4899").replace(/\/$/, "");
 const ROUTES = (process.env.ROUTES ?? "/,/bostader,/salj,/kontakt").split(",");
@@ -44,7 +44,7 @@ const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.l
 async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
   const contextIsolation = mode.startsWith("fresh") ? "fresh" : "hot-cache";
   const driver = await Effect.runPromise(
-    makeLightweightCdpDriver({
+    createLightweightCdpDriver({
       cdpUrl: wsUrl,
       baseUrl: BASE_URL,
       useBrowserContexts: true,
@@ -103,7 +103,7 @@ async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
   return samples;
 }
 
-const browser = await launchDirectCdpBrowser({ headless: true } as any);
+const browser = await launchDirectCdpBrowser({ headless: true });
 const out: Record<string, unknown> = {};
 try {
   for (const mode of MODES) {

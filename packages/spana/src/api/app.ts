@@ -1506,22 +1506,22 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep(`mouse.move(${x},${y})`, () =>
         run(optionalMethod("mouse.move", driver.hoverAtCoordinate)(x, y, opts)),
       ),
-    down: ((
+    down: (
       x?: number | { button?: "left" | "right" | "middle" },
       y?: number,
       opts?: { button?: "left" | "right" | "middle" },
     ) =>
       runStep(typeof x === "number" ? `mouse.down(${x},${y})` : "mouse.down()", () =>
         run(optionalMethod("mouse.down", driver.mouseDown)(x as any, y as any, opts)),
-      )) as BrowserMouse["down"],
-    up: ((
+      ),
+    up: (
       x?: number | { button?: "left" | "right" | "middle" },
       y?: number,
       opts?: { button?: "left" | "right" | "middle" },
     ) =>
       runStep(typeof x === "number" ? `mouse.up(${x},${y})` : "mouse.up()", () =>
         run(optionalMethod("mouse.up", driver.mouseUp)(x as any, y as any, opts)),
-      )) as BrowserMouse["up"],
+      ),
     click: (x, y) => runStep(`mouse.click(${x},${y})`, () => run(coord.tapXY(x, y))),
     wheel: (deltaX, deltaY, opts) =>
       runStep(`mouse.wheel(${deltaX},${deltaY})`, async () => {
@@ -2268,7 +2268,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
                 return val.apply(target, args);
               };
             },
-          }) as RawDriverService<T, R>;
+          });
           const rawChildApp = createPromiseApp<T, R>(childDriver, appId, config, recorder, options);
           const wrapClosedProxy = <Obj extends object>(obj: Obj): Obj =>
             new Proxy(obj, {
@@ -2353,9 +2353,9 @@ export function createPromiseApp<T extends string = string, R extends string = s
             async () => {
               const ch = driver.domChannel;
               if (ch?.isConnected() && ch.evaluateInFrame) {
-                return ch.evaluateInFrame<Res>(frameSelector as Selector, fn, ...args);
+                return ch.evaluateInFrame<Res>(frameSelector, fn, ...args);
               }
-              const expr = buildDomFrameEvaluateScript(frameSelector as Selector, fn, args);
+              const expr = buildDomFrameEvaluateScript(frameSelector, fn, args);
               const res = await appObj.evaluate<{ __spanaFrameEvalOk?: boolean; value?: Res }>(
                 expr,
               );
@@ -2470,7 +2470,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         async () => {
           const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
           const deadline = Date.now() + timeout;
-          const script = buildDomEvalOnSelectorScript(selector as Selector, String(fn), arg, false);
+          const script = buildDomEvalOnSelectorScript(selector, String(fn), arg, false);
           for (;;) {
             const res = await run(driver.evaluate<{ missing?: boolean; value?: unknown }>(script));
             if (res && !res.missing) return res.value as never;
