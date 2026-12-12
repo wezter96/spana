@@ -229,6 +229,13 @@ Feature: Login
 
 ---
 
+### Effect-native flows (experimental)
+
+`spana-test/effect` exposes Effect-native operations (`navigate`, `tap`, `fill`, `expectText`,
+`evaluateSchema`, reusable `locator`s, scoped `isolatedContext`) over the same coordinator, with
+precise tagged errors, bounded per-session concurrency and the same report steps and spans. See
+[docs/examples/effect-native.md](https://github.com/wezter96/spana/blob/main/docs/examples/effect-native.md).
+
 ## CLI Commands
 
 | Command                        | Description                                         |

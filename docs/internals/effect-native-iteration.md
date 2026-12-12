@@ -17,9 +17,9 @@ Fresh sandbox initially lacked Git, Chromium libraries and `ps`; installed via H
 ## Priority / active task
 
 - [x] Fix effectify runtime/type contract without eager async execution; synchronous helpers/unsubscribers, nested APIs, synchronous throws, async rejects, generic methods.
-- [ ] **NEXT:** Build genuinely Effect-native operations over shared coordinator/raw driver, reusable selectors, environment services, Effect assertions and preserved tagged errors/causes.
-- [ ] Scoped sessions/contexts: cleanup on interruption, body/acquisition failures, custom service injection and bounded concurrency tests.
-- [ ] Experimental entry export/build/type wiring and supported runner example.
+- [x] Build genuinely Effect-native operations over shared coordinator/raw driver, reusable selectors, environment services, Effect assertions and preserved tagged errors/causes (iteration 2, pending parent review/landing).
+- [x] Scoped sessions/contexts: cleanup on interruption, body/acquisition failures, custom service injection and bounded concurrency tests.
+- [x] Experimental entry export/build/type wiring and supported runner example (`docs/examples/effect-native.md`).
 - [ ] Refresh Fetch patterns on partial unroute.
 - [ ] Measure and improve waitForFunction polling, retaining explicit interval semantics and navigation retry behavior.
 - [ ] Schema-validated evaluation; Effect-capable network/dialog handlers where supported.
@@ -32,6 +32,32 @@ Fresh sandbox initially lacked Git, Chromium libraries and `ps`; installed via H
 Compatibility adapter: known PromiseApp contract uses compile-checked exhaustive synchronous names/namespaces; arbitrary objects require an explicit async/sync/value contract. Preserve raw synchronous factory returns and Promise callbacks, rather than silently changing their API. Handwritten generic/overloaded PromiseApp signatures and runtime tests keep types honest. Frozen namespaces use a facade, method wrappers retain receiver/identity, errors preserve original causes.
 
 Async return types are erased: deciding by calling a method would violate laziness and cannot preserve synchronous failures. The compatibility adapter needs explicit knowledge for ordinary Promise-returning methods; the new native API must not wrap PromiseApp back into Effect.
+
+## Iteration 2: `spana-test/effect` (native entry)
+
+Base: [`d3eabfb`](https://github.com/wezter96/spana/commit/d3eabfb730cd94fa53efb223e1afacb3956aeb92) (iteration 1 landed). Sole writer: worker session; uncommitted in `/tmp/spana` for parent review.
+
+Design:
+
+- `src/effect/session.ts`: `AppSession` service (`Context.Service`, static `make`/`layer`) = raw driver + shared `createCoordinator` + coordinator config + report recorder + a per-session `Semaphore` (`maxConcurrentActions`, positive safe integer, default 1). `scopedAppSession`/`appSessionLayer` acquire with `acquireRelease`; release marks the session closed and runs an interruptible, bounded (`releaseTimeoutMs`, default 5 s), logged close. `isolatedContext()` is scoped, web-driver-only (explicit `DriverError` naming the platform elsewhere). Closed sessions reject operations, re-checked after a permit is granted.
+- `src/effect/operations.ts`: `navigate`, `currentUrl`, `tap`, `doubleTap`, `fill`, `clear`, `inputText`, `pressKey`, `getText`, `isVisible`, `evaluate` (returns `unknown`), `evaluateSchema` (Schema-decoded), `takeScreenshot`, `expectVisible`/`expectHidden`/`expectText`, reusable `locator()`. Each runs the shared coordinator/driver Effect directly (no `Effect.runPromise`, no PromiseApp), inside the same `Spana.<method>` driver span, `recordEffect` report step and semaphore. Errors are the coordinator's precise tagged unions.
+- `src/effect/flow.ts`: `flow(name, config?, body)`; body requires `AppSession | FlowInfo | Scope`; custom services via `Effect.provide*` inside the body. One `ManagedRuntime` per flow (composition root), run with `ctx.signal`; `skipFlow` reports a runtime skip.
+- Shared: `StepRecorder.recordEffect` (optional; Effect-native step: passed/failed/"interrupted", native step screenshot); `StepTimings` fiber reference with fiber-aware `timedPhase`/`addStepTimingEffect` (coordinator `attempts`); `resolveFlowUrl` extracted from `openLink`; `api/native-runtime.ts` registry (WeakMap) handing the runner's driver/config/recorder to native flows; optional `FlowContext.signal`.
+- Engine: flow timeout aborts `ctx.signal`; bodies marked interruptible (native `flow`, compat `effectFlow`) are awaited (10 s grace) so finalizers finish before artifacts/teardown/next flow; Promise bodies are abandoned at the timeout as before.
+- Packaging: `./effect` export + tsup entry. `vendor-effect-types.ts` gives the entry its own declaration closure under `dist/effect/types/` that imports the caller's `effect` (one Effect identity); main entries keep standalone vendored declarations.
+
+Verification (actual):
+
+- Focused: `src/api/effect-flow.test.ts` 28 pass (merged there to keep `no-test-code-in-src` debt flat): navigate/locate/act/assert, tagged errors, evaluateSchema, recorder parity vs Promise app (commands/status/selectors/errors, timings, call-site stack), span parity and nesting, concurrency bound 1 and 2, interrupted step, closed-session and queued-after-close rejection, partial acquisition and post-acquisition setup failure release, body failure/interruption release, failing and never-ending close, invalid bounds, flow services/FlowInfo/baseUrl, abort signal, skip, engine timeout waits for async finalizer then next flow passes, uncooperative Promise body still abandoned.
+- Browser smoke (pinned headless shell 1255, direct CDP, serial, not committed: `/tmp/spana-i2-smoke/smoke.ts`): fill/tap/expectText/evaluateSchema, TextMismatchError and ElementNotFoundError, isolatedContext, report steps, 300 ms flow timeout finalizes before report and records `interrupted`, next flow passes.
+- Consumer (packed tarball, real copies, separately installed `effect@4.1.7`, `vitest@5.0.0`, `@effect/vitest@4.1.7`, `/tmp/spana-i2-consumer2`): strict `tsc` (TypeScript 7, `skipLibCheck: false`, no paths) exit 0 incl. caller-implemented `RawDriverService`, `yield* new Spana.DriverError(...)`, `Effect<void, LocateError>` via `Effect.provide(SessionLive)`; vitest 2 pass with `it.live`.
+- Gates: lint 0/0; lint:debt ok 1,160/7 rules; Knip exit 0 (backlog 65 exports / 67 types, no new); workspace check-types 8/8; package build ok; complete suite `bun test --isolate packages` **1,249 pass, 19 skip, 0 fail** (153.86 s; `/tmp/spana-i2-fulltest.log`). An earlier full run caught one scheduling-dependent assertion (remaining-ms text in the parity test), now normalized; 3 focused reruns stable.
+
+Known limits: `it.effect`'s TestClock freezes coordinator polling (use `it.live` or `TestClock.adjust`). Pre-existing: main-entry vendored declarations are not assignable from a caller's own `effect` (distinct `NodeInspectSymbol` unique symbols), e.g. a caller-written driver typed via `spana-test`; the `./effect` entry avoids it. Running `vendor-effect-types.ts` twice without a rebuild empties `dist/vendor` (pre-existing non-idempotency; the new closure step itself is idempotent). Promise-backed driver calls still run to completion after interruption (no AbortSignal plumbing into drivers).
+
+### Reconciliation before iteration 2 landing
+
+Concurrent main advanced to `6dfb9ee59426c6652e954ed273a5fba19e8d81a0` (native lint plugin, parallel I/O, tightened gates). Retained all upstream changes: internal ScreenshotStepOptions stays internal; no Knip exceptions or rule/debt loosening. Reconciled final results: lint **0 warnings/0 errors, 297 rules**; lint:debt **237 hits/6 rules**; Knip **zero findings**; workspace types **8/8**; package build passed (Studio embedding skipped because the sandbox had no Studio build; native entry and declarations built); upstream lint-plugin tests **20 pass**; complete suite **1,249 pass, 19 skip, 0 fail** (157.71 s). Rebuilt native consumer with separately copied Effect package, no paths, skipLibCheck false: strict tsc exit 0, Vitest **2/2**. Promise-backed calls are explicitly not claimed cancellable; permits bound active fibers, not already-started noncancellable device calls.
 
 ## Completed iterations / commit links
 

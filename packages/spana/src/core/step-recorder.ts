@@ -1,12 +1,18 @@
+import { Cause, Effect, Exit, Option } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Attachment, StepResult } from "../report/types.js";
 import type { ResolvedArtifactConfig } from "./artifacts.js";
 import { captureStepScreenshot } from "./artifacts.js";
-import { withStepTimings } from "./step-timing.js";
+import { StepTimings, withStepTimings } from "./step-timing.js";
 
 interface StepRecordOptions {
   selector?: unknown;
   captureScreenshot?: boolean;
+}
+
+interface EffectStepRecordOptions extends StepRecordOptions {
+  /** Call-site stack captured when the user built the step (Effect steps run later). */
+  callSiteStack?: string;
 }
 
 interface ScreenshotStepOptions {
@@ -21,6 +27,15 @@ export interface StepRecorder {
     action: () => Promise<Uint8Array>,
     opts?: ScreenshotStepOptions,
   ): Promise<Uint8Array>;
+  /**
+   * Effect-native step: records the same step result as `runStep` when `effect` exits, with phase
+   * timings carried by the fiber. An interrupted step is recorded as failed ("interrupted").
+   */
+  recordEffect?<A, E, R>(
+    command: string,
+    effect: Effect.Effect<A, E, R>,
+    opts?: EffectStepRecordOptions,
+  ): Effect.Effect<A, E, R>;
   getSteps(): StepResult[];
   /** Call-site stack captured synchronously when the most recent failed step was invoked. */
   getLastFailureStack?(): string | undefined;
@@ -154,6 +169,72 @@ export function createStepRecorder(
         );
         throw error;
       }
+    },
+
+    recordEffect<A, E, R>(
+      command: string,
+      effect: Effect.Effect<A, E, R>,
+      opts?: EffectStepRecordOptions,
+    ): Effect.Effect<A, E, R> {
+      return Effect.suspend(() => {
+        const startedAt = Date.now();
+        const timings: Record<string, number> = {};
+        const failed = (error: string) =>
+          Effect.sync(() => {
+            lastFailureStack = opts?.callSiteStack;
+            steps.push(
+              createStepResult(
+                command,
+                Date.now() - startedAt,
+                "failed",
+                opts?.selector,
+                error,
+                undefined,
+                timings,
+              ),
+            );
+          });
+        const passed = Effect.gen(function* () {
+          const attachments: Attachment[] = [];
+          if (opts?.captureScreenshot && artifactConfig.captureSteps && artifactConfig.screenshot) {
+            const bytes = yield* Effect.option(driver.takeScreenshot());
+            if (Option.isSome(bytes)) {
+              const stepIndex = steps.length + 1;
+              const attachment = yield* Effect.promise(() =>
+                captureStepScreenshot(
+                  driver,
+                  artifactConfig,
+                  flowName,
+                  platform,
+                  stepIndex,
+                  command,
+                  bytes.value,
+                ),
+              );
+              if (attachment) attachments.push(attachment);
+            }
+          }
+          steps.push(
+            createStepResult(
+              command,
+              Date.now() - startedAt,
+              "passed",
+              opts?.selector,
+              undefined,
+              attachments,
+              timings,
+            ),
+          );
+        });
+        return effect.pipe(
+          Effect.provideService(StepTimings, timings),
+          Effect.onExit((exit) => {
+            if (Exit.isSuccess(exit)) return passed;
+            if (Cause.hasInterruptsOnly(exit.cause)) return failed("interrupted");
+            return failed(errorMessage(Cause.squash(exit.cause)));
+          }),
+        );
+      });
     },
 
     getSteps() {

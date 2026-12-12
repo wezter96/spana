@@ -7,6 +7,7 @@ import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { createFlowAgent, type AgentProviderConfig } from "../api/agent-fixture.js";
 import { step as recordNamedStep, withActiveStepRecorder } from "../api/suite.js";
+import { isInterruptibleFlow, registerNativeFlowRuntime } from "../api/native-runtime.js";
 import { buildRichFlowTrace, writeRichTraceBundle } from "./trace-viewer.js";
 import { mergeLaunchOptions } from "../drivers/launch-options.js";
 import type { CoordinatorConfig } from "../smart/coordinator.js";
@@ -47,6 +48,9 @@ import {
   type PlaybackStepMarker,
   type VideoRecorderHandle,
 } from "./video-recorder.js";
+
+/** How long a timed-out Effect-native flow body may take to run its finalizers. */
+const INTERRUPT_GRACE_MS = 10_000;
 
 function isCdpScreencastCapable(channel: unknown): channel is CdpScreencastLike {
   return (
@@ -286,6 +290,7 @@ export async function executeFlow(
     throw new FlowSkippedError(reasonOrCondition);
   }
   const flowTimer = new FlowTimer({ sourcePath: flow.sourcePath });
+  const flowAbort = new AbortController();
   const flowCtx: any = {
     app: flowTimer.instrument(app, "app"),
     expect: flowTimer.instrument(expect, "expect"),
@@ -296,7 +301,19 @@ export async function executeFlow(
     step: recordNamedStep,
     skip: skipRuntime,
     updateBaselines: flowMeta.updateBaselines,
+    signal: flowAbort.signal,
   };
+  registerNativeFlowRuntime(flowCtx, {
+    driver,
+    appId: effectiveAppId,
+    platform,
+    coordinatorConfig: mergedCoordinatorConfig,
+    recorder: stepRecorder,
+    flowBaseUrl: flow.config.baseUrl,
+    onActiveDriver: (active: RawDriverService) => {
+      lastActiveDriver = active;
+    },
+  });
   const sessionManager = new SessionManager();
   const sessions = createSessions(
     sessionManager,
@@ -671,17 +688,43 @@ export async function executeFlow(
       await flowTimer.phase("bodyMs", () => flowCtx.app.launch());
     }
 
-    await flowTimer.phase("bodyMs", () =>
-      Promise.race([
-        withActiveStepRecorder(stepRecorder, () => flowTimer.userCode(() => flow.fn(flowCtx))),
+    await flowTimer.phase("bodyMs", () => {
+      let timedOut: Error | undefined;
+      const body = withActiveStepRecorder(stepRecorder, () =>
+        flowTimer.userCode(() => flow.fn(flowCtx)),
+      );
+      // Once timed out, the body's own settlement (an interruption) reports as the timeout.
+      const guardedBody = body.then(
+        (value) => {
+          if (timedOut) throw timedOut;
+          return value;
+        },
+        (error: unknown) => {
+          throw timedOut ?? error;
+        },
+      );
+      return Promise.race([
+        guardedBody,
         new Promise<never>((_, reject) => {
-          flowTimeoutHandle = setTimeout(
-            () => reject(new Error(`Flow "${flow.name}" timed out after ${timeout}ms`)),
-            timeout,
-          );
+          flowTimeoutHandle = setTimeout(() => {
+            const error = new Error(`Flow "${flow.name}" timed out after ${timeout}ms`);
+            timedOut = error;
+            flowAbort.abort(error);
+            if (!isInterruptibleFlow(flow.fn)) {
+              reject(error);
+              return;
+            }
+            // Effect bodies interrupt on the signal: wait (bounded) for their finalizers, so
+            // artifacts, teardown and the next flow never race a cleanup still in progress.
+            const grace = setTimeout(() => reject(error), INTERRUPT_GRACE_MS);
+            void body.then(
+              () => clearTimeout(grace),
+              () => clearTimeout(grace),
+            );
+          }, timeout);
         }),
-      ]),
-    );
+      ]);
+    });
     if (softFailures.length > 0) {
       softFailureError = aggregateFailures();
       throw softFailureError;

@@ -108,6 +108,8 @@ export interface FlowContext<T extends string = string, R extends string = strin
   workerIndex: number;
   /** Zero-based slot index within active parallel workers (`0..workers-1`, like Playwright `testInfo.parallelIndex`). */
   parallelIndex: number;
+  /** Aborted when the runner gives up on the flow (flow timeout). Effect-native flows interrupt on it. */
+  signal?: AbortSignal;
   /** First-class verified replay-cache AI agent fixture (`agent.act()`, `agent.verify()`, `agent.extract()`). */
   agent?: FlowAgent;
   /** Group related actions into a named nested step in reports and Trace Viewer. */

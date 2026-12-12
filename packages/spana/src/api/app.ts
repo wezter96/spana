@@ -720,7 +720,26 @@ function decodeImagesScript(maxMs: number): string {
   })()`;
 }
 
-function formatEvaluateCommand(fn: ((...args: any[]) => unknown) | string): string {
+/** Resolve a relative `openLink` URL against the flow's `baseUrl` (shared with `spana-test/effect`). */
+export function resolveFlowUrl(url: string, flowBaseUrl: string | undefined): string {
+  if (
+    !flowBaseUrl ||
+    url.startsWith("http://") ||
+    url.startsWith("https://") ||
+    url === "about:blank" ||
+    url.startsWith("data:") ||
+    url.startsWith("file:")
+  ) {
+    return url;
+  }
+  try {
+    return new URL(url, flowBaseUrl).toString();
+  } catch {
+    return `${flowBaseUrl.replace(/\/$/, "")}/${url.replace(/^\//, "")}`;
+  }
+}
+
+export function formatEvaluateCommand(fn: ((...args: any[]) => unknown) | string): string {
   const raw = typeof fn === "string" ? fn : fn.toString();
   const compact = raw.replaceAll(/\s+/g, " ").trim();
   const snippet = compact.length > 72 ? `${compact.slice(0, 69)}...` : compact;
@@ -1543,31 +1562,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
   );
 
   const openResolvedLink = (url: string): Promise<void> =>
-    runStep(
-      "openLink",
-      () => {
-        let resolved = url;
-        if (
-          options.flowBaseUrl &&
-          !resolved.startsWith("http://") &&
-          !resolved.startsWith("https://") &&
-          resolved !== "about:blank" &&
-          !resolved.startsWith("data:") &&
-          !resolved.startsWith("file:")
-        ) {
-          try {
-            resolved = new URL(resolved, options.flowBaseUrl).toString();
-          } catch {
-            resolved = `${options.flowBaseUrl.replace(/\/$/, "")}/${resolved.replace(/^\//, "")}`;
-          }
-        }
-        return run(driver.openLink(resolved));
-      },
-      {
-        selector: { url },
-        captureScreenshot: true,
-      },
-    );
+    runStep("openLink", () => run(driver.openLink(resolveFlowUrl(url, options.flowBaseUrl))), {
+      selector: { url },
+      captureScreenshot: true,
+    });
 
   const evalDriver = async <V>(
     script: ((...args: any[]) => unknown) | string,

@@ -33,7 +33,48 @@ function walk(dir: string): string[] {
   });
 }
 
-const ownDts = walk(distDir).filter((f) => f.endsWith(".d.ts"));
+// `spana-test/effect` is for programs written with the caller's own `effect` (a peer dependency
+// there). Vendored copies declare their own `unique symbol`s, which a caller's Effect cannot
+// satisfy, so the entry gets its own declaration closure under dist/effect/types/ that keeps
+// importing "effect" (one Effect identity: the caller's), while the main entries stay standalone.
+const callerEffectDir = join(distDir, "effect");
+const callerTypesDir = join(callerEffectDir, "types");
+const callerEntryStub = 'export * from "./types/effect/index.js";\n';
+// Idempotent: a second run (without a fresh declaration emit) finds the stub already in place.
+if (readFileSync(join(callerEffectDir, "index.d.ts"), "utf8") !== callerEntryStub) {
+  const entryDts = readdirSync(callerEffectDir)
+    .filter((name) => name.endsWith(".d.ts"))
+    .map((name) => join(callerEffectDir, name));
+  const pending = [...entryDts];
+  const closure = new Set<string>();
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (closure.has(file)) continue;
+    closure.add(file);
+    const text = readFileSync(file, "utf8");
+    for (const [, spec] of text.matchAll(/(?:from\s+|import\(\s*)["'](\.[^"']+)["']/g)) {
+      const base = resolve(dirname(file), spec!).replace(/\.js$/, "");
+      const target = existsSync(`${base}.d.ts`) ? `${base}.d.ts` : join(base, "index.d.ts");
+      if (!existsSync(target))
+        throw new Error(`${relative(distDir, file)}: cannot resolve ${spec}`);
+      pending.push(target);
+    }
+  }
+  rmSync(callerTypesDir, { recursive: true, force: true });
+  for (const file of closure) {
+    const out = join(callerTypesDir, relative(distDir, file));
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, readFileSync(file, "utf8").replaceAll(/^\/\/# sourceMappingURL=.*$/gm, ""));
+  }
+  for (const file of entryDts) {
+    rmSync(file);
+    rmSync(`${file}.map`, { force: true });
+  }
+  writeFileSync(join(callerEffectDir, "index.d.ts"), callerEntryStub);
+}
+const ownDts = walk(distDir).filter(
+  (f) => f.endsWith(".d.ts") && !f.startsWith(`${callerEffectDir}/`),
+);
 const roots = new Set<string>();
 
 const specFor = (file: string, module: string) => {

@@ -1,4 +1,4 @@
-import { addStepTiming, timedPhase } from "../core/step-timing.js";
+import { addStepTimingEffect, timedPhase } from "../core/step-timing.js";
 import { Duration, Effect, Predicate, Result } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
@@ -2505,7 +2505,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       while (true) {
         attempts += 1;
         // A retried tap (moved or replaced target) counts its tries (3.38).
-        addStepTiming("attempts", 1);
+        yield* addStepTimingEffect("attempts", 1);
         const remaining = Math.max(50, deadline - Date.now());
         const resolved = yield* waitForResolvedElementResult(
           driver,

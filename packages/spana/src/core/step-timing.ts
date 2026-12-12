@@ -4,7 +4,7 @@
  * AsyncLocalStorage, so parallel workers in one process do not mix their numbers.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 
 const store = new AsyncLocalStorage<Record<string, number>>();
 
@@ -18,10 +18,31 @@ export async function withStepTimings<A>(
   return { result, timings };
 }
 
+/**
+ * The timing record of the step running in the current fiber (Effect-native steps). Fibers do not
+ * carry AsyncLocalStorage reliably, so native steps provide their record here instead.
+ */
+export const StepTimings: Context.Reference<Record<string, number> | undefined> = Context.Reference<
+  Record<string, number> | undefined
+>("spana/StepTimings", {
+  defaultValue: () => undefined,
+});
+
+function addTo(timings: Record<string, number> | undefined, phase: string, ms: number): void {
+  if (timings) timings[phase] = Math.round(((timings[phase] ?? 0) + ms) * 10) / 10;
+}
+
 /** Add `ms` to `phase` of the running step (no-op outside a step). */
 export function addStepTiming(phase: string, ms: number): void {
-  const timings = store.getStore();
-  if (timings) timings[phase] = Math.round(((timings[phase] ?? 0) + ms) * 10) / 10;
+  addTo(store.getStore(), phase, ms);
+}
+
+/** Add `ms` to `phase` of the running step: the fiber's native step first, else the Promise step. */
+export function addStepTimingEffect(phase: string, ms: number): Effect.Effect<void> {
+  return Effect.withFiber((fiber) => {
+    addTo(fiber.getRef(StepTimings) ?? store.getStore(), phase, ms);
+    return Effect.void;
+  });
 }
 
 /** Time an Effect into a phase of the running step. */
@@ -29,7 +50,9 @@ export function timedPhase<A, E, R>(phase: string, effect: Effect.Effect<A, E, R
   return Effect.suspend(() => {
     const started = performance.now();
     return effect.pipe(
-      Effect.ensuring(Effect.sync(() => addStepTiming(phase, performance.now() - started))),
+      Effect.ensuring(
+        Effect.suspend(() => addStepTimingEffect(phase, performance.now() - started)),
+      ),
     );
   });
 }

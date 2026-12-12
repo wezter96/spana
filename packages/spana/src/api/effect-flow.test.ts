@@ -1,11 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
-import { DriverError, ElementNotFoundError } from "../errors.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Schema, Scope, Tracer } from "effect";
+import { resolveArtifactConfig } from "../core/artifacts.js";
+import { executeFlow, type EngineConfig } from "../core/engine.js";
+import { createStepRecorder } from "../core/step-recorder.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import * as Spana from "../effect/index.js";
+import {
+  DriverError,
+  ElementNotFoundError,
+  TextMismatchError,
+  WaitTimeoutError,
+} from "../errors.js";
+import type { DeviceInfo } from "../schemas/device.js";
+import type { Element } from "../schemas/element.js";
 import { createPromiseApp, type PromiseApp } from "./app.js";
 import { createPromiseExpect } from "./expect.js";
-import type { FlowContext } from "./flow.js";
+import { FlowSkippedError, type FlowContext } from "./flow.js";
 import { effectFlow, effectify } from "./effect-flow.js";
+import { registerNativeFlowRuntime } from "./native-runtime.js";
 
 function createStubDriver(): RawDriverService {
   const unsupported = () => Effect.fail(new DriverError({ message: "not implemented" }));
@@ -318,5 +333,612 @@ describe("effectFlow", () => {
   test("keeps the flow config", () => {
     const definition = effectFlow("configured", { tags: ["smoke"] }, () => Effect.void);
     expect(definition.config.tags).toEqual(["smoke"]);
+  });
+});
+
+// ---- spana-test/effect (native operations over the shared coordinator) ----
+
+const deviceInfo: DeviceInfo = {
+  platform: "web",
+  deviceId: "fake",
+  name: "Fake",
+  isEmulator: false,
+  screenWidth: 1280,
+  screenHeight: 720,
+  driverType: "playwright",
+};
+
+const parse = (raw: string): Element => {
+  const el: Element = JSON.parse(raw);
+  return el;
+};
+
+function element(overrides: Partial<Element>): Element {
+  return {
+    bounds: { x: 10, y: 20, width: 30, height: 40 },
+    children: [],
+    visible: true,
+    clickable: true,
+    ...overrides,
+  };
+}
+
+const page = element({
+  children: [
+    element({ id: "login", text: "Log in" }),
+    element({ id: "title", text: "Welcome", bounds: { x: 0, y: 0, width: 100, height: 20 } }),
+  ],
+});
+
+interface FakeDriver {
+  readonly driver: RawDriverService;
+  readonly events: string[];
+  readonly maxInFlight: () => number;
+}
+
+function fakeDriver(options: { tapDelayMs?: number; extra?: Partial<RawDriverService> } = {}) {
+  const events: string[] = [];
+  let inFlight = 0;
+  let max = 0;
+  const driver: RawDriverService = {
+    dumpHierarchy: () => Effect.succeed(JSON.stringify(page)),
+    tapAtCoordinate: (x, y) =>
+      Effect.gen(function* () {
+        inFlight += 1;
+        max = Math.max(max, inFlight);
+        events.push(`tap:${x},${y}`);
+        yield* Effect.sleep(options.tapDelayMs ?? 0).pipe(
+          Effect.ensuring(Effect.sync(() => (inFlight -= 1))),
+        );
+      }),
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: (text) => Effect.sync(() => void events.push(`input:${text}`)),
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array([1])),
+    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: (url) => Effect.sync(() => void events.push(`open:${url}`)),
+    back: () => Effect.void,
+    // JSON round trip: the page returns untyped JSON, as a real driver does.
+    evaluate: (script) =>
+      Effect.sync(() =>
+        JSON.parse(typeof script === "string" && script.includes("count") ? '{"count":3}' : '"x"'),
+      ),
+    ...options.extra,
+  };
+  const fake: FakeDriver = { driver, events, maxInFlight: () => max };
+  return fake;
+}
+
+const quick = { timeout: 60, pollInterval: 10, initialPollInterval: 10 };
+const coordinator = { parse, defaults: quick };
+
+/** Provide a session over `driver` (tests are their own composition root). */
+const withDriver =
+  (driver: RawDriverService, extra: Partial<Spana.AppSessionOptions> = {}) =>
+  <A, E>(effect: Effect.Effect<A, E, Spana.AppSession>): Effect.Effect<A, E> =>
+    Effect.provideServiceEffect(
+      effect,
+      Spana.AppSession,
+      Spana.makeAppSession(driver, {
+        appId: "https://app.test",
+        platform: "web",
+        coordinator,
+        ...extra,
+      }),
+    );
+
+const run = <A, E>(effect: Effect.Effect<A, E, Spana.AppSession>, driver: RawDriverService) =>
+  Effect.runPromise(withDriver(driver)(effect));
+
+function recorderFor(driver: RawDriverService) {
+  return createStepRecorder(
+    driver,
+    resolveArtifactConfig({ captureSteps: false, screenshot: false }),
+    "flow",
+    "web",
+  );
+}
+
+describe("spana-test/effect operations", () => {
+  test("navigate, locate, act and assert over the shared coordinator", async () => {
+    const { driver, events } = fakeDriver();
+    const login = Spana.locator({ testID: "login" });
+    const text = await run(
+      Effect.gen(function* () {
+        yield* Spana.navigate("/start");
+        yield* login.expectVisible();
+        yield* login.tap();
+        yield* Spana.expectText({ testID: "title" }, "Welcome");
+        return yield* Spana.getText({ testID: "title" });
+      }),
+      driver,
+    );
+    expect(text).toBe("Welcome");
+    // Like the Promise app, only a flow `baseUrl` resolves relative URLs.
+    expect(events).toEqual(["open:/start", "tap:25,40"]);
+  });
+
+  test("assertions fail with the precise tagged errors of the coordinator", async () => {
+    const { driver } = fakeDriver();
+    const missing = await run(Effect.flip(Spana.expectVisible({ testID: "nope" }, quick)), driver);
+    expect(missing instanceof ElementNotFoundError || missing instanceof WaitTimeoutError).toBe(
+      true,
+    );
+    const mismatch = await run(Effect.flip(Spana.expectText({ testID: "title" }, "Bye")), driver);
+    expect(mismatch).toBeInstanceOf(TextMismatchError);
+    expect(await run(Spana.isVisible({ testID: "nope" }), driver)).toBe(false);
+    expect(await run(Spana.isVisible({ testID: "login" }), driver)).toBe(true);
+  });
+
+  test("evaluateSchema decodes the page result instead of asserting its type", async () => {
+    const { driver } = fakeDriver();
+    const Count = Schema.Struct({ count: Schema.Finite });
+    expect(await run(Spana.evaluateSchema(Count, "count()"), driver)).toEqual({ count: 3 });
+    const error = await run(Effect.flip(Spana.evaluateSchema(Count, "other()")), driver);
+    expect(error._tag).toBe("SchemaError");
+  });
+
+  test("records the same report steps as the Promise app", async () => {
+    const promiseSide = fakeDriver();
+    const promiseRecorder = recorderFor(promiseSide.driver);
+    const app = createPromiseApp(
+      promiseSide.driver,
+      "https://app.test",
+      coordinator,
+      promiseRecorder,
+    );
+    await app.tap({ testID: "login" });
+    await app.getText({ testID: "title" });
+    await app.tap({ testID: "nope" }, quick).catch(() => undefined);
+
+    const nativeSide = fakeDriver();
+    const nativeRecorder = recorderFor(nativeSide.driver);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Spana.tap({ testID: "login" });
+        yield* Spana.getText({ testID: "title" });
+        yield* Effect.ignore(Spana.tap({ testID: "nope" }, quick));
+      }).pipe(withDriver(nativeSide.driver, { recorder: nativeRecorder })),
+    );
+    const shape = (steps: ReturnType<typeof promiseRecorder.getSteps>) =>
+      steps.map(({ command, status, selector, error }) => ({
+        command,
+        status,
+        selector,
+        // The remaining wait in the message depends on scheduling, not on the API.
+        error: error?.replace(/within \d+ms/, "within Nms"),
+      }));
+    expect(shape(nativeRecorder.getSteps())).toEqual(shape(promiseRecorder.getSteps()));
+    expect(nativeRecorder.getSteps().map((s) => s.status)).toEqual(["passed", "passed", "failed"]);
+    expect(nativeRecorder.getSteps()[0]?.timings?.attempts).toBe(1);
+    expect(nativeRecorder.getLastFailureStack?.()).toContain("effect-flow.test.ts");
+  });
+
+  test("emits the same driver spans as the Promise app, nested in the caller's span", async () => {
+    const spans: Tracer.NativeSpan[] = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const { driver } = fakeDriver();
+    await Effect.runPromise(
+      Spana.tap({ testID: "login" }).pipe(
+        Effect.withSpan("user-flow"),
+        withDriver(driver),
+        Effect.provideService(Tracer.Tracer, tracer),
+      ),
+    );
+    const tap = spans.find((span) => span.name === "Spana.tap");
+    expect(tap?.attributes.get("spana.service")).toBe("App");
+    const parent = spans.find((span) => span.name === "user-flow");
+    const parentId = tap?.parent._tag === "Some" ? tap.parent.value.spanId : undefined;
+    expect(parentId).toBe(parent?.spanId);
+  });
+
+  test("bounds concurrent operations per session", async () => {
+    const serial = fakeDriver({ tapDelayMs: 20 });
+    await run(
+      Effect.all(
+        [
+          Spana.tap({ testID: "login" }),
+          Spana.tap({ testID: "login" }),
+          Spana.tap({ testID: "login" }),
+        ],
+        {
+          concurrency: "unbounded",
+        },
+      ),
+      serial.driver,
+    );
+    expect(serial.maxInFlight()).toBe(1);
+
+    const wide = fakeDriver({ tapDelayMs: 20 });
+    await Effect.runPromise(
+      Effect.all(
+        [
+          Spana.tap({ testID: "login" }),
+          Spana.tap({ testID: "login" }),
+          Spana.tap({ testID: "login" }),
+        ],
+        {
+          concurrency: "unbounded",
+        },
+      ).pipe(withDriver(wide.driver, { maxConcurrentActions: 2 })),
+    );
+    expect(wide.maxInFlight()).toBe(2);
+  });
+
+  test("records an interrupted step and releases the slot", async () => {
+    const slow = fakeDriver({ tapDelayMs: 10_000 });
+    const recorder = recorderFor(slow.driver);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(Spana.tap({ testID: "login" }));
+        yield* Effect.sleep(30);
+        yield* Fiber.interrupt(fiber);
+        yield* Spana.inputText("next");
+      }).pipe(withDriver(slow.driver, { recorder })),
+    );
+    expect(recorder.getSteps().map((s) => [s.command, s.status, s.error])).toEqual([
+      ["tap", "failed", "interrupted"],
+      ["inputText", "passed", undefined],
+    ]);
+  });
+});
+
+describe("spana-test/effect scoped sessions", () => {
+  function contextDriver(failOn: number[] = []) {
+    const parent = fakeDriver();
+    const closed: number[] = [];
+    let created = 0;
+    const createIsolatedContext: RawDriverService["createIsolatedContext"] = () =>
+      Effect.suspend(() => {
+        created += 1;
+        const id = created;
+        if (failOn.includes(id)) {
+          return Effect.fail(new DriverError({ message: `context ${id} failed` }));
+        }
+        return Effect.succeed({
+          driver: fakeDriver().driver,
+          close: async () => {
+            closed.push(id);
+          },
+        });
+      });
+    const driver: RawDriverService = { ...parent.driver, createIsolatedContext };
+    return { driver, closed };
+  }
+
+  test("closes isolated contexts with the scope and rejects later use", async () => {
+    const { driver, closed } = contextDriver();
+    const leaked = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const ctx = yield* Spana.isolatedContext();
+          yield* Spana.tap({ testID: "login" }).pipe(Spana.withSession(ctx));
+          return ctx;
+        }),
+      ),
+      driver,
+    );
+    expect(closed).toEqual([1]);
+    const error = await Effect.runPromise(
+      Effect.flip(Spana.tap({ testID: "login" }).pipe(Spana.withSession(leaked))),
+    );
+    expect(error).toBeInstanceOf(DriverError);
+    expect(error.message).toBe("Session closed");
+    const nested = await Effect.runPromise(
+      Effect.flip(Effect.scoped(Spana.isolatedContext()).pipe(Spana.withSession(leaked))),
+    );
+    expect(nested.message).toBe("Session closed");
+  });
+
+  test("an operation queued for a permit does not run after its session closed", async () => {
+    const { driver, closed } = contextDriver();
+    const slowChild = fakeDriver({ tapDelayMs: 40 });
+    const withSlowChild: RawDriverService = {
+      ...driver,
+      createIsolatedContext: () =>
+        Effect.succeed({ driver: slowChild.driver, close: async () => void closed.push(9) }),
+    };
+    const queued = await run(
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const ctx = yield* Scope.provide(scope)(Spana.isolatedContext());
+        const first = yield* Effect.forkChild(
+          Spana.tap({ testID: "login" }).pipe(Spana.withSession(ctx)),
+        );
+        yield* Effect.sleep(5);
+        const second = yield* Effect.forkChild(
+          Spana.tap({ testID: "login" }).pipe(Spana.withSession(ctx)),
+        );
+        yield* Effect.sleep(5);
+        yield* Scope.close(scope, Exit.void);
+        yield* Fiber.join(first);
+        return yield* Effect.flip(Fiber.join(second));
+      }),
+      withSlowChild,
+    );
+    expect(queued.message).toBe("Session closed");
+    expect(slowChild.events).toEqual(["tap:25,40"]);
+  });
+
+  test("releases what was acquired when a later acquisition or setup step fails", async () => {
+    const { driver, closed } = contextDriver([2]);
+    const error = await run(
+      Effect.flip(Effect.scoped(Effect.all([Spana.isolatedContext(), Spana.isolatedContext()]))),
+      driver,
+    );
+    expect(error.message).toBe("context 2 failed");
+    expect(closed).toEqual([1]);
+
+    const setup = contextDriver();
+    const setupError = await run(
+      Effect.flip(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const ctx = yield* Spana.isolatedContext();
+            // Setup after acquisition fails: the element does not exist in the new context.
+            yield* Spana.expectVisible({ testID: "nope" }, quick).pipe(Spana.withSession(ctx));
+          }),
+        ),
+      ),
+      setup.driver,
+    );
+    expect(
+      setupError instanceof ElementNotFoundError || setupError instanceof WaitTimeoutError,
+    ).toBe(true);
+    expect(setup.closed).toEqual([1]);
+  });
+
+  test("releases on body failure and on interruption", async () => {
+    const { driver, closed } = contextDriver();
+    const failed = await Effect.runPromiseExit(
+      withDriver(driver)(
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* Spana.isolatedContext();
+            return yield* new DriverError({ message: "body" });
+          }),
+        ),
+      ),
+    );
+    expect(Exit.isFailure(failed)).toBe(true);
+    expect(closed).toEqual([1]);
+
+    await run(
+      Effect.gen(function* () {
+        const acquired = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          Effect.scoped(
+            Effect.gen(function* () {
+              yield* Spana.isolatedContext();
+              yield* Deferred.succeed(acquired, undefined);
+              return yield* Effect.never;
+            }),
+          ),
+        );
+        yield* Deferred.await(acquired);
+        yield* Fiber.interrupt(fiber);
+      }),
+      driver,
+    );
+    expect(closed).toEqual([1, 2]);
+  });
+
+  test("a failing or hanging close is bounded and never masks the scope's result", async () => {
+    const options = { appId: "x", platform: "web" as const, coordinator, releaseTimeoutMs: 20 };
+    const failing = await Effect.runPromiseExit(
+      Effect.scoped(
+        Spana.scopedAppSession(
+          Effect.succeed({
+            driver: fakeDriver().driver,
+            close: Effect.fail(new DriverError({ message: "close failed" })),
+          }),
+          options,
+        ),
+      ),
+    );
+    expect(Exit.isSuccess(failing)).toBe(true);
+    const hanging = await Effect.runPromiseExit(
+      Effect.scoped(
+        Spana.scopedAppSession(
+          Effect.succeed({ driver: fakeDriver().driver, close: Effect.never }),
+          options,
+        ),
+      ),
+    );
+    expect(Exit.isSuccess(hanging)).toBe(true);
+  });
+
+  test("isolated contexts fail explicitly where the driver has none", async () => {
+    const { driver } = fakeDriver();
+    const error = await run(Effect.flip(Effect.scoped(Spana.isolatedContext())), driver);
+    expect(error.message).toContain("not supported on web");
+  });
+
+  test("rejects an invalid concurrency bound", async () => {
+    const { driver } = fakeDriver();
+    const invalid = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
+    for (const bad of invalid) {
+      expect(() => Spana.flow("bad", { maxConcurrentActions: bad }, Effect.void)).toThrow(
+        RangeError,
+      );
+    }
+    const exits = await Promise.all(
+      invalid.map((bad) =>
+        Effect.runPromiseExit(
+          Spana.makeAppSession(driver, {
+            appId: "x",
+            platform: "web",
+            coordinator,
+            maxConcurrentActions: bad,
+          }),
+        ),
+      ),
+    );
+    for (const exit of exits) {
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    }
+  });
+});
+
+describe("spana-test/effect flow", () => {
+  class Greeter extends Context.Service<Greeter, { readonly target: Spana.Locator }>()(
+    "test/Greeter",
+  ) {}
+
+  function skip(reason?: string): never;
+  function skip(condition: boolean, reason?: string): void;
+  function skip(): void {
+    throw new FlowSkippedError("unused");
+  }
+
+  function flowContext(driver: RawDriverService, signal?: AbortSignal): FlowContext {
+    const ctx: FlowContext = {
+      app: createPromiseApp(driver, "https://app.test", coordinator),
+      expect: createPromiseExpect(driver, coordinator),
+      platform: "web",
+      sessions: { open: () => Promise.reject(new Error("unused")) },
+      workerIndex: 2,
+      parallelIndex: 1,
+      skip,
+      signal,
+    };
+    registerNativeFlowRuntime(ctx, {
+      driver,
+      appId: "https://app.test",
+      platform: "web",
+      coordinatorConfig: coordinator,
+      flowBaseUrl: "https://base.test/app/",
+    });
+    return ctx;
+  }
+
+  const settle = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+  test("provides the session, flow info and injected services", async () => {
+    const { driver, events } = fakeDriver();
+    let info: Spana.FlowInfoShape | undefined;
+    const definition = Spana.flow(
+      "native",
+      { tags: ["smoke"] },
+      Effect.gen(function* () {
+        info = yield* Spana.FlowInfo;
+        yield* Spana.navigate("next");
+        const greeter = yield* Greeter;
+        yield* greeter.target.tap();
+      }).pipe(Effect.provideService(Greeter, { target: Spana.locator({ testID: "login" }) })),
+    );
+    expect(definition.config.tags).toEqual(["smoke"]);
+    await definition.fn(flowContext(driver));
+    expect(events).toEqual(["open:https://base.test/app/next", "tap:25,40"]);
+    expect(info?.workerIndex).toBe(2);
+  });
+
+  test("aborting the flow signal interrupts the body and runs its finalizers", async () => {
+    const { driver } = fakeDriver();
+    const controller = new AbortController();
+    let finalized = false;
+    const definition = Spana.flow(
+      "aborted",
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => (finalized = true)));
+        return yield* Effect.never;
+      }),
+    );
+    const running = settle(definition.fn(flowContext(driver, controller.signal)));
+    setTimeout(() => controller.abort(new Error("timeout")), 20);
+    expect(await running).toBeDefined();
+    expect(finalized).toBe(true);
+  });
+
+  test("skipFlow reports a runtime skip and a missing runner context is explicit", async () => {
+    const { driver } = fakeDriver();
+    expect(
+      await settle(Spana.flow("skipped", Spana.skipFlow("later")).fn(flowContext(driver))),
+    ).toBeInstanceOf(FlowSkippedError);
+    const ctx = flowContext(driver);
+    const bare = await settle(Spana.flow("bare", Effect.void).fn({ ...ctx }));
+    expect(String(bare)).toContain("flow runner");
+  });
+});
+
+describe("flow runner timeout with Effect bodies", () => {
+  const engineConfig = (outputDir: string): EngineConfig => ({
+    appId: "https://app.test",
+    platform: "web",
+    coordinatorConfig: coordinator,
+    autoLaunch: false,
+    flowTimeout: 40,
+    artifactConfig: {
+      outputDir,
+      captureOnFailure: false,
+      captureOnSuccess: false,
+      captureSteps: false,
+    },
+  });
+
+  test("waits for the interrupted body's finalizers before reporting, then runs the next flow", async () => {
+    const outputDir = mkdtempSync(join(tmpdir(), "spana-effect-timeout-"));
+    try {
+      const { driver, events } = fakeDriver();
+      const order: string[] = [];
+      const slow = Spana.flow(
+        "slow",
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Effect.sleep(60).pipe(Effect.andThen(Effect.sync(() => order.push("finalized")))),
+          );
+          yield* Spana.tap({ testID: "login" });
+          return yield* Effect.never;
+        }),
+      );
+      const result = await executeFlow(slow, driver, engineConfig(outputDir));
+      order.push("reported");
+      expect(result.status).toBe("failed");
+      expect(result.error?.message).toContain("timed out after 40ms");
+      expect(order).toEqual(["finalized", "reported"]);
+      expect(result.steps?.map((step) => [step.command, step.status])).toEqual([["tap", "passed"]]);
+
+      const next = await executeFlow(
+        Spana.flow("next", Spana.tap({ testID: "login" })),
+        driver,
+        engineConfig(outputDir),
+      );
+      expect(next.status).toBe("passed");
+      expect(events).toEqual(["tap:25,40", "tap:25,40"]);
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  test("still abandons an uncooperative Promise body at the timeout", async () => {
+    const outputDir = mkdtempSync(join(tmpdir(), "spana-effect-timeout-"));
+    try {
+      const { driver } = fakeDriver();
+      const result = await executeFlow(
+        { name: "promise", config: {}, fn: () => new Promise<void>(() => undefined) },
+        driver,
+        engineConfig(outputDir),
+      );
+      expect(result.error?.message).toContain("timed out after 40ms");
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
   });
 });

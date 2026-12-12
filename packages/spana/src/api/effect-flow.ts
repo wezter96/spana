@@ -7,6 +7,7 @@ import type {
   BrowserRequestResponse,
   PromiseApp,
 } from "./app.js";
+import { markInterruptibleFlow } from "./native-runtime.js";
 import { flow, type FlowConfig, type FlowContext, type FlowDefinition } from "./flow.js";
 
 type AnyFn = (...args: never[]) => unknown;
@@ -280,7 +281,10 @@ export function effectFlow<T extends string = string, R extends string = string,
 ): FlowDefinition<T, R> {
   const config = typeof configOrFn === "function" ? {} : configOrFn;
   const body = typeof configOrFn === "function" ? configOrFn : maybeFn!;
-  return flow(name, config, async (ctx) => {
-    await Effect.runPromise(body({ ...ctx, app: effectify(ctx.app) }));
+  const definition = flow<T, R>(name, config, async (ctx) => {
+    // A runner timeout aborts the signal, interrupting the body (its finalizers run).
+    await Effect.runPromise(body({ ...ctx, app: effectify(ctx.app) }), { signal: ctx.signal });
   });
+  markInterruptibleFlow(definition.fn);
+  return definition;
 }
