@@ -753,104 +753,90 @@ async function setupReporters(
   const { createGitHubPrReporter } = await import("../report/github-pr.js");
 
   const resolvedOutputDir = config.artifacts?.outputDir ?? resolveFromConfig("./spana-output");
-  const reporters: Reporter[] = [];
+  const trimmedNames = reporterNames
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
 
-  for (const name of reporterNames.split(",")) {
-    const trimmed = name.trim();
-    if (!trimmed) continue;
+  const reporters: Reporter[] = await Promise.all(
+    trimmedNames.map(async (trimmed): Promise<Reporter> => {
+      // Support `json:<file>` (e.g. `--reporter json:reports/out.json`) and `junit:<file>`
+      const colonIdx = trimmed.indexOf(":");
+      const reporterKind = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+      const reporterTarget = colonIdx > 0 ? trimmed.slice(colonIdx + 1) : undefined;
 
-    // Support `json:<file>` (e.g. `--reporter json:reports/out.json`) and `junit:<file>`
-    const colonIdx = trimmed.indexOf(":");
-    const reporterKind = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
-    const reporterTarget = colonIdx > 0 ? trimmed.slice(colonIdx + 1) : undefined;
-
-    if (BUILTIN_REPORTERS.has(reporterKind)) {
-      const workDir = opts.cwd ? resolve(opts.cwd) : process.cwd();
-      switch (reporterKind) {
-        case "json":
-          reporters.push(
-            createJsonReporter(reporterTarget ? resolve(workDir, reporterTarget) : undefined),
-          );
-          break;
-        case "junit":
-          reporters.push(
-            createJUnitReporter(
+      if (BUILTIN_REPORTERS.has(reporterKind)) {
+        const workDir = opts.cwd ? resolve(opts.cwd) : process.cwd();
+        switch (reporterKind) {
+          case "json":
+            return createJsonReporter(
+              reporterTarget ? resolve(workDir, reporterTarget) : undefined,
+            );
+          case "junit":
+            return createJUnitReporter(
               reporterTarget ? resolve(workDir, reporterTarget) : resolvedOutputDir,
-            ),
-          );
-          break;
-        case "html":
-          reporters.push(
-            createHtmlReporter(
+            );
+          case "html":
+            return createHtmlReporter(
               reporterTarget ? resolve(workDir, reporterTarget) : resolvedOutputDir,
-            ),
-          );
-          break;
-        case "allure":
-          reporters.push(createAllureReporter());
-          break;
-        case "time-sinks": {
-          // `time-sinks[:<file>]` (0.30.1): only the time-sink report, in its own JSON file.
-          const { createTimeSinksReporter } = await import("../report/time-sinks.js");
-          reporters.push(
-            createTimeSinksReporter(
+            );
+          case "allure":
+            return createAllureReporter();
+          case "time-sinks": {
+            // `time-sinks[:<file>]` (0.30.1): only the time-sink report, in its own JSON file.
+            const { createTimeSinksReporter } = await import("../report/time-sinks.js");
+            return createTimeSinksReporter(
               reporterTarget
                 ? resolve(workDir, reporterTarget)
                 : resolve(resolvedOutputDir, "time-sinks.json"),
-            ),
-          );
-          break;
-        }
-        case "github":
-          reporters.push(createGitHubPrReporter({ outputDir: resolvedOutputDir, filterSummaries }));
-          break;
-        default: {
-          let effectiveWebEngine: ReturnType<typeof resolveWebEngine> | "obscura" =
-            resolveWebEngine(config);
-          if (!config.execution?.web?.engine && config.projects?.length) {
-            const firstProjEngine = config.projects.find((p) => p.use?.engine)?.use?.engine;
-            if (firstProjEngine) {
-              effectiveWebEngine = resolveWebEngine({
-                ...config,
-                execution: {
-                  ...config.execution,
-                  web: { ...config.execution?.web, engine: firstProjEngine },
-                },
-              });
-            }
-          }
-          if (
-            effectiveWebEngine === "cdp" &&
-            !config.execution?.web?.engine &&
-            !config.projects?.some((p) => p.use?.engine) &&
-            isPlaywrightCoreAvailable() &&
-            !opts.quiet
-          ) {
-            process.stderr.write(
-              'spana: web flows run on Direct CDP (the default since 0.22, also with playwright-core installed). Set execution.web.engine: "playwright" for the Playwright engine.\n',
             );
           }
-          const rawEngine =
-            config.execution?.web?.engine ??
-            config.projects?.find((p) => p.use?.engine)?.use?.engine;
-          if (rawEngine === "obscura") effectiveWebEngine = "obscura";
-          reporters.push(
-            createConsoleReporter({ quiet: opts.quiet, webEngine: effectiveWebEngine }),
-          );
-          break;
+          case "github":
+            return createGitHubPrReporter({ outputDir: resolvedOutputDir, filterSummaries });
+          default: {
+            let effectiveWebEngine: ReturnType<typeof resolveWebEngine> | "obscura" =
+              resolveWebEngine(config);
+            if (!config.execution?.web?.engine && config.projects?.length) {
+              const firstProjEngine = config.projects.find((p) => p.use?.engine)?.use?.engine;
+              if (firstProjEngine) {
+                effectiveWebEngine = resolveWebEngine({
+                  ...config,
+                  execution: {
+                    ...config.execution,
+                    web: { ...config.execution?.web, engine: firstProjEngine },
+                  },
+                });
+              }
+            }
+            if (
+              effectiveWebEngine === "cdp" &&
+              !config.execution?.web?.engine &&
+              !config.projects?.some((p) => p.use?.engine) &&
+              isPlaywrightCoreAvailable() &&
+              !opts.quiet
+            ) {
+              process.stderr.write(
+                'spana: web flows run on Direct CDP (the default since 0.22, also with playwright-core installed). Set execution.web.engine: "playwright" for the Playwright engine.\n',
+              );
+            }
+            const rawEngine =
+              config.execution?.web?.engine ??
+              config.projects?.find((p) => p.use?.engine)?.use?.engine;
+            if (rawEngine === "obscura") effectiveWebEngine = "obscura";
+            return createConsoleReporter({ quiet: opts.quiet, webEngine: effectiveWebEngine });
+          }
         }
       }
-    } else {
+
       const configDir = resolve(resolveFromConfig("."));
       try {
-        const custom = await loadCustomReporter(trimmed, configDir);
-        reporters.push(custom);
+        return await loadCustomReporter(trimmed, configDir);
       } catch (err) {
         console.log(err instanceof Error ? err.message : String(err));
         throw err;
       }
-    }
-  }
+    }),
+  );
 
   return { redactor, reporters };
 }
@@ -1084,9 +1070,12 @@ async function discoverAndFilterFlows(
   }
   const watchRoots = [...watchRootSet];
 
+  const discoveredByTarget = await Promise.all(
+    searchTargets.map((target) => discoverFlows(target)),
+  );
   const discoveredSet = new Set<string>();
-  for (const target of searchTargets) {
-    for (const p of await discoverFlows(target)) {
+  for (const paths of discoveredByTarget) {
+    for (const p of paths) {
       discoveredSet.add(p);
     }
   }
@@ -1103,11 +1092,16 @@ async function discoverAndFilterFlows(
   if (hasFeatureFiles) {
     const { stat: statPath } = await import("node:fs/promises");
     const { dirname: dirnameDyn } = await import("node:path");
+    const stepLists = await Promise.all(
+      searchTargets.map(async (target) => {
+        const flowDirStats = await statPath(target).catch(() => null);
+        const stepSearchDir = flowDirStats?.isDirectory() ? target : dirnameDyn(target);
+        return discoverStepFiles(stepSearchDir);
+      }),
+    );
     const stepSet = new Set<string>();
-    for (const target of searchTargets) {
-      const flowDirStats = await statPath(target).catch(() => null);
-      const stepSearchDir = flowDirStats?.isDirectory() ? target : dirnameDyn(target);
-      for (const sp of await discoverStepFiles(stepSearchDir)) {
+    for (const list of stepLists) {
+      for (const sp of list) {
         stepSet.add(sp);
       }
     }
@@ -1342,23 +1336,25 @@ async function reportToCloudProvider(
   platforms: Platform[],
 ): Promise<void> {
   const { detectProvider } = await import("../cloud/provider.js");
-  for (const rt of runtimes) {
-    if (rt.metadata.mode === "appium" && rt.metadata.provider) {
-      const provider = detectProvider(appiumUrl);
-      if (provider) {
-        try {
-          const meta: Record<string, string> = {};
-          provider.extractMeta(rt.metadata.sessionId!, rt.metadata.sessionCaps ?? {}, meta);
-          await provider.reportResult(appiumUrl, meta, {
-            passed: result.failed === 0,
-            name: `spana ${platforms.join(",")}`,
-          });
-        } catch (e) {
-          console.log(`Warning: Failed to report to ${rt.metadata.provider}: ${formatError(e)}`);
+  await Promise.all(
+    runtimes.map(async (rt) => {
+      if (rt.metadata.mode === "appium" && rt.metadata.provider) {
+        const provider = detectProvider(appiumUrl);
+        if (provider) {
+          try {
+            const meta: Record<string, string> = {};
+            provider.extractMeta(rt.metadata.sessionId!, rt.metadata.sessionCaps ?? {}, meta);
+            await provider.reportResult(appiumUrl, meta, {
+              passed: result.failed === 0,
+              name: `spana ${platforms.join(",")}`,
+            });
+          } catch (e) {
+            console.log(`Warning: Failed to report to ${rt.metadata.provider}: ${formatError(e)}`);
+          }
         }
       }
-    }
-  }
+    }),
+  );
 }
 
 interface RunTestCommandOnceResult {
@@ -1604,14 +1600,16 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     // selected ones depend on, and teardown projects, run in full on every shard that has flows.
     let shardFlowSet: Set<import("../api/flow.js").FlowDefinition> | undefined;
     if (opts.shard && opts.shard.total > 1) {
+      const shardProjects = plan.waves
+        .flat()
+        .filter((project) => !isDependencyOrTeardownProject(project));
+      const shardDiscoveries = await Promise.all(
+        shardProjects.map((project) =>
+          discoverProjectFlows(project, projectFlowDirs(project), projectPlatforms(project)),
+        ),
+      );
       const shardItems: import("../api/flow.js").FlowDefinition[] = [];
-      for (const project of plan.waves.flat()) {
-        if (isDependencyOrTeardownProject(project)) continue;
-        const discovered = await discoverProjectFlows(
-          project,
-          projectFlowDirs(project),
-          projectPlatforms(project),
-        );
+      for (const discovered of shardDiscoveries) {
         if (discovered.ok) shardItems.push(...discovered.matched);
       }
       const resolvedShardTimings = opts.timingsFile
@@ -1908,9 +1906,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           );
           return orchResult.failed === 0;
         } finally {
-          for (const rt of runtimes) {
-            await rt.cleanup().catch(() => {});
-          }
+          await Promise.all(runtimes.map((rt) => rt.cleanup().catch(() => {})));
         }
       };
 
@@ -1967,6 +1963,12 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
 
         const sharedWebProjects: PreparedSharedWebProject[] = [];
         const fallbackProjects: import("../core/projects.js").ProjectConfig[] = [];
+        const eligibleWebProjects: Array<{
+          project: import("../core/projects.js").ProjectConfig;
+          projConfig: ProvConfig;
+          projFlowDirs: string[];
+          projPlatforms: Platform[];
+        }> = [];
 
         for (const project of wave) {
           const isDependencyOrTeardown =
@@ -2033,7 +2035,22 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             continue;
           }
 
-          const discovered = await discoverProjectFlows(project, projFlowDirs, projPlatforms);
+          eligibleWebProjects.push({ project, projConfig, projFlowDirs, projPlatforms });
+        }
+
+        const discoveredWebProjects = await Promise.all(
+          eligibleWebProjects.map(async (entry) => ({
+            project: entry.project,
+            projConfig: entry.projConfig,
+            discovered: await discoverProjectFlows(
+              entry.project,
+              entry.projFlowDirs,
+              entry.projPlatforms,
+            ),
+          })),
+        );
+
+        for (const { project, projConfig, discovered } of discoveredWebProjects) {
           if (!discovered.ok) {
             if (!discovered.success) outcomes.set(project.name, false);
             continue;
@@ -2254,7 +2271,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                   }
                 }
               } finally {
-                for (const h of workerHooksByProject.values()) await h.finish();
+                await Promise.all(Array.from(workerHooksByProject.values(), (h) => h.finish()));
                 if (currentRuntime) {
                   await currentRuntime.runtime.cleanup().catch(() => {});
                 }
@@ -2743,21 +2760,54 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           } = await import("node:fs/promises");
           const pathRewrites: Array<[string, string]> = [];
           await mkdirFs(outputDir, { recursive: true });
-          for (const shardDir of shardOutDirs) {
-            try {
-              const entries = await readdirFs(shardDir);
+          try {
+            const shardEntries = await Promise.all(
+              shardOutDirs.map(async (shardDir) => {
+                try {
+                  const entries = (await readdirFs(shardDir)).filter(
+                    (entry) => entry !== "results.json" && entry !== ".spana",
+                  );
+                  return { shardDir, entries };
+                } catch {
+                  // shard wrote no artifacts
+                  return { shardDir, entries: [] as string[] };
+                }
+              }),
+            );
+            // Copy distinct destination entries concurrently while serializing any
+            // colliding destination path across shards to avoid concurrent merge races.
+            const tasksByDest = new Map<string, Array<{ src: string; dest: string }>>();
+            for (const { shardDir, entries } of shardEntries) {
               for (const entry of entries) {
-                if (entry === "results.json" || entry === ".spana") continue;
                 const src = join(shardDir, entry);
                 const dest = join(outputDir, entry);
-                await cp(src, dest, { recursive: true, force: true });
-                pathRewrites.push([src, dest]);
+                const group = tasksByDest.get(dest);
+                if (group) group.push({ src, dest });
+                else tasksByDest.set(dest, [{ src, dest }]);
               }
-            } catch {
-              // shard wrote no artifacts
-            } finally {
-              await rmFs(shardDir, { recursive: true, force: true }).catch(() => {});
             }
+            await Promise.all(
+              Array.from(tasksByDest.values(), (group) =>
+                group.reduce<Promise<void>>(
+                  (chain, { src, dest }) =>
+                    chain.then(async () => {
+                      try {
+                        await cp(src, dest, { recursive: true, force: true });
+                        pathRewrites.push([src, dest]);
+                      } catch {
+                        // shard wrote no artifacts
+                      }
+                    }),
+                  Promise.resolve(),
+                ),
+              ),
+            );
+          } finally {
+            await Promise.all(
+              shardOutDirs.map((shardDir) =>
+                rmFs(shardDir, { recursive: true, force: true }).catch(() => {}),
+              ),
+            );
           }
           const rewriteAttachmentPath = (p: string): string => {
             for (const [src, dest] of pathRewrites) {

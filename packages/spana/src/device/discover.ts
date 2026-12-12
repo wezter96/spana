@@ -37,7 +37,7 @@ export function parseAgentSimStatusOutput(output: string): DiscoveredDevice[] {
 }
 
 /** List running Linux iOS Simulators managed by `agent-sim` (`x86Sim`). */
-export function listAgentSimDevices(binaryPath = "agent-sim"): DiscoveredDevice[] {
+function listAgentSimDevices(binaryPath = "agent-sim"): DiscoveredDevice[] {
   if (process.platform !== "linux") return [];
   try {
     const output = execFileSync(binaryPath, ["status"], {

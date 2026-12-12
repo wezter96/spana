@@ -89,24 +89,8 @@ export type {
   BackUntilVisibleOptions,
   DismissKeyboardOptions,
   ScrollUntilVisibleOptions,
-  UrlExpectation,
 } from "../smart/coordinator.js";
-export type {
-  BrowserConsoleLog,
-  BrowserCookie,
-  BrowserDialogHandler,
-  BrowserDialogInfo,
-  BrowserDownloadInfo,
-  BrowserEmulationOptions,
-  BrowserHAR,
-  BrowserJSError,
-  BrowserResponseInfo,
-  CdpSessionHandle,
-  VirtualAuthenticatorOptions,
-  VirtualCredential,
-  VirtualCredentialInput,
-} from "../drivers/raw-driver.js";
-export type { SelectOptionInput } from "../channels/dom-channel.js";
+export type { BrowserConsoleLog, BrowserCookie, BrowserJSError } from "../drivers/raw-driver.js";
 export type { StorybookOpenOptions } from "./storybook.js";
 
 export interface BrowserRequestOptions {
@@ -705,7 +689,7 @@ const describeMatcher = (matcher: BrowserRouteMatcher) =>
  * outside the viewport is skipped (unless `includeLazy`): the browser does not load it until it is
  * scrolled to, so it would never finish.
  */
-export function pendingImagesScript(includeLazy: boolean): string {
+function pendingImagesScript(includeLazy: boolean): string {
   return `(() => {
     const vw = window.innerWidth, vh = window.innerHeight, out = [];
     for (const img of Array.from(document.images)) {

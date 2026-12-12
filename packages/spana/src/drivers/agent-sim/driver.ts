@@ -15,9 +15,9 @@ import {
   type AgentSimOrientation,
 } from "./simhid.js";
 
-export type AgentSimRunner = (args: string[], timeoutMs?: number) => Promise<string>;
+type AgentSimRunner = (args: string[], timeoutMs?: number) => Promise<string>;
 
-export interface AgentSimDriverOptions {
+interface AgentSimDriverOptions {
   /** Named `agent-sim` phone (`--device <name>`, defaults to `$AGENT_SIM_DEVICE` or default phone). */
   device?: string;
   /** Path to the `agent-sim` binary (default: `"agent-sim"` resolved via `PATH`). */

@@ -15,7 +15,7 @@ import {
   type AgentProviderConfig,
 } from "./agent-fixture.js";
 
-export type ExploreSeverity = "issue" | "warning";
+type ExploreSeverity = "issue" | "warning";
 
 export interface ExploreFinding {
   severity: ExploreSeverity;
@@ -28,7 +28,7 @@ export interface ExploreFinding {
   step: number;
 }
 
-export type ExploreEndReason = "goal-covered" | "max-steps" | "timeout" | "error" | "skipped";
+type ExploreEndReason = "goal-covered" | "max-steps" | "timeout" | "error" | "skipped";
 
 export interface ExploreChanges {
   baseRef: string;
@@ -38,7 +38,7 @@ export interface ExploreChanges {
   description?: string;
 }
 
-export interface ExploreEvent {
+interface ExploreEvent {
   type: "step" | "finding" | "action-error";
   step: number;
   message: string;
@@ -83,8 +83,8 @@ export interface ExploreRunResult {
   durationMs: number;
 }
 
-export const EXPLORE_DEFAULT_MAX_STEPS = 8;
-export const EXPLORE_DEFAULT_TIMEOUT_MS = 600_000;
+const EXPLORE_DEFAULT_MAX_STEPS = 8;
+const EXPLORE_DEFAULT_TIMEOUT_MS = 600_000;
 const MAX_DIFF_CHARS = 20_000;
 const ACTION_KINDS = new Set([
   "tap",

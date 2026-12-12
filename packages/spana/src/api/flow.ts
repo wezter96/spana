@@ -25,7 +25,7 @@ export function isFlowSkippedError(error: unknown): error is FlowSkippedError {
   return error instanceof FlowSkippedError || Predicate.isTagged(error, "FlowSkippedError");
 }
 
-export interface WhenCondition {
+interface WhenCondition {
   /** Only run on these platforms */
   platform?: Platform | Platform[];
   /** Only run when this environment variable is set */
@@ -34,7 +34,7 @@ export interface WhenCondition {
 
 export type FlowSkipCondition = boolean | (WhenCondition & { reason?: string });
 
-export interface FlowDefaults {
+interface FlowDefaults {
   waitTimeout?: number;
   pollInterval?: number;
   settleTimeout?: number;
@@ -46,7 +46,7 @@ export interface FlowDefaults {
   hierarchyCacheTtl?: number;
 }
 
-export interface FlowAnnotation {
+interface FlowAnnotation {
   type: string;
   description?: string;
 }
@@ -222,9 +222,4 @@ export namespace flow {
   export const fixme = modifyFlow("fixme");
   export const only = modifyFlow("only");
   export const fail = modifyFlow("fail");
-}
-
-/** Helper to create a typed flow function for your project. */
-export function createFlow<T extends string = string, R extends string = string>() {
-  return flow<T, R>;
 }

@@ -122,7 +122,7 @@ async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<bool
   });
 }
 
-export async function stopManagedProcess(child: ChildProcess, label: string): Promise<void> {
+async function stopManagedProcess(child: ChildProcess, label: string): Promise<void> {
   if (child.exitCode !== null) {
     return;
   }

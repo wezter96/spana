@@ -20,23 +20,27 @@ export function collectWatchRoots(flowDir: string, configPath?: string): string[
 }
 
 async function snapshotDir(dir: string): Promise<FileSnapshot[]> {
-  const snapshots: FileSnapshot[] = [];
   try {
     const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (IGNORE_DIRS.has(entry.name)) continue;
-      const fullPath = resolve(dir, entry.name);
-      if (entry.isDirectory()) {
-        snapshots.push(...(await snapshotDir(fullPath)));
-      } else if (WATCH_EXTENSIONS.has(extname(entry.name))) {
-        const info = await stat(fullPath);
-        snapshots.push({ path: fullPath, mtime: info.mtimeMs, size: info.size });
-      }
-    }
+    const nested = await Promise.all(
+      entries.map(async (entry): Promise<FileSnapshot[]> => {
+        if (IGNORE_DIRS.has(entry.name)) return [];
+        const fullPath = resolve(dir, entry.name);
+        if (entry.isDirectory()) {
+          return snapshotDir(fullPath);
+        }
+        if (WATCH_EXTENSIONS.has(extname(entry.name))) {
+          const info = await stat(fullPath);
+          return [{ path: fullPath, mtime: info.mtimeMs, size: info.size }];
+        }
+        return [];
+      }),
+    );
+    return nested.flat();
   } catch {
     // Directory may have been deleted
+    return [];
   }
-  return snapshots;
 }
 
 function diffSnapshots(previous: FileSnapshot[], next: FileSnapshot[]): string[] {
@@ -61,19 +65,16 @@ interface WatchOptions {
 
 export async function runWatchLoop(options: WatchOptions): Promise<never> {
   const interval = options.interval ?? 500;
-  let previous: FileSnapshot[] = [];
-
-  for (const root of options.roots) {
-    previous.push(...(await snapshotDir(root)));
-  }
+  let previous: FileSnapshot[] = (
+    await Promise.all(options.roots.map((root) => snapshotDir(root)))
+  ).flat();
 
   while (true) {
     await new Promise((r) => setTimeout(r, interval));
 
-    const next: FileSnapshot[] = [];
-    for (const root of options.roots) {
-      next.push(...(await snapshotDir(root)));
-    }
+    const next: FileSnapshot[] = (
+      await Promise.all(options.roots.map((root) => snapshotDir(root)))
+    ).flat();
 
     const changed = diffSnapshots(previous, next);
     if (changed.length > 0) {

@@ -173,9 +173,12 @@ export async function readDurationHintsFile(filePath: string): Promise<Record<st
     const info = await stat(filePath);
     if (info.isDirectory()) {
       const entries = (await readdir(filePath)).filter((f) => f.endsWith(".json")).toSorted();
-      for (const name of entries) {
+      const rawFiles = await Promise.all(
+        entries.map((name) => readFile(join(filePath, name), "utf8").catch(() => null)),
+      );
+      for (const raw of rawFiles) {
+        if (raw === null) continue;
         try {
-          const raw = await readFile(join(filePath, name), "utf8");
           mergeParsedDurationHints(JSON.parse(raw), out);
         } catch {
           // ignore unreadable or malformed shard file

@@ -75,7 +75,7 @@ function requireHdc(): string {
 }
 
 /** Execute a shell command on a HarmonyOS target (`hdc -t <target> shell <cmd>`). */
-export function hdcShell(target: string, command: string, timeoutMs = 15_000): string {
+function hdcShell(target: string, command: string, timeoutMs = 15_000): string {
   const hdc = requireHdc();
   return execFileSync(hdc, ["-t", target, "shell", command], {
     encoding: "utf8",
@@ -100,26 +100,6 @@ export function hdcInstall(target: string, hapPath: string): void {
     } catch {
       // Best-effort cleanup
     }
-  }
-}
-
-/** Launch a HarmonyOS ability (`aa start -a <ability> -b <bundle>`), with optional deep-link URL. */
-export function hdcLaunch(
-  target: string,
-  bundleName: string,
-  abilityName = "EntryAbility",
-  deepLink?: string,
-): void {
-  const urlFlag = deepLink ? ` -U '${deepLink.replaceAll("'", "'\\''")}'` : "";
-  hdcShell(target, `aa start -a ${abilityName} -b ${bundleName}${urlFlag}`);
-}
-
-/** Force-stop a HarmonyOS app (`aa force-stop <bundle>`). */
-export function hdcForceStop(target: string, bundleName: string): void {
-  try {
-    hdcShell(target, `aa force-stop ${bundleName}`);
-  } catch {
-    // App may not be running
   }
 }
 
@@ -167,13 +147,4 @@ export function hdcRportRemove(target: string, devicePort: number, hostPort: num
   } catch {
     // Already removed
   }
-}
-
-/** Pull a file from a HarmonyOS target (`hdc -t <target> file recv <remote> <local>`). */
-export function hdcFileRecv(target: string, remotePath: string, localPath: string): void {
-  const hdc = requireHdc();
-  execFileSync(hdc, ["-t", target, "file", "recv", remotePath, localPath], {
-    stdio: "ignore",
-    timeout: 15_000,
-  });
 }

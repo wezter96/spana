@@ -39,7 +39,7 @@ interface SchedulableFlow {
 const normalizeTag = (tag: string) => tag.replace(/^@/, "");
 
 /** The claim of one flow: its own `exclusive` / `locks`, plus what `scheduling` maps its tags to. */
-export function flowClaim(flow: SchedulableFlow, scheduling?: SchedulingConfig): UnitClaim {
+function flowClaim(flow: SchedulableFlow, scheduling?: SchedulingConfig): UnitClaim {
   const tags = (flow.config.tags ?? []).map(normalizeTag);
   let exclusive = flow.config.exclusive === true;
   const locks = new Set(flow.config.locks ?? []);
@@ -145,7 +145,7 @@ export class ScheduleLocks {
   }
 }
 
-export interface WorkLease<T> {
+interface WorkLease<T> {
   unit: T[];
   /** Give the unit's locks back. Idempotent. */
   release(): void;

@@ -81,9 +81,7 @@ export function initCapacitorSpanaBridge(
     async setPreferences(entries) {
       const prefs = options.preferences ?? win?.Capacitor?.Plugins?.Preferences;
       if (!prefs?.set) return;
-      for (const [key, value] of Object.entries(entries)) {
-        await prefs.set({ key, value });
-      }
+      await Promise.all(Object.entries(entries).map(([key, value]) => prefs.set?.({ key, value })));
     },
     async clearPreferences() {
       const prefs = options.preferences ?? win?.Capacitor?.Plugins?.Preferences;

@@ -60,14 +60,14 @@ export function uprightToPanelRatio(
 }
 
 /** Resolve x86Sim's data directory (`$X86SIM_DATA`, `$XDG_DATA_HOME/x86sim`, or `~/.local/share/x86sim`). */
-export function resolveX86SimDataDir(): string {
+function resolveX86SimDataDir(): string {
   if (process.env["X86SIM_DATA"]) return process.env["X86SIM_DATA"];
   if (process.env["XDG_DATA_HOME"]) return join(process.env["XDG_DATA_HOME"], "x86sim");
   return join(homedir(), ".local", "share", "x86sim");
 }
 
 /** Resolve the x86Sim device directory for a named phone (defaults to `$AGENT_SIM_DEVICE` or `"p"`). */
-export function resolveAgentSimDeviceDir(deviceName?: string, dataDir?: string): string {
+function resolveAgentSimDeviceDir(deviceName?: string, dataDir?: string): string {
   const name = deviceName ?? process.env["AGENT_SIM_DEVICE"] ?? "p";
   return isAbsolute(name) || name.includes("/")
     ? name

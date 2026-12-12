@@ -14,8 +14,6 @@ import type { StepResult } from "../report/types.js";
 import { isRecord } from "./type-guards.js";
 import { ignoreBestEffortFailure } from "./rejections.js";
 
-export type VideoRecordingMode = "off" | "on" | "retain-on-failure";
-
 export interface PlaybackFrame {
   /** Milliseconds elapsed since flow start. */
   timestampMs: number;
