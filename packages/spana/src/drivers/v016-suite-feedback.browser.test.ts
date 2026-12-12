@@ -520,7 +520,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       // 1.17: FlowConfig.baseUrl overrides default appId in executeFlow
       const baseUrlFlow = flow(
         "flow-baseurl-test",
-        { baseUrl: `${baseUrl}` },
+        { baseUrl },
         async ({ app: fApp, expect: fExp }) => {
           await fApp.openLink("/second");
           await fExp({ testID: "second-heading" }).toHaveText("Second Screen");

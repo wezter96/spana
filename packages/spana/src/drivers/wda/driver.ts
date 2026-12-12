@@ -548,7 +548,7 @@ export function createWDADriver(
       const alive = yield* Effect.tryPromise({
         try: () => client.isSessionAlive(),
         catch: () => false,
-      }).pipe(Effect.catch(() => Effect.succeed(false)));
+      }).pipe(Effect.orElseSucceed(() => false));
       reusedWarmSession = alive;
     }
 
@@ -595,7 +595,7 @@ export function createWDADriver(
       findNativeElement: (selector) => {
         const predicate = buildWdaSystemUIPredicate(selector);
         if (!predicate) {
-          return Effect.succeed(undefined);
+          return Effect.undefined;
         }
         return Effect.tryPromise({
           try: async () => {

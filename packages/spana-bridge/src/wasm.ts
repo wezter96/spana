@@ -54,7 +54,9 @@ export function registerWasmSemanticTree(
     if (!Array.isArray(raw)) return [];
     if (!options.canvasSelector) return raw;
     return raw.map((node) =>
-      node.canvasSelector ? node : { ...node, canvasSelector: options.canvasSelector },
+      node.canvasSelector
+        ? node
+        : Object.assign({}, node, { canvasSelector: options.canvasSelector }),
     );
   };
 

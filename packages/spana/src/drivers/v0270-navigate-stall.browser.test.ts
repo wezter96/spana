@@ -125,7 +125,7 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
 
   afterAll(async () => {
     if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
-    proxy?.stop(true);
+    await proxy?.stop(true);
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });

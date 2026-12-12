@@ -46,12 +46,13 @@ describe("shard plan", () => {
           buildLastRunState({
             flowDir: "flows",
             platforms: ["web"],
-            results: selected.map((f) => ({
-              ...f,
-              durationMs: f.durationMs * 2,
-              platform: "web",
-              status: "passed",
-            })) as never,
+            results: selected.map((f) =>
+              Object.assign({}, f, {
+                durationMs: f.durationMs * 2,
+                platform: "web",
+                status: "passed",
+              }),
+            ) as never,
             sourcePathsByFlowName: new Map(),
           }),
         );

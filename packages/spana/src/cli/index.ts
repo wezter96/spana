@@ -764,7 +764,7 @@ if (command === "test") {
   }
 
   const { runInitFlowCommand } = await import("./init-flow-command.js");
-  const success = await runInitFlowCommand({
+  const success = runInitFlowCommand({
     name,
     outputPath,
     platforms,

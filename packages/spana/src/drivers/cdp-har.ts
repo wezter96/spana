@@ -174,7 +174,7 @@ export class CdpHarRecorder {
         version: "1.2",
         creator: { name: "spana", version: "dev" },
         browser: { name: this.browserName },
-        pages: [...this.pages.values()].map((page) => ({ ...page })),
+        pages: Array.from(this.pages.values(), (page) => Object.assign({}, page)),
         entries: [...this.entries, ...inFlight.entries],
       },
     } as BrowserHAR;

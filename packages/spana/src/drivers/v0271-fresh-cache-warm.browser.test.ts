@@ -106,7 +106,7 @@ afterAll(async () => {
   server?.close();
 });
 
-const run = <A>(e: Effect.Effect<A, unknown>) => Effect.runPromise(e as Effect.Effect<A, never>);
+const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(e);
 const stats = (d: RawDriverService) =>
   (d.getRawPage!() as { freshCacheWarm: { warmed: number } | null }).freshCacheWarm;
 
@@ -203,7 +203,7 @@ describe("0.27.1 fresh contexts start with a warm HTTP cache, and nothing else",
       await run(d.launchApp(`${baseUrl}/page`));
       expect(sawRequest).toBe(true);
       expect(await run(d.evaluate<boolean>(`window.__routed === true`))).toBe(true);
-      expect(await run(d.evaluate<unknown>(`window._assets_app_3f9a1c2e_js ?? null`))).toBe(null);
+      expect(await run(d.evaluate(`window._assets_app_3f9a1c2e_js ?? null`))).toBe(null);
     } finally {
       await run(d.killApp(""));
     }

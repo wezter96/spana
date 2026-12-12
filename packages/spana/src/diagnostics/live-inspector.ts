@@ -142,7 +142,7 @@ export class NetworkEventBuffer {
     if (filter.limit && filter.limit > 0 && result.length > filter.limit) {
       result = result.slice(-filter.limit);
     }
-    return result.map((e) => ({ ...e }));
+    return result.map((e) => Object.assign({}, e));
   }
 
   clear(): void {

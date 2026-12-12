@@ -1790,7 +1790,7 @@ export async function buildLocalIOSRuntime(
     } catch (e) {
       if (conn?.cleanup) {
         try {
-          await conn.cleanup();
+          conn.cleanup();
         } catch (cleanupError) {
           console.warn(
             `Failed to clean up physical device tunnel: ${cleanupError instanceof Error ? cleanupError.message : cleanupError}`,

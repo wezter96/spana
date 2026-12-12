@@ -171,7 +171,7 @@ export function createAndroidAgentDriver(
 
       findNativeElement: (selector) => {
         const query = buildAndroidAgentQuery(selector);
-        if (!query) return Effect.succeed(undefined);
+        if (!query) return Effect.undefined;
         return Effect.tryPromise({
           try: async () => {
             const matches = await client.findElements(query);
