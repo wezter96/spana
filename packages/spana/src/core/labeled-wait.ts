@@ -5,17 +5,23 @@
  * Kept apart from flow-timing.ts so importing `waitUntil` does not install the timer tracking; the
  * running flow's scope is read from globalThis (set by flow-timing.ts).
  */
-import type { AsyncLocalStorage } from "node:async_hooks";
+import { isRecord } from "./type-guards.js";
 
 interface LabeledTimer {
   labeled<A>(label: string, fn: () => A | Promise<A>): Promise<A>;
 }
 
+function isLabeledTimer(value: unknown): value is LabeledTimer {
+  return isRecord(value) && typeof value["labeled"] === "function";
+}
+
 function currentTimer(): LabeledTimer | undefined {
-  const scopes = (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("spana.timeSinks.scopes")
-  ] as { userScope?: AsyncLocalStorage<LabeledTimer> } | undefined;
-  return scopes?.userScope?.getStore();
+  const scopes: unknown = Reflect.get(globalThis, Symbol.for("spana.timeSinks.scopes"));
+  if (!isRecord(scopes)) return undefined;
+  const userScope = scopes["userScope"];
+  if (!isRecord(userScope) || typeof userScope["getStore"] !== "function") return undefined;
+  const store: unknown = userScope["getStore"]();
+  return isLabeledTimer(store) ? store : undefined;
 }
 
 export interface TimeSinkApi {

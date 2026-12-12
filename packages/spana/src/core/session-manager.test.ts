@@ -1,18 +1,25 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { createPromiseApp } from "../api/app.js";
+import { createPromiseExpect } from "../api/expect.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
-import { SessionManager, createSessions } from "./session-manager.js";
+import { SessionManager, createSessions, type SecondarySession } from "./session-manager.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
-const makeSession = (name: string) => ({
-  name,
-  platform: "web" as const,
-  app: {} as any,
-  expect: {} as any,
-  disconnect: async () => {},
-});
+const makeSession = (name: string): SecondarySession => {
+  const { driver } = createMockDriver();
+  const coordConfig = { parse, platform: "web" as const };
+  return {
+    name,
+    platform: "web",
+    app: createPromiseApp(driver, "http://localhost:3000", coordConfig),
+    expect: createPromiseExpect(driver, coordConfig),
+    disconnect: async () => {},
+  };
+};
 
 describe("SessionManager", () => {
   test("starts with no sessions", () => {
@@ -22,13 +29,7 @@ describe("SessionManager", () => {
 
   test("register adds sessions and all() returns them", () => {
     const manager = new SessionManager();
-    const fakeSession = {
-      name: "admin",
-      platform: "web" as const,
-      app: {} as any,
-      expect: {} as any,
-      disconnect: async () => {},
-    };
+    const fakeSession = makeSession("admin");
     manager.register(fakeSession, async () => {});
     expect(manager.all()).toEqual([fakeSession]);
   });
@@ -139,12 +140,15 @@ function createMockDriver(): { driver: RawDriverService; events: Array<[string, 
       events.push(["back"]);
       return Effect.void;
     },
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
   };
   return { driver, events };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+const parse = (raw: string): Element => {
+  const el: Element = JSON.parse(raw);
+  return el;
+};
 
 describe("createSessions", () => {
   test("open() creates a SecondarySession with app and expect", async () => {

@@ -701,19 +701,31 @@ export async function loadCustomReporter(modulePath: string, configDir: string):
     );
   }
 
-  const exported = mod.default;
+  const exported: unknown = mod.default;
   if (!exported) {
     throw new Error(
       `Custom reporter "${modulePath}" has no default export. Export a Reporter object or a (options) => Reporter factory function.`,
     );
   }
 
+  const isReporter = (value: unknown): value is Reporter =>
+    typeof value === "object" &&
+    value !== null &&
+    "onRunComplete" in value &&
+    typeof value.onRunComplete === "function";
+
   if (typeof exported === "function") {
-    return exported({ outputDir: configDir }) as Reporter;
+    const created: unknown = exported({ outputDir: configDir });
+    if (isReporter(created)) {
+      return created;
+    }
+    throw new Error(
+      `Custom reporter "${modulePath}" factory must return a Reporter object with onRunComplete().`,
+    );
   }
 
-  if (typeof exported === "object") {
-    return exported as Reporter;
+  if (isReporter(exported)) {
+    return exported;
   }
 
   throw new Error(

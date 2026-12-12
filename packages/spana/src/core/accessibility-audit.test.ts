@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isRecord } from "./type-guards.js";
 import {
   type AccessibilityViolation,
   buildAxeConfig,
@@ -347,7 +348,8 @@ describe("buildAxeConfig", () => {
       rules: ["color-contrast"],
       disabledRules: ["region"],
     });
-    const rules = config["rules"] as Record<string, { enabled: boolean }>;
+    const rules = config["rules"];
+    if (!isRecord(rules)) throw new Error("Expected rules object");
     expect(rules["color-contrast"]).toEqual({ enabled: true });
     expect(rules["region"]).toEqual({ enabled: false });
   });

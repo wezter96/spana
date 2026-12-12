@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -74,7 +73,11 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
   test("OS free port allocator skips occupied TCP ports and assertPortAvailable fails loudly", async () => {
     const blocker = createServer((_req, res) => res.end("ok"));
     await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", () => resolve()));
-    const occupiedPort = (blocker.address() as AddressInfo).port;
+    const addr = blocker.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Expected TCP AddressInfo");
+    }
+    const occupiedPort = addr.port;
     try {
       expect(await isPortAvailable(occupiedPort)).toBe(false);
       expect(await rejectionOf(assertPortAvailable(occupiedPort, "test-daemon"))).toMatch(
@@ -225,7 +228,7 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
     ]);
     expect(store.has("alice")).toBe(true);
 
-    const added: unknown[] = [];
+    const added: Array<{ cred: { credentialId: string }; authId?: string }> = [];
     const restoredCount = await store.restore("alice", {
       enableVirtualAuthenticator: async () => "auth-fresh-1",
       addVirtualCredential: async (cred, authId) => {
@@ -234,8 +237,8 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
     });
     expect(restoredCount).toBe(1);
     expect(added).toHaveLength(1);
-    expect((added[0] as any).authId).toBe("auth-fresh-1");
-    expect((added[0] as any).cred.credentialId).toBe("cred-1");
+    expect(added[0]?.authId).toBe("auth-fresh-1");
+    expect(added[0]?.cred.credentialId).toBe("cred-1");
   });
 });
 
@@ -333,7 +336,10 @@ function createPilotTestAppServer(): Promise<{ server: Server; url: string }> {
       </body></html>`);
     });
     server.listen(0, "127.0.0.1", () => {
-      const addr = server.address() as AddressInfo;
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        throw new Error("Expected TCP AddressInfo");
+      }
       resolve({ server, url: `http://127.0.0.1:${addr.port}` });
     });
   });

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asOptString, isRecord } from "./type-guards.js";
 
 export interface NativePngCompareResult {
   match: boolean;
@@ -84,11 +85,45 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
     // Dynamic createRequire so bundlers targeting Node never fail on `bun:ffi`
     const req = createRequire(import.meta.url);
     const ffiModuleName = ["bun", "ffi"].join(":");
-    const ffi = req(ffiModuleName) as {
-      dlopen: (path: string, symbols: Record<string, unknown>) => { symbols: Record<string, any> };
-      FFIType: Record<string, string>;
-      ptr: (buf: Uint8Array) => number;
-      toArrayBuffer: (p: number, offset: number, length: number) => ArrayBuffer;
+    const rawFfi: unknown = req(ffiModuleName);
+    if (!isRecord(rawFfi)) return null;
+    const rawDlopen = rawFfi["dlopen"];
+    const rawFfiType = rawFfi["FFIType"];
+    const rawPtr = rawFfi["ptr"];
+    const rawToArrayBuffer = rawFfi["toArrayBuffer"];
+    if (
+      typeof rawDlopen !== "function" ||
+      !isRecord(rawFfiType) ||
+      typeof rawPtr !== "function" ||
+      typeof rawToArrayBuffer !== "function"
+    ) {
+      return null;
+    }
+    const ffi = {
+      dlopen: (
+        path: string,
+        symbols: Record<string, unknown>,
+      ): { symbols: Record<string, any> } => {
+        const res: unknown = Reflect.apply(rawDlopen, rawFfi, [path, symbols]);
+        const syms = isRecord(res) && isRecord(res["symbols"]) ? res["symbols"] : {};
+        return { symbols: syms };
+      },
+      FFIType: {
+        ptr: asOptString(rawFfiType["ptr"]) ?? "ptr",
+        u64: asOptString(rawFfiType["u64"]) ?? "u64",
+        f64: asOptString(rawFfiType["f64"]) ?? "f64",
+        i32: asOptString(rawFfiType["i32"]) ?? "i32",
+        void: asOptString(rawFfiType["void"]) ?? "void",
+      },
+      ptr: (buf: Uint8Array): number => {
+        const res: unknown = Reflect.apply(rawPtr, rawFfi, [buf]);
+        return typeof res === "number" ? res : 0;
+      },
+      toArrayBuffer: (p: number, offset: number, length: number): ArrayBuffer => {
+        const res: unknown = Reflect.apply(rawToArrayBuffer, rawFfi, [p, offset, length]);
+        if (res instanceof ArrayBuffer) return res;
+        throw new Error("bun:ffi toArrayBuffer did not return an ArrayBuffer");
+      },
     };
 
     const lib = ffi.dlopen(libPath, {
@@ -206,7 +241,33 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
         try {
           const slice = new Uint8Array(ffi.toArrayBuffer(outPtr, 0, outLen));
           const jsonStr = textDecoder.decode(slice);
-          return JSON.parse(jsonStr) as NativeXmlRawNode[];
+          const parseRawNode = (raw: unknown): NativeXmlRawNode | null => {
+            if (!isRecord(raw)) return null;
+            const tagName = asOptString(raw["tagName"]);
+            if (tagName === undefined) return null;
+            const attrs: Record<string, string> = {};
+            if (isRecord(raw["attrs"])) {
+              for (const [k, v] of Object.entries(raw["attrs"])) {
+                if (typeof v === "string") attrs[k] = v;
+              }
+            }
+            const children: NativeXmlRawNode[] = [];
+            if (Array.isArray(raw["children"])) {
+              for (const c of raw["children"]) {
+                const parsed = parseRawNode(c);
+                if (parsed) children.push(parsed);
+              }
+            }
+            return { tagName, attrs, children };
+          };
+          const parsedNodes: unknown = JSON.parse(jsonStr);
+          if (!Array.isArray(parsedNodes)) return [];
+          const out: NativeXmlRawNode[] = [];
+          for (const item of parsedNodes) {
+            const node = parseRawNode(item);
+            if (node) out.push(node);
+          }
+          return out;
         } finally {
           spana_free_buffer(outPtr, outLen);
         }

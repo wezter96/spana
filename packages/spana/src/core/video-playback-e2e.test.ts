@@ -9,7 +9,7 @@ import { executeFlow } from "./engine.js";
 import { createHtmlReporter } from "../report/html.js";
 import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../drivers/cdp-browser.js";
 import { buildWebRuntime, resolveWebEngine } from "../runtime/local.js";
-import type { FlowPlaybackTrace } from "./video-recorder.js";
+import { isRecord } from "./type-guards.js";
 import type { ProvConfig } from "../schemas/config.js";
 
 function hasLocalChrome(): boolean {
@@ -100,10 +100,14 @@ describeWithChrome("E2E: Video Playback, Cross-Origin Iframe (OOPIF) & engine: a
       expect(pbAtt).toBeDefined();
       expect(existsSync(pbAtt!.path)).toBe(true);
 
-      const trace = JSON.parse(readFileSync(pbAtt!.path, "utf8")) as FlowPlaybackTrace;
-      expect(trace.version).toBe(1);
-      expect(trace.frames.length).toBeGreaterThan(0);
-      expect(trace.steps.length).toBeGreaterThanOrEqual(3);
+      const rawTrace: unknown = JSON.parse(readFileSync(pbAtt!.path, "utf8"));
+      expect(isRecord(rawTrace)).toBe(true);
+      if (!isRecord(rawTrace)) throw new Error("Expected playback trace object");
+      expect(rawTrace["version"]).toBe(1);
+      expect(Array.isArray(rawTrace["frames"]) ? rawTrace["frames"].length : 0).toBeGreaterThan(0);
+      expect(
+        Array.isArray(rawTrace["steps"]) ? rawTrace["steps"].length : 0,
+      ).toBeGreaterThanOrEqual(3);
 
       const reporter = createHtmlReporter(outDir);
       reporter.onRunComplete({

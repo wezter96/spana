@@ -234,7 +234,10 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       const runWorkUnit = (unit: FlowDefinition[]): Effect.Effect<void> =>
         Effect.gen(function* () {
           for (const flow of unit) expected.push({ flow, workerName: worker.name });
-          if (!workerHooks.started && unit.some((f) => !getFlowSkip(f, workerEngineConfig.platform))) {
+          if (
+            !workerHooks.started &&
+            unit.some((f) => !getFlowSkip(f, workerEngineConfig.platform))
+          ) {
             yield* Effect.promise(() => workerHooks.start());
           }
           let serialFailed = false;
@@ -337,7 +340,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
   }
 
   // Invariant: every flow a worker took on has a result. One without is a failure with a reason.
-  const workerOf = new Map(expected.map((e) => [e.flow, e.workerName]));
+  const workerOf = new Map<object, string>(expected.map((e) => [e.flow, e.workerName]));
   const missing = missingResults(
     expected.map((e) => ({
       flow: e.flow,
@@ -345,7 +348,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
     })),
     results,
     (flow) => {
-      const name = workerOf.get(flow as FlowDefinition);
+      const name = workerOf.get(flow);
       const err = name ? workerErrors.get(name) : undefined;
       return err
         ? `worker "${name}" stopped: ${err}`

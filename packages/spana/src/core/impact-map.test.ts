@@ -108,7 +108,7 @@ describe("impact map: map-less third-party scripts (3.40)", () => {
         ran(`http://app.localhost:${port}/assets/app.js`),
         ran(`http://assets.app.localhost:${port}/chunk.js`),
         ran(`http://127.0.0.1:${port}/tag.js`),
-      ] as never,
+      ],
       new Map(),
       { appOrigins: [`http://app.localhost:${port}`] },
     );
@@ -124,7 +124,7 @@ describe("impact map: map-less third-party scripts (3.40)", () => {
       [
         ran(`http://app.localhost:${port}/assets/app.js`),
         ran(`http://app.localhost:${port}/vendor/widget.js`),
-      ] as never,
+      ],
       new Map(),
       { appOrigins: [`http://app.localhost:${port}`], ignoreScripts: ["/vendor/*.js"] },
     );

@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { collectTransitiveImports, isConfigOrLockfile, type TestFilter } from "./filters.js";
+import { asOptString, isRecord } from "./type-guards.js";
 
 export interface CoverageRange {
   startOffset: number;
@@ -209,7 +210,20 @@ export async function executedSourceFiles(
         if (inline) json = Buffer.from(inline[1]!, "base64").toString("utf8");
         else json = await fetchText(new URL(ref, entry.url).toString());
         try {
-          return { text, map: json ? (JSON.parse(json) as SourceMapJson) : undefined };
+          if (!json) return { text, map: undefined };
+          const rawMap: unknown = JSON.parse(json);
+          if (!isRecord(rawMap)) return { text, map: undefined };
+          const rawSources = rawMap["sources"];
+          const mappings = asOptString(rawMap["mappings"]);
+          if (!Array.isArray(rawSources) || mappings === undefined) {
+            return { text, map: undefined };
+          }
+          const sources = rawSources.filter((s): s is string => typeof s === "string");
+          const sourceRoot = asOptString(rawMap["sourceRoot"]);
+          return {
+            text,
+            map: { sources, ...(sourceRoot !== undefined ? { sourceRoot } : {}), mappings },
+          };
         } catch {
           return { text };
         }
@@ -315,8 +329,14 @@ export const DEFAULT_IMPACT_MAP_FILE = ".spana/impact-map.json";
 export function readImpactMap(path: string): ImpactMap | undefined {
   if (!existsSync(path)) return undefined;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as ImpactMap;
-    return parsed?.version === 1 && parsed.flows ? parsed : undefined;
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!isRecord(raw) || raw["version"] !== 1 || !isRecord(raw["flows"])) return undefined;
+    const flows: Record<string, { files: string[] }> = {};
+    for (const [k, v] of Object.entries(raw["flows"])) {
+      if (!isRecord(v) || !Array.isArray(v["files"])) continue;
+      flows[k] = { files: v["files"].filter((f): f is string => typeof f === "string") };
+    }
+    return { version: 1, flows };
   } catch {
     return undefined;
   }
@@ -400,9 +420,12 @@ export function mergeImpactMap(
     const att = r.attachments?.find((a) => a.name === "impact-sources");
     if (!source || !att || r.status !== "passed") continue;
     const rel = relative(cwd, resolve(cwd, source)).split("\\").join("/");
-    const files = (JSON.parse(readFileSync(att.path, "utf8")) as { files: string[] }).files;
+    const rawAtt: unknown = JSON.parse(readFileSync(att.path, "utf8"));
+    const rawFiles = isRecord(rawAtt) && Array.isArray(rawAtt["files"]) ? rawAtt["files"] : [];
     const set = fresh.get(rel) ?? new Set<string>();
-    for (const f of files) set.add(f);
+    for (const f of rawFiles) {
+      if (typeof f === "string") set.add(f);
+    }
     fresh.set(rel, set);
   }
   for (const [flow, files] of fresh) map.flows[flow] = { files: [...files].toSorted() };

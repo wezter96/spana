@@ -1,4 +1,5 @@
 import type { Platform } from "../schemas/selector.js";
+import { isRecord } from "./type-guards.js";
 
 // ---------------------------------------------------------------------------
 // Platform context
@@ -178,10 +179,7 @@ export function isFocusable(
             ? element["elementType"].toLowerCase()
             : "";
       if (WEB_FOCUSABLE_TAGS.has(tag)) return true;
-      const attrs =
-        typeof element["attributes"] === "object" && element["attributes"] !== null
-          ? (element["attributes"] as Record<string, unknown>)
-          : undefined;
+      const attrs = isRecord(element["attributes"]) ? element["attributes"] : undefined;
       const tabindex = element["tabindex"] ?? attrs?.["tabindex"];
       if (tabindex !== undefined && tabindex !== null) {
         const idx = Number(tabindex);

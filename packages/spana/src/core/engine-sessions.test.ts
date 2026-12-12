@@ -1,5 +1,7 @@
 import { describe, expect, test, mock, afterEach } from "bun:test";
 import { Effect } from "effect";
+import { isRecord } from "./type-guards.js";
+import { DriverError } from "../errors.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
@@ -91,14 +93,30 @@ function createDriver(overrides: Partial<RawDriverService> = {}) {
       events.push(["back"]);
       return Effect.void;
     },
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
     ...overrides,
   };
 
   return { driver, events };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+function isElement(value: unknown): value is Element {
+  if (!isRecord(value)) return false;
+  const bounds = value["bounds"];
+  return (
+    isRecord(bounds) &&
+    typeof bounds["x"] === "number" &&
+    typeof bounds["y"] === "number" &&
+    typeof bounds["width"] === "number" &&
+    typeof bounds["height"] === "number"
+  );
+}
+
+const parse = (raw: string): Element => {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isElement(parsed)) throw new Error("Invalid element JSON");
+  return parsed;
+};
 
 function createConfig(): EngineConfig {
   return {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isRecord } from "./type-guards.js";
 import {
   type AccessibilityViolation,
   type AuditOptions,
@@ -158,16 +159,16 @@ describe("buildAxeConfig", () => {
   test("enabled rules are set to { enabled: true }", () => {
     const options: AuditOptions = { rules: ["color-contrast", "aria-label"] };
     const config = buildAxeConfig(options);
-    const rules = config["rules"] as Record<string, { enabled: boolean }>;
-    expect(rules["color-contrast"]).toEqual({ enabled: true });
-    expect(rules["aria-label"]).toEqual({ enabled: true });
+    const rules = isRecord(config["rules"]) ? config["rules"] : undefined;
+    expect(rules?.["color-contrast"]).toEqual({ enabled: true });
+    expect(rules?.["aria-label"]).toEqual({ enabled: true });
   });
 
   test("disabledRules are set to { enabled: false }", () => {
     const options: AuditOptions = { disabledRules: ["region"] };
     const config = buildAxeConfig(options);
-    const rules = config["rules"] as Record<string, { enabled: boolean }>;
-    expect(rules["region"]).toEqual({ enabled: false });
+    const rules = isRecord(config["rules"]) ? config["rules"] : undefined;
+    expect(rules?.["region"]).toEqual({ enabled: false });
   });
 
   test("rules and disabledRules can coexist", () => {
@@ -176,23 +177,23 @@ describe("buildAxeConfig", () => {
       disabledRules: ["region"],
     };
     const config = buildAxeConfig(options);
-    const rules = config["rules"] as Record<string, { enabled: boolean }>;
-    expect(rules["color-contrast"]).toEqual({ enabled: true });
-    expect(rules["region"]).toEqual({ enabled: false });
+    const rules = isRecord(config["rules"]) ? config["rules"] : undefined;
+    expect(rules?.["color-contrast"]).toEqual({ enabled: true });
+    expect(rules?.["region"]).toEqual({ enabled: false });
   });
 
   test("exclude selectors are placed in context.exclude", () => {
     const options: AuditOptions = { exclude: [".ads", "#cookie-banner"] };
     const config = buildAxeConfig(options);
-    const context = config["context"] as Record<string, unknown>;
-    expect(context["exclude"]).toEqual([".ads", "#cookie-banner"]);
+    const context = isRecord(config["context"]) ? config["context"] : undefined;
+    expect(context?.["exclude"]).toEqual([".ads", "#cookie-banner"]);
   });
 
   test("include selectors are placed in context.include", () => {
     const options: AuditOptions = { include: ["main", "#content"] };
     const config = buildAxeConfig(options);
-    const context = config["context"] as Record<string, unknown>;
-    expect(context["include"]).toEqual(["main", "#content"]);
+    const context = isRecord(config["context"]) ? config["context"] : undefined;
+    expect(context?.["include"]).toEqual(["main", "#content"]);
   });
 
   test("tags produce runOnly config", () => {

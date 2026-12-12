@@ -26,7 +26,8 @@ import { join } from "node:path";
 import { createFailureBundle, writeFailureBundle } from "../report/failure-bundle.js";
 import { SessionManager, createSessions } from "./session-manager.js";
 import { getFlowSkip } from "./runner.js";
-import { executedSourceFiles, type CoverageEntry } from "./impact-map.js";
+import { asOptNumber, isRecord } from "./type-guards.js";
+import { executedSourceFiles, type CoverageEntry, type CoverageRange } from "./impact-map.js";
 import {
   attachNetworkCassette,
   type AttachedCassette,
@@ -49,10 +50,40 @@ import {
 
 function isCdpScreencastCapable(channel: unknown): channel is CdpScreencastLike {
   return (
-    Boolean(channel) &&
-    typeof (channel as CdpScreencastLike).sendCommand === "function" &&
-    typeof (channel as CdpScreencastLike).onEvent === "function"
+    isRecord(channel) &&
+    typeof channel["sendCommand"] === "function" &&
+    typeof channel["onEvent"] === "function"
   );
+}
+
+function toCoverageEntries(entries: unknown[]): CoverageEntry[] {
+  const out: CoverageEntry[] = [];
+  for (const entry of entries) {
+    if (
+      !isRecord(entry) ||
+      typeof entry["url"] !== "string" ||
+      !Array.isArray(entry["functions"])
+    ) {
+      continue;
+    }
+    const functions: Array<{ ranges: CoverageRange[] }> = [];
+    for (const fn of entry["functions"]) {
+      if (!isRecord(fn) || !Array.isArray(fn["ranges"])) continue;
+      const ranges: CoverageRange[] = [];
+      for (const r of fn["ranges"]) {
+        if (!isRecord(r)) continue;
+        const startOffset = asOptNumber(r["startOffset"]);
+        const endOffset = asOptNumber(r["endOffset"]);
+        const count = asOptNumber(r["count"]);
+        if (startOffset !== undefined && endOffset !== undefined && count !== undefined) {
+          ranges.push({ startOffset, endOffset, count });
+        }
+      }
+      functions.push({ ranges });
+    }
+    out.push({ url: entry["url"], functions });
+  }
+  return out;
 }
 
 function buildPlaybackStepMarkers(steps: StepResult[]): PlaybackStepMarker[] {
@@ -60,11 +91,8 @@ function buildPlaybackStepMarkers(steps: StepResult[]): PlaybackStepMarker[] {
   return steps.map((step, index) => {
     const startedAtMs = cursorMs;
     cursorMs += Math.max(1, step.durationMs);
-    const sel = step.selector as Record<string, unknown> | undefined;
-    const pt =
-      sel && typeof sel === "object"
-        ? (sel["point"] as Record<string, unknown> | undefined)
-        : undefined;
+    const sel = isRecord(step.selector) ? step.selector : undefined;
+    const pt = isRecord(sel?.["point"]) ? sel["point"] : undefined;
     const tapPoint =
       pt && typeof pt["x"] === "number" && typeof pt["y"] === "number"
         ? { x: pt["x"], y: pt["y"] }
@@ -308,7 +336,7 @@ export async function executeFlow(
         const appOrigin = /^https?:\/\//.test(effectiveAppId)
           ? new URL(effectiveAppId).origin
           : undefined;
-        const files = await executedSourceFiles(entries as CoverageEntry[], impactScriptCache, {
+        const files = await executedSourceFiles(toCoverageEntries(entries), impactScriptCache, {
           ...(appOrigin ? { appOrigins: [appOrigin] } : {}),
           ignoreScripts: artifactConfig.impactIgnoreScripts,
         });

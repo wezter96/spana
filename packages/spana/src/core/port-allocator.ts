@@ -1,4 +1,4 @@
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 
 const allocated = new Set<number>();
 const counters = new Map<number, number>();
@@ -79,8 +79,8 @@ export async function allocateFreePort(
     server.unref();
     server.once("error", reject);
     server.once("listening", () => {
-      const addr = server.address() as AddressInfo | null;
-      const port = addr?.port ?? 0;
+      const addr = server.address();
+      const port = addr && typeof addr !== "string" ? addr.port : 0;
       server.close(() => {
         if (port > 0) resolve(port);
         else reject(new Error("OS failed to allocate an ephemeral TCP port"));

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { FlowDefinition } from "../api/flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import { orchestrate } from "./orchestrator.js";
 
@@ -33,7 +34,7 @@ function createDriver(platform: "android" | "ios"): RawDriverService {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "evaluate not implemented in stub" })),
   };
 }
 

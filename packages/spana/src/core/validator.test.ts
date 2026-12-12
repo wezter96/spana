@@ -69,14 +69,18 @@ describe("validateProject", () => {
     const errors = await validateProject(emptyDir);
 
     expect(errors).toHaveLength(1);
-    expect((errors[0] as any).error).toBe("No flow files found");
+    const first = errors[0];
+    expect(first && "error" in first ? first.error : undefined).toBe("No flow files found");
   });
 
   test("warns when flow directory does not exist", async () => {
     const errors = await validateProject(join(tempDir, "nonexistent-dir"));
 
     expect(errors).toHaveLength(1);
-    expect((errors[0] as any).error).toBe("Flow directory does not exist");
+    const first = errors[0];
+    expect(first && "error" in first ? first.error : undefined).toBe(
+      "Flow directory does not exist",
+    );
   });
 
   test("detects duplicate flow names", async () => {
@@ -97,7 +101,10 @@ describe("validateProject", () => {
     );
 
     expect(dupeErrors).toHaveLength(1);
-    expect((dupeErrors[0] as any).error).toContain('Duplicate flow name "login"');
+    const first = dupeErrors[0];
+    expect(first && "error" in first ? first.error : undefined).toContain(
+      'Duplicate flow name "login"',
+    );
   });
 
   test("detects invalid platform values", async () => {
@@ -112,7 +119,10 @@ describe("validateProject", () => {
     const platErrors = errors.filter((e) => "error" in e && e.error.includes("Invalid platform"));
 
     expect(platErrors).toHaveLength(1);
-    expect((platErrors[0] as any).error).toContain('Invalid platform "windows"');
+    const first = platErrors[0];
+    expect(first && "error" in first ? first.error : undefined).toContain(
+      'Invalid platform "windows"',
+    );
   });
 
   test("returns no errors for valid flows", async () => {

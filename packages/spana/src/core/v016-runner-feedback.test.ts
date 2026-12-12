@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { DriverError } from "../errors.js";
+import { isRecord } from "./type-guards.js";
 import { flow } from "../api/flow.js";
 import { buildOrderedWorkUnits, orderFlowsLongestFirst, runParallel } from "./parallel.js";
 import { orchestrate } from "./orchestrator.js";
@@ -35,7 +37,7 @@ function makeStubDriver(overrides: Partial<RawDriverService> = {}): RawDriverSer
         isEmulator: true,
         screenWidth: 1280,
         screenHeight: 720,
-        driverType: "cdp" as any,
+        driverType: "playwright",
       }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
@@ -43,7 +45,7 @@ function makeStubDriver(overrides: Partial<RawDriverService> = {}): RawDriverSer
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.succeed(undefined as never),
+    evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
     ...overrides,
   };
 }
@@ -51,18 +53,20 @@ function makeStubDriver(overrides: Partial<RawDriverService> = {}): RawDriverSer
 describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => {
   test("1.10: packages/spana/package.json moves effect to peerDependencies and drops sharp & appium optional deps", () => {
     const pkgPath = join(import.meta.dir, "../../package.json");
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
-      version: string;
-      dependencies?: Record<string, string>;
-      peerDependencies?: Record<string, string>;
-      optionalDependencies?: Record<string, string>;
-    };
-    expect(pkg.version).toMatch(/^0\.(1[6-9]|[2-9]\d)\.\d+/);
-    expect(pkg.dependencies?.effect).toBeUndefined();
-    expect(pkg.peerDependencies?.effect).toBeDefined();
-    expect(pkg.optionalDependencies?.sharp).toBeUndefined();
-    expect(pkg.optionalDependencies?.["appium-uiautomator2-server"]).toBeUndefined();
-    expect(pkg.optionalDependencies?.["appium-webdriveragent"]).toBeUndefined();
+    const rawPkg: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
+    expect(isRecord(rawPkg)).toBe(true);
+    const pkg = isRecord(rawPkg) ? rawPkg : {};
+    expect(typeof pkg["version"] === "string" ? pkg["version"] : "").toMatch(
+      /^0\.(1[6-9]|[2-9]\d)\.\d+/,
+    );
+    const deps = isRecord(pkg["dependencies"]) ? pkg["dependencies"] : undefined;
+    const peerDeps = isRecord(pkg["peerDependencies"]) ? pkg["peerDependencies"] : undefined;
+    const optDeps = isRecord(pkg["optionalDependencies"]) ? pkg["optionalDependencies"] : undefined;
+    expect(deps?.["effect"]).toBeUndefined();
+    expect(peerDeps?.["effect"]).toBeDefined();
+    expect(optDeps?.["sharp"]).toBeUndefined();
+    expect(optDeps?.["appium-uiautomator2-server"]).toBeUndefined();
+    expect(optDeps?.["appium-webdriveragent"]).toBeUndefined();
   });
 
   test("2.5: buildOrderedWorkUnits & orderFlowsLongestFirst preserve serialGroup order with timings and --processes queue", async () => {
@@ -127,7 +131,10 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
         appId: "http://localhost:3000",
         platform: "web" as const,
         coordinatorConfig: {
-          parse: (r: string) => JSON.parse(r) as Element,
+          parse: (r: string): Element => {
+            const el: Element = JSON.parse(r);
+            return el;
+          },
           platform: "web" as const,
         },
         autoLaunch: false,
@@ -169,10 +176,11 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
         durationMs: 0,
       });
       expect(events.length).toBe(1);
-      const parsed = JSON.parse(events[0]!) as { event: string; name: string; status: string };
-      expect(parsed.event).toBe("flowSkip");
-      expect(parsed.name).toBe("skipped-flow");
-      expect(parsed.status).toBe("skipped");
+      const rawParsed: unknown = JSON.parse(events[0]!);
+      const parsed = isRecord(rawParsed) ? rawParsed : {};
+      expect(parsed["event"]).toBe("flowSkip");
+      expect(parsed["name"]).toBe("skipped-flow");
+      expect(parsed["status"]).toBe("skipped");
 
       reporter.onFlowSkip?.({
         name: "skipped-flow",
@@ -190,8 +198,9 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
         results: [{ name: "skipped-flow", platform: "web", status: "skipped", durationMs: 0 }],
         platforms: ["web"],
       });
-      const written = JSON.parse(readFileSync(outPath, "utf8")) as { skipped: number };
-      expect(written.skipped).toBe(1);
+      const rawWritten: unknown = JSON.parse(readFileSync(outPath, "utf8"));
+      const written = isRecord(rawWritten) ? rawWritten : {};
+      expect(written["skipped"]).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -203,9 +212,10 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
     let beforeEvaluated = false;
 
     const driver = makeStubDriver({
-      evaluate: () => {
+      evaluate: <T = unknown>(fn: string | ((...args: any[]) => T), ...args: unknown[]) => {
         beforeEvaluated = true;
-        return Effect.succeed("ok" as never);
+        if (typeof fn === "function") return Effect.succeed(fn(...args));
+        return Effect.fail(new DriverError({ message: "stub string evaluate" }));
       },
     });
 
@@ -218,7 +228,13 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
           engineConfig: {
             appId: "http://localhost:3000",
             platform: "web",
-            coordinatorConfig: { parse: (r) => JSON.parse(r) as Element, platform: "web" },
+            coordinatorConfig: {
+              parse: (r): Element => {
+                const el: Element = JSON.parse(r);
+                return el;
+              },
+              platform: "web",
+            },
             autoLaunch: false,
             hooks: {
               beforeAll: async (ctx: any) => {
@@ -227,7 +243,7 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
                   typeof ctx.app.evaluate === "function" &&
                   typeof ctx.expect === "function",
                 );
-                await ctx.app.evaluate("1");
+                await ctx.app.evaluate(() => "ok");
               },
               afterAll: async (ctx: any) => {
                 afterHasApp = Boolean(ctx.app && typeof ctx.app.openLink === "function");

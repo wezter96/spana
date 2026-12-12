@@ -19,6 +19,7 @@ import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../drivers/cdp
 import { flow } from "../api/flow.js";
 import { executeFlow } from "./engine.js";
 import { discoverFlows } from "./runner.js";
+import { isRecord } from "./type-guards.js";
 import {
   attachNetworkReplayCache,
   buildNetworkCacheKey,
@@ -177,13 +178,18 @@ describe("Performance optimizations: 0-rAF static click, window.__spanaRt, hot-c
     const tmp = mkdtempSync(join(tmpdir(), "spana-netcache-"));
     try {
       let liveFetches = 0;
-      const fakeFetch = (async (url: string) => {
-        liveFetches += 1;
-        return new Response(JSON.stringify({ url, items: [1, 2, 3] }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }) as unknown as typeof fetch;
+      const fakeFetch: typeof fetch = Object.assign(
+        async (input: string | URL | Request) => {
+          liveFetches += 1;
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          return new Response(JSON.stringify({ url, items: [1, 2, 3] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+        { preconnect: fetch.preconnect },
+      );
 
       expect(buildNetworkCacheKey("GET", "https://api.example.com/v1/users")).toContain("get-");
 
@@ -527,7 +533,19 @@ describe("DOM runtime & CDP hot-path optimizations", () => {
         listeners.set(type, list);
       },
       send(raw: string) {
-        const msg = JSON.parse(raw) as SentMsg;
+        const parsed: unknown = JSON.parse(raw);
+        if (
+          !isRecord(parsed) ||
+          typeof parsed["id"] !== "number" ||
+          typeof parsed["method"] !== "string"
+        ) {
+          throw new Error(`Invalid CDP message: ${raw}`);
+        }
+        const msg: SentMsg = {
+          id: parsed["id"],
+          method: parsed["method"],
+          ...(isRecord(parsed["params"]) ? { params: parsed["params"] } : {}),
+        };
         sent.push(msg);
         if (msg.method === "Runtime.evaluate") {
           emit({ id: msg.id, result: { result: { type: "number", value: 42 } } });
@@ -587,7 +605,19 @@ describe("DOM runtime & CDP hot-path optimizations", () => {
         listeners.set(type, list);
       },
       send(raw: string) {
-        const msg = JSON.parse(raw) as SentMsg;
+        const parsed: unknown = JSON.parse(raw);
+        if (
+          !isRecord(parsed) ||
+          typeof parsed["id"] !== "number" ||
+          typeof parsed["method"] !== "string"
+        ) {
+          throw new Error(`Invalid CDP message: ${raw}`);
+        }
+        const msg: SentMsg = {
+          id: parsed["id"],
+          method: parsed["method"],
+          ...(isRecord(parsed["params"]) ? { params: parsed["params"] } : {}),
+        };
         sent.push(msg);
         if (msg.method === "Runtime.evaluate") {
           emit({ id: msg.id, result: { result: { type: "boolean", value: true } } });

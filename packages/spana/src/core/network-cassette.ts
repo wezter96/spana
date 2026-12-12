@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isRecord } from "./type-guards.js";
 import type {
   BrowserMockResponse,
   BrowserRouteHandler,
@@ -42,6 +43,37 @@ interface CassetteEntry {
 interface CassetteFile {
   version: 1;
   entries: CassetteEntry[];
+}
+
+function parseCassetteEntries(raw: unknown): CassetteEntry[] {
+  if (!isRecord(raw) || !Array.isArray(raw["entries"])) return [];
+  const out: CassetteEntry[] = [];
+  for (const item of raw["entries"]) {
+    if (
+      !isRecord(item) ||
+      typeof item["key"] !== "string" ||
+      typeof item["n"] !== "number" ||
+      typeof item["status"] !== "number" ||
+      typeof item["body"] !== "string"
+    ) {
+      continue;
+    }
+    const headers: Record<string, string> = {};
+    if (isRecord(item["headers"])) {
+      for (const [k, v] of Object.entries(item["headers"])) {
+        if (typeof v === "string") headers[k] = v;
+      }
+    }
+    out.push({
+      key: item["key"],
+      n: item["n"],
+      status: item["status"],
+      headers,
+      body: item["body"],
+      ...(typeof item["base64"] === "boolean" ? { base64: item["base64"] } : {}),
+    });
+  }
+  return out;
 }
 
 const TEXT_TYPE = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
@@ -95,7 +127,7 @@ export async function attachNetworkCassette(
   const path = cassettePath(dir, flowKey);
   const existing: CassetteEntry[] =
     config.mode !== "record" && existsSync(path)
-      ? ((JSON.parse(readFileSync(path, "utf8")) as CassetteFile).entries ?? [])
+      ? parseCassetteEntries(JSON.parse(readFileSync(path, "utf8")))
       : [];
   const byKey = new Map<string, CassetteEntry[]>();
   for (const e of existing) {

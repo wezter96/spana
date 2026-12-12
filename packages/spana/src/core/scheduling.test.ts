@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { FlowConfig, FlowDefinition } from "../api/flow.js";
+import { isRecord } from "./type-guards.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { runParallel, type DeviceWorkerConfig } from "./parallel.js";
@@ -39,7 +41,7 @@ function createDriver(label: string): RawDriverService {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "evaluate not implemented in stub" })),
   };
 }
 
@@ -247,7 +249,8 @@ describe("locks across worker processes (shared queue)", () => {
         method: "POST",
         headers: { "x-spana-claimant": "1" },
       });
-      expect(((await res1.json()) as { flowNames: string[] }).flowNames).toEqual(["a"]);
+      const body1: unknown = await res1.json();
+      expect(isRecord(body1) ? body1["flowNames"] : undefined).toEqual(["a"]);
       // Claimant 1 crashed: the pool releases what it held.
       queue.releaseClaimant(1);
       const claim = createRemoteWorkUnitClaimer(queue.url);

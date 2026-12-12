@@ -6,6 +6,7 @@ import {
   startManagedProcess,
   uploadMultipartJson,
 } from "./common.js";
+import { isRecord } from "../core/type-guards.js";
 import type { CloudProvider, CloudProviderHelper, ProviderRunResult } from "./provider.js";
 
 function detectSauceRegion(hostname: string): string {
@@ -54,10 +55,7 @@ async function resolveSauceAppReference(
     fields: managedApp?.name ? { name: managedApp.name } : undefined,
   });
 
-  const item =
-    response["item"] && typeof response["item"] === "object"
-      ? (response["item"] as Record<string, unknown>)
-      : undefined;
+  const item = isRecord(response["item"]) ? response["item"] : undefined;
   const appId =
     (typeof item?.["id"] === "string" && item["id"]) ||
     (typeof response["id"] === "string" && response["id"]);
@@ -171,10 +169,10 @@ export class SauceLabsProvider implements CloudProvider {
 
   extractMeta(sessionId: string, caps: Record<string, unknown>, meta: Record<string, string>) {
     meta["sessionId"] = sessionId;
-    if (caps["sauce:options"]) {
-      const opts = caps["sauce:options"] as Record<string, unknown>;
-      if (typeof opts.build === "string") meta["build"] = opts.build;
-      if (typeof opts.name === "string") meta["name"] = opts.name;
+    const opts = caps["sauce:options"];
+    if (isRecord(opts)) {
+      if (typeof opts["build"] === "string") meta["build"] = opts["build"];
+      if (typeof opts["name"] === "string") meta["name"] = opts["name"];
     }
   }
 

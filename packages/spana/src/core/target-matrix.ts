@@ -148,13 +148,13 @@ export function resolveTargetDescriptor(
   const base = TARGET_CHANNEL_MATRIX[platform];
   if (platform === "web") {
     const browser = config?.execution?.web?.browser ?? "chromium";
-    const channels: TargetChannel[] =
+    const channels: Exclude<TargetChannel, "native-ax">[] =
       browser === "chromium" ? ["bridge", "cdp"] : ["bridge", "webkit-inspector"];
     return {
       ...base,
       engine: browser,
       channels,
-      domChannels: channels as Exclude<TargetChannel, "native-ax">[],
+      domChannels: channels,
     };
   }
   if (platform === "electrobun") {

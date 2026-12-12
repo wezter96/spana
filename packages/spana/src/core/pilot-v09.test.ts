@@ -125,7 +125,9 @@ describe("0.9.0 pilot fixes unit coverage", () => {
     const expired = await getHealthyWarmDaemon("chromium", "scope-a", {
       stateFile,
       idleTtlMs: 5_000,
-      fetchFn: (async () => new Response("ok", { status: 200 })) as unknown as typeof fetch,
+      fetchFn: Object.assign(async () => new Response("ok", { status: 200 }), {
+        preconnect: fetch.preconnect,
+      }),
     });
     expect(expired).toBeNull();
 
