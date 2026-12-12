@@ -249,7 +249,7 @@ export async function runExploreCommand(args: string[]): Promise<number> {
         : async () => {
             const dom = await captureCompactScreenSummary(app);
             const native = await Effect.runPromise(Effect.orDie(driver.dumpHierarchy()))
-              .then((raw) => summarizeElementTree(parse(raw as string)))
+              .then((raw) => summarizeElementTree(parse(raw)))
               .catch(() => "");
             return native ? `${dom}\nNATIVE:\n${native}` : dom;
           };

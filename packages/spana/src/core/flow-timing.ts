@@ -405,9 +405,9 @@ export class FlowTimer {
   private wrap(value: unknown, prefix: string, cache: WeakMap<object, unknown>): unknown {
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
     if (typeof (value as { then?: unknown }).then === "function") return value;
-    const cached = cache.get(value as object);
+    const cached = cache.get(value);
     if (cached) return cached;
-    const proxy = new Proxy(value as object, {
+    const proxy = new Proxy(value, {
       apply: (fn, thisArg, args) => {
         return this.call(
           prefix,
@@ -435,7 +435,7 @@ export class FlowTimer {
         return member;
       },
     });
-    cache.set(value as object, proxy);
+    cache.set(value, proxy);
     return proxy;
   }
 

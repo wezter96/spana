@@ -48,7 +48,7 @@ interface PendingRpc {
 const WS_OPEN = 1;
 
 function defaultWebSocketFactory(url: string): MinimalWebSocket {
-  return new WebSocket(url) as unknown as MinimalWebSocket;
+  return new WebSocket(url);
 }
 
 /**
@@ -203,7 +203,7 @@ export class WebKitInspectorChannel implements DomChannel {
       try {
         const res = await this.fetchFn(`${this.endpointUrl}${path}`);
         if (!res.ok) continue;
-        const data = (await res.json()) as unknown;
+        const data = await res.json();
         const parsed = parseWebKitTargetListing(data);
         if (parsed.length > 0 || Array.isArray(data)) {
           return parsed;

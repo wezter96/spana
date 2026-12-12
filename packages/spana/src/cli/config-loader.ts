@@ -138,7 +138,7 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Loade
     throw new Error(`Failed to load config at ${foundPath}: ${message}`, { cause: error });
   }
 
-  const rawConfig = ("default" in moduleValue ? moduleValue.default : moduleValue) as unknown;
+  const rawConfig = "default" in moduleValue ? moduleValue.default : moduleValue;
 
   try {
     const config = validateConfig(rawConfig);

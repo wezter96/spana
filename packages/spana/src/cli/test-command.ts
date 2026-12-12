@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { formatError } from "../errors.js";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -209,17 +210,14 @@ function summarizeTestResults(
 }
 
 function validateOptions(opts: TestCommandOptions): string | null {
-  if (opts.driver && opts.driver !== "local" && opts.driver !== "appium") {
-    return `Unknown --driver value "${opts.driver}". Use "local" or "appium".`;
+  const driver: string | undefined = opts.driver;
+  if (driver && driver !== "local" && driver !== "appium") {
+    return `Unknown --driver value "${driver}". Use "local" or "appium".`;
   }
 
-  if (
-    opts.browser &&
-    opts.browser !== "chromium" &&
-    opts.browser !== "firefox" &&
-    opts.browser !== "webkit"
-  ) {
-    return `Unknown --browser value "${opts.browser}". Use "chromium", "firefox", or "webkit".`;
+  const browser: string | undefined = opts.browser;
+  if (browser && browser !== "chromium" && browser !== "firefox" && browser !== "webkit") {
+    return `Unknown --browser value "${browser}". Use "chromium", "firefox", or "webkit".`;
   }
 
   if (opts.processes !== undefined && (!Number.isInteger(opts.processes) || opts.processes < 1)) {
@@ -485,7 +483,7 @@ async function buildParallelPlatformConfigs(
             return { device, result };
           } catch (err) {
             console.log(
-              `Warning: Failed to set up ${platform} device ${device.name}: ${err instanceof Error ? err.message : err}`,
+              `Warning: Failed to set up ${platform} device ${device.name}: ${formatError(err)}`,
             );
             return { device, result: null };
           }
@@ -698,7 +696,7 @@ export async function loadCustomReporter(modulePath: string, configDir: string):
     mod = await import(resolvedPath);
   } catch (err) {
     throw new Error(
-      `Failed to load custom reporter from "${modulePath}" (resolved: ${resolvedPath}): ${err instanceof Error ? err.message : err}`,
+      `Failed to load custom reporter from "${modulePath}" (resolved: ${resolvedPath}): ${formatError(err)}`,
       { cause: err },
     );
   }
@@ -1344,9 +1342,7 @@ async function reportToCloudProvider(
             name: `spana ${platforms.join(",")}`,
           });
         } catch (e) {
-          console.log(
-            `Warning: Failed to report to ${rt.metadata.provider}: ${e instanceof Error ? e.message : e}`,
-          );
+          console.log(`Warning: Failed to report to ${rt.metadata.provider}: ${formatError(e)}`);
         }
       }
     }
@@ -1633,7 +1629,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       matched: import("../api/flow.js").FlowDefinition[],
     ) =>
       shardFlowSet && !isDependencyOrTeardownProject(project)
-        ? matched.filter((f) => shardFlowSet!.has(f))
+        ? matched.filter((f) => shardFlowSet.has(f))
         : matched;
     try {
       const executeProject = async (
@@ -2449,7 +2445,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       lastFailed: opts.lastFailed,
       changed: opts.changed,
       changedSince: opts.changedSince,
-      filters: config.filters as import("../core/filters.js").TestFilter[] | undefined,
+      filters: config.filters,
       outputDir: config.artifacts?.outputDir ?? resolveFromConfig("./spana-output"),
     });
     if (!listed.ok) {
@@ -2548,7 +2544,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           lastFailed: opts.lastFailed,
           changed: opts.changed,
           changedSince: opts.changedSince,
-          filters: config.filters as import("../core/filters.js").TestFilter[] | undefined,
+          filters: config.filters,
           outputDir,
         }),
         readLastRunState(createLastRunStatePath(outputDir)),
@@ -2811,9 +2807,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                 summary: { results: redactedResults },
               });
             } catch (hookError) {
-              console.warn(
-                `afterAll hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,
-              );
+              console.warn(`afterAll hook failed: ${formatError(hookError)}`);
             }
           }
 
@@ -2839,7 +2833,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
               await writeDurationHintsFile(resolvedWriteTimingsFile, mergedResults);
             } catch (error) {
               console.log(
-                `Warning: Failed to write timings file at ${resolvedWriteTimingsFile}: ${error instanceof Error ? error.message : error}`,
+                `Warning: Failed to write timings file at ${resolvedWriteTimingsFile}: ${formatError(error)}`,
               );
             }
           }
@@ -2893,7 +2887,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         lastFailed: opts.lastFailed,
         changed: opts.changed,
         changedSince: opts.changedSince,
-        filters: config.filters as import("../core/filters.js").TestFilter[] | undefined,
+        filters: config.filters,
         outputDir,
       }),
       readLastRunState(createLastRunStatePath(outputDir)),
@@ -3123,7 +3117,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       );
     } catch (error) {
       console.log(
-        `Warning: Failed to update last run state at ${iterationStatePath}: ${error instanceof Error ? error.message : error}`,
+        `Warning: Failed to update last run state at ${iterationStatePath}: ${formatError(error)}`,
       );
     }
 
@@ -3134,9 +3128,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         const mapPath = mergeImpactMap(result.results, sourcePathsByFlowName, process.cwd());
         console.log(`Impact map updated: ${mapPath}`);
       } catch (error) {
-        console.log(
-          `Warning: Failed to update the impact map: ${error instanceof Error ? error.message : error}`,
-        );
+        console.log(`Warning: Failed to update the impact map: ${formatError(error)}`);
       }
     }
 
@@ -3145,7 +3137,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         await writeDurationHintsFile(resolvedWriteTimingsFile, result.results);
       } catch (error) {
         console.log(
-          `Warning: Failed to write timings file at ${resolvedWriteTimingsFile}: ${error instanceof Error ? error.message : error}`,
+          `Warning: Failed to write timings file at ${resolvedWriteTimingsFile}: ${formatError(error)}`,
         );
       }
     }

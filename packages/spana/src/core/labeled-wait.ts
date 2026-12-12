@@ -71,7 +71,7 @@ export async function waitUntil<A>(
     for (;;) {
       try {
         const value = await fn();
-        if (value) return value as NonNullable<A>;
+        if (value) return value;
       } catch (error) {
         lastError = error;
       }

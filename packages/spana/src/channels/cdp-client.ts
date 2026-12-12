@@ -119,12 +119,12 @@ function defaultWebSocketFactory(url: string): MinimalWebSocket {
       // Loopback CDP traffic has effectively infinite bandwidth; permessage-deflate only burns CPU.
       return new WebSocket(url, {
         perMessageDeflate: false,
-      } as unknown as string[]) as unknown as MinimalWebSocket;
+      } as unknown as string[]);
     } catch {
       // Fallback for strict WHATWG WebSocket implementations that reject an options object.
     }
   }
-  return new WebSocket(url) as unknown as MinimalWebSocket;
+  return new WebSocket(url);
 }
 
 interface MultiplexerInFlight {
@@ -691,7 +691,7 @@ export class CdpDomChannel implements DomChannel {
       try {
         const res = await this.fetchFn(`${this.endpointUrl}${path}`);
         if (!res.ok) continue;
-        const data = (await res.json()) as unknown;
+        const data = await res.json();
         if (Array.isArray(data)) {
           return data as CdpTargetDescriptor[];
         }
@@ -1126,7 +1126,7 @@ export class CdpDomChannel implements DomChannel {
       timeoutMs,
     );
     if (res !== SPANA_RUNTIME_MISSING_SENTINEL) {
-      return res as T;
+      return res;
     }
     // Runtime wasn't present on this execution context yet (e.g. already-loaded page) — install once & retry
     await this.evaluateOnSessionWithTimeout(sessionId, SPANA_INJECTED_RUNTIME_SCRIPT, timeoutMs);
@@ -1957,7 +1957,7 @@ export class CdpDomChannel implements DomChannel {
         T | typeof SPANA_RUNTIME_MISSING_SENTINEL
       >(undefined, callExpr, timeoutMs, [], contextId, 1);
       if (res !== SPANA_RUNTIME_MISSING_SENTINEL) {
-        return res as T;
+        return res;
       }
       await this.evaluateOnSessionWithTimeout(
         undefined,
@@ -2695,7 +2695,7 @@ export class CdpDomChannel implements DomChannel {
             [selector, remOpts],
             () => buildDomWaitForMatchScript(selector, remOpts),
             remRpc,
-          ).catch(() => ({ matched: false }) as DomWaitForMatchResult);
+          ).catch(() => ({ matched: false }));
           if (mainRes?.matched) return mainRes;
           lastRes = mainRes;
           if (Date.now() >= deadline) return lastRes;
@@ -2714,7 +2714,7 @@ export class CdpDomChannel implements DomChannel {
               [innerSel, remOpts],
               () => childFallback(remOpts),
               remRpc,
-            ).catch(() => ({ matched: false }) as DomWaitForMatchResult);
+            ).catch(() => ({ matched: false }));
             if (frameRes?.matched) return frameRes;
             lastRes = frameRes;
           }
@@ -2735,7 +2735,7 @@ export class CdpDomChannel implements DomChannel {
               [innerSel, remOpts],
               () => childFallback(remOpts),
               remRpc,
-            ).catch(() => ({ matched: false }) as DomWaitForMatchResult);
+            ).catch(() => ({ matched: false }));
             if (childRes?.matched) return childRes;
             lastRes = childRes;
           }

@@ -231,10 +231,13 @@ export async function startCdpScreencastRecorder(
       // Capture a single final JPEG frame so playback traces are never dropped on fast runs.
       if (frames.length === 0) {
         try {
-          const snap = (await cdp.sendCommand("Page.captureScreenshot", {
-            format: "jpeg",
-            quality: options.quality ?? 65,
-          })) as { data?: string } | undefined;
+          const snap = await cdp.sendCommand<{ data?: string } | undefined>(
+            "Page.captureScreenshot",
+            {
+              format: "jpeg",
+              quality: options.quality ?? 65,
+            },
+          );
           if (typeof snap?.data === "string" && snap.data.length > 0) {
             frames.push({
               timestampMs: Math.max(0, Date.now() - startedAt),
