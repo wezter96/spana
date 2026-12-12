@@ -60,8 +60,7 @@ export function firstIOSSimulator(): IOSSimulator | null {
   const booted = listBootedSimulators();
   if (booted.length > 0) return booted[0]!;
 
-  const available = listIOSSimulators().filter((s) => s.isAvailable);
-  return available[0] ?? null;
+  return listIOSSimulators().find((s) => s.isAvailable) ?? null;
 }
 
 /** Check whether an app is installed on a simulator */

@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import type { Platform } from "../schemas/selector.js";
 import type { ArtifactConfig, WebViewportConfig } from "../schemas/config.js";
 import type { LaunchOptions } from "../drivers/raw-driver.js";
@@ -22,12 +23,7 @@ export class FlowSkippedError extends Error {
 }
 
 export function isFlowSkippedError(error: unknown): error is FlowSkippedError {
-  return (
-    error instanceof FlowSkippedError ||
-    (typeof error === "object" &&
-      error !== null &&
-      (error as { _tag?: unknown })._tag === "FlowSkippedError")
-  );
+  return error instanceof FlowSkippedError || Predicate.isTagged(error, "FlowSkippedError");
 }
 
 export interface WhenCondition {

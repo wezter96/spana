@@ -97,7 +97,7 @@ function maybeWaitForBridgeIdle<T extends string = string, R extends string = st
   return Effect.tryPromise({
     try: () => domChannel.waitForIdle!({ timeout: Math.min(timeout, 2500) }),
     catch: () => undefined,
-  }).pipe(Effect.catch(() => Effect.void));
+  }).pipe(Effect.ignore);
 }
 
 function isRelativeSelectorLike(selector: ExtendedSelector<any>): boolean {
@@ -178,8 +178,9 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
             return null;
           },
         }).pipe(
-          Effect.catch((err) =>
-            err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+          Effect.catchIf(
+            (err): err is null => !(err instanceof DriverError),
+            () => Effect.succeed(null),
           ),
         );
 
@@ -245,7 +246,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
             }
             return null;
           },
-        }).pipe(Effect.catch(() => Effect.succeed(null)));
+        }).pipe(Effect.orElseSucceed(() => null));
 
         if (forAction && actionDiag?.found && actionDiag.pointerEventsNone) {
           return yield* new ElementNotFoundError({
@@ -288,9 +289,10 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
         }
         if (cache) cache.invalidate();
         const diagRoot = yield* getHierarchy(driver, parse, cache).pipe(
-          Effect.catch(() =>
-            Effect.succeed({ bounds: { x: 0, y: 0, width: 0, height: 0 }, children: [] }),
-          ),
+          Effect.orElseSucceed(() => ({
+            bounds: { x: 0, y: 0, width: 0, height: 0 },
+            children: [],
+          })),
         );
         const diagnostic = diagnoseElementNotFound(diagRoot, selector);
         const diagMessage = formatDiagnostic(diagnostic);
@@ -358,7 +360,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               channelDiag.lastDomError = `DOM waitForSelector failed: ${err instanceof Error ? err.message : String(err)}`;
               return null;
             },
-          }).pipe(Effect.catch(() => Effect.succeed(null)));
+          }).pipe(Effect.orElseSucceed(() => null));
 
           if (Array.isArray(reactiveResult) && reactiveResult.length > 0) {
             // Element mounted! Loop immediately to resolve coordinates & return without sleeping.
@@ -498,8 +500,9 @@ export function waitForNotVisible<T extends string = string, R extends string = 
               : null;
           },
         }).pipe(
-          Effect.catch((err) =>
-            err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+          Effect.catchIf(
+            (err): err is null => !(err instanceof DriverError),
+            () => Effect.succeed(null),
           ),
         );
 

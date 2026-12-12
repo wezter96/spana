@@ -114,8 +114,8 @@ describe("Allure reporter", () => {
     });
     reporter.onFlowPass!(result);
 
-    const files = readdirSync(outputDir).filter((f) => f.endsWith("-result.json"));
-    const content = JSON.parse(readFileSync(join(outputDir, files[0]!), "utf-8"));
+    const resultFile = readdirSync(outputDir).find((f) => f.endsWith("-result.json"));
+    const content = JSON.parse(readFileSync(join(outputDir, resultFile!), "utf-8"));
     expect(content.status).toBe("passed");
     expect(content.statusDetails.message).toContain("Flaky");
     expect(content.labels).toEqual(expect.arrayContaining([{ name: "tag", value: "flaky" }]));
@@ -135,8 +135,8 @@ describe("Allure reporter", () => {
     const attachmentFiles = readdirSync(outputDir).filter((f) => f.endsWith("-attachment.png"));
     expect(attachmentFiles).toHaveLength(1);
 
-    const resultFiles = readdirSync(outputDir).filter((f) => f.endsWith("-result.json"));
-    const content = JSON.parse(readFileSync(join(outputDir, resultFiles[0]!), "utf-8"));
+    const resultFile = readdirSync(outputDir).find((f) => f.endsWith("-result.json"));
+    const content = JSON.parse(readFileSync(join(outputDir, resultFile!), "utf-8"));
     expect(content.attachments).toHaveLength(1);
     expect(content.attachments[0].name).toBe("screenshot");
     expect(content.attachments[0].type).toBe("image/png");

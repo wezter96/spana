@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
 import { DriverError, ElementNotFoundError } from "../errors.js";
 import type {
@@ -910,7 +910,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         .evaluate<string>(
           "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
         )
-        .pipe(Effect.catch(() => Effect.succeed(""))),
+        .pipe(Effect.orElseSucceed(() => "")),
     );
   };
 
@@ -2506,7 +2506,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
                 platform: config.platform,
               }),
             );
-            return resolved._tag === "Success" && resolved.success !== undefined;
+            return Result.isSuccess(resolved) && resolved.success !== undefined;
           }
           const result = yield* Effect.result(
             waitForElement(
@@ -2522,7 +2522,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
               undefined,
             ),
           );
-          return result._tag === "Success";
+          return Result.isSuccess(result);
         }),
       );
     },

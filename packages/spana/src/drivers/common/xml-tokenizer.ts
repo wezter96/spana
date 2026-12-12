@@ -13,32 +13,64 @@ export interface RawNode {
   children: RawNode[];
 }
 
+const XML_ENTITY_RE = /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g;
+
 function decodeXmlEntities(value: string): string {
   if (!value.includes("&")) return value;
-  return value.replaceAll(
-    /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g,
-    (match, entity: string) => {
-      switch (entity) {
-        case "amp":
-          return "&";
-        case "lt":
-          return "<";
-        case "gt":
-          return ">";
-        case "quot":
-          return '"';
-        case "apos":
-          return "'";
-        default: {
-          // The regex only lets "#x<hex>" and "#<digits>" reach here.
-          const cp = entity.startsWith("#x")
-            ? Number.parseInt(entity.slice(2), 16)
-            : Number.parseInt(entity.slice(1), 10);
-          // Above U+10FFFF String.fromCodePoint throws: keep the text as-is.
-          return cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-        }
+  return value.replaceAll(XML_ENTITY_RE, (match, entity: string) => {
+    switch (entity) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      case "apos":
+        return "'";
+      default: {
+        // The regex only lets "#x<hex>" and "#<digits>" reach here.
+        const cp = entity.startsWith("#x")
+          ? Number.parseInt(entity.slice(2), 16)
+          : Number.parseInt(entity.slice(1), 10);
+        // Above U+10FFFF String.fromCodePoint throws: keep the text as-is.
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
       }
-    },
+    }
+  });
+}
+
+function isWhitespaceCode(code: number): boolean {
+  // ASCII fast path: space, \t, \n, \v, \f, \r
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  // Non-ASCII whitespace (NBSP, BOM, line/paragraph sep, etc.)
+  return (
+    code === 0xa0 ||
+    code === 0xfeff ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function isTagNameStopCode(code: number): boolean {
+  // '/' (47), '>' (62), or whitespace
+  return code === 47 || code === 62 || isWhitespaceCode(code);
+}
+
+function isAttrNameCode(code: number): boolean {
+  // Matches [\w-] -> [A-Za-z0-9_-]
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 95 || // _
+    code === 45 // -
   );
 }
 
@@ -49,11 +81,28 @@ function decodeXmlEntities(value: string): string {
 export function parseAttributes(tagContent: string): ParsedAttr {
   // Null prototype: an attribute named "__proto__" from the device stays plain data.
   const attrs: ParsedAttr = Object.create(null) as ParsedAttr;
-  // Match: key="value" — value may contain XML entities
-  const re = /([\w-]+)="([^"]*)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(tagContent)) !== null) {
-    attrs[m[1]!] = decodeXmlEntities(m[2]!);
+  const len = tagContent.length;
+  let i = 0;
+  // Equivalent to scanning /([\w-]+)="([^"]*)"/g without per-call RegExp allocation.
+  while (i < len) {
+    // Find start of a [\w-]+ token
+    if (!isAttrNameCode(tagContent.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    const nameStart = i;
+    i++;
+    while (i < len && isAttrNameCode(tagContent.charCodeAt(i))) i++;
+    if (i + 1 < len && tagContent.charCodeAt(i) === 61 && tagContent.charCodeAt(i + 1) === 34) {
+      // Matched key="
+      const valStart = i + 2;
+      const valEnd = tagContent.indexOf('"', valStart);
+      if (valEnd === -1) break;
+      const key = tagContent.slice(nameStart, i);
+      const rawVal = tagContent.slice(valStart, valEnd);
+      attrs[key] = rawVal.includes("&") ? decodeXmlEntities(rawVal) : rawVal;
+      i = valEnd + 1;
+    }
   }
   return attrs;
 }
@@ -66,87 +115,95 @@ export function parseAttributes(tagContent: string): ParsedAttr {
  * @param wrapperTag  The top-level wrapper element to skip (e.g. "hierarchy" or "AppiumAUT")
  */
 export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
+  const len = xml.length;
   let pos = 0;
 
   function skipWhitespace() {
-    while (pos < xml.length && /\s/.test(xml[pos]!)) pos++;
+    while (pos < len && isWhitespaceCode(xml.charCodeAt(pos))) pos++;
   }
 
   function parseNode(): RawNode | null {
     skipWhitespace();
-    if (pos >= xml.length) return null;
+    if (pos >= len) return null;
 
-    // Text content: skip it, or the children loop below never moves forward.
-    if (xml[pos] !== "<") {
-      pos++;
+    // Text content: jump directly to the next '<' in O(1) via indexOf.
+    if (xml.charCodeAt(pos) !== 60 /* '<' */) {
+      const nextLt = xml.indexOf("<", pos);
+      pos = nextLt === -1 ? len : nextLt;
       return null;
     }
     pos++; // consume '<'
+    if (pos >= len) return null;
 
-    // Skip XML declaration, comments, processing instructions
-    if (xml[pos] === "?" || xml[pos] === "!") {
+    const first = xml.charCodeAt(pos);
+    // Skip XML declaration, comments, processing instructions ('?' = 63, '!' = 33)
+    if (first === 63 || first === 33) {
       const close = xml.indexOf(">", pos);
-      if (close === -1) return null;
+      if (close === -1) {
+        pos = len;
+        return null;
+      }
       pos = close + 1;
       return null; // signal to caller to retry
     }
 
-    // Closing tag?
-    if (xml[pos] === "/") {
+    // Closing tag ('/' = 47)?
+    if (first === 47) {
       const close = xml.indexOf(">", pos);
-      if (close === -1) return null;
+      if (close === -1) {
+        pos = len;
+        return null;
+      }
       pos = close + 1;
       return null; // signals end of current parent
     }
 
     // Read tag name
     const tagStart = pos;
-    while (pos < xml.length && !/[\s/>]/.test(xml[pos]!)) pos++;
+    while (pos < len && !isTagNameStopCode(xml.charCodeAt(pos))) pos++;
     const tagName = xml.slice(tagStart, pos);
 
     // Read until end of opening tag
     const tagBodyStart = pos;
     let selfClosing = false;
-    let bodyEnd = xml.length; // stays at the end when the tag is cut off
+    let bodyEnd = len; // stays at the end when the tag is cut off
     // Find the closing '>' (may span chars including quoted strings)
-    let inQuote = false;
-    let quoteChar = "";
-    while (pos < xml.length) {
-      const ch = xml[pos]!;
-      if (inQuote) {
-        if (ch === quoteChar) inQuote = false;
-      } else {
-        if (ch === '"' || ch === "'") {
-          inQuote = true;
-          quoteChar = ch;
-        } else if (ch === "/" && xml[pos + 1] === ">") {
-          selfClosing = true;
-          bodyEnd = pos;
-          pos += 2;
-          break;
-        } else if (ch === ">") {
-          bodyEnd = pos;
-          pos++;
-          break;
-        }
+    let quoteCode = 0; // 0 = not in quote, 34 = '"', 39 = "'"
+    while (pos < len) {
+      const code = xml.charCodeAt(pos);
+      if (quoteCode !== 0) {
+        if (code === quoteCode) quoteCode = 0;
+      } else if (code === 34 || code === 39) {
+        quoteCode = code;
+      } else if (code === 47 /* '/' */ && pos + 1 < len && xml.charCodeAt(pos + 1) === 62 /* '>' */) {
+        selfClosing = true;
+        bodyEnd = pos;
+        pos += 2;
+        break;
+      } else if (code === 62 /* '>' */) {
+        bodyEnd = pos;
+        pos++;
+        break;
       }
       pos++;
     }
 
-    const tagBody = xml.slice(tagBodyStart, bodyEnd);
-    const attrs = parseAttributes(tagBody);
+    const attrs =
+      bodyEnd > tagBodyStart
+        ? parseAttributes(xml.slice(tagBodyStart, bodyEnd))
+        : (Object.create(null) as ParsedAttr);
 
     const node: RawNode = { tagName, attrs, children: [] };
 
     if (!selfClosing) {
       // Parse children until we get a closing tag signal
-      while (pos < xml.length) {
+      while (pos < len) {
         skipWhitespace();
-        if (pos >= xml.length) break;
-        if (xml[pos] === "<" && xml[pos + 1] === "/") {
+        if (pos >= len) break;
+        if (xml.charCodeAt(pos) === 60 && pos + 1 < len && xml.charCodeAt(pos + 1) === 47) {
           // Consume closing tag
           const close = xml.indexOf(">", pos);
-          if (close !== -1) pos = close + 1;
+          pos = close === -1 ? len : close + 1;
           break;
         }
         const child = parseNode();
@@ -162,19 +219,21 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
   // Top-level: skip wrapper tag and collect root children
   const roots: RawNode[] = [];
   const closingWrapper = `/${wrapperTag}`;
-  while (pos < xml.length) {
+  while (pos < len) {
     skipWhitespace();
-    if (pos >= xml.length) break;
+    if (pos >= len) break;
 
-    if (xml[pos] !== "<") {
-      pos++;
+    if (xml.charCodeAt(pos) !== 60 /* '<' */) {
+      const nextLt = xml.indexOf("<", pos);
+      if (nextLt === -1) break;
+      pos = nextLt;
       continue;
     }
 
     // Peek at tag name
     const peek = pos + 1;
-    let nameEnd = xml[peek] === "/" ? peek + 1 : peek; // keep the "/" of a closing tag in the name
-    while (nameEnd < xml.length && !/[\s/>]/.test(xml[nameEnd]!)) nameEnd++;
+    let nameEnd = peek < len && xml.charCodeAt(peek) === 47 /* '/' */ ? peek + 1 : peek;
+    while (nameEnd < len && !isTagNameStopCode(xml.charCodeAt(nameEnd))) nameEnd++;
     const peekName = xml.slice(peek, nameEnd);
 
     if (peekName === wrapperTag) {

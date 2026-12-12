@@ -1752,103 +1752,124 @@ export function makeLightweightCdpDriver(
           : []),
       ]);
 
+      // Pipeline independent CDP session setup commands over the ordered WebSocket so Chrome
+      // processes them in 1 round-trip instead of 6-12 serial awaits (preserving init-script order).
+      const setupTasks: Promise<unknown>[] = [];
       if (options.instantAnimations) {
-        await cdpChannel
-          .sendCommand(
-            "Page.addScriptToEvaluateOnNewDocument",
-            { source: INSTANT_ANIMATIONS_INIT_SCRIPT },
-            sessionId,
-          )
-          .catch(() => {});
+        setupTasks.push(
+          cdpChannel
+            .sendCommand(
+              "Page.addScriptToEvaluateOnNewDocument",
+              { source: INSTANT_ANIMATIONS_INIT_SCRIPT },
+              sessionId,
+            )
+            .catch(() => {}),
+        );
       }
       if (options.profiling) {
-        await cdpChannel
-          .sendCommand(
-            "Page.addScriptToEvaluateOnNewDocument",
-            { source: WEB_PERF_INIT_SCRIPT },
-            sessionId,
-          )
-          .catch(() => {});
+        setupTasks.push(
+          cdpChannel
+            .sendCommand(
+              "Page.addScriptToEvaluateOnNewDocument",
+              { source: WEB_PERF_INIT_SCRIPT },
+              sessionId,
+            )
+            .catch(() => {}),
+        );
       }
 
       if (includeFlowState) {
         for (const scriptSource of flowInitScripts) {
-          const res = await cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: scriptSource },
-              sessionId,
-            )
-            .catch(() => null);
-          recordScriptId(flowInitScriptIds, sessionId, res);
+          setupTasks.push(
+            cdpChannel
+              .sendCommand(
+                "Page.addScriptToEvaluateOnNewDocument",
+                { source: scriptSource },
+                sessionId,
+              )
+              .then((res) => recordScriptId(flowInitScriptIds, sessionId, res))
+              .catch(() => {}),
+          );
         }
         if (clockInitScript) {
-          const res = await cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: clockInitScript },
-              sessionId,
-            )
-            .catch(() => null);
-          recordScriptId(clockInitScriptIds, sessionId, res);
+          setupTasks.push(
+            cdpChannel
+              .sendCommand(
+                "Page.addScriptToEvaluateOnNewDocument",
+                { source: clockInitScript },
+                sessionId,
+              )
+              .then((res) => recordScriptId(clockInitScriptIds, sessionId, res))
+              .catch(() => {}),
+          );
         }
         for (const fnName of flowExposedFunctions.keys()) {
-          await installExposeFunctionOnSession(sessionId, fnName);
+          setupTasks.push(installExposeFunctionOnSession(sessionId, fnName));
         }
         if (routeRules.length > 0 || activeHttpCredentials) {
           fetchEnabledSessions.add(sessionId);
-          await cdpChannel
-            .sendCommand("Fetch.enable", buildFetchEnableParams(), sessionId)
-            .catch(() => {});
+          setupTasks.push(
+            cdpChannel
+              .sendCommand("Fetch.enable", buildFetchEnableParams(), sessionId)
+              .catch(() => {}),
+          );
         }
         if (currentNetworkConditions) {
-          await applyNetworkConditionsToSession(sessionId, currentNetworkConditions);
+          setupTasks.push(applyNetworkConditionsToSession(sessionId, currentNetworkConditions));
         }
       } else if (activeHttpCredentials) {
         fetchEnabledSessions.add(sessionId);
-        await cdpChannel
-          .sendCommand("Fetch.enable", buildFetchEnableParams(), sessionId)
-          .catch(() => {});
+        setupTasks.push(
+          cdpChannel
+            .sendCommand("Fetch.enable", buildFetchEnableParams(), sessionId)
+            .catch(() => {}),
+        );
       }
 
       if (options.blockResources && options.blockResources.length > 0) {
         const urls = resourceBlockPatterns(options.blockResources);
         if (urls.length > 0) {
-          await cdpChannel
-            .sendCommand("Network.setBlockedURLs", { urls }, sessionId)
-            .catch(() => {});
+          setupTasks.push(
+            cdpChannel
+              .sendCommand("Network.setBlockedURLs", { urls }, sessionId)
+              .catch(() => {}),
+          );
         }
       }
 
       if (state?.cookies && state.cookies.length > 0) {
-        await cdpChannel
-          .sendCommand("Network.setCookies", { cookies: state.cookies }, sessionId)
-          .catch(() => {});
+        setupTasks.push(
+          cdpChannel
+            .sendCommand("Network.setCookies", { cookies: state.cookies }, sessionId)
+            .catch(() => {}),
+        );
       }
       if (state?.origins && state.origins.length > 0) {
         const originsJson = JSON.stringify(state.origins);
-        await cdpChannel
-          .sendCommand(
-            "Page.addScriptToEvaluateOnNewDocument",
-            {
-              source: `(() => {
-                try {
-                  const seedKey = "__spana_storage_seeded__:" + window.location.origin;
-                  if (window.sessionStorage.getItem(seedKey)) return;
-                  const origins = ${originsJson};
-                  const hit = origins.find((o) => o.origin === window.location.origin);
-                  if (hit && Array.isArray(hit.localStorage)) {
-                    for (const item of hit.localStorage) {
-                      try { window.localStorage.setItem(item.name, item.value); } catch {}
+        setupTasks.push(
+          cdpChannel
+            .sendCommand(
+              "Page.addScriptToEvaluateOnNewDocument",
+              {
+                source: `(() => {
+                  try {
+                    const seedKey = "__spana_storage_seeded__:" + window.location.origin;
+                    if (window.sessionStorage.getItem(seedKey)) return;
+                    const origins = ${originsJson};
+                    const hit = origins.find((o) => o.origin === window.location.origin);
+                    if (hit && Array.isArray(hit.localStorage)) {
+                      for (const item of hit.localStorage) {
+                        try { window.localStorage.setItem(item.name, item.value); } catch {}
+                      }
+                      window.sessionStorage.setItem(seedKey, "1");
                     }
-                    window.sessionStorage.setItem(seedKey, "1");
-                  }
-                } catch {}
-              })();`,
-            },
-            sessionId,
-          )
-          .catch(() => {});
+                  } catch {}
+                })();`,
+              },
+              sessionId,
+            )
+            .catch(() => {}),
+        );
       }
 
       if (options.emulation) {
@@ -1872,40 +1893,41 @@ export function makeLightweightCdpDriver(
           });
         }
         if (emuFeatures.length > 0) {
-          await cdpChannel
-            .sendCommand("Emulation.setEmulatedMedia", { features: emuFeatures }, sessionId)
-            .catch(() => {});
+          setupTasks.push(
+            cdpChannel
+              .sendCommand("Emulation.setEmulatedMedia", { features: emuFeatures }, sessionId)
+              .catch(() => {}),
+          );
         }
         if (options.emulation.locale) {
-          await applyLocaleOverride(sessionId, options.emulation.locale);
-        }
-        if (options.emulation.userAgent) {
-          const locale = options.emulation.locale;
-          const acceptLanguage = locale
-            ? locale.includes("-")
-              ? `${locale},${locale.split("-")[0]};q=0.9`
-              : locale
-            : undefined;
-          await cdpChannel
-            .sendCommand(
-              "Emulation.setUserAgentOverride",
-              {
-                userAgent: options.emulation.userAgent,
-                ...(acceptLanguage ? { acceptLanguage } : {}),
-              },
-              sessionId,
-            )
-            .catch(() => {});
+          setupTasks.push(
+            applyLocaleOverride(sessionId, options.emulation.locale, options.emulation.userAgent),
+          );
+        } else if (options.emulation.userAgent) {
+          setupTasks.push(
+            cdpChannel
+              .sendCommand(
+                "Emulation.setUserAgentOverride",
+                { userAgent: options.emulation.userAgent },
+                sessionId,
+              )
+              .catch(() => {}),
+          );
         }
         if (options.emulation.timezoneId) {
-          await cdpChannel
-            .sendCommand(
-              "Emulation.setTimezoneOverride",
-              { timezoneId: options.emulation.timezoneId },
-              sessionId,
-            )
-            .catch(() => {});
+          setupTasks.push(
+            cdpChannel
+              .sendCommand(
+                "Emulation.setTimezoneOverride",
+                { timezoneId: options.emulation.timezoneId },
+                sessionId,
+              )
+              .catch(() => {}),
+          );
         }
+      }
+      if (setupTasks.length > 0) {
+        await Promise.all(setupTasks);
       }
 
       let authenticatorId: string | undefined;
@@ -1977,7 +1999,7 @@ export function makeLightweightCdpDriver(
         .catch(() => {})
         .finally(() => {
           const idx = backgroundDisposals.indexOf(p);
-          if (idx >= 0) backgroundDisposals.splice(idx, 1);
+          if (idx >= 0) void backgroundDisposals.splice(idx, 1);
         });
       backgroundDisposals.push(p);
     };
@@ -2052,11 +2074,17 @@ export function makeLightweightCdpDriver(
         );
         mark("navigated");
         const deadline = t0 + 15_000;
+        const warmAwaitExpr = `(async () => {
+          if (!window.__spanaWarmDone && document.readyState === "loading") {
+            await new Promise((r) => document.addEventListener("DOMContentLoaded", r, { once: true }));
+          }
+          return window.__spanaWarmDone ? await window.__spanaWarmDone : null;
+        })()`;
         while (Date.now() < deadline) {
           const res = (await cdpChannel
             .sendCommand(
               "Runtime.evaluate",
-              { expression: "window.__spanaWarmDone", awaitPromise: true, returnByValue: true },
+              { expression: warmAwaitExpr, awaitPromise: true, returnByValue: true },
               sid,
               Math.max(100, deadline - Date.now()),
             )
@@ -2067,7 +2095,7 @@ export function makeLightweightCdpDriver(
             warmStats.assets += res.result.value;
             break;
           }
-          await new Promise((r) => setTimeout(r, 25));
+          await new Promise((r) => setTimeout(r, 10));
         }
       } catch {
         // best effort: the flow just starts with a colder cache
@@ -2527,28 +2555,41 @@ export function makeLightweightCdpDriver(
           }
         }
         void (async () => {
-          await cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {});
+          const initTasks: Promise<unknown>[] = [
+            cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
+          ];
           if (frameTargetId) {
-            const skRes = (await cdpChannel
-              .sendCommand("Storage.getStorageKeyForFrame", { frameId: frameTargetId }, childSid)
-              .catch(() => null)) as { storageKey?: string } | null;
-            if (skRes?.storageKey) observedStorageKeys.add(skRes.storageKey);
+            initTasks.push(
+              cdpChannel
+                .sendCommand("Storage.getStorageKeyForFrame", { frameId: frameTargetId }, childSid)
+                .then((res) => {
+                  const sk = (res as { storageKey?: string } | null)?.storageKey;
+                  if (sk) observedStorageKeys.add(sk);
+                })
+                .catch(() => {}),
+            );
           }
           if (useInjectedRuntime) {
-            await cdpChannel
-              .sendCommand(
-                "Page.addScriptToEvaluateOnNewDocument",
-                { source: SPANA_INJECTED_RUNTIME_SCRIPT },
-                childSid,
-              )
-              .catch(() => {});
+            initTasks.push(
+              cdpChannel
+                .sendCommand(
+                  "Page.addScriptToEvaluateOnNewDocument",
+                  { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+                  childSid,
+                )
+                .catch(() => {}),
+            );
           }
+          await Promise.all(initTasks);
+          const postTasks: Promise<unknown>[] = [cdpChannel.reapplyDeviceMetrics(parentSessionId)];
           if (waiting) {
-            await cdpChannel
-              .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
-              .catch(() => {});
+            postTasks.unshift(
+              cdpChannel
+                .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
+                .catch(() => {}),
+            );
           }
-          await cdpChannel.reapplyDeviceMetrics(parentSessionId);
+          await Promise.all(postTasks);
         })();
       } else if (waiting && typeof childSid === "string") {
         void cdpChannel
@@ -3365,7 +3406,7 @@ export function makeLightweightCdpDriver(
         try: () =>
           cdpChannel.sendCommand<{ userAgent?: string }>("Browser.getVersion", {}, null, 2_000),
         catch: () => null,
-      }).pipe(Effect.catch(() => Effect.succeed(null)));
+      }).pipe(Effect.orElseSucceed(() => null));
       const rawUa = browserVer?.userAgent;
       if (rawUa && /HeadlessChrome\//i.test(rawUa)) {
         defaultCleanUserAgent = rawUa.replaceAll(/HeadlessChrome\//gi, "Chrome/");
@@ -4293,23 +4334,25 @@ export function makeLightweightCdpDriver(
           try: async () => {
             lastMouseX = x;
             lastMouseY = y;
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseMoved",
-              x,
-              y,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x,
-              y,
-              button: "left",
-              buttons: 1,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
+            await Promise.all([
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x,
+                y,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mousePressed",
+                x,
+                y,
+                button: "left",
+                buttons: 1,
+                clickCount: 1,
+                modifiers: heldModifiers,
+                pointerType: "mouse",
+              }),
+            ]);
             await new Promise((r) => setTimeout(r, duration));
             await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
               type: "mouseReleased",
@@ -4325,7 +4368,7 @@ export function makeLightweightCdpDriver(
           catch: (e) => new DriverError({ message: `CDP longPress failed: ${e}` }),
         }),
 
-      swipe: (startX, startY, endX, endY, duration = 300) =>
+      swipe: (startX, startY, endX, endY, duration) =>
         Effect.tryPromise({
           try: async () => {
             const totalSteps = Math.max(4, Math.min(20, Math.round((duration || 300) / 20)));
@@ -4452,32 +4495,34 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             const desc = parseCdpKeyDescriptor(key, heldModifiers);
-            await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-              type: desc.text ? "keyDown" : "rawKeyDown",
-              key: desc.key,
-              ...(desc.code ? { code: desc.code } : {}),
-              ...(desc.windowsVirtualKeyCode
-                ? {
-                    windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                    nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                  }
-                : {}),
-              modifiers: desc.modifiers,
-              ...(desc.text ? { text: desc.text, unmodifiedText: desc.text } : {}),
-              ...(desc.commands ? { commands: desc.commands } : {}),
-            });
-            await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-              type: "keyUp",
-              key: desc.key,
-              ...(desc.code ? { code: desc.code } : {}),
-              ...(desc.windowsVirtualKeyCode
-                ? {
-                    windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                    nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                  }
-                : {}),
-              modifiers: desc.modifiers,
-            });
+            await Promise.all([
+              cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+                type: desc.text ? "keyDown" : "rawKeyDown",
+                key: desc.key,
+                ...(desc.code ? { code: desc.code } : {}),
+                ...(desc.windowsVirtualKeyCode
+                  ? {
+                      windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
+                      nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
+                    }
+                  : {}),
+                modifiers: desc.modifiers,
+                ...(desc.text ? { text: desc.text, unmodifiedText: desc.text } : {}),
+                ...(desc.commands ? { commands: desc.commands } : {}),
+              }),
+              cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+                type: "keyUp",
+                key: desc.key,
+                ...(desc.code ? { code: desc.code } : {}),
+                ...(desc.windowsVirtualKeyCode
+                  ? {
+                      windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
+                      nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
+                    }
+                  : {}),
+                modifiers: desc.modifiers,
+              }),
+            ]);
           },
           catch: (e) => new DriverError({ message: `CDP pressKey failed: ${e}` }),
         }),
@@ -4541,25 +4586,31 @@ export function makeLightweightCdpDriver(
             pressedMouseButtons |= mask;
             lastMouseX = targetX;
             lastMouseY = targetY;
+            const mouseTasks: Promise<unknown>[] = [];
             if (typeof x === "number" && typeof y === "number") {
-              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
+              mouseTasks.push(
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mouseMoved",
+                  x: targetX,
+                  y: targetY,
+                  modifiers: heldModifiers,
+                  pointerType: "mouse",
+                }),
+              );
+            }
+            mouseTasks.push(
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mousePressed",
                 x: targetX,
                 y: targetY,
+                button,
+                buttons: pressedMouseButtons,
+                clickCount: 1,
                 modifiers: heldModifiers,
                 pointerType: "mouse",
-              });
-            }
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x: targetX,
-              y: targetY,
-              button,
-              buttons: pressedMouseButtons,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
+              }),
+            );
+            await Promise.all(mouseTasks);
           },
           catch: (e) => new DriverError({ message: `CDP mouseDown failed: ${e}` }),
         }),

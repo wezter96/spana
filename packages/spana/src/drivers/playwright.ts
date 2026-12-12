@@ -1367,7 +1367,7 @@ export function makePlaywrightDriver(
         .catch(() => {})
         .finally(() => {
           const idx = backgroundCloses.indexOf(p);
-          if (idx >= 0) backgroundCloses.splice(idx, 1);
+          if (idx >= 0) void backgroundCloses.splice(idx, 1);
         });
       backgroundCloses.push(p);
     };
@@ -1542,11 +1542,12 @@ export function makePlaywrightDriver(
       if (!Array.isArray(matches) || matches.length === 0) return [];
       const ox = frameBox?.x ?? 0;
       const oy = frameBox?.y ?? 0;
-      return (matches as DomElementMatch[]).map((m) => ({
-        ...m,
-        inIframe: true,
-        rect: { ...m.rect, x: m.rect.x + ox, y: m.rect.y + oy },
-      }));
+      return (matches as DomElementMatch[]).map((m) =>
+        Object.assign({}, m, {
+          inIframe: true,
+          rect: Object.assign({}, m.rect, { x: m.rect.x + ox, y: m.rect.y + oy }),
+        }),
+      );
     };
 
     const domChannel: DomChannel | undefined =
@@ -3103,7 +3104,7 @@ export function makePlaywrightDriver(
             browser: {
               name: browserLabels[browserName],
             },
-            pages: Array.from(harPages.values()).map((harPage) => ({ ...harPage })),
+            pages: Array.from(harPages.values(), (harPage) => Object.assign({}, harPage)),
             entries: [...harEntries],
           },
         })),

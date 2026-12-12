@@ -292,8 +292,9 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
           return null;
         },
       }).pipe(
-        Effect.catch((err) =>
-          err instanceof DriverError ? Effect.fail(err) : Effect.succeed([] as DomElementMatch[]),
+        Effect.catchIf(
+          (err): err is null => !(err instanceof DriverError),
+          () => Effect.succeed([] as DomElementMatch[]),
         ),
       );
 
@@ -314,7 +315,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
           const scrolled = yield* Effect.tryPromise({
             try: () => domChannel.scrollIntoView!(selector as Selector),
             catch: () => null,
-          }).pipe(Effect.catch(() => Effect.succeed(null)));
+          }).pipe(Effect.orElseSucceed(() => null));
           if (scrolled) {
             targetMatch = scrolled;
           }

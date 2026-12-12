@@ -113,8 +113,8 @@ export function InspectorPage() {
   }, []);
 
   const handleRefresh = useCallback(() => {
-    refetchScreenshot();
-    refetchHierarchy();
+    void refetchScreenshot();
+    void refetchHierarchy();
   }, [refetchScreenshot, refetchHierarchy]);
 
   return (

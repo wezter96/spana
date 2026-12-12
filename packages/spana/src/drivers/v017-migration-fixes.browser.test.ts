@@ -220,7 +220,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
     const exp = createPromiseExpect(driver, coordCfg);
 
     try {
-      await driver.beginFlow?.("v017-flow-1");
+      if (driver.beginFlow) await Effect.runPromise(driver.beginFlow("v017-flow-1"));
       await app.openLink(primaryUrl);
 
       // Focus + hover media
@@ -312,7 +312,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       await app.closeTab();
 
       // Flow 2 in fresh mode: MUST NOT hang 10s on Page.navigate!
-      await driver.beginFlow?.("v017-flow-2");
+      if (driver.beginFlow) await Effect.runPromise(driver.beginFlow("v017-flow-2"));
       await app.openLink(primaryUrl);
       await exp({ testID: "ua" }).toHaveText(/Mozilla/);
 

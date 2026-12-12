@@ -189,7 +189,7 @@ export function makeElectronCdpDriver(
           yield* Effect.promise(
             () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
           );
-          yield* base.killApp(appRef).pipe(Effect.catch(() => Effect.void));
+          yield* base.killApp(appRef).pipe(Effect.ignore);
           // Attached apps are not ours to stop.
           if (proc) yield* Effect.promise(() => proc.close());
         }),

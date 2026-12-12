@@ -72,7 +72,7 @@ afterAll(async () => {
   server?.close();
 });
 
-const run = (e: Effect.Effect<unknown, unknown>) => Effect.runPromise(e as Effect.Effect<unknown>);
+const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(e);
 
 async function harOf(driver: RawDriverService): Promise<BrowserHAR> {
   await run(driver.launchApp(`${base}/old`));

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
@@ -62,9 +62,9 @@ function createDriver(hierarchies: Element[]) {
 
 const parse = (raw: string): Element => JSON.parse(raw) as Element;
 
-function unwrapFailure<E>(result: { _tag: "Failure"; failure: E } | { _tag: "Success" }): E {
-  expect(result._tag).toBe("Failure");
-  if (result._tag !== "Failure") {
+function unwrapFailure<A, E>(result: Result.Result<A, E>): E {
+  expect(Result.isFailure(result)).toBe(true);
+  if (!Result.isFailure(result)) {
     throw new Error("Expected Effect failure");
   }
   return result.failure;

@@ -401,11 +401,13 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
       await ch.blockNetwork!(matcher);
     },
     clearNetworkMocks: async () => {
-      await Promise.all(
-        channels
-          .filter((ch) => ch.isConnected() || ch.kind === "cdp")
-          .map((ch) => ch.clearNetworkMocks?.()),
-      );
+      const pending: Array<Promise<void>> = [];
+      for (const ch of channels) {
+        if ((ch.isConnected() || ch.kind === "cdp") && ch.clearNetworkMocks) {
+          pending.push(ch.clearNetworkMocks());
+        }
+      }
+      await Promise.all(pending);
     },
     getConsoleLogs: async () => {
       const ch = await ensureOneConnected();

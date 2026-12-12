@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { Effect } from "effect";
 import {
   buildDomWaitForSelectorScript,
@@ -280,4 +281,289 @@ describe("Performance optimizations: 0-rAF static click, window.__spanaRt, hot-c
     },
     30_000,
   );
+});
+
+
+describe("DOM runtime & CDP hot-path optimizations", () => {
+  function createFakeDomHarness(opts?: { includeContentsButton?: boolean }) {
+    let computedStyleCalls = 0;
+    let starQueryCalls = 0;
+    let qsaCalls = 0;
+    const allNodes: any[] = [];
+    const buttons: any[] = [];
+    let pendingRecords: any[] = [];
+
+    class FakeMutationObserver {
+      constructor(readonly cb: () => void) {}
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        const r = pendingRecords;
+        pendingRecords = [];
+        return r;
+      }
+    }
+
+    const doc: any = {
+      nodeType: 9,
+      ownerDocument: null,
+      defaultView: null,
+      activeElement: null,
+      querySelectorAll(sel: string) {
+        qsaCalls++;
+        if (sel === "*") {
+          starQueryCalls++;
+          return allNodes;
+        }
+        if (sel.includes("button")) return buttons;
+        return [];
+      },
+      getElementById() {
+        return null;
+      },
+    };
+
+    const win: any = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      scrollX: 0,
+      scrollY: 0,
+      devicePixelRatio: 1,
+      MutationObserver: FakeMutationObserver,
+      getComputedStyle(el: any) {
+        computedStyleCalls++;
+        return (
+          el._style ?? {
+            display: "block",
+            visibility: "visible",
+            opacity: "1",
+            contentVisibility: "visible",
+            cursor: "pointer",
+          }
+        );
+      },
+    };
+    doc.defaultView = win;
+
+    function makeEl(tag: string, parent: any, elOpts: any = {}) {
+      const style = elOpts.style ?? {
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        contentVisibility: "visible",
+        cursor: "pointer",
+      };
+      const el: any = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        nodeName: tag.toUpperCase(),
+        parentElement: parent,
+        ownerDocument: doc,
+        children: [],
+        childNodes: [],
+        attributes: [],
+        _attrs: elOpts.attrs ?? {},
+        _style: style,
+        textContent: elOpts.text ?? "",
+        innerText: elOpts.text ?? "",
+        isConnected: true,
+        getRootNode() {
+          return doc;
+        },
+        getAttribute(k: string) {
+          return k in this._attrs ? this._attrs[k] : null;
+        },
+        hasAttribute(k: string) {
+          return k in this._attrs;
+        },
+        getBoundingClientRect() {
+          return (
+            elOpts.rect ?? {
+              left: 10,
+              top: 10,
+              x: 10,
+              y: 10,
+              width: 100,
+              height: 32,
+              right: 110,
+              bottom: 42,
+            }
+          );
+        },
+        checkVisibility(o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) {
+          if (this._style.display === "none" || this._style.display === "contents") return false;
+          if (
+            o?.visibilityProperty &&
+            (this._style.visibility === "hidden" || this._style.visibility === "collapse")
+          ) {
+            return false;
+          }
+          if (o?.opacityProperty && this._style.opacity === "0") return false;
+          return true;
+        },
+        querySelectorAll(sel: string) {
+          qsaCalls++;
+          if (sel === "*") {
+            starQueryCalls++;
+            return [];
+          }
+          return [];
+        },
+      };
+      if (elOpts.text) el.childNodes.push({ nodeType: 3, nodeValue: elOpts.text });
+      if (parent) {
+        parent.children.push(el);
+        parent.childNodes.push(el);
+      }
+      allNodes.push(el);
+      return el;
+    }
+
+    let cur = makeEl("body", null);
+    doc.body = cur;
+    doc.documentElement = cur;
+    for (let d = 0; d < 12; d++) cur = makeEl("div", cur);
+    for (let i = 0; i < 40; i++) {
+      buttons.push(makeEl("button", cur, { text: `Action Button ${i}` }));
+    }
+    const hiddenParent = makeEl("div", cur, { attrs: { "aria-hidden": "true" } });
+    buttons.push(makeEl("button", hiddenParent, { text: "Hidden Button" }));
+
+    if (opts?.includeContentsButton) {
+      const contentsBtn = makeEl("button", cur, {
+        style: {
+          display: "contents",
+          visibility: "visible",
+          opacity: "1",
+          contentVisibility: "visible",
+          cursor: "pointer",
+        },
+        rect: { left: 0, top: 0, x: 0, y: 0, width: 0, height: 0, right: 0, bottom: 0 },
+      });
+      makeEl("span", contentsBtn, {
+        text: "Contents Label",
+        rect: { left: 20, top: 30, x: 20, y: 30, width: 80, height: 24, right: 100, bottom: 54 },
+      });
+      buttons.push(contentsBtn);
+    }
+
+    runInNewContext(SPANA_INJECTED_RUNTIME_SCRIPT, {
+      window: win,
+      document: doc,
+      MutationObserver: FakeMutationObserver,
+    });
+    const rt = win.__spanaRt;
+
+    return {
+      rt,
+      pushSyncMutation: () => pendingRecords.push({ type: "childList" }),
+      reset() {
+        computedStyleCalls = 0;
+        starQueryCalls = 0;
+        qsaCalls = 0;
+      },
+      stats() {
+        return { computedStyleCalls, starQueryCalls, qsaCalls };
+      },
+    };
+  }
+
+  it("byRole uses checkVisibility fast path with 0 getComputedStyle calls for normal visible buttons", () => {
+    const h = createFakeDomHarness({ includeContentsButton: false });
+    h.reset();
+    const res = h.rt.query({
+      role: "button",
+      name: { __spanaRegex: "Action Button 39$", flags: "i" },
+    });
+    expect(res).toHaveLength(1);
+    expect(res[0].accessibleName).toBe("Action Button 39");
+    expect(h.stats().computedStyleCalls).toBe(0);
+  });
+
+  it("byRole excludes aria-hidden buttons and preserves display:contents union rect", () => {
+    const h = createFakeDomHarness({ includeContentsButton: true });
+    expect(h.rt.query({ role: "button", name: "Hidden Button" })).toHaveLength(0);
+    const contentsHits = h.rt.query({ role: "button", name: "Contents Label" });
+    expect(contentsHits).toHaveLength(1);
+    expect(contentsHits[0].visible).toBe(true);
+    expect(contentsHits[0].rect).toEqual({ x: 20, y: 30, width: 80, height: 24 });
+  });
+
+  it("negative checks cache collectRoots in O(1) and invalidate synchronously on DOM mutations", () => {
+    const h = createFakeDomHarness();
+    h.reset();
+    expect(h.rt.query({ testID: "missing-1" })).toHaveLength(0);
+    expect(h.stats().starQueryCalls).toBe(1);
+    expect(h.stats().qsaCalls).toBe(2);
+
+    h.reset();
+    expect(h.rt.query({ testID: "missing-2" })).toHaveLength(0);
+    expect(h.stats().starQueryCalls).toBe(0);
+    expect(h.stats().qsaCalls).toBe(1);
+
+    h.pushSyncMutation();
+    h.reset();
+    expect(h.rt.query({ testID: "missing-3" })).toHaveLength(0);
+    expect(h.stats().starQueryCalls).toBe(1);
+  });
+
+  it("evaluateOnce scopes Runtime.addBinding to main executionContextId and skips removeBinding", async () => {
+    type SentMsg = { id: number; method: string; params?: Record<string, unknown> };
+    const sent: SentMsg[] = [];
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const emit = (payload: unknown) => {
+      const data = JSON.stringify(payload);
+      for (const fn of listeners.get("message") ?? []) fn({ data });
+    };
+    const sock: MinimalWebSocket = {
+      readyState: 1,
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      send(raw: string) {
+        const msg = JSON.parse(raw) as SentMsg;
+        sent.push(msg);
+        if (msg.method === "Runtime.evaluate") {
+          emit({ id: msg.id, result: { result: { type: "number", value: 42 } } });
+        } else {
+          emit({ id: msg.id, result: {} });
+        }
+      },
+      close() {},
+    };
+    const channel = new CdpDomChannel({
+      endpointUrl: "http://127.0.0.1:9222",
+      webSocketUrl: "ws://127.0.0.1:9222/devtools/page/1",
+      createWebSocket: () => sock,
+    });
+    await channel.connect();
+
+    emit({ method: "Page.frameNavigated", params: { frame: { id: "MAIN_FRAME" } } });
+    emit({
+      method: "Runtime.executionContextCreated",
+      params: {
+        context: { id: 7, auxData: { isDefault: true, type: "default", frameId: "MAIN_FRAME" } },
+      },
+    });
+    emit({
+      method: "Runtime.executionContextCreated",
+      params: {
+        context: { id: 99, auxData: { isDefault: true, type: "default", frameId: "CHILD_FRAME" } },
+      },
+    });
+
+    expect(await channel.evaluateOnce<number>("40 + 2")).toBe(42);
+
+    const addCall = sent.find((m) => m.method === "Runtime.addBinding");
+    const evalCall = sent.find((m) => m.method === "Runtime.evaluate");
+    const removeCall = sent.find((m) => m.method === "Runtime.removeBinding");
+    expect(addCall?.params?.["executionContextId"]).toBe(7);
+    expect(evalCall?.params?.["contextId"]).toBe(7);
+    expect(String(evalCall?.params?.["expression"])).not.toContain("w.frames");
+    expect(removeCall).toBeUndefined();
+
+    await channel.disconnect();
+  });
 });
