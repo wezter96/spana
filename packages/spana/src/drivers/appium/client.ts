@@ -7,6 +7,7 @@
  */
 
 import { asOptString, isRecord } from "../../core/type-guards.js";
+import { uncheckedCast } from "../../core/unchecked-generic.js";
 
 function extractW3CErrorMessage(value: unknown): string | undefined {
   if (!isRecord(value)) return undefined;
@@ -77,7 +78,7 @@ export class AppiumClient {
       );
     }
 
-    return parsedValue as T;
+    return uncheckedCast<T>(parsedValue);
   }
 
   sessionPath(suffix: string): string {

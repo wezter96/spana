@@ -4283,14 +4283,13 @@ export function makeLightweightCdpDriver(
           catch: (e) => new DriverError({ message: `CDP beginFlow failed: ${formatError(e)}` }),
         }),
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const raw = await cdpChannel.evaluate<string>(CDP_DUMP_HIERARCHY_SCRIPT);
-            return raw ?? "{}";
-          },
-          catch: (e) => new DriverError({ message: `CDP dumpHierarchy failed: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: async () => {
+          const raw = await cdpChannel.evaluate<string>(CDP_DUMP_HIERARCHY_SCRIPT);
+          return raw ?? "{}";
+        },
+        catch: (e) => new DriverError({ message: `CDP dumpHierarchy failed: ${formatError(e)}` }),
+      }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
@@ -5056,39 +5055,38 @@ export function makeLightweightCdpDriver(
           catch: (e) => new DriverError({ message: `CDP waitForPopup failed: ${formatError(e)}` }),
         }),
 
-      hideKeyboard: () => Effect.void,
+      hideKeyboard: Effect.void,
 
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: async () => {
-            let lastErr: unknown;
-            for (let attempt = 0; attempt < 3; attempt++) {
-              try {
-                const res = await cdpChannel.sendCommand<{ data?: string }>(
-                  "Page.captureScreenshot",
-                  {
-                    format: "png",
-                  },
-                );
-                return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
-              } catch (err) {
-                lastErr = err;
-                const msg = err instanceof Error ? err.message : String(err);
-                if (
-                  attempt < 2 &&
-                  (msg.includes("Not attached to an active page") ||
-                    msg.includes("Unable to capture screenshot"))
-                ) {
-                  await new Promise((r) => setTimeout(r, 60));
-                  continue;
-                }
-                throw err;
+      takeScreenshot: Effect.tryPromise({
+        try: async () => {
+          let lastErr: unknown;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const res = await cdpChannel.sendCommand<{ data?: string }>(
+                "Page.captureScreenshot",
+                {
+                  format: "png",
+                },
+              );
+              return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
+            } catch (err) {
+              lastErr = err;
+              const msg = err instanceof Error ? err.message : String(err);
+              if (
+                attempt < 2 &&
+                (msg.includes("Not attached to an active page") ||
+                  msg.includes("Unable to capture screenshot"))
+              ) {
+                await new Promise((r) => setTimeout(r, 60));
+                continue;
               }
+              throw err;
             }
-            throw lastErr;
-          },
-          catch: (e) => new DriverError({ message: `CDP screenshot failed: ${formatError(e)}` }),
-        }),
+          }
+          throw lastErr;
+        },
+        catch: (e) => new DriverError({ message: `CDP screenshot failed: ${formatError(e)}` }),
+      }),
 
       takeFullPageScreenshot: () =>
         Effect.tryPromise({
@@ -5193,16 +5191,15 @@ export function makeLightweightCdpDriver(
           catch: (e) => new DriverError({ message: `CDP setPermission failed: ${formatError(e)}` }),
         }),
 
-      getDeviceInfo: () =>
-        Effect.succeed({
-          platform: "web" as const,
-          deviceId: `${label}:${options.cdpUrl}`,
-          name: `${label} (CDP-direct)`,
-          isEmulator: true,
-          screenWidth: width,
-          screenHeight: height,
-          driverType: "cdp" as const,
-        }),
+      getDeviceInfo: Effect.sync(() => ({
+        platform: "web" as const,
+        deviceId: `${label}:${options.cdpUrl}`,
+        name: `${label} (CDP-direct)`,
+        isEmulator: true,
+        screenWidth: width,
+        screenHeight: height,
+        driverType: "cdp" as const,
+      })),
 
       launchApp: (url, opts) =>
         Effect.tryPromise({
@@ -5286,74 +5283,73 @@ export function makeLightweightCdpDriver(
           catch: (e) => new DriverError({ message: `CDP openLink failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const targetSid = activeSlot?.sessionId;
-            const history = await cdpChannel
-              .sendCommand<{
-                currentIndex?: number;
-                entries?: Array<{ id: number; url: string }>;
-              }>("Page.getNavigationHistory", {})
-              .catch(() => null);
-            if (history?.entries && typeof history.currentIndex === "number") {
-              const targetEntry = history.entries[history.currentIndex - 1];
-              if (!targetEntry) return;
-              const eventName =
-                (options.waitUntil ?? "domcontentloaded") === "load"
-                  ? "Page.loadEventFired"
-                  : "Page.domContentEventFired";
-              const w1 = cdpChannel.waitForEventCancellable(
-                eventName,
+      back: Effect.tryPromise({
+        try: async () => {
+          const targetSid = activeSlot?.sessionId;
+          const history = await cdpChannel
+            .sendCommand<{
+              currentIndex?: number;
+              entries?: Array<{ id: number; url: string }>;
+            }>("Page.getNavigationHistory", {})
+            .catch(() => null);
+          if (history?.entries && typeof history.currentIndex === "number") {
+            const targetEntry = history.entries[history.currentIndex - 1];
+            if (!targetEntry) return;
+            const eventName =
+              (options.waitUntil ?? "domcontentloaded") === "load"
+                ? "Page.loadEventFired"
+                : "Page.domContentEventFired";
+            const w1 = cdpChannel.waitForEventCancellable(
+              eventName,
+              navigationTimeoutMs,
+              (_p, sid) => !targetSid || !sid || sid === targetSid,
+            );
+            const w2 = cdpChannel.waitForEventCancellable(
+              "Page.navigatedWithinDocument",
+              navigationTimeoutMs,
+              (_p, sid) => !targetSid || !sid || sid === targetSid,
+            );
+            const w3 = cdpChannel.waitForEventCancellable(
+              "Page.frameNavigated",
+              navigationTimeoutMs,
+              (p, sid) =>
+                (!targetSid || !sid || sid === targetSid) &&
+                !p?.frame?.parentId &&
+                p?.type === "BackForwardCacheRestore",
+            );
+            w1.promise.catch(handledByLaterAwait);
+            w2.promise.catch(handledByLaterAwait);
+            w3.promise.catch(handledByLaterAwait);
+            const waiter = Promise.race([w1.promise, w2.promise, w3.promise]);
+            waiter.catch(handledByLaterAwait);
+            try {
+              await cdpChannel.sendCommand(
+                "Page.navigateToHistoryEntry",
+                { entryId: targetEntry.id },
+                undefined,
                 navigationTimeoutMs,
-                (_p, sid) => !targetSid || !sid || sid === targetSid,
               );
-              const w2 = cdpChannel.waitForEventCancellable(
-                "Page.navigatedWithinDocument",
-                navigationTimeoutMs,
-                (_p, sid) => !targetSid || !sid || sid === targetSid,
-              );
-              const w3 = cdpChannel.waitForEventCancellable(
-                "Page.frameNavigated",
-                navigationTimeoutMs,
-                (p, sid) =>
-                  (!targetSid || !sid || sid === targetSid) &&
-                  !p?.frame?.parentId &&
-                  p?.type === "BackForwardCacheRestore",
-              );
-              w1.promise.catch(handledByLaterAwait);
-              w2.promise.catch(handledByLaterAwait);
-              w3.promise.catch(handledByLaterAwait);
-              const waiter = Promise.race([w1.promise, w2.promise, w3.promise]);
-              waiter.catch(handledByLaterAwait);
               try {
-                await cdpChannel.sendCommand(
-                  "Page.navigateToHistoryEntry",
-                  { entryId: targetEntry.id },
-                  undefined,
-                  navigationTimeoutMs,
+                await waiter;
+              } catch (waitErr) {
+                throw new Error(
+                  `History back navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+                  { cause: waitErr },
                 );
-                try {
-                  await waiter;
-                } catch (waitErr) {
-                  throw new Error(
-                    `History back navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
-                    { cause: waitErr },
-                  );
-                }
-              } finally {
-                w1.cancel();
-                w2.cancel();
-                w3.cancel();
               }
-              // Short non-fatal DOM-idle settle so back() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
-              await cdpChannel.evaluateFast(HISTORY_SETTLE_SCRIPT).catch(() => {});
-              return;
+            } finally {
+              w1.cancel();
+              w2.cancel();
+              w3.cancel();
             }
-            await cdpChannel.evaluate("window.history.back()");
-          },
-          catch: (e) => new DriverError({ message: `CDP back failed: ${formatError(e)}` }),
-        }),
+            // Short non-fatal DOM-idle settle so back() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
+            await cdpChannel.evaluateFast(HISTORY_SETTLE_SCRIPT).catch(() => {});
+            return;
+          }
+          await cdpChannel.evaluate("window.history.back()");
+        },
+        catch: (e) => new DriverError({ message: `CDP back failed: ${formatError(e)}` }),
+      }),
 
       forward: () =>
         Effect.tryPromise({

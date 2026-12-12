@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { PromiseApp } from "./app.js";
 import {
   ReplayCacheStore,
@@ -440,11 +441,13 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
         throw new Error(`agent.extract("${instruction}") requires an agent provider or askFn.`);
       }
       const screenSummary = await captureCompactScreenSummary(options.app);
-      return (await askFn({
-        kind: "extract",
-        prompt: instruction,
-        screenSummary,
-      })) as T;
+      return uncheckedCast<T>(
+        await askFn({
+          kind: "extract",
+          prompt: instruction,
+          screenSummary,
+        }),
+      );
     },
 
     markVerified(verifierName = "flow-assertion") {

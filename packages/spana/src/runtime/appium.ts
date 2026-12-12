@@ -23,7 +23,7 @@ export async function buildAppiumAndroidRuntime(
   });
 
   const driver = await Effect.runPromise(createAppiumAndroidDriver(client, appId || undefined));
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
   const sessionId = client.getSessionId() ?? undefined;
   const sessionCaps = client.getSessionCaps();
@@ -103,7 +103,7 @@ export async function buildAppiumIOSRuntime(
   }
 
   const driver = await Effect.runPromise(createAppiumIOSDriver(client));
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
   const sessionId = client.getSessionId() ?? undefined;
   const sessionCaps = client.getSessionCaps();

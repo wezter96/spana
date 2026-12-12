@@ -285,15 +285,14 @@ export function makeElectronDriver(
           jsErrors.length = 0;
         }),
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: async (): Promise<RawHierarchy> => {
-            const tree = await page.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
-            return JSON.stringify(tree);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron dumpHierarchy failed: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: async (): Promise<RawHierarchy> => {
+          const tree = await page.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
+          return JSON.stringify(tree);
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electron dumpHierarchy failed: ${formatError(e)}` }),
+      }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
@@ -346,32 +345,29 @@ export function makeElectronDriver(
           catch: (e) => new DriverError({ message: `Electron pressKey failed: ${formatError(e)}` }),
         }),
 
-      hideKeyboard: () => Effect.void,
+      hideKeyboard: Effect.void,
 
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: async () => new Uint8Array(await page.screenshot()),
-          catch: (e) =>
-            new DriverError({ message: `Electron screenshot failed: ${formatError(e)}` }),
-        }),
+      takeScreenshot: Effect.tryPromise({
+        try: async () => new Uint8Array(await page.screenshot()),
+        catch: (e) => new DriverError({ message: `Electron screenshot failed: ${formatError(e)}` }),
+      }),
 
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const viewport = page.viewportSize() ?? { width: 1280, height: 800 };
-            return {
-              platform: "electron" as const,
-              deviceId: resolvedCdpUrl ?? options.entry ?? options.executablePath ?? "electron",
-              name: "Electron",
-              isEmulator: false,
-              screenWidth: viewport.width,
-              screenHeight: viewport.height,
-              driverType: "electron" as const,
-            };
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron getDeviceInfo failed: ${formatError(e)}` }),
-        }),
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          const viewport = page.viewportSize() ?? { width: 1280, height: 800 };
+          return {
+            platform: "electron" as const,
+            deviceId: resolvedCdpUrl ?? options.entry ?? options.executablePath ?? "electron",
+            name: "Electron",
+            isEmulator: false,
+            screenWidth: viewport.width,
+            screenHeight: viewport.height,
+            driverType: "electron" as const,
+          };
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electron getDeviceInfo failed: ${formatError(e)}` }),
+      }),
 
       launchApp: (appRef, opts?: LaunchOptions) =>
         Effect.tryPromise({
@@ -435,13 +431,12 @@ export function makeElectronDriver(
           catch: (e) => new DriverError({ message: `Electron openLink failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await page.goBack();
-          },
-          catch: (e) => new DriverError({ message: `Electron back failed: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        try: async () => {
+          await page.goBack();
+        },
+        catch: (e) => new DriverError({ message: `Electron back failed: ${formatError(e)}` }),
+      }),
 
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({

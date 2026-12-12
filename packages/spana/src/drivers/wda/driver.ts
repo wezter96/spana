@@ -591,12 +591,10 @@ export function createWDADriver(
       // -----------------------------------------------------------------------
       // Hierarchy
       // -----------------------------------------------------------------------
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: () => withSessionRecovery(() => client.getSource()),
-          catch: (e) =>
-            new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: () => withSessionRecovery(() => client.getSource()),
+        catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
+      }),
 
       findNativeElement: (selector) => {
         const predicate = buildWdaSystemUIPredicate(selector);
@@ -779,80 +777,77 @@ export function createWDADriver(
           catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
         }),
 
-      hideKeyboard: () =>
-        Effect.tryPromise({
-          // Dismiss keyboard by tapping above the keyboard area.
-          // The previous approach (pressHome) backgrounds the app on iOS.
-          try: async () => {
-            const size = await client.getWindowSize();
-            const tx = size.width / 2;
-            const ty = Math.round(size.height * 0.2);
-            await withHidFallback(
-              (hid) => hid.tap(tx, ty, { orientation: currentOrientation }),
-              () => client.tap(tx, ty),
-            );
-            await sleep(300);
-          },
-          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
-        }),
+      hideKeyboard: Effect.tryPromise({
+        // Dismiss keyboard by tapping above the keyboard area.
+        // The previous approach (pressHome) backgrounds the app on iOS.
+        try: async () => {
+          const size = await client.getWindowSize();
+          const tx = size.width / 2;
+          const ty = Math.round(size.height * 0.2);
+          await withHidFallback(
+            (hid) => hid.tap(tx, ty, { orientation: currentOrientation }),
+            () => client.tap(tx, ty),
+          );
+          await sleep(300);
+        },
+        catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
+      }),
 
       // -----------------------------------------------------------------------
       // Queries
       // -----------------------------------------------------------------------
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (
-              simulatorUdid &&
-              process.platform === "darwin" &&
-              driverOptions?.fastSimulatorScreenshot !== false &&
-              driverOptions?.screenshotFormat !== "jpeg"
-            ) {
+      takeScreenshot: Effect.tryPromise({
+        try: async () => {
+          if (
+            simulatorUdid &&
+            process.platform === "darwin" &&
+            driverOptions?.fastSimulatorScreenshot !== false &&
+            driverOptions?.screenshotFormat !== "jpeg"
+          ) {
+            try {
+              const { execFile } = await import("node:child_process");
+              const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+              const { tmpdir } = await import("node:os");
+              const { join } = await import("node:path");
+              const dir = mkdtempSync(join(tmpdir(), "spana-ios-shot-"));
               try {
-                const { execFile } = await import("node:child_process");
-                const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
-                const { tmpdir } = await import("node:os");
-                const { join } = await import("node:path");
-                const dir = mkdtempSync(join(tmpdir(), "spana-ios-shot-"));
-                try {
-                  const outPath = join(dir, "screen.png");
-                  await new Promise<void>((resolve, reject) => {
-                    execFile(
-                      "xcrun",
-                      ["simctl", "io", simulatorUdid, "screenshot", "--type=png", outPath],
-                      { timeout: 10_000 },
-                      (err) => (err ? reject(err) : resolve()),
-                    );
-                  });
-                  return new Uint8Array(readFileSync(outPath));
-                } finally {
-                  rmSync(dir, { recursive: true, force: true });
-                }
-              } catch {
-                // Fall back to WDA /screenshot below
+                const outPath = join(dir, "screen.png");
+                await new Promise<void>((resolve, reject) => {
+                  execFile(
+                    "xcrun",
+                    ["simctl", "io", simulatorUdid, "screenshot", "--type=png", outPath],
+                    { timeout: 10_000 },
+                    (err) => (err ? reject(err) : resolve()),
+                  );
+                });
+                return new Uint8Array(readFileSync(outPath));
+              } finally {
+                rmSync(dir, { recursive: true, force: true });
               }
+            } catch {
+              // Fall back to WDA /screenshot below
             }
-            return await withSessionRecovery(() => client.getScreenshot());
-          },
-          catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
-        }),
+          }
+          return await withSessionRecovery(() => client.getScreenshot());
+        },
+        catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
+      }),
 
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const size = await withSessionRecovery(() => client.getWindowSize());
-            return {
-              platform: "ios" as const,
-              deviceId: `${host}:${port}`,
-              name: "iOS Device",
-              isEmulator: host === "localhost" || host === "127.0.0.1",
-              screenWidth: size.width,
-              screenHeight: size.height,
-              driverType: "wda" as const,
-            };
-          },
-          catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
-        }),
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          const size = await withSessionRecovery(() => client.getWindowSize());
+          return {
+            platform: "ios" as const,
+            deviceId: `${host}:${port}`,
+            name: "iOS Device",
+            isEmulator: host === "localhost" || host === "127.0.0.1",
+            screenWidth: size.width,
+            screenHeight: size.height,
+            driverType: "wda" as const,
+          };
+        },
+        catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
+      }),
 
       // -----------------------------------------------------------------------
       // App lifecycle
@@ -1164,13 +1159,12 @@ export function createWDADriver(
           catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          // iOS has no hardware back button; pressing home is the closest
-          // equivalent for dismissing the current context.
-          try: () => client.pressHome(),
-          catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        // iOS has no hardware back button; pressing home is the closest
+        // equivalent for dismissing the current context.
+        try: () => client.pressHome(),
+        catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
+      }),
 
       // -----------------------------------------------------------------------
       // Direct DOM evaluation via spana-bridge or WebKit Remote Inspector

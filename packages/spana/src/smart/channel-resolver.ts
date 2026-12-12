@@ -211,7 +211,7 @@ function getNativeHierarchy<T extends string = string, R extends string = string
     return cache.get(cacheDriver, parse);
   }
   return Effect.gen(function* () {
-    const raw = yield* driver.dumpHierarchy();
+    const raw = yield* driver.dumpHierarchy;
     return parse(raw);
   });
 }

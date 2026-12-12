@@ -24,6 +24,7 @@ import { UiAutomator2Client } from "./client.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import { createAndroidWebViewCdpChannel } from "../../channels/android-cdp.js";
 import { createCompositeDomChannel } from "../../channels/bridge-server.js";
+import { uncheckedCast } from "../../core/unchecked-generic.js";
 
 export interface UiAutomator2DriverOptions {
   /** Optional pre-configured DOM channel (e.g. spana-bridge) */
@@ -100,12 +101,10 @@ export function createUiAutomator2Driver(
       // -----------------------------------------------------------------------
       // Hierarchy
       // -----------------------------------------------------------------------
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: () => client.getSource(),
-          catch: (e) =>
-            new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: () => client.getSource(),
+        catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
+      }),
 
       // -----------------------------------------------------------------------
       // Coordinate-level actions
@@ -184,40 +183,37 @@ export function createUiAutomator2Driver(
           catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
         }),
 
-      hideKeyboard: () =>
-        Effect.tryPromise({
-          try: () => client.hideKeyboard(),
-          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
-        }),
+      hideKeyboard: Effect.tryPromise({
+        try: () => client.hideKeyboard(),
+        catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
+      }),
 
       // -----------------------------------------------------------------------
       // Queries
       // -----------------------------------------------------------------------
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const base64 = await client.getScreenshot();
-            return new Uint8Array(Buffer.from(base64, "base64"));
-          },
-          catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
-        }),
+      takeScreenshot: Effect.tryPromise({
+        try: async () => {
+          const base64 = await client.getScreenshot();
+          return new Uint8Array(Buffer.from(base64, "base64"));
+        },
+        catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
+      }),
 
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const size = await client.getWindowSize();
-            return {
-              platform: "android" as const,
-              deviceId: `${host}:${port}`,
-              name: "Android Device",
-              isEmulator: host === "localhost" || host === "127.0.0.1",
-              screenWidth: size.width,
-              screenHeight: size.height,
-              driverType: "uiautomator2" as const,
-            };
-          },
-          catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
-        }),
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          const size = await client.getWindowSize();
+          return {
+            platform: "android" as const,
+            deviceId: `${host}:${port}`,
+            name: "Android Device",
+            isEmulator: host === "localhost" || host === "127.0.0.1",
+            screenWidth: size.width,
+            screenHeight: size.height,
+            driverType: "uiautomator2" as const,
+          };
+        },
+        catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
+      }),
 
       // -----------------------------------------------------------------------
       // App lifecycle
@@ -513,12 +509,11 @@ export function createUiAutomator2Driver(
           catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          // KEYCODE_BACK = 4
-          try: () => client.pressKeyCode(4),
-          catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        // KEYCODE_BACK = 4
+        try: () => client.pressKeyCode(4),
+        catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
+      }),
 
       // -----------------------------------------------------------------------
       // Direct DOM evaluation via spana-bridge or Android WebView CDP,
@@ -528,12 +523,14 @@ export function createUiAutomator2Driver(
         Effect.tryPromise({
           try: async () => {
             const runExecuteScript = async (): Promise<T> =>
-              (await client.executeScript(
-                typeof script === "function"
-                  ? `return (${script.toString()})(...arguments)`
-                  : script,
-                args,
-              )) as T;
+              uncheckedCast<T>(
+                await client.executeScript(
+                  typeof script === "function"
+                    ? `return (${script.toString()})(...arguments)`
+                    : script,
+                  args,
+                ),
+              );
             if (domChannel) {
               try {
                 return await domChannel.evaluate<T>(script, ...args);

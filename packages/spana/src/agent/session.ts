@@ -96,7 +96,7 @@ export class Session {
   }
 
   private async coordinator() {
-    this.coordinatorPromise ??= Effect.runPromise(this.driver.getDeviceInfo()).then((info) =>
+    this.coordinatorPromise ??= Effect.runPromise(this.driver.getDeviceInfo).then((info) =>
       createCoordinator(this.driver, {
         parse: this.parse,
         screenWidth: info.screenWidth,
@@ -116,7 +116,7 @@ export class Session {
 
   // Reuse the flow `app` implementation for queries and helpers the Session does not implement itself.
   private async app(): Promise<PromiseApp> {
-    this.appPromise ??= Effect.runPromise(this.driver.getDeviceInfo()).then((info) =>
+    this.appPromise ??= Effect.runPromise(this.driver.getDeviceInfo).then((info) =>
       createPromiseApp(
         this.driver,
         this.appId,
@@ -133,7 +133,7 @@ export class Session {
   // ---------------------------------------------------------------------------
 
   async hierarchy(): Promise<Element> {
-    const raw = await Effect.runPromise(this.driver.dumpHierarchy());
+    const raw = await Effect.runPromise(this.driver.dumpHierarchy);
     return this.parse(raw);
   }
 
@@ -290,7 +290,7 @@ export class Session {
   }
 
   async back(): Promise<void> {
-    await Effect.runPromise(this.driver.back());
+    await Effect.runPromise(this.driver.back);
   }
 
   // ---------------------------------------------------------------------------
@@ -298,7 +298,7 @@ export class Session {
   // ---------------------------------------------------------------------------
 
   async screenshot(): Promise<Uint8Array> {
-    return Effect.runPromise(this.driver.takeScreenshot());
+    return Effect.runPromise(this.driver.takeScreenshot);
   }
 
   async evaluate<T = unknown>(fn: ((...args: any[]) => T) | string, ...args: any[]): Promise<T> {

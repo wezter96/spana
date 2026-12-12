@@ -180,7 +180,7 @@ export const evaluateSchema = <S extends Schema.Top>(
 
 export const takeScreenshot: Effect.Effect<Uint8Array, DriverError, AppSession> = operation(
   "takeScreenshot",
-  (s) => s.driver.takeScreenshot(),
+  (s) => s.driver.takeScreenshot,
 );
 
 // ---- assertions (precise tagged errors from the shared coordinator) ----

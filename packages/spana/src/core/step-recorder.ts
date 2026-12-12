@@ -197,7 +197,7 @@ export function createStepRecorder(
         const passed = Effect.gen(function* () {
           const attachments: Attachment[] = [];
           if (opts?.captureScreenshot && artifactConfig.captureSteps && artifactConfig.screenshot) {
-            const bytes = yield* Effect.option(driver.takeScreenshot());
+            const bytes = yield* Effect.option(driver.takeScreenshot);
             if (Option.isSome(bytes)) {
               const stepIndex = steps.length + 1;
               const attachment = yield* Effect.promise(() =>

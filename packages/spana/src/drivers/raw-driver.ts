@@ -320,7 +320,7 @@ export interface RawDriverService<_T extends string = string, R extends string =
   readonly getDriverLogs?: () => Effect.Effect<string[], DriverError>;
 
   // Hierarchy
-  readonly dumpHierarchy: () => Effect.Effect<RawHierarchy, DriverError>;
+  readonly dumpHierarchy: Effect.Effect<RawHierarchy, DriverError>;
   /**
    * Optional single-round-trip native element lookup (e.g. WDA predicate find
    * with inline attributes). Returns:
@@ -387,12 +387,12 @@ export interface RawDriverService<_T extends string = string, R extends string =
     deltaX: number,
     deltaY: number,
   ) => Effect.Effect<void, DriverError>;
-  readonly hideKeyboard: () => Effect.Effect<void, DriverError>;
+  readonly hideKeyboard: Effect.Effect<void, DriverError>;
   readonly getWasmMetrics?: () => Effect.Effect<WasmMetrics, DriverError>;
   readonly getWasmTraps?: () => Effect.Effect<WasmTrap[], DriverError>;
 
   // Queries
-  readonly takeScreenshot: () => Effect.Effect<Uint8Array, DriverError>;
+  readonly takeScreenshot: Effect.Effect<Uint8Array, DriverError>;
   readonly takeFullPageScreenshot?: () => Effect.Effect<Uint8Array, DriverError>;
   readonly takeClippedScreenshot?: (clip: {
     x: number;
@@ -401,7 +401,7 @@ export interface RawDriverService<_T extends string = string, R extends string =
     height: number;
     scale?: number;
   }) => Effect.Effect<Uint8Array, DriverError>;
-  readonly getDeviceInfo: () => Effect.Effect<DeviceInfo, DriverError>;
+  readonly getDeviceInfo: Effect.Effect<DeviceInfo, DriverError>;
   readonly setGeolocation?: (point: Geolocation) => Effect.Effect<void, DriverError>;
   readonly setSystemTime?: (time: Date | number | string) => Effect.Effect<void, DriverError>;
   readonly setPermission?: (
@@ -474,7 +474,7 @@ export interface RawDriverService<_T extends string = string, R extends string =
 
   // Navigation
   readonly openLink: (url: string) => Effect.Effect<void, DriverError>;
-  readonly back: () => Effect.Effect<void, DriverError>;
+  readonly back: Effect.Effect<void, DriverError>;
   readonly forward?: () => Effect.Effect<void, DriverError>;
   readonly reload?: (opts?: {
     waitUntil?: "load" | "domcontentloaded" | "networkidle";

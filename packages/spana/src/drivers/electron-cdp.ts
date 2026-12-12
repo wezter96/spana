@@ -157,24 +157,24 @@ export function makeElectronCdpDriver(
     }).pipe(Effect.tapError(() => Effect.promise(() => proc?.close() ?? Promise.resolve())));
     const domChannel = options.domChannel;
 
-    const windowSize = () =>
-      base.evaluate<{ w: number; h: number }>("({ w: innerWidth, h: innerHeight })");
+    const windowSize = base.evaluate<{ w: number; h: number }>(
+      "({ w: innerWidth, h: innerHeight })",
+    );
 
     return {
       ...base,
       ...(domChannel ? { domChannel } : {}),
-      getDeviceInfo: () =>
-        windowSize().pipe(
-          Effect.map(({ w, h }) => ({
-            platform: "electron" as const,
-            deviceId: attachUrl ?? options.entry ?? options.executablePath ?? "electron",
-            name: "Electron",
-            isEmulator: false,
-            screenWidth: w,
-            screenHeight: h,
-            driverType: "electron" as const,
-          })),
-        ),
+      getDeviceInfo: windowSize.pipe(
+        Effect.map(({ w, h }) => ({
+          platform: "electron" as const,
+          deviceId: attachUrl ?? options.entry ?? options.executablePath ?? "electron",
+          name: "Electron",
+          isEmulator: false,
+          screenWidth: w,
+          screenHeight: h,
+          driverType: "electron" as const,
+        })),
+      ),
       launchApp: (appRef: string, opts?: LaunchOptions) =>
         Effect.gen(function* () {
           if (opts?.clearState) yield* base.clearAppState(appRef);

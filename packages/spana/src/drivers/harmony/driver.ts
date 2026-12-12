@@ -248,12 +248,11 @@ export function createHarmonyDriver(
     const service: RawDriverService = {
       ...(domChannel ? { domChannel } : {}),
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: () => dumpLayoutRaw(),
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS dumpLayout failed: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: () => dumpLayoutRaw(),
+        catch: (e) =>
+          new DriverError({ message: `HarmonyOS dumpLayout failed: ${formatError(e)}` }),
+      }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
@@ -319,59 +318,55 @@ export function createHarmonyDriver(
             new DriverError({ message: `HarmonyOS pressKey failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", "uitest uiInput keyEvent Back"]);
-          },
-          catch: (e) => new DriverError({ message: `HarmonyOS back failed: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        try: async () => {
+          invalidateCache();
+          await run(["shell", "uitest uiInput keyEvent Back"]);
+        },
+        catch: (e) => new DriverError({ message: `HarmonyOS back failed: ${formatError(e)}` }),
+      }),
 
-      hideKeyboard: () =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", "uitest uiInput keyEvent Back"]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS hideKeyboard failed: ${formatError(e)}` }),
-        }),
+      hideKeyboard: Effect.tryPromise({
+        try: async () => {
+          invalidateCache();
+          await run(["shell", "uitest uiInput keyEvent Back"]);
+        },
+        catch: (e) =>
+          new DriverError({ message: `HarmonyOS hideKeyboard failed: ${formatError(e)}` }),
+      }),
 
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: () =>
-            withTempDir(async (dir) => {
-              const localFile = join(dir, "screen.jpeg");
-              await run(["shell", `snapshot_display -f ${REMOTE_SCREENSHOT_PATH}`], 15_000);
-              await run(["file", "recv", REMOTE_SCREENSHOT_PATH, localFile], 15_000);
-              return new Uint8Array(readFileSync(localFile));
-            }),
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS screenshot failed: ${formatError(e)}` }),
-        }),
+      takeScreenshot: Effect.tryPromise({
+        try: () =>
+          withTempDir(async (dir) => {
+            const localFile = join(dir, "screen.jpeg");
+            await run(["shell", `snapshot_display -f ${REMOTE_SCREENSHOT_PATH}`], 15_000);
+            await run(["file", "recv", REMOTE_SCREENSHOT_PATH, localFile], 15_000);
+            return new Uint8Array(readFileSync(localFile));
+          }),
+        catch: (e) =>
+          new DriverError({ message: `HarmonyOS screenshot failed: ${formatError(e)}` }),
+      }),
 
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            try {
-              await dumpLayoutRaw();
-            } catch {
-              // Use defaultScreenSize fallback
-            }
-            return {
-              platform: "harmonyos" as const,
-              deviceId: target,
-              name: `HarmonyOS (${target})`,
-              isEmulator: target.startsWith("127.0.0.1:") || target.startsWith("localhost:"),
-              screenWidth: screenSize.width,
-              screenHeight: screenSize.height,
-              driverType: "harmonyos" as const,
-            };
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS getDeviceInfo failed: ${formatError(e)}` }),
-        }),
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          try {
+            await dumpLayoutRaw();
+          } catch {
+            // Use defaultScreenSize fallback
+          }
+          return {
+            platform: "harmonyos" as const,
+            deviceId: target,
+            name: `HarmonyOS (${target})`,
+            isEmulator: target.startsWith("127.0.0.1:") || target.startsWith("localhost:"),
+            screenWidth: screenSize.width,
+            screenHeight: screenSize.height,
+            driverType: "harmonyos" as const,
+          };
+        },
+        catch: (e) =>
+          new DriverError({ message: `HarmonyOS getDeviceInfo failed: ${formatError(e)}` }),
+      }),
 
       launchApp: (appBundleName, opts?: LaunchOptions) =>
         Effect.tryPromise({

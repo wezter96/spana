@@ -228,15 +228,14 @@ export function makeElectrobunDriver(
     const service: RawDriverService = {
       domChannel,
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: async (): Promise<RawHierarchy> => {
-            const tree = await domChannel.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
-            return JSON.stringify(tree);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun dumpHierarchy failed: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: async (): Promise<RawHierarchy> => {
+          const tree = await domChannel.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
+          return JSON.stringify(tree);
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun dumpHierarchy failed: ${formatError(e)}` }),
+      }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
@@ -322,53 +321,50 @@ export function makeElectrobunDriver(
             new DriverError({ message: `Electrobun pressKey failed: ${formatError(e)}` }),
         }),
 
-      hideKeyboard: () => Effect.void,
+      hideKeyboard: Effect.void,
 
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (cdpChannel?.isConnected()) {
-              const res = await cdpChannel.sendCommand<{ data?: string }>(
-                "Page.captureScreenshot",
-                { format: "png" },
-              );
-              if (res?.data) {
-                return Uint8Array.from(Buffer.from(res.data, "base64"));
-              }
+      takeScreenshot: Effect.tryPromise({
+        try: async () => {
+          if (cdpChannel?.isConnected()) {
+            const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
+              format: "png",
+            });
+            if (res?.data) {
+              return Uint8Array.from(Buffer.from(res.data, "base64"));
             }
-            throw new Error(
-              "Screenshots on Electrobun require a CDP-capable engine (CEF or WebView2).",
+          }
+          throw new Error(
+            "Screenshots on Electrobun require a CDP-capable engine (CEF or WebView2).",
+          );
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun takeScreenshot failed: ${formatError(e)}` }),
+      }),
+
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          let dims = { width: 1280, height: 800 };
+          try {
+            const measured = await domChannel.evaluate<{ width: number; height: number }>(
+              "({ width: window.innerWidth || 1280, height: window.innerHeight || 800 })",
             );
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun takeScreenshot failed: ${formatError(e)}` }),
-        }),
-
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            let dims = { width: 1280, height: 800 };
-            try {
-              const measured = await domChannel.evaluate<{ width: number; height: number }>(
-                "({ width: window.innerWidth || 1280, height: window.innerHeight || 800 })",
-              );
-              if (measured?.width && measured?.height) dims = measured;
-            } catch {
-              // fallback to defaults before DOM attaches
-            }
-            return {
-              platform: "electrobun" as const,
-              deviceId: plan.cdpUrl ?? plan.webkitInspectorUrl ?? `electrobun-${plan.engine}`,
-              name: `Electrobun (${plan.engine})`,
-              isEmulator: false,
-              screenWidth: dims.width,
-              screenHeight: dims.height,
-              driverType: "electrobun" as const,
-            };
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun getDeviceInfo failed: ${formatError(e)}` }),
-        }),
+            if (measured?.width && measured?.height) dims = measured;
+          } catch {
+            // fallback to defaults before DOM attaches
+          }
+          return {
+            platform: "electrobun" as const,
+            deviceId: plan.cdpUrl ?? plan.webkitInspectorUrl ?? `electrobun-${plan.engine}`,
+            name: `Electrobun (${plan.engine})`,
+            isEmulator: false,
+            screenWidth: dims.width,
+            screenHeight: dims.height,
+            driverType: "electrobun" as const,
+          };
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun getDeviceInfo failed: ${formatError(e)}` }),
+      }),
 
       launchApp: (appRef, opts?: LaunchOptions) =>
         Effect.tryPromise({
@@ -468,13 +464,12 @@ export function makeElectrobunDriver(
             new DriverError({ message: `Electrobun openLink failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await domChannel.evaluate("window.history.back()");
-          },
-          catch: (e) => new DriverError({ message: `Electrobun back failed: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        try: async () => {
+          await domChannel.evaluate("window.history.back()");
+        },
+        catch: (e) => new DriverError({ message: `Electrobun back failed: ${formatError(e)}` }),
+      }),
 
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({

@@ -173,12 +173,11 @@ export function createAndroidAgentDriver(
           client.setOrientation(orientation === "portrait" ? "PORTRAIT" : "LANDSCAPE"),
         ),
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: async () => JSON.stringify(await client.dumpHierarchy()),
-          catch: (e) =>
-            new DriverError({ message: `Failed to dump Android hierarchy: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: async () => JSON.stringify(await client.dumpHierarchy()),
+        catch: (e) =>
+          new DriverError({ message: `Failed to dump Android hierarchy: ${formatError(e)}` }),
+      }),
 
       findNativeElement: (selector) => {
         const query = buildAndroidAgentQuery(selector);
@@ -318,38 +317,35 @@ export function createAndroidAgentDriver(
           catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
         }),
 
-      hideKeyboard: () =>
-        Effect.tryPromise({
-          try: () => client.pressKeyCode(111), // KEYCODE_ESCAPE / dismiss IME cleanly
-          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
-        }),
+      hideKeyboard: Effect.tryPromise({
+        try: () => client.pressKeyCode(111), // KEYCODE_ESCAPE / dismiss IME cleanly
+        catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
+      }),
 
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: () =>
-            client.getScreenshot({
-              format: driverOptions?.screenshotFormat ?? "png",
-              quality: driverOptions?.screenshotQuality ?? 80,
-            }),
-          catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
-        }),
+      takeScreenshot: Effect.tryPromise({
+        try: () =>
+          client.getScreenshot({
+            format: driverOptions?.screenshotFormat ?? "png",
+            quality: driverOptions?.screenshotQuality ?? 80,
+          }),
+        catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
+      }),
 
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const size = await client.getWindowSize();
-            return {
-              platform: "android" as const,
-              deviceId: `${host}:${port}`,
-              name: "Android Device",
-              isEmulator: serial.startsWith("emulator-"),
-              screenWidth: size.width,
-              screenHeight: size.height,
-              driverType: "android-agent" as const,
-            };
-          },
-          catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
-        }),
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          const size = await client.getWindowSize();
+          return {
+            platform: "android" as const,
+            deviceId: `${host}:${port}`,
+            name: "Android Device",
+            isEmulator: serial.startsWith("emulator-"),
+            screenWidth: size.width,
+            screenHeight: size.height,
+            driverType: "android-agent" as const,
+          };
+        },
+        catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
+      }),
 
       launchApp: (bundleId, opts?: LaunchOptions) =>
         Effect.tryPromise({
@@ -530,11 +526,10 @@ export function createAndroidAgentDriver(
           catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          try: () => client.pressKeyCode(4),
-          catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        try: () => client.pressKeyCode(4),
+        catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
+      }),
 
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
