@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { runEffectPromise } from "../effect/runtime.js";
 import type { ChromiumBinaryChoice } from "./chromium-binary.js";
 import { createPromiseApp, type PromiseApp, type PromiseAppOptions } from "../api/app.js";
 import { createPromiseExpect, type PromiseExpectFn } from "../api/expect.js";
@@ -160,7 +160,7 @@ export async function createCdpApp<T extends string = string, R extends string =
 
   let driver: RawDriverService;
   try {
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       createLightweightCdpDriver({
         cdpUrl,
         baseUrl,
@@ -226,7 +226,7 @@ export async function createCdpApp<T extends string = string, R extends string =
     for (const fn of cleanups.splice(0).toReversed()) {
       await fn().catch(() => {});
     }
-    await Effect.runPromise(driver.killApp("")).catch(() => {});
+    await runEffectPromise(driver.killApp("")).catch(() => {});
     if (ownedBrowser) {
       await ownedBrowser.close().catch(() => {});
     }
@@ -239,7 +239,7 @@ export async function createCdpApp<T extends string = string, R extends string =
     ...(ownedBrowser ? { browser: ownedBrowser } : {}),
     beginFlow: async (flowName = "embedded-flow") => {
       if (driver.beginFlow) {
-        await Effect.runPromise(driver.beginFlow(flowName));
+        await runEffectPromise(driver.beginFlow(flowName));
       }
     },
     close,

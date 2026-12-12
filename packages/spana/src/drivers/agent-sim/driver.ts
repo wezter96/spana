@@ -612,5 +612,5 @@ export function createAgentSimDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.createAgentSimDriver"));
 }

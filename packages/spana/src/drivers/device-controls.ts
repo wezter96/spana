@@ -28,7 +28,7 @@ export function deviceEffect<A>(operation: string, action: () => A | Promise<A>)
       new DriverError({
         message: `${operation} failed: ${error instanceof Error ? error.message : String(error)}`,
       }),
-  });
+  }).pipe(Effect.withSpan("Spana.deviceEffect"));
 }
 
 type Command = (file: string, args: string[], input?: string) => string;

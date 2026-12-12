@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { Effect, Result } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
 import { DriverError, ElementNotFoundError } from "../errors.js";
@@ -862,7 +863,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     options.platform ??
     (appId.startsWith("http://") || appId.startsWith("https://") ? "web" : undefined);
 
-  const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+  const run = <A, E>(effect: Effect.Effect<A, E>) => runEffectPromise(effect);
   const unsupportedWebFeature = (feature: string) =>
     Effect.fail(new DriverError({ message: `${feature}() is only supported on the web platform` }));
 
@@ -888,11 +889,18 @@ export function createPromiseApp<T extends string = string, R extends string = s
     const tapLike = TAP_LIKE_STEP.exec(command);
     if (tapLike) warnIfInRetryScope(tapLike[1]!);
     const traced = () =>
-      Effect.runPromise(
-        withDriverSpan(Effect.promise(action), {
-          service: "App",
-          method: command.split("(")[0] ?? command,
-        }),
+      runEffectPromise(
+        withDriverSpan(
+          Effect.tryPromise({
+            try: action,
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }),
+          {
+            service: "App",
+            method: command.split("(")[0] ?? command,
+          },
+        ),
       );
     return recorder ? recorder.runStep(command, traced, opts) : traced();
   };
@@ -925,7 +933,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
         .evaluate<string>(
           "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
         )
-        .pipe(Effect.orElseSucceed(() => "")),
+        .pipe(
+          Effect.tapError((error) => Effect.logDebug(`app.getUrl fallback: ${String(error)}`)),
+          Effect.orElseSucceed(() => ""),
+        ),
     );
   };
 

@@ -513,5 +513,5 @@ export function makeElectronDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.makeElectronDriver"));
 }

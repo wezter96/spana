@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
 import type {
@@ -96,7 +97,7 @@ export class Session {
   }
 
   private async coordinator() {
-    this.coordinatorPromise ??= Effect.runPromise(this.driver.getDeviceInfo).then((info) =>
+    this.coordinatorPromise ??= runEffectPromise(this.driver.getDeviceInfo).then((info) =>
       createCoordinator(this.driver, {
         parse: this.parse,
         screenWidth: info.screenWidth,
@@ -116,7 +117,7 @@ export class Session {
 
   // Reuse the flow `app` implementation for queries and helpers the Session does not implement itself.
   private async app(): Promise<PromiseApp> {
-    this.appPromise ??= Effect.runPromise(this.driver.getDeviceInfo).then((info) =>
+    this.appPromise ??= runEffectPromise(this.driver.getDeviceInfo).then((info) =>
       createPromiseApp(
         this.driver,
         this.appId,
@@ -133,7 +134,7 @@ export class Session {
   // ---------------------------------------------------------------------------
 
   async hierarchy(): Promise<Element> {
-    const raw = await Effect.runPromise(this.driver.dumpHierarchy);
+    const raw = await runEffectPromise(this.driver.dumpHierarchy);
     return this.parse(raw);
   }
 
@@ -172,27 +173,27 @@ export class Session {
 
   async tap(selector: ExtendedSelector): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.tap(selector, { timeout: 1 }));
+    await runEffectPromise(coordinator.tap(selector, { timeout: 1 }));
   }
 
   async tapXY(x: number, y: number): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.tapXY(x, y));
+    await runEffectPromise(coordinator.tapXY(x, y));
   }
 
   async doubleTap(selector: ExtendedSelector): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.doubleTap(selector, { timeout: 1 }));
+    await runEffectPromise(coordinator.doubleTap(selector, { timeout: 1 }));
   }
 
   async longPress(selector: ExtendedSelector, opts?: { duration?: number }): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.longPress(selector, opts?.duration, { timeout: 1 }));
+    await runEffectPromise(coordinator.longPress(selector, opts?.duration, { timeout: 1 }));
   }
 
   async longPressXY(x: number, y: number, opts?: { duration?: number }): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.longPressXY(x, y, opts?.duration));
+    await runEffectPromise(coordinator.longPressXY(x, y, opts?.duration));
   }
 
   // ---------------------------------------------------------------------------
@@ -201,12 +202,12 @@ export class Session {
 
   async swipe(direction: Direction, opts?: { duration?: number }): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.swipe(direction, opts));
+    await runEffectPromise(coordinator.swipe(direction, opts));
   }
 
   async scroll(direction: Direction): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.scroll(direction));
+    await runEffectPromise(coordinator.scroll(direction));
   }
 
   async scrollUntilVisible(
@@ -214,7 +215,7 @@ export class Session {
     opts?: ScrollUntilVisibleOptions,
   ): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.scrollUntilVisible(selector, opts));
+    await runEffectPromise(coordinator.scrollUntilVisible(selector, opts));
   }
 
   async backUntilVisible(
@@ -222,7 +223,7 @@ export class Session {
     opts?: BackUntilVisibleOptions,
   ): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.backUntilVisible(selector, opts));
+    await runEffectPromise(coordinator.backUntilVisible(selector, opts));
   }
 
   // ---------------------------------------------------------------------------
@@ -231,22 +232,22 @@ export class Session {
 
   async inputText(text: string): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.inputText(text));
+    await runEffectPromise(coordinator.inputText(text));
   }
 
   async pressKey(key: string): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.pressKey(key));
+    await runEffectPromise(coordinator.pressKey(key));
   }
 
   async hideKeyboard(): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.hideKeyboard());
+    await runEffectPromise(coordinator.hideKeyboard());
   }
 
   async dismissKeyboard(opts?: DismissKeyboardOptions): Promise<void> {
     const coordinator = await this.coordinator();
-    await Effect.runPromise(coordinator.dismissKeyboard(opts));
+    await runEffectPromise(coordinator.dismissKeyboard(opts));
   }
 
   // ---------------------------------------------------------------------------
@@ -254,19 +255,19 @@ export class Session {
   // ---------------------------------------------------------------------------
 
   async launch(opts?: LaunchOptions): Promise<void> {
-    await Effect.runPromise(this.driver.launchApp(this.appId, opts));
+    await runEffectPromise(this.driver.launchApp(this.appId, opts));
   }
 
   async stop(): Promise<void> {
-    await Effect.runPromise(this.driver.stopApp(this.appId));
+    await runEffectPromise(this.driver.stopApp(this.appId));
   }
 
   async kill(): Promise<void> {
-    await Effect.runPromise(this.driver.killApp(this.appId));
+    await runEffectPromise(this.driver.killApp(this.appId));
   }
 
   async clearState(): Promise<void> {
-    await Effect.runPromise(this.driver.clearAppState(this.appId));
+    await runEffectPromise(this.driver.clearAppState(this.appId));
   }
 
   // ---------------------------------------------------------------------------
@@ -274,7 +275,7 @@ export class Session {
   // ---------------------------------------------------------------------------
 
   async openLink(url: string): Promise<void> {
-    await Effect.runPromise(this.driver.openLink(url));
+    await runEffectPromise(this.driver.openLink(url));
   }
 
   async openStory(storyId: string, opts?: StorybookOpenOptions): Promise<void> {
@@ -286,11 +287,11 @@ export class Session {
       appBaseUrl: this.appId,
       storybook: this.storybook,
     });
-    await Effect.runPromise(this.driver.openLink(url));
+    await runEffectPromise(this.driver.openLink(url));
   }
 
   async back(): Promise<void> {
-    await Effect.runPromise(this.driver.back);
+    await runEffectPromise(this.driver.back);
   }
 
   // ---------------------------------------------------------------------------
@@ -298,11 +299,11 @@ export class Session {
   // ---------------------------------------------------------------------------
 
   async screenshot(): Promise<Uint8Array> {
-    return Effect.runPromise(this.driver.takeScreenshot);
+    return runEffectPromise(this.driver.takeScreenshot);
   }
 
   async evaluate<T = unknown>(fn: ((...args: any[]) => T) | string, ...args: any[]): Promise<T> {
-    return Effect.runPromise(this.driver.evaluate<T>(fn, ...args));
+    return runEffectPromise(this.driver.evaluate<T>(fn, ...args));
   }
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {
@@ -313,7 +314,7 @@ export class Session {
           message: `mockNetwork() is not supported on ${this.platform} with the current driver`,
         }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async blockNetwork(matcher: BrowserRouteMatcher): Promise<void> {
@@ -324,7 +325,7 @@ export class Session {
           message: `blockNetwork() is not supported on ${this.platform} with the current driver`,
         }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async clearNetworkMocks(): Promise<void> {
@@ -333,7 +334,7 @@ export class Session {
       Effect.fail(
         new DriverError({ message: "clearNetworkMocks() is only supported on the web platform" }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async setNetworkConditions(conditions: BrowserNetworkConditions): Promise<void> {
@@ -344,7 +345,7 @@ export class Session {
           message: "setNetworkConditions() is only supported on the web platform",
         }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async saveCookies(path: string): Promise<void> {
@@ -353,7 +354,7 @@ export class Session {
       Effect.fail(
         new DriverError({ message: "saveCookies() is only supported on the web platform" }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async loadCookies(path: string): Promise<void> {
@@ -362,7 +363,7 @@ export class Session {
       Effect.fail(
         new DriverError({ message: "loadCookies() is only supported on the web platform" }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async saveAuthState(path: string): Promise<void> {
@@ -371,7 +372,7 @@ export class Session {
       Effect.fail(
         new DriverError({ message: "saveAuthState() is only supported on the web platform" }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async loadAuthState(path: string): Promise<void> {
@@ -380,7 +381,7 @@ export class Session {
       Effect.fail(
         new DriverError({ message: "loadAuthState() is only supported on the web platform" }),
       );
-    await Effect.runPromise(effect);
+    await runEffectPromise(effect);
   }
 
   async getConsoleLogs(): Promise<BrowserConsoleLog[]> {
@@ -389,7 +390,7 @@ export class Session {
       Effect.fail(
         new DriverError({ message: "getConsoleLogs() is only supported on the web platform" }),
       );
-    return Effect.runPromise(effect);
+    return runEffectPromise(effect);
   }
 
   async getJSErrors(): Promise<BrowserJSError[]> {
@@ -398,7 +399,7 @@ export class Session {
       Effect.fail(
         new DriverError({ message: "getJSErrors() is only supported on the web platform" }),
       );
-    return Effect.runPromise(effect);
+    return runEffectPromise(effect);
   }
 
   // ---------------------------------------------------------------------------
@@ -469,7 +470,7 @@ export class Session {
 
   async disconnect(): Promise<void> {
     try {
-      await Effect.runPromise(this.driver.killApp(""));
+      await runEffectPromise(this.driver.killApp(""));
     } catch {
       // ignore
     }
@@ -489,7 +490,7 @@ export class Session {
 export async function connect(opts: ConnectOptions): Promise<Session> {
   if (opts.platform === "web") {
     const baseUrl = opts.baseUrl ?? "http://localhost:3000";
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createPlaywrightDriver({
         browser: opts.browser,
         headless: opts.headless ?? true,
@@ -498,7 +499,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
         verboseLogging: opts.verboseLogging,
       }),
     );
-    await Effect.runPromise(driver.launchApp(baseUrl));
+    await runEffectPromise(driver.launchApp(baseUrl));
     return new Session(driver, "web", parseWebHierarchy, baseUrl, [], opts.storybook);
   }
 
@@ -519,7 +520,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
     const hostPort = allocatePort(8200);
     const conn = await setupUiAutomator2(device.serial, hostPort);
     const packageName = opts.packageName ?? "";
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createUiAutomator2Driver(conn.host, conn.port, device.serial, packageName),
     );
     return new Session(driver, "android", parseAndroidHierarchy, packageName, [conn.cleanup]);
@@ -534,7 +535,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
 
     if (target?.type === "device") {
       const conn = connectPhysicalDevice(target.id);
-      const driver = await Effect.runPromise(createWDADriver(conn.host, conn.port, bundleId));
+      const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId));
       return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
     }
 
@@ -553,7 +554,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
       if (sim.state !== "Booted") bootSimulator(sim.udid);
       const wdaPort = allocatePort(8100);
       const conn = await setupWDA(sim.udid, wdaPort);
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         createWDADriver(conn.host, conn.port, bundleId, sim.udid),
       );
       return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
@@ -562,7 +563,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
     const physicalDevice = firstIOSPhysicalDevice();
     if (physicalDevice) {
       const conn = connectPhysicalDevice(physicalDevice.udid);
-      const driver = await Effect.runPromise(createWDADriver(conn.host, conn.port, bundleId));
+      const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId));
       return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
     }
 
@@ -570,7 +571,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
   }
 
   if (opts.platform === "electron") {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createElectronCdpDriver({
         entry: opts.entry,
         executablePath: opts.executablePath,
@@ -589,7 +590,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
   }
 
   if (opts.platform === "electrobun") {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createElectrobunDriver({
         executablePath: opts.executablePath,
         cdpUrl: opts.cdpUrl,
@@ -619,7 +620,7 @@ export async function connectWebForMcp(config: ProvConfig, opts: ConnectOptions)
     "http://localhost:3000";
   if (opts.cdpUrl) {
     const { makeLightweightCdpDriver } = await import("../drivers/cdp-browser.js");
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: opts.cdpUrl,
         baseUrl,
@@ -627,7 +628,7 @@ export async function connectWebForMcp(config: ProvConfig, opts: ConnectOptions)
         useBrowserContexts: false,
       }),
     );
-    if (opts.baseUrl) await Effect.runPromise(driver.launchApp(opts.baseUrl));
+    if (opts.baseUrl) await runEffectPromise(driver.launchApp(opts.baseUrl));
     return new Session(
       driver,
       "web",
@@ -653,7 +654,7 @@ export async function connectWebForMcp(config: ProvConfig, opts: ConnectOptions)
     },
   };
   const { runtime } = await buildWebRuntime(merged);
-  await Effect.runPromise(runtime.driver.launchApp(baseUrl));
+  await runEffectPromise(runtime.driver.launchApp(baseUrl));
   return new Session(
     runtime.driver,
     "web",

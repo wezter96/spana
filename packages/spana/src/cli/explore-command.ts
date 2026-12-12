@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -250,7 +251,7 @@ export async function runExploreCommand(args: string[]): Promise<number> {
         ? undefined
         : async () => {
             const dom = await captureCompactScreenSummary(app);
-            const native = await Effect.runPromise(Effect.orDie(driver.dumpHierarchy))
+            const native = await runEffectPromise(Effect.orDie(driver.dumpHierarchy))
               .then((raw) => summarizeElementTree(parse(raw)))
               .catch(() => "");
             return native ? `${dom}\nNATIVE:\n${native}` : dom;

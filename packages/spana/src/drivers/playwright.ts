@@ -3285,7 +3285,7 @@ export function makePlaywrightDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.makePlaywrightDriver"));
 }
 
 export function createPlaywrightDriver(

@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -401,13 +402,13 @@ export function createWasmDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.createWasmDriver"));
 }
 
 /**
  * Pluggable `DriverAdapter` for headless WebAssembly / WASI testing.
  * Register via `registerDriverAdapter(createWasmDriverAdapter({ modulePath: "./app.wasm" }))`
- * or run directly with `executeFlow(flow, await Effect.runPromise(createWasmDriver(...)))`.
+ * or run directly with `executeFlow(flow, await runEffectPromise(createWasmDriver(...)))`.
  */
 export function createWasmDriverAdapter(
   defaults: Partial<WasmDriverOptions> = {},
@@ -426,7 +427,7 @@ export function createWasmDriverAdapter(
           defaults.modulePath ??
           (ctx.appId.endsWith(".wasm") ? ctx.resolvePath(ctx.appId) : undefined),
       };
-      const driver = await Effect.runPromise(createWasmDriver(merged));
+      const driver = await runEffectPromise(createWasmDriver(merged));
       return {
         driver,
         parseHierarchy: (raw) => {
@@ -474,7 +475,7 @@ export function createWasmDriverAdapter(
           return toElement(parsed);
         },
         cleanup: async () => {
-          await Effect.runPromise(driver.killApp(ctx.appId)).catch(() => {});
+          await runEffectPromise(driver.killApp(ctx.appId)).catch(() => {});
         },
         metadata: { runtime: merged.runtime ?? "in-process", modulePath: merged.modulePath },
       };

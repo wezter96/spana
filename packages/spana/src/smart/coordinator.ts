@@ -346,7 +346,12 @@ export function createCoordinator<T extends string = string, R extends string = 
           yield* Effect.tryPromise({
             try: () => driver.domChannel!.waitForIdle!({ timeout: 150, quietPeriodMs: 30 }),
             catch: () => undefined,
-          }).pipe(Effect.ignore);
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.logDebug(`coordinator ignored error: ${String(error)}`),
+            ),
+            Effect.ignore,
+          );
         } else {
           yield* Effect.sleep(Duration.millis(100));
         }
@@ -793,7 +798,11 @@ export function createCoordinator<T extends string = string, R extends string = 
           rawResult = { __spanaNeedAxe: true };
         }
         if (rawResult && typeof rawResult === "object" && "__spanaNeedAxe" in rawResult) {
-          const axeSource = yield* Effect.promise(() => loadCachedAxeSource());
+          const axeSource = yield* Effect.tryPromise({
+            try: () => loadCachedAxeSource(),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
           const injectAndRunScript = `(function() { if (typeof axe === "undefined") { ${axeSource} } return ${runExpr}; })()`;
           rawResult = yield* evaluateAxe<AxeResult>(injectAndRunScript);
           hasInjectedAxe = true;
@@ -1027,7 +1036,12 @@ export function createCoordinator<T extends string = string, R extends string = 
                     stableFrames: 0,
                   }),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
               if (reactiveMatches && reactiveMatches.length > 0) {
                 return reactiveMatches[reactiveMatches.length - 1]!.enabled;
               }
@@ -1044,7 +1058,12 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domCh.query(effectiveSelector),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
               if (matches && matches.length > 0) {
                 const target = matches[matches.length - 1]!;
                 return target.enabled;
@@ -1096,7 +1115,12 @@ export function createCoordinator<T extends string = string, R extends string = 
                     stableFrames: 0,
                   }),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
               if (reactiveMatches && reactiveMatches.length > 0) {
                 const visibleMatches = reactiveMatches.filter((m) => m.visible);
                 const target =
@@ -1121,7 +1145,12 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domChannel.query(effectiveSelector),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
               if (matches && matches.length > 0) {
                 const visibleMatches = matches.filter((m) => m.visible);
                 const target =
@@ -1357,7 +1386,10 @@ export function createCoordinator<T extends string = string, R extends string = 
           viewportRead = true;
           const vp = yield* driver
             .evaluate<[number, number]>("[window.innerWidth, window.innerHeight]")
-            .pipe(Effect.orElseSucceed(() => undefined));
+            .pipe(
+              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+              Effect.orElseSucceed(() => undefined),
+            );
           if (Array.isArray(vp) && vp[0] > 0 && vp[1] > 0) [vpW, vpH] = vp;
           return undefined;
         });
@@ -1482,7 +1514,12 @@ export function createCoordinator<T extends string = string, R extends string = 
                     stableFrames: 0,
                   }),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
               if (reactiveMatches && reactiveMatches.length > 0) {
                 const target =
                   opts?.includeHidden === false
@@ -1505,7 +1542,12 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domChannel.query(domSelector),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
               if (matches && matches.length > 0) {
                 const target =
                   opts?.includeHidden === false
@@ -1557,14 +1599,26 @@ export function createCoordinator<T extends string = string, R extends string = 
         },
       ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
         Effect.gen(function* () {
-          const { resolveBaselinePath, readBaseline, writeBaseline } = yield* Effect.promise(
-            () => import("../core/baseline-manager.js"),
-          );
-          const { writeFileSync, mkdirSync } = yield* Effect.promise(() => import("node:fs"));
-          const { join } = yield* Effect.promise(() => import("node:path"));
-          const { cropToElement, applyMask, compareScreenshots } = yield* Effect.promise(
-            () => import("../core/screenshot-compare.js"),
-          );
+          const { resolveBaselinePath, readBaseline, writeBaseline } = yield* Effect.tryPromise({
+            try: () => import("../core/baseline-manager.js"),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
+          const { writeFileSync, mkdirSync } = yield* Effect.tryPromise({
+            try: () => import("node:fs"),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
+          const { join } = yield* Effect.tryPromise({
+            try: () => import("node:path"),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
+          const { cropToElement, applyMask, compareScreenshots } = yield* Effect.tryPromise({
+            try: () => import("../core/screenshot-compare.js"),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
 
           // 1. Resolve target element first when taking an element screenshot so CDP can clip compositor-side
           let targetElement: Element | undefined;
@@ -1602,7 +1656,13 @@ export function createCoordinator<T extends string = string, R extends string = 
             if (targetElement !== undefined) {
               cropOriginX = targetElement.bounds.x;
               cropOriginY = targetElement.bounds.y;
-              screenshotBuf = yield* Effect.promise(() => cropToElement(raw, targetElement.bounds));
+              screenshotBuf = yield* Effect.tryPromise({
+                try: () => cropToElement(raw, targetElement.bounds),
+                catch: (error) =>
+                  new DriverError({
+                    message: error instanceof Error ? error.message : String(error),
+                  }),
+              }).pipe(Effect.orDie);
             } else {
               screenshotBuf = Buffer.from(raw);
             }
@@ -1622,14 +1682,28 @@ export function createCoordinator<T extends string = string, R extends string = 
                         "({ x: window.scrollX, y: window.scrollY })",
                       ),
                     catch: () => null,
-                  }).pipe(Effect.orElseSucceed(() => ({ x: 0, y: 0 })))
+                  }).pipe(
+                    Effect.tapError((error) =>
+                      Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                    ),
+                    Effect.orElseSucceed(() => ({ x: 0, y: 0 })),
+                  )
                 : { x: 0, y: 0 };
             // Every match of each mask selector is covered (Playwright's `mask: [locator]`).
-            for (const maskSel of options.maskSelectors) {
-              for (const bounds of yield* resolveAllBounds(maskSel)) {
-                resolvedMasks.push({ ...bounds, x: bounds.x + scroll.x, y: bounds.y + scroll.y });
-              }
-            }
+            yield* Effect.forEach(
+              options.maskSelectors,
+              (maskSel) =>
+                Effect.map(resolveAllBounds(maskSel), (allBounds) => {
+                  for (const bounds of allBounds) {
+                    resolvedMasks.push({
+                      ...bounds,
+                      x: bounds.x + scroll.x,
+                      y: bounds.y + scroll.y,
+                    });
+                  }
+                }),
+              { concurrency: 1, discard: true },
+            );
           }
 
           // Adjust mask coordinates relative to cropped element origin
@@ -1656,11 +1730,21 @@ export function createCoordinator<T extends string = string, R extends string = 
           if (options.updateBaselines) {
             const toWrite =
               effectiveMasks.length > 0
-                ? yield* Effect.promise(() =>
-                    applyMask(screenshotBuf, effectiveMasks, options.maskColor),
-                  )
+                ? yield* Effect.tryPromise({
+                    try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
+                    catch: (error) =>
+                      new DriverError({
+                        message: error instanceof Error ? error.message : String(error),
+                      }),
+                  }).pipe(Effect.orDie)
                 : screenshotBuf;
-            yield* Effect.promise(() => Promise.resolve(writeBaseline(baselinePath, toWrite)));
+            yield* Effect.tryPromise({
+              try: () => Promise.resolve(writeBaseline(baselinePath, toWrite)),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
             return undefined;
           }
 
@@ -1680,9 +1764,13 @@ export function createCoordinator<T extends string = string, R extends string = 
           if (existing === null) {
             const toWrite =
               effectiveMasks.length > 0
-                ? yield* Effect.promise(() =>
-                    applyMask(screenshotBuf, effectiveMasks, options.maskColor),
-                  )
+                ? yield* Effect.tryPromise({
+                    try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
+                    catch: (error) =>
+                      new DriverError({
+                        message: error instanceof Error ? error.message : String(error),
+                      }),
+                  }).pipe(Effect.orDie)
                 : screenshotBuf;
             if (options.missingBaseline === "write") {
               writeBaseline(baselinePath, toWrite);
@@ -1699,12 +1787,20 @@ export function createCoordinator<T extends string = string, R extends string = 
           let actualBuf: Buffer = screenshotBuf;
           let expectedBuf: Buffer = existing;
           if (effectiveMasks.length > 0) {
-            actualBuf = yield* Effect.promise(() =>
-              applyMask(screenshotBuf, effectiveMasks, options.maskColor),
-            );
-            expectedBuf = yield* Effect.promise(() =>
-              applyMask(existing, effectiveMasks, options.maskColor),
-            );
+            actualBuf = yield* Effect.tryPromise({
+              try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
+            expectedBuf = yield* Effect.tryPromise({
+              try: () => applyMask(existing, effectiveMasks, options.maskColor),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
           }
 
           // 7. Compare
@@ -2047,7 +2143,12 @@ export function createCoordinator<T extends string = string, R extends string = 
                     timeoutMs: remaining,
                   }),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
 
               if (reactive) {
                 if (reactive.matched) return undefined;
@@ -2064,7 +2165,12 @@ export function createCoordinator<T extends string = string, R extends string = 
               .evaluate<string>(
                 "typeof document !== 'undefined' ? String(document.title || '') : ''",
               )
-              .pipe(Effect.orElseSucceed(() => ""));
+              .pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => ""),
+              );
             lastTitle = title;
             if (negate ? !matchesTitle(title) : matchesTitle(title)) return undefined;
             if (Date.now() >= deadline) break;
@@ -2251,12 +2357,22 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           const readCurrentUrl = () =>
             driver.getUrl
-              ? driver.getUrl().pipe(Effect.orElseSucceed(() => ""))
+              ? driver.getUrl().pipe(
+                  Effect.tapError((error) =>
+                    Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                  ),
+                  Effect.orElseSucceed(() => ""),
+                )
               : driver
                   .evaluate<string>(
                     "typeof window !== 'undefined' && window.location ? window.location.href : ''",
                   )
-                  .pipe(Effect.orElseSucceed(() => ""));
+                  .pipe(
+                    Effect.tapError((error) =>
+                      Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                    ),
+                    Effect.orElseSucceed(() => ""),
+                  );
 
           // Fast path: non-negated waitForURL can resolve in 0 CDP RTTs if a committed navigation URL already matches.
           if (!negate && checkRecentNavUrls()) {
@@ -2291,7 +2407,12 @@ export function createCoordinator<T extends string = string, R extends string = 
                     timeoutMs: Math.min(remaining, 300),
                   }),
                 catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
 
               if (reactive?.matched) return undefined;
               if (reactive?.actual) lastUrl = reactive.actual;
@@ -2327,9 +2448,11 @@ export function createCoordinator<T extends string = string, R extends string = 
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
       > =>
         Effect.gen(function* () {
-          const { isFocusable } = yield* Effect.promise(
-            () => import("../core/accessibility-audit.js"),
-          );
+          const { isFocusable } = yield* Effect.tryPromise({
+            try: () => import("../core/accessibility-audit.js"),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
           yield* pollUntilMatch(
             selector,
             opts,
@@ -2357,9 +2480,11 @@ export function createCoordinator<T extends string = string, R extends string = 
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
       > =>
         Effect.gen(function* () {
-          const { normalizeRole } = yield* Effect.promise(
-            () => import("../core/accessibility-audit.js"),
-          );
+          const { normalizeRole } = yield* Effect.tryPromise({
+            try: () => import("../core/accessibility-audit.js"),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
           yield* pollUntilMatch(
             selector,
             opts,
@@ -2524,7 +2649,10 @@ export function createCoordinator<T extends string = string, R extends string = 
             yield* Effect.tryPromise({
               try: () => driver.domChannel!.checkTapGuard!(),
               catch: () => false,
-            }).pipe(Effect.orElseSucceed(() => false));
+            }).pipe(
+              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+              Effect.orElseSucceed(() => false),
+            );
           }
           return false;
         }
@@ -2566,7 +2694,10 @@ export function createCoordinator<T extends string = string, R extends string = 
             Effect.tryPromise({
               try: () => driver.domChannel!.checkTapGuard!(),
               catch: () => false,
-            }).pipe(Effect.orElseSucceed(() => false)),
+            }).pipe(
+              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+              Effect.orElseSucceed(() => false),
+            ),
           );
           if (missed) {
             if (Date.now() < deadline && attempts < 20) {
@@ -2653,7 +2784,10 @@ export function createCoordinator<T extends string = string, R extends string = 
           const armed = yield* Effect.tryPromise({
             try: () => driver.domChannel!.evaluate<boolean>(armScript),
             catch: () => false,
-          }).pipe(Effect.orElseSucceed(() => false));
+          }).pipe(
+            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+            Effect.orElseSucceed(() => false),
+          );
 
           yield* timedPhase("dispatch", performPointer(x, y, resolved));
 
@@ -2671,7 +2805,10 @@ export function createCoordinator<T extends string = string, R extends string = 
                   ? domCh.evaluateFast<boolean>(checkScript)
                   : domCh.evaluate<boolean>(checkScript),
               catch: () => false,
-            }).pipe(Effect.orElseSucceed(() => false));
+            }).pipe(
+              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+              Effect.orElseSucceed(() => false),
+            );
 
             if (missed) {
               if (Date.now() < deadline && attempts < 20) {
@@ -2749,10 +2886,12 @@ export function createCoordinator<T extends string = string, R extends string = 
       Effect.gen(function* () {
         const delay = config.typingDelay;
         if (delay && delay > 0) {
-          for (const segment of splitGraphemes(text)) {
-            yield* driver.inputText(segment);
-            yield* Effect.sleep(Duration.millis(delay));
-          }
+          yield* Effect.forEach(
+            splitGraphemes(text),
+            (segment) =>
+              driver.inputText(segment).pipe(Effect.andThen(Effect.sleep(Duration.millis(delay)))),
+            { concurrency: 1, discard: true },
+          );
         } else {
           yield* driver.inputText(text);
         }
@@ -2858,7 +2997,10 @@ export function createCoordinator<T extends string = string, R extends string = 
           const editable = yield* Effect.tryPromise({
             try: () => domChannel.evaluate<string>(buildDomSelectEditableContentsScript(selector)),
             catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
+          }).pipe(
+            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+            Effect.orElseSucceed(() => null),
+          );
           if (editable === "selected") {
             if (text.length > 0) yield* driver.inputText(text);
             else yield* driver.pressKey("Delete");
@@ -2906,7 +3048,10 @@ export function createCoordinator<T extends string = string, R extends string = 
                 obstructedBy?: string;
               }>(buildDomActionabilityDiagScript(selector)),
             catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
+          }).pipe(
+            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+            Effect.orElseSucceed(() => null),
+          );
 
           if (actionDiag?.found && actionDiag.visible && actionDiag.enabled === false) {
             return yield* new ElementNotFoundError({
@@ -3041,7 +3186,10 @@ export function createCoordinator<T extends string = string, R extends string = 
             const ok = yield* Effect.tryPromise({
               try: () => driver.domChannel!.evaluate<boolean>(script),
               catch: () => false,
-            }).pipe(Effect.orElseSucceed(() => false));
+            }).pipe(
+              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+              Effect.orElseSucceed(() => false),
+            );
             if (ok) {
               yield* afterMutation();
               return undefined;
@@ -3068,7 +3216,10 @@ export function createCoordinator<T extends string = string, R extends string = 
             }
             return false;
           })()`;
-          yield* driver.evaluate<boolean>(script).pipe(Effect.orElseSucceed(() => false));
+          yield* driver.evaluate<boolean>(script).pipe(
+            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+            Effect.orElseSucceed(() => false),
+          );
         }
         yield* afterMutation();
         return undefined;
@@ -3113,7 +3264,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             res?.error !== undefined &&
             (res.error.startsWith("Option not found") || res.error === "Select element not found");
           if (!retryable || Date.now() >= deadline) break;
-          yield* Effect.sleep(50);
+          yield* Effect.sleep(Duration.millis(50));
         }
         if (!res?.ok) {
           return yield* new DriverError({
@@ -3146,7 +3297,10 @@ export function createCoordinator<T extends string = string, R extends string = 
               try: () =>
                 channel.focusDom ? channel.focusDom(selector) : channel.evaluate<boolean>(script),
               catch: () => false,
-            }).pipe(Effect.orElseSucceed(() => false));
+            }).pipe(
+              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+              Effect.orElseSucceed(() => false),
+            );
             if (ok) {
               yield* afterMutation();
               return undefined;
@@ -3177,9 +3331,10 @@ export function createCoordinator<T extends string = string, R extends string = 
         );
         if (!isRelativeSelectorLike(selector) && !isSystemUISelector(selector)) {
           const script = buildDomFocusScript(selector);
-          const ok = yield* driver
-            .evaluate<boolean>(script)
-            .pipe(Effect.orElseSucceed(() => false));
+          const ok = yield* driver.evaluate<boolean>(script).pipe(
+            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+            Effect.orElseSucceed(() => false),
+          );
           if (ok) {
             yield* afterMutation();
             return undefined;
@@ -3326,7 +3481,12 @@ export function createCoordinator<T extends string = string, R extends string = 
                   const scrolled = yield* Effect.tryPromise({
                     try: () => domChannel.scrollIntoView!(webDomSelector),
                     catch: () => null,
-                  }).pipe(Effect.orElseSucceed(() => null));
+                  }).pipe(
+                    Effect.tapError((error) =>
+                      Effect.logDebug(`coordinator fallback: ${String(error)}`),
+                    ),
+                    Effect.orElseSucceed(() => null),
+                  );
                   if (scrolled && scrolled.visible && isRectInViewport(scrolled)) {
                     return true;
                   }

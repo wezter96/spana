@@ -26,7 +26,7 @@ export type FlowServices = AppSession | FlowInfo | Scope.Scope;
 
 /** Skip the running flow (reported as skipped, not failed). */
 export const skipFlow = (reason?: string): Effect.Effect<never> =>
-  Effect.die(new FlowSkippedError(reason));
+  Effect.die(new FlowSkippedError(reason)).pipe(Effect.withSpan("Spana.skipFlow"));
 
 /**
  * Flow configuration. Custom services are injected the Effect way, inside the body:
@@ -78,12 +78,15 @@ export function flow<E>(
         maxConcurrentActions,
         onActiveDriver: runtime.onActiveDriver,
       }),
-      Layer.succeed(FlowInfo, {
-        name,
-        platform: ctx.platform,
-        workerIndex: ctx.workerIndex,
-        parallelIndex: ctx.parallelIndex,
-      }),
+      Layer.succeed(
+        FlowInfo,
+        FlowInfo.of({
+          name,
+          platform: ctx.platform,
+          workerIndex: ctx.workerIndex,
+          parallelIndex: ctx.parallelIndex,
+        }),
+      ),
     );
     // The flow is the composition root: one runtime per flow, disposed when the body ends.
     const flowRuntime = ManagedRuntime.make(services);

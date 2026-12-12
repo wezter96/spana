@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { runEffectPromise } from "../effect/runtime.js";
 import { createFinalizerScope, type FinalizerScope } from "./finalizer-scope.js";
 import { createPromiseApp } from "../api/app.js";
 import type { PromiseApp } from "../api/app.js";
@@ -52,7 +52,7 @@ export function createSessions(
       const driver = await driverFactory(opts);
       const baseUrl = opts.baseUrl ?? "http://localhost:3000";
 
-      await Effect.runPromise(driver.launchApp(baseUrl));
+      await runEffectPromise(driver.launchApp(baseUrl));
 
       const app = createPromiseApp(driver, baseUrl, coordConfig, undefined, {
         platform: "web",
@@ -66,13 +66,13 @@ export function createSessions(
         app,
         expect,
         async disconnect() {
-          await Effect.runPromise(driver.killApp(baseUrl));
+          await runEffectPromise(driver.killApp(baseUrl));
           manager.remove(opts.name);
         },
       };
 
       const cleanup = async () => {
-        await Effect.runPromise(driver.killApp(baseUrl));
+        await runEffectPromise(driver.killApp(baseUrl));
       };
 
       manager.register(session, cleanup);
