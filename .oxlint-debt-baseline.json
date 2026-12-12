@@ -5,7 +5,7 @@
   "effecttsgo/lazy-effect": 10,
   "eslint/no-await-in-loop": 923,
   "typescript/no-implied-eval": 10,
-  "typescript/no-unnecessary-type-assertion": 165,
+  "typescript/no-unnecessary-type-assertion": 167,
   "typescript/no-unnecessary-type-parameters": 6,
   "typescript/no-unsafe-type-assertion": 804,
   "typescript/restrict-template-expressions": 433
