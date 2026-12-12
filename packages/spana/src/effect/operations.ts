@@ -176,7 +176,9 @@ export const evaluateSchema = <S extends Schema.Top>(
   script: ((...args: any[]) => unknown) | string,
   ...args: unknown[]
 ): Effect.Effect<S["Type"], DriverError | Schema.SchemaError, S["DecodingServices"] | AppSession> =>
-  Effect.flatMap(evaluate(script, ...args), (value) => Schema.decodeUnknownEffect(schema)(value));
+  Effect.flatMap(evaluate(script, ...args), (value) =>
+    Schema.decodeUnknownEffect(schema)(value),
+  ).pipe(Effect.withSpan("Spana.evaluateSchema"));
 
 export const takeScreenshot: Effect.Effect<Uint8Array, DriverError, AppSession> = operation(
   "takeScreenshot",

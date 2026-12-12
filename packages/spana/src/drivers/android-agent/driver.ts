@@ -674,5 +674,5 @@ export function createAndroidAgentDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.createAndroidAgentDriver"));
 }

@@ -1,5 +1,5 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { createRequire } from "node:module";
-import { Effect } from "effect";
 import { cleanupOnce } from "./cleanup.js";
 import type { Browser } from "playwright-core";
 import type { BridgeConfig, ProvConfig, WebExecutionConfig } from "../schemas/config.js";
@@ -354,7 +354,7 @@ function recoverLostBrowser(
       return {
         driver: next,
         close: async () => {
-          await Effect.runPromise(next.killApp("")).catch(() => {});
+          await runEffectPromise(next.killApp("")).catch(() => {});
           await handle.close();
         },
       };
@@ -390,7 +390,7 @@ export async function buildWebRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -466,7 +466,7 @@ export async function buildWebRuntime(
           }
         : undefined;
     const makeCdpDriver = (cdpUrl: string) =>
-      Effect.runPromise(
+      runEffectPromise(
         createLightweightCdpDriver({
           cdpUrl,
           baseUrl: webUrl,
@@ -508,7 +508,7 @@ export async function buildWebRuntime(
   } else {
     const { makePlaywrightDriver } = await import("../drivers/playwright.js");
     const webDeviceOpts = resolveWebDeviceOptions(webExecution);
-    rawDriver = await Effect.runPromise(
+    rawDriver = await runEffectPromise(
       makePlaywrightDriver({
         browser: webExecution?.browser,
         headless: webExecution?.headless ?? true,
@@ -550,13 +550,13 @@ export async function buildWebRuntime(
     );
   }
   const driver = bridge ? { ...rawDriver, domChannel: bridge } : rawDriver;
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
   return {
     runtime: {
       driver,
       cleanup: cleanupOnce(
-        () => Effect.runPromise(driver.killApp("")),
+        () => runEffectPromise(driver.killApp("")),
         () =>
           prelaunchedBrowser && prelaunched?.ownsBrowser
             ? prelaunchedBrowser.close()
@@ -749,7 +749,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
           : undefined;
       const workerWebUrl = resolveWebAppUrl(config.apps?.web?.url, workerIndex, workerIndex);
       const makeCdpDriver = (cdpUrl: string, shared = true) =>
-        Effect.runPromise(
+        runEffectPromise(
           createLightweightCdpDriver({
             cdpUrl,
             baseUrl: workerWebUrl,
@@ -793,12 +793,12 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
           )
         : undefined;
       const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+      const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
       return {
         runtime: {
           driver,
           cleanup: cleanupOnce(async () => {
-            await Effect.runPromise(driver.killApp(""));
+            await runEffectPromise(driver.killApp(""));
             await recovery?.close();
           }),
           metadata: {
@@ -936,7 +936,7 @@ export async function buildWebRuntimePool(
           workerOffset + i,
         );
         const makeCdpDriver = (cdpUrl: string, shared = true) =>
-          Effect.runPromise(
+          runEffectPromise(
             createLightweightCdpDriver({
               cdpUrl,
               baseUrl: workerWebUrl,
@@ -979,12 +979,12 @@ export async function buildWebRuntimePool(
             )
           : undefined;
         const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
-        const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+        const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
         return {
           runtime: {
             driver,
             cleanup: cleanupOnce(async () => {
-              await Effect.runPromise(driver.killApp(""));
+              await runEffectPromise(driver.killApp(""));
               await recovery?.close();
               bucket.remaining -= 1;
               if (bucket.remaining <= 0 && bucket.handle) {
@@ -1087,7 +1087,7 @@ export async function buildWebRuntimePool(
         workerOffset + i,
         workerOffset + i,
       );
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         makePlaywrightDriver({
           browser: webExecution?.browser,
           headless: webExecution?.headless ?? true,
@@ -1122,13 +1122,13 @@ export async function buildWebRuntimePool(
           warmBrowserScope: webExecution?.warmBrowserScope,
         }),
       );
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+      const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
       return {
         runtime: {
           driver,
           cleanup: cleanupOnce(async () => {
-            await Effect.runPromise(driver.killApp(""));
+            await runEffectPromise(driver.killApp(""));
             bucket.remaining -= 1;
             if (bucket.remaining <= 0 && bucket.owns) {
               await bucket.browser.close();
@@ -1170,7 +1170,7 @@ export async function buildElectronRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1203,7 +1203,7 @@ export async function buildElectronRuntime(
     electronCfg.engine === "playwright"
       ? (await import("../drivers/electron.js")).makeElectronDriver
       : (await import("../drivers/electron-cdp.js")).makeElectronCdpDriver;
-  const driver = await Effect.runPromise(
+  const driver = await runEffectPromise(
     makeDriver({
       entry: electronCfg.entry ? resolveFromConfig(electronCfg.entry) : undefined,
       executablePath: electronCfg.executablePath
@@ -1221,13 +1221,13 @@ export async function buildElectronRuntime(
       domChannel: bridge,
     }),
   );
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
   return {
     runtime: {
       driver,
       cleanup: cleanupOnce(
-        () => Effect.runPromise(driver.killApp("")),
+        () => runEffectPromise(driver.killApp("")),
         () => bridge?.disconnect() ?? Promise.resolve(),
       ),
       metadata: {
@@ -1270,7 +1270,7 @@ export async function buildElectrobunRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1299,7 +1299,7 @@ export async function buildElectrobunRuntime(
   }
 
   const { makeElectrobunDriver } = await import("../drivers/electrobun.js");
-  const driver = await Effect.runPromise(
+  const driver = await runEffectPromise(
     makeElectrobunDriver({
       executablePath: electrobunCfg.executablePath
         ? resolveFromConfig(electrobunCfg.executablePath)
@@ -1319,13 +1319,13 @@ export async function buildElectrobunRuntime(
       domChannel: bridge,
     }),
   );
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
   return {
     runtime: {
       driver,
       cleanup: cleanupOnce(
-        () => Effect.runPromise(driver.killApp("")),
+        () => runEffectPromise(driver.killApp("")),
         () => bridge?.disconnect() ?? Promise.resolve(),
       ),
       metadata: {
@@ -1378,7 +1378,7 @@ export async function buildLocalAndroidRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1470,7 +1470,7 @@ export async function buildLocalAndroidRuntime(
         warm: warmDaemons?.enabled,
         daemonStateFile: warmDaemons?.stateFile,
       });
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         createAndroidAgentDriver(conn.host, conn.port, device.serial, packageName, {
           domChannel: bridge,
           cdpPort: config.apps?.android?.cdpPort,
@@ -1479,13 +1479,13 @@ export async function buildLocalAndroidRuntime(
           screenshotQuality: config.apps?.android?.screenshotQuality,
         }),
       );
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+      const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
       return {
         runtime: {
           driver,
           cleanup: cleanupOnce(
-            () => Effect.runPromise(driver.killApp("")),
+            () => runEffectPromise(driver.killApp("")),
             () => bridge?.disconnect() ?? Promise.resolve(),
             () => {
               if (reversedBridgePort !== null) {
@@ -1532,19 +1532,19 @@ export async function buildLocalAndroidRuntime(
       warm: warmDaemons?.enabled,
       daemonStateFile: warmDaemons?.stateFile,
     });
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createUiAutomator2Driver(conn.host, conn.port, device.serial, packageName, {
         domChannel: bridge,
         cdpPort: config.apps?.android?.cdpPort,
       }),
     );
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
     return {
       runtime: {
         driver,
         cleanup: cleanupOnce(
-          () => Effect.runPromise(driver.killApp("")),
+          () => runEffectPromise(driver.killApp("")),
           () => bridge?.disconnect() ?? Promise.resolve(),
           () => {
             if (reversedBridgePort !== null) {
@@ -1616,7 +1616,7 @@ export async function buildLocalIOSRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1667,18 +1667,18 @@ export async function buildLocalIOSRuntime(
           : ["install", resolvedAppPath];
         execFileSync("agent-sim", installArgs, { stdio: "inherit", timeout: 120_000 });
       }
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         createAgentSimDriver(bundleId, {
           device: agentSimDevice,
           domChannel: bridge,
         }),
       );
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+      const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
       return {
         runtime: {
           driver,
           cleanup: cleanupOnce(
-            () => Effect.runPromise(driver.killApp("")),
+            () => runEffectPromise(driver.killApp("")),
             () => bridge?.disconnect() ?? Promise.resolve(),
           ),
           metadata: {
@@ -1705,7 +1705,7 @@ export async function buildLocalIOSRuntime(
     if (simulatorUdid && (config.apps?.ios?.reduceMotion || config.defaults?.disableAnimations)) {
       setSimulatorReduceMotion(simulatorUdid, true);
     }
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createWDADriver(conn.host, conn.port, bundleId, simulatorUdid, snapshotMaxDepth, {
         domChannel: bridge,
         webkitInspectorUrl: config.apps?.ios?.webkitInspectorUrl,
@@ -1728,13 +1728,13 @@ export async function buildLocalIOSRuntime(
           : undefined,
       }),
     );
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
     return {
       runtime: {
         driver,
         cleanup: cleanupOnce(
-          () => Effect.runPromise(driver.killApp("")),
+          () => runEffectPromise(driver.killApp("")),
           () => bridge?.disconnect() ?? Promise.resolve(),
           () => conn.cleanup?.() ?? Promise.resolve(),
         ),
@@ -1904,7 +1904,7 @@ export async function buildLocalHarmonyRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1957,19 +1957,19 @@ export async function buildLocalHarmonyRuntime(
   }
 
   try {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createHarmonyDriver(target, bundleName, {
         abilityName: harmonyCfg?.abilityName,
         webDebuggingPort: harmonyCfg?.webDebuggingPort ?? harmonyCfg?.cdpPort,
         domChannel: bridge,
       }),
     );
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+    const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
         cleanup: cleanupOnce(
-          () => Effect.runPromise(driver.killApp("")),
+          () => runEffectPromise(driver.killApp("")),
           () => bridge?.disconnect() ?? Promise.resolve(),
           () => {
             if (reversedBridgePort !== null) {

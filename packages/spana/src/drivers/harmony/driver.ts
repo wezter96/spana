@@ -519,5 +519,5 @@ export function createHarmonyDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.createHarmonyDriver"));
 }

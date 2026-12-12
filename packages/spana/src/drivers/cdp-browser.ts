@@ -3446,8 +3446,14 @@ export function makeLightweightCdpDriver(
       const browserVer = yield* Effect.tryPromise({
         try: () =>
           cdpChannel.sendCommand<{ userAgent?: string }>("Browser.getVersion", {}, null, 2_000),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+        catch: (error) =>
+          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+      }).pipe(
+        Effect.tapError((error) =>
+          Effect.logDebug(`cdp Browser.getVersion fallback: ${String(error)}`),
+        ),
+        Effect.orElseSucceed(() => null),
+      );
       const rawUa = browserVer?.userAgent;
       if (rawUa && /HeadlessChrome\//i.test(rawUa)) {
         defaultCleanUserAgent = rawUa.replaceAll(/HeadlessChrome\//gi, "Chrome/");
@@ -3491,7 +3497,10 @@ export function makeLightweightCdpDriver(
               : []),
           ]),
         catch: () => new DriverError({ message: "Failed to enable Target.setDiscoverTargets" }),
-      }).pipe(Effect.catch(() => Effect.void));
+      }).pipe(
+        Effect.tapError((error) => Effect.logDebug(error.message)),
+        Effect.ignore,
+      );
       activeSlot = yield* Effect.tryPromise({
         try: () => createContextSlot(options.storageState),
         catch: (e) =>
@@ -3509,8 +3518,14 @@ export function makeLightweightCdpDriver(
             { userAgent: defaultCleanUserAgent },
             null,
           ),
-        catch: () => null,
-      }).pipe(Effect.catch(() => Effect.void));
+        catch: (error) =>
+          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+      }).pipe(
+        Effect.tapError((error) =>
+          Effect.logDebug(`cdp Emulation.setUserAgentOverride fallback: ${String(error)}`),
+        ),
+        Effect.ignore,
+      );
     }
 
     const resolveUrlAsync = async (rawUrl: string): Promise<string> => {
@@ -5813,7 +5828,11 @@ export function makeLightweightCdpDriver(
             : [null as string | null];
           yield* Effect.forEach(
             sessions,
-            (sid) => Effect.promise(() => ensureNetworkEnabled(sid)),
+            (sid) =>
+              Effect.tryPromise({
+                try: () => ensureNetworkEnabled(sid),
+                catch: (error) => new DriverError({ message: String(error) }),
+              }),
             {
               discard: true,
             },
@@ -6753,7 +6772,7 @@ export function makeLightweightCdpDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.makeLightweightCdpDriver"));
 }
 
 export function createLightweightCdpDriver(

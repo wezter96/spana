@@ -550,8 +550,14 @@ export function createWDADriver(
       client.attachSession(driverOptions.warmSessionId);
       const alive = yield* Effect.tryPromise({
         try: () => client.isSessionAlive(),
-        catch: () => false,
-      }).pipe(Effect.orElseSucceed(() => false));
+        catch: (error) =>
+          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+      }).pipe(
+        Effect.tapError((error) =>
+          Effect.logDebug(`wda isSessionAlive fallback: ${String(error)}`),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
       reusedWarmSession = alive;
     }
 
@@ -1350,5 +1356,5 @@ export function createWDADriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.createWDADriver"));
 }

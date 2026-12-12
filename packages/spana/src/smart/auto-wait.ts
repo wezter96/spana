@@ -125,8 +125,12 @@ function maybeWaitForBridgeIdle<T extends string = string, R extends string = st
   }
   return Effect.tryPromise({
     try: () => domChannel.waitForIdle!({ timeout: Math.min(timeout, 2500) }),
-    catch: () => undefined,
-  }).pipe(Effect.ignore);
+    catch: (error) =>
+      new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+  }).pipe(
+    Effect.tapError((error) => Effect.logDebug(`auto-wait waitForIdle fallback: ${String(error)}`)),
+    Effect.ignore,
+  );
 }
 
 function isRelativeSelectorLike(selector: ExtendedSelector<any>): boolean {
@@ -287,9 +291,16 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
             if (!lastReactiveErrorMsg) {
               lastReactiveErrorMsg = `DOM actionability diagnostic failed: ${diagErr instanceof Error ? diagErr.message : String(diagErr)}`;
             }
-            return null;
+            return new DriverError({
+              message: diagErr instanceof Error ? diagErr.message : String(diagErr),
+            });
           },
-        }).pipe(Effect.orElseSucceed(() => null));
+        }).pipe(
+          Effect.tapError((error) =>
+            Effect.logDebug(`auto-wait actionability diagnostic fallback: ${String(error)}`),
+          ),
+          Effect.orElseSucceed(() => null),
+        );
 
         if (forAction && actionDiag?.found && actionDiag.pointerEventsNone) {
           return yield* new ElementNotFoundError({
@@ -332,6 +343,9 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
         }
         if (cache) cache.invalidate();
         const diagRoot = yield* getHierarchy(driver, parse, cache).pipe(
+          Effect.tapError((error) =>
+            Effect.logDebug(`auto-wait diagnostic hierarchy fallback: ${String(error)}`),
+          ),
           Effect.orElseSucceed(() => ({
             bounds: { x: 0, y: 0, width: 0, height: 0 },
             children: [],
@@ -401,9 +415,14 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               }),
             catch: (err) => {
               channelDiag.lastDomError = `DOM waitForSelector failed: ${err instanceof Error ? err.message : String(err)}`;
-              return null;
+              return new DriverError({ message: err instanceof Error ? err.message : String(err) });
             },
-          }).pipe(Effect.orElseSucceed(() => null));
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.logDebug(`auto-wait DOM waitForSelector fallback: ${String(error)}`),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
 
           if (Array.isArray(reactiveResult) && reactiveResult.length > 0) {
             // Element mounted! Loop immediately to resolve coordinates & return without sleeping.

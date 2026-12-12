@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
 import type {
@@ -283,7 +284,7 @@ export function effectFlow<T extends string = string, R extends string = string,
   const body = typeof configOrFn === "function" ? configOrFn : maybeFn!;
   const definition = flow<T, R>(name, config, async (ctx) => {
     // A runner timeout aborts the signal, interrupting the body (its finalizers run).
-    await Effect.runPromise(body({ ...ctx, app: effectify(ctx.app) }), { signal: ctx.signal });
+    await runEffectPromise(body({ ...ctx, app: effectify(ctx.app) }), { signal: ctx.signal });
   });
   markInterruptibleFlow(definition.fn);
   return definition;

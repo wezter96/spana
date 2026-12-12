@@ -320,8 +320,14 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
         if (isOffscreenInViewport(best) && domChannel.scrollIntoView) {
           const scrolled = yield* Effect.tryPromise({
             try: () => domChannel.scrollIntoView!(selector as Selector),
-            catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.logDebug(`channel-resolver scrollIntoView fallback: ${String(error)}`),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
           if (scrolled) {
             targetMatch = scrolled;
           }
@@ -418,5 +424,5 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
       element: nativeEl,
       channel: "native" as const,
     };
-  });
+  }).pipe(Effect.withSpan("Spana.resolveElementAcrossChannels"));
 }

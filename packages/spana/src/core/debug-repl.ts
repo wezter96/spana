@@ -1,5 +1,5 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import * as repl from "node:repl";
-import { Effect } from "effect";
 import type { PromiseApp } from "../api/app.js";
 import type { PromiseExpectation } from "../api/expect.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -50,7 +50,7 @@ export async function runDebugReplOnce(context: DebugReplContext): Promise<boole
   }
 
   const hierarchy = async () =>
-    context.parseHierarchy(await Effect.runPromise(context.driver.dumpHierarchy));
+    context.parseHierarchy(await runEffectPromise(context.driver.dumpHierarchy));
   const selectors = async () => toSuggestedSelectors(await hierarchy());
 
   console.log("");

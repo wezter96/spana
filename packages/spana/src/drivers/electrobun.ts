@@ -527,7 +527,7 @@ export function makeElectrobunDriver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.makeElectrobunDriver"));
 }
 
 export function createElectrobunDriver(
