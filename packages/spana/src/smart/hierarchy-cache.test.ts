@@ -1,6 +1,8 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { Effect } from "effect";
+import { isRecord } from "../core/type-guards.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import { createHierarchyCache } from "./hierarchy-cache.js";
@@ -49,7 +51,7 @@ function createDriver() {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
   };
 
   return {
@@ -61,7 +63,32 @@ function createDriver() {
   };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+function parseElement(raw: unknown): Element {
+  if (!isRecord(raw)) return createElement();
+  const boundsRaw = raw["bounds"];
+  const bounds =
+    isRecord(boundsRaw) &&
+    typeof boundsRaw["x"] === "number" &&
+    typeof boundsRaw["y"] === "number" &&
+    typeof boundsRaw["width"] === "number" &&
+    typeof boundsRaw["height"] === "number"
+      ? {
+          x: boundsRaw["x"],
+          y: boundsRaw["y"],
+          width: boundsRaw["width"],
+          height: boundsRaw["height"],
+        }
+      : { x: 0, y: 0, width: 100, height: 50 };
+  return {
+    bounds,
+    children: Array.isArray(raw["children"]) ? raw["children"].map(parseElement) : [],
+    ...(typeof raw["text"] === "string" ? { text: raw["text"] } : {}),
+    ...(typeof raw["visible"] === "boolean" ? { visible: raw["visible"] } : {}),
+    ...(typeof raw["clickable"] === "boolean" ? { clickable: raw["clickable"] } : {}),
+  };
+}
+
+const parse = (raw: string): Element => parseElement(JSON.parse(raw));
 
 describe("hierarchy cache", () => {
   test("returns cached result within TTL", async () => {

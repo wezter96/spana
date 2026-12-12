@@ -1,7 +1,12 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, basename, relative } from "node:path";
 import type { Reporter, FlowResult, RunSummary, StepResult, ScenarioStepResult } from "./types.js";
-import type { FlowPlaybackTrace } from "../core/video-recorder.js";
+import { isRecord } from "../core/type-guards.js";
+import type {
+  FlowPlaybackTrace,
+  PlaybackFrame,
+  PlaybackStepMarker,
+} from "../core/video-recorder.js";
 import { collectDiagnosticSections } from "./failure-diagnostics.js";
 
 function escapeHtml(str: string): string {
@@ -224,6 +229,79 @@ function renderScenarioStep(step: ScenarioStepResult): string {
   return `<div class="step"><span class="step-num" style="color:${{ pass: "#22c55e", fail: "#ef4444" }[statusClass] ?? "#525252"}">${icon}</span><span class="step-action"><strong>${escapeHtml(step.keyword)}</strong> ${escapeHtml(step.text)}</span>${duration}</div>${error}`;
 }
 
+function parseFlowPlaybackTrace(raw: unknown): FlowPlaybackTrace | null {
+  if (
+    !isRecord(raw) ||
+    raw["version"] !== 1 ||
+    typeof raw["flowName"] !== "string" ||
+    typeof raw["platform"] !== "string" ||
+    typeof raw["startedAtIso"] !== "string" ||
+    typeof raw["durationMs"] !== "number" ||
+    !Array.isArray(raw["frames"]) ||
+    !Array.isArray(raw["steps"])
+  ) {
+    return null;
+  }
+  const frames: PlaybackFrame[] = [];
+  for (const f of raw["frames"]) {
+    if (
+      isRecord(f) &&
+      typeof f["timestampMs"] === "number" &&
+      typeof f["dataBase64"] === "string" &&
+      (f["mimeType"] === "image/jpeg" || f["mimeType"] === "image/png")
+    ) {
+      frames.push({
+        timestampMs: f["timestampMs"],
+        dataBase64: f["dataBase64"],
+        mimeType: f["mimeType"],
+      });
+    }
+  }
+  const steps: PlaybackStepMarker[] = [];
+  for (const s of raw["steps"]) {
+    if (
+      isRecord(s) &&
+      typeof s["index"] === "number" &&
+      typeof s["command"] === "string" &&
+      typeof s["startedAtMs"] === "number" &&
+      typeof s["durationMs"] === "number" &&
+      (s["status"] === "passed" || s["status"] === "failed")
+    ) {
+      const tapRaw = s["tapPoint"];
+      const tapPoint =
+        isRecord(tapRaw) && typeof tapRaw["x"] === "number" && typeof tapRaw["y"] === "number"
+          ? { x: tapRaw["x"], y: tapRaw["y"] }
+          : undefined;
+      steps.push({
+        index: s["index"],
+        command: s["command"],
+        startedAtMs: s["startedAtMs"],
+        durationMs: s["durationMs"],
+        status: s["status"],
+        ...("selector" in s ? { selector: s["selector"] } : {}),
+        ...(typeof s["error"] === "string" ? { error: s["error"] } : {}),
+        ...(tapPoint ? { tapPoint } : {}),
+      });
+    }
+  }
+  const vpRaw = raw["viewport"];
+  const viewport =
+    isRecord(vpRaw) && typeof vpRaw["width"] === "number" && typeof vpRaw["height"] === "number"
+      ? { width: vpRaw["width"], height: vpRaw["height"] }
+      : undefined;
+  return {
+    version: 1,
+    flowName: raw["flowName"],
+    platform: raw["platform"],
+    startedAtIso: raw["startedAtIso"],
+    durationMs: raw["durationMs"],
+    frames,
+    steps,
+    ...(viewport ? { viewport } : {}),
+    ...(typeof raw["videoPath"] === "string" ? { videoPath: raw["videoPath"] } : {}),
+  };
+}
+
 let playbackWidgetCounter = 0;
 
 function renderVideoPlayback(result: FlowResult, outputDir: string): string {
@@ -235,7 +313,7 @@ function renderVideoPlayback(result: FlowResult, outputDir: string): string {
   let trace: FlowPlaybackTrace | null = null;
   if (playbackAtt) {
     try {
-      trace = JSON.parse(readFileSync(playbackAtt.path, "utf8")) as FlowPlaybackTrace;
+      trace = parseFlowPlaybackTrace(JSON.parse(readFileSync(playbackAtt.path, "utf8")));
     } catch {
       trace = null;
     }

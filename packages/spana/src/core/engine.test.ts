@@ -94,14 +94,17 @@ function createDriver(hierarchy: Element, overrides: Partial<RawDriverService> =
       events.push(["back"]);
       return Effect.void;
     },
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
     ...overrides,
   };
 
   return { driver, events };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+const parse = (raw: string): Element => {
+  const el: Element = JSON.parse(raw);
+  return el;
+};
 
 function createConfig(outputDir: string): EngineConfig {
   return {

@@ -5,6 +5,7 @@ import type { Element } from "../schemas/element.js";
 import type { ExtendedSelector, Platform, Selector, TapMode } from "../schemas/selector.js";
 import {
   isComposableDomSelector,
+  isRelativeSelector,
   isSystemUISelector,
   isTestIDSelector,
 } from "../schemas/selector.js";
@@ -64,13 +65,39 @@ const DEFAULT_SETTLE_TIMEOUT = 0;
 /** Parse a raw hierarchy string (JSON from web, XML from native — caller provides parser) */
 type HierarchyParser = (raw: string) => Element;
 
+function asDumpOnlyDriver<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+): RawDriverService {
+  const unsupported = () =>
+    Effect.fail(new DriverError({ message: "Hierarchy dump-only driver adapter" }));
+  return {
+    dumpHierarchy: () => driver.dumpHierarchy(),
+    tapAtCoordinate: unsupported,
+    doubleTapAtCoordinate: unsupported,
+    longPressAtCoordinate: unsupported,
+    swipe: unsupported,
+    inputText: unsupported,
+    pressKey: unsupported,
+    hideKeyboard: unsupported,
+    takeScreenshot: unsupported,
+    getDeviceInfo: () => driver.getDeviceInfo(),
+    launchApp: unsupported,
+    stopApp: unsupported,
+    killApp: unsupported,
+    clearAppState: unsupported,
+    openLink: unsupported,
+    back: unsupported,
+    evaluate: unsupported,
+  };
+}
+
 /** Get the hierarchy root — uses cache if provided, otherwise dumps fresh. */
 function getHierarchy<T extends string = string, R extends string = string>(
   driver: RawDriverService<T, R>,
   parse: HierarchyParser,
   cache?: HierarchyCache,
 ): Effect.Effect<Element, DriverError> {
-  if (cache) return cache.get(driver as unknown as RawDriverService, parse);
+  if (cache) return cache.get(asDumpOnlyDriver(driver), parse);
   return Effect.gen(function* () {
     const raw = yield* driver.dumpHierarchy();
     return parse(raw);
@@ -111,6 +138,23 @@ function isRelativeSelectorLike(selector: ExtendedSelector<any>): boolean {
   );
 }
 
+function asReactiveDomSelector<T extends string>(
+  selector: ExtendedSelector<T>,
+  platform?: Platform,
+): Selector | null {
+  if (
+    isSystemUISelector(selector) ||
+    isRelativeSelectorLike(selector) ||
+    isRelativeSelector(selector)
+  ) {
+    return null;
+  }
+  if (platform === "web" || isTestIDSelector(selector) || isComposableDomSelector(selector)) {
+    return selector;
+  }
+  return null;
+}
+
 /** Poll until an element matching selector is resolved via DOM or native channel. */
 function waitForResolvedAcrossChannels<T extends string = string, R extends string = string>(
   driver: RawDriverService<T, R>,
@@ -129,10 +173,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
     const start = Date.now();
     let waitedForIdle = false;
     let isFirstPoll = true;
-    const canReactiveDomWait =
-      !isSystemUISelector(selector) &&
-      !isRelativeSelectorLike(selector) &&
-      (opts?.platform === "web" || isTestIDSelector(selector) || isComposableDomSelector(selector));
+    const reactiveDomSelector = asReactiveDomSelector(selector, opts?.platform);
 
     // Single-round-trip web fast path: waitForSelector performs visibility, enabled,
     // scrollIntoView, hit-test, and 2-rAF stability checks inside ONE in-page evaluate,
@@ -142,7 +183,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
     const initialDomChannel = driver.domChannel;
     if (
       opts?.platform === "web" &&
-      canReactiveDomWait &&
+      reactiveDomSelector !== null &&
       settleTimeout === 0 &&
       initialDomChannel?.isConnected() &&
       initialDomChannel.waitForSelector
@@ -156,7 +197,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
         const remaining = Math.max(10, timeout - (Date.now() - start));
         const reactiveMatches = yield* Effect.tryPromise({
           try: () =>
-            initialDomChannel.waitForSelector!(selector as Selector, {
+            initialDomChannel.waitForSelector!(reactiveDomSelector, {
               timeoutMs: remaining,
               forAction,
               ...(opts?.force ? { force: true } : {}),
@@ -239,7 +280,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               matchCount?: number;
               visibleCount?: number;
               detachedAfterScroll?: boolean;
-            }>(buildDomActionabilityDiagScript(selector as Selector)),
+            }>(buildDomActionabilityDiagScript(reactiveDomSelector)),
           catch: (diagErr) => {
             if (!lastReactiveErrorMsg) {
               lastReactiveErrorMsg = `DOM actionability diagnostic failed: ${diagErr instanceof Error ? diagErr.message : String(diagErr)}`;
@@ -336,12 +377,12 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
       // Reactive MutationObserver wait inside the browser/WebView DOM channel:
       // wakes up in ~1-2ms as soon as the element mounts instead of sleeping 50-200ms per poll tick.
       const domChannel = driver.domChannel;
-      if (canReactiveDomWait && domChannel?.isConnected() && domChannel.waitForSelector) {
+      if (reactiveDomSelector !== null && domChannel?.isConnected() && domChannel.waitForSelector) {
         const remaining = Math.max(0, timeout - (Date.now() - start));
         if (remaining > 0) {
           const reactiveResult = yield* Effect.tryPromise({
             try: () =>
-              domChannel.waitForSelector!(selector as Selector, {
+              domChannel.waitForSelector!(reactiveDomSelector, {
                 timeoutMs: Math.min(remaining, opts?.platform === "web" ? remaining : 1000),
                 forAction,
                 ...(opts?.force
@@ -481,18 +522,15 @@ export function waitForNotVisible<T extends string = string, R extends string = 
 
     // Single-round-trip MutationObserver wait on web/DOM channels (zero runner polling)
     const domChannel = driver.domChannel;
-    const canReactiveHidden =
-      !isSystemUISelector(selector) &&
-      !isRelativeSelectorLike(selector) &&
-      (opts?.platform === "web" || isTestIDSelector(selector) || isComposableDomSelector(selector));
+    const hiddenDomSelector = asReactiveDomSelector(selector, opts?.platform);
 
-    if (canReactiveHidden && domChannel?.isConnected() && domChannel.waitForHidden) {
+    if (hiddenDomSelector !== null && domChannel?.isConnected() && domChannel.waitForHidden) {
       let hiddenAttempt = 0;
       while (hiddenAttempt === 0 || Date.now() - start < timeout) {
         hiddenAttempt += 1;
         const remaining = Math.max(10, timeout - (Date.now() - start));
         const hidden = yield* Effect.tryPromise({
-          try: () => domChannel.waitForHidden!(selector as Selector, { timeoutMs: remaining }),
+          try: () => domChannel.waitForHidden!(hiddenDomSelector, { timeoutMs: remaining }),
           catch: (err) => {
             const msg = err instanceof Error ? err.message : String(err);
             return isNonRetryableDomError(err) || /context closed/i.test(msg)

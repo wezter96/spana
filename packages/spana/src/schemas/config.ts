@@ -11,6 +11,7 @@ import type { AgentProviderConfig } from "../api/agent-fixture.js";
 import type { PromiseApp } from "../api/app.js";
 import type { PromiseExpectFn } from "../api/expect.js";
 import { z } from "zod";
+import { isRecord } from "../core/type-guards.js";
 
 export type {
   DeviceStateConfig,
@@ -1116,10 +1117,9 @@ const provConfigZodSchema = z
       .array(
         z.custom<{ name: string; filter: (...args: unknown[]) => unknown }>(
           (value) =>
-            typeof value === "object" &&
-            value !== null &&
-            typeof (value as Record<string, unknown>).name === "string" &&
-            typeof (value as Record<string, unknown>).filter === "function",
+            isRecord(value) &&
+            typeof value["name"] === "string" &&
+            typeof value["filter"] === "function",
           { message: "Expected TestFilter ({ name, filter })" },
         ),
       )

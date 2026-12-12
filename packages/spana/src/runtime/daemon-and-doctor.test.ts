@@ -34,8 +34,10 @@ describe("Warm daemon manager & prebuilt WDA xctestrun", () => {
 
       const healthy = await getHealthyWarmDaemon("wda", "SIM-UDID-1", {
         stateFile,
-        fetchFn: (async () =>
-          new Response(JSON.stringify({ value: { ready: true } }), { status: 200 })) as any,
+        fetchFn: Object.assign(
+          async () => new Response(JSON.stringify({ value: { ready: true } }), { status: 200 }),
+          { preconnect: fetch.preconnect },
+        ),
       });
       expect(healthy?.port).toBe(8100);
       expect(healthy?.xctestrunPath).toBe("/tmp/WDA.xctestrun");
@@ -43,9 +45,12 @@ describe("Warm daemon manager & prebuilt WDA xctestrun", () => {
       // Simulate daemon crash -> pruned automatically
       const dead = await getHealthyWarmDaemon("wda", "SIM-UDID-1", {
         stateFile,
-        fetchFn: (async () => {
-          throw new Error("ECONNREFUSED");
-        }) as any,
+        fetchFn: Object.assign(
+          async () => {
+            throw new Error("ECONNREFUSED");
+          },
+          { preconnect: fetch.preconnect },
+        ),
       });
       expect(dead).toBeNull();
       expect(listWarmDaemons(stateFile)).toHaveLength(0);

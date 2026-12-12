@@ -171,8 +171,8 @@ export async function runInitCommand(options: InitOptions): Promise<boolean> {
 
     const answers: PlatformAnswers = { web, android, ios, webUrl, androidPackage, iosBundleId };
     const platforms = [web && "web", android && "android", ios && "ios"].filter(
-      Boolean,
-    ) as string[];
+      (p): p is string => typeof p === "string",
+    );
 
     writeFileSync("spana.config.ts", generateConfig(answers));
     console.log("\n  Created spana.config.ts");

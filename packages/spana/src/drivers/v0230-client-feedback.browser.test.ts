@@ -59,7 +59,9 @@ function startServer() {
       res.end(PAGE);
     });
     server.listen(0, "127.0.0.1", () => {
-      port = (server.address() as { port: number }).port;
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+      port = addr.port;
       resolve({ url: `http://127.0.0.1:${port}`, close: () => server.close() });
     });
   });
@@ -181,7 +183,9 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
       res.end(PASSKEY_PAGE);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://localhost:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    base = `http://localhost:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-023-pk-"));
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(
@@ -278,7 +282,9 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
         });</script></body>`);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    p = (server.address() as { port: number }).port;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    p = addr.port;
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(
       makeLightweightCdpDriver({
@@ -375,7 +381,9 @@ describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", (
       </script></body>`);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    base = `http://127.0.0.1:${addr.port}`;
     driver = await Effect.runPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
   });
   afterAll(async () => {

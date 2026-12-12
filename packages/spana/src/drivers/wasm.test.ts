@@ -177,8 +177,8 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
     const f = flow("headless wasm module flow", async ({ app, expect: ex }) => {
       await app.launch();
       await app.waitForWasmReady({ minModules: 1 });
-      const sum = await app.evaluate((ctx: any) => ctx.exports.add(20, 22));
-      lastSum = sum as number;
+      const sum = await app.evaluate<number>((ctx: any) => Number(ctx.exports.add(20, 22)));
+      lastSum = sum;
       expect(sum).toBe(42);
       await ex({ testID: "wasm-sum" }).toHaveText("Sum=42");
 
@@ -325,7 +325,9 @@ describe("Live Chromium Direct CDP WASM, Canvas Semantic Tree, Worker Traps & CO
       res.end(html);
     });
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-    const port = (srv.address() as { port: number }).port;
+    const addr = srv.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    const port = addr.port;
     const baseUrl = `http://127.0.0.1:${port}`;
 
     let browser: Awaited<ReturnType<typeof launchDirectCdpBrowser>> | undefined;

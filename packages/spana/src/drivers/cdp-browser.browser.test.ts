@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +14,10 @@ import { byCss } from "../schemas/selector.js";
 import type { Element } from "../schemas/element.js";
 import type { RawDriverService } from "./raw-driver.js";
 
-const parseJson = (raw: string): Element => JSON.parse(raw) as Element;
+const parseJson = (raw: string): Element => {
+  const el: Element = JSON.parse(raw);
+  return el;
+};
 
 let server: Server;
 let baseUrl: string;
@@ -86,7 +88,8 @@ beforeAll(async () => {
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const addr = server.address() as AddressInfo;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
   baseUrl = `http://127.0.0.1:${addr.port}`;
 
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });

@@ -13,7 +13,12 @@ import { CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
 import { createCoordinator } from "../smart/coordinator.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { buildWebRuntimePool } from "../runtime/local.js";
+import { isRecord } from "../core/type-guards.js";
 import { runTestCommand } from "../index.js";
+
+function getRawSessionId(raw: unknown): string | undefined {
+  return isRecord(raw) && typeof raw["sessionId"] === "string" ? raw["sessionId"] : undefined;
+}
 
 describe("v0.14 Direct CDP performance & DX pillars", () => {
   let server: Server;
@@ -178,10 +183,13 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
       // Verify zero pre-tap evaluate() calls are issued on a steady tap (only waitForSelector + tapAtCoordinate + checkTapGuard)
       let preTapEvalCount = 0;
       const origEval = driver.domChannel!.evaluate.bind(driver.domChannel!);
-      driver.domChannel!.evaluate = ((...args: any[]) => {
+      driver.domChannel!.evaluate = <T = unknown>(
+        script: string | ((...args: any[]) => T),
+        ...args: any[]
+      ): Promise<T> => {
         preTapEvalCount += 1;
-        return origEval(...(args as [any, ...any[]]));
-      }) as any;
+        return origEval(script, ...args);
+      };
 
       await Effect.runPromise(coord.tap({ testID: "moving-btn" }, { timeout: 3000 }));
       expect(preTapEvalCount).toBe(0);
@@ -207,7 +215,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
 
     try {
       await Effect.runPromise(hotDriver.beginFlow!("f1"));
-      const sid1 = (hotDriver.getRawPage!() as { sessionId?: string }).sessionId;
+      const sid1 = getRawSessionId(hotDriver.getRawPage?.());
       await Effect.runPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
       const firstVal = await Effect.runPromise(
         hotDriver.evaluate<string>("document.querySelector('[data-testid=val]').textContent"),
@@ -215,7 +223,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
       expect(firstVal).toBe("clean");
 
       await Effect.runPromise(hotDriver.beginFlow!("f2"));
-      const sid2 = (hotDriver.getRawPage!() as { sessionId?: string }).sessionId;
+      const sid2 = getRawSessionId(hotDriver.getRawPage?.());
       expect(sid2).toBe(sid1); // hot-cache reuses the warm context
       await Effect.runPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
       const secondVal = await Effect.runPromise(
@@ -239,9 +247,9 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
 
     try {
       await Effect.runPromise(freshDriver.beginFlow!("f1"));
-      const sid1 = (freshDriver.getRawPage!() as { sessionId?: string }).sessionId;
+      const sid1 = getRawSessionId(freshDriver.getRawPage?.());
       await Effect.runPromise(freshDriver.beginFlow!("f2"));
-      const sid2 = (freshDriver.getRawPage!() as { sessionId?: string }).sessionId;
+      const sid2 = getRawSessionId(freshDriver.getRawPage?.());
       expect(sid2).not.toBe(sid1);
     } finally {
       await Effect.runPromise(freshDriver.killApp(""));

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import http from "node:http";
 import { Effect } from "effect";
+import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import { makeLightweightCdpDriver, type RawDriverService } from "../index.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
 
@@ -26,7 +27,9 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
       res.end(`<!doctype html><title>${req.url}</title><h1>${req.url}</h1>`);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+    base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
     const upstreamUrl = browser.browserWsUrl;
 
@@ -51,38 +54,40 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
           });
           upstream.addEventListener("message", (e) => {
             const text = String(e.data);
-            const msg = JSON.parse(text) as { id?: number; result?: { sessionId?: string } };
-            const target = msg.id !== undefined ? attachRequests.get(msg.id) : undefined;
-            if (target && msg.result?.sessionId) targetBySession.set(msg.result.sessionId, target);
+            const rawMsg: unknown = JSON.parse(text);
+            const msg = isRecord(rawMsg) ? rawMsg : undefined;
+            const id = asOptNumber(msg?.["id"]);
+            const result = isRecord(msg?.["result"]) ? msg["result"] : undefined;
+            const sessionId = asOptString(result?.["sessionId"]);
+            const target = id !== undefined ? attachRequests.get(id) : undefined;
+            if (target && sessionId) targetBySession.set(sessionId, target);
             ws.send(text);
           });
           upstream.addEventListener("close", () => ws.close());
         },
         message(ws, raw) {
           const text = String(raw);
-          const msg = JSON.parse(text) as {
-            id: number;
-            method?: string;
-            params?: { url?: string; targetId?: string };
-            sessionId?: string;
-          };
-          if (msg.method === "Target.attachToTarget" && msg.params?.targetId) {
-            attachRequests.set(msg.id, msg.params.targetId);
+          const rawMsg: unknown = JSON.parse(text);
+          const msg = isRecord(rawMsg) ? rawMsg : undefined;
+          const id = asOptNumber(msg?.["id"]);
+          const method = asOptString(msg?.["method"]);
+          const params = isRecord(msg?.["params"]) ? msg["params"] : undefined;
+          const sessionId = asOptString(msg?.["sessionId"]);
+          const targetId = asOptString(params?.["targetId"]);
+          const url = asOptString(params?.["url"]);
+          if (method === "Target.attachToTarget" && id !== undefined && targetId) {
+            attachRequests.set(id, targetId);
           }
           // What collie's CDP log showed on the shell: our navigation starts, then the page's own
           // in-flight navigation commits (another loaderId), and Page.navigate gets no reply.
-          if (
-            msg.method === "Page.navigate" &&
-            msg.params?.url?.includes("/super") &&
-            superseded === 0
-          ) {
+          if (method === "Page.navigate" && url?.includes("/super") && superseded === 0) {
             superseded++;
-            const frameId = targetBySession.get(msg.sessionId ?? "") ?? "unknown";
-            const event = (method: string, params: unknown) =>
-              ws.send(JSON.stringify({ method, params, sessionId: msg.sessionId }));
+            const frameId = targetBySession.get(sessionId ?? "") ?? "unknown";
+            const event = (evMethod: string, evParams: unknown) =>
+              ws.send(JSON.stringify({ method: evMethod, params: evParams, sessionId }));
             event("Page.frameStartedNavigating", {
               frameId,
-              url: msg.params.url,
+              url,
               loaderId: "OURS",
               navigationType: "differentDocument",
             });
@@ -97,11 +102,7 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
             });
             return;
           }
-          if (
-            msg.method === "Page.navigate" &&
-            msg.params?.url?.includes("/stall") &&
-            dropped === 0
-          ) {
+          if (method === "Page.navigate" && url?.includes("/stall") && dropped === 0) {
             dropped++;
             return;
           }
@@ -154,7 +155,11 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
     });
     await new Promise<void>((r) => slow.listen(0, "127.0.0.1", () => r()));
     try {
-      const port = (slow.address() as { port: number }).port;
+      const slowAddr = slow.address();
+      if (!slowAddr || typeof slowAddr === "string") {
+        throw new Error("Slow server failed to bind a TCP port");
+      }
+      const port = slowAddr.port;
       await Effect.runPromise(driver!.openLink(`http://127.0.0.1:${port}/slow`));
       bunExpect(hits.get("slow/slow")).toBe(1);
     } finally {

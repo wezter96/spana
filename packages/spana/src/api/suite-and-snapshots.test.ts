@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { step, suite, withActiveStepRecorder } from "./suite.js";
 import { assertDataSnapshot, matchDataSnapshot } from "./snapshots.js";
+import { Effect } from "effect";
+import { createPromiseApp } from "./app.js";
+import { createPromiseExpect } from "./expect.js";
+import type { FlowContext } from "./flow.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 
 describe("suite() grouping, nested step() & structured snapshots", () => {
@@ -38,7 +44,48 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
     expect(flows[0]?.config.tags).toEqual(["auth", "smoke"]);
     expect(flows[1]?.config.tags).toEqual(["auth", "mfa"]);
 
-    const stubCtx = {} as never;
+    const stubDriver: RawDriverService = {
+      dumpHierarchy: () => Effect.succeed("{}"),
+      tapAtCoordinate: () => Effect.void,
+      doubleTapAtCoordinate: () => Effect.void,
+      longPressAtCoordinate: () => Effect.void,
+      swipe: () => Effect.void,
+      inputText: () => Effect.void,
+      pressKey: () => Effect.void,
+      hideKeyboard: () => Effect.void,
+      takeScreenshot: () => Effect.succeed(new Uint8Array()),
+      getDeviceInfo: () =>
+        Effect.succeed({
+          platform: "web",
+          deviceId: "stub",
+          name: "stub",
+          isEmulator: false,
+          screenWidth: 100,
+          screenHeight: 100,
+          driverType: "playwright",
+        }),
+      launchApp: () => Effect.void,
+      stopApp: () => Effect.void,
+      killApp: () => Effect.void,
+      clearAppState: () => Effect.void,
+      openLink: () => Effect.void,
+      back: () => Effect.void,
+      evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
+    };
+    const stubCoordConfig = {
+      parse: () => ({ bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [] }),
+    };
+    const stubCtx: FlowContext = {
+      app: createPromiseApp(stubDriver, "stub", stubCoordConfig, undefined, { platform: "web" }),
+      expect: createPromiseExpect(stubDriver, stubCoordConfig),
+      platform: "web",
+      sessions: { open: () => Promise.reject(new Error("unused")) },
+      workerIndex: 0,
+      parallelIndex: 0,
+      skip: () => {
+        throw new Error("skip");
+      },
+    };
     for (const f of flows) {
       await f.fn(stubCtx);
     }

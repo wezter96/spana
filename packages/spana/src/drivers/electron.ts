@@ -1,12 +1,5 @@
 import { Effect } from "effect";
-import type {
-  _electron,
-  chromium,
-  Browser,
-  BrowserContext,
-  ElectronApplication,
-  Page,
-} from "playwright-core";
+import type { _electron, Browser, ElectronApplication, Page } from "playwright-core";
 import { DriverError, formatError } from "../errors.js";
 import type { DomChannel } from "../channels/dom-channel.js";
 import type {
@@ -18,6 +11,50 @@ import type {
   RawDriverService,
   RawHierarchy,
 } from "./raw-driver.js";
+
+export interface ElectronContextLike {
+  pages?: () => ElectronPageLike[];
+  newPage?: () => Promise<ElectronPageLike>;
+  clearCookies: () => Promise<void>;
+  route?: (
+    url: BrowserRouteMatcher,
+    handler: (route: {
+      fulfill: (opts: {
+        status?: number;
+        headers?: Record<string, string>;
+        contentType?: string;
+        json?: unknown;
+        body?: string;
+      }) => Promise<void>;
+      abort: () => Promise<void>;
+    }) => Promise<void>,
+  ) => Promise<unknown>;
+  unroute?: (url: BrowserRouteMatcher) => Promise<void>;
+}
+
+export interface ElectronPageLike {
+  on: Page["on"];
+  viewportSize: () => { width: number; height: number } | null;
+  evaluate: Page["evaluate"];
+  mouse: Pick<Page["mouse"], "click" | "dblclick" | "move" | "down" | "up" | "wheel">;
+  keyboard: Pick<Page["keyboard"], "insertText" | "press">;
+  screenshot: () => Promise<Buffer>;
+  goto: (url: string) => Promise<unknown>;
+  reload: () => Promise<unknown>;
+  goBack: () => Promise<unknown>;
+}
+
+export interface ElectronAppLike {
+  firstWindow: () => Promise<ElectronPageLike>;
+  context: () => ElectronContextLike;
+  close: () => Promise<void>;
+}
+
+export interface ElectronCdpBrowserLike {
+  contexts: () => ElectronContextLike[];
+  newContext?: () => Promise<ElectronContextLike>;
+  close: () => Promise<void>;
+}
 
 export interface ElectronDriverOptions {
   /** Path to Electron main entry file or app directory (passed to `_electron.launch`) */
@@ -37,8 +74,10 @@ export interface ElectronDriverOptions {
   /** Optional spana-bridge DOM channel */
   domChannel?: DomChannel;
   /** Injectable launchers for unit testing */
-  launchElectron?: typeof _electron.launch;
-  connectOverCDP?: typeof chromium.connectOverCDP;
+  launchElectron?: (
+    options?: Parameters<typeof _electron.launch>[0],
+  ) => Promise<ElectronAppLike | ElectronApplication>;
+  connectOverCDP?: (endpointURL: string) => Promise<ElectronCdpBrowserLike | Browser>;
 }
 
 const DOM_HIERARCHY_WALK_SCRIPT = `
@@ -104,16 +143,16 @@ export function makeElectronDriver(
   options: ElectronDriverOptions,
 ): Effect.Effect<RawDriverService, DriverError> {
   return Effect.gen(function* () {
-    let electronApp: ElectronApplication | undefined;
-    let cdpBrowser: Browser | undefined;
-    let context: BrowserContext | undefined;
-    let page!: Page;
+    let electronApp: ElectronAppLike | undefined;
+    let cdpBrowser: ElectronCdpBrowserLike | undefined;
+    let context: ElectronContextLike | undefined;
+    let page!: ElectronPageLike;
 
     const consoleLogs: BrowserConsoleLog[] = [];
     const jsErrors: BrowserJSError[] = [];
     const appliedRoutes: Array<{ matcher: BrowserRouteMatcher }> = [];
 
-    const attachDiagnostics = (targetPage: Page) => {
+    const attachDiagnostics = (targetPage: ElectronPageLike) => {
       targetPage.on("console", (msg) => {
         const loc = msg.location();
         consoleLogs.push({
@@ -150,11 +189,17 @@ export function makeElectronDriver(
         try: async () => {
           const contexts = cdpBrowser!.contexts();
           context = contexts[0];
-          const pages = context?.pages() ?? [];
+          const pages = context?.pages?.() ?? [];
           const existing = pages[0];
           if (existing) return existing;
-          if (context) return await context.newPage();
+          if (context?.newPage) return await context.newPage();
+          if (!cdpBrowser!.newContext) {
+            throw new Error("Electron CDP browser has no pages and does not support newContext()");
+          }
           context = await cdpBrowser!.newContext();
+          if (!context.newPage) {
+            throw new Error("Electron CDP context does not support newPage()");
+          }
           return await context.newPage();
         },
         catch: (e) =>
@@ -184,7 +229,13 @@ export function makeElectronDriver(
             ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
             ...(options.cwd ? { cwd: options.cwd } : {}),
             ...(options.env
-              ? { env: { ...process.env, ...options.env } as Record<string, string> }
+              ? {
+                  env: Object.fromEntries(
+                    Object.entries({ ...process.env, ...options.env }).filter(
+                      (entry): entry is [string, string] => typeof entry[1] === "string",
+                    ),
+                  ),
+                }
               : {}),
           });
         },
@@ -415,7 +466,7 @@ export function makeElectronDriver(
       mockNetwork: (matcher, response: BrowserMockResponse) =>
         Effect.tryPromise({
           try: async () => {
-            if (!context) throw new Error("No Electron BrowserContext available");
+            if (!context?.route) throw new Error("No Electron BrowserContext available");
             await context.route(matcher, async (route) => {
               await route.fulfill({
                 status: response.status ?? 200,
@@ -435,7 +486,7 @@ export function makeElectronDriver(
       blockNetwork: (matcher) =>
         Effect.tryPromise({
           try: async () => {
-            if (!context) throw new Error("No Electron BrowserContext available");
+            if (!context?.route) throw new Error("No Electron BrowserContext available");
             await context.route(matcher, async (route) => {
               await route.abort();
             });
@@ -448,7 +499,7 @@ export function makeElectronDriver(
       clearNetworkMocks: () =>
         Effect.tryPromise({
           try: async () => {
-            if (!context) return;
+            if (!context?.unroute) return;
             for (const entry of appliedRoutes) {
               await context.unroute(entry.matcher).catch(() => {});
             }

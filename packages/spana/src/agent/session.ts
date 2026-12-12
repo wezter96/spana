@@ -302,7 +302,7 @@ export class Session {
   }
 
   async evaluate<T = unknown>(fn: ((...args: any[]) => T) | string, ...args: any[]): Promise<T> {
-    return Effect.runPromise(this.driver.evaluate<T>(fn as any, ...args));
+    return Effect.runPromise(this.driver.evaluate<T>(fn, ...args));
   }
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {
@@ -509,7 +509,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
           return {
             serial: found.id,
             state: "device" as const,
-            type: found.type as "emulator" | "device",
+            type: found.type === "emulator" ? ("emulator" as const) : ("device" as const),
           };
         })()
       : firstAndroidDevice();
@@ -541,7 +541,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
         ? {
             udid: target.id,
             name: target.name,
-            state: target.state as "Booted" | "Shutdown",
+            state: target.state === "Booted" ? ("Booted" as const) : ("Shutdown" as const),
             runtime: "",
             isAvailable: true,
           }

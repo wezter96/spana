@@ -3,6 +3,21 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import type { ExtendedSelector } from "../schemas/selector.js";
 import type { PromiseApp } from "../api/app.js";
+import { asOptString, isRecord } from "./type-guards.js";
+
+function isReplayCacheEntry(value: unknown): value is ReplayCacheEntry {
+  return (
+    isRecord(value) &&
+    value["schemaVersion"] === 1 &&
+    Array.isArray(value["actions"]) &&
+    asOptString(value["key"]) !== undefined &&
+    asOptString(value["goal"]) !== undefined &&
+    asOptString(value["flowName"]) !== undefined &&
+    asOptString(value["platform"]) !== undefined &&
+    asOptString(value["recordedAt"]) !== undefined &&
+    asOptString(value["verifiedBy"]) !== undefined
+  );
+}
 
 /** A deterministic action recorded from an `agent.act(goal)` execution. */
 export type RecordedAction =
@@ -91,9 +106,8 @@ export class ReplayCacheStore {
     if (!existsSync(p)) return null;
     try {
       const raw = readFileSync(p, "utf-8");
-      const parsed = JSON.parse(raw) as ReplayCacheEntry;
-      if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.actions)) return null;
-      return parsed;
+      const parsed: unknown = JSON.parse(raw);
+      return isReplayCacheEntry(parsed) ? parsed : null;
     } catch {
       return null;
     }

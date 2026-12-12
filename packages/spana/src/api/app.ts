@@ -811,12 +811,14 @@ function wrapRawPageWithStepRecording<PageType>(
   recorder?: StepRecorder,
 ): PageType {
   if (!recorder || !rawPage || typeof rawPage !== "object") return rawPage;
-  const candidate = rawPage as Record<string, unknown>;
   // Only proxy Playwright-like Page objects (leave direct CDP descriptor objects untouched)
-  if (typeof candidate["goto"] !== "function" || typeof candidate["click"] !== "function") {
+  if (
+    typeof Reflect.get(rawPage, "goto") !== "function" ||
+    typeof Reflect.get(rawPage, "click") !== "function"
+  ) {
     return rawPage;
   }
-  return new Proxy(candidate, {
+  return new Proxy(rawPage, {
     get(target, prop, receiver) {
       if (prop === "then") return undefined;
       const value = Reflect.get(target, prop, receiver);
@@ -837,7 +839,7 @@ function wrapRawPageWithStepRecording<PageType>(
       }
       return value.bind(target);
     },
-  }) as unknown as PageType;
+  });
 }
 
 /** Steps that change the app when they run: retrying one inside `toPass` can apply it twice. */
@@ -952,7 +954,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     const hasExplicitCookie = Object.keys(baseHeaders).some((k) => k.toLowerCase() === "cookie");
 
     let currentMethod = method.toUpperCase();
-    let requestBody: string | FormData | Blob | Uint8Array | undefined;
+    let requestBody: RequestInit["body"];
     if (init?.multipart) {
       const form = new FormData();
       for (const [fieldName, fieldVal] of Object.entries(init.multipart)) {
@@ -981,10 +983,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
       if (
         typeof init.body === "string" ||
         init.body instanceof FormData ||
-        init.body instanceof Blob ||
-        init.body instanceof Uint8Array
+        init.body instanceof Blob
       ) {
         requestBody = init.body;
+      } else if (init.body instanceof Uint8Array) {
+        requestBody = new Uint8Array(init.body);
       } else {
         requestBody = JSON.stringify(init.body);
         if (!Object.keys(baseHeaders).some((k) => k.toLowerCase() === "content-type")) {
@@ -1009,7 +1012,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         method: currentMethod,
         headers: hopHeaders,
         redirect: "manual",
-        ...(requestBody !== undefined ? { body: requestBody as never } : {}),
+        ...(requestBody !== undefined ? { body: requestBody } : {}),
         ...(init?.signal ? { signal: init.signal } : {}),
       });
 
@@ -1079,7 +1082,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
       headers: res.headers,
       data: data as Res,
       text: async () => rawText,
-      json: async <U = Res>() => JSON.parse(rawText) as U,
+      json: async <U = Res>() => {
+        const parsed: unknown = JSON.parse(rawText);
+        return parsed as U;
+      },
     };
   };
 
@@ -1512,7 +1518,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       opts?: { button?: "left" | "right" | "middle" },
     ) =>
       runStep(typeof x === "number" ? `mouse.down(${x},${y})` : "mouse.down()", () =>
-        run(optionalMethod("mouse.down", driver.mouseDown)(x as any, y as any, opts)),
+        run(optionalMethod("mouse.down", driver.mouseDown)(x, y, opts)),
       ),
     up: (
       x?: number | { button?: "left" | "right" | "middle" },
@@ -1520,7 +1526,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       opts?: { button?: "left" | "right" | "middle" },
     ) =>
       runStep(typeof x === "number" ? `mouse.up(${x},${y})` : "mouse.up()", () =>
-        run(optionalMethod("mouse.up", driver.mouseUp)(x as any, y as any, opts)),
+        run(optionalMethod("mouse.up", driver.mouseUp)(x, y, opts)),
       ),
     click: (x, y) => runStep(`mouse.click(${x},${y})`, () => run(coord.tapXY(x, y))),
     wheel: (deltaX, deltaY, opts) =>
@@ -1551,6 +1557,41 @@ export function createPromiseApp<T extends string = string, R extends string = s
     options.flowContext,
     options.visualRegression,
   );
+
+  const openResolvedLink = (url: string): Promise<void> =>
+    runStep(
+      "openLink",
+      () => {
+        let resolved = url;
+        if (
+          options.flowBaseUrl &&
+          !resolved.startsWith("http://") &&
+          !resolved.startsWith("https://") &&
+          resolved !== "about:blank" &&
+          !resolved.startsWith("data:") &&
+          !resolved.startsWith("file:")
+        ) {
+          try {
+            resolved = new URL(resolved, options.flowBaseUrl).toString();
+          } catch {
+            resolved = `${options.flowBaseUrl.replace(/\/$/, "")}/${resolved.replace(/^\//, "")}`;
+          }
+        }
+        return run(driver.openLink(resolved));
+      },
+      {
+        selector: { url },
+        captureScreenshot: true,
+      },
+    );
+
+  const evalDriver = async <V>(
+    script: ((...args: any[]) => unknown) | string,
+    ...args: unknown[]
+  ): Promise<V> => {
+    const res = await run(driver.evaluate(script, ...args));
+    return res as V;
+  };
 
   const appObj: PromiseApp<T, R> = {
     setGeolocation: (point) => runDeviceStep("setGeolocation", driver.setGeolocation, point),
@@ -1817,32 +1858,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
           driver.dismissSystemAlert ? run(driver.dismissSystemAlert()) : Promise.resolve(false),
         { captureScreenshot: true },
       ),
-    openLink: (url) =>
-      runStep(
-        "openLink",
-        () => {
-          let resolved = url as string;
-          if (
-            options.flowBaseUrl &&
-            !resolved.startsWith("http://") &&
-            !resolved.startsWith("https://") &&
-            resolved !== "about:blank" &&
-            !resolved.startsWith("data:") &&
-            !resolved.startsWith("file:")
-          ) {
-            try {
-              resolved = new URL(resolved, options.flowBaseUrl).toString();
-            } catch {
-              resolved = `${options.flowBaseUrl.replace(/\/$/, "")}/${resolved.replace(/^\//, "")}`;
-            }
-          }
-          return run(driver.openLink(resolved as R));
-        },
-        {
-          selector: { url },
-          captureScreenshot: true,
-        },
-      ),
+    openLink: (url) => openResolvedLink(url),
     lastNavigationStatus: () => driver.getLastNavigationStatus?.() ?? null,
     openStory: (storyId, opts) =>
       runStep(
@@ -1925,12 +1941,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
         `waitForResponse(${typeof matcher === "function" ? "<predicate>" : describeMatcher(matcher)})`,
         () => run(optionalMethod("waitForResponse", driver.waitForResponse)(matcher, opts)),
       ),
-    waitForFunction: (<Result = unknown>(
+    waitForFunction: <Result = unknown>(
       fn: ((...args: any[]) => Result | Promise<Result>) | string,
       arg?: unknown,
       opts?: { timeout?: number; pollInterval?: number },
     ): Promise<Awaited<Result>> =>
-      runStep(`waitForFunction`, async () => {
+      runStep(`waitForFunction`, async (): Promise<Awaited<Result>> => {
         const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5000;
         const pollInterval = opts?.pollInterval ?? 100;
         const deadline = Date.now() + timeout;
@@ -1939,8 +1955,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
           try {
             const val =
               arg === undefined
-                ? await run(driver.evaluate(fn as any))
-                : await run(driver.evaluate(fn as any, arg));
+                ? await evalDriver<Awaited<Result>>(fn)
+                : await evalDriver<Awaited<Result>>(fn, arg);
             if (val) return val;
             lastTransientErr = undefined;
           } catch (err) {
@@ -1960,7 +1976,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         throw new DriverError({
           message: `waitForFunction() timed out after ${timeout}ms${detail}`,
         });
-      }) as Promise<Awaited<Result>>) as PromiseApp<T, R>["waitForFunction"],
+      }),
     waitForPopup: (triggerFn, opts) =>
       runStep("waitForPopup", () =>
         run(optionalMethod("waitForPopup", driver.waitForPopup)(triggerFn, opts)),
@@ -2007,10 +2023,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
         },
         { selector },
       ),
-    evaluate: ((fn: ((...args: any[]) => any) | string, ...args: any[]) =>
-      runStep(formatEvaluateCommand(fn), () =>
-        run(driver.evaluate(fn as any, ...args)),
-      )) as PromiseApp<T, R>["evaluate"],
+    evaluate: <Result = unknown>(
+      fn: ((...args: any[]) => Result | Promise<Result>) | string,
+      ...args: unknown[]
+    ): Promise<Awaited<Result>> =>
+      runStep(formatEvaluateCommand(fn), () => evalDriver<Awaited<Result>>(fn, ...args)),
     route: (matcher, handler) =>
       runStep(
         "route",
@@ -2093,7 +2110,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         // can be written or cleared without the app reading it first (2.42).
         const openBlank = async (origin: string, fallback: string) => {
           const blank = `${origin}/__spana_snapshot__`;
-          if (!driver.mockNetwork || !driver.unroute) return appObj.openLink(fallback as R);
+          if (!driver.mockNetwork || !driver.unroute) return openResolvedLink(fallback);
           await run(
             driver.mockNetwork(blank, {
               status: 200,
@@ -2102,7 +2119,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             }),
           );
           try {
-            await appObj.openLink(blank as R);
+            await openResolvedLink(blank);
           } finally {
             await run(driver.unroute(blank));
           }
@@ -2148,7 +2165,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         // open the page setup ended on once, so the app boots with its state.
         await openBlank(saved.origin, saved.href);
         await run(driver.evaluate(buildRestoreStateScript(saved)));
-        await appObj.openLink(saved.href as R);
+        await openResolvedLink(saved.href);
         if (opts?.validate) {
           try {
             await opts.validate();
@@ -2356,11 +2373,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
                 return ch.evaluateInFrame<Res>(frameSelector, fn, ...args);
               }
               const expr = buildDomFrameEvaluateScript(frameSelector, fn, args);
-              const res = await appObj.evaluate<{ __spanaFrameEvalOk?: boolean; value?: Res }>(
-                expr,
-              );
+              const res = await appObj.evaluate<
+                { __spanaFrameEvalOk: true; value: Res } | { __spanaFrameEvalOk?: false }
+              >(expr);
               if (res?.__spanaFrameEvalOk) {
-                return res.value as Res;
+                return res.value;
               }
               throw new DriverError({
                 message: `Iframe matching ${JSON.stringify(frameSelector)} not found`,
@@ -2464,16 +2481,25 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
     getText: (selector, opts) =>
       runStep("getText", () => run(coord.getText(selector, opts)), { selector }),
-    $eval: (selector, fn, arg, opts) =>
+    $eval: <Result = unknown, Arg = unknown>(
+      selector: Selector<T>,
+      fn: (element: any, arg: Arg) => Result | Promise<Result>,
+      arg?: Arg,
+      opts?: { timeout?: number },
+    ) =>
       runStep(
         "$eval",
-        async () => {
+        async (): Promise<Awaited<Result>> => {
           const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
           const deadline = Date.now() + timeout;
           const script = buildDomEvalOnSelectorScript(selector, String(fn), arg, false);
           for (;;) {
-            const res = await run(driver.evaluate<{ missing?: boolean; value?: unknown }>(script));
-            if (res && !res.missing) return res.value as never;
+            const res = await run(
+              driver.evaluate<{ missing: false; value: Awaited<Result> } | { missing: true }>(
+                script,
+              ),
+            );
+            if (res && !res.missing) return res.value;
             if (Date.now() >= deadline) {
               throw new ElementNotFoundError({
                 message: `$eval(): no element matches ${formatSelector(selector)} after ${timeout}ms`,
@@ -2486,16 +2512,20 @@ export function createPromiseApp<T extends string = string, R extends string = s
         },
         { selector },
       ),
-    $$eval: (selector, fn, arg) =>
+    $$eval: <Result = unknown, Arg = unknown>(
+      selector: Selector<T>,
+      fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+      arg?: Arg,
+    ) =>
       runStep(
         "$$eval",
-        async () => {
+        async (): Promise<Awaited<Result>> => {
           const res = await run(
-            driver.evaluate<{ value?: unknown }>(
-              buildDomEvalOnSelectorScript(selector as Selector, String(fn), arg, true),
+            driver.evaluate<{ value: Awaited<Result> }>(
+              buildDomEvalOnSelectorScript(selector, String(fn), arg, true),
             ),
           );
-          return res?.value as never;
+          return res.value;
         },
         { selector },
       ),

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Result } from "effect";
+import { isRecord } from "../core/type-guards.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
-import { ElementNotFoundError, WaitTimeoutError } from "../errors.js";
+import { DriverError, ElementNotFoundError, WaitTimeoutError } from "../errors.js";
 import { waitForElement, waitForNotVisible } from "./auto-wait.js";
 import { createHierarchyCache } from "./hierarchy-cache.js";
 
@@ -51,7 +52,7 @@ function createDriver(hierarchies: Element[]) {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
   };
 
   return {
@@ -60,7 +61,23 @@ function createDriver(hierarchies: Element[]) {
   };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+function isElement(value: unknown): value is Element {
+  if (!isRecord(value)) return false;
+  const bounds = value["bounds"];
+  return (
+    isRecord(bounds) &&
+    typeof bounds["x"] === "number" &&
+    typeof bounds["y"] === "number" &&
+    typeof bounds["width"] === "number" &&
+    typeof bounds["height"] === "number"
+  );
+}
+
+const parse = (raw: string): Element => {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isElement(parsed)) throw new Error("Invalid element JSON");
+  return parsed;
+};
 
 function unwrapFailure<A, E>(result: Result.Result<A, E>): E {
   expect(Result.isFailure(result)).toBe(true);
@@ -407,7 +424,9 @@ describe("hierarchy cache integration", () => {
         isConnected: () => true,
         connect: async () => {},
         disconnect: async () => {},
-        evaluate: async () => undefined as any,
+        evaluate: async () => {
+          throw new Error("not implemented");
+        },
         query: async () => (mounted ? [match] : []),
         waitForSelector: async () => {
           waitForSelectorCalls += 1;
@@ -443,7 +462,9 @@ describe("hierarchy cache integration", () => {
         isConnected: () => true,
         connect: async () => {},
         disconnect: async () => {},
-        evaluate: async () => undefined as any,
+        evaluate: async () => {
+          throw new Error("not implemented");
+        },
         query: async () => [],
         waitForSelector: async () => {
           waitForSelectorCalls += 1;

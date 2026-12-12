@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { DriverError } from "../errors.js";
 import type { FlowDefinition } from "../api/flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
@@ -33,7 +34,7 @@ function createDriver(label: string): RawDriverService {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
   };
 }
 

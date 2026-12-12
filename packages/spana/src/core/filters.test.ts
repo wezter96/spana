@@ -188,15 +188,18 @@ describe("CI Filters API (--changed-since)", () => {
   test("createOllamaDecisionJudge batches all flows in 1 call and fails open on missing keys", async () => {
     const judge = createOllamaDecisionJudge({
       model: "qwen2.5:1.5b",
-      fetchFn: (async () =>
-        new Response(
-          JSON.stringify({
-            response: JSON.stringify({ "0": 0.92, "1": 0.04 }),
-            prompt_eval_count: 350,
-            eval_count: 25,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        )) as unknown as typeof fetch,
+      fetchFn: Object.assign(
+        async () =>
+          new Response(
+            JSON.stringify({
+              response: JSON.stringify({ "0": 0.92, "1": 0.04 }),
+              prompt_eval_count: 350,
+              eval_count: 25,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        { preconnect: fetch.preconnect },
+      ),
     });
 
     const filter = decisionFilter({ alwaysRunTags: ["smoke"], batchJudge: judge });
@@ -232,39 +235,42 @@ describe("CI Filters API (--changed-since)", () => {
       provider: "openai",
       model: "typesafe-ai/jev",
       baseUrl: "http://127.0.0.1:8000",
-      fetchFn: (async (_url: string | URL, init?: RequestInit) => {
-        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
-        const prompt = String(body.messages?.[0]?.content ?? "");
-        promptsSeen.push(prompt);
-        const isCheckout = prompt.includes("Flow name: checkout");
-        return new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: { content: isCheckout ? "YES" : "NO" },
-                logprobs: {
-                  content: [
-                    {
-                      token: isCheckout ? "YES" : "NO",
-                      top_logprobs: isCheckout
-                        ? [
-                            { token: "YES", logprob: Math.log(0.94) },
-                            { token: "NO", logprob: Math.log(0.06) },
-                          ]
-                        : [
-                            { token: "NO", logprob: Math.log(0.96) },
-                            { token: "YES", logprob: Math.log(0.04) },
-                          ],
-                    },
-                  ],
+      fetchFn: Object.assign(
+        async (_url: string | URL | Request, init?: RequestInit) => {
+          const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
+          const prompt = String(body.messages?.[0]?.content ?? "");
+          promptsSeen.push(prompt);
+          const isCheckout = prompt.includes("Flow name: checkout");
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: { content: isCheckout ? "YES" : "NO" },
+                  logprobs: {
+                    content: [
+                      {
+                        token: isCheckout ? "YES" : "NO",
+                        top_logprobs: isCheckout
+                          ? [
+                              { token: "YES", logprob: Math.log(0.94) },
+                              { token: "NO", logprob: Math.log(0.06) },
+                            ]
+                          : [
+                              { token: "NO", logprob: Math.log(0.96) },
+                              { token: "YES", logprob: Math.log(0.04) },
+                            ],
+                      },
+                    ],
+                  },
                 },
-              },
-            ],
-            usage: { prompt_tokens: 119, completion_tokens: 1 },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }) as unknown as typeof fetch,
+              ],
+              usage: { prompt_tokens: 119, completion_tokens: 1 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        },
+        { preconnect: fetch.preconnect },
+      ),
     });
 
     const filter = decisionFilter({ alwaysRunTags: ["smoke"], judge });

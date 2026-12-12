@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
+import { isRecord } from "../core/type-guards.js";
 
 const hasPlutil = (() => {
   if (process.platform !== "darwin") return false;
@@ -70,21 +71,26 @@ describe("bplist00 zero-dependency decoder", () => {
       const bin = sampleBinaryPlist!;
       expect(isBinaryPlist(bin)).toBe(true);
 
-      const decoded = parseBinaryPlist(bin) as Record<string, any>;
-      expect(decoded.__selector).toBe("_rpc_applicationSentData:");
-      expect(decoded.__argument.WIRApplicationIdentifierKey).toBe("PID:4219");
-      expect(Buffer.isBuffer(decoded.__argument.WIRMessageDataKey)).toBe(true);
-      expect(JSON.parse(decoded.__argument.WIRMessageDataKey.toString("utf-8"))).toEqual({
+      const decoded = parseBinaryPlist(bin);
+      if (!isRecord(decoded)) throw new Error("Expected plist dict");
+      expect(decoded["__selector"]).toBe("_rpc_applicationSentData:");
+      const arg = decoded["__argument"];
+      if (!isRecord(arg)) throw new Error("Expected __argument dict");
+      expect(arg["WIRApplicationIdentifierKey"]).toBe("PID:4219");
+      const msgData = arg["WIRMessageDataKey"];
+      expect(Buffer.isBuffer(msgData)).toBe(true);
+      if (!Buffer.isBuffer(msgData)) throw new Error("Expected Buffer");
+      expect(JSON.parse(msgData.toString("utf-8"))).toEqual({
         id: 1,
         result: { value: "ok" },
       });
-      expect(decoded.__argument.Count).toBe(42);
-      expect(decoded.__argument.Negative).toBe(-17);
-      expect(decoded.__argument.Ratio).toBeCloseTo(3.5);
-      expect(decoded.__argument.Active).toBe(true);
-      expect(decoded.__argument.Proxy).toBe(false);
-      expect(decoded.__argument.Unicode).toBe("Hej världen 🚀");
-      expect(decoded.__argument.Items).toEqual(["a", 2]);
+      expect(arg["Count"]).toBe(42);
+      expect(arg["Negative"]).toBe(-17);
+      expect(typeof arg["Ratio"] === "number" ? arg["Ratio"] : Number.NaN).toBeCloseTo(3.5);
+      expect(arg["Active"]).toBe(true);
+      expect(arg["Proxy"]).toBe(false);
+      expect(arg["Unicode"]).toBe("Hej världen 🚀");
+      expect(arg["Items"]).toEqual(["a", 2]);
     },
   );
 });

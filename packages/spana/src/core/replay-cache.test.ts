@@ -24,17 +24,61 @@ function makeTempStore(): ReplayCacheStore {
   return new ReplayCacheStore(dir);
 }
 
+import { Effect } from "effect";
+import { createPromiseApp, type PromiseApp } from "../api/app.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
+
+function makeFakePromiseApp(overrides: Partial<PromiseApp>): PromiseApp {
+  const stubDriver: RawDriverService = {
+    dumpHierarchy: () => Effect.succeed("{}"),
+    tapAtCoordinate: () => Effect.void,
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: () => Effect.void,
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array()),
+    getDeviceInfo: () =>
+      Effect.succeed({
+        platform: "web",
+        deviceId: "stub",
+        name: "stub",
+        isEmulator: false,
+        screenWidth: 100,
+        screenHeight: 100,
+        driverType: "playwright",
+      }),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: () => Effect.void,
+    back: () => Effect.void,
+    evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
+  };
+  const base = createPromiseApp(
+    stubDriver,
+    "stub",
+    { parse: () => ({ bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [] }) },
+    undefined,
+    { platform: "web" },
+  );
+  return { ...base, ...overrides };
+}
+
 describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
   test("saves recording only after markVerified(), then replays with zero executor calls", async () => {
     const store = makeTempStore();
     const tapped: unknown[] = [];
     let executorCalls = 0;
 
-    const fakeApp = {
-      tap: async (sel: unknown) => {
+    const fakeApp = makeFakePromiseApp({
+      tap: async (sel) => {
         tapped.push(sel);
       },
-    } as any;
+    });
 
     const executor: AgentActExecutor = {
       async act({ app }) {
@@ -92,11 +136,18 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
       verifiedBy: "toBeVisible",
     });
 
-    const failingOldBtnApp = {
-      tap: async (sel: any) => {
-        if (sel.testID === "old-pay-btn") throw new Error("Element not found: old-pay-btn");
+    const failingOldBtnApp = makeFakePromiseApp({
+      tap: async (sel) => {
+        if (
+          typeof sel === "object" &&
+          sel !== null &&
+          "testID" in sel &&
+          sel.testID === "old-pay-btn"
+        ) {
+          throw new Error("Element not found: old-pay-btn");
+        }
       },
-    } as any;
+    });
 
     // Strict mode throws without invoking any LLM
     const strictRun = new ReplaySession({

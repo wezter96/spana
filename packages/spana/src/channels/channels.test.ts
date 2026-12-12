@@ -110,18 +110,21 @@ describe("WebKit Remote Inspector channel (iOS direct WDA)", () => {
     const channel = createWebKitInspectorChannel({
       endpointUrl: "http://127.0.0.1:9221",
       bundleId: "com.acme.app",
-      fetchFn: (async () =>
-        new Response(
-          JSON.stringify([
-            {
-              id: "wk-1",
-              url: "capacitor://localhost/login",
-              appId: "com.acme.app",
-              webSocketDebuggerUrl: "ws://127.0.0.1:9221/devtools/page/1",
-            },
-          ]),
-          { status: 200 },
-        )) as unknown as typeof fetch,
+      fetchFn: Object.assign(
+        async () =>
+          new Response(
+            JSON.stringify([
+              {
+                id: "wk-1",
+                url: "capacitor://localhost/login",
+                appId: "com.acme.app",
+                webSocketDebuggerUrl: "ws://127.0.0.1:9221/devtools/page/1",
+              },
+            ]),
+            { status: 200 },
+          ),
+        { preconnect: fetch.preconnect },
+      ),
       createWebSocket: () => fakeSocket,
     });
 
@@ -197,19 +200,22 @@ describe("Android WebView CDP channel", () => {
         }
         return "";
       },
-      fetchFn: (async () =>
-        new Response(
-          JSON.stringify([
-            {
-              id: "android-wv-1",
-              type: "page",
-              title: "Acme",
-              url: "https://localhost/",
-              webSocketDebuggerUrl: "ws://127.0.0.1:9444/devtools/page/1",
-            },
-          ]),
-          { status: 200 },
-        )) as unknown as typeof fetch,
+      fetchFn: Object.assign(
+        async () =>
+          new Response(
+            JSON.stringify([
+              {
+                id: "android-wv-1",
+                type: "page",
+                title: "Acme",
+                url: "https://localhost/",
+                webSocketDebuggerUrl: "ws://127.0.0.1:9444/devtools/page/1",
+              },
+            ]),
+            { status: 200 },
+          ),
+        { preconnect: fetch.preconnect },
+      ),
       createWebSocket: () => fakeSocket,
     });
 

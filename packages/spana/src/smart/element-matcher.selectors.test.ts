@@ -72,7 +72,9 @@ describe("system UI type selectors", () => {
     expect(matchesSelector(el({ elementType: undefined }), { type: "button" })).toBe(false);
   });
   test("an unknown type matches nothing", () => {
-    expect(matchesSelector(el({ elementType: "button" }), { type: "nope" } as never)).toBe(false);
+    expect(matchesSelector(el({ elementType: "button" }), JSON.parse('{"type":"nope"}'))).toBe(
+      false,
+    );
   });
 });
 

@@ -7,6 +7,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { isRecord } from "../core/type-guards.js";
 import { DriverError, formatError } from "../errors.js";
 import { createLightweightCdpDriver } from "./cdp-browser.js";
 import type { ElectronDriverOptions } from "./electron.js";
@@ -94,10 +95,15 @@ export async function launchElectronForCdp(
     // The first BrowserWindow shows up as a "page" target shortly after start.
     const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
     for (;;) {
-      const targets = (await fetchFn(`${endpoint}/json/list`)
+      const rawTargets: unknown = await fetchFn(`${endpoint}/json/list`)
         .then((r) => r.json())
-        .catch(() => [])) as Array<{ type?: string }>;
-      if (targets.some((t) => t.type === "page")) break;
+        .catch(() => []);
+      if (
+        Array.isArray(rawTargets) &&
+        rawTargets.some((t) => isRecord(t) && t["type"] === "page")
+      ) {
+        break;
+      }
       if (child.exitCode !== null) throw new Error("Electron exited before it opened a window");
       if (Date.now() > deadline)
         throw new Error(`Electron opened no window in ${LAUNCH_TIMEOUT_MS} ms`);

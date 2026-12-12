@@ -74,8 +74,8 @@ describe("FlowTimer", () => {
       value: not,
       enumerable: true,
     });
-    const wrapped = timer.instrument(fn, "expect") as unknown as { not: unknown };
-    expect(wrapped.not).toBe(not);
+    const wrapped = timer.instrument(fn, "expect");
+    expect(Reflect.get(wrapped, "not")).toBe(not);
   });
 });
 
@@ -279,7 +279,7 @@ describe("labeled waits (0.30.1)", () => {
       )
       .then(
         () => undefined,
-        (e: unknown) => e as Error,
+        (e: unknown) => (e instanceof Error ? e : undefined),
       );
     expect(error).toBeInstanceOf(Error);
     expect(error!.message).toMatch(/waitUntil\("inner"\) timed out after 120ms/);

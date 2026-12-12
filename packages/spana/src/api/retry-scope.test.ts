@@ -4,16 +4,32 @@ import { createPromiseApp } from "./app.js";
 import { createPromiseExpect } from "./expect.js";
 import { resetRetryScopeWarnings } from "./retry-scope.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
+import type { Element } from "../schemas/element.js";
+import type { CoordinatorConfig } from "../smart/coordinator.js";
 
-const root = {
+const root: Element = {
   bounds: { x: 0, y: 0, width: 100, height: 100 },
   children: [
-    { id: "go", text: "Go", bounds: { x: 10, y: 10, width: 20, height: 20 }, visible: true },
+    {
+      id: "go",
+      text: "Go",
+      bounds: { x: 10, y: 10, width: 20, height: 20 },
+      visible: true,
+      children: [],
+    },
   ],
 };
-const driver = {
+const driver: RawDriverService = {
   dumpHierarchy: () => Effect.succeed(JSON.stringify(root)),
   tapAtCoordinate: () => Effect.void,
+  doubleTapAtCoordinate: () => Effect.void,
+  longPressAtCoordinate: () => Effect.void,
+  swipe: () => Effect.void,
+  inputText: () => Effect.void,
+  pressKey: () => Effect.void,
+  hideKeyboard: () => Effect.void,
+  takeScreenshot: () => Effect.succeed(new Uint8Array()),
   getDeviceInfo: () =>
     Effect.succeed({
       platform: "android",
@@ -24,12 +40,19 @@ const driver = {
       screenHeight: 100,
       driverType: "uiautomator2",
     }),
-} as unknown as RawDriverService;
-const config = {
-  parse: (raw: string) => JSON.parse(raw),
-  platform: "android" as const,
+  launchApp: () => Effect.void,
+  stopApp: () => Effect.void,
+  killApp: () => Effect.void,
+  clearAppState: () => Effect.void,
+  openLink: () => Effect.void,
+  back: () => Effect.void,
+  evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
+};
+const config: CoordinatorConfig = {
+  parse: () => root,
+  platform: "android",
   defaults: { timeout: 500, pollInterval: 10 },
-} as any;
+};
 
 afterEach(() => resetRetryScopeWarnings());
 

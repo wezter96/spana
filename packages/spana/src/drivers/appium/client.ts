@@ -6,14 +6,11 @@
  * WebDriver protocol with Appium extensions.
  */
 
-interface W3CResponse {
-  value: unknown;
-}
+import { asOptString, isRecord } from "../../core/type-guards.js";
 
-interface W3CErrorValue {
-  error?: string;
-  message?: string;
-  stacktrace?: string;
+function extractW3CErrorMessage(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  return asOptString(value["message"]) ?? asOptString(value["error"]);
 }
 
 export class AppiumClient {
@@ -60,26 +57,27 @@ export class AppiumClient {
     const res = await fetch(url, init);
     const text = await res.text();
 
-    let parsed: W3CResponse;
+    let rawParsed: unknown;
     try {
-      parsed = JSON.parse(text) as W3CResponse;
+      rawParsed = JSON.parse(text);
     } catch {
       throw new Error(`Appium: failed to parse response: ${text}`);
     }
+    const parsedValue = isRecord(rawParsed) ? rawParsed["value"] : undefined;
 
     if (!res.ok) {
-      const val = parsed.value as W3CErrorValue | undefined;
-      const msg = val?.message ?? val?.error ?? text;
+      const msg = extractW3CErrorMessage(parsedValue) ?? text;
       throw new Error(`Appium ${method} ${path} -> ${res.status}: ${msg}`);
     }
 
     // Surface W3C error values embedded in a 200 response
-    if (parsed.value !== null && typeof parsed.value === "object" && "error" in parsed.value) {
-      const val = parsed.value as W3CErrorValue;
-      throw new Error(`Appium error: ${val.message ?? val.error}`);
+    if (isRecord(parsedValue) && "error" in parsedValue) {
+      throw new Error(
+        `Appium error: ${extractW3CErrorMessage(parsedValue) ?? String(parsedValue["error"])}`,
+      );
     }
 
-    return parsed.value as T;
+    return parsedValue as T;
   }
 
   sessionPath(suffix: string): string {
@@ -107,29 +105,32 @@ export class AppiumClient {
     });
 
     const text = await res.text();
-    let parsed: Record<string, unknown>;
+    let rawParsed: unknown;
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
+      rawParsed = JSON.parse(text);
     } catch {
       throw new Error(`Appium: failed to parse session response: ${text}`);
     }
+    const parsed = isRecord(rawParsed) ? rawParsed : {};
 
     if (!res.ok) {
-      const val = parsed["value"] as W3CErrorValue | undefined;
-      throw new Error(`Appium: failed to create session: ${val?.message ?? text}`);
+      const val = parsed["value"];
+      const msg = isRecord(val) ? asOptString(val["message"]) : undefined;
+      throw new Error(`Appium: failed to create session: ${msg ?? text}`);
     }
 
     // W3C spec: { value: { sessionId, capabilities } }
-    const value = parsed["value"] as Record<string, unknown> | undefined;
-    const sessionId =
-      (value?.["sessionId"] as string | undefined) ?? (parsed["sessionId"] as string | undefined);
+    const rawValue = parsed["value"];
+    const value = isRecord(rawValue) ? rawValue : undefined;
+    const sessionId = asOptString(value?.["sessionId"]) ?? asOptString(parsed["sessionId"]);
 
     if (!sessionId) {
       throw new Error(`Appium: no sessionId in session response: ${text}`);
     }
 
     this.sessionId = sessionId;
-    this.sessionCaps = (value?.["capabilities"] as Record<string, unknown>) ?? {};
+    const rawCaps = value?.["capabilities"];
+    this.sessionCaps = isRecord(rawCaps) ? rawCaps : {};
     return sessionId;
   }
 

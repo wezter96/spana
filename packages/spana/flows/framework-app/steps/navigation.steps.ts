@@ -1,11 +1,26 @@
 import { Given, When, Then } from "spana-test/steps";
 import { buildFrameworkHref, navigateToHomeScreen } from "../support/navigation.js";
 
+function requireString(value: unknown, label: string): string {
+  if (typeof value !== "string") {
+    throw new TypeError(`Expected ${label} step argument to be a string, got ${typeof value}`);
+  }
+  return value;
+}
+
+function requireNumber(value: unknown, label: string): number {
+  if (typeof value !== "number") {
+    throw new TypeError(`Expected ${label} step argument to be a number, got ${typeof value}`);
+  }
+  return value;
+}
+
 // --- Navigation steps ---
 
 Given("I navigate to the home screen", navigateToHomeScreen);
 
-Given("I navigate to {string}", async ({ app, expect: expectFn, platform }, path) => {
+Given("I navigate to {string}", async ({ app, expect: expectFn, platform }, path: unknown) => {
+  const targetPath = requireString(path, "path");
   if (platform === "ios") {
     // iOS: launch app then navigate via drawer menu
     // WDA's openUrl with custom schemes (spana://) routes through Safari
@@ -13,14 +28,14 @@ Given("I navigate to {string}", async ({ app, expect: expectFn, platform }, path
     // clearState wipes residual input state between tests.
     await app.launch({ clearState: true });
     await expectFn({ accessibilityLabel: "Show navigation menu" }).toBeVisible({ timeout: 10_000 });
-    const drawerItemId = `drawer-${(path as string).replace(/^\/+/, "")}-item`;
+    const drawerItemId = `drawer-${targetPath.replace(/^\/+/, "")}-item`;
     await app.tap({ accessibilityLabel: "Show navigation menu" });
     await expectFn({ testID: drawerItemId }).toBeVisible({ timeout: 5_000 });
     await app.tap({ testID: drawerItemId });
   } else {
     await app.launch({
       clearState: platform === "android",
-      deepLink: buildFrameworkHref(platform, path as string),
+      deepLink: buildFrameworkHref(platform, targetPath),
     });
   }
 });
@@ -29,12 +44,12 @@ When("I open the navigation menu", async ({ app }) => {
   await app.tap({ accessibilityLabel: "Show navigation menu" });
 });
 
-When("I tap the {string} drawer item", async ({ app }, testID) => {
-  await app.tap({ testID: testID as string });
+When("I tap the {string} drawer item", async ({ app }, testID: unknown) => {
+  await app.tap({ testID: requireString(testID, "testID") });
 });
 
-When("I tap the {string} tab", async ({ app, platform }, label) => {
-  const tabLabel = label as string;
+When("I tap the {string} tab", async ({ app, platform }, label: unknown) => {
+  const tabLabel = requireString(label, "label");
   const androidTextMatch = platform === "android" ? /^Open (.+) tab$/i.exec(tabLabel) : null;
   if (androidTextMatch) {
     await app.tap({ text: androidTextMatch[1]! });
@@ -44,17 +59,21 @@ When("I tap the {string} tab", async ({ app, platform }, label) => {
   await app.tap({ accessibilityLabel: tabLabel });
 });
 
-When("I take a screenshot named {string}", async ({ app }, name) => {
-  await app.takeScreenshot(name as string);
+When("I take a screenshot named {string}", async ({ app }, name: unknown) => {
+  await app.takeScreenshot(requireString(name, "name"));
 });
 
 // --- Interaction steps ---
 
-When("I type {string} into the {string} field", async ({ app, expect: expectFn }, text, testID) => {
-  await expectFn({ testID: testID as string }).toBeVisible();
-  await app.tap({ testID: testID as string });
-  await app.inputText(text as string);
-});
+When(
+  "I type {string} into the {string} field",
+  async ({ app, expect: expectFn }, text: unknown, testID: unknown) => {
+    const id = requireString(testID, "testID");
+    await expectFn({ testID: id }).toBeVisible();
+    await app.tap({ testID: id });
+    await app.inputText(requireString(text, "text"));
+  },
+);
 
 When("I dismiss the keyboard", async ({ app, platform }) => {
   // iOS WDA's hideKeyboard cannot introspect RN keyboards; prefer the
@@ -66,46 +85,59 @@ When("I dismiss the keyboard", async ({ app, platform }) => {
   }
 });
 
-When("I tap the {string} element", async ({ app }, testID) => {
-  await app.tap({ testID: testID as string });
+When("I tap the {string} element", async ({ app }, testID: unknown) => {
+  await app.tap({ testID: requireString(testID, "testID") });
 });
 
-When("I double tap the {string} element", async ({ app }, testID) => {
-  await app.doubleTap({ testID: testID as string });
+When("I double tap the {string} element", async ({ app }, testID: unknown) => {
+  await app.doubleTap({ testID: requireString(testID, "testID") });
 });
 
-When("I long press the {string} element", async ({ app }, testID) => {
-  await app.longPress({ testID: testID as string });
+When("I long press the {string} element", async ({ app }, testID: unknown) => {
+  await app.longPress({ testID: requireString(testID, "testID") });
 });
 
 When("I scroll down", async ({ app }) => {
   await app.scroll("up");
 });
 
-When("I scroll until I see the element {string}", async ({ app }, testID) => {
-  await app.scrollUntilVisible({ testID: testID as string }, { timeout: 20_000, maxScrolls: 10 });
+When("I scroll until I see the element {string}", async ({ app }, testID: unknown) => {
+  await app.scrollUntilVisible(
+    { testID: requireString(testID, "testID") },
+    { timeout: 20_000, maxScrolls: 10 },
+  );
 });
 
 // --- Assertion steps ---
 
-Then("I should see the element {string}", async ({ expect }, testID) => {
-  await expect({ testID: testID as string }).toBeVisible();
+Then("I should see the element {string}", async ({ expect }, testID: unknown) => {
+  await expect({ testID: requireString(testID, "testID") }).toBeVisible();
 });
 
-Then("I should see the element {string} within {int}ms", async ({ expect }, testID, timeout) => {
-  await expect({ testID: testID as string }).toBeVisible({ timeout: timeout as number });
+Then(
+  "I should see the element {string} within {int}ms",
+  async ({ expect }, testID: unknown, timeout: unknown) => {
+    await expect({ testID: requireString(testID, "testID") }).toBeVisible({
+      timeout: requireNumber(timeout, "timeout"),
+    });
+  },
+);
+
+Then("I should see the text {string}", async ({ expect }, text: unknown) => {
+  await expect({ text: requireString(text, "text") }).toBeVisible();
 });
 
-Then("I should see the text {string}", async ({ expect }, text) => {
-  await expect({ text: text as string }).toBeVisible();
-});
+Then(
+  "the element {string} should have text {string}",
+  async ({ expect }, testID: unknown, text: unknown) => {
+    await expect({ testID: requireString(testID, "testID") }).toHaveText(
+      requireString(text, "text"),
+    );
+  },
+);
 
-Then("the element {string} should have text {string}", async ({ expect }, testID, text) => {
-  await expect({ testID: testID as string }).toHaveText(text as string);
-});
-
-Then("I should not see the element {string}", async ({ expect }, testID) => {
-  await expect({ testID: testID as string }).toBeHidden();
+Then("I should not see the element {string}", async ({ expect }, testID: unknown) => {
+  await expect({ testID: requireString(testID, "testID") }).toBeHidden();
 });
 
 Then("I should see the navigation menu button", async ({ expect }) => {

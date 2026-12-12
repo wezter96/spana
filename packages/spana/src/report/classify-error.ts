@@ -1,23 +1,39 @@
 import type { FailureCategory, FlowError } from "./types.js";
 import { extractCodeFrame } from "./code-frame.js";
+import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 
 const TAG_KEY = "_tag";
 const FIBER_FAILURE_CAUSE_SYMBOL = Symbol.for("effect/Runtime/FiberFailure/Cause");
 
+function toTaggedLike(obj: object): TaggedLike {
+  const get = (key: string): unknown => Reflect.get(obj, key);
+  return {
+    [TAG_KEY]: asOptString(get(TAG_KEY)),
+    message: asOptString(get("message")),
+    selector: get("selector"),
+    timeoutMs: asOptNumber(get("timeoutMs")),
+    expected: asOptString(get("expected")),
+    actual: asOptString(get("actual")),
+    deviceId: asOptString(get("deviceId")),
+    appId: asOptString(get("appId")),
+    command: asOptString(get("command")),
+    platform: asOptString(get("platform")),
+  };
+}
+
 function unwrapTaggedError(error: unknown): TaggedLike {
   if (!error || typeof error !== "object") return {};
-  const obj = error as Record<PropertyKey, unknown>;
-  if (typeof obj[TAG_KEY] === "string") {
-    return obj;
+  if (typeof Reflect.get(error, TAG_KEY) === "string") {
+    return toTaggedLike(error);
   }
-  const cause = obj[FIBER_FAILURE_CAUSE_SYMBOL] as Record<string, unknown> | undefined;
+  const cause: unknown = Reflect.get(error, FIBER_FAILURE_CAUSE_SYMBOL);
   if (cause && typeof cause === "object") {
-    const inner = (cause["error"] ?? cause["defect"]) as Record<string, unknown> | undefined;
-    if (inner && typeof inner === "object" && typeof inner[TAG_KEY] === "string") {
-      return inner;
+    const inner: unknown = Reflect.get(cause, "error") ?? Reflect.get(cause, "defect");
+    if (inner && typeof inner === "object" && typeof Reflect.get(inner, TAG_KEY) === "string") {
+      return toTaggedLike(inner);
     }
   }
-  return obj;
+  return toTaggedLike(error);
 }
 
 interface TaggedLike {
@@ -34,12 +50,13 @@ interface TaggedLike {
 }
 
 function selectorHint(selector: unknown): string {
-  if (selector && typeof selector === "object") {
-    const s = selector as Record<string, unknown>;
-    if (typeof s.testID === "string") return `testID="${s.testID}"`;
-    if (typeof s.text === "string") return `text="${s.text}"`;
-    if (typeof s.accessibilityLabel === "string")
-      return `accessibilityLabel="${s.accessibilityLabel}"`;
+  if (isRecord(selector)) {
+    const testID = asOptString(selector["testID"]);
+    if (testID !== undefined) return `testID="${testID}"`;
+    const text = asOptString(selector["text"]);
+    if (text !== undefined) return `text="${text}"`;
+    const accessibilityLabel = asOptString(selector["accessibilityLabel"]);
+    if (accessibilityLabel !== undefined) return `accessibilityLabel="${accessibilityLabel}"`;
   }
   return JSON.stringify(selector);
 }
@@ -108,7 +125,7 @@ function categorizeDynamic(
   msg: string,
 ): { category: FailureCategory; suggestion?: string } | undefined {
   if (tag === "ElementNotFoundError" || tag === "WaitTimeoutError") {
-    const sel = selectorHint((error as any).selector);
+    const sel = selectorHint(error.selector);
     if (msg.includes("scroll(s) toward")) {
       return {
         category: "element-not-found",
@@ -134,7 +151,7 @@ function categorizeDynamic(
     const category = categorizeElementFailure(msg);
     return {
       category,
-      suggestion: elementSuggestion(category, sel, (error as any).timeoutMs),
+      suggestion: elementSuggestion(category, sel, error.timeoutMs),
     };
   }
 

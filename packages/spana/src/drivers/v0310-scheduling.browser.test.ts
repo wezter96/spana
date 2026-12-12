@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTestCommandWithResult } from "../cli/test-command.js";
 import { formatError } from "../errors.js";
+import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 
 // uts-one (424 flows, 7 apps, 8 shards x 4 workers) after 0.30.0:
 // 1. exclusive flows and resource locks scheduled by spana (in-process and across processes),
@@ -22,7 +23,9 @@ beforeAll(async () => {
     res.end("<!doctype html><title>sched</title><p>ok</p>");
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP AddressInfo");
+  base = `http://127.0.0.1:${addr.port}`;
   root = mkdtempSync(join(tmpdir(), "spana-sched-"));
 });
 
@@ -74,17 +77,30 @@ export default {
   ${config}
 };\n`,
   );
-  const spans = () =>
+  const spans = (): Span[] =>
     readFileSync(log, "utf8")
       .split("\n")
       .filter(Boolean)
-      .map((l) => JSON.parse(l) as Span);
-  const hooks = () => {
+      .map((l) => {
+        const parsed: unknown = JSON.parse(l);
+        if (!isRecord(parsed)) throw new Error(`Invalid span line: ${l}`);
+        return {
+          name: asOptString(parsed["name"]) ?? "",
+          start: asOptNumber(parsed["start"]) ?? 0,
+          end: asOptNumber(parsed["end"]) ?? 0,
+          workerIndex: asOptNumber(parsed["workerIndex"]) ?? -1,
+          env: asOptString(parsed["env"]),
+        };
+      });
+  const hooks = (): Array<Record<string, unknown>> => {
     try {
       return readFileSync(join(dir, "hooks.jsonl"), "utf8")
         .split("\n")
         .filter(Boolean)
-        .map((l) => JSON.parse(l) as Record<string, unknown>);
+        .map((l) => {
+          const parsed: unknown = JSON.parse(l);
+          return isRecord(parsed) ? parsed : {};
+        });
     } catch {
       return [];
     }
@@ -201,7 +217,12 @@ describe("0.31: project workers across worker processes", () => {
     const before = s.hooks();
     expect(new Set(before.map((h) => h.pid)).size).toBe(2);
     expect(before.length).toBeLessThanOrEqual(4);
-    expect(before.every((h) => (h.workerIndex as number) < 4 && h.workerCount === 4)).toBe(true);
+    expect(
+      before.every((h) => {
+        const idx = asOptNumber(h["workerIndex"]);
+        return idx !== undefined && idx < 4 && h["workerCount"] === 4;
+      }),
+    ).toBe(true);
   });
 });
 
@@ -268,7 +289,7 @@ describe("0.31: exclusive flows and locks by tag", () => {
     // Ran in the worker processes, once per worker that ran flows, with the run's worker count.
     expect(new Set(before.map((h) => h.pid)).size).toBe(2);
     expect(before.every((h) => h.workerCount === 4)).toBe(true);
-    const indices = before.map((h) => h.workerIndex as number);
+    const indices = before.map((h) => asOptNumber(h["workerIndex"]) ?? -1);
     expect(new Set(indices).size).toBe(indices.length);
     expect(new Set(spans.map((x) => x.workerIndex))).toEqual(new Set(indices));
     expect(hooks.filter((h) => h.hook === "after").length).toBe(before.length);

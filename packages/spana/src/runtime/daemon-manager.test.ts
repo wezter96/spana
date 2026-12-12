@@ -30,10 +30,15 @@ describe("daemon-manager", () => {
 
       const healthy = await getHealthyWarmDaemon("chromium", "default", {
         stateFile,
-        fetchFn: (async (url: string | URL) => {
-          probedUrls.push(String(url));
-          return new Response(JSON.stringify({ Browser: "Chrome/130" }), { status: 200 });
-        }) as unknown as typeof fetch,
+        fetchFn: Object.assign(
+          async (url: string | URL | Request) => {
+            probedUrls.push(
+              typeof url === "string" ? url : url instanceof URL ? url.href : url.url,
+            );
+            return new Response(JSON.stringify({ Browser: "Chrome/130" }), { status: 200 });
+          },
+          { preconnect: fetch.preconnect },
+        ),
       });
 
       expect(healthy?.port).toBe(9322);
@@ -41,9 +46,12 @@ describe("daemon-manager", () => {
 
       const dead = await getHealthyWarmDaemon("chromium", "default", {
         stateFile,
-        fetchFn: (async () => {
-          throw new Error("ECONNREFUSED");
-        }) as unknown as typeof fetch,
+        fetchFn: Object.assign(
+          async () => {
+            throw new Error("ECONNREFUSED");
+          },
+          { preconnect: fetch.preconnect },
+        ),
       });
       expect(dead).toBeNull();
       expect(listWarmDaemons(stateFile)).toEqual([]);

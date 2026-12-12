@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import type { Element } from "../../schemas/element.js";
+import { isRecord } from "../../core/type-guards.js";
 import type { Selector, SystemUIElementType } from "../../schemas/selector.js";
 import {
   adbClearApp,
@@ -55,9 +56,21 @@ const ANDROID_SYSTEM_UI_CLASSES: Record<SystemUIElementType, string[]> = {
 };
 
 /** Parse the native JSON hierarchy emitted directly by `SpanaAgent` (zero XML parsing). */
+function isElement(value: unknown): value is Element {
+  if (!isRecord(value)) return false;
+  const bounds = value["bounds"];
+  return (
+    isRecord(bounds) &&
+    typeof bounds["x"] === "number" &&
+    typeof bounds["y"] === "number" &&
+    typeof bounds["width"] === "number" &&
+    typeof bounds["height"] === "number"
+  );
+}
+
 export function parseAndroidAgentHierarchy(raw: string): Element {
-  const parsed = JSON.parse(raw) as Element;
-  if (!parsed || typeof parsed !== "object") {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isElement(parsed)) {
     throw new Error("parseAndroidAgentHierarchy: invalid JSON hierarchy");
   }
   return parsed;

@@ -3,6 +3,7 @@
  * `artifacts.har` and `app.getHAR()` work without Playwright. Same entry shape as the Playwright
  * driver's HAR (no response bodies).
  */
+import { asOptNumber, isRecord } from "../core/type-guards.js";
 import type {
   BrowserHAR,
   BrowserHAREntry,
@@ -212,17 +213,19 @@ export class CdpHarRecorder {
     const res = entry.response!;
     const headers = entry.responseHeaders ?? {};
     const version = httpVersion(res["protocol"]);
-    const t = res["timing"] as Params | undefined;
-    const startMs = t ? t["requestTime"] * 1000 : undefined;
+    const t = isRecord(res["timing"]) ? res["timing"] : undefined;
+    const requestTime = asOptNumber(t?.["requestTime"]);
+    const startMs = requestTime !== undefined ? requestTime * 1000 : undefined;
     const endMs = typeof endTimestamp === "number" ? endTimestamp * 1000 : undefined;
-    const dns = span(t?.["dnsStart"], t?.["dnsEnd"]);
-    const connect = span(t?.["connectStart"], t?.["connectEnd"]);
-    const ssl = span(t?.["sslStart"], t?.["sslEnd"]);
-    const send = Math.max(0, span(t?.["sendStart"], t?.["sendEnd"]));
-    const wait = span(t?.["sendEnd"], t?.["receiveHeadersEnd"]);
+    const dns = span(asOptNumber(t?.["dnsStart"]), asOptNumber(t?.["dnsEnd"]));
+    const connect = span(asOptNumber(t?.["connectStart"]), asOptNumber(t?.["connectEnd"]));
+    const ssl = span(asOptNumber(t?.["sslStart"]), asOptNumber(t?.["sslEnd"]));
+    const send = Math.max(0, span(asOptNumber(t?.["sendStart"]), asOptNumber(t?.["sendEnd"])));
+    const receiveHeadersEnd = asOptNumber(t?.["receiveHeadersEnd"]);
+    const wait = span(asOptNumber(t?.["sendEnd"]), receiveHeadersEnd);
     const receive =
-      startMs !== undefined && endMs !== undefined && t
-        ? Math.max(0, endMs - (startMs + t["receiveHeadersEnd"]))
+      startMs !== undefined && endMs !== undefined && receiveHeadersEnd !== undefined
+        ? Math.max(0, endMs - (startMs + receiveHeadersEnd))
         : -1;
     const size = typeof encoded === "number" ? encoded : 0;
     const req = entry.request;

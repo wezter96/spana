@@ -1,3 +1,4 @@
+import { isRecord } from "../core/type-guards.js";
 import {
   buildDomFillScript,
   buildDomQueryScript,
@@ -50,8 +51,8 @@ interface PendingCommand {
  * Unwrap a W3C WebDriver BiDi `script.RemoteValue` into a plain JavaScript value.
  */
 export function deserializeBidiRemoteValue(remote: unknown): unknown {
-  if (!remote || typeof remote !== "object") return remote;
-  const obj = remote as Record<string, unknown>;
+  if (!isRecord(remote)) return remote;
+  const obj = remote;
   const type = obj["type"];
   switch (type) {
     case "undefined":
@@ -68,13 +69,11 @@ export function deserializeBidiRemoteValue(remote: unknown): unknown {
       );
     case "array":
     case "set":
-      return Array.isArray(obj["value"])
-        ? (obj["value"] as unknown[]).map(deserializeBidiRemoteValue)
-        : [];
+      return Array.isArray(obj["value"]) ? obj["value"].map(deserializeBidiRemoteValue) : [];
     case "object": {
       const out: Record<string, unknown> = {};
       if (Array.isArray(obj["value"])) {
-        for (const pair of obj["value"] as Array<[unknown, unknown]>) {
+        for (const pair of obj["value"]) {
           if (!Array.isArray(pair) || pair.length < 2) continue;
           const k =
             typeof pair[0] === "string" ? pair[0] : String(deserializeBidiRemoteValue(pair[0]));
@@ -149,9 +148,10 @@ export class WebDriverBidiClient {
 
     if (!this.activeContextId) {
       const tree = await this.send("browsingContext.getTree", {}).catch(() => null);
-      const contexts = (tree?.["contexts"] as Array<{ context?: string }> | undefined) ?? [];
-      if (contexts[0]?.context) {
-        this.activeContextId = contexts[0].context;
+      const contexts = isRecord(tree) && Array.isArray(tree["contexts"]) ? tree["contexts"] : [];
+      const first = contexts[0];
+      if (isRecord(first) && typeof first["context"] === "string" && first["context"]) {
+        this.activeContextId = first["context"];
       }
     }
   }
@@ -236,8 +236,12 @@ export class WebDriverBidiClient {
       resultOwnership: "none",
     });
     if (res["type"] === "exception") {
-      const details = res["exceptionDetails"] as { text?: string } | undefined;
-      throw new Error(`BiDi script exception: ${details?.text ?? JSON.stringify(details)}`);
+      const details = res["exceptionDetails"];
+      const detailText =
+        isRecord(details) && typeof details["text"] === "string"
+          ? details["text"]
+          : JSON.stringify(details);
+      throw new Error(`BiDi script exception: ${detailText}`);
     }
     return deserializeBidiRemoteValue(res["result"]) as T;
   }
@@ -258,12 +262,14 @@ export class WebDriverBidiClient {
   }
 
   private handleMessage(raw: string): void {
-    let msg: Record<string, unknown>;
+    let parsedRaw: unknown;
     try {
-      msg = JSON.parse(raw) as Record<string, unknown>;
+      parsedRaw = JSON.parse(raw);
     } catch {
       return;
     }
+    if (!isRecord(parsedRaw)) return;
+    const msg = parsedRaw;
 
     if (typeof msg["id"] === "number") {
       const pending = this.pending.get(msg["id"]);
@@ -277,7 +283,7 @@ export class WebDriverBidiClient {
           ),
         );
       } else {
-        pending.resolve((msg["result"] as Record<string, unknown>) ?? {});
+        pending.resolve(isRecord(msg["result"]) ? msg["result"] : {});
       }
       return;
     }
@@ -285,7 +291,7 @@ export class WebDriverBidiClient {
     if (msg["type"] === "event" && typeof msg["method"] === "string") {
       const listeners = this.eventListeners.get(msg["method"]);
       if (listeners) {
-        const params = (msg["params"] as Record<string, unknown>) ?? {};
+        const params = isRecord(msg["params"]) ? msg["params"] : {};
         for (const fn of listeners) {
           try {
             fn(params);

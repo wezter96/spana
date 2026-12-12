@@ -1,8 +1,8 @@
 import { defineConfig } from "../../packages/spana/dist/index.js";
 
 const primaryPort = Number(process.env.STRESS_PORT || 4410);
-const isolation = (process.env.STRESS_ISOLATION as "fresh" | "hot-cache" | undefined) || "fresh";
-const engine = (process.env.STRESS_ENGINE as "cdp" | "playwright" | undefined) || "cdp";
+const isolation = process.env.STRESS_ISOLATION === "hot-cache" ? "hot-cache" : "fresh";
+const engine = process.env.STRESS_ENGINE === "playwright" ? "playwright" : "cdp";
 
 export default defineConfig({
   flowDir: "./flows",

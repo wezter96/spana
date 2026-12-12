@@ -214,7 +214,11 @@ function startServer() {
       res.end(PAGES[path]?.() ?? "<html><body>Not found</body></html>");
     });
     server.listen(0, "127.0.0.1", () => {
-      port = (server.address() as { port: number }).port;
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        throw new Error("Expected TCP server address");
+      }
+      port = addr.port;
       resolveServer({
         url: `http://127.0.0.1:${port}`,
         close: () =>

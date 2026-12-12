@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { asOptString, isRecord } from "../core/type-guards.js";
 
 export type InstallableBrowser = "chrome" | "headless-shell";
 
@@ -230,16 +231,27 @@ export async function installBrowser(
   }
   const res = await fetchFn(CFT_VERSIONS_URL);
   if (!res.ok) throw new Error(`Chrome for Testing version list: HTTP ${res.status}`);
-  const list = (await res.json()) as {
-    channels: Record<
-      string,
-      { version: string; downloads: Record<string, Array<{ platform: string; url: string }>> }
-    >;
-  };
-  const stable = list.channels["Stable"];
+  const rawList: unknown = await res.json();
+  const channels =
+    isRecord(rawList) && isRecord(rawList["channels"]) ? rawList["channels"] : undefined;
+  const rawStable = channels && isRecord(channels["Stable"]) ? channels["Stable"] : undefined;
+  const stableVersion = rawStable ? asOptString(rawStable["version"]) : undefined;
   const key = kind === "chrome" ? "chrome" : "chrome-headless-shell";
-  const url = stable?.downloads[key]?.find((d) => d.platform === plat)?.url;
-  if (!stable || !url) throw new Error(`Chrome for Testing lists no Stable ${key} for ${plat}`);
+  const downloads =
+    rawStable && isRecord(rawStable["downloads"]) ? rawStable["downloads"][key] : undefined;
+  let url: string | undefined;
+  if (Array.isArray(downloads)) {
+    for (const d of downloads) {
+      if (isRecord(d) && d["platform"] === plat) {
+        url = asOptString(d["url"]);
+        break;
+      }
+    }
+  }
+  if (!stableVersion || !url) {
+    throw new Error(`Chrome for Testing lists no Stable ${key} for ${plat}`);
+  }
+  const stable = { version: stableVersion };
   // Only Google's Chrome for Testing bucket is trusted for the archive (the list has no checksums).
   const parsed = new URL(url);
   if (

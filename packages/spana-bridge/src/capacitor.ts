@@ -39,9 +39,15 @@ export function resolveCapacitorBridgeHost(
   if (useAdbReverse) {
     return "127.0.0.1";
   }
+  const win: unknown = typeof window !== "undefined" ? window : undefined;
+  const capacitor =
+    typeof win === "object" && win !== null && "Capacitor" in win ? win.Capacitor : undefined;
+  const getPlatform =
+    typeof capacitor === "object" && capacitor !== null && "getPlatform" in capacitor
+      ? capacitor.getPlatform
+      : undefined;
   const detected =
-    platform ??
-    (typeof window !== "undefined" ? (window as any)?.Capacitor?.getPlatform?.() : undefined);
+    platform ?? (typeof getPlatform === "function" ? String(getPlatform()) : undefined);
 
   if (detected === "android") {
     return androidEmulatorHost;

@@ -28,7 +28,9 @@ beforeAll(async () => {
     res.end("<!doctype html><title>shard</title><p>ok</p>");
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+  base = `http://127.0.0.1:${addr.port}`;
   dir = mkdtempSync(join(tmpdir(), "spana-project-shard-"));
   mkdirSync(join(dir, "flows"));
   writeFlow("setup.flow.ts", "setup");

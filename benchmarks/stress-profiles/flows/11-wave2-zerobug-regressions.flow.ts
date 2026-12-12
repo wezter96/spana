@@ -30,7 +30,15 @@ export const p11_02_initscript_mutates_canvas = flow(
   { tags: ["p11", "wave2"] },
   async ({ app }) => {
     await app.addInitScript(() => {
-      (globalThis as any).HTMLCanvasElement.prototype.getContext = () => null;
+      const ctor: unknown = Reflect.get(globalThis, "HTMLCanvasElement");
+      if (
+        typeof ctor === "function" &&
+        "prototype" in ctor &&
+        typeof ctor.prototype === "object" &&
+        ctor.prototype !== null
+      ) {
+        Reflect.set(ctor.prototype, "getContext", () => null);
+      }
     });
     await app.openLink(`${BASE}/wave2`);
     const blocked = await app.evaluate<boolean>(

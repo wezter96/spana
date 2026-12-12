@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import { createConnection } from "node:net";
 import { resolve } from "node:path";
 import type { ProvConfig } from "../schemas/config.js";
@@ -604,9 +605,10 @@ export async function collectDoctorReport(
             signal: AbortSignal.timeout(2000),
           });
           if (res.ok) {
-            const data = (await res.json()) as { Browser?: string };
+            const data: unknown = await res.json();
+            const browser = isRecord(data) ? asOptString(data["Browser"]) : undefined;
             probeOk = true;
-            browserVersion = data.Browser ? ` (${data.Browser})` : "";
+            browserVersion = browser ? ` (${browser})` : "";
           }
         } catch {
           // DevTools not listening yet

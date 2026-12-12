@@ -47,8 +47,7 @@ export function initElectronSpanaBridge(
     port: options.port ?? envPort ?? 9333,
     meta: {
       shell: "electron",
-      electronVersion:
-        typeof process !== "undefined" ? (process.versions as any)?.electron : undefined,
+      electronVersion: typeof process !== "undefined" ? process.versions["electron"] : undefined,
       ...options.meta,
     },
   });

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { EventEmitter } from "node:events";
 import { ChildProcess } from "node:child_process";
 import { Effect } from "effect";
 import { flow, type FlowDefinition } from "../api/flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { Element } from "../schemas/element.js";
 import type { EngineConfig, TestResult } from "./engine.js";
 import { runParallel, type DeviceWorkerConfig } from "./parallel.js";
@@ -35,7 +35,7 @@ function makeDriver(): RawDriverService {
         isEmulator: true,
         screenWidth: 1280,
         screenHeight: 720,
-        driverType: "cdp" as any,
+        driverType: "playwright",
       }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
@@ -43,25 +43,33 @@ function makeDriver(): RawDriverService {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.succeed(undefined as never),
+    evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
     domChannel: {
+      kind: "cdp",
       isConnected: () => {
         throw new Error("browser connection lost");
       },
-    } as any,
+      connect: async () => {},
+      disconnect: async () => {},
+      evaluate: () => Promise.reject(new Error("unused")),
+      query: async () => [],
+      tapDom: async () => false,
+    },
   };
 }
 
-const engineConfig = (): EngineConfig =>
-  ({
-    appId: "about:blank",
-    platform: "web",
-    autoLaunch: false,
-    coordinatorConfig: {
-      parse: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 } }),
-    },
-    artifactConfig: { captureOnFailure: false, captureOnSuccess: false },
-  }) as unknown as EngineConfig;
+const engineConfig = (): EngineConfig => ({
+  appId: "about:blank",
+  platform: "web",
+  autoLaunch: false,
+  coordinatorConfig: {
+    parse: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 } }),
+  },
+  artifactConfig: {
+    captureOnFailure: false,
+    captureOnSuccess: false,
+  },
+});
 
 function makeFlows(n: number, failing: Set<string>): FlowDefinition[] {
   return Array.from({ length: n }, (_, i) => {
@@ -109,10 +117,10 @@ describe("a run never reports fewer flows than it ran", () => {
 
   test("runParallel: bail inside a serial group reports the rest of the group as skipped", async () => {
     const flows = [
-      flow("a", { serialGroup: "g" } as any, async () => {
+      flow("a", { serialGroup: "g" }, async () => {
         throw new Error("a failed");
       }),
-      flow("b", { serialGroup: "g" } as any, async () => {}),
+      flow("b", { serialGroup: "g" }, async () => {}),
       flow("c", async () => {}),
     ];
     const res = await runParallel({ workers: workers(1), flows, bail: 1 });
@@ -162,24 +170,22 @@ describe("a run never reports fewer flows than it ran", () => {
           env: { SPANA_QUEUE_URL: queue.url },
           reportJsonPath: `/tmp/spana-missing-${shardIndex}.json`,
         }),
-        spawnFn: ((_cmd: string, args: string[], opts: { env: Record<string, string> }) => {
-          const ee = Object.setPrototypeOf(
-            new EventEmitter(),
-            ChildProcess.prototype,
-          ) as ChildProcess;
+        spawnFn: (_cmd, args, opts) => {
+          const ee = new ChildProcess();
           const shard = Number(args[0]);
+          const claimant = opts.env?.["SPANA_QUEUE_CLAIMANT"] ?? "";
           void (async () => {
             // Each process claims two flows; process 2 "crashes" with no report.
             for (let i = 0; i < 2; i++) {
               await fetch(`${queue.url}/claim`, {
                 method: "POST",
-                headers: { "x-spana-claimant": opts.env.SPANA_QUEUE_CLAIMANT! },
+                headers: { "x-spana-claimant": claimant },
               });
             }
             ee.emit("close", shard === 2 ? 1 : 0);
           })();
           return ee;
-        }) as any,
+        },
         readReportFn: async (path) =>
           path.endsWith("-1.json")
             ? queue.claims(1).map((n) => ({

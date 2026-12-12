@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isRecord } from "../core/type-guards.js";
 import fc from "fast-check";
 import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
 
@@ -311,7 +312,8 @@ describe("parseBinaryPlist edge cases", () => {
 
   test("an array that contains itself decodes to a cycle, not a stack overflow", () => {
     // object 0: array of one ref -> object 0
-    const v = parseBinaryPlist(single([0xa1, 0x00])) as unknown[];
+    const v = parseBinaryPlist(single([0xa1, 0x00]));
+    if (!Array.isArray(v)) throw new Error("expected array");
     expect(v[0]).toBe(v);
   });
 
@@ -326,10 +328,8 @@ describe("parseBinaryPlist edge cases", () => {
     trailer[7] = 1;
     trailer.writeBigUInt64BE(2n, 8);
     trailer.writeBigUInt64BE(BigInt(b.length), 24);
-    const v = parseBinaryPlist(Buffer.concat([b, Buffer.from([8, 11]), trailer])) as Record<
-      string,
-      unknown
-    >;
+    const v = parseBinaryPlist(Buffer.concat([b, Buffer.from([8, 11]), trailer]));
+    if (!isRecord(v)) throw new Error("expected object");
     expect(v["k"]).toBe(v);
   });
 

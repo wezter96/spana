@@ -165,7 +165,7 @@ function launchWebCdpBrowser(
 }
 
 export interface PrelaunchedWebBrowser {
-  browserPromise: Promise<Browser>;
+  browserPromise: Promise<Browser | undefined>;
   ownsBrowser: boolean;
   /** Populated when `execution.web.engine === "cdp"` speculatively launches direct Chromium. */
   cdpBrowserPromise?: Promise<DirectCdpBrowserHandle>;
@@ -234,7 +234,7 @@ export function speculativelyPrelaunchWebBrowser(
     });
     cdpBrowserPromise.catch(handledByLaterAwait);
     return {
-      browserPromise: Promise.resolve(undefined as unknown as Browser),
+      browserPromise: Promise.resolve(undefined),
       ownsBrowser: !useWarm,
       cdpBrowserPromise,
     };
@@ -1025,11 +1025,14 @@ export async function buildWebRuntimePool(
     idx: number,
   ): Promise<{ browser: Browser; owns: boolean; remaining: number }> => {
     if (idx === 0 && prelaunched) {
-      return {
-        browser: await prelaunched.browserPromise,
-        owns: prelaunched.ownsBrowser,
-        remaining: 0,
-      };
+      const browser = await prelaunched.browserPromise;
+      if (browser) {
+        return {
+          browser,
+          owns: prelaunched.ownsBrowser,
+          remaining: 0,
+        };
+      }
     }
     if (webExecution?.wsEndpoint) {
       return {
@@ -1409,7 +1412,7 @@ export async function buildLocalAndroidRuntime(
       ? {
           serial: targetDevice.id,
           state: "device" as const,
-          type: targetDevice.type as "emulator" | "device",
+          type: targetDevice.type === "emulator" ? ("emulator" as const) : ("device" as const),
         }
       : ensureAndroidDevice();
   if (!device) {

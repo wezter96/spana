@@ -2,13 +2,54 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PromiseApp } from "./app.js";
+import { Effect } from "effect";
+import { createPromiseApp, type PromiseApp } from "./app.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { AgentChatFn } from "./agent-fixture.js";
 import { formatExploreReport, isNonAppChange, runExploreLoop, safeLink } from "./explore.js";
 import { parseExploreArgs } from "../cli/explore-command.js";
 
 function stubApp(calls: string[], failTap = false): PromiseApp {
+  const driver: RawDriverService = {
+    dumpHierarchy: () =>
+      Effect.succeed(
+        JSON.stringify({ bounds: { x: 0, y: 0, width: 1280, height: 720 }, children: [] }),
+      ),
+    tapAtCoordinate: () => Effect.void,
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: () => Effect.void,
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array([1, 2, 3])),
+    getDeviceInfo: () =>
+      Effect.succeed({
+        platform: "web",
+        deviceId: "stub",
+        name: "Stub",
+        isEmulator: true,
+        screenWidth: 1280,
+        screenHeight: 720,
+        driverType: "playwright",
+      }),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: () => Effect.void,
+    back: () => Effect.void,
+    evaluate: <T = unknown>() => {
+      const value: T = JSON.parse(JSON.stringify('{"title":"Cart","elements":[]}'));
+      return Effect.succeed(value);
+    },
+  };
+  const base = createPromiseApp(driver, "http://localhost:3000", {
+    parse: () => ({ bounds: { x: 0, y: 0, width: 1280, height: 720 }, children: [] }),
+    platform: "web",
+  });
   return {
+    ...base,
     tap: async (sel: unknown) => {
       if (failTap) throw new Error("Element not found\nhint");
       calls.push(`tap:${JSON.stringify(sel)}`);
@@ -17,9 +58,8 @@ function stubApp(calls: string[], failTap = false): PromiseApp {
       calls.push(`input:${text}`);
     },
     url: async () => "http://localhost:3000/cart",
-    evaluate: async () => '{"title":"Cart","elements":[]}',
     takeScreenshot: async () => new Uint8Array([1, 2, 3]),
-  } as unknown as PromiseApp;
+  };
 }
 
 function scripted(
@@ -50,7 +90,10 @@ describe("runExploreLoop", () => {
           usage: { promptTokens: 7, completionTokens: 3, totalTokens: 10 },
         });
       }
-      if (i === 2) return { json: null as unknown as Record<string, unknown> };
+      if (i === 2) {
+        const badJson: Record<string, unknown> = JSON.parse("null");
+        return { json: badJson };
+      }
       return { json: { done: true, assessment: "ok" } };
     };
     const res = await runExploreLoop({ goal: "g", app: stubApp([]), chat, maxSteps: 5 });

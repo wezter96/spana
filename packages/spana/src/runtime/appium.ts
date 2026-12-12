@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type { ProvConfig } from "../schemas/config.js";
 import type { RuntimeResult } from "./types.js";
 import { AppiumClient } from "../drivers/appium/client.js";
+import { asOptString } from "../core/type-guards.js";
 import { createAppiumAndroidDriver } from "../drivers/appium/android.js";
 import { createAppiumIOSDriver } from "../drivers/appium/ios.js";
 import { parseAndroidHierarchy } from "../drivers/uiautomator2/pagesource.js";
@@ -14,8 +15,7 @@ export async function buildAppiumAndroidRuntime(
   appiumUrl: string,
   caps: Record<string, unknown>,
 ): Promise<RuntimeResult> {
-  const appId =
-    (caps["appium:appPackage"] as string | undefined) ?? config.apps?.android?.packageName ?? "";
+  const appId = asOptString(caps["appium:appPackage"]) ?? config.apps?.android?.packageName ?? "";
   const client = new AppiumClient(appiumUrl);
   await client.createSession({
     platformName: "Android",
@@ -82,7 +82,7 @@ export async function buildAppiumIOSRuntime(
   appiumUrl: string,
   caps: Record<string, unknown>,
 ): Promise<RuntimeResult> {
-  const appId = (caps["appium:bundleId"] as string | undefined) ?? config.apps?.ios?.bundleId ?? "";
+  const appId = asOptString(caps["appium:bundleId"]) ?? config.apps?.ios?.bundleId ?? "";
   const client = new AppiumClient(appiumUrl);
   await client.createSession({
     platformName: "iOS",

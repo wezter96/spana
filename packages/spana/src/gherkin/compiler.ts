@@ -20,17 +20,6 @@ interface GherkinStep {
   docString?: { content: string; mediaType?: string };
 }
 
-interface GherkinScenario {
-  name: string;
-  tags: readonly { name: string }[];
-  steps: readonly GherkinStep[];
-  examples: readonly {
-    tags: readonly { name: string }[];
-    tableHeader?: { cells: readonly { value: string }[] };
-    tableBody?: readonly { cells: readonly { value: string }[] }[];
-  }[];
-}
-
 export function compileFeature(source: string, filePath?: string): FlowDefinition[] {
   const parser = new Parser(new AstBuilder(IdGenerator.uuid()), new GherkinClassicTokenMatcher());
 
@@ -51,7 +40,7 @@ export function compileFeature(source: string, filePath?: string): FlowDefinitio
 
   for (const child of feature.children) {
     if (!child.scenario) continue;
-    const scenario = child.scenario as unknown as GherkinScenario;
+    const scenario = child.scenario;
 
     if (scenario.examples.length > 0) {
       // Scenario Outline — expand each example row
@@ -68,9 +57,11 @@ export function compileFeature(source: string, filePath?: string): FlowDefinitio
           }
 
           const expandedName = replaceOutlinePlaceholders(scenario.name, replacements);
-          const expandedSteps = scenario.steps.map((s) => ({
-            ...s,
+          const expandedSteps: GherkinStep[] = scenario.steps.map((s) => ({
+            keyword: s.keyword,
             text: replaceOutlinePlaceholders(s.text, replacements),
+            dataTable: s.dataTable,
+            docString: s.docString,
           }));
 
           const allTags = [...featureTags, ...scenario.tags.map((t) => t.name), ...exampleTags];

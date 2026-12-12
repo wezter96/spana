@@ -2,11 +2,8 @@ import { z } from "zod";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { publicProcedure } from "../procedures.js";
-import {
-  RecordingSessionStore,
-  type RecordingSession,
-  type ActionType,
-} from "../recording-session.js";
+import { RecordingSessionStore, type RecordingSession } from "../recording-session.js";
+import type { Direction } from "../../smart/coordinator.js";
 import { generateFlowCode } from "../../core/flow-generator.js";
 import { getOrCreateSession } from "./inspector.js";
 
@@ -21,6 +18,25 @@ const selectorSchema = z.union([
 ]);
 
 const platformEnum = z.enum(["web", "android", "ios"]);
+
+const actionTypeEnum = z.enum([
+  "tap",
+  "doubleTap",
+  "longPress",
+  "inputText",
+  "scroll",
+  "swipe",
+  "pressKey",
+  "back",
+  "expect.toBeVisible",
+  "expect.toHaveText",
+]);
+
+function parseDirection(value: unknown, fallback: Direction): Direction {
+  return value === "up" || value === "down" || value === "left" || value === "right"
+    ? value
+    : fallback;
+}
 
 export const recordingRouter = {
   start: publicProcedure
@@ -44,7 +60,7 @@ export const recordingRouter = {
       z.object({
         sessionId: z.string(),
         action: z.object({
-          type: z.string() as z.ZodType<ActionType>,
+          type: actionTypeEnum,
           selector: selectorSchema.optional(),
           selectorAlternatives: z.array(selectorSchema).default([]),
           params: z.record(z.string(), z.unknown()).default({}),
@@ -126,7 +142,7 @@ export const recordingRouter = {
         sessionId: z.string(),
         platform: platformEnum,
         deviceId: z.string().optional(),
-        actionType: z.string() as z.ZodType<ActionType>,
+        actionType: actionTypeEnum,
         selector: selectorSchema.optional(),
         params: z.record(z.string(), z.unknown()).optional(),
       }),
@@ -134,7 +150,7 @@ export const recordingRouter = {
     .handler(async ({ input, context }) => {
       const agentSession = await getOrCreateSession(input.platform, context.config, input.deviceId);
 
-      const sel = input.selector as any;
+      const sel = input.selector;
       const params = input.params ?? {};
 
       switch (input.actionType) {
@@ -151,18 +167,10 @@ export const recordingRouter = {
           await agentSession.inputText(typeof params.text === "string" ? params.text : "");
           break;
         case "scroll":
-          await agentSession.scroll(
-            (typeof params.direction === "string" ? params.direction : "down") as Parameters<
-              typeof agentSession.scroll
-            >[0],
-          );
+          await agentSession.scroll(parseDirection(params.direction, "down"));
           break;
         case "swipe":
-          await agentSession.swipe(
-            (typeof params.direction === "string" ? params.direction : "left") as Parameters<
-              typeof agentSession.swipe
-            >[0],
-          );
+          await agentSession.swipe(parseDirection(params.direction, "left"));
           break;
         case "pressKey":
           await agentSession.pressKey(typeof params.key === "string" ? params.key : "");

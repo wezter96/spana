@@ -78,7 +78,9 @@ describe("0.26 tap guard (2.38)", () => {
       res.end(html);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(
       makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
@@ -174,7 +176,9 @@ describe("0.26 app.snapshot restore (2.42)", () => {
       res.end(APP_PAGES[path] ?? "<p>none</p>");
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    port = (server.address() as { port: number }).port;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    port = addr.port;
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(
       makeLightweightCdpDriver({

@@ -8,13 +8,17 @@ export interface RecoverableBrowser {
   close?: () => Promise<void>;
 }
 
-interface LossAwareChannel {
-  isConnectionLost?: () => boolean;
-}
-
 function connectionLost(driver: RawDriverService): boolean {
-  const channel = driver.domChannel as LossAwareChannel | undefined;
-  return Boolean(channel?.isConnectionLost?.());
+  const channel: unknown = driver.domChannel;
+  if (
+    typeof channel === "object" &&
+    channel !== null &&
+    "isConnectionLost" in channel &&
+    typeof channel.isConnectionLost === "function"
+  ) {
+    return Boolean(channel.isConnectionLost());
+  }
+  return false;
 }
 
 /**
@@ -54,7 +58,7 @@ export function withBrowserRecovery(
       ),
     );
 
-  const driver = new Proxy({} as RawDriverService, {
+  const driver = new Proxy(initial, {
     get(_target, prop) {
       if (prop === "beginFlow") return beginFlow;
       return Reflect.get(current.driver, prop);

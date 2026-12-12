@@ -49,7 +49,14 @@ export default defineConfig({
     if (!content.startsWith("#!")) {
       writeFileSync(cliPath, `#!/usr/bin/env node\n${content}`);
     }
-    const { version } = JSON.parse(readFileSync("package.json", "utf-8")) as { version: string };
+    const parsedPkg: unknown = JSON.parse(readFileSync("package.json", "utf-8"));
+    const version =
+      typeof parsedPkg === "object" &&
+      parsedPkg !== null &&
+      "version" in parsedPkg &&
+      typeof parsedPkg.version === "string"
+        ? parsedPkg.version
+        : "";
     writeFileSync("dist/build-info.json", `${JSON.stringify({ version, gitSha }, null, 2)}\n`);
   },
 });

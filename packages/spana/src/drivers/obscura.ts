@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
+import { isRecord } from "../core/type-guards.js";
 import { spanaBrowsersDir } from "./browser-install.js";
 
 export const OBSCURA_VERSION = "0.2.8";
@@ -219,10 +220,25 @@ export async function launchObscura(
   };
 
   const deadline = Date.now() + timeoutMs;
+  let rawRecord: unknown;
   let record: ObscuraReadyRecord | undefined;
   while (!state.exited && Date.now() < deadline) {
     if (existsSync(readyFile)) {
-      record = JSON.parse(readFileSync(readyFile, "utf8")) as ObscuraReadyRecord;
+      rawRecord = JSON.parse(readFileSync(readyFile, "utf8"));
+      if (
+        isRecord(rawRecord) &&
+        typeof rawRecord["pid"] === "number" &&
+        typeof rawRecord["host"] === "string" &&
+        typeof rawRecord["port"] === "number" &&
+        typeof rawRecord["websocket_path"] === "string"
+      ) {
+        record = {
+          pid: rawRecord["pid"],
+          host: rawRecord["host"],
+          port: rawRecord["port"],
+          websocket_path: rawRecord["websocket_path"],
+        };
+      }
       break;
     }
     await new Promise((r) => setTimeout(r, 2));
@@ -247,7 +263,7 @@ export async function launchObscura(
   const reason =
     stderr.trim() ||
     state.spawnError ||
-    (record ? `unexpected ready record ${JSON.stringify(record)}` : "") ||
+    (rawRecord !== undefined ? `unexpected ready record ${JSON.stringify(rawRecord)}` : "") ||
     (state.exited ? "obscura exited" : `no ready file after ${timeoutMs} ms`);
   await close();
   throw new Error(`engine "obscura": obscura did not start (${bin}): ${reason}`);

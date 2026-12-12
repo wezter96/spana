@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { FlowDefinition, FlowConfig, FlowSkipCondition } from "../api/flow.js";
+import { isRecord } from "./type-guards.js";
+import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
 import type { FlowResult } from "../report/types.js";
 
@@ -35,26 +36,37 @@ export interface ShardOptions {
   total: number;
 }
 
+function isFlowDefinition(value: unknown): value is FlowDefinition {
+  return (
+    isRecord(value) &&
+    typeof value["name"] === "string" &&
+    value["name"].length > 0 &&
+    typeof value["fn"] === "function" &&
+    isRecord(value["config"])
+  );
+}
+
 export async function loadFlowFile(filePath: string): Promise<FlowDefinition> {
   const absolutePath = resolve(filePath);
-  const mod = await import(absolutePath);
+  const mod: unknown = await import(absolutePath);
+  const defaultExport = isRecord(mod) ? mod["default"] : undefined;
 
-  if (!mod.default) {
+  if (!defaultExport) {
     throw new Error(`No default export found in ${filePath}`);
   }
 
-  const flowDef = mod.default as FlowDefinition;
-  if (!flowDef.name || typeof flowDef.fn !== "function") {
+  if (!isFlowDefinition(defaultExport)) {
     throw new Error(`Invalid flow definition in ${filePath}`);
   }
 
   // Merge exported settings if present
-  if (mod.settings) {
-    Object.assign(flowDef.config, mod.settings as FlowConfig);
+  const settings = isRecord(mod) ? mod["settings"] : undefined;
+  if (isRecord(settings)) {
+    Object.assign(defaultExport.config, settings);
   }
 
-  flowDef.sourcePath ??= absolutePath;
-  return flowDef;
+  defaultExport.sourcePath ??= absolutePath;
+  return defaultExport;
 }
 
 /**
@@ -68,34 +80,37 @@ export async function loadTestSource(filePath: string): Promise<FlowDefinition[]
     return loadFeatureFile(absolutePath);
   }
 
-  const mod = await import(absolutePath);
-  if (!mod.default) {
+  const mod: unknown = await import(absolutePath);
+  const defaultExport = isRecord(mod) ? mod["default"] : undefined;
+  if (!defaultExport) {
     throw new Error(`No default export found in ${filePath}`);
   }
 
-  if (Array.isArray(mod.default)) {
-    const definitions = mod.default as FlowDefinition[];
-    for (const def of definitions) {
-      if (!def || !def.name || typeof def.fn !== "function") {
+  const settings = isRecord(mod) ? mod["settings"] : undefined;
+
+  if (Array.isArray(defaultExport)) {
+    const definitions: FlowDefinition[] = [];
+    for (const def of defaultExport) {
+      if (!isFlowDefinition(def)) {
         throw new Error(`Invalid flow definition in suite export from ${filePath}`);
       }
-      if (mod.settings) {
-        Object.assign(def.config, mod.settings as FlowConfig);
+      if (isRecord(settings)) {
+        Object.assign(def.config, settings);
       }
       def.sourcePath ??= absolutePath;
+      definitions.push(def);
     }
     return definitions;
   }
 
-  const flowDef = mod.default as FlowDefinition;
-  if (!flowDef.name || typeof flowDef.fn !== "function") {
+  if (!isFlowDefinition(defaultExport)) {
     throw new Error(`Invalid flow definition in ${filePath}`);
   }
-  if (mod.settings) {
-    Object.assign(flowDef.config, mod.settings as FlowConfig);
+  if (isRecord(settings)) {
+    Object.assign(defaultExport.config, settings);
   }
-  flowDef.sourcePath ??= absolutePath;
-  return [flowDef];
+  defaultExport.sourcePath ??= absolutePath;
+  return [defaultExport];
 }
 
 async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {

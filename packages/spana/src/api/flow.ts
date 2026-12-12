@@ -208,9 +208,11 @@ function skipModifierOrRuntime<T extends string = string, R extends string = str
   if (nameOrCondition === undefined || configOrFnOrReason === undefined) {
     throw new FlowSkippedError(nameOrCondition);
   }
+  if (typeof configOrFnOrReason === "string") {
+    throw new FlowSkippedError(configOrFnOrReason);
+  }
   // Static flow definition modifier: flow.skip(name, fn) or flow.skip(name, config, fn)
-  const config =
-    typeof configOrFnOrReason === "function" ? {} : (configOrFnOrReason as FlowConfig<R>);
+  const config = typeof configOrFnOrReason === "function" ? {} : configOrFnOrReason;
   const fn = typeof configOrFnOrReason === "function" ? configOrFnOrReason : maybeFn!;
   return flow(nameOrCondition, { ...config, skip: config.skip ?? true }, fn);
 }

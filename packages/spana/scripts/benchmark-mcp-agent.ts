@@ -22,6 +22,19 @@ import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { Session } from "../src/agent/session.js";
 import { SpanaMcpServer, SPANA_MCP_TOOLS } from "../src/mcp/server.js";
+import { asOptNumber, asOptString, isRecord } from "../src/core/type-guards.js";
+
+function parseModelActionTool(value: unknown): ModelActionDecision["tool"] {
+  switch (value) {
+    case "spana_tap":
+    case "spana_input_text":
+    case "spana_assert_visible":
+    case "done":
+      return value;
+    default:
+      return "done";
+  }
+}
 
 const BRIDGE_BUNDLE_PATH = resolve(import.meta.dir, "../../spana-bridge/dist/index.js");
 const DEFAULT_OUT_PATH = resolve(
@@ -305,20 +318,16 @@ async function askModelNextAction(opts: {
       signal: AbortSignal.timeout(45_000),
     });
     if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      response?: string;
-      prompt_eval_count?: number;
-      eval_count?: number;
-    };
-    const parsed = JSON.parse((data.response ?? "{}").trim()) as {
-      tool?: string;
-      args?: Record<string, unknown>;
-    };
+    const rawData: unknown = await res.json();
+    const data = isRecord(rawData) ? rawData : {};
+    const rawParsed: unknown = JSON.parse((asOptString(data["response"]) ?? "{}").trim());
+    const parsed = isRecord(rawParsed) ? rawParsed : {};
+    const parsedArgs = parsed["args"];
     return {
-      tool: (parsed.tool as ModelActionDecision["tool"]) ?? "done",
-      args: parsed.args ?? {},
-      promptTokens: data.prompt_eval_count ?? 0,
-      completionTokens: data.eval_count ?? 0,
+      tool: parseModelActionTool(parsed["tool"]),
+      args: isRecord(parsedArgs) ? parsedArgs : {},
+      promptTokens: asOptNumber(data["prompt_eval_count"]) ?? 0,
+      completionTokens: asOptNumber(data["eval_count"]) ?? 0,
       llmMs: Math.round(performance.now() - t0),
     };
   }
@@ -340,17 +349,21 @@ async function askModelNextAction(opts: {
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`OpenAI-compatible API HTTP ${res.status}: ${await res.text()}`);
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
-  };
-  const content = data.choices?.[0]?.message?.content ?? "{}";
-  const parsed = JSON.parse(content) as { tool?: string; args?: Record<string, unknown> };
+  const rawData: unknown = await res.json();
+  const data = isRecord(rawData) ? rawData : {};
+  const choices = Array.isArray(data["choices"]) ? data["choices"] : [];
+  const firstChoice = choices[0];
+  const message = isRecord(firstChoice) ? firstChoice["message"] : undefined;
+  const content = (isRecord(message) ? asOptString(message["content"]) : undefined) ?? "{}";
+  const rawParsed: unknown = JSON.parse(content);
+  const parsed = isRecord(rawParsed) ? rawParsed : {};
+  const parsedArgs = parsed["args"];
+  const usage = isRecord(data["usage"]) ? data["usage"] : undefined;
   return {
-    tool: (parsed.tool as ModelActionDecision["tool"]) ?? "done",
-    args: parsed.args ?? {},
-    promptTokens: data.usage?.prompt_tokens ?? 0,
-    completionTokens: data.usage?.completion_tokens ?? 0,
+    tool: parseModelActionTool(parsed["tool"]),
+    args: isRecord(parsedArgs) ? parsedArgs : {},
+    promptTokens: asOptNumber(usage?.["prompt_tokens"]) ?? 0,
+    completionTokens: asOptNumber(usage?.["completion_tokens"]) ?? 0,
     llmMs: Math.round(performance.now() - t0),
   };
 }
@@ -424,9 +437,11 @@ async function runModelAgentBench(opts: {
       } else {
         const parsed = JSON.parse(actRes.content[0]!.text!);
         history.push(`Turn ${turns}: ${parsed.codeLine ?? decision.tool}`);
+        const selectorArg = decision.args?.["selector"];
         if (
           decision.tool === "spana_assert_visible" &&
-          (decision.args?.selector as any)?.testID === "plan-status"
+          isRecord(selectorArg) &&
+          selectorArg["testID"] === "plan-status"
         ) {
           goalCompleted = true;
           break;

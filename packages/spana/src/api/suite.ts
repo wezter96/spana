@@ -89,11 +89,11 @@ function mergeFlowConfigs<R extends string>(
  * });
  * ```
  */
-const SUITE_AFTER_ALL_CONTROLLER = Symbol("spana.suiteAfterAllController");
-
 interface SuiteAfterAllController {
   setExpectedRunCount(count: number): void;
 }
+
+const suiteAfterAllControllers = new WeakMap<object, SuiteAfterAllController>();
 
 /**
  * Reconcile each suite's expected runnable-flow count with the actual list of
@@ -103,9 +103,7 @@ interface SuiteAfterAllController {
 export function reconcileSuiteAfterAllCounts(flows: readonly FlowDefinition<any, any>[]): void {
   const counts = new Map<SuiteAfterAllController, number>();
   for (const flow of flows) {
-    const ctrl = (flow as unknown as Record<symbol, SuiteAfterAllController | undefined>)[
-      SUITE_AFTER_ALL_CONTROLLER
-    ];
+    const ctrl = suiteAfterAllControllers.get(flow);
     if (!ctrl) continue;
     if (!counts.has(ctrl)) counts.set(ctrl, 0);
     if (!flow.config.skip && !flow.config.fixme) {
@@ -279,8 +277,7 @@ export function suite<T extends string = string, R extends string = string>(
     const flowDef: FlowDefinition<T, R> = Object.assign({}, entry, {
       fn: wrappedFn,
     });
-    (flowDef as unknown as Record<symbol, SuiteAfterAllController>)[SUITE_AFTER_ALL_CONTROLLER] =
-      controller;
+    suiteAfterAllControllers.set(flowDef, controller);
     return flowDef;
   });
 }

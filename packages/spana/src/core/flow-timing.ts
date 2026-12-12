@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "./type-guards.js";
 
 /** One place a flow lost idle time: a fixed sleep, a wait that ran to its timeout, a slow evaluate. */
 export interface IdleSite {
@@ -74,14 +75,43 @@ export interface FlowTimings {
   sinks?: FlowTimeSinks;
 }
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
+const SCOPES_KEY = Symbol.for("spana.timeSinks.scopes");
+
+function getOrCreateScopes(): {
+  inCall: AsyncLocalStorage<true>;
+  userScope: AsyncLocalStorage<FlowTimer>;
+} {
+  const existing: unknown = Reflect.get(globalThis, SCOPES_KEY);
+  if (
+    isRecord(existing) &&
+    existing["inCall"] instanceof AsyncLocalStorage &&
+    existing["userScope"] instanceof AsyncLocalStorage
+  ) {
+    return {
+      inCall: existing["inCall"],
+      userScope: existing["userScope"],
+    };
+  }
+  const created = {
+    inCall: new AsyncLocalStorage<true>(),
+    userScope: new AsyncLocalStorage<FlowTimer>(),
+  };
+  Reflect.set(globalThis, SCOPES_KEY, created);
+  return created;
+}
+
 // On globalThis: a flow file that loads a second copy of spana (another install path) still sees
 // the running flow's scope, so `timeSink.scope` / `waitUntil` from either copy attribute to it.
-const scopes = ((globalThis as Record<PropertyKey, unknown>)[
-  Symbol.for("spana.timeSinks.scopes")
-] ??= {
-  inCall: new AsyncLocalStorage<true>(),
-  userScope: new AsyncLocalStorage<FlowTimer>(),
-}) as { inCall: AsyncLocalStorage<true>; userScope: AsyncLocalStorage<FlowTimer> };
+const scopes = getOrCreateScopes();
 const inCall = scopes.inCall;
 /** The flow whose own code (body, hooks) is running: its Node timers are fixed sleeps. */
 const userScope = scopes.userScope;
@@ -207,42 +237,40 @@ function copyProps(from: object, to: object) {
 const PATCHED = Symbol.for("spana.timeSinks.patched");
 
 function installTimerTracking() {
-  const g = globalThis as Record<PropertyKey, unknown>;
-  if (g[PATCHED] || process.env.SPANA_TIME_SINKS === "0") return;
-  g[PATCHED] = true;
+  if (Reflect.get(globalThis, PATCHED) || process.env.SPANA_TIME_SINKS === "0") return;
+  Reflect.set(globalThis, PATCHED, true);
 
   const origSetTimeout = globalThis.setTimeout;
   const wrappedSetTimeout = function (this: unknown, fn: unknown, ms?: number, ...args: unknown[]) {
     const timer = typeof fn === "function" ? trackedTimer() : undefined;
     const delay = Number(ms) || 0;
-    if (!timer || delay < MIN_SLEEP_MS) {
-      return (origSetTimeout as (...a: unknown[]) => unknown).call(this, fn, ms, ...args);
+    if (!timer || delay < MIN_SLEEP_MS || typeof fn !== "function") {
+      return Reflect.apply(origSetTimeout, this, [fn, ms, ...args]);
     }
     const started = performance.now();
     const stack = captureStack();
-    return (origSetTimeout as (...a: unknown[]) => unknown).call(
-      this,
+    return Reflect.apply(origSetTimeout, this, [
       function (this: unknown, ...cbArgs: unknown[]) {
         timer.recordSleep(started, performance.now(), delay, stack);
-        return (fn as (...a: unknown[]) => unknown).apply(this, cbArgs);
+        return Reflect.apply(fn, this, cbArgs);
       },
       ms,
       ...args,
-    );
+    ]);
   };
   copyProps(origSetTimeout, wrappedSetTimeout);
-  globalThis.setTimeout = wrappedSetTimeout as typeof setTimeout;
+  Reflect.set(globalThis, "setTimeout", wrappedSetTimeout);
 
-  const wrapPromiseSleep = (orig: (...a: any[]) => Promise<unknown>) => {
+  const wrapPromiseSleep = (orig: Function) => {
     const wrapped = function (this: unknown, ms?: number, ...rest: unknown[]) {
       const timer = trackedTimer();
       const delay = Number(ms) || 0;
       // Outside the flow's scope: Bun's timers/promises sleep calls the global setTimeout, which
       // would count the same sleep a second time.
-      const result = timer
-        ? inCall.run(true, () => orig.call(this, ms, ...rest))
-        : orig.call(this, ms, ...rest);
-      if (timer && delay >= MIN_SLEEP_MS && result && typeof result.then === "function") {
+      const result: unknown = timer
+        ? inCall.run(true, () => Reflect.apply(orig, this, [ms, ...rest]))
+        : Reflect.apply(orig, this, [ms, ...rest]);
+      if (timer && delay >= MIN_SLEEP_MS && isPromiseLike(result)) {
         const started = performance.now();
         const stack = captureStack();
         // The flow awaits this promise: an aborted sleep still rejects there, and is not counted.
@@ -261,15 +289,20 @@ function installTimerTracking() {
     // Patched on the CommonJS object, before flow files are imported: an ESM named import of
     // `node:timers/promises` reads this object (Bun) or is synced from it (Node).
     const req = createRequire(import.meta.url);
-    const timersPromises = req("node:timers/promises") as { setTimeout: any };
-    timersPromises.setTimeout = wrapPromiseSleep(timersPromises.setTimeout);
-    (req("node:module") as { syncBuiltinESMExports?: () => void }).syncBuiltinESMExports?.();
+    const timersPromises: unknown = req("node:timers/promises");
+    if (isRecord(timersPromises) && typeof timersPromises["setTimeout"] === "function") {
+      Reflect.set(timersPromises, "setTimeout", wrapPromiseSleep(timersPromises["setTimeout"]));
+    }
+    const nodeModule: unknown = req("node:module");
+    if (isRecord(nodeModule) && typeof nodeModule["syncBuiltinESMExports"] === "function") {
+      Reflect.apply(nodeModule["syncBuiltinESMExports"], nodeModule, []);
+    }
   } catch {}
 
-  const bun = (globalThis as { Bun?: { sleep?: (ms: number | Date) => Promise<void> } }).Bun;
-  if (bun && typeof bun.sleep === "function") {
+  const bun: unknown = Reflect.get(globalThis, "Bun");
+  if (isRecord(bun) && typeof bun["sleep"] === "function") {
     try {
-      bun.sleep = wrapPromiseSleep(bun.sleep) as typeof bun.sleep;
+      Reflect.set(bun, "sleep", wrapPromiseSleep(bun["sleep"]));
     } catch {}
   }
 }
@@ -399,22 +432,25 @@ export class FlowTimer {
 
   /** Wrap `app` / `expect` (and what they return: frames, matchers) so each call is counted. */
   instrument<T>(target: T, prefix: string): T {
-    return this.wrap(target, prefix, new WeakMap()) as T;
+    if (target === null || (typeof target !== "object" && typeof target !== "function")) {
+      return target;
+    }
+    if (isPromiseLike(target)) return target;
+    const cache = new WeakMap<object, unknown>();
+    const proxy = this.createProxy(target, prefix, cache);
+    cache.set(target, proxy);
+    return proxy;
   }
 
-  private wrap(value: unknown, prefix: string, cache: WeakMap<object, unknown>): unknown {
-    if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
-    if (typeof (value as { then?: unknown }).then === "function") return value;
-    const cached = cache.get(value);
-    if (cached) return cached;
-    const proxy = new Proxy(value, {
+  private createProxy<V extends object>(
+    value: V,
+    prefix: string,
+    cache: WeakMap<object, unknown>,
+  ): V {
+    return new Proxy(value, {
       apply: (fn, thisArg, args) => {
-        return this.call(
-          prefix,
-          () => Reflect.apply(fn as (...a: unknown[]) => unknown, thisArg, args),
-          cache,
-          args,
-        );
+        if (typeof fn !== "function") return undefined;
+        return this.call(prefix, () => Reflect.apply(fn, thisArg, args), cache, args);
       },
       get: (obj, prop, receiver) => {
         const member = Reflect.get(obj, prop, receiver);
@@ -435,6 +471,14 @@ export class FlowTimer {
         return member;
       },
     });
+  }
+
+  private wrap(value: unknown, prefix: string, cache: WeakMap<object, unknown>): unknown {
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+    if (isPromiseLike(value)) return value;
+    const cached = cache.get(value);
+    if (cached) return cached;
+    const proxy = this.createProxy(value, prefix, cache);
     cache.set(value, proxy);
     return proxy;
   }
@@ -455,8 +499,8 @@ export class FlowTimer {
       this.record(name, performance.now() - started, { timedOut: isTimeoutError(error), stack });
       throw error;
     }
-    if (result && typeof (result as { then?: unknown }).then === "function") {
-      return (result as Promise<unknown>).then(
+    if (isPromiseLike(result)) {
+      return result.then(
         (value) => {
           const ms = performance.now() - started;
           // `isVisible(sel, { timeout })` → false: it waited the whole timeout for nothing.

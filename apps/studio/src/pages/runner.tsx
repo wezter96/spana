@@ -163,11 +163,31 @@ export function RunnerPage() {
   );
 
   const isRunning = !!runId && statusData?.status === "running";
-  const liveResults: FlowResult[] = (statusData?.results as FlowResult[]) ?? [];
+  const liveResults: FlowResult[] = (statusData?.results ?? []).map((r) => ({
+    name: r.name,
+    platform: r.platform,
+    status: r.status === "passed" || r.status === "failed" ? r.status : "skipped",
+    durationMs: r.durationMs,
+    error: r.error ? { message: r.error.message } : undefined,
+    attachments: r.attachments?.map((a) => ({
+      name: a.name,
+      contentType: a.contentType,
+      url: "url" in a && typeof a.url === "string" ? a.url : a.path,
+    })),
+    steps: r.steps?.map((s) => ({
+      command: s.command,
+      status: s.status === "passed" ? "passed" : "failed",
+      durationMs: s.durationMs,
+      error: s.error,
+      attachments: s.attachments?.map((a) => ({
+        name: a.name,
+        contentType: a.contentType,
+        url: "url" in a && typeof a.url === "string" ? a.url : a.path,
+      })),
+    })),
+  }));
   const runCompleted = statusData?.status === "completed";
-  const progress = (statusData as any)?.progress as
-    | Record<string, { done: number; total: number }>
-    | undefined;
+  const progress = statusData?.progress;
 
   // Use live results when available, fall back to cached
   const results = liveResults.length > 0 ? liveResults : cachedResults;

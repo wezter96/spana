@@ -13,7 +13,10 @@ import {
   resolveBrowserExtensions,
   runOAuthPopupFlow,
 } from "../drivers/browser-extensions.js";
-import type { PromiseApp } from "../api/app.js";
+import { Effect } from "effect";
+import { createPromiseApp, type PromiseApp } from "../api/app.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 
 function createMockBidiSocket(
   responder: (msg: {
@@ -144,7 +147,45 @@ describe("WebDriver BiDi client & Browser Extensions / OAuth helpers", () => {
     const tabs = ["tab-1"];
     let activeTab = 0;
     const events: string[] = [];
-    const mockApp = {
+    const stubDriver: RawDriverService = {
+      dumpHierarchy: () => Effect.succeed("{}"),
+      tapAtCoordinate: () => Effect.void,
+      doubleTapAtCoordinate: () => Effect.void,
+      longPressAtCoordinate: () => Effect.void,
+      swipe: () => Effect.void,
+      inputText: () => Effect.void,
+      pressKey: () => Effect.void,
+      hideKeyboard: () => Effect.void,
+      takeScreenshot: () => Effect.succeed(new Uint8Array()),
+      getDeviceInfo: () =>
+        Effect.succeed({
+          platform: "web",
+          deviceId: "test",
+          name: "Test",
+          isEmulator: false,
+          screenWidth: 1280,
+          screenHeight: 720,
+          driverType: "playwright",
+        }),
+      launchApp: () => Effect.void,
+      stopApp: () => Effect.void,
+      killApp: () => Effect.void,
+      clearAppState: () => Effect.void,
+      openLink: () => Effect.void,
+      back: () => Effect.void,
+      evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
+    };
+    const baseApp = createPromiseApp(stubDriver, "http://localhost", {
+      parse: () => ({
+        id: "root",
+        bounds: { x: 0, y: 0, width: 1280, height: 720 },
+        visible: true,
+        enabled: true,
+        children: [],
+      }),
+    });
+    const mockApp: PromiseApp = {
+      ...baseApp,
       getTabIds: async () => [...tabs],
       switchToTab: async (idx: number) => {
         activeTab = idx;
@@ -153,7 +194,7 @@ describe("WebDriver BiDi client & Browser Extensions / OAuth helpers", () => {
       tap: async () => {
         events.push(`tap-on-tab-${activeTab}`);
       },
-    } as unknown as PromiseApp;
+    };
 
     const result = await runOAuthPopupFlow(mockApp, {
       pollIntervalMs: 10,

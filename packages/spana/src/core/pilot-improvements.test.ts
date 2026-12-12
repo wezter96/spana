@@ -29,8 +29,70 @@ import {
 } from "../api/fixtures.js";
 import type { Element } from "../schemas/element.js";
 import type { FlowContext } from "../api/flow.js";
-import type { PromiseApp } from "../api/app.js";
+import { createPromiseApp, type PromiseApp } from "../api/app.js";
+import { createPromiseExpect } from "../api/expect.js";
+import { DriverError } from "../errors.js";
+import { asOptNumber, asOptString, isRecord } from "./type-guards.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+
+function isElement(value: unknown): value is Element {
+  if (!isRecord(value)) return false;
+  const bounds = value["bounds"];
+  return (
+    isRecord(bounds) &&
+    typeof bounds["x"] === "number" &&
+    typeof bounds["y"] === "number" &&
+    typeof bounds["width"] === "number" &&
+    typeof bounds["height"] === "number"
+  );
+}
+
+const parseElement = (raw: string): Element => {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isElement(parsed)) throw new Error("Invalid element JSON");
+  return parsed;
+};
+
+function parseCdpReq(raw: string): {
+  id: number;
+  method: string;
+  params: Record<string, unknown>;
+  sessionId?: string;
+} {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) throw new Error("Invalid CDP request");
+  const rawParams = parsed["params"];
+  return {
+    id: asOptNumber(parsed["id"]) ?? 0,
+    method: asOptString(parsed["method"]) ?? "",
+    params: isRecord(rawParams) ? rawParams : {},
+    sessionId: asOptString(parsed["sessionId"]),
+  };
+}
+
+function createTestFlowContext(appOverrides: Partial<PromiseApp> = {}): FlowContext {
+  const driver = createBaseDriver();
+  const baseApp = createPromiseApp(driver, "http://localhost", { parse: parseElement });
+  function skipImpl(reason?: string): never;
+  function skipImpl(condition: boolean, reason?: string): void;
+  function skipImpl(conditionOrReason?: boolean | string): void {
+    if (typeof conditionOrReason === "boolean") return;
+    throw new Error(conditionOrReason ?? "skipped");
+  }
+  return {
+    app: { ...baseApp, ...appOverrides },
+    expect: createPromiseExpect(driver, { parse: parseElement }),
+    platform: "web",
+    sessions: {
+      open: async () => {
+        throw new Error("not implemented");
+      },
+    },
+    workerIndex: 0,
+    parallelIndex: 0,
+    skip: skipImpl,
+  };
+}
 
 function createBaseDriver(domChannel?: DomChannel): RawDriverService {
   return {
@@ -63,7 +125,7 @@ function createBaseDriver(domChannel?: DomChannel): RawDriverService {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
   };
 }
 
@@ -105,7 +167,9 @@ describe("in-page actionability & zero-polling DOM waits", () => {
       isConnected: () => true,
       connect: async () => {},
       disconnect: async () => {},
-      evaluate: async () => undefined as any,
+      evaluate: async () => {
+        throw new Error("not implemented");
+      },
       query: async () => [],
       waitForHidden: async () => {
         calls += 1;
@@ -115,7 +179,7 @@ describe("in-page actionability & zero-polling DOM waits", () => {
       tapDom: async () => true,
     };
     const driver = createBaseDriver(domChannel);
-    const parse = (raw: string) => JSON.parse(raw) as Element;
+    const parse = parseElement;
 
     // timeout=250 < pollInterval=500: only succeeds if reactive waitForHidden resolves without sleeping on pollInterval
     await Effect.runPromise(
@@ -135,7 +199,9 @@ describe("in-page actionability & zero-polling DOM waits", () => {
       isConnected: () => true,
       connect: async () => {},
       disconnect: async () => {},
-      evaluate: async () => undefined as any,
+      evaluate: async () => {
+        throw new Error("not implemented");
+      },
       query: async () => [],
       waitForMatch: async (_sel, opts) => {
         seenKinds.push(opts.kind);
@@ -145,7 +211,7 @@ describe("in-page actionability & zero-polling DOM waits", () => {
     };
     const driver = createBaseDriver(domChannel);
     const coord = createCoordinator(driver, {
-      parse: (raw) => JSON.parse(raw) as Element,
+      parse: parseElement,
       platform: "web",
     });
 
@@ -173,7 +239,9 @@ describe("in-page actionability & zero-polling DOM waits", () => {
       isConnected: () => true,
       connect: async () => {},
       disconnect: async () => {},
-      evaluate: async () => undefined as any,
+      evaluate: async () => {
+        throw new Error("not implemented");
+      },
       query: async () => [],
       fillDom: async (sel, val) => {
         filled.push({ sel, val });
@@ -183,7 +251,7 @@ describe("in-page actionability & zero-polling DOM waits", () => {
     };
     const driver = createBaseDriver(domChannel);
     const coord = createCoordinator(driver, {
-      parse: (raw) => JSON.parse(raw) as Element,
+      parse: parseElement,
       platform: "web",
     });
 
@@ -211,12 +279,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
         s.add(fn);
       },
       send(raw: string) {
-        const req = JSON.parse(raw) as {
-          id: number;
-          method: string;
-          params: Record<string, unknown>;
-          sessionId?: string;
-        };
+        const req = parseCdpReq(raw);
         sent.push({ method: req.method, params: req.params, sessionId: req.sessionId });
 
         let result: Record<string, unknown> = {};
@@ -268,7 +331,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
 
     // First flow uses initial context (ctx-1 / sid-1) and prefetches ctx-2
     await Effect.runPromise(driver.beginFlow!("flow-1"));
-    expect((driver.getRawPage!() as any).sessionId).toBe("sid-1");
+    const rawPage1 = driver.getRawPage!();
+    expect(isRecord(rawPage1) ? rawPage1["sessionId"] : undefined).toBe("sid-1");
 
     // Multi-arg evaluate
     const sum = await Effect.runPromise(
@@ -283,7 +347,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
 
     // Second flow swaps to prefetched ctx-2 / sid-2 and disposes ctx-1 in background
     await Effect.runPromise(driver.beginFlow!("flow-2"));
-    expect((driver.getRawPage!() as any).sessionId).toBe("sid-2");
+    const rawPage2 = driver.getRawPage!();
+    expect(isRecord(rawPage2) ? rawPage2["sessionId"] : undefined).toBe("sid-2");
 
     // Multi-tab management & network conditions over direct CDP
     const tab2 = await Effect.runPromise(driver.newTab!("https://example.com"));
@@ -323,12 +388,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
         s.add(fn);
       },
       send(raw: string) {
-        const req = JSON.parse(raw) as {
-          id: number;
-          method: string;
-          params: Record<string, unknown>;
-          sessionId?: string;
-        };
+        const req = parseCdpReq(raw);
         sent.push({ method: req.method, params: req.params, sessionId: req.sessionId });
 
         let result: Record<string, unknown> = {};
@@ -469,18 +529,25 @@ describe("API setup client & per-persona auth cache", () => {
     const api = createApiClient({
       baseUrl: "http://localhost:3000/api",
       headers: { authorization: "Bearer secret" },
-      fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
-        calls.push({
-          url:
-            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
-          method: init?.method ?? "GET",
-          body: typeof init?.body === "string" ? init.body : undefined,
-        });
-        return new Response(JSON.stringify({ id: "item-1" }), {
-          status: 201,
-          headers: { "content-type": "application/json" },
-        });
-      }) as typeof fetch,
+      fetchFn: Object.assign(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          calls.push({
+            url:
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url,
+            method: init?.method ?? "GET",
+            body: typeof init?.body === "string" ? init.body : undefined,
+          });
+          return new Response(JSON.stringify({ id: "item-1" }), {
+            status: 201,
+            headers: { "content-type": "application/json" },
+          });
+        },
+        { preconnect: fetch.preconnect },
+      ),
     });
 
     const res = await api.post<{ id: string }>("/items", { name: "Alpha" });
@@ -505,7 +572,9 @@ describe("API setup client & per-persona auth cache", () => {
       fixtures: {
         api: createApiFixture({
           baseUrl: "http://localhost:3000/api",
-          fetchFn: (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch,
+          fetchFn: Object.assign(async () => new Response("{}", { status: 200 }), {
+            preconnect: fetch.preconnect,
+          }),
         }),
       },
     });
@@ -517,15 +586,7 @@ describe("API setup client & per-persona auth cache", () => {
       throw new Error("boom");
     });
 
-    expect(
-      await rejectionOf(
-        f.fn({
-          app: {} as PromiseApp,
-          expect: {} as any,
-          platform: "web",
-        } as FlowContext),
-      ),
-    ).toContain("boom");
+    expect(await rejectionOf(f.fn(createTestFlowContext()))).toContain("boom");
     expect(cleaned).toEqual(["rolled-back"]);
   });
 
@@ -543,16 +604,12 @@ describe("API setup client & per-persona auth cache", () => {
 
     const cache = new PersonaAuthCache();
     const makeCtx = (): FlowContext =>
-      ({
-        platform: "web",
-        expect: {} as any,
-        app: {
-          setStorage: async (entries: unknown) => {
-            restoredStorage.push(entries);
-          },
-          openLink: async () => {},
-        } as unknown as PromiseApp,
-      }) as FlowContext;
+      createTestFlowContext({
+        setStorage: async (entries) => {
+          restoredStorage.push(entries);
+        },
+        openLink: async () => {},
+      });
 
     await Promise.all([cache.authenticate(admin, makeCtx()), cache.authenticate(admin, makeCtx())]);
     expect(signInCount).toBe(1);
@@ -574,7 +631,7 @@ describe("LPT balanced sharding & deterministic zero-AI impact filter", () => {
       { name: "fast-e" },
       { name: "fast-f" },
     ];
-    const hints = {
+    const hints: Record<string, number> = {
       "slow-a": 10000,
       "med-b": 5000,
       "med-c": 4000,
@@ -594,8 +651,7 @@ describe("LPT balanced sharding & deterministic zero-AI impact filter", () => {
       { durationHintsMs: hints, getName: (f) => f.name },
     );
 
-    const sum = (arr: typeof flows) =>
-      arr.reduce((acc, f) => acc + hints[f.name as keyof typeof hints], 0);
+    const sum = (arr: typeof flows) => arr.reduce((acc, f) => acc + (hints[f.name] ?? 0), 0);
     // Total is 25000ms -> balanced shards should be 13000ms vs 12000ms (vs naive 19000 vs 6000!)
     expect(Math.abs(sum(s1) - sum(s2))).toBeLessThanOrEqual(2000);
     expect(s1.length + s2.length).toBe(flows.length);

@@ -32,7 +32,9 @@ beforeAll(async () => {
     res.end("<!doctype html><title>crash</title><button>Alive</button>");
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+  base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
   driver = await Effect.runPromise(
     makeLightweightCdpDriver({
@@ -80,7 +82,7 @@ describe("0.28: a crashed renderer fails the step at once", () => {
     expect(waitError).toContain("Page crashed");
     expect(waitError).not.toContain("timed out");
 
-    const evalError = await rejectionOf(app.evaluate(() => (globalThis as any).document.title));
+    const evalError = await rejectionOf(app.evaluate<string>("document.title"));
     expect(evalError).toContain("Page crashed");
   });
 
@@ -90,6 +92,6 @@ describe("0.28: a crashed renderer fails the step at once", () => {
     await crashRenderer();
     await app.openLink(`${base}/again`);
     await spanaExpect(byRole("button", "Alive")).toBeVisible();
-    expect(await app.evaluate(() => (globalThis as any).location.pathname)).toBe("/again");
+    expect(await app.evaluate<string>("location.pathname")).toBe("/again");
   });
 });

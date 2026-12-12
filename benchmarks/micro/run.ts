@@ -24,7 +24,11 @@ const REPEATS = Number(process.env["MICRO_REPEATS"] ?? 5);
 const ENGINES = (process.env["MICRO_ENGINES"] ?? "cdp,playwright").split(",");
 // The runtime the CLI runs under: "bun" (default) or "node".
 const RUNTIME = process.env["MICRO_RUNTIME"] ?? "bun";
-const EXTRA_WEB = JSON.parse(process.env["MICRO_EXTRA_WEB"] ?? "{}") as Record<string, unknown>;
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+const parsedExtraWeb: unknown = JSON.parse(process.env["MICRO_EXTRA_WEB"] ?? "{}");
+const EXTRA_WEB: Record<string, unknown> = isRecord(parsedExtraWeb) ? parsedExtraWeb : {};
 
 type Scenario = { name: string; flows: string; args?: string[]; web?: Record<string, unknown> };
 const SCENARIOS: Scenario[] = [

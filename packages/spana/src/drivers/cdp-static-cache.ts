@@ -131,6 +131,7 @@ export class WarmAssetList {
     string,
     {
       flows: number;
+      lastFlow?: number;
       assets: Map<string, { type: WarmResourceType; seen: number[]; varies: boolean }>;
     }
   >();
@@ -160,9 +161,8 @@ export class WarmAssetList {
         this.byOrigin.delete(oldest);
       }
     }
-    const lastFlow = (o as { lastFlow?: number }).lastFlow;
-    if (lastFlow !== this.flowSeq) {
-      (o as { lastFlow?: number }).lastFlow = this.flowSeq;
+    if (o.lastFlow !== this.flowSeq) {
+      o.lastFlow = this.flowSeq;
       o.flows++;
     }
     const prev = o.assets.get(url);

@@ -1,4 +1,5 @@
 import type { Element } from "../../schemas/element.js";
+import { asOptString, isRecord } from "../../core/type-guards.js";
 
 export interface HarmonyLayoutNode {
   attributes?: {
@@ -42,25 +43,28 @@ export function parseHarmonyBounds(raw?: string): {
   };
 }
 
-function toBool(v: string | boolean | undefined): boolean | undefined {
-  if (v === undefined) return undefined;
+function toBool(v: unknown): boolean | undefined {
   if (typeof v === "boolean") return v;
-  return v.toLowerCase() === "true";
+  if (typeof v === "string") return v.toLowerCase() === "true";
+  return undefined;
 }
 
-function convertNode(node: HarmonyLayoutNode): Element {
-  const a = node.attributes ?? {};
-  const bounds = parseHarmonyBounds(a.bounds);
-  const id = a.id || a.key || undefined;
-  const text = a.text || undefined;
-  const accessibilityLabel = a.description || a.hint || undefined;
-  const elementType = a.type || undefined;
-  const clickable = toBool(a.clickable);
-  const enabled = toBool(a.enabled);
-  const visible = toBool(a.visible) ?? (bounds.width > 0 && bounds.height > 0);
-  const focused = toBool(a.focused);
-  const checked = toBool(a.checked);
-  const children = Array.isArray(node.children) ? node.children.map(convertNode) : undefined;
+function convertNode(node: unknown): Element {
+  const record = isRecord(node) ? node : {};
+  const rawAttrs = record["attributes"];
+  const a = isRecord(rawAttrs) ? rawAttrs : {};
+  const bounds = parseHarmonyBounds(asOptString(a["bounds"]));
+  const id = asOptString(a["id"]) || asOptString(a["key"]) || undefined;
+  const text = asOptString(a["text"]) || undefined;
+  const accessibilityLabel = asOptString(a["description"]) || asOptString(a["hint"]) || undefined;
+  const elementType = asOptString(a["type"]) || undefined;
+  const clickable = toBool(a["clickable"]);
+  const enabled = toBool(a["enabled"]);
+  const visible = toBool(a["visible"]) ?? (bounds.width > 0 && bounds.height > 0);
+  const focused = toBool(a["focused"]);
+  const checked = toBool(a["checked"]);
+  const rawChildren = record["children"];
+  const children = Array.isArray(rawChildren) ? rawChildren.map(convertNode) : undefined;
 
   return {
     ...(id !== undefined ? { id } : {}),
@@ -81,9 +85,9 @@ function convertNode(node: HarmonyLayoutNode): Element {
  * Parse HarmonyOS `uitest dumpLayout` JSON output into Spana's shared `Element` tree.
  */
 export function parseHarmonyLayout(rawJson: string): Element {
-  let parsed: HarmonyLayoutNode;
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(rawJson) as HarmonyLayoutNode;
+    parsed = JSON.parse(rawJson);
   } catch {
     return {
       elementType: "root",

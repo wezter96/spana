@@ -1,4 +1,5 @@
 import { splitGraphemes } from "../../core/graphemes.js";
+import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../../core/type-guards.js";
 import { formatError } from "../../errors.js";
 
 /**
@@ -12,9 +13,38 @@ import { formatError } from "../../errors.js";
  * Reference: /Users/anton/.superset/projects/maestro-runner/pkg/driver/wda/client.go
  */
 
-interface WdaResponse {
-  sessionId?: string;
-  value: unknown;
+function toWdaInlineElement(value: unknown): WdaInlineElement | undefined {
+  if (!isRecord(value)) return undefined;
+  const element = asOptString(value["ELEMENT"]);
+  const w3cElement = asOptString(value["element-6066-11e4-a52e-4f735466cecf"]);
+  const type = asOptString(value["type"]);
+  const label = asOptString(value["label"]);
+  const name = asOptString(value["name"]);
+  const val = asOptString(value["value"]);
+  const attrVal = asOptString(value["attribute/value"]);
+  const enabled = asOptBoolean(value["enabled"]);
+  const visible = asOptBoolean(value["visible"]);
+  const rectRaw = isRecord(value["rect"]) ? value["rect"] : undefined;
+  const rx = asOptNumber(rectRaw?.["x"]);
+  const ry = asOptNumber(rectRaw?.["y"]);
+  const rw = asOptNumber(rectRaw?.["width"]);
+  const rh = asOptNumber(rectRaw?.["height"]);
+  const rect =
+    rx !== undefined && ry !== undefined && rw !== undefined && rh !== undefined
+      ? { x: rx, y: ry, width: rw, height: rh }
+      : undefined;
+  return {
+    ...(element !== undefined ? { ELEMENT: element } : {}),
+    ...(w3cElement !== undefined ? { "element-6066-11e4-a52e-4f735466cecf": w3cElement } : {}),
+    ...(type !== undefined ? { type } : {}),
+    ...(label !== undefined ? { label } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(val !== undefined ? { value: val } : {}),
+    ...(attrVal !== undefined ? { "attribute/value": attrVal } : {}),
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(visible !== undefined ? { visible } : {}),
+    ...(rect !== undefined ? { rect } : {}),
+  };
 }
 
 export interface WdaInlineElement {
@@ -73,7 +103,7 @@ export class WDAClient {
   // HTTP helpers
   // ---------------------------------------------------------------------------
 
-  private async request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request(method: string, path: string, body?: unknown): Promise<unknown> {
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
       method,
@@ -86,27 +116,28 @@ export class WDAClient {
     const res = await fetch(url, init);
     const text = await res.text();
 
-    let parsed: WdaResponse;
+    let rawParsed: unknown;
     try {
-      parsed = JSON.parse(text) as WdaResponse;
+      rawParsed = JSON.parse(text);
     } catch {
       throw new Error(`WDA: failed to parse response: ${text}`);
     }
 
+    const value = isRecord(rawParsed) ? rawParsed["value"] : undefined;
+
     if (!res.ok) {
-      const val = parsed.value as Record<string, unknown> | undefined;
-      const rawMsg = val?.message ?? val?.error;
+      const val = isRecord(value) ? value : undefined;
+      const rawMsg = val?.["message"] ?? val?.["error"];
       const msg = typeof rawMsg === "string" ? rawMsg : text;
       throw new Error(`WDA ${method} ${path} → ${res.status}: ${msg}`);
     }
 
     // Surface WDA error values embedded in a 200 response ({"value":{"error":...}})
-    if (parsed.value !== null && typeof parsed.value === "object" && "error" in parsed.value) {
-      const val = parsed.value as Record<string, unknown>;
-      throw new Error(`WDA error: ${formatError(val.message ?? val.error)}`);
+    if (isRecord(value) && "error" in value) {
+      throw new Error(`WDA error: ${formatError(value["message"] ?? value["error"])}`);
     }
 
-    return parsed.value as T;
+    return value;
   }
 
   private sessionPath(path: string): string {
@@ -148,26 +179,22 @@ export class WDAClient {
     });
 
     const text = await res.text();
-    let parsed: Record<string, unknown>;
+    let rawParsed: unknown;
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
+      rawParsed = JSON.parse(text);
     } catch {
       throw new Error(`WDA: failed to parse session response: ${text}`);
     }
+    const parsed = isRecord(rawParsed) ? rawParsed : {};
+    const val = isRecord(parsed["value"]) ? parsed["value"] : undefined;
 
     if (!res.ok) {
-      const val = parsed["value"] as Record<string, unknown> | undefined;
-      throw new Error(
-        `WDA: failed to create session: ${typeof val?.message === "string" ? val.message : text}`,
-      );
+      const errMsg = asOptString(val?.["message"]);
+      throw new Error(`WDA: failed to create session: ${errMsg ?? text}`);
     }
 
     // Session ID may be at root or nested under value
-    let sessionId =
-      (parsed["sessionId"] as string | undefined) ??
-      ((parsed["value"] as Record<string, unknown> | undefined)?.["sessionId"] as
-        | string
-        | undefined);
+    let sessionId = asOptString(parsed["sessionId"]) ?? asOptString(val?.["sessionId"]);
 
     if (!sessionId) {
       throw new Error("WDA: no sessionId in session response");
@@ -300,11 +327,17 @@ export class WDAClient {
    */
   async findElementsByPredicate(predicate: string): Promise<WdaInlineElement[]> {
     await this.ensureInlineElementAttributes();
-    const result = await this.request<WdaInlineElement[]>("POST", this.sessionPath("/elements"), {
+    const result = await this.request("POST", this.sessionPath("/elements"), {
       using: "predicate string",
       value: predicate,
     });
-    return Array.isArray(result) ? result : [];
+    if (!Array.isArray(result)) return [];
+    const out: WdaInlineElement[] = [];
+    for (const item of result) {
+      const el = toWdaInlineElement(item);
+      if (el) out.push(el);
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------
@@ -313,8 +346,8 @@ export class WDAClient {
 
   /** Returns the UI hierarchy as XML. */
   async getSource(): Promise<string> {
-    const value = await this.request<string>("GET", this.sessionPath("/source"));
-    return value;
+    const value = await this.request("GET", this.sessionPath("/source"));
+    return typeof value === "string" ? value : "";
   }
 
   /**
@@ -336,7 +369,8 @@ export class WDAClient {
    */
   async getScreenshot(): Promise<Uint8Array> {
     await this.ensureScreenshotSettings();
-    const base64 = await this.request<string>("GET", this.sessionPath("/screenshot"));
+    const value = await this.request("GET", this.sessionPath("/screenshot"));
+    const base64 = typeof value === "string" ? value : "";
     return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   }
 
@@ -350,14 +384,15 @@ export class WDAClient {
     ) {
       return this.cachedWindowSize.size;
     }
-    const value = await this.request<{ width: number; height: number }>(
-      "GET",
-      this.sessionPath("/window/size"),
-    );
+    const raw = await this.request("GET", this.sessionPath("/window/size"));
+    const size = {
+      width: isRecord(raw) ? (asOptNumber(raw["width"]) ?? 0) : 0,
+      height: isRecord(raw) ? (asOptNumber(raw["height"]) ?? 0) : 0,
+    };
     if (this.sessionId !== null) {
-      this.cachedWindowSize = { sessionId: this.sessionId, size: value };
+      this.cachedWindowSize = { sessionId: this.sessionId, size };
     }
-    return value;
+    return size;
   }
 
   async setOrientation(orientation: "PORTRAIT" | "LANDSCAPE"): Promise<void> {
@@ -607,14 +642,10 @@ export class WDAClient {
    */
   async getActiveElement(): Promise<string | null> {
     try {
-      const value = await this.request<Record<string, unknown> | null>(
-        "GET",
-        this.sessionPath("/element/active"),
-      );
-      if (!value || typeof value !== "object") return null;
+      const value = await this.request("GET", this.sessionPath("/element/active"));
+      if (!isRecord(value)) return null;
       const id =
-        (value["element-6066-11e4-a52e-4f735466cecf"] as string | undefined) ??
-        (value["ELEMENT"] as string | undefined);
+        asOptString(value["element-6066-11e4-a52e-4f735466cecf"]) ?? asOptString(value["ELEMENT"]);
       return id || null;
     } catch {
       return null;
@@ -691,9 +722,10 @@ export class WDAClient {
    * `3` background, `4` foreground).
    */
   async queryAppState(bundleId: string): Promise<number> {
-    return this.request<number>("POST", this.sessionPath("/wda/apps/state"), {
+    const value = await this.request("POST", this.sessionPath("/wda/apps/state"), {
       bundleId,
     });
+    return typeof value === "number" ? value : 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -710,7 +742,8 @@ export class WDAClient {
   // ---------------------------------------------------------------------------
 
   async getAlertText(): Promise<string> {
-    return this.request<string>("GET", this.sessionPath("/alert/text"));
+    const value = await this.request("GET", this.sessionPath("/alert/text"));
+    return typeof value === "string" ? value : "";
   }
 
   async acceptAlert(): Promise<void> {
@@ -726,6 +759,7 @@ export class WDAClient {
   // ---------------------------------------------------------------------------
 
   async getStatus(): Promise<Record<string, unknown>> {
-    return this.request<Record<string, unknown>>("GET", "/status");
+    const value = await this.request("GET", "/status");
+    return isRecord(value) ? value : {};
   }
 }

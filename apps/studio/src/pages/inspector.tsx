@@ -63,8 +63,15 @@ export function InspectorPage() {
     // Include server-provided selectors if available
     if (selectorsData && Array.isArray(selectorsData)) {
       for (const s of selectorsData) {
-        if (s && typeof s === "object" && "strategy" in s && "value" in s) {
-          selectors.push(s as { strategy: string; value: string });
+        if (
+          s &&
+          typeof s === "object" &&
+          "strategy" in s &&
+          "value" in s &&
+          typeof s.strategy === "string" &&
+          typeof s.value === "string"
+        ) {
+          selectors.push({ strategy: s.strategy, value: s.value });
         }
       }
     }

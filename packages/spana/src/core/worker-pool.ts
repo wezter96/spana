@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { dirname } from "node:path";
 import type { TestResult } from "./engine.js";
+import { asOptBoolean, asOptString, isRecord } from "./type-guards.js";
 import type { Platform } from "../schemas/selector.js";
 import { missingResults, warnMissing } from "./result-invariant.js";
 import { createWorkScheduler, ScheduleLocks, type UnitClaim } from "./scheduling.js";
@@ -136,7 +136,10 @@ export async function startSharedFlowQueueServer(
     server.listen(0, "127.0.0.1", () => resolve());
   });
 
-  const addr = server.address() as AddressInfo;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Shared flow queue server failed to bind a TCP port");
+  }
   const url = `http://127.0.0.1:${addr.port}`;
 
   return {
@@ -202,17 +205,18 @@ export function createRemoteWorkUnitClaimer(queueUrl: string): RemoteWorkUnitCla
       });
       done = {};
       if (!res.ok) return null;
-      const data = (await res.json()) as {
-        flowName?: string | null;
-        flowNames?: string[] | null;
-        leaseId?: string;
-        wait?: boolean;
-      };
-      if (data.wait) continue;
+      const rawData: unknown = await res.json();
+      const data = isRecord(rawData) ? rawData : {};
+      if (asOptBoolean(data["wait"])) continue;
+      const rawFlowNames = Array.isArray(data["flowNames"])
+        ? data["flowNames"].filter((n): n is string => typeof n === "string")
+        : undefined;
+      const flowName = asOptString(data["flowName"]);
       let unit: string[] | null = null;
-      if (Array.isArray(data.flowNames) && data.flowNames.length > 0) unit = data.flowNames;
-      else if (typeof data.flowName === "string") unit = [data.flowName];
-      if (unit && data.leaseId) leaseOf.set(unit, data.leaseId);
+      if (rawFlowNames && rawFlowNames.length > 0) unit = rawFlowNames;
+      else if (flowName !== undefined) unit = [flowName];
+      const leaseId = asOptString(data["leaseId"]);
+      if (unit && leaseId) leaseOf.set(unit, leaseId);
       return unit;
     }
   };
@@ -349,7 +353,7 @@ export interface MultiProcessPoolOptions {
     shardTotal: number,
     workerCount: number,
   ) => ProcessShardCommand;
-  spawnFn?: typeof spawn;
+  spawnFn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   readReportFn?: (reportJsonPath: string) => TestResult[] | Promise<TestResult[]>;
   cleanupReportFiles?: boolean;
   /** The shared queue the processes claim from; lets the pool name which process lost a flow. */
@@ -393,10 +397,16 @@ export async function defaultReadJsonReport(reportJsonPath: string): Promise<Tes
   } catch {
     return [];
   }
-  const raw = JSON.parse(content) as {
-    results?: TestResult[];
-  };
-  return Array.isArray(raw.results) ? raw.results : [];
+  const raw: unknown = JSON.parse(content);
+  if (!isRecord(raw) || !Array.isArray(raw["results"])) return [];
+  return raw["results"].filter(
+    (entry): entry is TestResult =>
+      isRecord(entry) &&
+      typeof entry["name"] === "string" &&
+      typeof entry["platform"] === "string" &&
+      typeof entry["status"] === "string" &&
+      typeof entry["durationMs"] === "number",
+  );
 }
 
 /**
@@ -501,7 +511,7 @@ export async function runMultiProcessPool(
     const missing = missingResults(
       options.expectedFlowNames
         .filter((name) => !reported.has(name))
-        .map((name) => ({ flow: { name, config: {} as never }, platform })),
+        .map((name) => ({ flow: { name, config: {} }, platform })),
       [],
       (flow) => {
         const owner = claimantOf.get(flow.name);

@@ -12,6 +12,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { asOptBoolean, isRecord } from "../core/type-guards.js";
 import { createServer } from "node:net";
 
 export interface AutoStartedAppium {
@@ -129,8 +130,9 @@ async function startOnce(opts: AutoStartOptions): Promise<AutoStartedAppium> {
           signal: AbortSignal.timeout(500),
         });
         if (res.ok) {
-          const body = (await res.json()) as { value?: { ready?: boolean } };
-          if (body.value?.ready !== false) {
+          const body: unknown = await res.json();
+          const val = isRecord(body) && isRecord(body["value"]) ? body["value"] : undefined;
+          if (asOptBoolean(val?.["ready"]) !== false) {
             log(`[appium] ready on ${url}`);
             break;
           }

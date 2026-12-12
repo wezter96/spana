@@ -134,7 +134,10 @@ function startPilotAppServer(): Promise<{ url: string; close: () => Promise<void
       res.end(buildPilotPageHtml(id));
     });
     server.listen(0, "127.0.0.1", () => {
-      const addr = server.address() as { port: number };
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        throw new Error("Expected TCP server address");
+      }
       resolve({
         url: `http://127.0.0.1:${addr.port}`,
         close: () =>

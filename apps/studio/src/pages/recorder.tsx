@@ -26,6 +26,53 @@ interface RecordedAction {
   timestamp: number;
 }
 
+function isActionType(v: unknown): v is ActionType {
+  switch (v) {
+    case "tap":
+    case "doubleTap":
+    case "longPress":
+    case "inputText":
+    case "expect.toBeVisible":
+    case "scroll":
+    case "swipe":
+    case "back":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function parseRecordedActions(raw: unknown[]): RecordedAction[] {
+  const out: RecordedAction[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const rec: Record<string, unknown> = Object.fromEntries(Object.entries(item));
+    if (
+      typeof rec["id"] !== "string" ||
+      !isActionType(rec["type"]) ||
+      typeof rec["timestamp"] !== "number"
+    ) {
+      continue;
+    }
+    const sel = rec["selector"];
+    const selector =
+      typeof sel === "string" ? sel : sel !== undefined ? JSON.stringify(sel) : undefined;
+    const paramsVal = rec["params"];
+    const params =
+      typeof paramsVal === "object" && paramsVal !== null && !Array.isArray(paramsVal)
+        ? Object.fromEntries(Object.entries(paramsVal))
+        : undefined;
+    out.push({
+      id: rec["id"],
+      type: rec["type"],
+      timestamp: rec["timestamp"],
+      ...(selector !== undefined ? { selector } : {}),
+      ...(params !== undefined ? { params } : {}),
+    });
+  }
+  return out;
+}
+
 interface ActionPickerProps {
   x: number;
   y: number;
@@ -255,7 +302,7 @@ export function RecorderPage() {
     try {
       const session = await client.recording.getSession({ sessionId });
       if (session && "actions" in session && Array.isArray(session.actions)) {
-        setActions(session.actions as RecordedAction[]);
+        setActions(parseRecordedActions(session.actions));
       }
     } catch {
       // ignore
@@ -273,7 +320,7 @@ export function RecorderPage() {
         const matches = elementsAtPoint(root, point.x, point.y);
         const first = matches[0];
         if (first) {
-          const el = first.element as any;
+          const el = first.element;
           selector = el.resourceId || el.accessibilityLabel || el.text || undefined;
         }
       }
@@ -296,8 +343,10 @@ export function RecorderPage() {
           action: {
             type: actionType,
             selector,
+            selectorAlternatives: [],
             params: { x: point.x, y: point.y },
-          } as any,
+            timestamp: Date.now(),
+          },
         });
         await refreshSession();
       } catch (err) {
@@ -314,7 +363,12 @@ export function RecorderPage() {
       try {
         await client.recording.addAction({
           sessionId,
-          action: { type: actionType } as any,
+          action: {
+            type: actionType,
+            selectorAlternatives: [],
+            params: {},
+            timestamp: Date.now(),
+          },
         });
         await refreshSession();
       } catch {
@@ -355,7 +409,10 @@ export function RecorderPage() {
             </label>
             <select
               value={platform}
-              onChange={(e) => setPlatform(e.target.value as Platform)}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "web" || v === "android" || v === "ios") setPlatform(v);
+              }}
               className="bg-zinc-800 border border-zinc-700 text-zinc-200 rounded px-2 py-1.5 text-sm"
               {...studioTestId("studio-recorder-platform-select")}
             >

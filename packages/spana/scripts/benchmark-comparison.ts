@@ -33,6 +33,16 @@ import {
   type GitChanges,
 } from "../src/core/filters.js";
 import { ReplayCacheStore, ReplaySession } from "../src/core/replay-cache.js";
+import { createPromiseApp } from "../src/api/app.js";
+import { asOptNumber, asOptString, isRecord } from "../src/core/type-guards.js";
+
+function isCdpScreencastCapable(channel: unknown): channel is CdpScreencastLike {
+  return (
+    isRecord(channel) &&
+    typeof channel["sendCommand"] === "function" &&
+    typeof channel["onEvent"] === "function"
+  );
+}
 
 function findChromiumExecutable(): string | undefined {
   const chromeApp = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -434,7 +444,8 @@ async function startW3CWebDriverBridge(
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const bodyText = Buffer.concat(chunks).toString("utf-8");
-    const body = bodyText ? JSON.parse(bodyText) : {};
+    const rawBody: unknown = bodyText ? JSON.parse(bodyText) : {};
+    const body: Record<string, unknown> = isRecord(rawBody) ? rawBody : {};
     const url = req.url ?? "/";
 
     const json = (status: number, value: unknown, sessionId?: string) => {
@@ -465,11 +476,11 @@ async function startW3CWebDriverBridge(
         return json(200, null);
       }
       if (req.method === "POST" && rest === "/url") {
-        await sess.page.goto(body.url);
+        await sess.page.goto(asOptString(body["url"]) ?? "");
         return json(200, null);
       }
       if (req.method === "POST" && rest === "/element") {
-        const css = body.value as string;
+        const css = asOptString(body["value"]) ?? "";
         await sess.page.waitForSelector(css, { timeout: 5000 });
         const elId = `el-${nextEl++}`;
         sess.elements.set(elId, css);
@@ -484,7 +495,7 @@ async function startW3CWebDriverBridge(
       const valMatch = rest.match(/^\/element\/([^/]+)\/value$/);
       if (req.method === "POST" && valMatch) {
         const css = sess.elements.get(valMatch[1]!)!;
-        await sess.page.fill(css, body.text ?? "");
+        await sess.page.fill(css, asOptString(body["text"]) ?? "");
         return json(200, null);
       }
       const textMatch = rest.match(/^\/element\/([^/]+)\/text$/);
@@ -494,7 +505,7 @@ async function startW3CWebDriverBridge(
         return json(200, txt ?? "");
       }
       if (req.method === "POST" && rest === "/execute/sync") {
-        const val = await sess.page.evaluate(body.script);
+        const val = await sess.page.evaluate(asOptString(body["script"]) ?? "");
         return json(200, val);
       }
       return json(404, { error: `unhandled ${req.method} ${rest}` });
@@ -529,12 +540,14 @@ async function runWdioMultiStepSuite(
     if (!res.ok) throw new Error(`WDIO ${method} ${path} failed: ${JSON.stringify(parsed)}`);
     return parsed.value;
   };
-  const find = async (sid: string, testId: string) => {
-    const el = await req("POST", `/session/${sid}/element`, {
+  const find = async (sid: string, testId: string): Promise<string> => {
+    const el: unknown = await req("POST", `/session/${sid}/element`, {
       using: "css selector",
       value: `[data-testid="${testId}"]`,
     });
-    return el["element-6066-11e4-a52e-4f735466cecf"] as string;
+    const elId = isRecord(el) ? asOptString(el["element-6066-11e4-a52e-4f735466cecf"]) : undefined;
+    if (!elId) throw new Error(`Element not found for ${testId}`);
+    return elId;
   };
 
   const start = performance.now();
@@ -827,11 +840,12 @@ async function runSpanaDirectCdpMultiStepSuite(
 
         await Effect.runPromise(driver.beginFlow!(flow.name));
         let recorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | undefined;
-        if (options?.recordPlayback && driver.domChannel) {
-          recorder = await startCdpScreencastRecorder(
-            driver.domChannel as unknown as CdpScreencastLike,
-            { flowName: flow.name, platform: "web", exportMp4: false },
-          ).catch(() => undefined);
+        if (options?.recordPlayback && isCdpScreencastCapable(driver.domChannel)) {
+          recorder = await startCdpScreencastRecorder(driver.domChannel, {
+            flowName: flow.name,
+            platform: "web",
+            exportMp4: false,
+          }).catch(() => undefined);
         }
 
         await Effect.runPromise(driver.launchApp(appUrl));
@@ -967,11 +981,12 @@ async function runAgenticVsReplayCacheBenchmark(
     defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
   });
 
-  const appAdapter = {
-    tap: (sel: any) => Effect.runPromise(coord.tap(sel, { tapMode: "dom" })),
-    inputText: (txt: string) => Effect.runPromise(coord.inputText(txt)),
-    openLink: (url: string) => Effect.runPromise(driver.openLink(url)),
-  } as any;
+  const appAdapter = createPromiseApp(driver, appUrl, {
+    parse: parseWebHierarchy,
+    platform: "web",
+    tapMode: "dom",
+    defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
+  });
 
   try {
     await Effect.runPromise(driver.launchApp(appUrl));
@@ -1006,8 +1021,11 @@ async function runAgenticVsReplayCacheBenchmark(
                 options: { temperature: 0, num_predict: 180 },
               }),
             });
-            const data = (await res.json()) as { prompt_eval_count?: number; eval_count?: number };
-            llmTokens = (data.prompt_eval_count ?? 0) + (data.eval_count ?? 0);
+            const rawData: unknown = await res.json();
+            const data = isRecord(rawData) ? rawData : {};
+            llmTokens =
+              (asOptNumber(data["prompt_eval_count"]) ?? 0) +
+              (asOptNumber(data["eval_count"]) ?? 0);
           }
 
           const actions = [
@@ -1066,8 +1084,10 @@ async function checkOllamaModelReady(): Promise<boolean> {
   try {
     const res = await fetch(`${OLLAMA_BASE_URL}/api/tags`, { signal: AbortSignal.timeout(2000) });
     if (!res.ok) return false;
-    const data = (await res.json()) as { models?: Array<{ name: string }> };
-    return Boolean(data.models?.some((m) => m.name.startsWith(OLLAMA_MODEL.split(":")[0]!)));
+    const rawData: unknown = await res.json();
+    const models = isRecord(rawData) && Array.isArray(rawData["models"]) ? rawData["models"] : [];
+    const prefix = OLLAMA_MODEL.split(":")[0]!;
+    return models.some((m) => isRecord(m) && (asOptString(m["name"])?.startsWith(prefix) ?? false));
   } catch {
     return false;
   }

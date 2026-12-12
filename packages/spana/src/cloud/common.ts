@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
+import { isRecord } from "../core/type-guards.js";
 
 type ReadyMatcher = RegExp | string;
 
@@ -16,8 +17,8 @@ function normalizeRecord(value: unknown, fieldName: string): Record<string, unkn
     return undefined;
   }
 
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
+  if (isRecord(value)) {
+    return value;
   }
 
   throw new Error(`${fieldName} must be an object.`);
@@ -74,7 +75,11 @@ export async function uploadMultipartJson(options: {
   const text = await response.text();
   let json: Record<string, unknown>;
   try {
-    json = JSON.parse(text) as Record<string, unknown>;
+    const raw: unknown = JSON.parse(text);
+    if (!isRecord(raw)) {
+      throw new Error(`Upload request returned invalid JSON: ${text}`);
+    }
+    json = raw;
   } catch {
     throw new Error(`Upload request returned invalid JSON: ${text}`);
   }

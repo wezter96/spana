@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
+import { isRecord } from "../core/type-guards.js";
 import { mkdirSync, rmSync } from "node:fs";
 import { Effect } from "effect";
 import {
@@ -161,7 +162,6 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
     const srv = await startWebServers(
       {
         command: `node -e 'const h=require("http");const s=h.createServer((q,r)=>{r.end(JSON.stringify({parent:process.env.__SPANA_PARENT_SECRET__||null,explicit:process.env.__SPANA_EXPLICIT__||null}))});s.listen(0,"127.0.0.1",()=>console.log("PORT="+s.address().port))'`,
-        url: undefined as unknown as string,
         port: 0,
         inheritEnv: false,
         env: { __SPANA_EXPLICIT__: "present-ok" },
@@ -176,7 +176,9 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
     // Allocate a clean free port
     const probe = http.createServer();
     await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
-    const port = (probe.address() as { port: number }).port;
+    const probeAddr = probe.address();
+    if (!probeAddr || typeof probeAddr === "string") throw new Error("Expected TCP address");
+    const port = probeAddr.port;
     probe.close();
 
     process.env.__SPANA_PARENT_SECRET__ = "must-not-leak";
@@ -192,9 +194,10 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
     );
     try {
       const res = await fetch(`http://127.0.0.1:${port}`);
-      const json = (await res.json()) as { parent: string | null; explicit: string | null };
-      expect(json.parent).toBeNull();
-      expect(json.explicit).toBe("ok-123");
+      const rawJson: unknown = await res.json();
+      const json = isRecord(rawJson) ? rawJson : {};
+      expect(json["parent"]).toBeNull();
+      expect(json["explicit"]).toBe("ok-123");
     } finally {
       delete process.env.__SPANA_PARENT_SECRET__;
       await started.stopAll();

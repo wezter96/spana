@@ -527,6 +527,13 @@ export function createUiAutomator2Driver(
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: async () => {
+            const runExecuteScript = async (): Promise<T> =>
+              (await client.executeScript(
+                typeof script === "function"
+                  ? `return (${script.toString()})(...arguments)`
+                  : script,
+                args,
+              )) as T;
             if (domChannel) {
               try {
                 return await domChannel.evaluate<T>(script, ...args);
@@ -534,12 +541,7 @@ export function createUiAutomator2Driver(
                 // Fall back to UiAutomator2 executeScript if direct CDP/bridge isn't reachable
                 if (typeof client.executeScript === "function") {
                   try {
-                    return (await client.executeScript(
-                      typeof script === "function"
-                        ? `return (${script.toString()})(...arguments)`
-                        : script,
-                      args,
-                    )) as T;
+                    return await runExecuteScript();
                   } catch {
                     throw domErr;
                   }
@@ -547,10 +549,7 @@ export function createUiAutomator2Driver(
                 throw domErr;
               }
             }
-            return (await client.executeScript(
-              typeof script === "function" ? `return (${script.toString()})(...arguments)` : script,
-              args,
-            )) as T;
+            return await runExecuteScript();
           },
           catch: (e) => new DriverError({ message: `evaluate() failed: ${formatError(e)}` }),
         }),

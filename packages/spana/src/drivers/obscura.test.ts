@@ -17,8 +17,42 @@ import {
 } from "../runtime/local.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { createCoordinator, resetObscuraAxeWarningForTest } from "../smart/coordinator.js";
+import type { DomChannel } from "../channels/dom-channel.js";
+import { DriverError } from "../errors.js";
 import type { RawDriverService } from "./raw-driver.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+
+function createObscuraTestDriver(overrides: Partial<RawDriverService>): RawDriverService {
+  return {
+    dumpHierarchy: () => Effect.succeed("{}"),
+    tapAtCoordinate: () => Effect.void,
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: () => Effect.void,
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array()),
+    getDeviceInfo: () =>
+      Effect.succeed({
+        platform: "web",
+        deviceId: "obscura-test",
+        name: "Obscura",
+        isEmulator: false,
+        screenWidth: 1280,
+        screenHeight: 720,
+        driverType: "playwright",
+      }),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: () => Effect.void,
+    back: () => Effect.void,
+    evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
+    ...overrides,
+  };
+}
 
 describe('engine "obscura"', () => {
   let dir: string;
@@ -35,8 +69,10 @@ describe('engine "obscura"', () => {
   });
 
   test("a download whose checksum does not match is refused and leaves nothing in the cache", async () => {
-    const fetchFn = (async () =>
-      new Response("not the release archive")) as unknown as typeof fetch;
+    const fetchFn: typeof fetch = Object.assign(
+      async () => new Response("not the release archive"),
+      { preconnect: fetch.preconnect },
+    );
     const supported = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"];
     if (!supported.includes(`${process.platform}-${process.arch}`)) return;
     expect(await rejectionOf(installObscura({ fetchFn }))).toMatch(/refusing to install/);
@@ -122,35 +158,48 @@ sleep 5
     let checkTapGuardCalls = 0;
     let tapCalls = 0;
 
-    const fakeDriver = {
-      platform: "web",
+    const domChannel: DomChannel = {
+      kind: "cdp",
+      isConnected: () => true,
+      connect: async () => {},
+      disconnect: async () => {},
+      query: async () => [],
+      tapDom: async () => false,
+      supportsInlineTapGuard: () => true,
+      checkTapGuard: async () => {
+        checkTapGuardCalls += 1;
+        return false;
+      },
+      waitForSelector: async (_sel, opts) => {
+        waitOptsSeen.push(opts ? { ...opts } : {});
+        return [
+          {
+            rect: { x: 10, y: 10, width: 80, height: 30 },
+            clickPoint: { x: 50, y: 25 },
+            scrollX: 0,
+            scrollY: 0,
+            devicePixelRatio: 1,
+            viewportWidth: 1280,
+            viewportHeight: 720,
+            text: "Continue",
+            role: "button",
+            visible: true,
+            enabled: true,
+            clickable: true,
+          },
+        ];
+      },
+      evaluate: async () => {
+        throw new Error("not implemented");
+      },
+    };
+    const fakeDriver = createObscuraTestDriver({
       tapAtCoordinate: () =>
         Effect.sync(() => {
           tapCalls += 1;
         }),
-      domChannel: {
-        isConnected: () => true,
-        supportsInlineTapGuard: () => true,
-        checkTapGuard: async () => {
-          checkTapGuardCalls += 1;
-          return false;
-        },
-        waitForSelector: async (_sel: unknown, opts?: Record<string, unknown>) => {
-          waitOptsSeen.push(opts ?? {});
-          return [
-            {
-              rect: { x: 10, y: 10, width: 80, height: 30 },
-              clickPoint: { x: 50, y: 25 },
-              text: "Continue",
-              role: "button",
-              visible: true,
-              enabled: true,
-            },
-          ];
-        },
-        evaluate: async () => null,
-      },
-    } as unknown as RawDriverService;
+      domChannel,
+    });
 
     const coord = createCoordinator(fakeDriver, {
       parse: JSON.parse,
@@ -172,14 +221,18 @@ sleep 5
     const warnSpy = spyOn(console, "warn");
 
     try {
-      const fakeDriver = {
-        platform: "web",
-        evaluate: () => Effect.succeed([]),
-        domChannel: {
-          isConnected: () => true,
-          evaluate: async () => [],
-        },
-      } as unknown as RawDriverService;
+      const domChannel: DomChannel = {
+        kind: "cdp",
+        isConnected: () => true,
+        connect: async () => {},
+        disconnect: async () => {},
+        query: async () => [],
+        tapDom: async () => false,
+        evaluate: async <T = unknown>() => [] as unknown as T,
+      };
+      const fakeDriver = createObscuraTestDriver({
+        domChannel,
+      });
 
       const obsCoord = createCoordinator(fakeDriver, {
         parse: JSON.parse,

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { Effect } from "effect";
+import { DriverError } from "../errors.js";
 import { PNG } from "pngjs";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
@@ -145,7 +145,8 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     });
 
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const addr = server.address() as AddressInfo;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP AddressInfo");
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
     browserHandle = await launchDirectCdpBrowser({ headless: true });
@@ -523,7 +524,7 @@ describe("v0.18.0 unit checks (2.32, 3.29, 3.30)", () => {
       clearAppState: () => Effect.void,
       openLink: () => Effect.void,
       back: () => Effect.void,
-      evaluate: () => Effect.succeed(undefined as never),
+      evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
     };
 
     let errMsg = "";

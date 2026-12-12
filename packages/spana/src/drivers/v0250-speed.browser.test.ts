@@ -81,7 +81,9 @@ describe("0.25 speed and frame fixes", () => {
       res.end(PAGES[path]?.() ?? "<p>none</p>");
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    port = (server.address() as { port: number }).port;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP AddressInfo");
+    port = addr.port;
     base = `http://127.0.0.1:${port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(

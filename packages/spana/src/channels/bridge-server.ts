@@ -1,3 +1,4 @@
+import { isRecord } from "../core/type-guards.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
   BrowserConsoleLog,
@@ -136,33 +137,37 @@ export class SpanaBridgeChannel implements DomChannel {
   }
 
   private handleMessage(raw: string): void {
-    let parsed: Record<string, any>;
+    let parsedRaw: unknown;
     try {
-      parsed = JSON.parse(raw) as Record<string, any>;
+      parsedRaw = JSON.parse(raw);
     } catch {
       return;
     }
+    if (!isRecord(parsedRaw)) return;
 
-    if (parsed["type"] === "hello") {
-      this.helloMeta = (parsed["meta"] as Record<string, unknown>) ?? {};
+    if (parsedRaw["type"] === "hello") {
+      this.helloMeta = isRecord(parsedRaw["meta"]) ? parsedRaw["meta"] : {};
       return;
     }
 
-    const id = parsed["id"];
+    const id = parsedRaw["id"];
     if (typeof id !== "number") return;
     const entry = this.pending.get(id);
     if (!entry) return;
     this.pending.delete(id);
     clearTimeout(entry.timer);
 
-    if (parsed["error"]) {
+    const err = parsedRaw["error"];
+    if (err) {
       const errMsg =
-        typeof parsed["error"] === "string"
-          ? parsed["error"]
-          : (parsed["error"].message ?? JSON.stringify(parsed["error"]));
+        typeof err === "string"
+          ? err
+          : isRecord(err) && typeof err["message"] === "string"
+            ? err["message"]
+            : JSON.stringify(err);
       entry.reject(new Error(`spana-bridge error: ${errMsg}`));
     } else {
-      entry.resolve(parsed["result"]);
+      entry.resolve(parsedRaw["result"]);
     }
   }
 
@@ -174,7 +179,7 @@ export class SpanaBridgeChannel implements DomChannel {
     this.pending.clear();
   }
 
-  async call<T = any>(method: string, params?: Record<string, unknown>): Promise<T> {
+  async call<T = any>(method: string, params?: object): Promise<T> {
     const conn =
       this.activeConn && this.activeConn.isOpen
         ? this.activeConn
@@ -233,11 +238,11 @@ export class SpanaBridgeChannel implements DomChannel {
   }
 
   async setStorage(entries: DomStorageEntries): Promise<void> {
-    await this.call("setStorage", entries as Record<string, unknown>);
+    await this.call("setStorage", entries);
   }
 
   async clearStorage(opts?: DomClearStorageOptions): Promise<void> {
-    await this.call("clearStorage", (opts ?? {}) as Record<string, unknown>);
+    await this.call("clearStorage", opts ?? {});
   }
 
   async reload(): Promise<void> {

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import type { FlowDefinition } from "../api/flow.js";
+import { asOptNumber, asOptString, isRecord } from "./type-guards.js";
 import type { Platform } from "../schemas/selector.js";
 
 /** A file changed between `baseRef` and `HEAD` (or working tree). */
@@ -444,14 +445,12 @@ export function createOllamaDecisionJudge(options: OllamaDecisionJudgeOptions): 
       throw new Error(`Ollama returned HTTP ${res.status}`);
     }
 
-    const payload = (await res.json()) as {
-      response?: string;
-      prompt_eval_count?: number;
-      eval_count?: number;
-    };
+    const rawPayload: unknown = await res.json();
+    const payload = isRecord(rawPayload) ? rawPayload : undefined;
 
-    const rawJson = (payload.response ?? "{}").trim();
-    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    const rawJson = (asOptString(payload?.["response"]) ?? "{}").trim();
+    const parsedRaw: unknown = JSON.parse(rawJson);
+    const parsed = isRecord(parsedRaw) ? parsedRaw : {};
     const probabilities: Record<string, number> = {};
 
     for (let i = 0; i < candidates.length; i++) {
@@ -469,7 +468,9 @@ export function createOllamaDecisionJudge(options: OllamaDecisionJudgeOptions): 
       probabilities,
       usage: {
         calls: 1,
-        tokens: (payload.prompt_eval_count ?? 0) + (payload.eval_count ?? 0),
+        tokens:
+          (asOptNumber(payload?.["prompt_eval_count"]) ?? 0) +
+          (asOptNumber(payload?.["eval_count"]) ?? 0),
         costUsd: 0,
       },
     };
@@ -563,17 +564,22 @@ export function createLogprobDecisionJudge(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
-      const data = (await res.json()) as {
-        response?: string;
-        prompt_eval_count?: number;
-        eval_count?: number;
-        logprobs?: Array<{ top_logprobs?: Array<{ token: string; logprob: number }> }>;
-      };
-
-      const top = data.logprobs?.[0]?.top_logprobs;
+      const rawData: unknown = await res.json();
+      const data = isRecord(rawData) ? rawData : undefined;
+      const firstLogprob = Array.isArray(data?.["logprobs"]) ? data["logprobs"][0] : undefined;
+      const rawTop =
+        isRecord(firstLogprob) && Array.isArray(firstLogprob["top_logprobs"])
+          ? firstLogprob["top_logprobs"]
+          : undefined;
+      const top = rawTop?.filter(
+        (entry): entry is { token: string; logprob: number } =>
+          isRecord(entry) &&
+          typeof entry["token"] === "string" &&
+          typeof entry["logprob"] === "number",
+      );
       let probability = top ? probabilityFromTopLogprobs(top) : null;
       if (probability === null) {
-        const tok = (data.response ?? "").trim().toLowerCase();
+        const tok = (asOptString(data?.["response"]) ?? "").trim().toLowerCase();
         if (tok.startsWith("n") || tok === "0" || tok === "false") probability = 0.05;
         else probability = 0.95; // fail open on ambiguous token
       }
@@ -582,7 +588,9 @@ export function createLogprobDecisionJudge(
         probability,
         usage: {
           calls: 1,
-          tokens: (data.prompt_eval_count ?? 0) + (data.eval_count ?? 0),
+          tokens:
+            (asOptNumber(data?.["prompt_eval_count"]) ?? 0) +
+            (asOptNumber(data?.["eval_count"]) ?? 0),
           costUsd: 0,
         },
       };
@@ -606,29 +614,38 @@ export function createLogprobDecisionJudge(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) throw new Error(`Decision endpoint returned HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      choices?: Array<{
-        message?: { content?: string };
-        logprobs?: {
-          content?: Array<{ top_logprobs?: Array<{ token: string; logprob: number }> }>;
-        };
-      }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    };
-
-    const top = data.choices?.[0]?.logprobs?.content?.[0]?.top_logprobs;
+    const rawData: unknown = await res.json();
+    const data = isRecord(rawData) ? rawData : undefined;
+    const firstChoice = Array.isArray(data?.["choices"]) ? data["choices"][0] : undefined;
+    const choiceRec = isRecord(firstChoice) ? firstChoice : undefined;
+    const logprobs = isRecord(choiceRec?.["logprobs"]) ? choiceRec["logprobs"] : undefined;
+    const firstContent = Array.isArray(logprobs?.["content"]) ? logprobs["content"][0] : undefined;
+    const rawTop =
+      isRecord(firstContent) && Array.isArray(firstContent["top_logprobs"])
+        ? firstContent["top_logprobs"]
+        : undefined;
+    const top = rawTop?.filter(
+      (entry): entry is { token: string; logprob: number } =>
+        isRecord(entry) &&
+        typeof entry["token"] === "string" &&
+        typeof entry["logprob"] === "number",
+    );
     let probability = top ? probabilityFromTopLogprobs(top) : null;
     if (probability === null) {
-      const tok = (data.choices?.[0]?.message?.content ?? "").trim().toLowerCase();
+      const message = isRecord(choiceRec?.["message"]) ? choiceRec["message"] : undefined;
+      const tok = (asOptString(message?.["content"]) ?? "").trim().toLowerCase();
       if (tok.startsWith("n") || tok === "0" || tok === "false") probability = 0.05;
       else probability = 0.95;
     }
 
+    const usageRec = isRecord(data?.["usage"]) ? data["usage"] : undefined;
     return {
       probability,
       usage: {
         calls: 1,
-        tokens: (data.usage?.prompt_tokens ?? 0) + (data.usage?.completion_tokens ?? 0),
+        tokens:
+          (asOptNumber(usageRec?.["prompt_tokens"]) ?? 0) +
+          (asOptNumber(usageRec?.["completion_tokens"]) ?? 0),
         costUsd: 0,
       },
     };

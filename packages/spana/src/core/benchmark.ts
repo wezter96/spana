@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type { Platform } from "../schemas/selector.js";
 import { systemUI } from "../schemas/selector.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { DomChannel, DomElementMatch } from "../channels/dom-channel.js";
 import { createCoordinator } from "../smart/coordinator.js";
 import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
@@ -174,7 +175,7 @@ export async function runSignInJourneyBenchmark(
     isConnected: () => true,
     connect: async () => {},
     disconnect: async () => {},
-    evaluate: async () => undefined as any,
+    evaluate: () => Promise.reject(new Error("evaluate not implemented in benchmark stub")),
     query: async (sel) => {
       await wait(s(p.domQueryMs));
       if (typeof sel === "object" && sel && "testID" in sel) {
@@ -262,7 +263,8 @@ export async function runSignInJourneyBenchmark(
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () =>
+      Effect.fail(new DriverError({ message: "evaluate not implemented in benchmark stub" })),
   };
 
   const coord = createCoordinator(driver, {

@@ -36,6 +36,10 @@ export interface FlowResult {
 }
 
 type Platform = "web" | "android" | "ios";
+
+function isPlatform(value: string): value is Platform {
+  return value === "web" || value === "android" || value === "ios";
+}
 type StatusFilter = "passed" | "failed" | "skipped";
 
 function ProgressBar({ platform, done, total }: { platform: string; done: number; total: number }) {
@@ -348,12 +352,14 @@ export function RunProgress({
   const skipped = results.filter((r) => r.status === "skipped").length;
 
   const filteredResults = results.filter((r) => {
-    if (platformFilter.size > 0 && !platformFilter.has(r.platform as Platform)) return false;
+    if (platformFilter.size > 0 && (!isPlatform(r.platform) || !platformFilter.has(r.platform))) {
+      return false;
+    }
     if (statusFilter.size > 0 && !statusFilter.has(r.status)) return false;
     return true;
   });
 
-  const resultPlatforms = [...new Set(results.map((r) => r.platform))] as Platform[];
+  const resultPlatforms = [...new Set(results.map((r) => r.platform))].filter(isPlatform);
 
   return (
     <div className="flex flex-col h-full" {...studioTestId("studio-runner-results")}>

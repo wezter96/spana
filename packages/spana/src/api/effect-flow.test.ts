@@ -1,19 +1,76 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { createPromiseApp, type PromiseApp } from "./app.js";
+import { createPromiseExpect } from "./expect.js";
 import type { FlowContext } from "./flow.js";
 import { effectFlow, effectify } from "./effect-flow.js";
 
-function fakeContext(app: object): FlowContext {
+function createStubDriver(): RawDriverService {
+  const unsupported = () => Effect.fail(new DriverError({ message: "not implemented" }));
+  return {
+    dumpHierarchy: () => Effect.succeed("{}"),
+    tapAtCoordinate: () => Effect.void,
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: () => Effect.void,
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array()),
+    getDeviceInfo: () =>
+      Effect.succeed({
+        platform: "web",
+        deviceId: "test",
+        name: "Test",
+        isEmulator: false,
+        screenWidth: 1280,
+        screenHeight: 720,
+        driverType: "playwright",
+      }),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: () => Effect.void,
+    back: () => Effect.void,
+    evaluate: unsupported,
+  };
+}
+
+function fakeContext(overrides: Partial<PromiseApp>): FlowContext {
+  const driver = createStubDriver();
+  const parse = () => ({
+    id: "root",
+    bounds: { x: 0, y: 0, width: 1280, height: 720 },
+    visible: true,
+    enabled: true,
+    children: [],
+  });
+  const app: PromiseApp = {
+    ...createPromiseApp(driver, "http://localhost", { parse }),
+    ...overrides,
+  };
+  function skipImpl(reason?: string): never;
+  function skipImpl(condition: boolean, reason?: string): void;
+  function skipImpl(conditionOrReason?: boolean | string): void {
+    if (typeof conditionOrReason === "boolean") return;
+    throw new Error(conditionOrReason ?? "skipped");
+  }
   return {
     app,
-    expect: () => ({}),
+    expect: createPromiseExpect(driver, { parse }),
     platform: "web",
-    sessions: {},
+    sessions: {
+      open: async () => {
+        throw new Error("not implemented");
+      },
+    },
     workerIndex: 0,
     parallelIndex: 0,
-    skip: () => {},
-  } as unknown as FlowContext;
+    skip: skipImpl,
+  };
 }
 
 describe("effectify", () => {
@@ -55,12 +112,18 @@ describe("effectFlow", () => {
         yield* ctx.app.mouse.click(1, 2);
       }),
     );
-    await definition.fn(
-      fakeContext({
-        tap: async (selector: unknown) => void calls.push(JSON.stringify(selector)),
-        mouse: { click: async (x: number, y: number) => void calls.push(`${x}:${y}`) },
-      }),
-    );
+    const baseCtx = fakeContext({});
+    await definition.fn({
+      ...baseCtx,
+      app: {
+        ...baseCtx.app,
+        tap: async (selector) => void calls.push(JSON.stringify(selector)),
+        mouse: {
+          ...baseCtx.app.mouse,
+          click: async (x: number, y: number) => void calls.push(`${x}:${y}`),
+        },
+      },
+    });
     expect(calls).toEqual(['{"testID":"one"}', "1:2"]);
   });
 

@@ -52,7 +52,9 @@ beforeAll(async () => {
     res.end(PAGE);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP AddressInfo");
+  base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
   oracle = await chromium.connectOverCDP(browser.browserWsUrl);
   page = await (await oracle.newContext()).newPage();
@@ -110,7 +112,7 @@ describe("0.30.1: isVisible follows Playwright's visibility rules", () => {
   test("a tap on closed-details content fails with a reason that says so", async () => {
     const error = await app.tap(byCss("#closed-p"), { timeout: 300 }).then(
       () => undefined,
-      (e: unknown) => e as Error,
+      (e: unknown) => (e instanceof Error ? e : undefined),
     );
     expect(error).toBeInstanceOf(Error);
     expect(String(error?.message)).toContain("closed <details>");

@@ -2,6 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PromiseApp } from "./app.js";
 import type { RecordedAction } from "../core/replay-cache.js";
+import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
+import type { ExtendedSelector } from "../schemas/selector.js";
 import type { Element } from "../schemas/element.js";
 import {
   captureCompactScreenSummary,
@@ -107,20 +109,23 @@ export function isNonAppChange(files: string[]): boolean {
 /** Compact one-line-per-node summary of a native hierarchy for the model. */
 export function summarizeElementTree(root: Element, max = 120): string {
   const lines: string[] = [];
-  const walk = (el: Element, depth: number) => {
-    if (lines.length >= max) return;
-    const id = el.id ?? el.resourceId;
-    const text = el.text ?? el.value;
-    const label = el.accessibilityLabel;
+  const walk = (el: unknown, depth: number) => {
+    if (lines.length >= max || !isRecord(el)) return;
+    const id = asOptString(el["id"]) ?? asOptString(el["resourceId"]);
+    const text = asOptString(el["text"]) ?? asOptString(el["value"]);
+    const label = asOptString(el["accessibilityLabel"]);
     if (id || text || label) {
-      const parts = [el.elementType ?? el.role ?? "node"];
+      const parts = [asOptString(el["elementType"]) ?? asOptString(el["role"]) ?? "node"];
       if (id) parts.push(`id=${JSON.stringify(id)}`);
       if (text) parts.push(`text=${JSON.stringify(text.slice(0, 60))}`);
       if (label && label !== text) parts.push(`label=${JSON.stringify(label.slice(0, 60))}`);
-      if (el.enabled === false) parts.push("disabled");
+      if (asOptBoolean(el["enabled"]) === false) parts.push("disabled");
       lines.push(`${"  ".repeat(Math.min(depth, 6))}${parts.join(" ")}`);
     }
-    for (const child of (el.children ?? []) as Element[]) walk(child, depth + 1);
+    const children = el["children"];
+    if (Array.isArray(children)) {
+      for (const child of children) walk(child, depth + 1);
+    }
   };
   walk(root, 0);
   return lines.join("\n");
@@ -141,19 +146,86 @@ export function safeLink(url: unknown, startOrigin: string | undefined): string 
   }
 }
 
-function validAction(raw: unknown, startOrigin: string | undefined): RecordedAction | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const a = raw as Record<string, unknown>;
-  if (typeof a["kind"] !== "string" || !ACTION_KINDS.has(a["kind"])) return undefined;
-  if (a["kind"] === "openLink") {
-    const url = safeLink(a["url"], startOrigin);
-    return url ? { kind: "openLink", url } : undefined;
+function parseExploreSelector(raw: unknown): ExtendedSelector | undefined {
+  if (!isRecord(raw)) return undefined;
+  const nth = asOptNumber(raw["nth"]);
+  const first = asOptBoolean(raw["first"]);
+  const last = asOptBoolean(raw["last"]);
+  const mods = {
+    ...(nth !== undefined ? { nth } : {}),
+    ...(first !== undefined ? { first } : {}),
+    ...(last !== undefined ? { last } : {}),
+  };
+  const testID = asOptString(raw["testID"]);
+  if (testID !== undefined) return { testID, ...mods };
+  const text = asOptString(raw["text"]);
+  if (text !== undefined) {
+    const exact = asOptBoolean(raw["exact"]);
+    const systemUI = asOptBoolean(raw["systemUI"]);
+    return {
+      text,
+      ...(exact !== undefined ? { exact } : {}),
+      ...(systemUI !== undefined ? { systemUI } : {}),
+      ...mods,
+    };
   }
-  if ("selector" in a && (typeof a["selector"] !== "object" || a["selector"] === null))
-    return undefined;
-  if (["tap", "doubleTap", "longPress", "scrollUntilVisible"].includes(a["kind"]) && !a["selector"])
-    return undefined;
-  return a as unknown as RecordedAction;
+  const accessibilityLabel = asOptString(raw["accessibilityLabel"]);
+  if (accessibilityLabel !== undefined) {
+    const systemUI = asOptBoolean(raw["systemUI"]);
+    return { accessibilityLabel, ...(systemUI !== undefined ? { systemUI } : {}), ...mods };
+  }
+  const role = asOptString(raw["role"]);
+  if (role !== undefined) {
+    const name = asOptString(raw["name"]);
+    return { role, ...(name !== undefined ? { name } : {}), ...mods };
+  }
+  const css = asOptString(raw["css"]);
+  if (css !== undefined) return { css, ...mods };
+  const label = asOptString(raw["label"]);
+  if (label !== undefined) return { label, ...mods };
+  const placeholder = asOptString(raw["placeholder"]);
+  if (placeholder !== undefined) return { placeholder, ...mods };
+  const altText = asOptString(raw["altText"]);
+  if (altText !== undefined) return { altText, ...mods };
+  const title = asOptString(raw["title"]);
+  if (title !== undefined) return { title, ...mods };
+  return undefined;
+}
+
+function validAction(raw: unknown, startOrigin: string | undefined): RecordedAction | undefined {
+  if (!isRecord(raw)) return undefined;
+  const kind = asOptString(raw["kind"]);
+  if (!kind || !ACTION_KINDS.has(kind)) return undefined;
+  switch (kind) {
+    case "openLink": {
+      const url = safeLink(raw["url"], startOrigin);
+      return url ? { kind: "openLink", url } : undefined;
+    }
+    case "tap":
+    case "doubleTap":
+    case "longPress":
+    case "scrollUntilVisible": {
+      const selector = parseExploreSelector(raw["selector"]);
+      return selector ? { kind, selector } : undefined;
+    }
+    case "inputText": {
+      const text = asOptString(raw["text"]);
+      return text !== undefined ? { kind: "inputText", text } : undefined;
+    }
+    case "pressKey": {
+      const key = asOptString(raw["key"]);
+      return key !== undefined ? { kind: "pressKey", key } : undefined;
+    }
+    case "scroll": {
+      const dir = raw["direction"];
+      if (dir === "up" || dir === "down" || dir === "left" || dir === "right") {
+        return { kind: "scroll", direction: dir };
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
 }
 
 function buildSystemPrompt(opts: ExploreRunOptions): string {
@@ -283,7 +355,16 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
         addUsage(res.usage);
       } catch (err) {
         clearTimeout(timer);
-        addUsage((err as { usage?: AgentChatUsage }).usage);
+        const errUsage = isRecord(err) ? err["usage"] : undefined;
+        if (isRecord(errUsage)) {
+          const cost = asOptNumber(errUsage["cost"]);
+          addUsage({
+            promptTokens: asOptNumber(errUsage["promptTokens"]) ?? 0,
+            completionTokens: asOptNumber(errUsage["completionTokens"]) ?? 0,
+            totalTokens: asOptNumber(errUsage["totalTokens"]) ?? 0,
+            ...(cost !== undefined ? { cost } : {}),
+          });
+        }
         if (controller.signal.aborted) {
           endReason = "timeout";
           break;
@@ -310,8 +391,8 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
       const rawFindings = Array.isArray(reply["findings"]) ? reply["findings"] : [];
       const url = await opts.app.url().catch(() => undefined);
       for (const raw of rawFindings) {
-        if (!raw || typeof raw !== "object") continue;
-        const r = raw as Record<string, unknown>;
+        if (!isRecord(raw)) continue;
+        const r = raw;
         const title = typeof r["title"] === "string" ? r["title"].trim() : "";
         if (!title || findings.some((f) => f.title === title)) continue;
         const finding: ExploreFinding = {

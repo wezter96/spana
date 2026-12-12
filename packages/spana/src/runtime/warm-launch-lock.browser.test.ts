@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isRecord } from "../core/type-guards.js";
 import { isPidAlive, listWarmDaemons, stopWarmDaemon } from "./daemon-manager.js";
 
 // Five processes that start together with a warm browser (the local default) must share one
@@ -45,7 +46,16 @@ function runChild(scope: string): Promise<{ pid: number; ok: boolean }> {
     child.on("close", () => {
       const line = out.trim().split("\n").at(-1) ?? "";
       try {
-        resolve(JSON.parse(line) as { pid: number; ok: boolean });
+        const parsed: unknown = JSON.parse(line);
+        if (
+          isRecord(parsed) &&
+          typeof parsed["pid"] === "number" &&
+          typeof parsed["ok"] === "boolean"
+        ) {
+          resolve({ pid: parsed["pid"], ok: parsed["ok"] });
+        } else {
+          reject(new Error(`child printed invalid result: ${out}`));
+        }
       } catch {
         reject(new Error(`child printed no result: ${out}`));
       }

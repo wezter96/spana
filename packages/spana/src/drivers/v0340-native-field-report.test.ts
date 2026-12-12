@@ -1,8 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
-import type { AddressInfo, Socket } from "node:net";
+import { Socket } from "node:net";
 import { Effect } from "effect";
 import {
   AppleWebInspectorClient,
@@ -251,10 +250,10 @@ describe("v0.34 native iOS & Android field report fixes", () => {
       let socketDestroyed = false;
       const receivedOuters: Array<{ method: string; targetId?: string }> = [];
 
-      class ModernWebInspectorSocket extends EventEmitter {
-        destroyed = false;
-        write(data: Buffer) {
-          const { frames } = decodeWebInspectorFrames(data);
+      class ModernWebInspectorSocket extends Socket {
+        override write(data: string | Uint8Array): boolean {
+          const buf = typeof data === "string" ? Buffer.from(data) : Buffer.from(data);
+          const { frames } = decodeWebInspectorFrames(buf);
           for (const frame of frames) {
             const parsed = parseWebInspectorXmlFrame(frame);
             if (parsed.selector === "_rpc_reportIdentifier:") {
@@ -276,10 +275,9 @@ describe("v0.34 native iOS & Android field report fixes", () => {
           }
           return true;
         }
-        destroy() {
-          this.destroyed = true;
+        override destroy(error?: Error): this {
           socketDestroyed = true;
-          this.emit("close");
+          return super.destroy(error);
         }
       }
 
@@ -290,7 +288,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
         connectSocket: () => {
           sockInstance = new ModernWebInspectorSocket();
           queueMicrotask(() => sockInstance.emit("connect"));
-          return sockInstance as unknown as Socket;
+          return sockInstance;
         },
       });
 
@@ -423,17 +421,20 @@ describe("v0.34 native iOS & Android field report fixes", () => {
         if (args.includes("pidof com.acme.app")) return "7777\n";
         return "";
       },
-      fetchFn: (async () =>
-        new Response(
-          JSON.stringify([
-            {
-              id: "1",
-              type: "page",
-              url: "https://localhost/",
-              webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1",
-            },
-          ]),
-        )) as unknown as typeof fetch,
+      fetchFn: Object.assign(
+        async () =>
+          new Response(
+            JSON.stringify([
+              {
+                id: "1",
+                type: "page",
+                url: "https://localhost/",
+                webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1",
+              },
+            ]),
+          ),
+        { preconnect: fetch.preconnect },
+      ),
       createWebSocket: () => ({
         readyState: 1,
         addEventListener() {},
@@ -469,7 +470,9 @@ describe("v0.34 native iOS & Android field report fixes", () => {
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+    const { port } = addr;
 
     try {
       const client = new UiAutomator2Client("127.0.0.1", port);
@@ -544,7 +547,9 @@ describe("v0.34 native iOS & Android field report fixes", () => {
       }
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+    const { port } = addr;
 
     try {
       const client = new WDAClient("127.0.0.1", port);
@@ -609,13 +614,38 @@ describe("v0.34 native iOS & Android field report fixes", () => {
 
   test("0010: waitForElement skips timeout diagnostics hierarchy dump when diagnoseOnTimeout is false", async () => {
     let dumpCount = 0;
-    const driver = {
+    const driver: RawDriverService = {
       dumpHierarchy: () =>
         Effect.sync(() => {
           dumpCount += 1;
           return "<AppiumAUT><XCUIElementTypeApplication x='0' y='0' width='390' height='844' visible='true'/></AppiumAUT>";
         }),
-    } as unknown as RawDriverService;
+      tapAtCoordinate: () => Effect.void,
+      doubleTapAtCoordinate: () => Effect.void,
+      longPressAtCoordinate: () => Effect.void,
+      swipe: () => Effect.void,
+      inputText: () => Effect.void,
+      pressKey: () => Effect.void,
+      hideKeyboard: () => Effect.void,
+      takeScreenshot: () => Effect.succeed(new Uint8Array()),
+      getDeviceInfo: () =>
+        Effect.succeed({
+          platform: "ios",
+          deviceId: "mock",
+          name: "mock",
+          isEmulator: true,
+          screenWidth: 390,
+          screenHeight: 844,
+          driverType: "wda",
+        }),
+      launchApp: () => Effect.void,
+      stopApp: () => Effect.void,
+      killApp: () => Effect.void,
+      clearAppState: () => Effect.void,
+      openLink: () => Effect.void,
+      back: () => Effect.void,
+      evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
+    };
 
     const res = await Effect.runPromise(
       Effect.result(
@@ -677,7 +707,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
     const grepped = flows.filter((f) => f.name.includes("login"));
     expect(grepped).toHaveLength(1);
 
-    const noopDriver = {
+    const noopDriver: RawDriverService = {
       dumpHierarchy: () => Effect.succeed("{}"),
       tapAtCoordinate: () => Effect.void,
       doubleTapAtCoordinate: () => Effect.void,
@@ -689,13 +719,13 @@ describe("v0.34 native iOS & Android field report fixes", () => {
       takeScreenshot: () => Effect.succeed(new Uint8Array()),
       getDeviceInfo: () =>
         Effect.succeed({
-          platform: "web" as const,
+          platform: "web",
           deviceId: "mock",
           name: "mock",
           isEmulator: true,
           screenWidth: 1280,
           screenHeight: 720,
-          driverType: "cdp" as const,
+          driverType: "playwright",
         }),
       launchApp: () => Effect.void,
       stopApp: () => Effect.void,
@@ -704,7 +734,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
       openLink: () => Effect.void,
       back: () => Effect.void,
       evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
-    } as unknown as RawDriverService;
+    };
 
     const result = await orchestrate(grepped, [
       {

@@ -25,7 +25,14 @@ export interface SpanaBridgeClientOptions {
   /** Optional platform storage adapter (e.g. Capacitor Preferences) */
   storageAdapter?: BridgeStorageAdapter;
   /** Injectable WebSocket constructor for tests or non-browser runtimes */
-  WebSocketImpl?: typeof WebSocket;
+  WebSocketImpl?:
+    | typeof WebSocket
+    | (new (url: string) => {
+        readonly readyState?: number;
+        addEventListener(type: string, listener: (event: any) => void): void;
+        send(data: string): void;
+        close(): void;
+      });
   /** Injectable document/window references for unit tests */
   env?: {
     window?: any;
@@ -90,19 +97,26 @@ function escapeAttrValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
+function isBridgeRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 async function evaluateScript<T = unknown>(
   script: string,
   isFunction = false,
   args: unknown[] = [],
 ): Promise<T> {
+  let result: unknown;
   if (isFunction) {
     const fn = new Function(`return (${script})`)();
-    return (await fn(...args)) as T;
+    result = await fn(...args);
+  } else {
+    const runner = /\breturn\b/.test(script)
+      ? new Function(`return (async () => { ${script} })()`)
+      : new Function(`return (${script})`);
+    result = await runner();
   }
-  const runner = /\breturn\b/.test(script)
-    ? new Function(`return (async () => { ${script} })()`)
-    : new Function(`return (${script})`);
-  return (await runner()) as T;
+  return result as T;
 }
 
 interface SearchRootContext {
@@ -345,14 +359,20 @@ function hitToMatch(win: any, doc: any, hit: DomHit): BridgeElementMatch {
 export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBridgeHandle {
   const win = options.env?.window ?? (typeof window !== "undefined" ? window : globalThis);
   const doc = options.env?.document ?? (typeof document !== "undefined" ? document : undefined);
-  const WsCtor = options.WebSocketImpl ?? (globalThis as any).WebSocket;
+  const WsCtor =
+    options.WebSocketImpl ?? (typeof WebSocket !== "undefined" ? WebSocket : undefined);
 
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 9333;
   const url = options.url ?? `ws://${host}:${port}`;
   const reconnectDelayMs = options.reconnectDelayMs ?? 500;
 
-  let ws: WebSocket | null = null;
+  let ws: {
+    readonly readyState?: number;
+    addEventListener(type: string, listener: (event: any) => void): void;
+    send(data: string): void;
+    close(): void;
+  } | null = null;
   let connected = false;
   let destroyed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -735,14 +755,16 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   const hasRunningAnimations = (): boolean => {
     if (typeof doc?.getAnimations !== "function") return false;
     try {
-      const animations = doc.getAnimations() as Array<{
-        playState?: string;
-        effect?: { getComputedTiming?: () => { iterations?: number } };
-      }>;
+      const animations: unknown = doc.getAnimations();
+      if (!Array.isArray(animations)) return false;
       return animations.some((anim) => {
-        if (anim.playState !== "running") return false;
+        if (!isBridgeRecord(anim) || anim["playState"] !== "running") return false;
         // Ignore infinite decorative spinners/pulses so idle() never deadlocks
-        const iterations = anim.effect?.getComputedTiming?.()?.iterations;
+        const effect = anim["effect"];
+        const getTiming = isBridgeRecord(effect) ? effect["getComputedTiming"] : undefined;
+        const timing =
+          typeof getTiming === "function" ? Reflect.apply(getTiming, effect, []) : undefined;
+        const iterations = isBridgeRecord(timing) ? timing["iterations"] : undefined;
         return iterations !== Number.POSITIVE_INFINITY;
       });
     } catch {
@@ -915,7 +937,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   const connectSocket = () => {
     if (destroyed || !WsCtor) return;
     try {
-      const socket: WebSocket = new WsCtor(url);
+      const socket = new WsCtor(url);
       ws = socket;
 
       socket.addEventListener("open", () => {
@@ -934,13 +956,22 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
 
       socket.addEventListener("message", (event: MessageEvent) => {
         const raw = typeof event.data === "string" ? event.data : String(event.data ?? "");
-        let parsed: BridgeRequestMessage;
+        let rawParsed: unknown;
         try {
-          parsed = JSON.parse(raw) as BridgeRequestMessage;
+          rawParsed = JSON.parse(raw);
         } catch {
           return;
         }
-        if (typeof parsed.id === "number" && typeof parsed.method === "string") {
+        if (
+          isBridgeRecord(rawParsed) &&
+          typeof rawParsed["id"] === "number" &&
+          typeof rawParsed["method"] === "string"
+        ) {
+          const parsed: BridgeRequestMessage = {
+            id: rawParsed["id"],
+            method: rawParsed["method"],
+            params: isBridgeRecord(rawParsed["params"]) ? rawParsed["params"] : undefined,
+          };
           void handleRequest(parsed);
         }
       });
@@ -1026,8 +1057,8 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     destroy,
   };
 
-  if (win) {
-    (win as Record<string, unknown>)["__SPANA_BRIDGE__"] = handle;
+  if (win && typeof win === "object") {
+    Reflect.set(win, "__SPANA_BRIDGE__", handle);
   }
 
   return handle;

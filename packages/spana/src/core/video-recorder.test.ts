@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { EventEmitter } from "node:events";
+import type { DomChannel } from "../channels/dom-channel.js";
+import { DriverError } from "../errors.js";
+import { isRecord } from "./type-guards.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +13,6 @@ import {
   startCdpScreencastRecorder,
   startIosSimulatorVideoRecorder,
   type CdpScreencastLike,
-  type FlowPlaybackTrace,
 } from "./video-recorder.js";
 import { createHtmlReporter } from "../report/html.js";
 import { executeFlow } from "./engine.js";
@@ -23,17 +24,26 @@ const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 function createMockCdp(): {
-  cdp: CdpScreencastLike;
+  cdp: CdpScreencastLike & DomChannel;
   commands: Array<{ method: string; params?: Record<string, unknown> }>;
-  emit: (method: string, params: any) => void;
+  emit: (method: string, params: unknown) => void;
 } {
   const commands: Array<{ method: string; params?: Record<string, unknown> }> = [];
-  const listeners = new Map<string, Set<(params: any, sid?: string) => void>>();
+  const listeners = new Map<string, Set<(params: unknown, sid?: string) => void>>();
 
-  const cdp: CdpScreencastLike = {
+  const cdp: CdpScreencastLike & DomChannel = {
+    kind: "cdp",
+    isConnected: () => true,
+    connect: async () => {},
+    disconnect: async () => {},
+    evaluate: async () => {
+      throw new Error("not implemented");
+    },
+    query: async () => [],
+    tapDom: async () => false,
     async sendCommand(method, params) {
       commands.push({ method, params });
-      return {} as any;
+      return {} as never;
     },
     onEvent(method, listener) {
       let set = listeners.get(method);
@@ -59,16 +69,17 @@ function createMockCdp(): {
   };
 }
 
-function createFakeChildProcess(): ChildProcess & { killedSignal?: string } {
-  const ee = Object.setPrototypeOf(new EventEmitter(), ChildProcess.prototype) as ChildProcess & {
-    killedSignal?: string;
-  };
-  ee.kill = (signal?: NodeJS.Signals | number) => {
-    ee.killedSignal = typeof signal === "string" ? signal : String(signal ?? "SIGTERM");
-    setImmediate(() => ee.emit("close", 0));
+class FakeChildProcess extends ChildProcess {
+  killedSignal?: string;
+  override kill(signal?: NodeJS.Signals | number): boolean {
+    this.killedSignal = typeof signal === "string" ? signal : String(signal ?? "SIGTERM");
+    setImmediate(() => this.emit("close", 0));
     return true;
-  };
-  return ee;
+  }
+}
+
+function createFakeChildProcess(): FakeChildProcess {
+  return new FakeChildProcess();
 }
 
 describe("video-recorder", () => {
@@ -114,10 +125,13 @@ describe("video-recorder", () => {
       expect(res.playbackJsonPath).toBe(join(tmp, "checkout_flow-playback.json"));
       expect(existsSync(res.playbackJsonPath!)).toBe(true);
 
-      const trace = JSON.parse(readFileSync(res.playbackJsonPath!, "utf8")) as FlowPlaybackTrace;
-      expect(trace.version).toBe(1);
-      expect(trace.frames).toHaveLength(2);
-      expect(trace.steps[0]?.tapPoint).toEqual({ x: 320, y: 240 });
+      const rawTrace: unknown = JSON.parse(readFileSync(res.playbackJsonPath!, "utf8"));
+      if (!isRecord(rawTrace)) throw new Error("Expected playback trace object");
+      expect(rawTrace["version"]).toBe(1);
+      expect(rawTrace["frames"]).toHaveLength(2);
+      const steps = Array.isArray(rawTrace["steps"]) ? rawTrace["steps"] : [];
+      const firstStep = steps[0];
+      expect(isRecord(firstStep) ? firstStep["tapPoint"] : undefined).toEqual({ x: 320, y: 240 });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -158,17 +172,17 @@ describe("video-recorder", () => {
 
       const handle = startAndroidVideoRecorder("emulator-5554", {
         outputPath: outPath,
-        spawnFn: ((cmd: string, args: string[]) => {
-          spawnCalls.push({ cmd, args });
+        spawnFn: (cmd, args) => {
+          spawnCalls.push({ cmd, args: [...args] });
           return fakeChild;
-        }) as any,
-        execFileSyncFn: ((cmd: string, args: string[]) => {
-          execCalls.push({ cmd, args });
+        },
+        execFileSyncFn: (cmd, args = []) => {
+          execCalls.push({ cmd, args: [...args] });
           if (args.includes("pull")) {
             writeFileSync(outPath, Buffer.from("fake-mp4-bytes"));
           }
           return Buffer.alloc(0);
-        }) as any,
+        },
       });
 
       expect(spawnCalls[0]?.cmd).toBe("adb");
@@ -199,10 +213,10 @@ describe("video-recorder", () => {
 
       const handle = startIosSimulatorVideoRecorder("SIM-UDID-123", {
         outputPath: outPath,
-        spawnFn: ((cmd: string, args: string[]) => {
-          spawnCalls.push({ cmd, args });
+        spawnFn: (cmd, args) => {
+          spawnCalls.push({ cmd, args: [...args] });
           return fakeChild;
-        }) as any,
+        },
       });
 
       expect(spawnCalls[0]?.cmd).toBe("xcrun");
@@ -298,8 +312,17 @@ describe("video-recorder", () => {
     const tmp = mkdtempSync(join(tmpdir(), "spana-engine-pb-"));
     try {
       const mockCdp = createMockCdp();
-      const fakeDriver = {
-        domChannel: mockCdp.cdp as any,
+      const fakeDriver: RawDriverService = {
+        domChannel: mockCdp.cdp,
+        dumpHierarchy: () => Effect.succeed("[]"),
+        tapAtCoordinate: () => Effect.void,
+        doubleTapAtCoordinate: () => Effect.void,
+        longPressAtCoordinate: () => Effect.void,
+        swipe: () => Effect.void,
+        inputText: () => Effect.void,
+        pressKey: () => Effect.void,
+        hideKeyboard: () => Effect.void,
+        takeScreenshot: () => Effect.succeed(Buffer.from(TINY_PNG_BASE64, "base64")),
         getDeviceInfo: () =>
           Effect.succeed({
             deviceId: "cdp-web-1",
@@ -311,19 +334,13 @@ describe("video-recorder", () => {
             driverType: "playwright" as const,
           }),
         launchApp: () => Effect.void,
-        takeScreenshot: () => Effect.succeed(Buffer.from(TINY_PNG_BASE64, "base64")),
-        getHierarchy: () => Effect.succeed("[]"),
-        tap: () => Effect.void,
-        doubleTap: () => Effect.void,
-        longPress: () => Effect.void,
-        swipe: () => Effect.void,
-        inputText: () => Effect.void,
-        clearText: () => Effect.void,
-        pressKey: () => Effect.void,
-        terminateApp: () => Effect.void,
-        openUrl: () => Effect.void,
-        setOrientation: () => Effect.void,
-      } as unknown as RawDriverService;
+        stopApp: () => Effect.void,
+        killApp: () => Effect.void,
+        clearAppState: () => Effect.void,
+        openLink: () => Effect.void,
+        back: () => Effect.void,
+        evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
+      };
 
       const testFlow = flow("recorded flow", async () => {
         mockCdp.emit("Page.screencastFrame", { sessionId: 7, data: TINY_PNG_BASE64 });
@@ -347,8 +364,9 @@ describe("video-recorder", () => {
       const pbAtt = res.attachments?.find((a) => a.name === "playback");
       expect(pbAtt).toBeDefined();
       expect(existsSync(pbAtt!.path)).toBe(true);
-      const parsed = JSON.parse(readFileSync(pbAtt!.path, "utf8")) as FlowPlaybackTrace;
-      expect(parsed.frames).toHaveLength(1);
+      const rawParsed: unknown = JSON.parse(readFileSync(pbAtt!.path, "utf8"));
+      if (!isRecord(rawParsed)) throw new Error("Expected playback trace object");
+      expect(rawParsed["frames"]).toHaveLength(1);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

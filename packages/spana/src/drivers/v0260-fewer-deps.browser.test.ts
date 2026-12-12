@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AddressInfo } from "node:net";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import { Effect } from "effect";
 import {
   byCss,
@@ -62,7 +62,9 @@ beforeAll(async () => {
     res.writeHead(404, { "content-type": "text/plain" }).end("nope");
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+  base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true });
   cdp = await Effect.runPromise(
     makeLightweightCdpDriver({
@@ -292,10 +294,12 @@ describe.skipIf(!electronExe)("0.26 Electron attach over Direct CDP", () => {
   });
 
   test("attaches by http endpoint and by browser ws URL, and leaves the app running", async () => {
-    const version = (await (await fetch(`${proc.endpoint}/json/version`)).json()) as {
-      webSocketDebuggerUrl: string;
-    };
-    for (const cdpUrl of [proc.endpoint, version.webSocketDebuggerUrl]) {
+    const rawVersion: unknown = await (await fetch(`${proc.endpoint}/json/version`)).json();
+    const wsUrl = isRecord(rawVersion)
+      ? asOptString(rawVersion["webSocketDebuggerUrl"])
+      : undefined;
+    if (!wsUrl) throw new Error("Expected webSocketDebuggerUrl in /json/version response");
+    for (const cdpUrl of [proc.endpoint, wsUrl]) {
       const attached = await Effect.runPromise(makeElectronCdpDriver({ cdpUrl }));
       const title = `new Promise(r => document.readyState === "complete" ? r(document.title) : addEventListener("load", () => r(document.title)))`;
       expect(await run(attached.evaluate(title))).toBe("Electron fixture");

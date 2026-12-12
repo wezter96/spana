@@ -165,10 +165,14 @@ export class BrowserStackProvider implements CloudProvider {
 
   extractMeta(sessionId: string, caps: Record<string, unknown>, meta: Record<string, string>) {
     meta["sessionId"] = sessionId;
-    if (caps["bstack:options"]) {
-      const opts = caps["bstack:options"] as Record<string, unknown>;
-      if (typeof opts.buildName === "string") meta["buildName"] = opts.buildName;
-      if (typeof opts.projectName === "string") meta["projectName"] = opts.projectName;
+    const rawOpts = caps["bstack:options"];
+    if (typeof rawOpts === "object" && rawOpts !== null && !Array.isArray(rawOpts)) {
+      if ("buildName" in rawOpts && typeof rawOpts.buildName === "string") {
+        meta["buildName"] = rawOpts.buildName;
+      }
+      if ("projectName" in rawOpts && typeof rawOpts.projectName === "string") {
+        meta["projectName"] = rawOpts.projectName;
+      }
     }
   }
 

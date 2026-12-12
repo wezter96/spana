@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserMockResponse, BrowserRouteMatcher } from "../drivers/raw-driver.js";
+import { asOptNumber, asOptString, isRecord } from "./type-guards.js";
 
 export type NetworkCacheMode = "record" | "replay" | "auto";
 
@@ -54,9 +55,42 @@ export class NetworkReplayCache {
     const filePath = this.entryPath(key);
     if (!existsSync(filePath)) return null;
     try {
-      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as CachedNetworkEntry;
-      if (parsed && parsed.version === 1 && typeof parsed.body === "string") {
-        return parsed;
+      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+      if (!isRecord(parsed) || parsed["version"] !== 1) return null;
+      const entryKey = asOptString(parsed["key"]);
+      const entryMethod = asOptString(parsed["method"]);
+      const entryUrl = asOptString(parsed["url"]);
+      const status = asOptNumber(parsed["status"]);
+      const contentType = asOptString(parsed["contentType"]);
+      const body = asOptString(parsed["body"]);
+      const recordedAt = asOptString(parsed["recordedAt"]);
+      if (
+        entryKey !== undefined &&
+        entryMethod !== undefined &&
+        entryUrl !== undefined &&
+        status !== undefined &&
+        contentType !== undefined &&
+        body !== undefined &&
+        recordedAt !== undefined
+      ) {
+        let headers: Record<string, string> | undefined;
+        if (isRecord(parsed["headers"])) {
+          headers = {};
+          for (const [k, v] of Object.entries(parsed["headers"])) {
+            if (typeof v === "string") headers[k] = v;
+          }
+        }
+        return {
+          version: 1,
+          key: entryKey,
+          method: entryMethod,
+          url: entryUrl,
+          status,
+          contentType,
+          ...(headers ? { headers } : {}),
+          body,
+          recordedAt,
+        };
       }
     } catch {
       // corrupt cache entry

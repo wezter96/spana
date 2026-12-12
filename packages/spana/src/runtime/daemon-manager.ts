@@ -17,8 +17,58 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 
 export type WarmDaemonKind = "wda" | "uiautomator2" | "android-agent" | "iproxy" | "chromium";
+
+function isWarmDaemonKind(value: unknown): value is WarmDaemonKind {
+  return (
+    value === "wda" ||
+    value === "uiautomator2" ||
+    value === "android-agent" ||
+    value === "iproxy" ||
+    value === "chromium"
+  );
+}
+
+function parseWarmDaemonRecord(value: unknown): WarmDaemonRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const kind = value["kind"];
+  const deviceId = asOptString(value["deviceId"]);
+  const host = asOptString(value["host"]);
+  const port = asOptNumber(value["port"]);
+  const startedAt = asOptString(value["startedAt"]);
+  if (
+    !isWarmDaemonKind(kind) ||
+    deviceId === undefined ||
+    host === undefined ||
+    port === undefined ||
+    startedAt === undefined
+  ) {
+    return undefined;
+  }
+  const pid = asOptNumber(value["pid"]);
+  const tunnelPid = asOptNumber(value["tunnelPid"]);
+  const xctestrunPath = asOptString(value["xctestrunPath"]);
+  const userDataDir = asOptString(value["userDataDir"]);
+  const sessionId = asOptString(value["sessionId"]);
+  const bundleId = asOptString(value["bundleId"]);
+  const lastUsedAt = asOptString(value["lastUsedAt"]);
+  return {
+    kind,
+    deviceId,
+    host,
+    port,
+    ...(pid !== undefined ? { pid } : {}),
+    ...(tunnelPid !== undefined ? { tunnelPid } : {}),
+    ...(xctestrunPath !== undefined ? { xctestrunPath } : {}),
+    ...(userDataDir !== undefined ? { userDataDir } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(bundleId !== undefined ? { bundleId } : {}),
+    startedAt,
+    ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+  };
+}
 
 export const DEFAULT_WARM_DAEMON_IDLE_TTL_MS = 30 * 60 * 1000;
 
@@ -115,8 +165,8 @@ function loadScopeRecords(): Record<string, WarmDaemonRecord> {
     for (const file of readdirSync(dir)) {
       if (!file.endsWith(".json")) continue;
       try {
-        const parsed = JSON.parse(readFileSync(join(dir, file), "utf-8")) as WarmDaemonRecord;
-        if (parsed && typeof parsed.kind === "string" && typeof parsed.deviceId === "string") {
+        const parsed = parseWarmDaemonRecord(JSON.parse(readFileSync(join(dir, file), "utf-8")));
+        if (parsed) {
           out[daemonKey(parsed.kind, parsed.deviceId)] = parsed;
         }
       } catch {
@@ -133,7 +183,7 @@ function readScopeRecord(kind: WarmDaemonKind, deviceId: string): WarmDaemonReco
   const filePath = scopeRecordPath(kind, deviceId);
   if (!existsSync(filePath) || !ensurePrivateStateDir()) return undefined;
   try {
-    return JSON.parse(readFileSync(filePath, "utf-8")) as WarmDaemonRecord;
+    return parseWarmDaemonRecord(JSON.parse(readFileSync(filePath, "utf-8")));
   } catch {
     return undefined;
   }
@@ -179,9 +229,12 @@ export function loadDaemonRegistry(stateFile = defaultDaemonStatePath()): Daemon
   if (existsSync(stateFile)) {
     try {
       const raw = readFileSync(stateFile, "utf-8");
-      const parsed = JSON.parse(raw) as DaemonRegistryFile;
-      if (parsed && parsed.version === 1 && typeof parsed.daemons === "object") {
-        Object.assign(merged, parsed.daemons);
+      const parsed: unknown = JSON.parse(raw);
+      if (isRecord(parsed) && parsed["version"] === 1 && isRecord(parsed["daemons"])) {
+        for (const [key, entry] of Object.entries(parsed["daemons"])) {
+          const rec = parseWarmDaemonRecord(entry);
+          if (rec) merged[key] = rec;
+        }
       }
     } catch {
       // corrupted state file — reset cleanly
@@ -235,7 +288,8 @@ export async function withWarmDaemonLaunchLock<T>(
       closeSync(fd);
       held = true;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") return fn();
+      const errCode = isRecord(e) ? asOptString(e["code"]) : undefined;
+      if (errCode !== "EEXIST") return fn();
       let stale = false;
       try {
         const holder = Number(readFileSync(lockPath, "utf8"));

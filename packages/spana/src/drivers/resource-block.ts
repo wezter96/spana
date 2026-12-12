@@ -13,11 +13,16 @@ const EXTENSIONS: Record<ResourceBlockType, string[]> = {
   stylesheet: ["css"],
 };
 
+function isResourceBlockType(type: string): type is ResourceBlockType {
+  return type === "image" || type === "font" || type === "media" || type === "stylesheet";
+}
+
 /** `Network.setBlockedURLs` patterns for the given resource types. */
 export function resourceBlockPatterns(types: readonly string[]): string[] {
   const urls: string[] = [];
   for (const type of types) {
-    for (const ext of EXTENSIONS[type as ResourceBlockType] ?? []) {
+    if (!isResourceBlockType(type)) continue;
+    for (const ext of EXTENSIONS[type]) {
       urls.push(`*.${ext}`, `*.${ext}?*`);
     }
   }

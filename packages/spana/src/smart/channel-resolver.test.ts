@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { DriverError } from "../errors.js";
 import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
 import { parseAndroidHierarchy } from "../drivers/uiautomator2/pagesource.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -86,7 +87,9 @@ function createStubDomChannel(
     disconnect: async () => {
       connected = false;
     },
-    evaluate: async () => undefined as any,
+    evaluate: async () => {
+      throw new Error("not implemented");
+    },
     query: async (selector: any) => {
       ch.queryCount += 1;
       if (typeof selector === "object" && selector && "testID" in selector) {
@@ -149,7 +152,7 @@ function createFakeDriver(
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
   };
 
   return {

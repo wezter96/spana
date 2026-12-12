@@ -55,8 +55,10 @@ describe.skipIf(!plat)("spana browser cache", () => {
         },
       },
     }) as const;
-  const fetchJson = (body: unknown) =>
-    (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch;
+  const fetchJson = (body: unknown): typeof fetch =>
+    Object.assign(async () => new Response(JSON.stringify(body)), {
+      preconnect: fetch.preconnect,
+    });
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "spana-browsers-"));
@@ -85,10 +87,15 @@ describe.skipIf(!plat)("spana browser cache", () => {
     const exe = fakeInstall("headless-shell", "200.0.1.2");
     const urls: string[] = [];
     const list = versionList("https://storage.googleapis.com/chrome-for-testing-public/x.zip");
-    const fetchFn = (async (u: string) => {
-      urls.push(u);
-      return new Response(JSON.stringify(list));
-    }) as unknown as typeof fetch;
+    const fetchFn: typeof fetch = Object.assign(
+      async (input: string | URL | Request) => {
+        urls.push(
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        return new Response(JSON.stringify(list));
+      },
+      { preconnect: fetch.preconnect },
+    );
     const r = await installBrowser("headless-shell", { fetchFn });
     expect(r).toEqual({
       kind: "headless-shell",

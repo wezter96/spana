@@ -126,12 +126,17 @@ setInterval(()=>{document.getElementById("churn").textContent=String(Math.random
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(html);
   });
-  return new Promise<{ url: string; close: () => void }>((resolve) =>
-    server.listen(port, "127.0.0.1", () =>
+  return new Promise<{ url: string; close: () => void }>((resolve, reject) =>
+    server.listen(port, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        reject(new Error("Micro benchmark server failed to bind a TCP port"));
+        return;
+      }
       resolve({
-        url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+        url: `http://127.0.0.1:${addr.port}`,
         close: () => server.close(),
-      }),
-    ),
+      });
+    }),
   );
 }

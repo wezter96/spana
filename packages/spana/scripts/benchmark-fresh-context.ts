@@ -13,6 +13,7 @@
  * MODES=hot-cache,fresh,fresh-warm (fresh-warm = fresh with the experimental freshCacheWarm)
  */
 import { Effect } from "effect";
+import { isRecord } from "../src/core/type-guards.js";
 import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 
 const BASE_URL = (process.env.BASE_URL ?? "http://localhost:4899").replace(/\/$/, "");
@@ -76,11 +77,27 @@ async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
           `JSON.stringify(performance.getEntriesByType("resource").map((e) => ({ t: e.transferSize, d: e.decodedBodySize })))`,
         ),
       );
-      const entries = JSON.parse(res) as Array<{ t: number; d: number }>;
-      const metrics = (await cdp.send("Performance.getMetrics", {}).catch(() => ({
+      const parsedEntries: unknown = JSON.parse(res);
+      const entries: Array<{ t: number; d: number }> = [];
+      if (Array.isArray(parsedEntries)) {
+        for (const item of parsedEntries) {
+          if (isRecord(item) && typeof item["t"] === "number" && typeof item["d"] === "number") {
+            entries.push({ t: item["t"], d: item["d"] });
+          }
+        }
+      }
+      const rawMetrics: unknown = await cdp.send("Performance.getMetrics", {}).catch(() => ({
         metrics: [],
-      }))) as { metrics: Array<{ name: string; value: number }> };
-      const metric = (n: string) => metrics.metrics.find((m) => m.name === n)?.value ?? 0;
+      }));
+      const metricList: Array<{ name: string; value: number }> = [];
+      if (isRecord(rawMetrics) && Array.isArray(rawMetrics["metrics"])) {
+        for (const m of rawMetrics["metrics"]) {
+          if (isRecord(m) && typeof m["name"] === "string" && typeof m["value"] === "number") {
+            metricList.push({ name: m["name"], value: m["value"] });
+          }
+        }
+      }
+      const metric = (n: string) => metricList.find((m) => m.name === n)?.value ?? 0;
       samples.push({
         wallMs: t3 - t0,
         beginMs: t1 - t0,
@@ -95,7 +112,12 @@ async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
     }
     console.log(
       `  [${mode}] cache warm:`,
-      JSON.stringify((driver.getRawPage!() as any).freshCacheWarm),
+      JSON.stringify(
+        (() => {
+          const raw = driver.getRawPage?.();
+          return isRecord(raw) ? raw["freshCacheWarm"] : undefined;
+        })(),
+      ),
     );
   } finally {
     await Effect.runPromise(driver.killApp("")).catch(() => {});

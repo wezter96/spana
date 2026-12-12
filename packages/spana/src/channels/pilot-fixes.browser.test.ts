@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { parseWebHierarchy } from "../drivers/playwright-parser.js";
 import { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
@@ -11,10 +11,7 @@ import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { byCss, byRole, filterSelector, or } from "../schemas/selector.js";
 import { classifyError } from "../report/classify-error.js";
-import type { Element } from "../schemas/element.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
-
-const parseJson = (raw: string): Element => JSON.parse(raw) as Element;
 
 let server: Server;
 let baseUrl: string;
@@ -97,7 +94,8 @@ beforeAll(async () => {
     res.end(html);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const addr = server.address() as AddressInfo;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
   baseUrl = `http://127.0.0.1:${addr.port}`;
 
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
@@ -124,7 +122,7 @@ afterAll(async () => {
 
 function makeHarness() {
   const cfg = {
-    parse: parseJson,
+    parse: parseWebHierarchy,
     platform: "web" as const,
     defaults: { timeout: 2500, platform: "web" as const },
   };
@@ -274,8 +272,9 @@ describe("0.9.0 pilot fixes in real Chromium", () => {
     } catch (e) {
       fillErr = e;
     }
-    expect(fillErr).toBeDefined();
-    expect(classifyError(fillErr as Error).category).toBe("element-not-found");
+    expect(fillErr).toBeInstanceOf(Error);
+    if (!(fillErr instanceof Error)) throw new Error("Expected Error");
+    expect(classifyError(fillErr).category).toBe("element-not-found");
     expect(String(fillErr)).toContain("not fillable");
     expect(String(fillErr)).not.toContain("Runtime.evaluate");
   });

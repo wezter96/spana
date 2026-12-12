@@ -1,6 +1,25 @@
 import { describe, expect, it } from "bun:test";
-import { EventEmitter } from "node:events";
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, spawn, type SpawnOptions } from "node:child_process";
+import { isRecord } from "./type-guards.js";
+
+function createFakeSpawn(
+  handler: (cmd: string, args: readonly string[], options?: SpawnOptions) => ChildProcess,
+): typeof spawn {
+  return new Proxy(spawn, {
+    apply(_target, _thisArg, argArray) {
+      const command = typeof argArray[0] === "string" ? argArray[0] : "";
+      const rawArgs = argArray[1];
+      const args = Array.isArray(rawArgs)
+        ? rawArgs.filter((a): a is string => typeof a === "string")
+        : [];
+      const rawOpts = Array.isArray(rawArgs) ? argArray[2] : rawArgs;
+      const opts: SpawnOptions | undefined = isRecord(rawOpts)
+        ? { cwd: typeof rawOpts["cwd"] === "string" ? rawOpts["cwd"] : undefined }
+        : undefined;
+      return handler(command, args, opts);
+    },
+  });
+}
 import {
   DEFAULT_MAX_WORKERS_PER_PROCESS,
   partitionFlowsAcrossProcesses,
@@ -133,16 +152,13 @@ describe("worker-pool (hybrid multi-process × in-process)", () => {
         ],
         reportJsonPath: `/tmp/shard-${shardIndex}.json`,
       }),
-      spawnFn: ((cmd: string, args: string[]) => {
-        spawned.push({ cmd, args });
-        const ee = Object.setPrototypeOf(
-          new EventEmitter(),
-          ChildProcess.prototype,
-        ) as ChildProcess;
+      spawnFn: createFakeSpawn((cmd, args) => {
+        spawned.push({ cmd, args: [...args] });
+        const ee = new ChildProcess();
         const isShard4 = args.includes("4/4");
         setImmediate(() => ee.emit("close", isShard4 ? 1 : 0));
         return ee;
-      }) as any,
+      }),
       readReportFn: (path) => reportsByPath.get(path) ?? [],
     });
 
@@ -168,15 +184,12 @@ describe("worker-pool (hybrid multi-process × in-process)", () => {
         cwd: "/tmp/project-under-test",
         reportJsonPath: `/tmp/cwd-shard-${shardIndex}.json`,
       }),
-      spawnFn: ((_cmd: string, _args: string[], options: { cwd?: string }) => {
-        cwds.push(options.cwd);
-        const ee = Object.setPrototypeOf(
-          new EventEmitter(),
-          ChildProcess.prototype,
-        ) as ChildProcess;
+      spawnFn: createFakeSpawn((_cmd, _args, options) => {
+        cwds.push(typeof options?.cwd === "string" ? options.cwd : undefined);
+        const ee = new ChildProcess();
         setImmediate(() => ee.emit("close", 0));
         return ee;
-      }) as any,
+      }),
       readReportFn: () => [],
     });
     expect(cwds).toEqual(["/tmp/project-under-test", "/tmp/project-under-test"]);

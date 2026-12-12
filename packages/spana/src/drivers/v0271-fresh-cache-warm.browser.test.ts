@@ -13,6 +13,7 @@ import {
   makeLightweightCdpDriver,
   type DirectCdpBrowserHandle,
 } from "./cdp-browser.js";
+import { isRecord } from "../core/type-guards.js";
 import type { RawDriverService } from "./raw-driver.js";
 
 const IMMUTABLE = "public, max-age=31536000, immutable";
@@ -97,7 +98,9 @@ beforeAll(async () => {
     res.end(PAGE);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  baseUrl = `http://localhost:${(server.address() as { port: number }).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+  baseUrl = `http://localhost:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true });
 });
 
@@ -107,8 +110,12 @@ afterAll(async () => {
 });
 
 const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(e);
-const stats = (d: RawDriverService) =>
-  (d.getRawPage!() as { freshCacheWarm: { warmed: number } | null }).freshCacheWarm;
+const stats = (d: RawDriverService): { warmed: number } | null => {
+  const raw = d.getRawPage?.();
+  if (!isRecord(raw)) return null;
+  const warm = raw["freshCacheWarm"];
+  return isRecord(warm) && typeof warm["warmed"] === "number" ? { warmed: warm["warmed"] } : null;
+};
 
 async function makeFresh(extra: Record<string, unknown> = {}) {
   return run(
@@ -127,10 +134,12 @@ async function makeFresh(extra: Record<string, unknown> = {}) {
 
 /** The next context's background warm-up has finished, and it was the `n`th. */
 async function warmed(d: RawDriverService, n: number) {
-  const raw = d.getRawPage!() as {
-    freshCacheWarmSettled: () => Promise<{ warmed: number }>;
-  };
-  expect((await raw.freshCacheWarmSettled()).warmed).toBe(n);
+  const raw = d.getRawPage?.();
+  if (!isRecord(raw) || typeof raw["freshCacheWarmSettled"] !== "function") {
+    throw new Error("Expected freshCacheWarmSettled on raw page");
+  }
+  const settled: unknown = await raw["freshCacheWarmSettled"]();
+  expect(isRecord(settled) ? settled["warmed"] : undefined).toBe(n);
 }
 
 describe("0.27.1 fresh contexts start with a warm HTTP cache, and nothing else", () => {

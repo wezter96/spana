@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { Effect } from "effect";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import {
   buildDirectChromiumLaunchArgs,
   launchDirectCdpBrowser,
@@ -16,7 +16,23 @@ import { byCss, inFrame } from "../schemas/selector.js";
 import type { Element } from "../schemas/element.js";
 import type { RawDriverService } from "./raw-driver.js";
 
-const parseJson = (raw: string): Element => JSON.parse(raw) as Element;
+function isElement(value: unknown): value is Element {
+  if (!isRecord(value)) return false;
+  const bounds = value["bounds"];
+  return (
+    isRecord(bounds) &&
+    typeof bounds["x"] === "number" &&
+    typeof bounds["y"] === "number" &&
+    typeof bounds["width"] === "number" &&
+    typeof bounds["height"] === "number"
+  );
+}
+
+const parseJson = (raw: string): Element => {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isElement(parsed)) throw new Error("Invalid element JSON");
+  return parsed;
+};
 
 let primaryServer: Server;
 let secondaryServer: Server;
@@ -64,7 +80,9 @@ beforeAll(async () => {
     res.end(JSON.stringify({ ok: true }));
   });
   await new Promise<void>((r) => secondaryServer.listen(0, "127.0.0.1", () => r()));
-  const secPort = (secondaryServer.address() as AddressInfo).port;
+  const secAddr = secondaryServer.address();
+  if (!secAddr || typeof secAddr === "string") throw new Error("Expected TCP AddressInfo");
+  const secPort = secAddr.port;
   secondaryUrl = `http://127.0.0.1:${secPort}`;
 
   primaryServer = createServer((req, res) => {
@@ -328,7 +346,9 @@ beforeAll(async () => {
   });
 
   await new Promise<void>((r) => primaryServer.listen(0, "127.0.0.1", () => r()));
-  const port = (primaryServer.address() as AddressInfo).port;
+  const primaryAddr = primaryServer.address();
+  if (!primaryAddr || typeof primaryAddr === "string") throw new Error("Expected TCP AddressInfo");
+  const port = primaryAddr.port;
   // Use `localhost` (not IP literal) so WebAuthn rp.id is a valid domain while `127.0.0.1` secondaryServer stays cross-origin!
   baseUrl = `http://localhost:${port}`;
 
@@ -437,12 +457,13 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
 
       // 1.26: defensive session recovery if active target was killed externally
       const cdp = driver.getCdpSession?.();
-      const raw = driver.getRawPage?.() as { sessionId?: string } | undefined;
+      const raw = driver.getRawPage?.();
+      const rawSessionId = isRecord(raw) ? asOptString(raw["sessionId"]) : undefined;
       if (cdp) {
         const targetInfo = await cdp.send<{ targetInfo?: { targetId?: string } }>(
           "Target.getTargetInfo",
         );
-        if (targetInfo?.targetInfo?.targetId && raw?.sessionId) {
+        if (targetInfo?.targetInfo?.targetId && rawSessionId) {
           await cdp
             .send("Target.closeTarget", { targetId: targetInfo.targetInfo.targetId })
             .catch(() => {});

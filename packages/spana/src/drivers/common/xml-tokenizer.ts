@@ -78,9 +78,15 @@ function isAttrNameCode(code: number): boolean {
  * Extracts all XML attributes from a tag string as a key→value map.
  * Works on the raw text of an opening tag (after stripping the tag name).
  */
+function createNullProtoAttrs(): ParsedAttr {
+  const attrs: ParsedAttr = {};
+  Object.setPrototypeOf(attrs, null);
+  return attrs;
+}
+
 export function parseAttributes(tagContent: string): ParsedAttr {
   // Null prototype: an attribute named "__proto__" from the device stays plain data.
-  const attrs: ParsedAttr = Object.create(null) as ParsedAttr;
+  const attrs = createNullProtoAttrs();
   const len = tagContent.length;
   let i = 0;
   // Equivalent to scanning /([\w-]+)="([^"]*)"/g without per-call RegExp allocation.
@@ -175,7 +181,11 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
         if (code === quoteCode) quoteCode = 0;
       } else if (code === 34 || code === 39) {
         quoteCode = code;
-      } else if (code === 47 /* '/' */ && pos + 1 < len && xml.charCodeAt(pos + 1) === 62 /* '>' */) {
+      } else if (
+        code === 47 /* '/' */ &&
+        pos + 1 < len &&
+        xml.charCodeAt(pos + 1) === 62 /* '>' */
+      ) {
         selfClosing = true;
         bodyEnd = pos;
         pos += 2;
@@ -191,7 +201,7 @@ export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
     const attrs =
       bodyEnd > tagBodyStart
         ? parseAttributes(xml.slice(tagBodyStart, bodyEnd))
-        : (Object.create(null) as ParsedAttr);
+        : createNullProtoAttrs();
 
     const node: RawNode = { tagName, attrs, children: [] };
 

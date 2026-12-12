@@ -130,15 +130,18 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Loade
     throw new Error(`No config file found. Looked in: ${candidates.join(", ")}`);
   }
 
-  let moduleValue: Record<string, unknown>;
+  let imported: unknown;
   try {
-    moduleValue = (await import(pathToFileURL(foundPath).href)) as Record<string, unknown>;
+    imported = await import(pathToFileURL(foundPath).href);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Failed to load config at ${foundPath}: ${message}`, { cause: error });
   }
 
-  const rawConfig = "default" in moduleValue ? moduleValue.default : moduleValue;
+  const rawConfig =
+    typeof imported === "object" && imported !== null && "default" in imported
+      ? imported.default
+      : imported;
 
   try {
     const config = validateConfig(rawConfig);

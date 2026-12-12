@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { AppiumClient } from "./client.js";
 
 interface QueuedResponse {
@@ -42,8 +41,9 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  baseUrl = `http://127.0.0.1:${port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+  baseUrl = `http://127.0.0.1:${addr.port}`;
 });
 
 afterAll(async () => {
@@ -60,7 +60,7 @@ async function captureError(action: () => Promise<unknown>): Promise<Error> {
     await action();
     throw new Error("Expected action to fail");
   } catch (error) {
-    return error as Error;
+    return error instanceof Error ? error : new Error(String(error));
   }
 }
 

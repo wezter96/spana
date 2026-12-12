@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, unlinkSync } from "node:fs";
 import { allocatePort, releasePort } from "../core/port-allocator.js";
+import { asOptBoolean, asOptString, isRecord } from "../core/type-guards.js";
 
 export interface IOSSimulator {
   udid: string;
@@ -24,22 +25,25 @@ export function listIOSSimulators(): IOSSimulator[] {
     const output = execFileSync("xcrun", ["simctl", "list", "devices", "-j"], {
       encoding: "utf-8",
     });
-    const data = JSON.parse(output);
+    const data: unknown = JSON.parse(output);
     const simulators: IOSSimulator[] = [];
+    const deviceMap = isRecord(data) && isRecord(data["devices"]) ? data["devices"] : {};
 
-    for (const [runtime, devices] of Object.entries(data.devices ?? {})) {
+    for (const [runtime, devices] of Object.entries(deviceMap)) {
       // runtime looks like "com.apple.CoreSimulator.SimRuntime.iOS-17-5"
       const runtimeName = runtime
         .replace("com.apple.CoreSimulator.SimRuntime.", "")
         .replaceAll("-", ".");
 
-      for (const device of devices as any[]) {
+      if (!Array.isArray(devices)) continue;
+      for (const device of devices) {
+        if (!isRecord(device)) continue;
         simulators.push({
-          udid: device.udid,
-          name: device.name,
-          state: device.state,
+          udid: asOptString(device["udid"]) ?? "",
+          name: asOptString(device["name"]) ?? "",
+          state: asOptString(device["state"]) ?? "",
           runtime: runtimeName,
-          isAvailable: device.isAvailable ?? true,
+          isAvailable: asOptBoolean(device["isAvailable"]) ?? true,
         });
       }
     }
@@ -178,11 +182,13 @@ export function installedUrlSchemesOnSimulator(udid: string, bundleId: string): 
       },
     );
 
-    const urlTypes = JSON.parse(raw) as Array<{
-      CFBundleURLSchemes?: string[];
-    }>;
+    const urlTypes: unknown = JSON.parse(raw);
+    if (!Array.isArray(urlTypes)) return [];
 
-    return urlTypes.flatMap((entry) => entry.CFBundleURLSchemes ?? []);
+    return urlTypes.flatMap((entry) => {
+      if (!isRecord(entry) || !Array.isArray(entry["CFBundleURLSchemes"])) return [];
+      return entry["CFBundleURLSchemes"].filter((s): s is string => typeof s === "string");
+    });
   } catch {
     return [];
   }
@@ -244,13 +250,20 @@ export interface IOSPhysicalDevice {
  */
 export function parseDevicectlPhysicalDevices(data: unknown): IOSPhysicalDevice[] {
   const devices: IOSPhysicalDevice[] = [];
-  const rawDevices = (data as { result?: { devices?: any[] } })?.result?.devices ?? [];
+  const result = isRecord(data) && isRecord(data["result"]) ? data["result"] : undefined;
+  const rawDevices = Array.isArray(result?.["devices"]) ? result["devices"] : [];
 
   for (const device of rawDevices) {
-    const deviceType = device.hardwareProperties?.deviceType ?? "";
-    const reality = device.hardwareProperties?.reality;
-    const transport = device.connectionProperties?.transportType;
-    const state = device.connectionProperties?.tunnelState;
+    if (!isRecord(device)) continue;
+    const hw = isRecord(device["hardwareProperties"]) ? device["hardwareProperties"] : undefined;
+    const conn = isRecord(device["connectionProperties"])
+      ? device["connectionProperties"]
+      : undefined;
+    const props = isRecord(device["deviceProperties"]) ? device["deviceProperties"] : undefined;
+    const deviceType = asOptString(hw?.["deviceType"]) ?? "";
+    const reality = asOptString(hw?.["reality"]);
+    const transport = asOptString(conn?.["transportType"]);
+    const state = asOptString(conn?.["tunnelState"]);
 
     // Xcode 26+/27+ devicectl also lists booted simulators with
     // reality: "simulated" and transportType: "sameMachine". Never treat them
@@ -265,9 +278,9 @@ export function parseDevicectlPhysicalDevices(data: unknown): IOSPhysicalDevice[
     // test run attempt.
     if ((deviceType === "iPhone" || deviceType === "iPad") && transport && state === "connected") {
       devices.push({
-        udid: device.hardwareProperties?.udid ?? device.identifier,
-        name: device.deviceProperties?.name ?? "Unknown",
-        connectionType: transport === "wired" ? "USB" : (transport ?? "unknown"),
+        udid: asOptString(hw?.["udid"]) ?? asOptString(device["identifier"]) ?? "",
+        name: asOptString(props?.["name"]) ?? "Unknown",
+        connectionType: transport === "wired" ? "USB" : transport,
       });
     }
   }

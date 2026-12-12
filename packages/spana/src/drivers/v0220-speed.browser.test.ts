@@ -173,7 +173,9 @@ describe("0.22 Direct CDP by default (item 3)", () => {
     const size = () =>
       app.evaluate<string>("`${innerWidth}x${innerHeight} ${screen.orientation.type}`");
     const before = await size();
-    const [w, h] = before.split(" ")[0]!.split("x").map(Number) as [number, number];
+    const dims = before.split(" ")[0]!.split("x").map(Number);
+    const w = dims[0]!;
+    const h = dims[1]!;
     await app.setOrientation(w > h ? "portrait" : "landscape");
     const after = await size();
     bunExpect(after.split(" ")[0]).toBe(`${h}x${w}`);
@@ -261,7 +263,9 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
       res.end(PAGE);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(
       makeLightweightCdpDriver({
@@ -364,7 +368,9 @@ describe("0.22 coverage impact map (item 8)", () => {
       );
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    base = `http://127.0.0.1:${addr.port}`;
     outDir = mkdtempSync(join(tmpdir(), "spana-impact-"));
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(
@@ -483,7 +489,9 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
       res.end(PAGE);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    base = `http://127.0.0.1:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-cassette-"));
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await Effect.runPromise(

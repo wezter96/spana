@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import { captureArtifacts, captureStepScreenshot, resolveArtifactConfig } from "./artifacts.js";
 
 const tempDir = mkdtempSync(join(tmpdir(), "spana-artifacts-"));
@@ -41,7 +42,7 @@ function createDriver(overrides: Partial<RawDriverService> = {}): RawDriverServi
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "evaluate not implemented in stub" })),
     ...overrides,
   };
 }
