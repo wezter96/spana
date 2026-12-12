@@ -230,7 +230,8 @@ export function createAppiumIOSDriver(
           return {
             platform: "ios" as const,
             deviceId: client.getSessionId() ?? "appium",
-            name: (caps["deviceName"] as string) ?? "iOS Device (Appium)",
+            name:
+              typeof caps["deviceName"] === "string" ? caps["deviceName"] : "iOS Device (Appium)",
             isEmulator: false,
             screenWidth: size.width,
             screenHeight: size.height,

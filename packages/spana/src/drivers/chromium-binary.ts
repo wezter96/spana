@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { WebGpuMode } from "./wasm-utils.js";
+import { isRecord } from "../core/type-guards.js";
 import { findSpanaInstalledBrowser } from "./browser-install.js";
 
 /**
@@ -61,11 +62,19 @@ export function playwrightCoreRevision(
     try {
       const pkg = createRequire(base).resolve("playwright-core/package.json");
       const file = join(dirname(pkg), "browsers.json");
-      const list = JSON.parse(readFileSync(file, "utf8")) as {
-        browsers?: Array<{ name: string; revision: string }>;
-      };
-      const rev = list.browsers?.find((b) => b.name === name)?.revision;
-      if (rev) return rev;
+      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+      const browsers =
+        isRecord(parsed) && Array.isArray(parsed["browsers"]) ? parsed["browsers"] : [];
+      for (const b of browsers) {
+        if (
+          isRecord(b) &&
+          b["name"] === name &&
+          typeof b["revision"] === "string" &&
+          b["revision"]
+        ) {
+          return b["revision"];
+        }
+      }
     } catch {
       // not resolvable from here
     }

@@ -1,4 +1,5 @@
 import type { Element } from "../../schemas/element.js";
+import { asOptString, isRecord } from "../../core/type-guards.js";
 
 export interface AgentSimElement {
   ref?: string;
@@ -66,39 +67,45 @@ const TEXT_FIELD_ROLES = new Set(["textfield", "searchfield"]);
  * seamlessly across both macOS WDA and Linux `agent-sim`.
  */
 export function parseAgentSimSnapshot(raw: string): Element[] {
-  let parsed: AgentSimSnapshot;
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as AgentSimSnapshot;
+    parsed = JSON.parse(raw);
   } catch {
     return [];
   }
 
-  const items = Array.isArray(parsed.elements) ? parsed.elements : [];
+  const items = isRecord(parsed) && Array.isArray(parsed["elements"]) ? parsed["elements"] : [];
   const elements: Element[] = [];
 
   for (const item of items) {
-    if (!item || !Array.isArray(item.frame) || item.frame.length < 4) continue;
-    const roleKey = (item.role ?? "").toLowerCase();
-    const isSecure = item.states?.includes("secure") ?? false;
+    if (!isRecord(item) || !Array.isArray(item["frame"]) || item["frame"].length < 4) continue;
+    const role = asOptString(item["role"]) ?? "";
+    const roleKey = role.toLowerCase();
+    const states = Array.isArray(item["states"]) ? item["states"] : undefined;
+    const isSecure = states?.includes("secure") ?? false;
     const elementType =
       isSecure && TEXT_FIELD_ROLES.has(roleKey)
         ? "XCUIElementTypeSecureTextField"
-        : (ROLE_TO_XCUI_TYPE[roleKey] ?? (item.role || undefined));
+        : (ROLE_TO_XCUI_TYPE[roleKey] ?? (role || undefined));
 
+    const f0 = typeof item["frame"][0] === "number" ? item["frame"][0] : 0;
+    const f1 = typeof item["frame"][1] === "number" ? item["frame"][1] : 0;
+    const f2 = typeof item["frame"][2] === "number" ? item["frame"][2] : 0;
+    const f3 = typeof item["frame"][3] === "number" ? item["frame"][3] : 0;
     const bounds = {
-      x: Math.round(item.frame[0] ?? 0),
-      y: Math.round(item.frame[1] ?? 0),
-      width: Math.round(item.frame[2] ?? 0),
-      height: Math.round(item.frame[3] ?? 0),
+      x: Math.round(f0),
+      y: Math.round(f1),
+      width: Math.round(f2),
+      height: Math.round(f3),
     };
 
-    const id = item.id || undefined;
-    const accessibilityLabel = item.label || undefined;
-    const rawVal = item.value || undefined;
+    const id = asOptString(item["id"]) || undefined;
+    const accessibilityLabel = asOptString(item["label"]) || undefined;
+    const rawVal = asOptString(item["value"]) || undefined;
     const isTextField = TEXT_FIELD_ROLES.has(roleKey);
     const value = isTextField ? rawVal : undefined;
     const text = rawVal ?? (!isTextField ? accessibilityLabel : undefined);
-    const enabled = !(item.states?.includes("disabled") ?? false);
+    const enabled = !(states?.includes("disabled") ?? false);
     const visible = bounds.width > 0 && bounds.height > 0;
     const clickable = CLICKABLE_ROLES.has(roleKey);
 

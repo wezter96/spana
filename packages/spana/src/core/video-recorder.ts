@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StepResult } from "../report/types.js";
+import { isRecord } from "./type-guards.js";
 import { ignoreBestEffortFailure } from "./rejections.js";
 
 export type VideoRecordingMode = "off" | "on" | "retain-on-failure";
@@ -288,8 +289,16 @@ export function startAndroidVideoRecorder(
   serial: string,
   options: {
     outputPath: string;
-    spawnFn?: typeof spawn;
-    execFileSyncFn?: typeof execFileSync;
+    spawnFn?: (
+      command: string,
+      args: ReadonlyArray<string>,
+      options?: { stdio?: "ignore" | "pipe" },
+    ) => ChildProcess;
+    execFileSyncFn?: (
+      file: string,
+      args?: ReadonlyArray<string>,
+      options?: { stdio?: "ignore" | "pipe" },
+    ) => unknown;
   },
 ): VideoRecorderHandle {
   const spawnFn = options.spawnFn ?? spawn;
@@ -352,7 +361,11 @@ export function startIosSimulatorVideoRecorder(
   udid: string,
   options: {
     outputPath: string;
-    spawnFn?: typeof spawn;
+    spawnFn?: (
+      command: string,
+      args: ReadonlyArray<string>,
+      options?: { stdio?: "ignore" | "pipe" },
+    ) => ChildProcess;
   },
 ): VideoRecorderHandle {
   const spawnFn = options.spawnFn ?? spawn;
@@ -464,10 +477,9 @@ export function buildPlaybackTraceFromSteps(input: {
 }
 
 function extractTapPointFromStep(step: StepResult): { x: number; y: number } | undefined {
-  const sel = step.selector as Record<string, unknown> | undefined;
-  if (!sel || typeof sel !== "object") return undefined;
-  const pt = sel["point"] as Record<string, unknown> | undefined;
-  if (pt && typeof pt["x"] === "number" && typeof pt["y"] === "number") {
+  if (!isRecord(step.selector)) return undefined;
+  const pt = step.selector["point"];
+  if (isRecord(pt) && typeof pt["x"] === "number" && typeof pt["y"] === "number") {
     return { x: pt["x"], y: pt["y"] };
   }
   return undefined;

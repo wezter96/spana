@@ -1,4 +1,5 @@
 import { createConnection, type Socket } from "node:net";
+import { asOptString, isRecord } from "../../core/type-guards.js";
 import type { Element } from "../../schemas/element.js";
 import type { TouchSequence } from "../raw-driver.js";
 
@@ -117,21 +118,22 @@ export class AndroidAgentClient {
   }
 
   private handleLine(line: string): void {
-    let parsed: { id?: number; result?: unknown; error?: string };
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(line) as { id?: number; result?: unknown; error?: string };
+      parsed = JSON.parse(line);
     } catch {
       return;
     }
-    if (typeof parsed.id !== "number") return;
-    const entry = this.pending.get(parsed.id);
+    if (!isRecord(parsed) || typeof parsed["id"] !== "number") return;
+    const entry = this.pending.get(parsed["id"]);
     if (!entry) return;
-    this.pending.delete(parsed.id);
+    this.pending.delete(parsed["id"]);
     clearTimeout(entry.timer);
-    if (parsed.error !== undefined) {
-      entry.reject(new Error(`AndroidAgent error: ${parsed.error}`));
+    const errorMsg = asOptString(parsed["error"]);
+    if (errorMsg !== undefined) {
+      entry.reject(new Error(`AndroidAgent error: ${errorMsg}`));
     } else {
-      entry.resolve(parsed.result);
+      entry.resolve(parsed["result"]);
     }
   }
 
@@ -180,7 +182,16 @@ export class AndroidAgentClient {
   }
 
   async findElements(query: AndroidAgentFindQuery): Promise<Element[]> {
-    const res = await this.call<Element[]>("findElements", query as Record<string, unknown>);
+    const params: Record<string, unknown> = {
+      ...(query.id !== undefined ? { id: query.id } : {}),
+      ...(query.text !== undefined ? { text: query.text } : {}),
+      ...(query.exact !== undefined ? { exact: query.exact } : {}),
+      ...(query.accessibilityLabel !== undefined
+        ? { accessibilityLabel: query.accessibilityLabel }
+        : {}),
+      ...(query.classNames !== undefined ? { classNames: query.classNames } : {}),
+    };
+    const res = await this.call<Element[]>("findElements", params);
     return Array.isArray(res) ? res : [];
   }
 

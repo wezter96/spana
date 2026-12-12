@@ -4,7 +4,20 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTestCommandWithResult } from "../cli/test-command.js";
+import { isRecord } from "../core/type-guards.js";
 import { formatWebPerfFixBrief, type WebPerfReport } from "./web-perf.js";
+
+function isWebPerfReport(value: unknown): value is WebPerfReport {
+  return (
+    isRecord(value) &&
+    typeof value["generatedAt"] === "string" &&
+    isRecord(value["budgets"]) &&
+    isRecord(value["totals"]) &&
+    Array.isArray(value["routes"]) &&
+    Array.isArray(value["issues"]) &&
+    Array.isArray(value["snapshots"])
+  );
+}
 
 describe("spana test --profile end-to-end in real Chromium", () => {
   let server: Server;
@@ -36,7 +49,8 @@ describe("spana test --profile end-to-end in real Chromium", () => {
         </html>`);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const addr = server.address() as { port: number };
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
     baseUrl = `http://127.0.0.1:${addr.port}`;
   });
 
@@ -82,7 +96,10 @@ describe("spana test --profile end-to-end in real Chromium", () => {
     });
 
     expect(res.success).toBe(true);
-    const report = JSON.parse(readFileSync(reportPath, "utf-8")) as WebPerfReport;
+    const rawReport: unknown = JSON.parse(readFileSync(reportPath, "utf-8"));
+    expect(isWebPerfReport(rawReport)).toBe(true);
+    if (!isWebPerfReport(rawReport)) return;
+    const report = rawReport;
     expect(report.totals.snapshots).toBe(1);
     expect(report.routes).toHaveLength(1);
     expect(report.routes[0]!.route).toBe("/");

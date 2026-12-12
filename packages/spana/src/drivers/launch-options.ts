@@ -1,11 +1,6 @@
 import type { Platform } from "../schemas/selector.js";
 import type { DeviceStateConfig, LaunchOptions } from "./raw-driver.js";
 
-function mergeRecord<T extends object>(base?: T, override?: T): T | undefined {
-  if (!base && !override) return undefined;
-  return { ...base, ...override } as T;
-}
-
 function stringifyLaunchValue(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean" || value == null) {
@@ -60,8 +55,14 @@ export function mergeLaunchOptions<R extends string = string>(
   return {
     ...base,
     ...override,
-    launchArguments: mergeRecord(base?.launchArguments, override?.launchArguments),
-    deviceState: mergeRecord(base?.deviceState, override?.deviceState),
+    launchArguments:
+      base?.launchArguments || override?.launchArguments
+        ? { ...base?.launchArguments, ...override?.launchArguments }
+        : undefined,
+    deviceState:
+      base?.deviceState || override?.deviceState
+        ? { ...base?.deviceState, ...override?.deviceState }
+        : undefined,
   };
 }
 

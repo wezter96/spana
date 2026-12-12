@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
@@ -33,7 +32,9 @@ beforeAll(async () => {
     }
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+  baseUrl = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true });
 });
 
@@ -51,7 +52,10 @@ describe("history settle", () => {
       driver,
       baseUrl,
       {
-        parse: (raw: string) => JSON.parse(raw) as Element,
+        parse: (raw: string): Element => {
+          const el: Element = JSON.parse(raw);
+          return el;
+        },
         platform: "web" as const,
         defaults: { timeout: 4000, platform: "web" as const },
       },

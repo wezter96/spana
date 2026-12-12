@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import { join, resolve } from "node:path";
 import type { PromiseApp } from "../api/app.js";
 
@@ -32,17 +33,18 @@ export function resolveBrowserExtensions(
     if (!existsSync(manifestPath)) {
       throw new Error(`Browser extension at ${absPath} is missing manifest.json`);
     }
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    const rawManifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const manifest = isRecord(rawManifest) ? rawManifest : {};
     const manifestVersion = Number(manifest["manifest_version"] ?? 3);
-    const action = (manifest["action"] ?? manifest["browser_action"]) as
-      | { default_popup?: string }
-      | undefined;
+    const rawAction = manifest["action"] ?? manifest["browser_action"];
+    const action = isRecord(rawAction) ? rawAction : undefined;
+    const defaultPopup = asOptString(action?.["default_popup"]);
     return {
       path: absPath,
       name: typeof manifest["name"] === "string" ? manifest["name"] : "Unnamed Extension",
       version: typeof manifest["version"] === "string" ? manifest["version"] : "0.0.0",
       manifestVersion,
-      ...(action?.default_popup ? { defaultPopup: action.default_popup } : {}),
+      ...(defaultPopup ? { defaultPopup } : {}),
     };
   });
 }

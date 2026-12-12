@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createServer, type AddressInfo, type Server } from "node:net";
+import { createServer, type Server } from "node:net";
 import { existsSync, statSync } from "node:fs";
 import { Effect } from "effect";
 import { AndroidAgentClient } from "./client.js";
@@ -11,6 +11,7 @@ import {
 import { findAndroidAgentJar } from "./installer.js";
 import { systemUI } from "../../schemas/selector.js";
 import { validateConfig } from "../../schemas/config.js";
+import { isRecord } from "../../core/type-guards.js";
 import { rejectionOf } from "../../testing/rejection-of.js";
 
 describe("Spana lean Android agent", () => {
@@ -28,10 +29,18 @@ describe("Spana lean Android agent", () => {
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
           if (line) {
-            const req = JSON.parse(line) as {
-              id: number;
-              method: string;
-              params: Record<string, unknown>;
+            const parsed: unknown = JSON.parse(line);
+            if (
+              !isRecord(parsed) ||
+              typeof parsed["id"] !== "number" ||
+              typeof parsed["method"] !== "string"
+            ) {
+              throw new Error(`Invalid request: ${line}`);
+            }
+            const req = {
+              id: parsed["id"],
+              method: parsed["method"],
+              params: isRecord(parsed["params"]) ? parsed["params"] : {},
             };
             receivedCalls.push({ method: req.method, params: req.params });
 
@@ -104,7 +113,9 @@ describe("Spana lean Android agent", () => {
     });
 
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    port = (server.address() as AddressInfo).port;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+    port = addr.port;
   });
 
   afterAll(async () => {

@@ -8,6 +8,10 @@ import {
   NetworkEventBuffer,
 } from "./live-inspector.js";
 import { captureAndroidLogcat, captureIosSimulatorCrashLogs } from "./native-logs.js";
+import { Effect } from "effect";
+import { Session } from "../agent/session.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import { SPANA_MCP_TOOLS, SpanaMcpServer } from "../mcp/server.js";
 
 describe("Argent-inspired live diagnostics & profiling", () => {
@@ -92,57 +96,91 @@ describe("Argent-inspired live diagnostics & profiling", () => {
     expect(names).toContain("spana_component_tree");
     expect(names).toContain("spana_performance_profile");
 
-    const server = new SpanaMcpServer({
-      connectFn: async () =>
-        ({
+    const stubDriver: RawDriverService = {
+      dumpHierarchy: () =>
+        Effect.succeed(
+          JSON.stringify({ bounds: { x: 0, y: 0, width: 1280, height: 720 }, children: [] }),
+        ),
+      tapAtCoordinate: () => Effect.void,
+      doubleTapAtCoordinate: () => Effect.void,
+      longPressAtCoordinate: () => Effect.void,
+      swipe: () => Effect.void,
+      inputText: () => Effect.void,
+      pressKey: () => Effect.void,
+      hideKeyboard: () => Effect.void,
+      takeScreenshot: () => Effect.succeed(new Uint8Array()),
+      getDeviceInfo: () =>
+        Effect.succeed({
           platform: "web",
-          disconnect: async () => {},
-          getHAR: async () => ({
-            log: {
-              version: "1.2",
-              creator: { name: "spana", version: "dev" },
-              browser: { name: "Chromium" },
-              pages: [],
-              entries: [
-                {
-                  pageref: "tab-1",
-                  startedDateTime: new Date().toISOString(),
-                  time: 42,
-                  request: {
-                    method: "GET",
-                    url: "https://app.test/api/items",
-                    httpVersion: "HTTP/1.1",
-                    headers: [],
-                    queryString: [],
-                    headersSize: 0,
-                    bodySize: 0,
-                  },
-                  response: {
-                    status: 503,
-                    statusText: "Unavailable",
-                    httpVersion: "HTTP/1.1",
-                    headers: [],
-                    redirectURL: "",
-                    headersSize: 0,
-                    bodySize: 0,
-                    content: { size: 0, mimeType: "application/json" },
-                  },
-                  cache: {},
-                  timings: {
-                    blocked: 0,
-                    dns: 0,
-                    connect: 0,
-                    ssl: 0,
-                    send: 0,
-                    wait: 42,
-                    receive: 0,
-                  },
+          deviceId: "stub",
+          name: "Stub",
+          isEmulator: true,
+          screenWidth: 1280,
+          screenHeight: 720,
+          driverType: "playwright",
+        }),
+      launchApp: () => Effect.void,
+      stopApp: () => Effect.void,
+      killApp: () => Effect.void,
+      clearAppState: () => Effect.void,
+      openLink: () => Effect.void,
+      back: () => Effect.void,
+      evaluate: () => Effect.fail(new DriverError({ message: "stub" })),
+    };
+    const stubSession = Object.assign(
+      new Session(stubDriver, "web", () => ({
+        bounds: { x: 0, y: 0, width: 1280, height: 720 },
+        children: [],
+      })),
+      {
+        disconnect: async () => {},
+        getHAR: async () => ({
+          log: {
+            version: "1.2",
+            creator: { name: "spana", version: "dev" },
+            browser: { name: "Chromium" },
+            pages: [],
+            entries: [
+              {
+                pageref: "tab-1",
+                startedDateTime: new Date().toISOString(),
+                time: 42,
+                request: {
+                  method: "GET",
+                  url: "https://app.test/api/items",
+                  httpVersion: "HTTP/1.1",
+                  headers: [],
+                  queryString: [],
+                  headersSize: 0,
+                  bodySize: 0,
                 },
-              ],
-            },
-          }),
-          evaluate: async (script: string) =>
-            script.includes("__reactFiber$")
+                response: {
+                  status: 503,
+                  statusText: "Unavailable",
+                  httpVersion: "HTTP/1.1",
+                  headers: [],
+                  redirectURL: "",
+                  headersSize: 0,
+                  bodySize: 0,
+                  content: { size: 0, mimeType: "application/json" },
+                },
+                cache: {},
+                timings: {
+                  blocked: 0,
+                  dns: 0,
+                  connect: 0,
+                  ssl: 0,
+                  send: 0,
+                  wait: 42,
+                  receive: 0,
+                },
+              },
+            ],
+          },
+        }),
+        evaluate: async <T = unknown>(script: string | ((...args: any[]) => T)): Promise<T> => {
+          const payload =
+            typeof script === "string" && script.includes("__reactFiber$")
               ? {
                   detectedFrameworks: ["react"],
                   nodeCount: 2,
@@ -157,8 +195,14 @@ describe("Argent-inspired live diagnostics & profiling", () => {
                   resourceCount: 3,
                   slowestResources: [],
                   domNodeCount: 40,
-                },
-        }) as never,
+                };
+          const result: T = JSON.parse(JSON.stringify(payload));
+          return result;
+        },
+      },
+    );
+    const server = new SpanaMcpServer({
+      connectFn: async () => stubSession,
     });
 
     await server.callTool("spana_session_start", { platform: "web" });

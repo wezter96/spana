@@ -59,7 +59,7 @@ describe("Electron target driver", () => {
       makeElectronDriver({
         entry: "./dist/main.js",
         cdpPort: 9229,
-        launchElectron: (async (opts: any) => {
+        launchElectron: async (opts) => {
           launchOpts = opts;
           return {
             firstWindow: async () => page,
@@ -73,8 +73,8 @@ describe("Electron target driver", () => {
             close: async () => {
               closed = true;
             },
-          } as any;
-        }) as any,
+          };
+        },
       }),
     );
 
@@ -105,15 +105,15 @@ describe("Electron target driver", () => {
     const driver = await Effect.runPromise(
       makeElectronDriver({
         cdpUrl: "http://127.0.0.1:9222",
-        connectOverCDP: (async (url: string) => {
+        connectOverCDP: async (url: string) => {
           attachedUrl = url;
           return {
             contexts: () => [{ pages: () => [page], clearCookies: async () => {} }],
             close: async () => {
               closed = true;
             },
-          } as any;
-        }) as any,
+          };
+        },
       }),
     );
 
@@ -163,11 +163,12 @@ describe("Electrobun target driver & engine flag verification", () => {
       isConnected: () => true,
       connect: async () => {},
       disconnect: async () => {},
-      evaluate: async (script: any) => {
-        if (typeof script === "string" && script.includes("innerWidth")) {
-          return { width: 1024, height: 768 } as any;
-        }
-        return "electrobun-ok" as any;
+      evaluate: async <T = unknown>(script: string | ((...args: unknown[]) => T)): Promise<T> => {
+        const result: unknown =
+          typeof script === "string" && script.includes("innerWidth")
+            ? { width: 1024, height: 768 }
+            : "electrobun-ok";
+        return result as T;
       },
       query: async () => [],
       tapDom: async () => true,

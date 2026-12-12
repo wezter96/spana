@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Option, Stream } from "effect";
 import { DriverError, formatError } from "../errors.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import { fromListener } from "../channels/event-stream.js";
 import {
   getHealthyWarmDaemon,
@@ -164,8 +165,11 @@ async function fetchBrowserWsUrl(httpEndpoint: string, timeoutMs = 10_000): Prom
         signal: AbortSignal.timeout(500),
       });
       if (res.ok) {
-        const data = (await res.json()) as { webSocketDebuggerUrl?: string };
-        if (data.webSocketDebuggerUrl) return data.webSocketDebuggerUrl;
+        const data: unknown = await res.json();
+        const wsDebuggerUrl = isRecord(data)
+          ? asOptString(data["webSocketDebuggerUrl"])
+          : undefined;
+        if (wsDebuggerUrl) return wsDebuggerUrl;
       }
     } catch {
       // booting
@@ -214,8 +218,10 @@ async function waitForDevToolsActivePort(
             signal: AbortSignal.timeout(1000),
           });
           if (res.ok) {
-            const data = (await res.json()) as { webSocketDebuggerUrl?: string };
-            const wsUrl = data.webSocketDebuggerUrl ?? `ws://127.0.0.1:${port}${wsPath}`;
+            const data: unknown = await res.json();
+            const wsUrl =
+              (isRecord(data) ? asOptString(data["webSocketDebuggerUrl"]) : undefined) ??
+              `ws://127.0.0.1:${port}${wsPath}`;
             if (wsUrl.includes(wsPath) || wsUrl.startsWith(`ws://127.0.0.1:${port}/`)) {
               return { port, wsPath, browserWsUrl: wsUrl, httpEndpoint };
             }
@@ -1379,7 +1385,7 @@ export function makeLightweightCdpDriver(
       sessionId: string | null,
       res: unknown,
     ) => {
-      const id = (res as { identifier?: unknown } | null)?.identifier;
+      const id = isRecord(res) ? res["identifier"] : undefined;
       if (typeof id === "string" && id.length > 0) {
         const list = map.get(sessionId) ?? [];
         list.push(id);
@@ -1607,7 +1613,8 @@ export function makeLightweightCdpDriver(
         const seen = new Set<string>();
         const patterns: Array<{ urlPattern: string }> = [];
         for (const r of routeRules) {
-          const urlPattern = stringMatcherToCdpUrlPattern(r.matcher as string);
+          if (typeof r.matcher !== "string") continue;
+          const urlPattern = stringMatcherToCdpUrlPattern(r.matcher);
           if (!seen.has(urlPattern)) {
             seen.add(urlPattern);
             patterns.push({ urlPattern });
@@ -2094,14 +2101,14 @@ export function makeLightweightCdpDriver(
           return window.__spanaWarmDone ? await window.__spanaWarmDone : null;
         })()`;
         while (Date.now() < deadline) {
-          const res = (await cdpChannel
-            .sendCommand(
+          const res = await cdpChannel
+            .sendCommand<{ result?: { value?: unknown } }>(
               "Runtime.evaluate",
               { expression: warmAwaitExpr, awaitPromise: true, returnByValue: true },
               sid,
               Math.max(100, deadline - Date.now()),
             )
-            .catch(() => null)) as { result?: { value?: unknown } } | null;
+            .catch(() => null);
           if (typeof res?.result?.value === "number") {
             mark("fetched");
             warmStats.warmed++;
@@ -2574,9 +2581,13 @@ export function makeLightweightCdpDriver(
           if (frameTargetId) {
             initTasks.push(
               cdpChannel
-                .sendCommand("Storage.getStorageKeyForFrame", { frameId: frameTargetId }, childSid)
+                .sendCommand<{ storageKey?: string }>(
+                  "Storage.getStorageKeyForFrame",
+                  { frameId: frameTargetId },
+                  childSid,
+                )
                 .then((res) => {
-                  const sk = (res as { storageKey?: string } | null)?.storageKey;
+                  const sk = res?.storageKey;
                   if (sk) observedStorageKeys.add(sk);
                 })
                 .catch(() => {}),
@@ -2665,9 +2676,20 @@ export function makeLightweightCdpDriver(
 
     // Handle JS dialogs (alert/confirm/prompt/beforeunload) via registered custom handler,
     // falling back to safe auto-handling so dialogs never freeze subsequent CDP commands.
+    const toDialogType = (value: unknown): BrowserDialogInfo["type"] => {
+      switch (value) {
+        case "confirm":
+        case "prompt":
+        case "beforeunload":
+        case "alert":
+          return value;
+        default:
+          return "alert";
+      }
+    };
     cdpChannel.onEvent("Page.javascriptDialogOpening", (params, sid) => {
       const targetSid = sid ?? null;
-      const dialogType = String(params?.type ?? "alert") as BrowserDialogInfo["type"];
+      const dialogType = toDialogType(params?.type);
       const message = String(params?.message ?? "");
       const defaultValue = String(params?.defaultPrompt ?? "");
       const activeHandler = dialogHandler;
@@ -2735,9 +2757,9 @@ export function makeLightweightCdpDriver(
           ? { backendNodeId: owner.backendNodeId }
           : { nodeId: owner.nodeId };
         // Prefer Runtime.callFunctionOn so CSS transform: scale(...) + border offsets are computed accurately
-        const resolved = (await cdpChannel
-          .sendCommand("DOM.resolveNode", boxParams)
-          .catch(() => null)) as { object?: { objectId?: string } } | null;
+        const resolved = await cdpChannel
+          .sendCommand<{ object?: { objectId?: string } }>("DOM.resolveNode", boxParams)
+          .catch(() => null);
         if (resolved?.object?.objectId) {
           const objectId = resolved.object.objectId;
           try {
@@ -2880,7 +2902,7 @@ export function makeLightweightCdpDriver(
           method: String(req.method ?? "GET"),
           url: String(req.url),
           resourceType: typeof type === "string" ? type : undefined,
-          headers: lowerHeaders(req.headers as Record<string, unknown> | undefined),
+          headers: lowerHeaders(isRecord(req.headers) ? req.headers : undefined),
         });
         if (!ok) return;
         if (warmCandidates.size > 2_000) warmCandidates.clear();
@@ -2896,7 +2918,7 @@ export function makeLightweightCdpDriver(
           return;
         }
         const res = params?.response ?? {};
-        const headers = lowerHeaders(res.headers as Record<string, unknown> | undefined);
+        const headers = lowerHeaders(isRecord(res.headers) ? res.headers : undefined);
         cand.lifetime = cacheableLifetimeMs({ status: Number(res.status), headers, url: cand.url });
         cand.varies = Boolean(headers["vary"]);
         cand.origin = currentTopOrigin;
@@ -2904,7 +2926,7 @@ export function makeLightweightCdpDriver(
       cdpChannel.onEvent("Network.responseReceivedExtraInfo", (params) => {
         const cand = warmCandidates.get(params?.requestId);
         if (!cand) return;
-        const headers = lowerHeaders(params?.headers as Record<string, unknown> | undefined);
+        const headers = lowerHeaders(isRecord(params?.headers) ? params.headers : undefined);
         if (headers["set-cookie"] !== undefined) cand.setsCookie = true;
       });
       cdpChannel.onEvent("Network.loadingFinished", (params) => {
@@ -3008,7 +3030,7 @@ export function makeLightweightCdpDriver(
         // ignore non-URL requests
       }
       if (requestListeners.size === 0) return;
-      const rawHeaders = (req.headers ?? {}) as Record<string, unknown>;
+      const rawHeaders = isRecord(req.headers) ? req.headers : {};
       const headers: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawHeaders)) {
         headers[k.toLowerCase()] = String(v);
@@ -3178,7 +3200,7 @@ export function makeLightweightCdpDriver(
 
       let curUrl = url;
       let curMethod = String(reqObj.method ?? "GET");
-      const rawHeaders = (reqObj.headers ?? {}) as Record<string, unknown>;
+      const rawHeaders = isRecord(reqObj.headers) ? reqObj.headers : {};
       let curHeaders: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawHeaders)) {
         curHeaders[k.toLowerCase()] = String(v);
@@ -3374,15 +3396,19 @@ export function makeLightweightCdpDriver(
               }>("Fetch.getResponseBody", { requestId: reqId }, sessionKey);
               const bytes = Buffer.from(got.body, got.base64Encoded ? "base64" : "utf8");
               const outHeaders: Record<string, string> = {};
-              for (const { name, value } of (paused.responseHeaders ?? []) as Array<{
-                name: string;
-                value: string;
-              }>) {
-                const key = name.toLowerCase();
-                outHeaders[key] =
-                  outHeaders[key] === undefined
-                    ? value
-                    : `${outHeaders[key]}${key === "set-cookie" ? "\n" : ", "}${value}`;
+              const rawRespHeaders: unknown = paused.responseHeaders;
+              if (Array.isArray(rawRespHeaders)) {
+                for (const h of rawRespHeaders) {
+                  if (!isRecord(h)) continue;
+                  const name = asOptString(h["name"]);
+                  const value = asOptString(h["value"]);
+                  if (name === undefined || value === undefined) continue;
+                  const key = name.toLowerCase();
+                  outHeaders[key] =
+                    outHeaders[key] === undefined
+                      ? value
+                      : `${outHeaders[key]}${key === "set-cookie" ? "\n" : ", "}${value}`;
+                }
               }
               const text = bytes.toString("utf8");
               return {
@@ -3969,9 +3995,14 @@ export function makeLightweightCdpDriver(
                   // on 99% of flows where observedOrigins already captured all top-level origins).
                   if (hadSubframeNavigation || activeChildSessions.length > 0) {
                     const frameIdsToQuery: Array<{ frameId: string; sid: string }> = [];
-                    const frameTreeRes = (await cdpChannel
-                      .sendCommand("Page.getFrameTree", {}, activeSlot.sessionId, 1_500)
-                      .catch(() => null)) as { frameTree?: any } | null;
+                    const frameTreeRes = await cdpChannel
+                      .sendCommand<{ frameTree?: any }>(
+                        "Page.getFrameTree",
+                        {},
+                        activeSlot.sessionId,
+                        1_500,
+                      )
+                      .catch(() => null);
                     const collectFrameOrigins = (node: any) => {
                       if (!node) return;
                       const u = node.frame?.url;
@@ -4015,12 +4046,17 @@ export function makeLightweightCdpDriver(
                       const skResults = await Promise.all(
                         frameIdsToQuery.map(({ frameId, sid }) =>
                           cdpChannel
-                            .sendCommand("Storage.getStorageKeyForFrame", { frameId }, sid, 1_000)
+                            .sendCommand<{ storageKey?: string }>(
+                              "Storage.getStorageKeyForFrame",
+                              { frameId },
+                              sid,
+                              1_000,
+                            )
                             .catch(() => null),
                         ),
                       );
                       for (const res of skResults) {
-                        const sk = (res as { storageKey?: string } | null)?.storageKey;
+                        const sk = res?.storageKey;
                         if (sk) visitedStorageKeys.add(sk);
                       }
                     }
@@ -5158,7 +5194,7 @@ export function makeLightweightCdpDriver(
           isEmulator: true,
           screenWidth: width,
           screenHeight: height,
-          driverType: "cdp" as any,
+          driverType: "cdp" as const,
         }),
 
       launchApp: (url, opts) =>
@@ -5247,12 +5283,12 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             const targetSid = activeSlot?.sessionId;
-            const history = (await cdpChannel
-              .sendCommand("Page.getNavigationHistory", {})
-              .catch(() => null)) as {
-              currentIndex?: number;
-              entries?: Array<{ id: number; url: string }>;
-            } | null;
+            const history = await cdpChannel
+              .sendCommand<{
+                currentIndex?: number;
+                entries?: Array<{ id: number; url: string }>;
+              }>("Page.getNavigationHistory", {})
+              .catch(() => null);
             if (history?.entries && typeof history.currentIndex === "number") {
               const targetEntry = history.entries[history.currentIndex - 1];
               if (!targetEntry) return;
@@ -5316,12 +5352,12 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             const targetSid = activeSlot?.sessionId;
-            const history = (await cdpChannel
-              .sendCommand("Page.getNavigationHistory", {})
-              .catch(() => null)) as {
-              currentIndex?: number;
-              entries?: Array<{ id: number; url: string }>;
-            } | null;
+            const history = await cdpChannel
+              .sendCommand<{
+                currentIndex?: number;
+                entries?: Array<{ id: number; url: string }>;
+              }>("Page.getNavigationHistory", {})
+              .catch(() => null);
             if (history?.entries && typeof history.currentIndex === "number") {
               const targetEntry = history.entries[history.currentIndex + 1];
               if (!targetEntry) return;
@@ -5381,14 +5417,14 @@ export function makeLightweightCdpDriver(
           catch: (e) => new DriverError({ message: `CDP forward failed: ${formatError(e)}` }),
         }),
 
-      evaluate: (fn, ...args) =>
+      evaluate: <T = unknown>(fn: string | ((...args: any[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: async () => {
             const expr =
               typeof fn === "string"
                 ? fn
                 : `(${fn.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")})`;
-            return (await cdpChannel.evaluateOnce(expr)) as any;
+            return await cdpChannel.evaluateOnce<T>(expr);
           },
           catch: (e) => new DriverError({ message: `CDP evaluate failed: ${formatError(e)}` }),
         }),
@@ -5475,7 +5511,7 @@ export function makeLightweightCdpDriver(
         on: (event: string, listener: (params: Record<string, unknown>) => void) =>
           cdpChannel.onEvent(event, (params, sid) => {
             if (activeSlot && sid && sid !== activeSlot.sessionId) return;
-            listener((params ?? {}) as Record<string, unknown>);
+            listener(isRecord(params) ? params : {});
           }),
         get sessionId() {
           return activeSlot?.sessionId;
@@ -5547,13 +5583,13 @@ export function makeLightweightCdpDriver(
           try: async () => {
             const cookies = await (async () => {
               if (activeSlot?.browserContextId) {
-                const storageRes = (await cdpChannel
-                  .sendCommand(
+                const storageRes = await cdpChannel
+                  .sendCommand<{ cookies?: unknown[] }>(
                     "Storage.getCookies",
                     { browserContextId: activeSlot.browserContextId },
                     null,
                   )
-                  .catch(() => null)) as { cookies?: unknown[] } | null;
+                  .catch(() => null);
                 if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
               }
               const res = await cdpChannel.sendCommand<{
@@ -5588,18 +5624,18 @@ export function makeLightweightCdpDriver(
             }
             // Return ALL cookies in the browser context regardless of current page URL (2.22)
             if (activeSlot?.browserContextId) {
-              const storageRes = (await cdpChannel
-                .sendCommand(
+              const storageRes = await cdpChannel
+                .sendCommand<{ cookies?: BrowserCookie[] }>(
                   "Storage.getCookies",
                   { browserContextId: activeSlot.browserContextId },
                   null,
                 )
-                .catch(() => null)) as { cookies?: BrowserCookie[] } | null;
+                .catch(() => null);
               if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
             }
-            const allRes = (await cdpChannel
-              .sendCommand("Network.getAllCookies")
-              .catch(() => null)) as { cookies?: BrowserCookie[] } | null;
+            const allRes = await cdpChannel
+              .sendCommand<{ cookies?: BrowserCookie[] }>("Network.getAllCookies")
+              .catch(() => null);
             if (Array.isArray(allRes?.cookies)) return allRes.cookies;
             const res = await cdpChannel.sendCommand<{
               cookies?: BrowserCookie[];
@@ -5673,7 +5709,7 @@ export function makeLightweightCdpDriver(
                 sid?: string,
                 explicitMethod?: string,
               ) => {
-                const rawHeaders = (resp.headers ?? {}) as Record<string, unknown>;
+                const rawHeaders = isRecord(resp.headers) ? resp.headers : {};
                 const headers: Record<string, string> = {};
                 for (const [k, v] of Object.entries(rawHeaders)) {
                   headers[k.toLowerCase()] = String(v);
@@ -5845,13 +5881,13 @@ export function makeLightweightCdpDriver(
           try: async () => {
             const cookies = await (async () => {
               if (activeSlot?.browserContextId) {
-                const storageRes = (await cdpChannel
-                  .sendCommand(
+                const storageRes = await cdpChannel
+                  .sendCommand<{ cookies?: unknown[] }>(
                     "Storage.getCookies",
                     { browserContextId: activeSlot.browserContextId },
                     null,
                   )
-                  .catch(() => null)) as { cookies?: unknown[] } | null;
+                  .catch(() => null);
                 if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
               }
               const res = await cdpChannel.sendCommand<{
@@ -6148,10 +6184,10 @@ export function makeLightweightCdpDriver(
               return;
             }
 
-            const files = rawItems as string[];
-            const nodeRes = (await cdpChannel
-              .sendCommand("DOM.requestNode", { objectId })
-              .catch(() => ({}))) as { nodeId?: number };
+            const files = rawItems.filter((item): item is string => typeof item === "string");
+            const nodeRes = await cdpChannel
+              .sendCommand<{ nodeId?: number }>("DOM.requestNode", { objectId })
+              .catch(() => ({ nodeId: undefined }));
             if (nodeRes?.nodeId && nodeRes.nodeId > 0) {
               await cdpChannel.sendCommand("DOM.setFileInputFiles", {
                 nodeId: nodeRes.nodeId,

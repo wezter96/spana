@@ -199,7 +199,8 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
       },
     });
 
-    const cdp = driver.domChannel as CdpDomChannel;
+    if (!(driver.domChannel instanceof CdpDomChannel)) throw new Error("Expected CdpDomChannel");
+    const cdp = driver.domChannel;
     expect(cdp.getChildSessions()).toHaveLength(1);
 
     // Query falls back into OOPIF child session and translates rect by (150, 250) from DOM.getBoxModel

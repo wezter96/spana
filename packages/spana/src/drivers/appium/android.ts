@@ -18,6 +18,7 @@
 import { Effect } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import { splitGraphemes } from "../../core/graphemes.js";
+import { asOptString } from "../../core/type-guards.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
 import { deviceEffect } from "../device-controls.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
@@ -216,7 +217,7 @@ export function createAppiumAndroidDriver(
           return {
             platform: "android" as const,
             deviceId: client.getSessionId() ?? "appium",
-            name: (caps["deviceName"] as string) ?? "Android Device (Appium)",
+            name: asOptString(caps["deviceName"]) ?? "Android Device (Appium)",
             isEmulator: false,
             screenWidth: size.width,
             screenHeight: size.height,

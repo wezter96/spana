@@ -15,6 +15,16 @@
  */
 
 import { ignoreBestEffortFailure } from "../core/rejections.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
+
+function parseNavigateResult(value: unknown): NavigateResult | null {
+  if (!isRecord(value)) return null;
+  return {
+    frameId: asOptString(value["frameId"]),
+    loaderId: asOptString(value["loaderId"]),
+    errorText: asOptString(value["errorText"]),
+  };
+}
 
 export interface NavigateChannel {
   sendCommand(
@@ -148,12 +158,9 @@ export async function navigateWithStallRecovery(
       ourLoaderId = undefined;
       committed = false;
       const remaining = Math.max(1, deadline - Date.now());
-      const reply = channel.sendCommand(
-        "Page.navigate",
-        { url },
-        sid,
-        remaining,
-      ) as Promise<NavigateResult | null>;
+      const reply: Promise<NavigateResult | null> = channel
+        .sendCommand("Page.navigate", { url }, sid, remaining)
+        .then(parseNavigateResult);
       if (attempt >= maxRetries || remaining <= stallMs) return await reply;
       const startedBefore = () => ourLoaderId !== undefined;
 

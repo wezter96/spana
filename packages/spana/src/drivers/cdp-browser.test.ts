@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { buildDirectChromiumLaunchArgs, makeLightweightCdpDriver } from "./cdp-browser.js";
 import type { MinimalWebSocket } from "../channels/cdp-client.js";
+import { isRecord } from "../core/type-guards.js";
 
 function createFakeCdpSocket() {
   const sent: Array<{ id: number; method: string; params?: Record<string, unknown> }> = [];
@@ -19,10 +20,22 @@ function createFakeCdpSocket() {
       return readyState;
     },
     send(data: string) {
-      const msg = JSON.parse(data) as {
+      const parsed: unknown = JSON.parse(data);
+      if (
+        !isRecord(parsed) ||
+        typeof parsed["id"] !== "number" ||
+        typeof parsed["method"] !== "string"
+      ) {
+        throw new Error(`Invalid CDP payload: ${data}`);
+      }
+      const msg: {
         id: number;
         method: string;
         params?: Record<string, unknown>;
+      } = {
+        id: parsed["id"],
+        method: parsed["method"],
+        ...(isRecord(parsed["params"]) ? { params: parsed["params"] } : {}),
       };
       sent.push(msg);
 

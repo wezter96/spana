@@ -7,7 +7,7 @@ import { DriverError, formatError } from "../../errors.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import type { LaunchOptions, RawDriverService } from "../raw-driver.js";
 import { formatIOSLaunchArguments } from "../wda/driver.js";
-import type { AgentSimSnapshot } from "./snapshot.js";
+import { isRecord } from "../../core/type-guards.js";
 import {
   readAgentSimScreenInfo,
   resolveSimHidSocketPath,
@@ -156,14 +156,20 @@ export function createAgentSimDriver(
     const inferScreenSizeFromSnapshot = (rawJson: string): void => {
       if (hasExactScreenSize) return;
       try {
-        const snap = JSON.parse(rawJson) as AgentSimSnapshot;
-        if (!Array.isArray(snap.elements) || snap.elements.length === 0) return;
+        const snap: unknown = JSON.parse(rawJson);
+        if (!isRecord(snap) || !Array.isArray(snap["elements"]) || snap["elements"].length === 0)
+          return;
         let maxX = 0;
         let maxY = 0;
-        for (const el of snap.elements) {
-          if (!Array.isArray(el.frame) || el.frame.length < 4) continue;
-          maxX = Math.max(maxX, (el.frame[0] ?? 0) + (el.frame[2] ?? 0));
-          maxY = Math.max(maxY, (el.frame[1] ?? 0) + (el.frame[3] ?? 0));
+        for (const el of snap["elements"]) {
+          if (!isRecord(el) || !Array.isArray(el["frame"]) || el["frame"].length < 4) continue;
+          const [f0, f1, f2, f3] = el["frame"];
+          const x = typeof f0 === "number" ? f0 : 0;
+          const y = typeof f1 === "number" ? f1 : 0;
+          const w = typeof f2 === "number" ? f2 : 0;
+          const h = typeof f3 === "number" ? f3 : 0;
+          maxX = Math.max(maxX, x + w);
+          maxY = Math.max(maxY, y + h);
         }
         if (maxX >= 320 && maxY >= 480) {
           screenSize = { width: Math.round(maxX), height: Math.round(maxY) };
