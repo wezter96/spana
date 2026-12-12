@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { isRecord } from "../core/type-guards.js";
 import type { AppiumExecutionConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import type { LaunchOptions } from "../drivers/raw-driver.js";
@@ -42,13 +43,15 @@ export async function resolveCapabilities(
   const capsFilePath = opts.capsPath ?? config.capabilitiesFile;
   if (capsFilePath) {
     const raw = await readFile(capsFilePath, "utf-8");
-    fileCaps = JSON.parse(raw) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed)) fileCaps = parsed;
   }
 
   // Parse inline JSON caps
   let cliCaps: Record<string, unknown> = {};
   if (opts.capsJson) {
-    cliCaps = JSON.parse(opts.capsJson) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(opts.capsJson);
+    if (isRecord(parsed)) cliCaps = parsed;
   }
 
   return { ...launchDeviceCaps, ...configCaps, ...platformCaps, ...fileCaps, ...cliCaps };

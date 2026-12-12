@@ -1,4 +1,6 @@
 import { createInterface } from "node:readline";
+import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
+import type { WebPerfReport } from "../diagnostics/web-perf.js";
 import type { ExtendedSelector, Platform } from "../schemas/selector.js";
 import type { ConnectOptions, Session } from "../agent/session.js";
 import {
@@ -52,15 +54,60 @@ export interface SpanaMcpServerOptions {
   runFlowFn?: (opts: { flowPath: string; platform?: Platform }) => Promise<boolean>;
 }
 
+function isPlatform(value: unknown): value is Platform {
+  switch (value) {
+    case "android":
+    case "ios":
+    case "harmonyos":
+    case "web":
+    case "electron":
+    case "electrobun":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isExtendedSelector(value: unknown): value is ExtendedSelector {
+  return typeof value === "string" || isRecord(value);
+}
+
+function isWebPerfReport(value: unknown): value is WebPerfReport {
+  return (
+    isRecord(value) &&
+    typeof value["generatedAt"] === "string" &&
+    isRecord(value["budgets"]) &&
+    isRecord(value["totals"]) &&
+    Array.isArray(value["routes"]) &&
+    Array.isArray(value["issues"]) &&
+    Array.isArray(value["snapshots"])
+  );
+}
+
+function parseJsonRpcRequest(raw: unknown): JsonRpcRequest {
+  if (!isRecord(raw) || typeof raw["method"] !== "string") {
+    throw new Error("Invalid JSON-RPC request");
+  }
+  const rawId = raw["id"];
+  const id =
+    typeof rawId === "string" || typeof rawId === "number" || rawId === null ? rawId : undefined;
+  return {
+    jsonrpc: "2.0",
+    ...(id !== undefined ? { id } : {}),
+    method: raw["method"],
+    ...(isRecord(raw["params"]) ? { params: raw["params"] } : {}),
+  };
+}
+
 /** Format a Spana selector into clean TypeScript code for verified `.flow.ts` generation. */
 export function formatSelectorCode(selector: ExtendedSelector): string {
   if (typeof selector === "string") {
     return JSON.stringify(selector);
   }
-  const sel = selector as Record<string, unknown>;
-  if (sel.systemUI === true) {
-    const rest = { ...sel };
-    delete rest.systemUI;
+  if ("systemUI" in selector && selector.systemUI === true) {
+    const rest: Record<string, unknown> = Object.fromEntries(
+      Object.entries(selector).filter(([k]) => k !== "systemUI"),
+    );
     return `systemUI(${JSON.stringify(rest)})`;
   }
   return JSON.stringify(selector);
@@ -453,7 +500,7 @@ export class SpanaMcpServer {
 
         case "tools/call": {
           const name = typeof req.params?.["name"] === "string" ? req.params["name"] : "";
-          const args = (req.params?.["arguments"] ?? {}) as Record<string, unknown>;
+          const args = isRecord(req.params?.["arguments"]) ? req.params["arguments"] : {};
           const toolResult = await this.callTool(name, args);
           return { jsonrpc: "2.0", id, result: toolResult };
         }
@@ -485,22 +532,25 @@ export class SpanaMcpServer {
             await this.session.disconnect().catch(() => undefined);
             this.session = null;
           }
-          const platform = args["platform"] as Platform;
+          if (!isPlatform(args["platform"])) {
+            throw new Error(`Invalid platform: ${String(args["platform"])}`);
+          }
+          const platform = args["platform"];
           this.session = await this.connectFn({
             platform,
-            baseUrl: args["baseUrl"] as string | undefined,
-            packageName: args["packageName"] as string | undefined,
-            bundleId: args["bundleId"] as string | undefined,
-            device: args["device"] as string | undefined,
-            headless: args["headless"] as boolean | undefined,
-            cdpUrl: args["cdpUrl"] as string | undefined,
+            baseUrl: asOptString(args["baseUrl"]),
+            packageName: asOptString(args["packageName"]),
+            bundleId: asOptString(args["bundleId"]),
+            device: asOptString(args["device"]),
+            headless: asOptBoolean(args["headless"]),
+            cdpUrl: asOptString(args["cdpUrl"]),
           });
           this.recordedLines = [];
           return this.textResult(`connected: ${platform}\n${await this.observeText(this.session)}`);
         }
 
         case "spana_session_stop": {
-          const flowName = (args["flowName"] as string | undefined) ?? "recorded flow";
+          const flowName = asOptString(args["flowName"]) ?? "recorded flow";
           const code = buildFlowFileFromLines(flowName, this.recordedLines);
           if (this.session) {
             await this.session.disconnect().catch(() => undefined);
@@ -515,7 +565,7 @@ export class SpanaMcpServer {
 
         case "spana_observe": {
           const session = this.requireSession();
-          const maxElements = (args["maxElements"] as number | undefined) ?? 60;
+          const maxElements = asOptNumber(args["maxElements"]) ?? 60;
           if (args["format"] !== "json") {
             return this.textResult(await this.observeText(session, maxElements));
           }
@@ -533,7 +583,11 @@ export class SpanaMcpServer {
 
         case "spana_tap": {
           const session = this.requireSession();
-          const selector = args["selector"] as ExtendedSelector;
+          const rawSelector = args["selector"];
+          if (!isExtendedSelector(rawSelector)) {
+            throw new Error("spana_tap requires a selector");
+          }
+          const selector = rawSelector;
           await session.tap(selector);
           const codeLine = `await app.tap(${formatSelectorCode(selector)});`;
           this.recordedLines.push(codeLine);
@@ -551,7 +605,11 @@ export class SpanaMcpServer {
 
         case "spana_fill": {
           const session = this.requireSession();
-          const selector = args["selector"] as ExtendedSelector;
+          const rawSelector = args["selector"];
+          if (!isExtendedSelector(rawSelector)) {
+            throw new Error("spana_fill requires a selector");
+          }
+          const selector = rawSelector;
           const value = typeof args["value"] === "string" ? args["value"] : "";
           await session.tap(selector);
           await session.inputText(value);
@@ -562,8 +620,8 @@ export class SpanaMcpServer {
 
         case "spana_assert_accessible": {
           const session = this.requireSession();
-          const standard = (args["standard"] as string | undefined) ?? "wcag21aa";
-          const failOnSeverity = (args["failOnSeverity"] as string | undefined) ?? "serious";
+          const standard = asOptString(args["standard"]) ?? "wcag21aa";
+          const failOnSeverity = asOptString(args["failOnSeverity"]) ?? "serious";
           const optsObj: Record<string, string> = {};
           if (args["standard"]) optsObj["standard"] = standard;
           if (args["failOnSeverity"]) optsObj["failOnSeverity"] = failOnSeverity;
@@ -616,10 +674,16 @@ export class SpanaMcpServer {
 
         case "spana_assert_visible": {
           const session = this.requireSession();
-          const selector = args["selector"] as ExtendedSelector;
+          const rawSelector = args["selector"];
+          const sel = isRecord(rawSelector) ? rawSelector : undefined;
+          if (!isExtendedSelector(rawSelector)) {
+            throw new Error("spana_assert_visible requires a selector");
+          }
+          const selector = rawSelector;
           const elements = await session.selectors();
-          const sel = selector as Record<string, unknown>;
           const matched = elements.some((el) => {
+            if (typeof selector === "string") return el.text?.includes(selector);
+            if (!sel) return false;
             if (typeof sel["testID"] === "string") return el.id === sel["testID"];
             if (typeof sel["text"] === "string") return el.text?.includes(sel["text"]);
             if (typeof sel["accessibilityLabel"] === "string") {
@@ -703,7 +767,7 @@ export class SpanaMcpServer {
         }
 
         case "spana_export_flow": {
-          const flowName = (args["flowName"] as string | undefined) ?? "recorded flow";
+          const flowName = asOptString(args["flowName"]) ?? "recorded flow";
           return this.jsonResult({
             flowName,
             stepCount: this.recordedLines.length,
@@ -713,7 +777,7 @@ export class SpanaMcpServer {
 
         case "spana_run_flow": {
           const flowPath = typeof args["flowPath"] === "string" ? args["flowPath"] : "";
-          const platform = args["platform"] as Platform | undefined;
+          const platform = isPlatform(args["platform"]) ? args["platform"] : undefined;
           const passed = await this.runFlowFn({ flowPath, platform });
           return this.jsonResult({ flowPath, platform: platform ?? "default", passed });
         }
@@ -777,7 +841,11 @@ export class SpanaMcpServer {
               : ".spana/perf-report.json";
           const absPath = resolve(process.cwd(), relPath);
           const raw = await readFile(absPath, "utf-8");
-          const report = JSON.parse(raw) as import("../diagnostics/web-perf.js").WebPerfReport;
+          const parsedReport: unknown = JSON.parse(raw);
+          if (!isWebPerfReport(parsedReport)) {
+            throw new Error(`Invalid performance report at ${absPath}`);
+          }
+          const report = parsedReport;
           if (args["format"] === "json") {
             return this.jsonResult({
               totals: report.totals,
@@ -841,9 +909,9 @@ export class SpanaMcpServer {
     for (const el of all) if (el.id) counts.set(el.id, (counts.get(el.id) ?? 0) + 1);
     const seen = new Map<string, number>();
     const lines = all.slice(0, maxElements).map((el) => {
-      let selector: Record<string, unknown> = {
-        ...(el.suggestedSelector as Record<string, unknown>),
-      };
+      let selector: Record<string, unknown> = isRecord(el.suggestedSelector)
+        ? { ...el.suggestedSelector }
+        : {};
       if (el.id && (counts.get(el.id) ?? 0) > 1) {
         const nth = seen.get(el.id) ?? 0;
         seen.set(el.id, nth + 1);
@@ -882,12 +950,12 @@ export class SpanaMcpServer {
   }
 
   private async runBatch(session: Session, args: Record<string, unknown>): Promise<McpToolResult> {
-    const steps = Array.isArray(args["steps"]) ? (args["steps"] as Record<string, unknown>[]) : [];
+    const steps = Array.isArray(args["steps"]) ? args["steps"].filter(isRecord) : [];
     const app = await session.flowApp();
     const done: string[] = [];
     for (const [i, step] of steps.entries()) {
       const action = typeof step["action"] === "string" ? step["action"] : "";
-      const selector = step["selector"] as ExtendedSelector | undefined;
+      const selector = isExtendedSelector(step["selector"]) ? step["selector"] : undefined;
       const value = typeof step["value"] === "string" ? step["value"] : "";
       const sel = () => {
         if (!selector) throw new Error(`step ${i + 1} (${action}) needs a selector`);
@@ -991,7 +1059,7 @@ export class SpanaMcpServer {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
-        const req = JSON.parse(trimmed) as JsonRpcRequest;
+        const req = parseJsonRpcRequest(JSON.parse(trimmed));
         const res = await this.handleRequest(req);
         if (res) send(res);
       } catch (err) {

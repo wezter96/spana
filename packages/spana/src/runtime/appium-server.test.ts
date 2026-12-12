@@ -72,8 +72,17 @@ describe("startLocalAppium", () => {
     // Verify we can actually hit /status through the returned URL
     const res = await fetch(`${started.url}/status`);
     expect(res.ok).toBe(true);
-    const body = (await res.json()) as { value: { ready: boolean } };
-    expect(body.value.ready).toBe(true);
+    const body: unknown = await res.json();
+    const ready =
+      typeof body === "object" &&
+      body !== null &&
+      "value" in body &&
+      typeof body.value === "object" &&
+      body.value !== null &&
+      "ready" in body.value
+        ? body.value.ready
+        : undefined;
+    expect(ready).toBe(true);
 
     await started.stop();
 

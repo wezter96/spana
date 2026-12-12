@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 
 const execFileAsync = promisify(execFile);
 import { Effect } from "effect";
+import { DriverError } from "./errors.js";
 import { flow } from "./api/flow.js";
 import { suite } from "./api/suite.js";
 import { filterFlows } from "./core/runner.js";
@@ -127,7 +128,9 @@ describe("Playwright migration feedback — unit coverage", () => {
         isConnected: () => true,
         connect: async () => {},
         disconnect: async () => {},
-        evaluate: async () => "bidi-ok" as any,
+        evaluate: async () => {
+          throw new Error("not implemented");
+        },
         query: async () => [],
         tapDom: async () => true,
       }),
@@ -154,7 +157,7 @@ describe("Playwright migration feedback — unit coverage", () => {
           isEmulator: false,
           screenWidth: 1440,
           screenHeight: 900,
-          driverType: "cdp" as any,
+          driverType: "playwright",
         }),
       launchApp: () => Effect.void,
       stopApp: () => Effect.void,
@@ -162,7 +165,7 @@ describe("Playwright migration feedback — unit coverage", () => {
       clearAppState: () => Effect.void,
       openLink: () => Effect.void,
       back: () => Effect.void,
-      evaluate: () => Effect.succeed("custom-eval" as any),
+      evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
     };
 
     const customAdapter = defineDriverAdapter({

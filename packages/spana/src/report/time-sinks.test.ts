@@ -206,7 +206,7 @@ describe("time-sinks reporter: the report as its own JSON file", () => {
         flow("x", 3000, sinks({ labeledWaitMs: 2000, waits: { lock: { count: 1, ms: 2000 } } })),
       ],
       platforms: ["web"],
-    } as never);
+    });
     const json = JSON.parse(readFileSync(out, "utf8"));
     expect(json.timeSinks.waits.lock.ms).toBe(2000);
     expect(lines[0]).toContain(out);

@@ -72,7 +72,7 @@ function createDriver(hierarchies: Element[], overrides: Partial<RawDriverServic
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
   };
 
   const driver = { ...baseDriver, ...overrides } as RawDriverService;
@@ -86,7 +86,10 @@ function createDriver(hierarchies: Element[], overrides: Partial<RawDriverServic
   };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+const parse = (raw: string): Element => {
+  const el: Element = JSON.parse(raw);
+  return el;
+};
 
 function unwrapFailure<A, E>(result: Result.Result<A, E>): E {
   expect(Result.isFailure(result)).toBe(true);

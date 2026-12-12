@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Effect } from "effect";
 import { DriverError, formatError } from "../errors.js";
+import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Element } from "../schemas/element.js";
 import type { BrowserConsoleLog, BrowserJSError, RawDriverService } from "./raw-driver.js";
 import { defineDriverAdapter, type DriverAdapter } from "./adapter-registry.js";
@@ -48,6 +49,30 @@ export interface WasmEvalContext {
   readUtf8(ptr: number, byteLength: number): string;
   /** Helper to write a UTF-8 string into linear memory. */
   writeUtf8(ptr: number, text: string): number;
+}
+
+type WasmImportObject = NonNullable<Parameters<typeof WebAssembly.instantiate>[1]>;
+
+function toWebAssemblyImports(raw: unknown): WasmImportObject {
+  const out: WasmImportObject = {};
+  if (!isRecord(raw)) return out;
+  for (const [ns, modObj] of Object.entries(raw)) {
+    if (!isRecord(modObj)) continue;
+    const modImports: WasmImportObject[string] = {};
+    for (const [key, val] of Object.entries(modObj)) {
+      if (
+        typeof val === "function" ||
+        typeof val === "number" ||
+        val instanceof WebAssembly.Global ||
+        val instanceof WebAssembly.Memory ||
+        val instanceof WebAssembly.Table
+      ) {
+        modImports[key] = val;
+      }
+    }
+    out[ns] = modImports;
+  }
+  return out;
 }
 
 function emptyRoot(): Element {
@@ -170,11 +195,11 @@ export function createWasmDriver(
         });
         const mod = await WebAssembly.compile(bytes);
         compiledModule = mod;
-        const imports: WasmImports = {
-          ...(wasi.getImportObject() as WasmImports),
-          ...options.imports,
+        const imports = {
+          ...toWebAssemblyImports(wasi.getImportObject()),
+          ...toWebAssemblyImports(options.imports),
         };
-        const inst = await WebAssembly.instantiate(mod, imports as any);
+        const inst = await WebAssembly.instantiate(mod, imports);
         instance = inst;
         moduleCount += 1;
         readMemoryBytes();
@@ -197,13 +222,14 @@ export function createWasmDriver(
       try {
         const mod = await WebAssembly.compile(bytes);
         compiledModule = mod;
-        const inst = await WebAssembly.instantiate(mod, (options.imports ?? {}) as any);
+        const inst = await WebAssembly.instantiate(mod, toWebAssemblyImports(options.imports));
         instance = inst;
         moduleCount += 1;
         readMemoryBytes();
         instantiateMs = Math.round(performance.now() - t0);
-        if (options.entryExport && typeof inst.exports[options.entryExport] === "function") {
-          (inst.exports[options.entryExport] as () => unknown)();
+        const entryFn = options.entryExport ? inst.exports[options.entryExport] : undefined;
+        if (typeof entryFn === "function") {
+          Reflect.apply(entryFn, undefined, []);
           readMemoryBytes();
         }
       } catch (err) {
@@ -408,7 +434,50 @@ export function createWasmDriverAdapter(
       const driver = await Effect.runPromise(createWasmDriver(merged));
       return {
         driver,
-        parseHierarchy: (raw) => JSON.parse(raw) as Element,
+        parseHierarchy: (raw) => {
+          const toElement = (value: unknown): Element => {
+            if (!isRecord(value)) return emptyRoot();
+            const b = isRecord(value["bounds"]) ? value["bounds"] : {};
+            const attrs: Record<string, string> = {};
+            if (isRecord(value["attributes"])) {
+              for (const [k, v] of Object.entries(value["attributes"])) {
+                if (typeof v === "string") attrs[k] = v;
+              }
+            }
+            const children = Array.isArray(value["children"])
+              ? value["children"].map(toElement)
+              : undefined;
+            return {
+              id: asOptString(value["id"]),
+              text: asOptString(value["text"]),
+              textContent: asOptString(value["textContent"]),
+              value: asOptString(value["value"]),
+              accessibilityLabel: asOptString(value["accessibilityLabel"]),
+              accessibleDescription: asOptString(value["accessibleDescription"]),
+              resourceId: asOptString(value["resourceId"]),
+              elementType: asOptString(value["elementType"]),
+              role: asOptString(value["role"]),
+              bounds: {
+                x: asOptNumber(b["x"]) ?? 0,
+                y: asOptNumber(b["y"]) ?? 0,
+                width: asOptNumber(b["width"]) ?? 0,
+                height: asOptNumber(b["height"]) ?? 0,
+              },
+              enabled: asOptBoolean(value["enabled"]),
+              visible: asOptBoolean(value["visible"]),
+              clickable: asOptBoolean(value["clickable"]),
+              focused: asOptBoolean(value["focused"]),
+              checked: asOptBoolean(value["checked"]),
+              editable: asOptBoolean(value["editable"]),
+              empty: asOptBoolean(value["empty"]),
+              className: asOptString(value["className"]),
+              ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
+              ...(children !== undefined ? { children } : {}),
+            };
+          };
+          const parsed: unknown = JSON.parse(raw);
+          return toElement(parsed);
+        },
         cleanup: async () => {
           await Effect.runPromise(driver.killApp(ctx.appId)).catch(() => {});
         },

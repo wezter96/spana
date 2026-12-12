@@ -148,7 +148,7 @@ Feature: Auth
     let capturedName = "";
 
     Given("a user named {string}", async (_ctx, name) => {
-      capturedName = name as string;
+      if (typeof name === "string") capturedName = name;
     });
 
     const feature = `

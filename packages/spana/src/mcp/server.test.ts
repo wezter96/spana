@@ -1,11 +1,57 @@
 import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
 import { SpanaMcpServer, buildFlowFileFromLines } from "./server.js";
-import type { Session } from "../agent/session.js";
+import { Session } from "../agent/session.js";
+import { createPromiseApp } from "../api/app.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
+import { isRecord } from "../core/type-guards.js";
+
+function makeBaseStubDriver(): RawDriverService {
+  const root = { bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [] };
+  return {
+    dumpHierarchy: () => Effect.succeed(JSON.stringify(root)),
+    tapAtCoordinate: () => Effect.void,
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: () => Effect.void,
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array([137, 80, 78, 71])),
+    getDeviceInfo: () =>
+      Effect.succeed({
+        platform: "ios",
+        deviceId: "stub-ios",
+        name: "Stub iOS",
+        isEmulator: true,
+        screenWidth: 390,
+        screenHeight: 844,
+        driverType: "wda",
+      }),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: () => Effect.void,
+    back: () => Effect.void,
+    evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
+  };
+}
+
+class StubSession extends Session {
+  constructor(overrides: Partial<Session>) {
+    super(makeBaseStubDriver(), "ios", () => ({
+      bounds: { x: 0, y: 0, width: 390, height: 844 },
+      children: [],
+    }));
+    Object.assign(this, overrides);
+  }
+}
 
 function createStubSession(): { session: Session; events: string[] } {
   const events: string[] = [];
-  const session = {
-    platform: "ios",
+  const session: Session = new StubSession({
     selectors: async () => [
       {
         suggestedSelector: { testID: "sign-in" },
@@ -20,13 +66,13 @@ function createStubSession(): { session: Session; events: string[] } {
         bounds: { x: 10, y: 80, width: 100, height: 24 },
       },
     ],
-    tap: async (sel: unknown) => {
+    tap: async (sel) => {
       events.push(`tap:${JSON.stringify(sel)}`);
     },
-    inputText: async (text: string) => {
+    inputText: async (text) => {
       events.push(`input:${text}`);
     },
-    openLink: async (url: string) => {
+    openLink: async (url) => {
       events.push(`open:${url}`);
     },
     screenshot: async () => new Uint8Array([137, 80, 78, 71]),
@@ -35,7 +81,7 @@ function createStubSession(): { session: Session; events: string[] } {
     disconnect: async () => {
       events.push("disconnect");
     },
-  } as unknown as Session;
+  });
 
   return { session, events };
 }
@@ -49,10 +95,15 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     });
 
     const init = await server.handleRequest({ jsonrpc: "2.0", id: 1, method: "initialize" });
-    expect((init!.result as any).serverInfo.name).toBe("spana-mcp");
+    const initResult = isRecord(init?.result) ? init.result : {};
+    const serverInfo = isRecord(initResult["serverInfo"]) ? initResult["serverInfo"] : {};
+    expect(serverInfo["name"]).toBe("spana-mcp");
 
     const list = await server.handleRequest({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    expect((list!.result as any).tools.length).toBeGreaterThanOrEqual(10);
+    const listResult = isRecord(list?.result) ? list.result : {};
+    expect(
+      Array.isArray(listResult["tools"]) ? listResult["tools"].length : 0,
+    ).toBeGreaterThanOrEqual(10);
 
     // Start session
     const started = await server.callTool("spana_session_start", { platform: "ios" });
@@ -120,8 +171,7 @@ describe("Spana stdio MCP server (spana mcp)", () => {
   });
 
   test("compact observe: one line per element, nth for repeated testIDs", async () => {
-    const session = {
-      platform: "ios",
+    const session: Session = new StubSession({
       selectors: async () => [
         {
           suggestedSelector: { testID: "row" },
@@ -146,7 +196,7 @@ describe("Spana stdio MCP server (spana mcp)", () => {
       ],
       getJSErrors: async () => [],
       disconnect: async () => {},
-    } as unknown as Session;
+    });
     const server = new SpanaMcpServer({ connectFn: async () => session });
     const started = await server.callTool("spana_session_start", { platform: "ios" });
     expect(started.content[0]!.text).toContain("connected: ios");
@@ -161,21 +211,26 @@ describe("Spana stdio MCP server (spana mcp)", () => {
 
   test("spana_back and spana_batch record verified lines and stop at the first failure", async () => {
     const events: string[] = [];
+    const baseDriver = makeBaseStubDriver();
+    const baseApp = createPromiseApp(baseDriver, "com.example.app", {
+      parse: () => ({ bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [] }),
+      platform: "ios",
+    });
     const app = {
+      ...baseApp,
       tap: async (sel: unknown) => void events.push(`tap:${JSON.stringify(sel)}`),
       fill: async (sel: unknown, v: string) => void events.push(`fill:${JSON.stringify(sel)}=${v}`),
       back: async () => void events.push("back"),
       getText: async () => "SKU LC-1123",
-      isVisible: async (sel: { testID?: string }) => sel.testID !== "missing",
+      isVisible: async (sel: unknown) => !(isRecord(sel) && sel["testID"] === "missing"),
     };
-    const session = {
-      platform: "ios",
+    const session: Session = new StubSession({
       flowApp: async () => app,
       back: async () => void events.push("session-back"),
       selectors: async () => [],
       getJSErrors: async () => [],
       disconnect: async () => {},
-    } as unknown as Session;
+    });
     const server = new SpanaMcpServer({ connectFn: async () => session });
     await server.callTool("spana_session_start", { platform: "ios" });
 

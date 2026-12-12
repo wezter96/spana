@@ -1,5 +1,6 @@
 import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import type { StepResult, FlowError, Attachment } from "./types.js";
 
 export interface BundleStep {
@@ -108,8 +109,8 @@ export function findNearbySelectors(attempted: unknown, hierarchyJson: string | 
     // Bare string — search both testIDs and texts
     target = attempted.toLowerCase();
     candidates = [...testIDs, ...texts];
-  } else if (attempted && typeof attempted === "object") {
-    const sel = attempted as Record<string, unknown>;
+  } else if (isRecord(attempted)) {
+    const sel = attempted;
     if (typeof sel.testID === "string") {
       target = sel.testID.toLowerCase();
       candidates = testIDs;
@@ -253,16 +254,16 @@ export function createFailureBundle(
 
     if (existsSync(consolePath)) {
       try {
-        const logs = JSON.parse(readFileSync(consolePath, "utf-8")) as Array<{
-          type?: string;
-          level?: string;
-          text?: string;
-          message?: string;
-        }>;
+        const logs: unknown = JSON.parse(readFileSync(consolePath, "utf-8"));
         if (Array.isArray(logs)) {
           for (const entry of logs) {
-            const lvl = (entry.type ?? entry.level ?? "").toLowerCase();
-            const text = entry.text ?? entry.message ?? "";
+            if (!isRecord(entry)) continue;
+            const lvl = (
+              asOptString(entry["type"]) ??
+              asOptString(entry["level"]) ??
+              ""
+            ).toLowerCase();
+            const text = asOptString(entry["text"]) ?? asOptString(entry["message"]) ?? "";
             if (lvl === "error") {
               consoleErrorCount++;
               if (text) recentConsoleErrors.push(text);
@@ -278,14 +279,13 @@ export function createFailureBundle(
 
     if (existsSync(jsErrPath)) {
       try {
-        const errs = JSON.parse(readFileSync(jsErrPath, "utf-8")) as Array<{
-          message?: string;
-          text?: string;
-        }>;
+        const errs: unknown = JSON.parse(readFileSync(jsErrPath, "utf-8"));
         if (Array.isArray(errs)) {
           jsErrorCount = errs.length;
           for (const e of errs.slice(-5)) {
-            const msg = e.message ?? e.text ?? JSON.stringify(e);
+            const msg =
+              (isRecord(e) ? (asOptString(e["message"]) ?? asOptString(e["text"])) : undefined) ??
+              JSON.stringify(e);
             if (msg) recentJsErrors.push(msg);
           }
         }

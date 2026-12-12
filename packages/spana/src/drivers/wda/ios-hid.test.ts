@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -95,7 +94,9 @@ process.exit(1);
     });
   });
   await new Promise<void>((resolve) => wdaServer.listen(0, "127.0.0.1", resolve));
-  wdaPort = (wdaServer.address() as AddressInfo).port;
+  const addr = wdaServer.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+  wdaPort = addr.port;
 });
 
 afterAll(async () => {

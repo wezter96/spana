@@ -1,3 +1,4 @@
+import { isRecord } from "../core/type-guards.js";
 import type { StepResult } from "./types.js";
 
 export interface SelectorWarning {
@@ -8,32 +9,17 @@ export interface SelectorWarning {
 
 function isCoordinateTap(step: StepResult): boolean {
   if (step.command === "tapXY" || step.command === "longPressXY") return true;
-  if (
-    step.selector &&
-    typeof step.selector === "object" &&
-    "point" in (step.selector as Record<string, unknown>)
-  ) {
-    return true;
-  }
-  return false;
+  return isRecord(step.selector) && "point" in step.selector;
 }
 
 function isSystemUILabel(selector: unknown): boolean {
-  return (
-    selector !== null &&
-    typeof selector === "object" &&
-    "systemUI" in (selector as Record<string, unknown>) &&
-    (selector as Record<string, unknown>)["systemUI"] === true
-  );
+  return isRecord(selector) && selector["systemUI"] === true;
 }
 
 function isTextSelector(selector: unknown): boolean {
   if (isSystemUILabel(selector)) return false;
   if (typeof selector === "string") return true;
-  if (selector && typeof selector === "object" && "text" in (selector as Record<string, unknown>)) {
-    return true;
-  }
-  return false;
+  return isRecord(selector) && "text" in selector;
 }
 
 function isBareString(selector: unknown): selector is string {

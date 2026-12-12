@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "../../core/type-guards.js";
 
 export interface IosHidReadyInfo {
   transport: "indigo" | "dtuhid";
@@ -228,9 +229,9 @@ export class IosHidClient {
         const idx = buf.indexOf("\n");
         if (idx === -1) return;
         const line = buf.slice(0, idx).trim();
-        let parsed: Record<string, unknown>;
+        let rawParsed: unknown;
         try {
-          parsed = JSON.parse(line) as Record<string, unknown>;
+          rawParsed = JSON.parse(line);
         } catch {
           finish(() => {
             proc.kill("SIGKILL");
@@ -238,6 +239,14 @@ export class IosHidClient {
           });
           return;
         }
+        if (!isRecord(rawParsed)) {
+          finish(() => {
+            proc.kill("SIGKILL");
+            rejectReady(new Error(`spana-ios-hid invalid ready payload: ${line}`));
+          });
+          return;
+        }
+        const parsed = rawParsed;
         if (parsed["ready"] !== true) {
           finish(() => {
             proc.kill("SIGKILL");
@@ -273,12 +282,14 @@ export class IosHidClient {
   }
 
   private handleLine(line: string): void {
-    let parsed: Record<string, unknown>;
+    let rawParsed: unknown;
     try {
-      parsed = JSON.parse(line) as Record<string, unknown>;
+      rawParsed = JSON.parse(line);
     } catch {
       return;
     }
+    if (!isRecord(rawParsed)) return;
+    const parsed = rawParsed;
     const id = Number(parsed["id"]);
     const call = this.pending.get(id);
     if (!call) return;
