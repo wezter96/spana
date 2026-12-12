@@ -36,33 +36,33 @@ function createDriver(hierarchies: Element[], screenshots?: Uint8Array[]) {
   };
 
   const driver: RawDriverService = {
-    dumpHierarchy: () => {
+    dumpHierarchy: Effect.suspend(() => {
       const index = Math.min(dumpCount, hierarchies.length - 1);
       dumpCount += 1;
       return Effect.succeed(JSON.stringify(hierarchies[index]));
-    },
+    }),
     tapAtCoordinate: () => Effect.void,
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => {
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.suspend(() => {
       if (!screenshots || screenshots.length === 0) {
         return Effect.succeed(new Uint8Array([1, 2, 3]));
       }
       const index = Math.min(screenshotCount, screenshots.length - 1);
       screenshotCount += 1;
       return Effect.succeed(screenshots[index]!);
-    },
-    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    }),
+    getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
   };
 

@@ -38,31 +38,30 @@ import { registerNativeFlowRuntime } from "./native-runtime.js";
 function createStubDriver(): RawDriverService {
   const unsupported = () => Effect.fail(new DriverError({ message: "not implemented" }));
   return {
-    dumpHierarchy: () => Effect.succeed("{}"),
+    dumpHierarchy: Effect.succeed("{}"),
     tapAtCoordinate: () => Effect.void,
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array()),
-    getDeviceInfo: () =>
-      Effect.succeed({
-        platform: "web",
-        deviceId: "test",
-        name: "Test",
-        isEmulator: false,
-        screenWidth: 1280,
-        screenHeight: 720,
-        driverType: "playwright",
-      }),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array()),
+    getDeviceInfo: Effect.succeed({
+      platform: "web",
+      deviceId: "test",
+      name: "Test",
+      isEmulator: false,
+      screenWidth: 1280,
+      screenHeight: 720,
+      driverType: "playwright",
+    }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: unsupported,
   };
 }
@@ -394,7 +393,7 @@ function fakeDriver(options: { tapDelayMs?: number; extra?: Partial<RawDriverSer
   let inFlight = 0;
   let max = 0;
   const driver: RawDriverService = {
-    dumpHierarchy: () => Effect.succeed(JSON.stringify(page)),
+    dumpHierarchy: Effect.succeed(JSON.stringify(page)),
     tapAtCoordinate: (x, y) =>
       Effect.gen(function* () {
         inFlight += 1;
@@ -409,15 +408,15 @@ function fakeDriver(options: { tapDelayMs?: number; extra?: Partial<RawDriverSer
     swipe: () => Effect.void,
     inputText: (text) => Effect.sync(() => void events.push(`input:${text}`)),
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array([1])),
-    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array([1])),
+    getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: (url) => Effect.sync(() => void events.push(`open:${url}`)),
-    back: () => Effect.void,
+    back: Effect.void,
     // JSON round trip: the page returns untyped JSON, as a real driver does.
     evaluate: (script) =>
       Effect.sync(() =>

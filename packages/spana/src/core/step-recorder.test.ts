@@ -28,22 +28,22 @@ function createDriver(): RawDriverService {
   };
 
   return {
-    dumpHierarchy: () => Effect.succeed('{"tree":true}'),
+    dumpHierarchy: Effect.succeed('{"tree":true}'),
     tapAtCoordinate: () => Effect.void,
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array([7, 8, 9])),
-    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array([7, 8, 9])),
+    getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
   };
 }
