@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,9 @@ import {
   SPANA_INJECTED_RUNTIME_SCRIPT,
   SPANA_RUNTIME_MISSING_SENTINEL,
 } from "../channels/dom-channel.js";
+import { chromium, type Browser, type Page } from "playwright-core";
+import type { DomElementMatch } from "../channels/dom-channel.js";
+import type { Selector } from "../schemas/selector.js";
 import { CdpDomChannel, type MinimalWebSocket } from "../channels/cdp-client.js";
 import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../drivers/cdp-browser.js";
 import { flow } from "../api/flow.js";
@@ -456,7 +459,8 @@ describe("DOM runtime & CDP hot-path optimizations", () => {
 
     return {
       rt,
-      pushSyncMutation: () => pendingRecords.push({ type: "childList" }),
+      pushSyncMutation: () =>
+        pendingRecords.push({ type: "childList", addedNodes: [{ nodeType: 1 }], removedNodes: [] }),
       reset() {
         computedStyleCalls = 0;
         starQueryCalls = 0;
@@ -682,5 +686,134 @@ describe("DOM runtime & CDP hot-path optimizations", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("scoped root-index browser regressions", () => {
+  let browser: Browser;
+  let page: Page;
+  const scoped: Selector = { css: ".target", within: { css: "#scope" } };
+  const query = (selector: Selector) =>
+    page.evaluate<DomElementMatch[]>(buildInjectedCallScript("query", selector));
+  const ids = async (selector: Selector) =>
+    (await query(selector)).map((hit) => hit.attributes?.id);
+  const scans = () => page.evaluate<number>("window.__rootScans");
+
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  });
+  afterAll(async () => {
+    await browser?.close();
+  });
+  beforeEach(async () => {
+    await page?.close();
+    page = await browser.newPage();
+    await page.setContent(
+      '<main id="scope"><span id="counter">0</span><div id="inside"></div></main><div id="outside"></div>',
+    );
+    await page.evaluate(`
+    for (const id of ["inside", "outside"]) {
+      document.getElementById(id).attachShadow({ mode: "open" }).innerHTML =
+        '<button class="target" id="' + id + '-target">Hit</button>';
+    }
+    window.__rootScans = 0;
+    for (const proto of [Document.prototype, Element.prototype, ShadowRoot.prototype]) {
+      const original = proto.querySelectorAll;
+      proto.querySelectorAll = function(selector) {
+        if (selector === "*") window.__rootScans++;
+        return original.call(this, selector);
+      };
+    }
+  `);
+    await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+    // Warm the Document and ShadowRoot structural indexes.
+    await query({ css: ".not-present" });
+  });
+
+  describe("structural root index", () => {
+    test("scoped shadow lookup reuses the enclosing index and excludes outside hosts", async () => {
+      const before = await scans();
+      const repeated = await Promise.all(Array.from({ length: 5 }, () => ids(scoped)));
+      expect(repeated).toEqual(Array.from({ length: 5 }, () => ["inside-target"]));
+      expect(await scans()).toBe(before);
+    });
+
+    test("an Element's own shadow root is traversed once, not indexed as its descendant", async () => {
+      expect(await ids({ css: ".target", within: { css: "#inside" } })).toEqual(["inside-target"]);
+    });
+
+    test("text-only changes preserve the index before and after observer delivery", async () => {
+      const before = await scans();
+      const call = buildInjectedCallScript("query", scoped);
+      // Same-task query exercises takeRecords, not just the observer callback.
+      expect(
+        await page.evaluate<string[]>(`(() => {
+      document.getElementById("counter").textContent = "1";
+      return (${call}).map(hit => hit.attributes?.id);
+    })()`),
+      ).toEqual(["inside-target"]);
+      await page.evaluate('document.getElementById("counter").textContent = "2"');
+      expect(await ids(scoped)).toEqual(["inside-target"]);
+      expect(await scans()).toBe(before);
+    });
+
+    test("added, moved and removed hosts invalidate synchronously without scope leakage", async () => {
+      const call = buildInjectedCallScript("query", scoped);
+      expect(
+        await page.evaluate<string[]>(`(() => {
+      const host = document.createElement("div");
+      host.id = "added";
+      host.attachShadow({ mode: "open" }).innerHTML = '<button class="target" id="added-target">New</button>';
+      document.getElementById("scope").append(host);
+      return (${call}).map(hit => hit.attributes?.id);
+    })()`),
+      ).toEqual(["inside-target", "added-target"]);
+      // Rewarm the enclosing document, then move an indexed host outside the scope.
+      await query({ css: ".not-present" });
+      await page.evaluate('document.body.append(document.getElementById("inside"))');
+      expect(await ids(scoped)).toEqual(["added-target"]);
+      await page.evaluate('document.getElementById("added").remove()');
+      expect(await ids(scoped)).toEqual([]);
+    });
+
+    test("attachShadow on an existing element invalidates even without childList changes", async () => {
+      await page.evaluate(
+        'document.getElementById("counter").attachShadow({mode:"open"}).innerHTML = \'<button class="target" id="late">Late</button>\'',
+      );
+      expect(await ids(scoped)).toEqual(["late", "inside-target"]);
+    });
+
+    test("Element scopes inside a ShadowRoot reuse only that root's index", async () => {
+      await page.evaluate(`(() => {
+      const outer = document.getElementById("inside").shadowRoot;
+      outer.innerHTML = '<section id="nested-scope"><div id="nested-host"></div></section><div id="nested-outside"></div>';
+      for (const id of ["nested-host", "nested-outside"]) {
+        outer.getElementById(id).attachShadow({mode:"open"}).innerHTML = '<button class="target" id="' + id + '-target">Nested</button>';
+      }
+    })()`);
+      await query({ css: ".not-present" });
+      const nested: Selector = { css: ".target", within: { css: "#nested-scope" } };
+      const before = await scans();
+      expect(await ids(nested)).toEqual(["nested-host-target"]);
+      expect(await ids(nested)).toEqual(["nested-host-target"]);
+      expect(await scans()).toBe(before);
+    });
+
+    test("iframe indexes stay scoped and refresh after insertion and removal", async () => {
+      await page.evaluate(`(() => {
+      for (const id of ["scope", "outside"]) {
+        const frame = document.createElement("iframe");
+        document.getElementById(id).append(frame);
+        frame.contentDocument.body.innerHTML = '<button class="target" id="' + id + '-frame">Frame</button>';
+      }
+    })()`);
+      await query({ css: ".not-present" });
+      expect(await ids(scoped)).toEqual(["inside-target", "scope-frame"]);
+      const before = await scans();
+      expect(await ids(scoped)).toEqual(["inside-target", "scope-frame"]);
+      expect(await scans()).toBe(before);
+      await page.evaluate('document.querySelector("#scope iframe").remove()');
+      expect(await ids(scoped)).toEqual(["inside-target"]);
+    });
   });
 });

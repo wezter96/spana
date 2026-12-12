@@ -1127,6 +1127,21 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       }
     } catch (e) {}
   }
+  // Text replacements cannot add/remove a shadow host or iframe. Keep the structural
+  // index warm for live counters and textContent updates, including synchronous queries
+  // before MutationObserver delivery (takeRecords below).
+  function hasStructuralChanges(records) {
+    for (var r = 0; r < records.length; r++) {
+      var record = records[r];
+      for (var a = 0; a < record.addedNodes.length; a++) {
+        if (record.addedNodes[a].nodeType === 1) return true;
+      }
+      for (var d = 0; d < record.removedNodes.length; d++) {
+        if (record.removedNodes[d].nodeType === 1) return true;
+      }
+    }
+    return false;
+  }
   function getDirectChildHosts(root) {
     ensureShadowHook();
     var canCache =
@@ -1141,7 +1156,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       cache = window.__spanaRootCache || (window.__spanaRootCache = new WeakMap());
       entry = cache.get(root);
       if (entry) {
-        if (entry.obs && typeof entry.obs.takeRecords === "function" && entry.obs.takeRecords().length > 0) {
+        if (entry.obs && typeof entry.obs.takeRecords === "function" && hasStructuralChanges(entry.obs.takeRecords())) {
           entry.dirty = true;
         }
         if (!entry.dirty && entry.shadowGen === shadowGen) {
@@ -1154,17 +1169,22 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       window.__spanaRootCache &&
       typeof root.getRootNode === "function"
     ) {
-      // Fast path for Element scopes (e.g. within()): if the enclosing Document/ShadowRoot
-      // is cached and has zero shadow hosts and zero iframes, no descendant can have one either.
+      // Reuse a valid enclosing index for Element scopes (e.g. within()). Filtering the
+      // usually tiny host lists avoids scanning every descendant on each scoped lookup.
+      // contains() stays in this light tree; collectRoots handles nested roots separately.
       var enclosing = root.getRootNode();
       if (enclosing && (enclosing.nodeType === 9 || enclosing.nodeType === 11)) {
         var encEntry = window.__spanaRootCache.get(enclosing);
         if (encEntry) {
-          if (encEntry.obs && typeof encEntry.obs.takeRecords === "function" && encEntry.obs.takeRecords().length > 0) {
+          if (encEntry.obs && typeof encEntry.obs.takeRecords === "function" && hasStructuralChanges(encEntry.obs.takeRecords())) {
             encEntry.dirty = true;
           }
-          if (!encEntry.dirty && encEntry.shadowGen === shadowGen && encEntry.shadowHosts.length === 0 && encEntry.iframes.length === 0) {
-            return encEntry;
+          if (!encEntry.dirty && encEntry.shadowGen === shadowGen) {
+            if (encEntry.shadowHosts.length === 0 && encEntry.iframes.length === 0) return encEntry;
+            return {
+              shadowHosts: encEntry.shadowHosts.filter(function(host) { return host !== root && root.contains(host); }),
+              iframes: encEntry.iframes.filter(function(frame) { return frame !== root && root.contains(frame); })
+            };
           }
         }
       }
@@ -1181,7 +1201,9 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       if (!entry) {
         entry = { shadowHosts: shadowHosts, iframes: iframes, dirty: false, shadowGen: shadowGen, obs: null };
         try {
-          var obs = new MutationObserver(function() { entry.dirty = true; });
+          var obs = new MutationObserver(function(records) {
+            if (hasStructuralChanges(records)) entry.dirty = true;
+          });
           obs.observe(root, { childList: true, subtree: true });
           entry.obs = obs;
           cache.set(root, entry);

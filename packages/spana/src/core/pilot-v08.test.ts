@@ -168,14 +168,15 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
     ]);
     try {
       const claim = createRemoteFlowClaimer(queue.url);
-      const claimed = await Promise.all([claim(), claim(), claim(), claim(), claim()]);
-      expect(claimed.filter(Boolean)).toEqual([
-        "slow-journey-1",
-        "slow-journey-2",
-        "fast-1",
-        "fast-2",
-      ]);
-      expect(claimed[4]).toBeNull();
+      // Verify ordering before racing requests: HTTP completion order is not claim order.
+      expect(await claim()).toBe("slow-journey-1");
+      const claimed = await Promise.all([claim(), claim(), claim(), claim()]);
+      expect(
+        claimed
+          .filter((name): name is string => name !== null)
+          .toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(["fast-1", "fast-2", "slow-journey-2"]);
+      expect(claimed.filter((name) => name === null)).toHaveLength(1);
       expect(queue.remaining()).toBe(0);
     } finally {
       await queue.close();
