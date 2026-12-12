@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Context, Effect, Exit, Schema, Scope, Tracer } from "effect";
+import { Context, Effect, Exit, Fiber, Schema, Scope, Tracer } from "effect";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { FlowSkippedError, type FlowContext } from "../api/flow.js";
@@ -417,6 +417,40 @@ describe("spana-test/effect route handlers", () => {
     expect(lateRuns).toBe(1);
   });
 
+  test("a timeout waits for an uninterruptible region, then falls back", async () => {
+    const fake = handlerDriver();
+    let regionDone = false;
+    const outcome = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const registration = yield* Spana.route(
+            "api",
+            (req) =>
+              Effect.andThen(
+                Effect.uninterruptible(
+                  Effect.andThen(
+                    Effect.sleep(50),
+                    Effect.sync(() => (regionDone = true)),
+                  ),
+                ),
+                req.continue(),
+              ),
+            { timeoutMs: 10 },
+          );
+          const started = Date.now();
+          const resolved = yield* send(fake, "api");
+          const elapsed = Date.now() - started;
+          return { resolved, elapsed, error: yield* Effect.flip(registration.failures) };
+        }),
+      ),
+      fake.driver,
+    );
+    expect(regionDone).toBe(true);
+    expect(outcome.elapsed).toBeGreaterThanOrEqual(45);
+    expect(outcome.resolved).toEqual(["continue(fallback)"]);
+    expect(outcome.error.message).toBe("Route handler for api timed out after 10ms");
+  });
+
   test("queued time counts toward the timeout (concurrency 1)", async () => {
     const fake = handlerDriver();
     const outcome = await run(
@@ -614,6 +648,68 @@ describe("spana-test/effect dialog handlers", () => {
     expect(fake.dialogSets).toEqual(["null"]);
     await run(Effect.scoped(Spana.onDialog(() => Effect.void)), failing);
     expect(fake.dialogSets).toEqual(["null", "handler", "null"]);
+  });
+
+  test("the slot stays held until a pending reset settles, so it cannot clobber a newer handler", async () => {
+    const fake = handlerDriver();
+    let openGate: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    let current: BrowserDialogHandler | null = null;
+    let gated = true;
+    const slow: RawDriverService = {
+      ...fake.driver,
+      setDialogHandler: (handler) =>
+        Effect.andThen(
+          handler === null && gated ? Effect.promise(() => gate) : Effect.void,
+          Effect.sync(() => {
+            current = handler;
+            fake.dialogSets.push(handler ? "handler" : "null");
+          }),
+        ),
+    };
+    const newer = () => Effect.void;
+    const outcome = await run(
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        yield* Scope.provide(scope)(Spana.onDialog(() => Effect.void));
+        const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void));
+        yield* Effect.sleep(5);
+        const whilePending = yield* Effect.flip(Effect.scoped(Spana.onDialog(newer)));
+        gated = false;
+        openGate();
+        yield* Fiber.join(closing);
+        const after = yield* Effect.scoped(
+          Effect.andThen(
+            Spana.onDialog(newer),
+            Effect.sync(() => current !== null),
+          ),
+        );
+        return { whilePending: whilePending.message, after };
+      }),
+      slow,
+    );
+    expect(outcome.whilePending).toBe(
+      "onDialog(): this session already has a scoped dialog handler",
+    );
+    expect(outcome.after).toBe(true);
+    expect(fake.dialogSets).toEqual(["handler", "null", "handler", "null"]);
+  });
+
+  test("a failed reset leaves the slot stuck instead of racing a late null", async () => {
+    const fake = handlerDriver();
+    const failingReset: RawDriverService = {
+      ...fake.driver,
+      setDialogHandler: (handler) =>
+        handler === null
+          ? Effect.fail(new DriverError({ message: "reset failed" }))
+          : fake.driver.setDialogHandler!(handler),
+    };
+    await run(Effect.scoped(Spana.onDialog(() => Effect.void)), failingReset);
+    const error = await run(
+      Effect.flip(Effect.scoped(Spana.onDialog(() => Effect.void))),
+      failingReset,
+    );
+    expect(error.message).toContain("dialog slot is no longer usable");
   });
 
   test("an accepted dialog stays accepted when the handler then fails", async () => {

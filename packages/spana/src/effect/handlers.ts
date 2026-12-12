@@ -12,8 +12,9 @@
  *   fails has still fulfilled the request. Only the failure is reported.
  * - A failure is a `RouteHandlerError` / `DialogHandlerError`. Inside a native flow it fails the
  *   flow; elsewhere it is available from the registration's `failures`.
- * - Native operations (`tap`, `navigate`, ...) fail fast inside a handler: the page action that
- *   triggered the event holds the session's action permit until the event is resolved.
+ * - Native operations (`tap`, `navigate`, ...) fail fast inside a handler, on every session, not
+ *   only the one that paused: the page action that triggered the event holds its session's
+ *   action permit until the event is resolved, and a handler should only resolve its event.
  */
 import { Cause, Data, Deferred, Effect, FiberSet, Schema, Semaphore, type Scope } from "effect";
 import { StepTimings } from "../core/step-timing.js";
@@ -105,15 +106,18 @@ export interface DialogRequest {
 export interface HandlerOptions {
   /**
    * Handler runs allowed at once (a positive integer). Default: no limit. Events beyond the limit
-   * wait for a slot; that wait counts toward `timeoutMs`, so no event waits longer than
-   * `timeoutMs` before the driver resolves it.
+   * wait (in memory, one waiting fiber per paused browser event) for a slot; that wait counts
+   * toward `timeoutMs`.
    */
   readonly concurrency?: number;
   /**
-   * Longest time from an event's arrival to its handler finishing, including any wait for a
-   * concurrency slot (a positive finite number of milliseconds). Default: route 30000, dialog
-   * 10000. A handler that takes longer is interrupted, its event resolved by the driver's
-   * fallback, and the timeout reported as a handler failure.
+   * Time budget per event, from its arrival through any wait for a concurrency slot to the end of
+   * the handler (a positive finite number of milliseconds). Default: route 30000, dialog 10000.
+   * When it runs out the handler is interrupted, the timeout is reported as a handler failure and
+   * the driver resolves the event with its fallback if it is still unresolved. Interruption only
+   * takes effect at interruptible points: an `Effect.uninterruptible` region (or finalizer) in
+   * the handler runs to completion first, and a request method already dispatched to the browser
+   * (a Promise) is abandoned rather than cancelled, so the driver may still see it complete.
    */
   readonly timeoutMs?: number;
 }
@@ -165,12 +169,17 @@ function unsupported(session: AppSessionShape, command: string): DriverError {
   });
 }
 
-/** Undo a registration: bounded and logged, never replacing the scope's own result. */
-function release(effect: Effect.Effect<void, DriverError>): Effect.Effect<void> {
+/**
+ * Undo a registration: bounded and logged, never replacing the scope's own result. Succeeds with
+ * whether the driver confirmed the undo. A timed-out Promise-backed driver call is abandoned,
+ * not cancelled: it may still complete later.
+ */
+function release(effect: Effect.Effect<void, DriverError>): Effect.Effect<boolean> {
   return Effect.interruptible(effect).pipe(
     Effect.timeout(RELEASE_TIMEOUT_MS),
+    Effect.as(true),
     Effect.catchCause((cause) =>
-      Effect.logWarning("spana-test/effect: removing a handler failed", cause),
+      Effect.as(Effect.logWarning("spana-test/effect: removing a handler failed", cause), false),
     ),
   );
 }
@@ -358,7 +367,7 @@ export function route<E, R>(
       if (removed || !session.isOpen()) return Effect.void;
       removed = true;
       // Removes exactly this registration, never other handlers on the same matcher.
-      return release(removeRoute(matcher, runtime.raw));
+      return Effect.asVoid(release(removeRoute(matcher, runtime.raw)));
     });
     yield* Effect.addFinalizer(() => remove);
     // Waiting for the permit stays interruptible; once dispatched, the driver call completes
@@ -373,15 +382,14 @@ export function route<E, R>(
 
 // ---- dialog ----
 
-/** Drivers with a scoped dialog handler: a driver has a single dialog handler slot. */
-const dialogSlots = new WeakSet<RawDriverService>();
-
 /**
- * Handle JavaScript dialogs with an Effect handler for the current scope (web drivers). A dialog
- * the handler does not resolve, or whose handler fails or times out, is dismissed by the driver.
- * One scoped dialog handler per session; the Promise `app.onDialog` shares the driver's single
- * slot, so mixing both on one session means the last one set wins.
+ * The single dialog handler slot of each driver, while a scoped handler holds it. The slot stays
+ * held until the driver confirms the reset to `null`, so a pending reset cannot clobber a newer
+ * handler. A reset that fails or times out leaves the slot `"stuck"`: the late `null` could still
+ * land, so later scoped registrations on that session are refused instead of racing it.
  */
+const dialogSlots = new WeakMap<RawDriverService, "held" | "stuck">();
+
 export function onDialog<E, R>(
   handler: (dialog: DialogRequest) => Effect.Effect<void, E, R>,
   options?: HandlerOptions,
@@ -397,7 +405,10 @@ export function onDialog<E, R>(
     if (!setHandler) return yield* unsupported(session, "onDialog");
     const taken = () =>
       new DriverError({
-        message: "onDialog(): this session already has a scoped dialog handler",
+        message:
+          dialogSlots.get(driver) === "stuck"
+            ? "onDialog(): resetting this session's previous dialog handler failed or timed out, so its dialog slot is no longer usable"
+            : "onDialog(): this session already has a scoped dialog handler",
         command: "onDialog",
       });
     if (dialogSlots.has(driver)) return yield* taken();
@@ -425,13 +436,21 @@ export function onDialog<E, R>(
     );
     // Re-checked after the yields above: another fiber may have claimed the slot meanwhile.
     if (dialogSlots.has(driver)) return yield* taken();
-    dialogSlots.add(driver);
+    dialogSlots.set(driver, "held");
     let released = false;
     const reset = Effect.suspend(() => {
       if (released) return Effect.void;
       released = true;
-      dialogSlots.delete(driver);
-      return session.isOpen() ? release(setHandler(null)) : Effect.void;
+      if (!session.isOpen()) {
+        dialogSlots.delete(driver);
+        return Effect.void;
+      }
+      return Effect.flatMap(release(setHandler(null)), (confirmed) =>
+        Effect.sync(() => {
+          if (confirmed) dialogSlots.delete(driver);
+          else dialogSlots.set(driver, "stuck");
+        }),
+      );
     });
     yield* Effect.addFinalizer(() => reset);
     yield* operation("onDialog", () => Effect.uninterruptible(setHandler(runtime.raw))).pipe(
