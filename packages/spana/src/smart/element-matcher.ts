@@ -45,7 +45,7 @@ export function flattenElements(root: Element): Element[] {
     if (node.children) {
       // Push in reverse so left-most children are visited first (preserves DFS order)
       for (let i = node.children.length - 1; i >= 0; i--) {
-        stack.push(node.children[i]!);
+        stack.push(node.children[i]);
       }
     }
   }
@@ -108,7 +108,7 @@ function computeAccessibleName(element: Element): string {
   const parts: string[] = [];
   const stack: Element[] = [];
   for (let i = element.children.length - 1; i >= 0; i--) {
-    stack.push(element.children[i]!);
+    stack.push(element.children[i]);
   }
   while (stack.length > 0) {
     const child = stack.pop()!;
@@ -128,7 +128,7 @@ function computeAccessibleName(element: Element): string {
     }
     if (child.children && child.children.length > 0) {
       for (let i = child.children.length - 1; i >= 0; i--) {
-        stack.push(child.children[i]!);
+        stack.push(child.children[i]);
       }
     }
   }
@@ -139,14 +139,14 @@ function hasMatchingDescendant(element: Element, predicate: (el: Element) => boo
   if (!element.children || element.children.length === 0) return false;
   const stack: Element[] = [];
   for (let i = element.children.length - 1; i >= 0; i--) {
-    stack.push(element.children[i]!);
+    stack.push(element.children[i]);
   }
   while (stack.length > 0) {
     const node = stack.pop()!;
     if (predicate(node)) return true;
     if (node.children) {
       for (let i = node.children.length - 1; i >= 0; i--) {
-        stack.push(node.children[i]!);
+        stack.push(node.children[i]);
       }
     }
   }
@@ -270,7 +270,7 @@ export function findElements(root: Element, selector: Selector): Element[] {
     }
     if (node.children) {
       for (let i = node.children.length - 1; i >= 0; i--) {
-        stack.push(node.children[i]!);
+        stack.push(node.children[i]);
       }
     }
   }
