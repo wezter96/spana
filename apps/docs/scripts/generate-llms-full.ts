@@ -39,6 +39,7 @@ const DOC_FILES = [
   "guides/ci-integration.md",
   "guides/debugging.md",
   "guides/fast-toolchain.mdx",
+  "guides/effect.md",
   "privacy.md",
 ];
 
