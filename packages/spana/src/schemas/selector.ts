@@ -60,7 +60,7 @@ const _RoleSelectorSchema = Schema.Struct({
   role: Schema.String,
   name: Schema.optional(Schema.String),
   exact: Schema.optional(Schema.Boolean),
-  level: Schema.optional(Schema.Number),
+  level: Schema.optional(Schema.Finite),
   pressed: Schema.optional(Schema.Boolean),
   checked: Schema.optional(Schema.Boolean),
   selected: Schema.optional(Schema.Boolean),
@@ -72,7 +72,7 @@ const _CssSelectorSchema = Schema.Struct({
   css: Schema.String,
 });
 const _PointSelectorSchema = Schema.Struct({
-  point: Schema.Struct({ x: Schema.Number, y: Schema.Number }),
+  point: Schema.Struct({ x: Schema.Finite, y: Schema.Finite }),
 });
 
 export const SelectorSchema = Schema.Union([

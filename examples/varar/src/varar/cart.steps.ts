@@ -1,8 +1,8 @@
 import { steps } from "@varar/varar";
-import { connect, type Session } from "spana-test/agent";
+import { connect } from "spana-test/agent";
 import { afterAll } from "vitest";
 
-let session: Session | undefined;
+let session: Awaited<ReturnType<typeof connect>>;
 afterAll(() => session?.disconnect());
 
 const { stimulus, sensor } = steps(async () => {

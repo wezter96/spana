@@ -35,8 +35,8 @@ function startWave3Server() {
       const path = reqUrl.pathname;
 
       if (path === "/headers") {
-        const ua = String(req.headers["user-agent"] || "");
-        const al = String(req.headers["accept-language"] || "");
+        const ua = req.headers["user-agent"] || "";
+        const al = req.headers["accept-language"] || "";
         res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         res.end(`<!doctype html>
           <html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Headers</title></head><body>

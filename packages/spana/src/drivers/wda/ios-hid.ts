@@ -242,7 +242,9 @@ export class IosHidClient {
           finish(() => {
             proc.kill("SIGKILL");
             rejectReady(
-              new Error(`spana-ios-hid startup failed: ${String(parsed["error"] ?? "unknown")}`),
+              new Error(
+                `spana-ios-hid startup failed: ${typeof parsed["error"] === "string" ? parsed["error"] : "unknown"}`,
+              ),
             );
           });
           return;
@@ -250,7 +252,10 @@ export class IosHidClient {
         finish(() =>
           resolveReady({
             transport: parsed["transport"] === "dtuhid" ? "dtuhid" : "indigo",
-            coreSimulatorVersion: String(parsed["coreSimulatorVersion"] ?? "unknown"),
+            coreSimulatorVersion:
+              typeof parsed["coreSimulatorVersion"] === "string"
+                ? parsed["coreSimulatorVersion"]
+                : "unknown",
             screenWidth: Number(parsed["screenWidth"] ?? 0),
             screenHeight: Number(parsed["screenHeight"] ?? 0),
             scale: Number(parsed["scale"] ?? 1),
@@ -282,7 +287,11 @@ export class IosHidClient {
     if (parsed["ok"] === true) {
       call.resolve(parsed);
     } else {
-      call.reject(new Error(`spana-ios-hid: ${String(parsed["error"] ?? "unknown error")}`));
+      call.reject(
+        new Error(
+          `spana-ios-hid: ${typeof parsed["error"] === "string" ? parsed["error"] : "unknown error"}`,
+        ),
+      );
     }
   }
 

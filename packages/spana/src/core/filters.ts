@@ -7,7 +7,7 @@ import type { Platform } from "../schemas/selector.js";
 /** A file changed between `baseRef` and `HEAD` (or working tree). */
 export interface ChangedFile {
   path: string;
-  status: "A" | "M" | "D" | "R" | "C" | string;
+  status: "A" | "M" | "D" | "R" | "C" | (string & {});
 }
 
 /** Git diff snapshot provided to test filters when `--changed-since <ref>` is active. */

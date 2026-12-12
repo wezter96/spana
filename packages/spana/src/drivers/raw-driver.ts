@@ -1,4 +1,4 @@
-import { Context, Effect } from "effect";
+import { Context, Effect, Layer } from "effect";
 import type { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
@@ -615,7 +615,13 @@ export interface RawDriverService<_T extends string = string, R extends string =
 
 // Non-generic Context.Service — the Effect runtime always resolves to the default
 // string-string instantiation; type parameters only matter at the call-site.
-export class RawDriver extends Context.Service<RawDriver, RawDriverService>()("RawDriver") {}
+export class RawDriver extends Context.Service<RawDriver, RawDriverService>()("RawDriver") {
+  static layer<E = never, R = never>(
+    effect: Effect.Effect<RawDriverService, E, R>,
+  ): Layer.Layer<RawDriver, E, R> {
+    return Layer.effect(RawDriver, effect);
+  }
+}
 
 type DriverEffect<A> = Effect.Effect<A, DriverError>;
 

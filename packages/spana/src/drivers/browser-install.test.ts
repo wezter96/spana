@@ -86,7 +86,7 @@ describe.skipIf(!plat)("spana browser cache", () => {
     const urls: string[] = [];
     const list = versionList("https://storage.googleapis.com/chrome-for-testing-public/x.zip");
     const fetchFn = (async (u: string) => {
-      urls.push(String(u));
+      urls.push(u);
       return new Response(JSON.stringify(list));
     }) as unknown as typeof fetch;
     const r = await installBrowser("headless-shell", { fetchFn });

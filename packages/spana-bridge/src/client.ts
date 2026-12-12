@@ -217,7 +217,10 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
         const tag = String(node.tagName ?? "").toLowerCase();
         const implicitRole =
           attrRole ||
-          (tag === "button" ? "button" : tag === "a" ? "link" : tag === "input" ? "textbox" : "");
+          (tag === "button" && "button") ||
+          (tag === "a" && "link") ||
+          (tag === "input" && "textbox") ||
+          "";
         if (implicitRole !== targetRole) continue;
         if (targetName) {
           const label = String(
@@ -403,7 +406,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
       reqUrl: string,
       ...rest: any[]
     ) {
-      this.__spanaUrl = String(reqUrl);
+      this.__spanaUrl = reqUrl;
       return originalXhrOpen.call(this, method, reqUrl, ...rest);
     };
     OriginalXHR.prototype.send = function (this: any, body?: any) {
@@ -434,7 +437,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
         inFlightRequests = Math.max(0, inFlightRequests - 1);
       };
       this.addEventListener?.("loadend", done, { once: true });
-      return originalXhrSend.call(this, body);
+      originalXhrSend.call(this, body);
     };
   }
 
@@ -762,7 +765,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   const isAppReady = (): boolean => {
     if (appReadyCheck) {
       try {
-        return Boolean(appReadyCheck());
+        return appReadyCheck();
       } catch {
         return false;
       }

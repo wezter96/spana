@@ -350,11 +350,13 @@ describe("0.22 coverage impact map (item 8)", () => {
     server = http.createServer((req, res) => {
       if (req.url === "/app.js" || req.url === "/esbuild.js") {
         res.writeHead(200, { "content-type": "text/javascript" });
-        return res.end(req.url === "/app.js" ? SCRIPT : ESBUILD_BUNDLE);
+        res.end(req.url === "/app.js" ? SCRIPT : ESBUILD_BUNDLE);
+        return;
       }
       if (req.url?.startsWith("/esb")) {
         res.writeHead(200, { "content-type": "text/html" });
-        return res.end('<!doctype html><body></body><script src="/esbuild.js"></script>');
+        res.end('<!doctype html><body></body><script src="/esbuild.js"></script>');
+        return;
       }
       res.writeHead(200, { "content-type": "text/html" });
       res.end(
@@ -474,7 +476,8 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
         apiHits++;
         if (req.method === "POST") items.push(`item ${items.length + 1}`);
         res.writeHead(200, { "content-type": "application/json" });
-        return res.end(JSON.stringify(items));
+        res.end(JSON.stringify(items));
+        return;
       }
       res.writeHead(200, { "content-type": "text/html" });
       res.end(PAGE);

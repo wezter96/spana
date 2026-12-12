@@ -76,7 +76,7 @@ describe("WebKit Remote Inspector channel (iOS direct WDA)", () => {
   test("evaluates scripts and queries DOM over WebKit Inspector JSON-RPC without Appium", async () => {
     const fakeSocket = createFakeRpcSocket((req) => {
       if (req.method === "Runtime.evaluate") {
-        const expr = String(req.params?.["expression"] ?? "");
+        const expr = typeof req.params?.["expression"] === "string" ? req.params["expression"] : "";
         if (expr.includes("data-testid")) {
           return {
             result: {

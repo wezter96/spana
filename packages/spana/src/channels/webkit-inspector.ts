@@ -61,7 +61,8 @@ export function parseWebKitTargetListing(payload: unknown): WebKitInspectorTarge
   for (const item of payload) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
-    const id = String(obj["id"] ?? obj["pageId"] ?? obj["devtoolsFrontendUrl"] ?? "");
+    const rawId = obj["id"] ?? obj["pageId"] ?? obj["devtoolsFrontendUrl"];
+    const id = typeof rawId === "string" || typeof rawId === "number" ? String(rawId) : "";
     const wsUrl =
       typeof obj["webSocketDebuggerUrl"] === "string"
         ? obj["webSocketDebuggerUrl"]
@@ -317,7 +318,12 @@ export class WebKitInspectorChannel implements DomChannel {
       };
 
       const onMessage = (event: { data?: unknown }) => {
-        const raw = typeof event.data === "string" ? event.data : String(event.data ?? "");
+        const raw =
+          typeof event.data === "string"
+            ? event.data
+            : Buffer.isBuffer(event.data)
+              ? event.data.toString("utf8")
+              : "";
         let parsed: Record<string, any>;
         try {
           parsed = JSON.parse(raw) as Record<string, any>;
@@ -517,7 +523,7 @@ export class WebKitInspectorChannel implements DomChannel {
 
   async tapDom(selector: Selector): Promise<boolean> {
     const result = await this.evaluate<boolean>(buildDomTapScript(selector));
-    return Boolean(result);
+    return result;
   }
 
   async scrollIntoView(selector: Selector): Promise<DomElementMatch | null> {

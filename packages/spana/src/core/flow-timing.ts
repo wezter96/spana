@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 /**
  * Where a flow's time goes (1.33, 3.38): spana's own setup and artifact work, and every call the
  * flow makes into `app` / `expect`, counted by name with the time it took. Calls that are not
@@ -118,14 +119,16 @@ function callCategory(name: string): "navigation" | "action" | "assertion" {
 
 function isTimeoutError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  const tag = (error as { _tag?: unknown })._tag;
-  if (tag === "WaitTimeoutError" || tag === "TimeoutError" || tag === "ElementNotFoundError") {
+  if (
+    Predicate.isTagged(error, "WaitTimeoutError") ||
+    Predicate.isTagged(error, "TimeoutError") ||
+    Predicate.isTagged(error, "ElementNotFoundError")
+  ) {
     return true;
   }
-  const message = (error as { message?: unknown }).message;
+  const message = "message" in error ? error.message : undefined;
   return typeof message === "string" && /timed? ?out|timeout|within \d+ ?ms/i.test(message);
 }
-
 // ---------------------------------------------------------------------------
 // Call sites
 // ---------------------------------------------------------------------------

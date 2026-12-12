@@ -208,7 +208,7 @@ export class SpanaBridgeChannel implements DomChannel {
 
   async tapDom(selector: Selector): Promise<boolean> {
     const res = await this.call<boolean>("tap", { selector });
-    return Boolean(res);
+    return res;
   }
 
   async scrollIntoView(selector: Selector): Promise<DomElementMatch | null> {
@@ -222,7 +222,7 @@ export class SpanaBridgeChannel implements DomChannel {
     eventInit?: Record<string, unknown>,
   ): Promise<boolean> {
     const res = await this.call<boolean>("dispatch", { selector, eventType, eventInit });
-    return Boolean(res);
+    return res;
   }
 
   async waitForIdle(opts?: DomIdleOptions): Promise<void> {
@@ -362,7 +362,7 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
       return false;
     },
     waitForIdle: async (opts) => {
-      const ch = channels.find((c) => c.isConnected() && c.waitForIdle);
+      const ch = channels.find((c) => c.isConnected() && typeof c.waitForIdle === "function");
       if (ch?.waitForIdle) {
         await ch.waitForIdle(opts);
       }
@@ -388,14 +388,14 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
     },
     mockNetwork: async (matcher, response) => {
       const ch = await ensureOneConnected(
-        channels.filter((c) => c.mockNetwork),
+        channels.filter((c) => typeof c.mockNetwork === "function"),
         "mockNetwork() requires a WebView with spana-bridge or Android WebView debugging enabled",
       );
       await ch.mockNetwork!(matcher, response);
     },
     blockNetwork: async (matcher) => {
       const ch = await ensureOneConnected(
-        channels.filter((c) => c.blockNetwork),
+        channels.filter((c) => typeof c.blockNetwork === "function"),
         "blockNetwork() requires a WebView with spana-bridge or Android WebView debugging enabled",
       );
       await ch.blockNetwork!(matcher);

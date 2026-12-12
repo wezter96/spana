@@ -95,7 +95,7 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
 
   beforeAll(async () => {
     server = createServer((req, res) => {
-      lastSeenUa = String(req.headers["user-agent"] ?? "");
+      lastSeenUa = req.headers["user-agent"] ?? "";
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(HTML_PAGE);
     });

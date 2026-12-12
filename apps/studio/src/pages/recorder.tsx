@@ -83,10 +83,10 @@ function ActionPicker({ x, y, onPick, onDismiss }: ActionPickerProps) {
               fontSize: 13,
             }}
             onMouseEnter={(e) => {
-              (e.currentTarget as HTMLButtonElement).style.background = "#262626";
+              e.currentTarget.style.background = "#262626";
             }}
             onMouseLeave={(e) => {
-              (e.currentTarget as HTMLButtonElement).style.background = "transparent";
+              e.currentTarget.style.background = "transparent";
             }}
           >
             {a}
@@ -144,7 +144,7 @@ export function RecorderPage() {
 
   // Watch mode: poll hierarchy every 1.5s
   useEffect(() => {
-    if (!watchMode || state !== "recording") return;
+    if (!watchMode || state !== "recording") return undefined;
 
     const interval = setInterval(async () => {
       try {
@@ -254,8 +254,8 @@ export function RecorderPage() {
     if (!sessionId) return;
     try {
       const session = await client.recording.getSession({ sessionId });
-      if (session && Array.isArray((session as any).actions)) {
-        setActions((session as any).actions as RecordedAction[]);
+      if (session && "actions" in session && Array.isArray(session.actions)) {
+        setActions(session.actions as RecordedAction[]);
       }
     } catch {
       // ignore
@@ -270,7 +270,7 @@ export function RecorderPage() {
       const root = hierarchyData;
       let selector: string | undefined;
       if (root) {
-        const matches = elementsAtPoint(root as any, point.x, point.y);
+        const matches = elementsAtPoint(root, point.x, point.y);
         const first = matches[0];
         if (first) {
           const el = first.element as any;
@@ -279,15 +279,13 @@ export function RecorderPage() {
       }
 
       try {
-        const execResult = await client.recording.executeAction({
+        await client.recording.executeAction({
           sessionId,
           platform,
           actionType,
           selector,
           params: { x: point.x, y: point.y },
         });
-        // selectorAlternatives available in execResult if needed
-        void execResult;
       } catch {
         // non-fatal
       }
@@ -640,11 +638,16 @@ export function RecorderPage() {
                 }}
                 {...studioTestId("studio-recorder-code-empty")}
               >
-                {state === "idle"
-                  ? "Start recording to generate code"
-                  : state === "recording"
-                    ? "Code will appear here as you record actions"
-                    : "Click Generate or Save to produce code"}
+                {(() => {
+                  switch (state) {
+                    case "idle":
+                      return "Start recording to generate code";
+                    case "recording":
+                      return "Code will appear here as you record actions";
+                    default:
+                      return "Click Generate or Save to produce code";
+                  }
+                })()}
               </div>
             )}
           </div>
@@ -860,10 +863,10 @@ function ActionTimeline({ actions, onDelete, state, compact }: ActionTimelinePro
               }}
               {...studioTestId(`${prefix}-action-${i + 1}`)}
               onMouseEnter={(e) => {
-                (e.currentTarget as HTMLDivElement).style.background = "#111";
+                e.currentTarget.style.background = "#111";
               }}
               onMouseLeave={(e) => {
-                (e.currentTarget as HTMLDivElement).style.background = "transparent";
+                e.currentTarget.style.background = "transparent";
               }}
             >
               <span
@@ -921,10 +924,10 @@ function ActionTimeline({ actions, onDelete, state, compact }: ActionTimelinePro
                   flexShrink: 0,
                 }}
                 onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLButtonElement).style.color = "#ef4444";
+                  e.currentTarget.style.color = "#ef4444";
                 }}
                 onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLButtonElement).style.color = "#52525b";
+                  e.currentTarget.style.color = "#52525b";
                 }}
               >
                 <Trash2 style={{ width: 14, height: 14 }} />

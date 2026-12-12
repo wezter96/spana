@@ -36,9 +36,10 @@ interface TaggedLike {
 function selectorHint(selector: unknown): string {
   if (selector && typeof selector === "object") {
     const s = selector as Record<string, unknown>;
-    if (s.testID) return `testID="${s.testID}"`;
-    if (s.text) return `text="${s.text}"`;
-    if (s.accessibilityLabel) return `accessibilityLabel="${s.accessibilityLabel}"`;
+    if (typeof s.testID === "string") return `testID="${s.testID}"`;
+    if (typeof s.text === "string") return `text="${s.text}"`;
+    if (typeof s.accessibilityLabel === "string")
+      return `accessibilityLabel="${s.accessibilityLabel}"`;
   }
   return JSON.stringify(selector);
 }
@@ -83,7 +84,7 @@ function elementSuggestion(
       ].join("\n");
     default:
       return [
-        `Selector ${selector} was not found within ${timeoutMs ?? "?"}ms.`,
+        `Selector ${selector} was not found within ${typeof timeoutMs === "number" || typeof timeoutMs === "string" ? timeoutMs : "?"}ms.`,
         "Run `spana selectors` to inspect the current screen and confirm the best selector.",
         "Consider increasing waitTimeout if the element appears after a delay.",
       ].join("\n");

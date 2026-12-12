@@ -111,6 +111,7 @@ function StatusIcon({ status }: { status: FlowResult["status"] | "running" }) {
     case "running":
       return <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" />;
     case "skipped":
+    default:
       return <Circle className="w-4 h-4 text-zinc-500 shrink-0" />;
   }
 }
@@ -182,12 +183,11 @@ function ScreenshotList({
 }
 
 function ResultDetails({ result, resultKey }: { result: FlowResult; resultKey: string }) {
-  const statusColor =
-    result.status === "passed"
-      ? "text-emerald-400"
-      : result.status === "failed"
-        ? "text-red-400"
-        : "text-zinc-500";
+  const statusColorByStatus: Record<string, string> = {
+    passed: "text-emerald-400",
+    failed: "text-red-400",
+  };
+  const statusColor = statusColorByStatus[result.status] ?? "text-zinc-500";
 
   return (
     <div
@@ -349,7 +349,7 @@ export function RunProgress({
 
   const filteredResults = results.filter((r) => {
     if (platformFilter.size > 0 && !platformFilter.has(r.platform as Platform)) return false;
-    if (statusFilter.size > 0 && !statusFilter.has(r.status as StatusFilter)) return false;
+    if (statusFilter.size > 0 && !statusFilter.has(r.status)) return false;
     return true;
   });
 

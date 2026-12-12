@@ -308,13 +308,16 @@ export class AndroidWebViewCdpChannel implements DomChannel {
           ? new RegExp(
               matcher
                 .split(/(\*\*|\*)/)
-                .map((part) =>
-                  part === "**"
-                    ? ".*"
-                    : part === "*"
-                      ? "[^/]*"
-                      : part.replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&"),
-                )
+                .map((part) => {
+                  switch (part) {
+                    case "**":
+                      return ".*";
+                    case "*":
+                      return "[^/]*";
+                    default:
+                      return part.replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&");
+                  }
+                })
                 .join(""),
             )
           : undefined

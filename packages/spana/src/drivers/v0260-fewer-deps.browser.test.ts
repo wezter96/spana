@@ -44,12 +44,20 @@ beforeAll(async () => {
     const fixture = /^\/fixtures\/(aria-[a-z]+\.html)$/.exec(req.url ?? "")?.[1];
     if (fixture) {
       const html = readFileSync(join(import.meta.dir, "fixtures", fixture));
-      return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
+      return;
     }
-    if (req.url === "/old") return res.writeHead(302, { location: "/page" }).end();
-    if (req.url === "/page") return res.writeHead(200, { "content-type": "text/html" }).end(PAGE);
+    if (req.url === "/old") {
+      res.writeHead(302, { location: "/page" }).end();
+      return;
+    }
+    if (req.url === "/page") {
+      res.writeHead(200, { "content-type": "text/html" }).end(PAGE);
+      return;
+    }
     if (req.url?.startsWith("/api")) {
-      return res.writeHead(201, { "content-type": "application/json" }).end('{"ok":true}');
+      res.writeHead(201, { "content-type": "application/json" }).end('{"ok":true}');
+      return;
     }
     res.writeHead(404, { "content-type": "text/plain" }).end("nope");
   });

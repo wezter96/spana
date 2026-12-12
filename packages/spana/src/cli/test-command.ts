@@ -473,12 +473,11 @@ async function buildParallelPlatformConfigs(
       }
 
       // Build runtimes for all worker devices in parallel
-      const builder =
-        platform === "android"
-          ? buildLocalAndroidRuntime
-          : platform === "harmonyos"
-            ? buildLocalHarmonyRuntime
-            : buildLocalIOSRuntime;
+      const builders: Record<string, typeof buildLocalIOSRuntime> = {
+        android: buildLocalAndroidRuntime,
+        harmonyos: buildLocalHarmonyRuntime,
+      };
+      const builder = builders[platform] ?? buildLocalIOSRuntime;
       const settled = await Promise.all(
         platformDevices.map(async (device) => {
           try {

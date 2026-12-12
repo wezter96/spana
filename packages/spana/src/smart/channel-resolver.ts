@@ -15,19 +15,19 @@ import { DriverError } from "../errors.js";
 
 /** Returns true if `err` is an explicit invalid CSS / unsupported selector error that must never be swallowed. */
 export function isInvalidSelectorError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg.includes("Invalid CSS selector") || msg.includes("Unsupported selector");
 }
 
 /** The page's renderer crashed (`PageCrashedError`): no retry can succeed until it navigates. */
 export function isPageCrashedError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg.startsWith("Page crashed:") || msg.includes("CDP error: Target crashed");
 }
 
 /** The browser's CDP connection is gone: nothing on this browser can succeed again. */
 export function isBrowserConnectionLostError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg.includes("Browser connection lost:");
 }
 

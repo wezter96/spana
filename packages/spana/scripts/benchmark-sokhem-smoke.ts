@@ -51,7 +51,7 @@ const PUBLIC_ROUTES = ["/", "/bostader", "/salj", "/kontakt", "/hyra", "/uthyrni
 const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
   {
     name: "Home page loads and shows hero content",
-    async run({ driver, goto, waitForJs }) {
+    async run({ goto, waitForJs }) {
       await goto("/");
       await waitForJs(`document.title.includes("SökHem")`);
       await waitForJs(
@@ -60,7 +60,6 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
       await waitForJs(
         `(() => { const img = document.querySelector('header img[alt="SökHem"]:not([aria-hidden="true"])'); return !!img && img.getBoundingClientRect().width > 0; })()`,
       );
-      void driver;
     },
   },
   {
@@ -239,7 +238,8 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
           return null;
         })()`),
       );
-      if (badHref) throw new Error(`Article card kept intent param: ${badHref}`);
+      if (typeof badHref === "string")
+        throw new Error(`Article card kept intent param: ${badHref}`);
     },
   },
   {
@@ -267,14 +267,13 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
       await waitForJs(
         `Array.from(document.querySelectorAll("a[href*='/kunskapsbank/']")).some(a => a.querySelector("h2, h3") && a.getBoundingClientRect().height > 0)`,
       );
-      const articleHref = await Effect.runPromise(
+      await Effect.runPromise(
         driver.evaluate(`(() => {
           const card = Array.from(document.querySelectorAll("a[href*='/kunskapsbank/']")).find(a => a.querySelector("h2, h3"));
           if (card) { card.scrollIntoView({ block: "center" }); card.click(); return card.getAttribute("href"); }
           return null;
         })()`),
       );
-      void articleHref;
       await waitForJs(`/\\/kunskapsbank\\/[^/?#]+/.test(window.location.pathname)`);
       await waitForJs(
         `(() => { const h = document.querySelector("h1"); return !!h && h.getBoundingClientRect().height > 0; })()`,

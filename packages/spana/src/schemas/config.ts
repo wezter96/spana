@@ -673,7 +673,7 @@ export interface ProvConfig {
   /** Pluggable CI filters evaluated when `--changed-since <ref>` is passed. */
   filters?: Array<{
     name: string;
-    filter: (flows: any[], context: any) => Promise<any> | any;
+    filter: (flows: any[], context: any) => any;
   }>;
   /** Verified replay cache settings for optional agentic steps (`.spana/cache/`). */
   replayCache?: {

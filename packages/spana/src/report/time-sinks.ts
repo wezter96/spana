@@ -83,6 +83,8 @@ export function hintFor(site: IdleSite | undefined): string | undefined {
       return `${site.call ?? "a wait"}${where}${times} ran to its timeout (${secs(site.ms)}): wait for a condition that comes true, or drop it`;
     case "evaluate":
       return `${site.call ?? "app.evaluate"}${where}${times} took ${secs(site.ms)}: a wait inside the page? For images use app.waitForImages() (skips lazy offscreen ones), else wait on a condition`;
+    default:
+      return undefined;
   }
 }
 

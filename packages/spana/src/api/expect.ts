@@ -173,7 +173,7 @@ export interface PollExpectation<V> extends PollMatchers<V> {
 /** Callable `expect(selector)` / `expect(fn).toPass()` helper with `expect.poll(...)` and `expect.toHaveURL(...)`. */
 export interface PromiseExpectFn<T extends string = string> {
   (selector: ExtendedSelector<T>): PromiseExpectation<T>;
-  (fn: () => unknown | Promise<unknown>): ToPassExpectation;
+  (fn: () => unknown): ToPassExpectation;
   soft: ((selector: ExtendedSelector<T>) => PromiseExpectation<T>) & {
     toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
     toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
@@ -830,7 +830,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
   });
 
   const expectFn = ((
-    selectorOrFn: ExtendedSelector<T> | (() => unknown | Promise<unknown>),
+    selectorOrFn: ExtendedSelector<T> | (() => unknown),
   ): PromiseExpectation<T> | ToPassExpectation => {
     if (typeof selectorOrFn !== "function") {
       return buildSelectorExpectation(selectorOrFn, runSelectorStep);

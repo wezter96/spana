@@ -1419,7 +1419,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep(`clock.fastForward(${ticks})`, async () => {
         const nextState = await run(
           driver.evaluate<{ now: number; mode: ClockMode }>(
-            `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.fastForward()"); const now = window.__spanaClock.fastForward(${Number(ticks) || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
+            `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.fastForward()"); const now = window.__spanaClock.fastForward(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
           ),
         );
         if (nextState && typeof nextState.now === "number") {
@@ -1430,7 +1430,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep(`clock.runFor(${ticks})`, async () => {
         const nextState = await run(
           driver.evaluate<{ now: number; mode: ClockMode }>(
-            `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.runFor()"); const now = window.__spanaClock.runFor(${Number(ticks) || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
+            `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.runFor()"); const now = window.__spanaClock.runFor(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
           ),
         );
         if (nextState && typeof nextState.now === "number") {

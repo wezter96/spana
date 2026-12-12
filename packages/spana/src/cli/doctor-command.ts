@@ -187,8 +187,16 @@ async function buildDefaultProbes(): Promise<DoctorProbes> {
       return resolveElectronExecutable(process.cwd());
     },
     probeHttp: defaultProbeHttp,
-    hostOs:
-      process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin",
+    hostOs: (() => {
+      switch (process.platform) {
+        case "win32":
+          return "win32" as const;
+        case "linux":
+          return "linux" as const;
+        default:
+          return "darwin" as const;
+      }
+    })(),
     cwd: process.cwd(),
   };
 }
@@ -750,7 +758,8 @@ export async function runDoctorCommand(options: DoctorOptions): Promise<boolean>
     );
   } else {
     for (const check of report.checks) {
-      const icon = check.status === "ok" ? "✓" : check.status === "warn" ? "!" : "✗";
+      const iconMap: Record<string, string> = { ok: "✓", warn: "!", fail: "✗" };
+      const icon = iconMap[check.status] ?? "✗";
       console.log(`  ${icon} ${check.name}: ${check.message}`);
       if (check.fix) {
         console.log(`      Fix: ${check.fix}`);

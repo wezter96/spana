@@ -62,14 +62,18 @@ describe("0.26 tap guard (2.38)", () => {
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://x");
-      const html =
-        url.pathname === "/replace"
-          ? replacePage(false)
-          : url.pathname === "/replace-stop"
-            ? replacePage(true)
-            : url.pathname === "/keyed"
-              ? keyedPage(Number(url.searchParams.get("d") ?? 100))
-              : "<p>none</p>";
+      const html = (() => {
+        switch (url.pathname) {
+          case "/replace":
+            return replacePage(false);
+          case "/replace-stop":
+            return replacePage(true);
+          case "/keyed":
+            return keyedPage(Number(url.searchParams.get("d") ?? 100));
+          default:
+            return "<p>none</p>";
+        }
+      })();
       res.writeHead(200, { "content-type": "text/html" });
       res.end(html);
     });

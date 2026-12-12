@@ -233,7 +233,7 @@ describe("CI Filters API (--changed-since)", () => {
       model: "typesafe-ai/jev",
       baseUrl: "http://127.0.0.1:8000",
       fetchFn: (async (_url: string | URL, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body ?? "{}"));
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
         const prompt = String(body.messages?.[0]?.content ?? "");
         promptsSeen.push(prompt);
         const isCheckout = prompt.includes("Flow name: checkout");

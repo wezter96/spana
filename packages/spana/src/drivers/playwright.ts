@@ -1096,62 +1096,65 @@ export function makePlaywrightDriver(
     };
 
     const applyRouteDefinition = async (definition: RouteDefinition) => {
-      const handler =
-        definition.kind === "mock"
-          ? async (route: Route) => {
-              await route.fulfill(buildMockResponse(definition.response));
-            }
-          : definition.kind === "block"
-            ? async (route: Route) => {
-                await route.abort();
-              }
-            : async (route: Route) => {
-                let handled = false;
-                const reqInfo = toBrowserRequestInfo(route.request());
-                const wrapped: BrowserRoute = {
-                  request: () => reqInfo,
-                  continue: async (overrides) => {
-                    if (handled) return;
-                    handled = true;
-                    await route.continue(overrides);
-                  },
-                  fallback: async (overrides) => {
-                    if (handled) return;
-                    handled = true;
-                    await route.fallback(overrides);
-                  },
-                  abort: async (errorCode) => {
-                    if (handled) return;
-                    handled = true;
-                    await route.abort(errorCode);
-                  },
-                  fulfill: async (response) => {
-                    if (handled) return;
-                    handled = true;
-                    await route.fulfill(buildMockResponse(response));
-                  },
-                  fetch: async (overrides) => {
-                    const res = await route.fetch(overrides);
-                    return {
-                      url: res.url(),
-                      status: res.status(),
-                      statusText: res.statusText(),
-                      headers: res.headers(),
-                      method: overrides?.method ?? reqInfo.method,
-                      body: () => res.text(),
-                      json: <T = unknown>() => res.json() as Promise<T>,
-                    };
-                  },
-                };
-                try {
-                  await definition.handler(wrapped);
-                } finally {
-                  if (!handled) {
-                    handled = true;
-                    await route.continue().catch(() => {});
-                  }
-                }
+      const handler = (() => {
+        if (definition.kind === "mock") {
+          return async (route: Route) => {
+            await route.fulfill(buildMockResponse(definition.response));
+          };
+        }
+        if (definition.kind === "block") {
+          return async (route: Route) => {
+            await route.abort();
+          };
+        }
+        return async (route: Route) => {
+          let handled = false;
+          const reqInfo = toBrowserRequestInfo(route.request());
+          const wrapped: BrowserRoute = {
+            request: () => reqInfo,
+            continue: async (overrides) => {
+              if (handled) return;
+              handled = true;
+              await route.continue(overrides);
+            },
+            fallback: async (overrides) => {
+              if (handled) return;
+              handled = true;
+              await route.fallback(overrides);
+            },
+            abort: async (errorCode) => {
+              if (handled) return;
+              handled = true;
+              await route.abort(errorCode);
+            },
+            fulfill: async (response) => {
+              if (handled) return;
+              handled = true;
+              await route.fulfill(buildMockResponse(response));
+            },
+            fetch: async (overrides) => {
+              const res = await route.fetch(overrides);
+              return {
+                url: res.url(),
+                status: res.status(),
+                statusText: res.statusText(),
+                headers: res.headers(),
+                method: overrides?.method ?? reqInfo.method,
+                body: () => res.text(),
+                json: <T = unknown>() => res.json() as Promise<T>,
               };
+            },
+          };
+          try {
+            await definition.handler(wrapped);
+          } finally {
+            if (!handled) {
+              handled = true;
+              await route.continue().catch(() => {});
+            }
+          }
+        };
+      })();
 
       await context.route(definition.matcher, handler);
       appliedRoutes.push({
@@ -1981,7 +1984,10 @@ export function makePlaywrightDriver(
             }
             await page.mouse.down({ button: resolvedOpts?.button ?? "left" });
           },
-          catch: (e) => new DriverError({ message: `Failed to mouseDown at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({
+              message: `Failed to mouseDown${typeof x === "number" ? ` at (${x}, ${y})` : ""}: ${e}`,
+            }),
         }),
 
       mouseUp: (x, y, opts) =>
@@ -1996,7 +2002,10 @@ export function makePlaywrightDriver(
             }
             await page.mouse.up({ button: resolvedOpts?.button ?? "left" });
           },
-          catch: (e) => new DriverError({ message: `Failed to mouseUp at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({
+              message: `Failed to mouseUp${typeof x === "number" ? ` at (${x}, ${y})` : ""}: ${e}`,
+            }),
         }),
 
       mouseWheel: (x, y, deltaX, deltaY) =>
@@ -2785,13 +2794,15 @@ export function makePlaywrightDriver(
           return {
             driver: childDriver,
             close: async () => {
-              await Effect.runPromiseWith(runtimeContext)(childDriver.killApp("isolated-context")).catch(
-                () => {},
-              );
+              await Effect.runPromiseWith(runtimeContext)(
+                childDriver.killApp("isolated-context"),
+              ).catch(() => {});
             },
           };
         }).pipe(
-          Effect.mapError((e) => new DriverError({ message: `createIsolatedContext() failed: ${e}` })),
+          Effect.mapError(
+            (e) => new DriverError({ message: `createIsolatedContext() failed: ${e}` }),
+          ),
         ),
 
       saveAuthState: (path) =>
@@ -2847,9 +2858,8 @@ export function makePlaywrightDriver(
             if (hasMobileOpts && browserName === "chromium") {
               const session = await ensureCdpSession();
               const dpr = viewport.deviceScaleFactor ?? config.deviceScaleFactor ?? 1;
-              const isMob = Boolean(
-                viewport.isMobile ?? viewport.mobile ?? config.isMobile ?? config.mobile ?? false,
-              );
+              const isMob =
+                viewport.isMobile ?? viewport.mobile ?? config.isMobile ?? config.mobile ?? false;
               await session
                 .send("Emulation.setDeviceMetricsOverride", {
                   width: viewport.width,
@@ -3117,5 +3127,5 @@ export function makePlaywrightDriver(
 export function PlaywrightDriverLive(
   config: PlaywrightConfig = {},
 ): Layer.Layer<RawDriver, DriverError> {
-  return Layer.effect(RawDriver, makePlaywrightDriver(config));
+  return RawDriver.layer(makePlaywrightDriver(config));
 }

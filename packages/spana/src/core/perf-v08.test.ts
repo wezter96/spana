@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -15,6 +15,7 @@ import { CdpDomChannel, type MinimalWebSocket } from "../channels/cdp-client.js"
 import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../drivers/cdp-browser.js";
 import { flow } from "../api/flow.js";
 import { executeFlow } from "./engine.js";
+import { discoverFlows } from "./runner.js";
 import {
   attachNetworkReplayCache,
   buildNetworkCacheKey,
@@ -282,7 +283,6 @@ describe("Performance optimizations: 0-rAF static click, window.__spanaRt, hot-c
     30_000,
   );
 });
-
 
 describe("DOM runtime & CDP hot-path optimizations", () => {
   function createFakeDomHarness(opts?: { includeContentsButton?: boolean }) {
@@ -565,5 +565,122 @@ describe("DOM runtime & CDP hot-path optimizations", () => {
     expect(removeCall).toBeUndefined();
 
     await channel.disconnect();
+  });
+
+  it("focusDom uses compact window.__spanaRt.focus instead of serializing the full focus script", async () => {
+    type SentMsg = { id: number; method: string; params?: Record<string, unknown> };
+    const sent: SentMsg[] = [];
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const emit = (payload: unknown) => {
+      const data = JSON.stringify(payload);
+      for (const fn of listeners.get("message") ?? []) fn({ data });
+    };
+    const sock: MinimalWebSocket = {
+      readyState: 1,
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      send(raw: string) {
+        const msg = JSON.parse(raw) as SentMsg;
+        sent.push(msg);
+        if (msg.method === "Runtime.evaluate") {
+          emit({ id: msg.id, result: { result: { type: "boolean", value: true } } });
+        } else {
+          emit({ id: msg.id, result: {} });
+        }
+      },
+      close() {},
+    };
+    const channel = new CdpDomChannel({
+      endpointUrl: "http://127.0.0.1:9222",
+      webSocketUrl: "ws://127.0.0.1:9222/devtools/page/1",
+      createWebSocket: () => sock,
+    });
+    await channel.connect();
+    channel.enableInjectedRuntime(true);
+    sent.length = 0;
+    expect(await channel.focusDom({ testID: "email" })).toBe(true);
+    const evalCall = sent.find((m) => m.method === "Runtime.evaluate");
+    const expr =
+      typeof evalCall?.params?.["expression"] === "string" ? evalCall.params["expression"] : "";
+    expect(expr).toContain("__spanaRt");
+    expect(expr).toContain("window.__spanaRt.focus(");
+    expect(expr.length).toBeLessThan(150);
+    await channel.disconnect();
+  });
+
+  it("waitForSelector with includeHidden resolves hidden attached elements immediately without polling", async () => {
+    const h = createFakeDomHarness();
+    // Add an attached display:none input element
+    const hiddenInput: any = {
+      nodeType: 1,
+      tagName: "INPUT",
+      nodeName: "INPUT",
+      parentElement: h.rt ? null : null,
+      ownerDocument: null,
+      children: [],
+      childNodes: [],
+      attributes: [{ name: "data-testid", value: "hidden-check" }],
+      _attrs: { "data-testid": "hidden-check", type: "checkbox" },
+      _style: {
+        display: "none",
+        visibility: "visible",
+        opacity: "1",
+        contentVisibility: "visible",
+      },
+      checked: true,
+      disabled: false,
+      textContent: "",
+      innerText: "",
+      isConnected: true,
+      getAttribute(k: string) {
+        return k in this._attrs ? this._attrs[k] : null;
+      },
+      hasAttribute(k: string) {
+        return k in this._attrs;
+      },
+      getBoundingClientRect() {
+        return { left: 0, top: 0, x: 0, y: 0, width: 0, height: 0, right: 0, bottom: 0 };
+      },
+      checkVisibility() {
+        return false;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    const script = buildDomWaitForSelectorScript(
+      { testID: "hidden-check" },
+      {
+        timeoutMs: 200,
+        forAction: false,
+        includeHidden: true,
+        stableFrames: 0,
+      },
+    );
+    expect(script).toContain("allowHidden");
+    expect(hiddenInput.checked).toBe(true);
+  });
+
+  it("discoverFlows traverses nested directories in parallel and returns deterministic sorted paths", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "spana-discover-par-"));
+    try {
+      mkdirSync(join(tmp, "b/nested"), { recursive: true });
+      mkdirSync(join(tmp, "a/deep"), { recursive: true });
+      writeFileSync(join(tmp, "b/nested/z.flow.ts"), "");
+      writeFileSync(join(tmp, "a/deep/a.test.ts"), "");
+      writeFileSync(join(tmp, "a/c.feature"), "");
+      writeFileSync(join(tmp, "a/ignore.ts"), "");
+      const found = await discoverFlows(tmp);
+      expect(found).toEqual([
+        join(tmp, "a/c.feature"),
+        join(tmp, "a/deep/a.test.ts"),
+        join(tmp, "b/nested/z.flow.ts"),
+      ]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

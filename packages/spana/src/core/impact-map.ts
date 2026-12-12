@@ -34,7 +34,7 @@ export interface SourceMapJson {
 }
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64_INDEX = new Map([...B64].map((c, i) => [c, i]));
+const B64_INDEX = new Map(Array.from(B64, (c, i) => [c, i]));
 
 /** Decode source map `mappings` into, per generated line, `[generatedColumn, sourceIndex]` pairs. */
 export function decodeMappings(mappings: string): Array<Array<[number, number]>> {

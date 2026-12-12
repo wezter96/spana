@@ -36,7 +36,7 @@ function isTextSelector(selector: unknown): boolean {
   return false;
 }
 
-function isBareString(selector: unknown): boolean {
+function isBareString(selector: unknown): selector is string {
   return typeof selector === "string";
 }
 

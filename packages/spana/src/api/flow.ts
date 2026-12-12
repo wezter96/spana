@@ -1,4 +1,4 @@
-import { Predicate } from "effect";
+import { Data, Predicate } from "effect";
 import type { Platform } from "../schemas/selector.js";
 import type { ArtifactConfig, WebViewportConfig } from "../schemas/config.js";
 import type { LaunchOptions } from "../drivers/raw-driver.js";
@@ -11,14 +11,13 @@ import type { Sessions } from "../core/session-manager.js";
  * Thrown by runtime `ctx.skip(reason?)` / `flow.skip(reason?)` inside a flow body.
  * Caught by the runner and reported cleanly as `status: "skipped"` (not failed or passed).
  */
-export class FlowSkippedError extends Error {
-  readonly _tag = "FlowSkippedError" as const;
+export class FlowSkippedError extends Data.TaggedError("FlowSkippedError")<{
   readonly reason?: string;
-
+  readonly message: string;
+}> {
   constructor(reason?: string) {
-    super(reason ? `Flow skipped: ${reason}` : "Flow skipped");
+    super({ reason, message: reason ? `Flow skipped: ${reason}` : "Flow skipped" });
     this.name = "FlowSkippedError";
-    this.reason = reason;
   }
 }
 

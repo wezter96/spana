@@ -46,10 +46,7 @@ async function sampleDestructuredFn({
   project: string;
   task?: string;
 }) {
-  void app;
-  void p;
-  void task;
-  void rest;
+  return { app, p, task, rest };
 }
 
 describe("Composable lazy fixtures & named setups", () => {
@@ -131,7 +128,7 @@ describe("Composable lazy fixtures & named setups", () => {
     });
 
     const def = cyclicFlow("cycle", async ({ a }) => {
-      void a;
+      expect(a).toBeDefined();
     });
 
     expect(await rejectionOf(def.fn(makeFakeContext([])))).toContain("Circular fixture dependency");

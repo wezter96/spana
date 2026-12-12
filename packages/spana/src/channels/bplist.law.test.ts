@@ -105,7 +105,7 @@ function encode(
       return out;
     }
     if (typeof v === "string") {
-      return [...v].every((c) => c.charCodeAt(0) < 0x80)
+      return Array.from(v).every((c) => c.charCodeAt(0) < 0x80)
         ? Buffer.concat([head(0x50, v.length), Buffer.from(v, "latin1")])
         : Buffer.concat([head(0x60, v.length), Buffer.from(v, "utf16le").swap16()]);
     }

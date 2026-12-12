@@ -78,11 +78,7 @@ export function createUiAutomator2Driver(
     if (driverOptions?.domChannel) channels.push(driverOptions.domChannel);
     if (cdpChannel) channels.push(cdpChannel);
     const domChannel: DomChannel | undefined =
-      channels.length === 0
-        ? undefined
-        : channels.length === 1
-          ? channels[0]
-          : createCompositeDomChannel(channels);
+      channels.length > 1 ? createCompositeDomChannel(channels) : channels[0];
 
     // Create session — must succeed before we can do anything
     yield* Effect.tryPromise({

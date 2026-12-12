@@ -114,7 +114,11 @@ export function formatIOSLaunchArguments(args?: Record<string, unknown>): string
   for (const [key, value] of Object.entries(args)) {
     if (value === undefined) continue;
     result.push(key.startsWith("-") ? key : `-${key}`);
-    result.push(String(value));
+    result.push(
+      typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+        ? String(value)
+        : JSON.stringify(value),
+    );
   }
   return result;
 }
@@ -153,9 +157,8 @@ export function wdaInlineElementToElement(raw: WdaInlineElement): Element {
   const accessibilityLabel = raw.label || undefined;
   const rawVal = raw["attribute/value"] ?? raw.value;
   const isTextField = elementType !== undefined && WDA_TEXT_FIELD_TYPES.has(elementType);
-  const value = isTextField && rawVal ? String(rawVal) : undefined;
-  const text =
-    (rawVal ? String(rawVal) : undefined) ?? (!isTextField ? accessibilityLabel : undefined);
+  const value = isTextField && rawVal ? rawVal : undefined;
+  const text = (rawVal || undefined) ?? (!isTextField ? accessibilityLabel : undefined);
   const rect = raw.rect ?? { x: 0, y: 0, width: 0, height: 0 };
   const bounds = {
     x: Math.round(rect.x),
@@ -172,7 +175,7 @@ export function wdaInlineElementToElement(raw: WdaInlineElement): Element {
     ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
     ...(elementType !== undefined ? { elementType } : {}),
     bounds,
-    ...(raw.enabled !== undefined ? { enabled: Boolean(raw.enabled) } : {}),
+    ...(raw.enabled !== undefined ? { enabled: raw.enabled } : {}),
     visible: raw.visible !== false,
     ...(clickable !== undefined ? { clickable } : {}),
   };

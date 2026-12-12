@@ -167,8 +167,8 @@ export class BrowserStackProvider implements CloudProvider {
     meta["sessionId"] = sessionId;
     if (caps["bstack:options"]) {
       const opts = caps["bstack:options"] as Record<string, unknown>;
-      if (opts.buildName) meta["buildName"] = String(opts.buildName);
-      if (opts.projectName) meta["projectName"] = String(opts.projectName);
+      if (typeof opts.buildName === "string") meta["buildName"] = opts.buildName;
+      if (typeof opts.projectName === "string") meta["projectName"] = opts.projectName;
     }
   }
 

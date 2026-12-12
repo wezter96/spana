@@ -62,12 +62,11 @@ export function FailureDetails({ result }: FailureDetailsProps) {
     );
   }
 
-  const statusColor =
-    result.status === "passed"
-      ? "text-emerald-400"
-      : result.status === "failed"
-        ? "text-red-400"
-        : "text-zinc-500";
+  const statusColorByStatus: Record<string, string> = {
+    passed: "text-emerald-400",
+    failed: "text-red-400",
+  };
+  const statusColor = statusColorByStatus[result.status] ?? "text-zinc-500";
 
   return (
     <div className="flex flex-col h-full">

@@ -4,7 +4,7 @@ import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Option, Stream } from "effect";
@@ -133,25 +133,24 @@ function resolveDirectCdpScopeKey(scope?: string): string {
 
 function resolveChromiumExecutable(explicit?: string): string {
   if (explicit && existsSync(explicit)) return explicit;
-  const candidates =
-    process.platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        ]
-      : process.platform === "linux"
-        ? [
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-          ]
-        : [
-            "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-            "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-          ];
+  const candidatesByPlatform: Record<string, string[]> = {
+    darwin: [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ],
+    linux: [
+      "/usr/bin/google-chrome",
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+    ],
+  };
+  const candidates = candidatesByPlatform[process.platform] ?? [
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  ];
   for (const path of candidates) {
     if (existsSync(path)) return path;
   }
@@ -183,11 +182,12 @@ async function waitForDevToolsActivePort(
   getExitInfo: () => { exited: boolean; code: number | null; signal: NodeJS.Signals | null },
   getStderr: () => string,
   timeoutMs: number,
+  isCancelled: () => boolean = () => false,
 ): Promise<{ port: number; wsPath: string; browserWsUrl: string; httpEndpoint: string }> {
   const activePortFile = join(userDataDir, "DevToolsActivePort");
   const deadline = Date.now() + timeoutMs;
 
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !isCancelled()) {
     const exit = getExitInfo();
     if (exit.exited) {
       const tail = getStderr().trim();
@@ -226,7 +226,13 @@ async function waitForDevToolsActivePort(
         // file still being written or HTTP endpoint booting
       }
     }
+    if (isCancelled()) {
+      return new Promise(() => {});
+    }
     await new Promise((r) => setTimeout(r, 40));
+  }
+  if (isCancelled()) {
+    return new Promise(() => {});
   }
 
   const tail = getStderr().trim();
@@ -528,6 +534,7 @@ async function launchDirectCdpBrowserUnlocked(
   });
 
   let bound: { port: number; wsPath: string; browserWsUrl: string; httpEndpoint: string };
+  let activePortCancelled = false;
   try {
     bound = await Promise.race([
       stderrWsPromise,
@@ -537,6 +544,7 @@ async function launchDirectCdpBrowserUnlocked(
         () => exitState,
         () => stderrBuf,
         launchTimeoutMs,
+        () => activePortCancelled,
       ),
     ]);
   } catch (err) {
@@ -547,6 +555,8 @@ async function launchDirectCdpBrowserUnlocked(
     }
     rmSync(userDataDir, { recursive: true, force: true });
     throw err;
+  } finally {
+    activePortCancelled = true;
   }
 
   if (options.warmBrowser) {
@@ -1189,15 +1199,13 @@ export function makeLightweightCdpDriver(
 ): Effect.Effect<RawDriverService, DriverError> {
   return Effect.gen(function* () {
     const isBrowserWs = options.cdpUrl.includes("/devtools/browser/");
-    const useContexts = Boolean(
+    const useContexts =
       options.useBrowserContexts ||
       options.freshContextPerFlow ||
       options.contextIsolation !== undefined ||
-      isBrowserWs,
-    );
-    const effectiveFreshContextPerFlow = Boolean(
-      options.freshContextPerFlow ?? options.contextIsolation !== undefined,
-    );
+      isBrowserWs;
+    const effectiveFreshContextPerFlow =
+      options.freshContextPerFlow ?? options.contextIsolation !== undefined;
     const isWs = options.cdpUrl.startsWith("ws://") || options.cdpUrl.startsWith("wss://");
 
     const httpEndpoint = isWs
@@ -1235,16 +1243,13 @@ export function makeLightweightCdpDriver(
     const initialHeight = options.viewport?.height ?? 720;
     const initialDeviceScaleFactor =
       options.deviceScaleFactor ?? options.viewport?.deviceScaleFactor ?? 1;
-    const initialMobile = Boolean(
+    const initialMobile =
       options.isMobile ??
       options.mobile ??
       options.viewport?.isMobile ??
       options.viewport?.mobile ??
-      false,
-    );
-    const initialHasTouch = Boolean(
-      options.hasTouch ?? options.viewport?.hasTouch ?? initialMobile,
-    );
+      false;
+    const initialHasTouch = options.hasTouch ?? options.viewport?.hasTouch ?? initialMobile;
     let width = initialWidth;
     let height = initialHeight;
     let currentDeviceScaleFactor = initialDeviceScaleFactor;
@@ -1496,17 +1501,28 @@ export function makeLightweightCdpDriver(
       }
     });
 
-    const loadStorageStateFile = async (
-      path?: string,
-    ): Promise<{
+    type ParsedStorageState = {
       cookies?: Array<Record<string, unknown>>;
       origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
-    } | null> => {
+    };
+    const storageStateCache = new Map<
+      string,
+      { mtimeMs: number; size: number; value: ParsedStorageState }
+    >();
+    const loadStorageStateFile = async (path?: string): Promise<ParsedStorageState | null> => {
       if (!path) return null;
       try {
+        const info = await stat(path);
+        const cached = storageStateCache.get(path);
+        if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+          return cached.value;
+        }
         const raw = await readFile(path, "utf8");
-        return JSON.parse(raw);
+        const parsed: ParsedStorageState = JSON.parse(raw);
+        storageStateCache.set(path, { mtimeMs: info.mtimeMs, size: info.size, value: parsed });
+        return parsed;
       } catch {
+        storageStateCache.delete(path);
         return null;
       }
     };
@@ -1830,9 +1846,7 @@ export function makeLightweightCdpDriver(
         const urls = resourceBlockPatterns(options.blockResources);
         if (urls.length > 0) {
           setupTasks.push(
-            cdpChannel
-              .sendCommand("Network.setBlockedURLs", { urls }, sessionId)
-              .catch(() => {}),
+            cdpChannel.sendCommand("Network.setBlockedURLs", { urls }, sessionId).catch(() => {}),
           );
         }
       }
@@ -4373,40 +4387,81 @@ export function makeLightweightCdpDriver(
           try: async () => {
             const totalSteps = Math.max(4, Math.min(20, Math.round((duration || 300) / 20)));
             const stepDelayMs = duration > 0 ? Math.max(0, Math.floor(duration / totalSteps)) : 0;
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseMoved",
-              x: startX,
-              y: startY,
-            });
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x: startX,
-              y: startY,
-              button: "left",
-              buttons: 1,
-              clickCount: 1,
-            });
-            for (let i = 1; i <= totalSteps; i++) {
-              const t = i / totalSteps;
-              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x: startX + (endX - startX) * t,
-                y: startY + (endY - startY) * t,
-                button: "left",
-                buttons: 1,
-              });
-              if (stepDelayMs > 0) {
+            if (stepDelayMs <= 0) {
+              const events: Array<Promise<unknown>> = [
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mouseMoved",
+                  x: startX,
+                  y: startY,
+                }),
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mousePressed",
+                  x: startX,
+                  y: startY,
+                  button: "left",
+                  buttons: 1,
+                  clickCount: 1,
+                }),
+              ];
+              for (let i = 1; i <= totalSteps; i++) {
+                const t = i / totalSteps;
+                events.push(
+                  cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                    type: "mouseMoved",
+                    x: startX + (endX - startX) * t,
+                    y: startY + (endY - startY) * t,
+                    button: "left",
+                    buttons: 1,
+                  }),
+                );
+              }
+              events.push(
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mouseReleased",
+                  x: endX,
+                  y: endY,
+                  button: "left",
+                  buttons: 0,
+                  clickCount: 1,
+                }),
+              );
+              await Promise.all(events);
+            } else {
+              await Promise.all([
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mouseMoved",
+                  x: startX,
+                  y: startY,
+                }),
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mousePressed",
+                  x: startX,
+                  y: startY,
+                  button: "left",
+                  buttons: 1,
+                  clickCount: 1,
+                }),
+              ]);
+              for (let i = 1; i <= totalSteps; i++) {
+                const t = i / totalSteps;
+                await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mouseMoved",
+                  x: startX + (endX - startX) * t,
+                  y: startY + (endY - startY) * t,
+                  button: "left",
+                  buttons: 1,
+                });
                 await new Promise((r) => setTimeout(r, stepDelayMs));
               }
+              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseReleased",
+                x: endX,
+                y: endY,
+                button: "left",
+                buttons: 0,
+                clickCount: 1,
+              });
             }
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseReleased",
-              x: endX,
-              y: endY,
-              button: "left",
-              buttons: 0,
-              clickCount: 1,
-            });
           },
           catch: (e) => new DriverError({ message: `CDP swipe failed: ${e}` }),
         }),
@@ -4582,7 +4637,7 @@ export function makeLightweightCdpDriver(
             const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
             const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
             const button = resolvedOpts?.button ?? "left";
-            const mask = button === "left" ? 1 : button === "right" ? 2 : 4;
+            const mask = { left: 1, right: 2, middle: 4 }[button] ?? 4;
             pressedMouseButtons |= mask;
             lastMouseX = targetX;
             lastMouseY = targetY;
@@ -4625,7 +4680,7 @@ export function makeLightweightCdpDriver(
             const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
             const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
             const button = resolvedOpts?.button ?? "left";
-            const mask = button === "left" ? 1 : button === "right" ? 2 : 4;
+            const mask = { left: 1, right: 2, middle: 4 }[button] ?? 4;
             pressedMouseButtons &= ~mask;
             lastMouseX = targetX;
             lastMouseY = targetY;
@@ -4742,21 +4797,38 @@ export function makeLightweightCdpDriver(
                   : pressedMouseButtons & 4
                     ? "middle"
                     : "none";
-            for (let i = 1; i <= steps; i++) {
-              const t = i / steps;
-              const cx = steps === 1 ? x : startX + (x - startX) * t;
-              const cy = steps === 1 ? y : startY + (y - startY) * t;
-              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x: cx,
-                y: cy,
-                ...(activeButton !== "none" ? { button: activeButton } : {}),
-                ...(pressedMouseButtons ? { buttons: pressedMouseButtons } : {}),
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              });
-              if (steps > 1 && pressedMouseButtons) {
-                await new Promise((r) => setTimeout(r, 8));
+            if (steps > 1 && !pressedMouseButtons) {
+              const moves: Array<Promise<unknown>> = [];
+              for (let i = 1; i <= steps; i++) {
+                const t = i / steps;
+                moves.push(
+                  cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                    type: "mouseMoved",
+                    x: startX + (x - startX) * t,
+                    y: startY + (y - startY) * t,
+                    modifiers: heldModifiers,
+                    pointerType: "mouse",
+                  }),
+                );
+              }
+              await Promise.all(moves);
+            } else {
+              for (let i = 1; i <= steps; i++) {
+                const t = i / steps;
+                const cx = steps === 1 ? x : startX + (x - startX) * t;
+                const cy = steps === 1 ? y : startY + (y - startY) * t;
+                await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                  type: "mouseMoved",
+                  x: cx,
+                  y: cy,
+                  ...(activeButton !== "none" ? { button: activeButton } : {}),
+                  ...(pressedMouseButtons ? { buttons: pressedMouseButtons } : {}),
+                  modifiers: heldModifiers,
+                  pointerType: "mouse",
+                });
+                if (steps > 1 && pressedMouseButtons) {
+                  await new Promise((r) => setTimeout(r, 8));
+                }
               }
             }
             lastMouseX = x;
@@ -5591,9 +5663,9 @@ export function makeLightweightCdpDriver(
                 }
                 const responseSid = sid ?? activeSlot?.sessionId ?? null;
                 const info: BrowserResponseInfo = {
-                  url: String(resp.url ?? ""),
+                  url: typeof resp.url === "string" ? resp.url : "",
                   status: Number(resp.status ?? 0),
-                  statusText: String(resp.statusText ?? ""),
+                  statusText: typeof resp.statusText === "string" ? resp.statusText : "",
                   headers,
                   method: explicitMethod ?? requestMethods.get(`${sid ?? ""}:${requestId}`),
                   body: async () => {
@@ -5679,9 +5751,13 @@ export function makeLightweightCdpDriver(
           const sessions = activeSlot
             ? activeSlot.tabs.map((t) => t.sessionId)
             : [null as string | null];
-          yield* Effect.forEach(sessions, (sid) => Effect.promise(() => ensureNetworkEnabled(sid)), {
-            discard: true,
-          });
+          yield* Effect.forEach(
+            sessions,
+            (sid) => Effect.promise(() => ensureNetworkEnabled(sid)),
+            {
+              discard: true,
+            },
+          );
           const request = yield* fromListener<BrowserRequestInfo>((emit) => {
             const listener = (req: BrowserRequestInfo) => emit(req);
             requestListeners.add(listener);
@@ -5735,13 +5811,15 @@ export function makeLightweightCdpDriver(
           return {
             driver: childDriver,
             close: async () => {
-              await Effect.runPromiseWith(runtimeContext)(childDriver.killApp("isolated-context")).catch(
-                () => {},
-              );
+              await Effect.runPromiseWith(runtimeContext)(
+                childDriver.killApp("isolated-context"),
+              ).catch(() => {});
             },
           };
         }).pipe(
-          Effect.mapError((e) => new DriverError({ message: `CDP createIsolatedContext failed: ${e}` })),
+          Effect.mapError(
+            (e) => new DriverError({ message: `CDP createIsolatedContext failed: ${e}` }),
+          ),
         ),
 
       saveAuthState: (path) =>

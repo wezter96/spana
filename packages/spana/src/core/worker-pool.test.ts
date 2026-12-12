@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import {
   DEFAULT_MAX_WORKERS_PER_PROCESS,
   partitionFlowsAcrossProcesses,
@@ -135,7 +135,10 @@ describe("worker-pool (hybrid multi-process × in-process)", () => {
       }),
       spawnFn: ((cmd: string, args: string[]) => {
         spawned.push({ cmd, args });
-        const ee = new EventEmitter() as ChildProcess;
+        const ee = Object.setPrototypeOf(
+          new EventEmitter(),
+          ChildProcess.prototype,
+        ) as ChildProcess;
         const isShard4 = args.includes("4/4");
         setImmediate(() => ee.emit("close", isShard4 ? 1 : 0));
         return ee;
@@ -167,7 +170,10 @@ describe("worker-pool (hybrid multi-process × in-process)", () => {
       }),
       spawnFn: ((_cmd: string, _args: string[], options: { cwd?: string }) => {
         cwds.push(options.cwd);
-        const ee = new EventEmitter() as ChildProcess;
+        const ee = Object.setPrototypeOf(
+          new EventEmitter(),
+          ChildProcess.prototype,
+        ) as ChildProcess;
         setImmediate(() => ee.emit("close", 0));
         return ee;
       }) as any,

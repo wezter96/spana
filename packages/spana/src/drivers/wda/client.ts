@@ -94,7 +94,8 @@ export class WDAClient {
 
     if (!res.ok) {
       const val = parsed.value as Record<string, unknown> | undefined;
-      const msg = val?.message ?? val?.error ?? text;
+      const rawMsg = val?.message ?? val?.error;
+      const msg = typeof rawMsg === "string" ? rawMsg : text;
       throw new Error(`WDA ${method} ${path} → ${res.status}: ${msg}`);
     }
 
@@ -159,7 +160,9 @@ export class WDAClient {
 
     if (!res.ok) {
       const val = parsed["value"] as Record<string, unknown> | undefined;
-      throw new Error(`WDA: failed to create session: ${val?.message ?? text}`);
+      throw new Error(
+        `WDA: failed to create session: ${typeof val?.message === "string" ? val.message : text}`,
+      );
     }
 
     // Session ID may be at root or nested under value
@@ -589,7 +592,8 @@ export class WDAClient {
           case "up":
             return { type: "pointerUp" as const, button: 0 };
           case "pause":
-            return { type: "pause" as const, duration: a.duration };
+          default:
+            return { type: "pause" as const, duration: "duration" in a ? a.duration : 0 };
         }
       }),
     }));
