@@ -78,5 +78,5 @@ export function waitForTruthy<A, R>(
     return polling.pipe(
       Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.fail(timedOut()) }),
     );
-  });
+  }).pipe(Effect.withSpan("Spana.waitForTruthy"));
 }

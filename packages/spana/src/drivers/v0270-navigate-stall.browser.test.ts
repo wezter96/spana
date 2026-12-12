@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import http from "node:http";
-import { Effect } from "effect";
 import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import { makeLightweightCdpDriver, type RawDriverService } from "../index.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
@@ -115,7 +115,7 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
         },
       },
     });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: `ws://127.0.0.1:${proxy.port}/devtools/browser`,
         useBrowserContexts: true,
@@ -125,22 +125,20 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
   });
 
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     await proxy?.stop(true);
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });
 
   test("openLink stops the load and navigates again instead of waiting for the timeout", async () => {
-    await Effect.runPromise(driver!.openLink(`${base}/first`));
+    await runEffectPromise(driver!.openLink(`${base}/first`));
     const started = performance.now();
-    await Effect.runPromise(driver!.openLink(`${base}/stall`));
+    await runEffectPromise(driver!.openLink(`${base}/stall`));
     const elapsed = performance.now() - started;
     bunExpect(dropped).toBe(1);
     bunExpect(hits.get("/stall")).toBe(1);
-    bunExpect(await Effect.runPromise(driver!.evaluate<string>("location.pathname"))).toBe(
-      "/stall",
-    );
+    bunExpect(await runEffectPromise(driver!.evaluate<string>("location.pathname"))).toBe("/stall");
     // Re-issued after the 3 s stall window, far inside the 15 s navigation timeout.
     bunExpect(elapsed).toBeLessThan(8_000);
   });
@@ -160,22 +158,20 @@ describe("0.27.0: a navigation that never starts, or is superseded, is re-issued
         throw new Error("Slow server failed to bind a TCP port");
       }
       const port = slowAddr.port;
-      await Effect.runPromise(driver!.openLink(`http://127.0.0.1:${port}/slow`));
+      await runEffectPromise(driver!.openLink(`http://127.0.0.1:${port}/slow`));
       bunExpect(hits.get("slow/slow")).toBe(1);
     } finally {
       slow.close();
     }
   });
   test("openLink navigates again when the page's own navigation supersedes it", async () => {
-    await Effect.runPromise(driver!.openLink(`${base}/first`));
+    await runEffectPromise(driver!.openLink(`${base}/first`));
     const started = performance.now();
-    await Effect.runPromise(driver!.openLink(`${base}/super`));
+    await runEffectPromise(driver!.openLink(`${base}/super`));
     const elapsed = performance.now() - started;
     bunExpect(superseded).toBe(1);
     bunExpect(hits.get("/super")).toBe(1);
-    bunExpect(await Effect.runPromise(driver!.evaluate<string>("location.pathname"))).toBe(
-      "/super",
-    );
+    bunExpect(await runEffectPromise(driver!.evaluate<string>("location.pathname"))).toBe("/super");
     // Re-issued once the superseding document is in (at most 2 s), not after the 15 s timeout.
     bunExpect(elapsed).toBeLessThan(4_500);
   });

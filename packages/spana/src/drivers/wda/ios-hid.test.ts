@@ -1,10 +1,10 @@
+import { runEffectPromise } from "../../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Effect } from "effect";
 import { rejectionOf } from "../../testing/rejection-of.js";
 import { createWDADriver } from "./driver.js";
 import { IosHidClient, resolveIosHidSourcePath } from "./ios-hid.js";
@@ -122,7 +122,7 @@ describe("IosHidClient", () => {
 
   test("WDA replaceFocusedText waits for focus after HID tap, clears active element, and sends keys", async () => {
     wdaCalls.length = 0;
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createWDADriver("127.0.0.1", wdaPort, "com.example.app", undefined, 100, {
         hidClient,
         inputEngine: "auto",
@@ -130,8 +130,8 @@ describe("IosHidClient", () => {
     );
 
     const before = wdaCalls.length;
-    await Effect.runPromise(driver.tapAtCoordinate(200, 300));
-    await Effect.runPromise(driver.replaceFocusedText!("219733"));
+    await runEffectPromise(driver.tapAtCoordinate(200, 300));
+    await runEffectPromise(driver.replaceFocusedText!("219733"));
 
     const afterCalls = wdaCalls.slice(before).map((c) => `${c.method} ${c.path}`);
     expect(afterCalls).toEqual([
@@ -167,7 +167,7 @@ describe("IosHidClient", () => {
 
   test("routes WDA driver touches through HID without hitting WDA tap/swipe endpoints, and falls back on HID failure", async () => {
     wdaCalls.length = 0;
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createWDADriver("127.0.0.1", wdaPort, "com.example.app", undefined, 100, {
         hidClient,
         inputEngine: "auto",
@@ -175,14 +175,14 @@ describe("IosHidClient", () => {
     );
 
     const beforeCalls = wdaCalls.length;
-    await Effect.runPromise(driver.tapAtCoordinate(150, 300));
-    await Effect.runPromise(driver.doubleTapAtCoordinate(150, 300));
-    await Effect.runPromise(driver.longPressAtCoordinate(150, 300, 400));
+    await runEffectPromise(driver.tapAtCoordinate(150, 300));
+    await runEffectPromise(driver.doubleTapAtCoordinate(150, 300));
+    await runEffectPromise(driver.longPressAtCoordinate(150, 300, 400));
     // No WDA tap/actions HTTP calls should have been made
     expect(wdaCalls.slice(beforeCalls)).toHaveLength(0);
 
     // Triggering a simulated HID fault in auto mode falls back cleanly to WDA /actions
-    await Effect.runPromise(driver.tapAtCoordinate(-999, 300));
+    await runEffectPromise(driver.tapAtCoordinate(-999, 300));
     const fallbackCall = wdaCalls.at(-1);
     expect(fallbackCall?.path).toBe("/session/hid-test-sess/actions");
   });

@@ -1,6 +1,16 @@
-import { Effect, Result } from "effect";
+import { runEffectPromise } from "../effect/runtime.js";
+import { Effect, Result, Schema } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
-import { DriverError, ElementNotFoundError } from "../errors.js";
+import {
+  AppCrashedError,
+  AppNotInstalledError,
+  ConfigError,
+  DeviceDisconnectedError,
+  DriverError,
+  ElementNotFoundError,
+  TextMismatchError,
+  WaitTimeoutError,
+} from "../errors.js";
 import { withDriverSpan } from "../drivers/driver-tracing.js";
 import type {
   RawDriverService,
@@ -848,6 +858,35 @@ function wrapRawPageWithStepRecording<PageType>(
 }
 
 /** Steps that change the app when they run: retrying one inside `toPass` can apply it twice. */
+const toSpanaStepError = (
+  error: unknown,
+):
+  | ElementNotFoundError
+  | TextMismatchError
+  | WaitTimeoutError
+  | DriverError
+  | DeviceDisconnectedError
+  | AppCrashedError
+  | AppNotInstalledError
+  | ConfigError => {
+  if (
+    Schema.is(ElementNotFoundError)(error) ||
+    Schema.is(TextMismatchError)(error) ||
+    Schema.is(WaitTimeoutError)(error) ||
+    Schema.is(DriverError)(error) ||
+    Schema.is(DeviceDisconnectedError)(error) ||
+    Schema.is(AppCrashedError)(error) ||
+    Schema.is(AppNotInstalledError)(error) ||
+    Schema.is(ConfigError)(error)
+  ) {
+    return error;
+  }
+  return new DriverError({
+    message: error instanceof Error ? error.message : String(error),
+    cause: error,
+  });
+};
+
 const TAP_LIKE_STEP = /^(tap|tapXY|doubleTap|longPress|longPressXY|mouse\.click)\b/;
 
 export function createPromiseApp<T extends string = string, R extends string = string>(
@@ -862,7 +901,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     options.platform ??
     (appId.startsWith("http://") || appId.startsWith("https://") ? "web" : undefined);
 
-  const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+  const run = <A, E>(effect: Effect.Effect<A, E>) => runEffectPromise(effect);
   const unsupportedWebFeature = (feature: string) =>
     Effect.fail(new DriverError({ message: `${feature}() is only supported on the web platform` }));
 
@@ -888,11 +927,17 @@ export function createPromiseApp<T extends string = string, R extends string = s
     const tapLike = TAP_LIKE_STEP.exec(command);
     if (tapLike) warnIfInRetryScope(tapLike[1]!);
     const traced = () =>
-      Effect.runPromise(
-        withDriverSpan(Effect.promise(action), {
-          service: "App",
-          method: command.split("(")[0] ?? command,
-        }),
+      runEffectPromise(
+        withDriverSpan(
+          Effect.tryPromise({
+            try: action,
+            catch: toSpanaStepError,
+          }),
+          {
+            service: "App",
+            method: command.split("(")[0] ?? command,
+          },
+        ),
       );
     return recorder ? recorder.runStep(command, traced, opts) : traced();
   };
@@ -925,7 +970,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
         .evaluate<string>(
           "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
         )
-        .pipe(Effect.orElseSucceed(() => "")),
+        .pipe(
+          Effect.tapError((error) => Effect.logDebug(`app.getUrl fallback: ${String(error)}`)),
+          Effect.orElseSucceed(() => ""),
+        ),
     );
   };
 

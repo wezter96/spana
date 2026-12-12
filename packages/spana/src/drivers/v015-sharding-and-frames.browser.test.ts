@@ -1,10 +1,10 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { CdpDomChannel } from "../channels/cdp-client.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
@@ -91,7 +91,7 @@ describe("v0.15 portable CI timings, cached inFrame isolated worlds & configurab
   });
 
   test("1. Same-site cross-origin inFrame() caches isolated world & __spanaRt, and invalidates cleanly on iframe navigation", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle.browserWsUrl,
         baseUrl: `http://host.app.localhost:${hostPort}`,
@@ -114,18 +114,18 @@ describe("v0.15 portable CI timings, cached inFrame isolated worlds & configurab
         defaults: { actionStableFrames: 0 },
       });
 
-      await Effect.runPromise(driver.launchApp(`http://host.app.localhost:${hostPort}/parent`));
-      await Effect.runPromise(
+      await runEffectPromise(driver.launchApp(`http://host.app.localhost:${hostPort}/parent`));
+      await runEffectPromise(
         coord.assertVisible(inFrame("Preview Canvas", { testID: "frame-heading" })),
       );
-      await Effect.runPromise(
+      await runEffectPromise(
         coord.assertText(inFrame("Preview Canvas", { testID: "frame-heading" }), "Frame A"),
       );
-      await Effect.runPromise(
+      await runEffectPromise(
         coord.fill(inFrame("Preview Canvas", { testID: "frame-input" }), "Hello"),
       );
-      await Effect.runPromise(coord.tap(inFrame("Preview Canvas", { testID: "frame-btn" })));
-      await Effect.runPromise(
+      await runEffectPromise(coord.tap(inFrame("Preview Canvas", { testID: "frame-btn" })));
+      await runEffectPromise(
         coord.assertText(inFrame("Preview Canvas", { testID: "frame-out" }), "Clicked:Hello"),
       );
 
@@ -133,14 +133,14 @@ describe("v0.15 portable CI timings, cached inFrame isolated worlds & configurab
       expect(createWorldCalls()).toBe(1);
 
       // Navigate inside the iframe -> world cache must invalidate and seamlessly recover
-      await Effect.runPromise(coord.tap(inFrame("Preview Canvas", { testID: "nav-b" })));
-      await Effect.runPromise(
+      await runEffectPromise(coord.tap(inFrame("Preview Canvas", { testID: "nav-b" })));
+      await runEffectPromise(
         coord.assertText(inFrame("Preview Canvas", { testID: "frame-heading" }), "Frame B"),
       );
       expect(createWorldCalls()).toBeGreaterThanOrEqual(2);
       sendSpy.mockRestore();
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 
@@ -242,7 +242,7 @@ export default flow("Flow Beta", async ({ app, expect }) => {
   });
 
   test("3. defaults.fillVerifyMs: 0 fills synchronously without the 12ms remount timer", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle.browserWsUrl,
         baseUrl: `http://127.0.0.1:${hostPort}`,
@@ -257,15 +257,15 @@ export default flow("Flow Beta", async ({ app, expect }) => {
         platform: "web",
         defaults: { actionStableFrames: 0, fillVerifyMs: 0 },
       });
-      await Effect.runPromise(driver.launchApp(`http://127.0.0.1:${hostPort}/fast-form`));
-      await Effect.runPromise(coord.fill({ testID: "f1" }, "alpha"));
-      await Effect.runPromise(coord.fill({ testID: "f2" }, "beta"));
-      await Effect.runPromise(coord.fill({ testID: "f3" }, "gamma"));
-      await Effect.runPromise(coord.assertValue({ testID: "f1" }, "alpha"));
-      await Effect.runPromise(coord.assertValue({ testID: "f2" }, "beta"));
-      await Effect.runPromise(coord.assertValue({ testID: "f3" }, "gamma"));
+      await runEffectPromise(driver.launchApp(`http://127.0.0.1:${hostPort}/fast-form`));
+      await runEffectPromise(coord.fill({ testID: "f1" }, "alpha"));
+      await runEffectPromise(coord.fill({ testID: "f2" }, "beta"));
+      await runEffectPromise(coord.fill({ testID: "f3" }, "gamma"));
+      await runEffectPromise(coord.assertValue({ testID: "f1" }, "alpha"));
+      await runEffectPromise(coord.assertValue({ testID: "f2" }, "beta"));
+      await runEffectPromise(coord.assertValue({ testID: "f3" }, "gamma"));
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 });

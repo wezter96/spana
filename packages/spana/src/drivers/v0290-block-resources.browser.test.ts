@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
-import { Effect } from "effect";
 import { makePlaywrightDriver } from "./playwright.js";
 import type { RawDriverService } from "./raw-driver.js";
 
@@ -38,7 +38,7 @@ beforeAll(async () => {
   const addr = server.address();
   if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
   base = `http://127.0.0.1:${addr.port}`;
-  driver = await Effect.runPromise(
+  driver = await runEffectPromise(
     makePlaywrightDriver({
       headless: true,
       baseUrl: base,
@@ -49,16 +49,16 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+  if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
   server?.close();
 }, 20_000);
 
 describe("0.29: blockResources on Playwright", () => {
   test("blocks images without turning off the HTTP cache for everything else", async () => {
-    await Effect.runPromise(driver.openLink(base));
-    await Effect.runPromise(driver.openLink(`${base}/?second`));
-    await Effect.runPromise(driver.openLink(`${base}/?third`));
-    expect(await Effect.runPromise(driver.evaluate<number>("window.__ready"))).toBe(1);
+    await runEffectPromise(driver.openLink(base));
+    await runEffectPromise(driver.openLink(`${base}/?second`));
+    await runEffectPromise(driver.openLink(`${base}/?third`));
+    expect(await runEffectPromise(driver.evaluate<number>("window.__ready"))).toBe(1);
     expect(hits.image).toBe(0);
     // Served from the HTTP cache after the first load (a route handler re-downloads it: 3).
     expect(hits.script).toBe(1);

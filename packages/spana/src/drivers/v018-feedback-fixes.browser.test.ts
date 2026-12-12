@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { Effect } from "effect";
@@ -157,7 +158,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
   });
 
   test("2.34 & 2.35: aria-hidden stays visible (Playwright semantics) while role selectors skip aria-hidden but not inert", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle!.browserWsUrl,
         baseUrl,
@@ -197,11 +198,11 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       // includeHidden: true opts back in for role selectors
       bunExpect(await app.count(byRole("button", { name: "Save", includeHidden: true }))).toBe(3);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
   test("1.22: failFastWhenIdle waits for in-flight fetch before failing, and fails fast on truly static idle pages", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle!.browserWsUrl,
         baseUrl,
@@ -240,12 +241,12 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       bunExpect(errMsg.length).toBeGreaterThan(0);
       bunExpect(elapsed).toBeLessThan(2_500);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
   test("1.28: execution.web.navigationTimeout allows slow SSR (> evaluateTimeout) and throws on timeout", async () => {
     // Low evaluateTimeout (500ms) but generous navigationTimeout (3000ms) — 900ms SSR must succeed!
-    const driverOk = await Effect.runPromise(
+    const driverOk = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle!.browserWsUrl,
         baseUrl,
@@ -264,11 +265,11 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       await app.openLink(`${baseUrl}/slow-ssr?delay=900`);
       bunExpect(await app.getText({ testID: "ssr-ready" })).toBe("SSR OK 900");
     } finally {
-      await Effect.runPromise(driverOk.killApp(""));
+      await runEffectPromise(driverOk.killApp(""));
     }
 
     // Tight navigationTimeout (250ms) against 1500ms SSR — must throw explicit timeout error!
-    const driverTimeout = await Effect.runPromise(
+    const driverTimeout = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle!.browserWsUrl,
         baseUrl,
@@ -279,17 +280,17 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     try {
       let errMsg = "";
       try {
-        await Effect.runPromise(driverTimeout.openLink(`${baseUrl}/slow-ssr?delay=1500`));
+        await runEffectPromise(driverTimeout.openLink(`${baseUrl}/slow-ssr?delay=1500`));
       } catch (e) {
         errMsg = e instanceof Error ? e.message : String(e);
       }
       bunExpect(errMsg.toLowerCase()).toContain("timed out");
     } finally {
-      await Effect.runPromise(driverTimeout.killApp(""));
+      await runEffectPromise(driverTimeout.killApp(""));
     }
   });
   test("3.28: waitForDownload routes downloads across fresh contexts and newContext()", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle!.browserWsUrl,
         baseUrl,
@@ -307,7 +308,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       const app = createPromiseApp(driver, baseUrl, coordCfg, undefined, { platform: "web" });
 
       // Flow 1 (first context)
-      await Effect.runPromise(driver.beginFlow!("dl-flow-1"));
+      await runEffectPromise(driver.beginFlow!("dl-flow-1"));
       await app.openLink(`${baseUrl}/download-page`);
       const dl1 = await app.waitForDownload(() => app.tap({ testID: "dl-link" }), {
         timeout: 8_000,
@@ -316,7 +317,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       bunExpect(await dl1.text()).toBe("hello-from-fresh-context");
 
       // Flow 2 (brand-new browserContextId via freshContextPerFlow + contextIsolation: "fresh")
-      await Effect.runPromise(driver.beginFlow!("dl-flow-2"));
+      await runEffectPromise(driver.beginFlow!("dl-flow-2"));
       await app.openLink(`${baseUrl}/download-page`);
       const dl2 = await app.waitForDownload(() => app.tap({ testID: "dl-link" }), {
         timeout: 8_000,
@@ -336,11 +337,11 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
         await ctx2.close();
       }
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
   test("3.29, 3.30, 2.33, 1.11(b): permissions mapping, fullPage screenshot, actionability diagnostics & tap guard", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle!.browserWsUrl,
         baseUrl,
@@ -410,7 +411,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
         ),
       ).toBe(1);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 });
@@ -527,7 +528,7 @@ describe("v0.18.0 unit checks (2.32, 3.29, 3.30)", () => {
 
     let errMsg = "";
     try {
-      await Effect.runPromise(
+      await runEffectPromise(
         waitForElement(mockDriver, { testID: "missing" }, parseWebHierarchy, {
           timeout: 150,
           pollInterval: 50,

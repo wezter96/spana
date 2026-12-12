@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { Effect } from "effect";
@@ -364,7 +365,7 @@ afterAll(async () => {
 
 describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () => {
   test("1.26, 2.14, 2.16, 1.24, 1.19, 2.27: hot-cache lifecycle, newContext isolation, WebAuthn, permissions/geo/multi-origin & closed context", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl,
@@ -379,7 +380,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       const { app, spanaExpect } = makeDriverHarness(driver);
 
       // Flow 1: open tabs + closeTab, spawn newContext + close it, use WebAuthn, add initScript/exposeFunction/permissions/geo/multi-origin storage
-      await Effect.runPromise(driver.beginFlow!("flow-1"));
+      await runEffectPromise(driver.beginFlow!("flow-1"));
       await app.openLink(`${baseUrl}/home`);
 
       // Test newTab + closeTab (1.26)
@@ -435,7 +436,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       );
 
       // Flow 2 (hot-cache): everything from Flow 1 must be wiped, activeSlot alive, WebAuthn clean & working!
-      await Effect.runPromise(driver.beginFlow!("flow-2"));
+      await runEffectPromise(driver.beginFlow!("flow-2"));
       await app.openLink(`${baseUrl}/home`);
       // 1.19: initScript and exposedFunction did NOT leak
       await spanaExpect({ testID: "init-val" }).toHaveText("none");
@@ -469,16 +470,16 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
             .catch(() => {});
         }
       }
-      await Effect.runPromise(driver.beginFlow!("flow-3-recovered"));
+      await runEffectPromise(driver.beginFlow!("flow-3-recovered"));
       await app.openLink(`${baseUrl}/home`);
       await spanaExpect({ testID: "heading" }).toHaveText("Welcome Home");
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 
   test("2.13, 2.28, 2.30, 2.24, 1.18, 1.22, 1.17, 1.16: waits, reload recovery, redirects, enabled polling, popover no-scroll, failFastWhenIdle, relative URL, back/forward", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -554,12 +555,12 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       });
       expect(flowRes.status).toBe("passed");
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 
   test("2.9, 2.10, 2.18, 2.21, 2.25, 2.26, 2.29, 2.31, 3.7, 3.21, 3.24, 3.26, 3.27: clock, ARIA roles, iframes, eval cancel, visibility, readyExpression, P3 quick wins", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl,
@@ -655,7 +656,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       // i.e. before the navigation itself has finished.
       await app.openLink(`${baseUrl}/home`);
       const order: string[] = [];
-      const evalRun = Effect.runPromise(
+      const evalRun = runEffectPromise(
         driver
           .evaluate("new Promise(() => { window.__hungEvalStarted = true; })")
           .pipe(Effect.result),
@@ -666,7 +667,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       await spanaExpect
         .poll(async () => await app.evaluate<boolean>("window.__hungEvalStarted === true"))
         .toBe(true);
-      const navRun = Effect.runPromise(driver.openLink(`${baseUrl}/second`)).then(() => {
+      const navRun = runEffectPromise(driver.openLink(`${baseUrl}/second`)).then(() => {
         order.push("navigation-done");
       });
       const [evalOutcome] = await Promise.all([evalRun, navRun]);
@@ -689,7 +690,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
 
       // 3.7, 3.21, 3.24, 3.26, 3.27: swipe drag, check verify, uploadFile mimeType, getAttribute null, toHaveText(RegExp)
       await app.openLink(`${baseUrl}/p3-widgets`);
-      await Effect.runPromise(driver.swipe(50, 50, 250, 80, 120));
+      await runEffectPromise(driver.swipe(50, 50, 250, 80, 120));
       const dragEvts = await app.evaluate<Array<[string, number, number]>>("window.__dragEvents");
       expect(dragEvts[0]?.[0]).toBe("down");
       expect(dragEvts.some((e) => e[0] === "move")).toBe(true);
@@ -724,7 +725,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       await spanaExpect({ testID: "regex-node" }).toHaveText(/^Order #\d+ Confirmed$/);
       await spanaExpect({ testID: "regex-node" }).not.toHaveText(/^Order #999/);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 

@@ -1,3 +1,4 @@
+import { runEffectPromise } from "./effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -288,7 +289,7 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
     baseUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl,
@@ -299,7 +300,7 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
   }, 30_000);
 
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     if (server) await new Promise<void>((r) => server.close(() => r()));
   });

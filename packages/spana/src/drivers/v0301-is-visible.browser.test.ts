@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
-import { Effect } from "effect";
 import { chromium, type Browser as PwBrowser, type Page } from "playwright-core";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import { byCss } from "../schemas/selector.js";
@@ -59,7 +59,7 @@ beforeAll(async () => {
   oracle = await chromium.connectOverCDP(browser.browserWsUrl);
   page = await (await oracle.newContext()).newPage();
   await page.goto(base);
-  driver = await Effect.runPromise(
+  driver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
@@ -78,7 +78,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await oracle?.close().catch(() => {});
-  if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+  if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
   await browser?.close().catch(() => {});
   server?.close();
 }, 20_000);

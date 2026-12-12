@@ -1,5 +1,5 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
 import { androidDeviceControls, iosSimulatorControls } from "./device-controls.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
@@ -13,11 +13,11 @@ test("Android device controls target the selected emulator and application", asy
     },
     () => "adb",
   );
-  await Effect.runPromise(android.setGeolocation({ latitude: -20.5, longitude: 45.7 }));
-  await Effect.runPromise(
+  await runEffectPromise(android.setGeolocation({ latitude: -20.5, longitude: 45.7 }));
+  await runEffectPromise(
     android.setPermission("com.example.app", "android.permission.CAMERA", "grant"),
   );
-  await Effect.runPromise(android.simulateBiometric({ type: "fingerprint", fingerId: 4 }));
+  await runEffectPromise(android.simulateBiometric({ type: "fingerprint", fingerId: 4 }));
   expect(calls).toEqual([
     ["adb", "-s", "emulator-5556", "emu", "geo", "fix", "45.7", "-20.5"],
     [
@@ -40,11 +40,11 @@ test("iOS device controls send simulator-scoped permissions, biometrics, locatio
     calls.push({ cmd, args, input });
     return "";
   });
-  await Effect.runPromise(ios.setGeolocation({ latitude: -2.5, longitude: 45.7 }));
-  await Effect.runPromise(ios.setPermission("com.example.app", "location", "deny"));
-  await Effect.runPromise(ios.setBiometricEnrollment(true));
-  await Effect.runPromise(ios.simulateBiometric({ type: "faceId", match: false }));
-  await Effect.runPromise(ios.sendPushNotification("com.example.app", { aps: { alert: "Test" } }));
+  await runEffectPromise(ios.setGeolocation({ latitude: -2.5, longitude: 45.7 }));
+  await runEffectPromise(ios.setPermission("com.example.app", "location", "deny"));
+  await runEffectPromise(ios.setBiometricEnrollment(true));
+  await runEffectPromise(ios.simulateBiometric({ type: "faceId", match: false }));
+  await runEffectPromise(ios.sendPushNotification("com.example.app", { aps: { alert: "Test" } }));
   expect(calls.map((call) => [call.cmd, ...call.args])).toEqual([
     ["xcrun", "simctl", "location", "device-id", "set", "-2.5000000,45.7000000"],
     ["xcrun", "simctl", "privacy", "device-id", "revoke", "location", "com.example.app"],
@@ -81,7 +81,7 @@ test("iOS device controls send simulator-scoped permissions, biometrics, locatio
   expect(JSON.parse(calls.at(-1)!.input!)).toEqual({ aps: { alert: "Test" } });
   expect(
     await rejectionOf(
-      Effect.runPromise(iosSimulatorControls().setGeolocation({ latitude: 0, longitude: 0 })),
+      runEffectPromise(iosSimulatorControls().setGeolocation({ latitude: 0, longitude: 0 })),
     ),
   ).toContain("not supported on physical iOS devices");
 });

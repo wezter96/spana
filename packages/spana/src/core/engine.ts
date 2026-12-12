@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import type { RawDriverService, LaunchOptions } from "../drivers/raw-driver.js";
 import { formatError } from "../errors.js";
 import { FlowSkippedError, isFlowSkippedError, type FlowDefinition } from "../api/flow.js";
@@ -319,7 +320,7 @@ export async function executeFlow(
     sessionManager,
     async (opts) => {
       const { makePlaywrightDriver } = await import("../drivers/playwright.js");
-      const pwDriver = await Effect.runPromise(
+      const pwDriver = await runEffectPromise(
         makePlaywrightDriver({
           browser: opts.browser,
           headless: opts.headless ?? true,
@@ -343,7 +344,7 @@ export async function executeFlow(
     if (!collectingCoverage || !driver.stopJSCoverage) return;
     collectingCoverage = false;
     try {
-      const entries = await Effect.runPromise(driver.stopJSCoverage());
+      const entries = await runEffectPromise(driver.stopJSCoverage());
       const dir = flowArtifactDir(artifactConfig, flow.name, platform);
       const path = join(dir, "js-coverage.json");
       writeFileSync(path, JSON.stringify(entries), "utf8");
@@ -394,7 +395,7 @@ export async function executeFlow(
 
     let viewport: { width: number; height: number } | undefined;
     try {
-      const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo));
+      const info = await runEffectPromise(Effect.orDie(driver.getDeviceInfo));
       if (info.screenWidth > 0 && info.screenHeight > 0) {
         viewport = { width: info.screenWidth, height: info.screenHeight };
       }
@@ -467,16 +468,16 @@ export async function executeFlow(
       const outDir = flowArtifactDir(artifactConfig, flow.name, platform);
       const [consoleLogs, jsErrors, har, domSnapshot] = await Promise.all([
         driver.getConsoleLogs
-          ? Effect.runPromise(Effect.orDie(driver.getConsoleLogs())).catch(() => [])
+          ? runEffectPromise(Effect.orDie(driver.getConsoleLogs())).catch(() => [])
           : Promise.resolve([]),
         driver.getJSErrors
-          ? Effect.runPromise(Effect.orDie(driver.getJSErrors())).catch(() => [])
+          ? runEffectPromise(Effect.orDie(driver.getJSErrors())).catch(() => [])
           : Promise.resolve([]),
         driver.getHAR
-          ? Effect.runPromise(Effect.orDie(driver.getHAR())).catch(() => undefined)
+          ? runEffectPromise(Effect.orDie(driver.getHAR())).catch(() => undefined)
           : Promise.resolve(undefined),
         driver.dumpHierarchy
-          ? Effect.runPromise(Effect.orDie(driver.dumpHierarchy)).catch(() => undefined)
+          ? runEffectPromise(Effect.orDie(driver.dumpHierarchy)).catch(() => undefined)
           : Promise.resolve(undefined),
       ]);
       const richTrace = buildRichFlowTrace({
@@ -533,7 +534,7 @@ export async function executeFlow(
 
   if (driver.beginFlow) {
     try {
-      await Effect.runPromise(driver.beginFlow(flow.name));
+      await runEffectPromise(driver.beginFlow(flow.name));
     } catch (error) {
       return buildFailureResult(error);
     }
@@ -553,7 +554,7 @@ export async function executeFlow(
       const baseWidth = vp?.width ?? mergedCoordinatorConfig.screenWidth ?? 1280;
       const baseHeight = vp?.height ?? mergedCoordinatorConfig.screenHeight ?? 720;
       overrideOps.push(
-        Effect.runPromise(
+        runEffectPromise(
           driver.setViewport({
             width: baseWidth,
             height: baseHeight,
@@ -567,7 +568,7 @@ export async function executeFlow(
     }
     if ((flow.config.locale || flow.config.userAgent) && driver.setEmulation) {
       overrideOps.push(
-        Effect.runPromise(
+        runEffectPromise(
           driver.setEmulation({
             ...(flow.config.locale ? { locale: flow.config.locale } : {}),
             ...(flow.config.userAgent ? { userAgent: flow.config.userAgent } : {}),
@@ -593,7 +594,7 @@ export async function executeFlow(
       );
     }
     try {
-      await Effect.runPromise(driver.startJSCoverage());
+      await runEffectPromise(driver.startJSCoverage());
       collectingCoverage = true;
     } catch (error) {
       return buildFailureResult(error);
@@ -609,7 +610,7 @@ export async function executeFlow(
           exportMp4: artifactConfig.video !== "off",
         });
       } else if (artifactConfig.video !== "off" && (platform === "android" || platform === "ios")) {
-        const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo)).catch(
+        const info = await runEffectPromise(Effect.orDie(driver.getDeviceInfo)).catch(
           () => undefined,
         );
         if (info?.deviceId) {

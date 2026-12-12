@@ -9,8 +9,10 @@ import { Effect, Queue, Stream } from "effect";
 export function fromListener<A>(
   subscribe: (emit: (value: A) => void) => () => void,
 ): Stream.Stream<A> {
-  return Stream.callback<A>((queue) => {
-    const unsubscribe = subscribe((value) => Queue.offerUnsafe(queue, value));
-    return Effect.acquireRelease(Effect.succeed(unsubscribe), (off) => Effect.sync(() => off()));
-  });
+  return Stream.callback<A>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => subscribe((value) => Queue.offerUnsafe(queue, value))),
+      (off) => Effect.sync(() => off()),
+    ),
+  );
 }

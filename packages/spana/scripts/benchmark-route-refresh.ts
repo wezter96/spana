@@ -1,3 +1,5 @@
+import { DriverError } from "../src/errors.js";
+import { runEffectPromise } from "../src/effect/runtime.js";
 // Focused route-refresh microbenchmark, NOT whole-E2E performance. Competitors are not imported.
 import { writeFileSync } from "node:fs";
 import { cpus } from "node:os";
@@ -46,7 +48,7 @@ const factories: Record<string, Factory> = {
 async function sample(factory: Factory) {
   let driver: RawDriverService | undefined;
   try {
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       factory({
         cdpUrl: browser.browserWsUrl,
         baseUrl: server.url.toString(),
@@ -54,20 +56,20 @@ async function sample(factory: Factory) {
         useBrowserContexts: true,
       }),
     );
-    await Effect.runPromise(driver.launchApp(server.url.toString()));
-    await Effect.runPromise(
+    await runEffectPromise(driver.launchApp(server.url.toString()));
+    await runEffectPromise(
       driver.route!("**/api/keep*", (route) => route.fulfill({ json: { value: 2 } })),
     );
-    await Effect.runPromise(driver.route!(/unused-broad-route/, async () => {}));
-    await Effect.runPromise(driver.unroute!(/unused-broad-route/));
+    await runEffectPromise(driver.route!(/unused-broad-route/, async () => {}));
+    await runEffectPromise(driver.unroute!(/unused-broad-route/));
     // Warm networking outside the sample; every timed request remains no-store.
-    await Effect.runPromise(driver.evaluate("fetch('/asset?warm').then(r=>r.json())"));
+    await runEffectPromise(driver.evaluate("fetch('/asset?warm').then(r=>r.json())"));
     let pauses = 0;
     const unsubscribe = driver.getCdpSession!().on("Fetch.requestPaused", () => {
       pauses += 1;
     });
     const start = performance.now();
-    const value = await Effect.runPromise(
+    const value = await runEffectPromise(
       driver.evaluate<number>(`(async () => {
       let sum = 0;
       for (let i = 0; i < ${requests}; i++) {
@@ -83,26 +85,32 @@ async function sample(factory: Factory) {
       throw new Error(`Semantic mismatch: ${value}`);
     return { ms, pauses, value };
   } finally {
-    if (driver) await Effect.runPromise(driver.killApp(""));
+    if (driver) await runEffectPromise(driver.killApp(""));
   }
 }
 try {
-  const versionDriver = await Effect.runPromise(
+  const versionDriver = await runEffectPromise(
     createLightweightCdpDriver({ cdpUrl: browser.browserWsUrl }),
   );
   const version = await versionDriver.getCdpSession!().send("Browser.getVersion");
-  await Effect.runPromise(versionDriver.killApp(""));
+  await runEffectPromise(versionDriver.killApp(""));
   // Dependency is intentional: run one browser workload at a time; rotate order between rounds.
-  await Effect.runPromise(
+  await runEffectPromise(
     Effect.forEach(
       Array.from({ length: rounds }, (_, i) => i),
       (round) =>
         Effect.forEach(
           round % 2 ? ["after", "before"] : ["before", "after"],
           (name) =>
-            Effect.promise(async () => {
-              samples[name]!.push(await sample(factories[name]!));
-            }),
+            Effect.tryPromise({
+              try: async () => {
+                samples[name]!.push(await sample(factories[name]!));
+              },
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie),
           { concurrency: 1 },
         ),
       { concurrency: 1 },

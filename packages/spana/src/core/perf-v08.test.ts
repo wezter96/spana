@@ -1,10 +1,10 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { Effect } from "effect";
 import {
   buildDomWaitForSelectorScript,
   buildInjectedCallScript,
@@ -244,7 +244,7 @@ describe("Performance optimizations: 0-rAF static click, window.__spanaRt, hot-c
       </body></html>`;
       const { server, port } = await startStaticServer(appHtml);
       const browser = await launchDirectCdpBrowser({ headless: true });
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         makeLightweightCdpDriver({
           cdpUrl: browser.browserWsUrl,
           baseUrl: `http://127.0.0.1:${port}`,

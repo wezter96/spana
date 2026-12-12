@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
 import { allocateFreePort } from "../core/port-allocator.js";
 import {
   launchDirectCdpBrowser,
@@ -123,7 +123,7 @@ describe("Spana v0.13.0 Direct CDP parity & isolation regressions", () => {
   });
 
   it("resets locale, viewport, routes, network, storage and extra tabs cleanly in hot-cache mode", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: `http://127.0.0.1:${port}`,
@@ -142,7 +142,7 @@ describe("Spana v0.13.0 Direct CDP parity & isolation regressions", () => {
       const app = createPromiseApp(driver, baseUrl, coordConfig, undefined, { platform: "web" });
 
       // Flow 1: mutate locale, viewport, route, extra tab, and localStorage
-      await Effect.runPromise(driver.beginFlow!("flow-1"));
+      await runEffectPromise(driver.beginFlow!("flow-1"));
       await app.setEmulation({ locale: "sv-SE" });
       await app.setViewport({ width: 390, height: 844 });
       await app.route("**/blocked-path", (r) => r.fulfill({ status: 200, body: "mocked" }));
@@ -159,7 +159,7 @@ describe("Spana v0.13.0 Direct CDP parity & isolation regressions", () => {
       expect(tab2).toBeTruthy();
 
       // Flow 2: beginFlow() in hot-cache must reset EVERYTHING
-      await Effect.runPromise(driver.beginFlow!("flow-2"));
+      await runEffectPromise(driver.beginFlow!("flow-2"));
       await app.openLink(`http://127.0.0.1:${port}/echo-lang`);
       const al2 = await app.evaluate<string>(`document.getElementById("al")?.textContent ?? ""`);
       expect(al2).not.toContain("sv-SE");
@@ -170,12 +170,12 @@ describe("Spana v0.13.0 Direct CDP parity & isolation regressions", () => {
       const leaked = await app.evaluate<string | null>(`localStorage.getItem("leak-test")`);
       expect(leaked).toBeNull();
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 
   it("handles byLabel, byRole('list'), async selectOption, HTML5 dragTo, 303 waitForResponse, same-site cross-origin frame, and cached axe", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: `http://127.0.0.1:${port}`,
@@ -235,7 +235,7 @@ describe("Spana v0.13.0 Direct CDP parity & isolation regressions", () => {
         "clicked",
       );
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 });

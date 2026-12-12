@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
@@ -93,7 +93,7 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${addr.port}`;
 
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
-  driver = await Effect.runPromise(
+  driver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       baseUrl,
@@ -104,7 +104,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (driver) {
-    await Effect.runPromise(driver.killApp("test")).catch(() => {});
+    await runEffectPromise(driver.killApp("test")).catch(() => {});
   }
   if (browser) {
     await browser.close().catch(() => {});

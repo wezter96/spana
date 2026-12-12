@@ -1,8 +1,8 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
 import { isRecord } from "../core/type-guards.js";
 import { mkdirSync, rmSync } from "node:fs";
-import { Effect } from "effect";
 import {
   buildDirectChromiumLaunchArgs,
   launchDirectCdpBrowser,
@@ -205,7 +205,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
   });
 
   test("covers hover media, focus, pointerdown, fieldset/pressed, split text, scaled/dynamic/sandbox iframes, routes, fresh-mode Collie #12, keys, and instant isVisible", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: handle.browserWsUrl,
         baseUrl: primaryUrl,
@@ -223,7 +223,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
     const exp = createPromiseExpect(driver, coordCfg);
 
     try {
-      if (driver.beginFlow) await Effect.runPromise(driver.beginFlow("v017-flow-1"));
+      if (driver.beginFlow) await runEffectPromise(driver.beginFlow("v017-flow-1"));
       await app.openLink(primaryUrl);
 
       // Focus + hover media
@@ -315,7 +315,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       await app.closeTab();
 
       // Flow 2 in fresh mode: MUST NOT hang 10s on Page.navigate!
-      if (driver.beginFlow) await Effect.runPromise(driver.beginFlow("v017-flow-2"));
+      if (driver.beginFlow) await runEffectPromise(driver.beginFlow("v017-flow-2"));
       await app.openLink(primaryUrl);
       await exp({ testID: "ua" }).toHaveText(/Mozilla/);
 
@@ -330,7 +330,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
         await iso.close();
       }
     } finally {
-      await Effect.runPromise(driver.killApp("test")).catch(() => {});
+      await runEffectPromise(driver.killApp("test")).catch(() => {});
     }
   });
 

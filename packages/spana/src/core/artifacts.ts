@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -121,7 +122,7 @@ export async function captureArtifacts(
 
   if (config.screenshot) {
     try {
-      const screenshot = await Effect.runPromise(Effect.orDie(driver.takeScreenshot));
+      const screenshot = await runEffectPromise(Effect.orDie(driver.takeScreenshot));
       const path = join(dir, "screenshot.png");
       writeFileSync(path, screenshot);
       attachments.push(createAttachment(`${status}-screenshot`, "image/png", path));
@@ -132,7 +133,7 @@ export async function captureArtifacts(
 
   if (config.uiHierarchy) {
     try {
-      const hierarchy = await Effect.runPromise(Effect.orDie(driver.dumpHierarchy));
+      const hierarchy = await runEffectPromise(Effect.orDie(driver.dumpHierarchy));
       const path = join(dir, "hierarchy.json");
       writeFileSync(path, hierarchy, "utf-8");
       attachments.push(createAttachment(`${status}-hierarchy`, "application/json", path));
@@ -141,7 +142,7 @@ export async function captureArtifacts(
     }
     if (status === "failed" && (platform === "web" || driver.domChannel?.isConnected())) {
       try {
-        const html = await Effect.runPromise(
+        const html = await runEffectPromise(
           Effect.orDie(
             driver.evaluate<string>(
               "typeof document !== 'undefined' && document.documentElement ? document.documentElement.outerHTML : ''",
@@ -161,7 +162,7 @@ export async function captureArtifacts(
 
   if (config.consoleLogs && driver.getConsoleLogs) {
     try {
-      const consoleLogs = await Effect.runPromise(Effect.orDie(driver.getConsoleLogs()));
+      const consoleLogs = await runEffectPromise(Effect.orDie(driver.getConsoleLogs()));
       if (consoleLogs.length > 0) {
         attachments.push(
           writeJsonAttachment(dir, "console-logs.json", `${status}-console-logs`, consoleLogs),
@@ -174,7 +175,7 @@ export async function captureArtifacts(
 
   if (config.jsErrors && driver.getJSErrors) {
     try {
-      const jsErrors = await Effect.runPromise(Effect.orDie(driver.getJSErrors()));
+      const jsErrors = await runEffectPromise(Effect.orDie(driver.getJSErrors()));
       if (jsErrors.length > 0) {
         attachments.push(
           writeJsonAttachment(dir, "js-errors.json", `${status}-js-errors`, jsErrors),
@@ -187,7 +188,7 @@ export async function captureArtifacts(
 
   if (config.har && driver.getHAR) {
     try {
-      const har = await Effect.runPromise(Effect.orDie(driver.getHAR()));
+      const har = await runEffectPromise(Effect.orDie(driver.getHAR()));
       if (har.log.entries.length > 0) {
         attachments.push(writeJsonAttachment(dir, "network.har", `${status}-network-har`, har));
       }
@@ -198,7 +199,7 @@ export async function captureArtifacts(
 
   if (status === "failed" && driver.getDriverLogs) {
     try {
-      const driverLogs = await Effect.runPromise(Effect.orDie(driver.getDriverLogs()));
+      const driverLogs = await runEffectPromise(Effect.orDie(driver.getDriverLogs()));
       if (driverLogs.length > 0) {
         attachments.push(
           writeTextAttachment(
@@ -217,7 +218,7 @@ export async function captureArtifacts(
   if (status === "failed" && config.nativeLogs) {
     if (platform === "android") {
       try {
-        const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo)).catch(() => null);
+        const info = await runEffectPromise(Effect.orDie(driver.getDeviceInfo)).catch(() => null);
         const logcat = await captureAndroidLogcat(info?.deviceId);
         if (logcat) {
           attachments.push(
@@ -260,7 +261,7 @@ export async function captureStepScreenshot(
     mkdirSync(dir, { recursive: true });
     const fileName = `${String(stepIndex).padStart(3, "0")}-${safeName(stepName)}.png`;
     const path = join(dir, fileName);
-    const bytes = screenshot ?? (await Effect.runPromise(Effect.orDie(driver.takeScreenshot)));
+    const bytes = screenshot ?? (await runEffectPromise(Effect.orDie(driver.takeScreenshot)));
     writeFileSync(path, bytes);
     return createAttachment(stepName, "image/png", path);
   } catch {

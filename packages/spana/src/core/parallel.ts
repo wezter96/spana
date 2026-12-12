@@ -1,3 +1,5 @@
+import { DriverError } from "../errors.js";
+import { runEffectPromise } from "../effect/runtime.js";
 import type { FlowDefinition } from "../api/flow.js";
 import { Cause, Duration, Effect } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -192,18 +194,24 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           const flowRetries = flow.config.retries ?? retries;
           notifySafely("onFlowStart", () => onFlowStart?.(flow.name, worker.name));
 
-          let result = yield* Effect.promise(() =>
-            executeFlowSafely(flow, worker.driver, workerEngineConfig),
-          );
+          let result = yield* Effect.tryPromise({
+            try: () => executeFlowSafely(flow, worker.driver, workerEngineConfig),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
           let attempts = 1;
           while (result.status === "failed" && attempts <= flowRetries) {
             if (retryDelay > 0) {
               yield* Effect.sleep(Duration.millis(retryDelay));
             }
 
-            result = yield* Effect.promise(() =>
-              executeFlowSafely(flow, worker.driver, workerEngineConfig),
-            );
+            result = yield* Effect.tryPromise({
+              try: () => executeFlowSafely(flow, worker.driver, workerEngineConfig),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
             attempts++;
           }
 
@@ -238,32 +246,43 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
             !workerHooks.started &&
             unit.some((f) => !getFlowSkip(f, workerEngineConfig.platform))
           ) {
-            yield* Effect.promise(() => workerHooks.start());
+            yield* Effect.tryPromise({
+              try: () => workerHooks.start(),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
           }
           let serialFailed = false;
-          for (const flow of unit) {
-            if (serialFailed) {
-              const skipped: TestResult = {
-                name: flow.name,
-                platform: workerEngineConfig.platform,
-                status: "skipped",
-                skipReason: "Skipped because an earlier flow in this serial suite failed",
-                durationMs: 0,
-                ...(flow.config.tags ? { tags: flow.config.tags } : {}),
-                ...(flow.config.annotations ? { annotations: flow.config.annotations } : {}),
-              };
-              complete(skipped, worker.name);
-              continue;
-            }
-            if (bailed()) {
-              complete(bailSkip(flow, workerEngineConfig.platform), worker.name);
-              continue;
-            }
-            const res = yield* runOne(flow);
-            if (res.status === "failed" && unit.length > 1) {
-              serialFailed = true;
-            }
-          }
+          yield* Effect.forEach(
+            unit,
+            (flow) =>
+              Effect.gen(function* () {
+                if (serialFailed) {
+                  const skipped: TestResult = {
+                    name: flow.name,
+                    platform: workerEngineConfig.platform,
+                    status: "skipped",
+                    skipReason: "Skipped because an earlier flow in this serial suite failed",
+                    durationMs: 0,
+                    ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+                    ...(flow.config.annotations ? { annotations: flow.config.annotations } : {}),
+                  };
+                  complete(skipped, worker.name);
+                  return;
+                }
+                if (bailed()) {
+                  complete(bailSkip(flow, workerEngineConfig.platform), worker.name);
+                  return;
+                }
+                const res = yield* runOne(flow);
+                if (res.status === "failed" && unit.length > 1) {
+                  serialFailed = true;
+                }
+              }),
+            { concurrency: 1, discard: true },
+          );
         });
 
       // A remote unit this worker holds (its locks are given back with the next claim).
@@ -276,7 +295,13 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           if (claimNextWorkUnit) {
             const finished = held;
             held = undefined;
-            const claimedUnit = yield* Effect.promise(() => claimNextWorkUnit(finished));
+            const claimedUnit = yield* Effect.tryPromise({
+              try: () => claimNextWorkUnit(finished),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
             if (!claimedUnit || claimedUnit.length === 0) break;
             held = claimedUnit;
             yield* runWorkUnit(claimedUnit);
@@ -284,17 +309,30 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           }
 
           if (claimNextFlow) {
-            const claimed = yield* Effect.promise(() => claimNextFlow());
+            const claimed = yield* Effect.tryPromise({
+              try: () => claimNextFlow(),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
             if (!claimed) break;
             yield* runWorkUnit([claimed]);
             continue;
           }
 
-          const lease = yield* Effect.promise(() => scheduler.next());
+          const lease = yield* Effect.tryPromise({
+            try: () => scheduler.next(),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
           if (!lease) break;
           yield* runWorkUnit(lease.unit).pipe(Effect.ensuring(Effect.sync(() => lease.release())));
         }
       }).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logDebug(`parallel worker ${worker.name} stopped: ${Cause.pretty(cause)}`),
+        ),
         Effect.catchCause((cause) =>
           Effect.sync(() => {
             // The worker stopped; the flows it had taken on are accounted for below.
@@ -302,21 +340,29 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           }),
         ),
         Effect.ensuring(
-          Effect.promise(async () => {
-            if (held && config.releaseWorkUnit) {
-              await config.releaseWorkUnit(held).catch(() => {});
-            }
-          }),
+          Effect.tryPromise({
+            try: async () => {
+              if (held && config.releaseWorkUnit) {
+                await config.releaseWorkUnit(held).catch(() => {});
+              }
+            },
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie),
         ),
       );
-      yield* Effect.promise(() => workerHooks.finish());
+      yield* Effect.tryPromise({
+        try: () => workerHooks.finish(),
+        catch: (error) =>
+          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+      }).pipe(Effect.orDie);
 
       return { workerId: worker.id, stats };
     });
 
-  const workerResults = await Effect.runPromise(
+  const workerResults = await runEffectPromise(
     Effect.forEach(workers, (worker, localIdx) => runWorker(worker, localIdx), {
-      concurrency: "unbounded",
+      concurrency: Math.max(1, workers.length),
     }).pipe(Effect.ensuring(Effect.sync(() => scheduler.close()))),
   );
 

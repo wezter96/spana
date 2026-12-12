@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
-import { Effect } from "effect";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import { VIEW_TRANSITION_STALL_MS } from "../channels/dom-channel.js";
 import { byCss } from "../schemas/selector.js";
@@ -92,7 +92,7 @@ beforeAll(async () => {
   if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
   base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
-  cdpDriver = await Effect.runPromise(
+  cdpDriver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
@@ -100,24 +100,24 @@ beforeAll(async () => {
       instantAnimations: true,
     }),
   );
-  pwDriver = await Effect.runPromise(
+  pwDriver = await runEffectPromise(
     makePlaywrightDriver({ headless: true, baseUrl: base, instantAnimations: true }),
   );
-  cdpPlainDriver = await Effect.runPromise(
+  cdpPlainDriver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
       useBrowserContexts: true,
     }),
   );
-  pwPlainDriver = await Effect.runPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+  pwPlainDriver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
 }, 30_000);
 
 afterAll(async () => {
-  if (cdpDriver) await Effect.runPromise(cdpDriver.killApp("")).catch(() => {});
-  if (pwDriver) await Effect.runPromise(pwDriver.killApp("")).catch(() => {});
+  if (cdpDriver) await runEffectPromise(cdpDriver.killApp("")).catch(() => {});
+  if (pwDriver) await runEffectPromise(pwDriver.killApp("")).catch(() => {});
   for (const d of [cdpPlainDriver, pwPlainDriver]) {
-    if (d) await Effect.runPromise(d.killApp("")).catch(() => {});
+    if (d) await runEffectPromise(d.killApp("")).catch(() => {});
   }
   if (browser) await browser.close().catch(() => {});
   server?.closeAllConnections();

@@ -1,5 +1,5 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, it } from "bun:test";
-import { Effect } from "effect";
 import { CdpDomChannel, type MinimalWebSocket } from "../channels/cdp-client.js";
 import { makeLightweightCdpDriver } from "./cdp-browser.js";
 import { resolveWebEngine } from "../runtime/local.js";
@@ -124,7 +124,7 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
   it("tracks Target.attachedToTarget / detachedFromTarget and resolves DOM.getFrameOwner box offset in cdp-browser", async () => {
     let wsRef!: MockCdpWebSocket;
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: "ws://127.0.0.1:9222/devtools/browser/test",
         useBrowserContexts: true,

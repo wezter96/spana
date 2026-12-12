@@ -42,7 +42,7 @@ export function addStepTimingEffect(phase: string, ms: number): Effect.Effect<vo
   return Effect.withFiber((fiber) => {
     addTo(fiber.getRef(StepTimings) ?? store.getStore(), phase, ms);
     return Effect.void;
-  });
+  }).pipe(Effect.withSpan("Spana.addStepTiming"));
 }
 
 /** Time an Effect into a phase of the running step. */
@@ -54,5 +54,5 @@ export function timedPhase<A, E, R>(phase: string, effect: Effect.Effect<A, E, R
         Effect.suspend(() => addStepTimingEffect(phase, performance.now() - started)),
       ),
     );
-  });
+  }).pipe(Effect.withSpan("Spana.timedPhase"));
 }

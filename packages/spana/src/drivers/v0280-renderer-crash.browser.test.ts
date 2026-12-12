@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
-import { Effect } from "effect";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import { createPromiseExpect, type PromiseExpectFn } from "../api/expect.js";
 import { byRole } from "../schemas/selector.js";
@@ -36,7 +36,7 @@ beforeAll(async () => {
   if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
   base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
-  driver = await Effect.runPromise(
+  driver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
@@ -53,7 +53,7 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+  if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
   if (browser) await browser.close().catch(() => {});
   server?.close();
 }, 20_000);

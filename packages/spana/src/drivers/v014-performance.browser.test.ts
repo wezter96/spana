@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
@@ -106,7 +106,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
 
     const workers = await Promise.all(
       [1, 2, 3, 4].map((id) =>
-        Effect.runPromise(
+        runEffectPromise(
           makeLightweightCdpDriver({
             cdpUrl: browserHandle.browserWsUrl,
             baseUrl,
@@ -130,18 +130,18 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
             platform: "web",
             defaults: { actionStableFrames: 0 },
           });
-          await Effect.runPromise(driver.launchApp(`${baseUrl}/worker?id=${id}`));
-          await Effect.runPromise(coord.assertText({ testID: "worker-title" }, `Worker ${id}`));
-          await Effect.runPromise(coord.tap({ testID: "inc-btn" }));
-          await Effect.runPromise(coord.assertText({ testID: "count" }, "1"));
-          const stored = await Effect.runPromise(
+          await runEffectPromise(driver.launchApp(`${baseUrl}/worker?id=${id}`));
+          await runEffectPromise(coord.assertText({ testID: "worker-title" }, `Worker ${id}`));
+          await runEffectPromise(coord.tap({ testID: "inc-btn" }));
+          await runEffectPromise(coord.assertText({ testID: "count" }, "1"));
+          const stored = await runEffectPromise(
             driver.evaluate<string>("localStorage.getItem('w')"),
           );
           expect(stored).toBe(String(id));
         }),
       );
     } finally {
-      await Promise.all(workers.map(({ driver }) => Effect.runPromise(driver.killApp(""))));
+      await Promise.all(workers.map(({ driver }) => runEffectPromise(driver.killApp(""))));
     }
 
     expect(mux.activeVirtualSockets).toBe(0);
@@ -149,7 +149,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
   });
 
   test("2. Inline moving-target tap guard: 0 pre-tap evals on steady click & deterministically suppresses+retries moving target", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
@@ -166,13 +166,13 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
         defaults: { actionStableFrames: 0 },
       });
 
-      await Effect.runPromise(driver.launchApp(`${baseUrl}/moving-target`));
+      await runEffectPromise(driver.launchApp(`${baseUrl}/moving-target`));
 
       // Arm a mid-click shift on mousemove so the first tap lands where the decoy sits!
-      await Effect.runPromise(driver.evaluate("window.__shiftOnce()"));
-      await Effect.runPromise(coord.tap({ testID: "moving-btn" }, { timeout: 5000 }));
+      await runEffectPromise(driver.evaluate("window.__shiftOnce()"));
+      await runEffectPromise(coord.tap({ testID: "moving-btn" }, { timeout: 5000 }));
 
-      const state = await Effect.runPromise(
+      const state = await runEffectPromise(
         driver.evaluate<{ targetHits: number; decoyHits: number }>(
           "({ targetHits: window.__targetHits, decoyHits: window.__decoyHits })",
         ),
@@ -191,20 +191,20 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
         return origEval(script, ...args);
       };
 
-      await Effect.runPromise(coord.tap({ testID: "moving-btn" }, { timeout: 3000 }));
+      await runEffectPromise(coord.tap({ testID: "moving-btn" }, { timeout: 3000 }));
       expect(preTapEvalCount).toBe(0);
-      const targetHitsAfter = await Effect.runPromise(
+      const targetHitsAfter = await runEffectPromise(
         driver.evaluate<number>("window.__targetHits"),
       );
       expect(targetHitsAfter).toBe(2);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 
   test("3. Direct CDP defaults to hot-cache isolation and maxContextsPerBrowser=16, while fresh remains opt-in", async () => {
     // Default (omitted contextIsolation) -> hot-cache keeps same sessionId while wiping localStorage
-    const hotDriver = await Effect.runPromise(
+    const hotDriver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
@@ -214,28 +214,28 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
     );
 
     try {
-      await Effect.runPromise(hotDriver.beginFlow!("f1"));
+      await runEffectPromise(hotDriver.beginFlow!("f1"));
       const sid1 = getRawSessionId(hotDriver.getRawPage?.());
-      await Effect.runPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
-      const firstVal = await Effect.runPromise(
+      await runEffectPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
+      const firstVal = await runEffectPromise(
         hotDriver.evaluate<string>("document.querySelector('[data-testid=val]').textContent"),
       );
       expect(firstVal).toBe("clean");
 
-      await Effect.runPromise(hotDriver.beginFlow!("f2"));
+      await runEffectPromise(hotDriver.beginFlow!("f2"));
       const sid2 = getRawSessionId(hotDriver.getRawPage?.());
       expect(sid2).toBe(sid1); // hot-cache reuses the warm context
-      await Effect.runPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
-      const secondVal = await Effect.runPromise(
+      await runEffectPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
+      const secondVal = await runEffectPromise(
         hotDriver.evaluate<string>("document.querySelector('[data-testid=val]').textContent"),
       );
       expect(secondVal).toBe("clean"); // localStorage wiped between flows!
     } finally {
-      await Effect.runPromise(hotDriver.killApp(""));
+      await runEffectPromise(hotDriver.killApp(""));
     }
 
     // Explicit contextIsolation: "fresh" swaps to a new sessionId
-    const freshDriver = await Effect.runPromise(
+    const freshDriver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
@@ -246,13 +246,13 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
     );
 
     try {
-      await Effect.runPromise(freshDriver.beginFlow!("f1"));
+      await runEffectPromise(freshDriver.beginFlow!("f1"));
       const sid1 = getRawSessionId(freshDriver.getRawPage?.());
-      await Effect.runPromise(freshDriver.beginFlow!("f2"));
+      await runEffectPromise(freshDriver.beginFlow!("f2"));
       const sid2 = getRawSessionId(freshDriver.getRawPage?.());
       expect(sid2).not.toBe(sid1);
     } finally {
-      await Effect.runPromise(freshDriver.killApp(""));
+      await runEffectPromise(freshDriver.killApp(""));
     }
 
     // buildWebRuntimePool with 4 workers on Direct CDP runs cleanly in parallel with default maxContextsPerBrowser=16 (one browser)
@@ -267,10 +267,8 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
       expect(pool).toHaveLength(4);
       await Promise.all(
         pool.map(async (item, idx) => {
-          await Effect.runPromise(
-            item.runtime.driver.launchApp(`${baseUrl}/worker?id=${idx + 10}`),
-          );
-          const title = await Effect.runPromise(
+          await runEffectPromise(item.runtime.driver.launchApp(`${baseUrl}/worker?id=${idx + 10}`));
+          const title = await runEffectPromise(
             item.runtime.driver.evaluate<string>(
               "document.querySelector('[data-testid=worker-title]').textContent",
             ),

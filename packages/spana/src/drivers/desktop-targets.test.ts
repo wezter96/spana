@@ -1,5 +1,5 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
 import { makeElectronDriver } from "./electron.js";
 import { makeElectrobunDriver, resolveElectrobunLaunchPlan } from "./electrobun.js";
 import type { DomChannel } from "../channels/dom-channel.js";
@@ -55,7 +55,7 @@ describe("Electron target driver", () => {
     let closed = false;
     let launchOpts: any;
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeElectronDriver({
         entry: "./dist/main.js",
         cdpPort: 9229,
@@ -81,14 +81,14 @@ describe("Electron target driver", () => {
     expect(launchOpts.args).toContain("./dist/main.js");
     expect(launchOpts.args).toContain("--remote-debugging-port=9229");
 
-    const info = await Effect.runPromise(driver.getDeviceInfo);
+    const info = await runEffectPromise(driver.getDeviceInfo);
     expect(info.platform).toBe("electron");
     expect(info.driverType).toBe("electron");
 
-    await Effect.runPromise(driver.tapAtCoordinate(100, 200));
-    await Effect.runPromise(driver.inputText("hello"));
-    await Effect.runPromise(driver.resetFast!());
-    await Effect.runPromise(driver.killApp(""));
+    await runEffectPromise(driver.tapAtCoordinate(100, 200));
+    await runEffectPromise(driver.inputText("hello"));
+    await runEffectPromise(driver.resetFast!());
+    await runEffectPromise(driver.killApp(""));
 
     expect(events).toContainEqual(["click", 100, 200]);
     expect(events).toContainEqual(["insertText", "hello"]);
@@ -102,7 +102,7 @@ describe("Electron target driver", () => {
     let attachedUrl = "";
     let closed = false;
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeElectronDriver({
         cdpUrl: "http://127.0.0.1:9222",
         connectOverCDP: async (url: string) => {
@@ -118,9 +118,9 @@ describe("Electron target driver", () => {
     );
 
     expect(attachedUrl).toBe("http://127.0.0.1:9222");
-    const shot = await Effect.runPromise(driver.takeScreenshot);
+    const shot = await runEffectPromise(driver.takeScreenshot);
     expect(Array.from(shot)).toEqual([137, 80, 78, 71]);
-    await Effect.runPromise(driver.killApp(""));
+    await runEffectPromise(driver.killApp(""));
     expect(closed).toBe(true);
   });
 });
@@ -181,7 +181,7 @@ describe("Electrobun target driver & engine flag verification", () => {
       },
     };
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeElectrobunDriver({
         renderer: "native",
         hostOs: "darwin",
@@ -190,15 +190,15 @@ describe("Electrobun target driver & engine flag verification", () => {
       }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo);
+    const info = await runEffectPromise(driver.getDeviceInfo);
     expect(info.platform).toBe("electrobun");
     expect(info.driverType).toBe("electrobun");
     expect(info.screenWidth).toBe(1024);
 
-    const res = await Effect.runPromise(driver.evaluate("1 + 1"));
+    const res = await runEffectPromise(driver.evaluate("1 + 1"));
     expect(res).toBe("electrobun-ok");
 
-    await Effect.runPromise(driver.resetFast!());
+    await runEffectPromise(driver.resetFast!());
     expect(cleared).toBe(true);
     expect(reloaded).toBe(true);
   });

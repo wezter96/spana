@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * Real Head-to-Head Multi-Step E2E Performance Benchmark:
  *   Spana (Web-First + Local M4 Pro Decision Filter + Replay Cache)
@@ -13,7 +14,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Browser, Page } from "playwright-core";
-import { Effect } from "effect";
 import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
 import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import { startCdpScreencastRecorder, type CdpScreencastLike } from "../src/core/video-recorder.js";
@@ -680,7 +680,7 @@ async function runSpanaBridgeMultiStepSuite(
   flows: BenchmarkFlowSpec[],
 ): Promise<{ totalMs: number; avgFlowMs: number; flowCount: number }> {
   const start = performance.now();
-  const rawDriver = await Effect.runPromise(
+  const rawDriver = await runEffectPromise(
     createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
   );
   const driver = { ...rawDriver, domChannel: bridge };
@@ -691,17 +691,17 @@ async function runSpanaBridgeMultiStepSuite(
     defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
   });
 
-  await Effect.runPromise(driver.launchApp(appUrl));
+  await runEffectPromise(driver.launchApp(appUrl));
   await bridge.waitForClient(5000);
 
   for (let i = 0; i < flows.length; i++) {
     const flow = flows[i]!;
     if (i === 0) {
       const nextOAuth = bridge.waitForNextClient(5000);
-      await Effect.runPromise(coord.tap({ testID: "sign-in" }, { tapMode: "dom" }));
+      await runEffectPromise(coord.tap({ testID: "sign-in" }, { tapMode: "dom" }));
       await nextOAuth;
       const nextDash = bridge.waitForNextClient(5000);
-      await Effect.runPromise(coord.tap({ testID: "oauth-continue" }, { tapMode: "dom" }));
+      await runEffectPromise(coord.tap({ testID: "oauth-continue" }, { tapMode: "dom" }));
       await nextDash;
     } else {
       await bridge.clearStorage({ localStorage: true, sessionStorage: true });
@@ -709,26 +709,26 @@ async function runSpanaBridgeMultiStepSuite(
       await bridge.reload();
     }
 
-    await Effect.runPromise(coord.assertVisible({ testID: "profile-id" }));
-    await Effect.runPromise(coord.tap({ testID: `nav-${flow.module}` }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.assertVisible({ testID: "module-ready" }));
-    await Effect.runPromise(coord.tap({ testID: "filter-input" }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.inputText("alpha"));
-    await Effect.runPromise(coord.tap({ testID: "apply-filter" }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.assertVisible({ testID: "item-0" }));
-    await Effect.runPromise(coord.tap({ testID: "field-title" }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.inputText(flow.name));
-    await Effect.runPromise(coord.tap({ testID: "field-notes" }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.inputText(`step-${flow.index}`));
-    await Effect.runPromise(coord.tap({ testID: "submit-create" }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.assertVisible({ testID: "confirm-modal" }));
-    await Effect.runPromise(coord.tap({ testID: "confirm-ok" }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.assertVisible({ testID: "created-row" }));
-    await Effect.runPromise(coord.tap({ testID: "cleanup-row" }, { tapMode: "dom" }));
-    await Effect.runPromise(coord.assertVisible({ testID: "toast-done" }));
+    await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
+    await runEffectPromise(coord.tap({ testID: `nav-${flow.module}` }, { tapMode: "dom" }));
+    await runEffectPromise(coord.assertVisible({ testID: "module-ready" }));
+    await runEffectPromise(coord.tap({ testID: "filter-input" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.inputText("alpha"));
+    await runEffectPromise(coord.tap({ testID: "apply-filter" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.assertVisible({ testID: "item-0" }));
+    await runEffectPromise(coord.tap({ testID: "field-title" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.inputText(flow.name));
+    await runEffectPromise(coord.tap({ testID: "field-notes" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.inputText(`step-${flow.index}`));
+    await runEffectPromise(coord.tap({ testID: "submit-create" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.assertVisible({ testID: "confirm-modal" }));
+    await runEffectPromise(coord.tap({ testID: "confirm-ok" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.assertVisible({ testID: "created-row" }));
+    await runEffectPromise(coord.tap({ testID: "cleanup-row" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.assertVisible({ testID: "toast-done" }));
   }
 
-  await Effect.runPromise(driver.killApp(""));
+  await runEffectPromise(driver.killApp(""));
   const totalMs = Math.round(performance.now() - start);
   return { totalMs, avgFlowMs: Math.round(totalMs / flows.length), flowCount: flows.length };
 }
@@ -743,7 +743,7 @@ async function runSpanaSharedPoolMultiStepSuite(
   const actualWorkers = Math.min(workerCount, flows.length);
   const drivers = await Promise.all(
     Array.from({ length: actualWorkers }, () =>
-      Effect.runPromise(createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl })),
+      runEffectPromise(createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl })),
     ),
   );
 
@@ -762,36 +762,36 @@ async function runSpanaSharedPoolMultiStepSuite(
         const runUiOAuth = !didFirstLogin;
         didFirstLogin = true;
 
-        await Effect.runPromise(driver.launchApp(appUrl, { clearState: true }));
+        await runEffectPromise(driver.launchApp(appUrl, { clearState: true }));
         if (runUiOAuth) {
-          await Effect.runPromise(coord.tap({ testID: "sign-in" }));
-          await Effect.runPromise(coord.tap({ testID: "oauth-continue" }));
+          await runEffectPromise(coord.tap({ testID: "sign-in" }));
+          await runEffectPromise(coord.tap({ testID: "oauth-continue" }));
         } else {
-          await Effect.runPromise(
+          await runEffectPromise(
             driver.evaluate('localStorage.setItem("auth_token", "jwt-m4-pro-2026")'),
           );
-          await Effect.runPromise(driver.openLink(`${appUrl}/dashboard`));
+          await runEffectPromise(driver.openLink(`${appUrl}/dashboard`));
         }
 
-        await Effect.runPromise(coord.assertVisible({ testID: "profile-id" }));
-        await Effect.runPromise(coord.tap({ testID: `nav-${flow.module}` }));
-        await Effect.runPromise(coord.assertVisible({ testID: "module-ready" }));
-        await Effect.runPromise(coord.tap({ testID: "filter-input" }));
-        await Effect.runPromise(coord.inputText("alpha"));
-        await Effect.runPromise(coord.tap({ testID: "apply-filter" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "item-0" }));
-        await Effect.runPromise(coord.tap({ testID: "field-title" }));
-        await Effect.runPromise(coord.inputText(flow.name));
-        await Effect.runPromise(coord.tap({ testID: "field-notes" }));
-        await Effect.runPromise(coord.inputText(`step-${flow.index}`));
-        await Effect.runPromise(coord.tap({ testID: "submit-create" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "confirm-modal" }));
-        await Effect.runPromise(coord.tap({ testID: "confirm-ok" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "created-row" }));
-        await Effect.runPromise(coord.tap({ testID: "cleanup-row" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "toast-done" }));
+        await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
+        await runEffectPromise(coord.tap({ testID: `nav-${flow.module}` }));
+        await runEffectPromise(coord.assertVisible({ testID: "module-ready" }));
+        await runEffectPromise(coord.tap({ testID: "filter-input" }));
+        await runEffectPromise(coord.inputText("alpha"));
+        await runEffectPromise(coord.tap({ testID: "apply-filter" }));
+        await runEffectPromise(coord.assertVisible({ testID: "item-0" }));
+        await runEffectPromise(coord.tap({ testID: "field-title" }));
+        await runEffectPromise(coord.inputText(flow.name));
+        await runEffectPromise(coord.tap({ testID: "field-notes" }));
+        await runEffectPromise(coord.inputText(`step-${flow.index}`));
+        await runEffectPromise(coord.tap({ testID: "submit-create" }));
+        await runEffectPromise(coord.assertVisible({ testID: "confirm-modal" }));
+        await runEffectPromise(coord.tap({ testID: "confirm-ok" }));
+        await runEffectPromise(coord.assertVisible({ testID: "created-row" }));
+        await runEffectPromise(coord.tap({ testID: "cleanup-row" }));
+        await runEffectPromise(coord.assertVisible({ testID: "toast-done" }));
       }
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }),
   );
 
@@ -810,7 +810,7 @@ async function runSpanaDirectCdpMultiStepSuite(
   const actualWorkers = Math.min(workerCount, flows.length);
   const drivers = await Promise.all(
     Array.from({ length: actualWorkers }, (_v, idx) =>
-      Effect.runPromise(
+      runEffectPromise(
         createLightweightCdpDriver({
           cdpUrl: browserWsUrls[idx % browserWsUrls.length]!,
           baseUrl: appUrl,
@@ -838,7 +838,7 @@ async function runSpanaDirectCdpMultiStepSuite(
         const runUiOAuth = !didFirstLogin;
         didFirstLogin = true;
 
-        await Effect.runPromise(driver.beginFlow!(flow.name));
+        await runEffectPromise(driver.beginFlow!(flow.name));
         let recorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | undefined;
         if (options?.recordPlayback && isCdpScreencastCapable(driver.domChannel)) {
           recorder = await startCdpScreencastRecorder(driver.domChannel, {
@@ -848,31 +848,31 @@ async function runSpanaDirectCdpMultiStepSuite(
           }).catch(() => undefined);
         }
 
-        await Effect.runPromise(driver.launchApp(appUrl));
+        await runEffectPromise(driver.launchApp(appUrl));
         if (runUiOAuth) {
-          await Effect.runPromise(coord.tap({ testID: "sign-in" }));
-          await Effect.runPromise(coord.tap({ testID: "oauth-continue" }));
+          await runEffectPromise(coord.tap({ testID: "sign-in" }));
+          await runEffectPromise(coord.tap({ testID: "oauth-continue" }));
         } else {
-          await Effect.runPromise(
+          await runEffectPromise(
             driver.evaluate('localStorage.setItem("auth_token", "jwt-m4-pro-2026")'),
           );
-          await Effect.runPromise(driver.openLink(`${appUrl}/dashboard`));
+          await runEffectPromise(driver.openLink(`${appUrl}/dashboard`));
         }
 
-        await Effect.runPromise(coord.assertVisible({ testID: "profile-id" }));
-        await Effect.runPromise(coord.tap({ testID: `nav-${flow.module}` }));
-        await Effect.runPromise(coord.assertVisible({ testID: "module-ready" }));
-        await Effect.runPromise(coord.fill({ testID: "filter-input" }, "alpha"));
-        await Effect.runPromise(coord.tap({ testID: "apply-filter" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "item-0" }));
-        await Effect.runPromise(coord.fill({ testID: "field-title" }, flow.name));
-        await Effect.runPromise(coord.fill({ testID: "field-notes" }, `step-${flow.index}`));
-        await Effect.runPromise(coord.tap({ testID: "submit-create" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "confirm-modal" }));
-        await Effect.runPromise(coord.tap({ testID: "confirm-ok" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "created-row" }));
-        await Effect.runPromise(coord.tap({ testID: "cleanup-row" }));
-        await Effect.runPromise(coord.assertVisible({ testID: "toast-done" }));
+        await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
+        await runEffectPromise(coord.tap({ testID: `nav-${flow.module}` }));
+        await runEffectPromise(coord.assertVisible({ testID: "module-ready" }));
+        await runEffectPromise(coord.fill({ testID: "filter-input" }, "alpha"));
+        await runEffectPromise(coord.tap({ testID: "apply-filter" }));
+        await runEffectPromise(coord.assertVisible({ testID: "item-0" }));
+        await runEffectPromise(coord.fill({ testID: "field-title" }, flow.name));
+        await runEffectPromise(coord.fill({ testID: "field-notes" }, `step-${flow.index}`));
+        await runEffectPromise(coord.tap({ testID: "submit-create" }));
+        await runEffectPromise(coord.assertVisible({ testID: "confirm-modal" }));
+        await runEffectPromise(coord.tap({ testID: "confirm-ok" }));
+        await runEffectPromise(coord.assertVisible({ testID: "created-row" }));
+        await runEffectPromise(coord.tap({ testID: "cleanup-row" }));
+        await runEffectPromise(coord.assertVisible({ testID: "toast-done" }));
 
         if (recorder) {
           const stopped = await recorder.stop({
@@ -970,7 +970,7 @@ async function runAgenticVsReplayCacheBenchmark(
 }> {
   const tempDir = mkdtempSync(join(tmpdir(), "spana-bench-cache-"));
   const store = new ReplayCacheStore(tempDir);
-  const rawDriver = await Effect.runPromise(
+  const rawDriver = await runEffectPromise(
     createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
   );
   const driver = { ...rawDriver, domChannel: bridge };
@@ -989,11 +989,11 @@ async function runAgenticVsReplayCacheBenchmark(
   });
 
   try {
-    await Effect.runPromise(driver.launchApp(appUrl));
+    await runEffectPromise(driver.launchApp(appUrl));
     await bridge.waitForClient(5000);
     await bridge.setStorage({ localStorage: { auth_token: "jwt-m4-pro-2026" } });
     await bridge.reload();
-    await Effect.runPromise(coord.assertVisible({ testID: "module-ready" }));
+    await runEffectPromise(coord.assertVisible({ testID: "module-ready" }));
 
     let llmTokens = 0;
     const goal = "Create a Pro upgrade billing entry, confirm modal, and archive it";
@@ -1046,13 +1046,13 @@ async function runAgenticVsReplayCacheBenchmark(
       },
     });
     await run1.act(goal);
-    await Effect.runPromise(coord.assertVisible({ testID: "toast-done" }));
+    await runEffectPromise(coord.assertVisible({ testID: "toast-done" }));
     run1.markVerified("toBeVisible");
     const liveLlmActMs = Math.round(performance.now() - liveStart);
 
     // Reload clean page & replay deterministically in --strict-cache mode (0 LLM calls!)
     await bridge.reload();
-    await Effect.runPromise(coord.assertVisible({ testID: "module-ready" }));
+    await runEffectPromise(coord.assertVisible({ testID: "module-ready" }));
 
     const replayStart = performance.now();
     const run2 = new ReplaySession({
@@ -1063,7 +1063,7 @@ async function runAgenticVsReplayCacheBenchmark(
       mode: "strict",
     });
     const out2 = await run2.act(goal);
-    await Effect.runPromise(coord.assertVisible({ testID: "toast-done" }));
+    await runEffectPromise(coord.assertVisible({ testID: "toast-done" }));
     const strictReplayCacheMs = Math.round(performance.now() - replayStart);
 
     return {
@@ -1075,7 +1075,7 @@ async function runAgenticVsReplayCacheBenchmark(
       stepsRecorded: out2.actionCount,
     };
   } finally {
-    await Effect.runPromise(driver.killApp(""));
+    await runEffectPromise(driver.killApp(""));
     rmSync(tempDir, { recursive: true, force: true });
   }
 }

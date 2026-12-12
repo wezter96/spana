@@ -1,10 +1,10 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import {
   allocateFreePort,
   assertPortAvailable,
@@ -177,7 +177,7 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
       expect(
         claimed
           .filter((name): name is string => name !== null)
-          .toSorted((a, b) => a.localeCompare(b)),
+          .toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
       ).toEqual(["fast-1", "fast-2", "slow-journey-2"]);
       expect(claimed.filter((name) => name === null)).toHaveLength(1);
       expect(queue.remaining()).toBe(0);
@@ -356,7 +356,7 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
   test.each(["playwright", "cdp"] as const)(
     "collects executed JavaScript on %s Chromium",
     async (engine) => {
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         engine === "playwright"
           ? makePlaywrightDriver({ headless: true, baseUrl })
           : makeLightweightCdpDriver({ cdpUrl: cdpHandle.browserWsUrl, baseUrl }),
@@ -394,13 +394,13 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
           expect.objectContaining({ url: `${baseUrl}/`, functions: expect.any(Array) }),
         );
       } finally {
-        await Effect.runPromise(driver.killApp(baseUrl));
+        await runEffectPromise(driver.killApp(baseUrl));
       }
     },
   );
 
   test("emulates geolocation, permissions, wall clock and viewport on Playwright Chromium", async () => {
-    const driver = await Effect.runPromise(makePlaywrightDriver({ headless: true, baseUrl }));
+    const driver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl }));
     try {
       const result = await executeFlow(
         flow("web emulation", async ({ app }) => {
@@ -433,7 +433,7 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
       expect(result.error).toBeUndefined();
       expect(result.status).toBe("passed");
     } finally {
-      await Effect.runPromise(driver.killApp(baseUrl));
+      await runEffectPromise(driver.killApp(baseUrl));
     }
   });
 
@@ -460,7 +460,7 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
   });
 
   test("Direct CDP executes composable selectors, new matchers, actions, cdp(), request, newContext, frame, fill reliability, passkeys, and code frames", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: cdpHandle.browserWsUrl,
         baseUrl,
@@ -589,12 +589,12 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
       expect(res.steps?.some((s) => s.command.startsWith("cdp.Runtime.evaluate"))).toBe(true);
       expect(res.steps?.some((s) => s.command.startsWith("evaluate("))).toBe(true);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 
   test("Playwright driver passes multi-arg evaluate under strict CSP (script-src 'none') and records raw page steps + codeFrame on failure", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makePlaywrightDriver({
         browser: "chromium",
         headless: true,
@@ -649,7 +649,7 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
       expect(failRes.error?.location).toBeDefined();
       expect(failRes.error?.codeFrame).toContain("does-not-exist-xyz");
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 });

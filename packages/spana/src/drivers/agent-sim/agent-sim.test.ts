@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { Effect } from "effect";
 import { createAgentSimDriver, parseAgentSimSnapshot } from "./index.js";
 
 const SAMPLE_SNAPSHOT = JSON.stringify({
@@ -109,11 +109,11 @@ describe("createAgentSimDriver", () => {
       return "";
     };
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createAgentSimDriver("com.example.app", { device: "pool1", runner }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo);
+    const info = await runEffectPromise(driver.getDeviceInfo);
     expect(info).toEqual({
       platform: "ios",
       deviceId: "pool1",
@@ -124,29 +124,29 @@ describe("createAgentSimDriver", () => {
       driverType: "agent-sim",
     });
 
-    await Effect.runPromise(driver.tapAtCoordinate(100.4, 200.6));
-    await Effect.runPromise(driver.longPressAtCoordinate(50, 60, 750));
-    await Effect.runPromise(driver.swipe(200, 650, 200, 200, 300));
-    await Effect.runPromise(driver.pinch!(200, 400, 0.5, 400));
-    await Effect.runPromise(driver.inputText("hello"));
-    await Effect.runPromise(driver.pressKey("enter"));
-    await Effect.runPromise(driver.pressKey("home"));
-    await Effect.runPromise(
+    await runEffectPromise(driver.tapAtCoordinate(100.4, 200.6));
+    await runEffectPromise(driver.longPressAtCoordinate(50, 60, 750));
+    await runEffectPromise(driver.swipe(200, 650, 200, 200, 300));
+    await runEffectPromise(driver.pinch!(200, 400, 0.5, 400));
+    await runEffectPromise(driver.inputText("hello"));
+    await runEffectPromise(driver.pressKey("enter"));
+    await runEffectPromise(driver.pressKey("home"));
+    await runEffectPromise(
       driver.launchApp("com.example.app", {
         clearState: true,
         clearKeychain: true,
         launchArguments: { env: "test" },
       }),
     );
-    await Effect.runPromise(driver.openLink("myapp://login"));
-    await Effect.runPromise(driver.setOrientation!("landscape"));
-    await Effect.runPromise(driver.setGeolocation!({ latitude: 59.33, longitude: 18.06 }));
-    await Effect.runPromise(driver.setPermission!("com.example.app", "photos", "grant"));
-    await Effect.runPromise(driver.setClipboard!("hello-clip"));
-    const clip = await Effect.runPromise(driver.getClipboard!());
+    await runEffectPromise(driver.openLink("myapp://login"));
+    await runEffectPromise(driver.setOrientation!("landscape"));
+    await runEffectPromise(driver.setGeolocation!({ latitude: 59.33, longitude: 18.06 }));
+    await runEffectPromise(driver.setPermission!("com.example.app", "photos", "grant"));
+    await runEffectPromise(driver.setClipboard!("hello-clip"));
+    const clip = await runEffectPromise(driver.getClipboard!());
     expect(clip).toBe("copied-text");
 
-    const shot = await Effect.runPromise(driver.takeScreenshot);
+    const shot = await runEffectPromise(driver.takeScreenshot);
     expect(Array.from(shot)).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     expect(recorded).toContainEqual(["tap", "100", "201"]);

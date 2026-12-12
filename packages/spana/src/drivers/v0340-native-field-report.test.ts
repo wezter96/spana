@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -645,7 +646,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
       evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
     };
 
-    const res = await Effect.runPromise(
+    const res = await runEffectPromise(
       Effect.result(
         waitForElement(driver, systemUI({ text: "Missing" }), parseIOSHierarchy, {
           timeout: 1,

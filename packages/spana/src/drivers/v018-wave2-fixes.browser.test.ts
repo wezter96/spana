@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { byCss, byLabel, inFrame } from "../schemas/selector.js";
@@ -113,7 +113,7 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
     test(`verifies all Wave-2 fixes under Direct CDP (${isolation})`, async () => {
       const browser = await launchDirectCdpBrowser({ headless: true });
       try {
-        const driver = await Effect.runPromise(
+        const driver = await runEffectPromise(
           makeLightweightCdpDriver({
             cdpUrl: browser.browserWsUrl,
             baseUrl,
@@ -132,7 +132,7 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         const exp = createPromiseExpect(driver, coordCfg);
 
         // --- Flow 1: addInitScript overrides canvas getContext + verify all Wave-2 features ---
-        await Effect.runPromise(driver.beginFlow!("wave2-flow-1"));
+        await runEffectPromise(driver.beginFlow!("wave2-flow-1"));
         await app.addInitScript(() => {
           const ctor: unknown = Reflect.get(globalThis, "HTMLCanvasElement");
           if (
@@ -266,7 +266,7 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         expect(svUa).not.toContain("HeadlessChrome");
 
         // --- Flow 2 on SAME worker: Flow 1's addInitScript MUST NOT leak! ---
-        await Effect.runPromise(driver.beginFlow!("wave2-flow-2"));
+        await runEffectPromise(driver.beginFlow!("wave2-flow-2"));
         await app.openLink("/");
         const flow2Canvas = await app.evaluate<boolean>(
           'Boolean(document.getElementById("probe-canvas") && document.getElementById("probe-canvas").getContext("2d") !== null)',
@@ -276,7 +276,7 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         expect(flow2Ua).toContain("Chrome/");
         expect(flow2Ua).not.toContain("HeadlessChrome");
 
-        await Effect.runPromise(driver.killApp(""));
+        await runEffectPromise(driver.killApp(""));
       } finally {
         await browser.close();
       }

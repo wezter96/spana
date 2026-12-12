@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
 import { allocateFreePort } from "../core/port-allocator.js";
 import {
   launchDirectCdpBrowser,
@@ -90,7 +90,7 @@ describe("v0.11 competitive-parity features in real headless Chromium (Direct CD
   });
 
   it("supports form/pointer actions, new matchers, viewport/emulation, dialogs, clipboard, downloads & live profilers", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl,
@@ -180,7 +180,7 @@ describe("v0.11 competitive-parity features in real headless Chromium (Direct CD
       expect(profile.url).toContain("127.0.0.1");
       expect(profile.domNodeCount).toBeGreaterThan(5);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 });

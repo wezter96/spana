@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { runEffectPromise } from "../effect/runtime.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { RuntimeResult } from "./types.js";
 import { AppiumClient } from "../drivers/appium/client.js";
@@ -22,8 +22,8 @@ export async function buildAppiumAndroidRuntime(
     ...caps,
   });
 
-  const driver = await Effect.runPromise(createAppiumAndroidDriver(client, appId || undefined));
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+  const driver = await runEffectPromise(createAppiumAndroidDriver(client, appId || undefined));
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
   const sessionId = client.getSessionId() ?? undefined;
   const sessionCaps = client.getSessionCaps();
@@ -102,8 +102,8 @@ export async function buildAppiumIOSRuntime(
     console.warn(`Failed to set snapshotMaxDepth (continuing): ${formatError(e)}`);
   }
 
-  const driver = await Effect.runPromise(createAppiumIOSDriver(client));
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
+  const driver = await runEffectPromise(createAppiumIOSDriver(client));
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
 
   const sessionId = client.getSessionId() ?? undefined;
   const sessionCaps = client.getSessionCaps();

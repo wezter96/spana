@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { runInRetryScope } from "./retry-scope.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -358,7 +359,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
     return defaultTimeout;
   };
 
-  const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+  const run = <A, E>(effect: Effect.Effect<A, E>) => runEffectPromise(effect);
 
   const recordSoft = async (action: () => Promise<void>) => {
     if (!ctx.recordSoftFailure || retryScope.getStore()) return action();

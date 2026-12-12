@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * Real Physical/Simulator Mobile Device Benchmark for Spana.
  *
@@ -13,7 +14,6 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { Effect } from "effect";
 import { flow } from "../src/api/flow.js";
 import { executeFlow } from "../src/core/engine.js";
 import { setupUiAutomator2 } from "../src/drivers/uiautomator2/installer.js";
@@ -153,14 +153,14 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
     `  Warm UiAutomator2 daemon reuse: ${warmDaemonReuseMs}ms (reused=${warmConn.reusedWarmDaemon})`,
   );
 
-  const driver = await Effect.runPromise(
+  const driver = await runEffectPromise(
     createUiAutomator2Driver(conn.host, conn.port, serial, "com.android.settings"),
   );
-  const info = await Effect.runPromise(driver.getDeviceInfo);
+  const info = await runEffectPromise(driver.getDeviceInfo);
 
   try {
     // Launch Android Settings cleanly
-    await Effect.runPromise(driver.launchApp("com.android.settings"));
+    await runEffectPromise(driver.launchApp("com.android.settings"));
     await new Promise((r) => setTimeout(r, 800));
 
     // 3. Measure 5x dumpHierarchy
@@ -169,7 +169,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
     let totalNodes = 0;
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const xml = await Effect.runPromise(driver.dumpHierarchy);
+      const xml = await runEffectPromise(driver.dumpHierarchy);
       dumpSamples.push(Math.round(performance.now() - t0));
       totalXmlBytes += xml.length;
       totalNodes += countNodes(parseAndroidHierarchy(xml));
@@ -183,7 +183,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
     let totalPngBytes = 0;
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const png = await Effect.runPromise(driver.takeScreenshot);
+      const png = await runEffectPromise(driver.takeScreenshot);
       shotSamples.push(Math.round(performance.now() - t0));
       totalPngBytes += png.byteLength;
     }
@@ -297,7 +297,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
       ]);
       await new Promise((r) => setTimeout(r, 1200));
 
-      const cdpDriver = await Effect.runPromise(
+      const cdpDriver = await runEffectPromise(
         createLightweightCdpDriver({
           cdpUrl: `http://127.0.0.1:${cdpHostPort}`,
           baseUrl: `http://127.0.0.1:${webPort}`,
@@ -363,7 +363,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
           `  Pixel Chrome CDP 5-flow: UI-login=${uiLoginTotalMs}ms (${chromeCdp5Flows.uiLoginAvgFlowMs}ms/flow), state-inject=${stateInjectTotalMs}ms (${chromeCdp5Flows.stateInjectAvgFlowMs}ms/flow), speedup=${chromeCdp5Flows.speedup}x`,
         );
       } finally {
-        await Effect.runPromise(cdpDriver.killApp("")).catch(() => {});
+        await runEffectPromise(cdpDriver.killApp("")).catch(() => {});
         try {
           adb(serial, ["reverse", "--remove", `tcp:${webPort}`]);
           adb(serial, ["forward", "--remove", `tcp:${cdpHostPort}`]);
@@ -409,7 +409,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
       ...(chromeCdp5Flows ? { chromeCdp5Flows } : {}),
     };
   } finally {
-    await Effect.runPromise(driver.killApp("com.android.settings")).catch(() => {});
+    await runEffectPromise(driver.killApp("com.android.settings")).catch(() => {});
     // Stop the benchmark daemon cleanly so we don't leave a stray process behind
     try {
       const { stopAllWarmDaemons } = await import("../src/runtime/daemon-manager.js");
@@ -434,7 +434,7 @@ async function runIOSBenchmark(opts: {
   );
 
   const initT0 = performance.now();
-  const driver = await Effect.runPromise(
+  const driver = await runEffectPromise(
     createWDADriver(
       opts.wdaHost,
       opts.wdaPort,
@@ -443,12 +443,12 @@ async function runIOSBenchmark(opts: {
       60,
     ),
   );
-  const info = await Effect.runPromise(driver.getDeviceInfo);
+  const info = await runEffectPromise(driver.getDeviceInfo);
   const sessionInitMs = Math.round(performance.now() - initT0);
   console.log(`  WDA session init: ${sessionInitMs}ms (${info.screenWidth}x${info.screenHeight})`);
 
   try {
-    await Effect.runPromise(driver.launchApp("com.apple.Preferences"));
+    await runEffectPromise(driver.launchApp("com.apple.Preferences"));
     await new Promise((r) => setTimeout(r, 800));
 
     // Measure 5x dumpHierarchy
@@ -458,7 +458,7 @@ async function runIOSBenchmark(opts: {
     let sampleLabels: string[] = [];
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const xml = await Effect.runPromise(driver.dumpHierarchy);
+      const xml = await runEffectPromise(driver.dumpHierarchy);
       dumpSamples.push(Math.round(performance.now() - t0));
       totalXmlBytes += xml.length;
       const tree = parseIOSHierarchy(xml);
@@ -482,7 +482,7 @@ async function runIOSBenchmark(opts: {
     let totalPngBytes = 0;
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const png = await Effect.runPromise(driver.takeScreenshot);
+      const png = await runEffectPromise(driver.takeScreenshot);
       shotSamples.push(Math.round(performance.now() - t0));
       totalPngBytes += png.byteLength;
     }
@@ -583,7 +583,7 @@ async function runIOSBenchmark(opts: {
       },
     };
   } finally {
-    await Effect.runPromise(driver.killApp("com.apple.Preferences")).catch(() => {});
+    await runEffectPromise(driver.killApp("com.apple.Preferences")).catch(() => {});
   }
 }
 

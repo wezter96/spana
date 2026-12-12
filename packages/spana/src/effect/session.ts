@@ -148,7 +148,7 @@ export function scopedAppSession<E, R>(
       }),
     );
     return yield* build(resource.driver, options, state);
-  });
+  }).pipe(Effect.withSpan("Spana.scopedAppSession"));
 }
 
 /** Layer providing `AppSession` over a driver whose lifecycle someone else owns (the flow runner). */
@@ -222,5 +222,5 @@ export function isolatedContext(
         onActiveDriver: parent.onActiveDriver,
       },
     );
-  });
+  }).pipe(Effect.withSpan("Spana.isolatedContext"));
 }

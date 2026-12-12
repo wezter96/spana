@@ -1,11 +1,12 @@
+import { runEffectFork, runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
-import { Effect, Fiber, Stream } from "effect";
+import { Fiber, Stream } from "effect";
 import { fromListener } from "./event-stream.js";
 
 describe("fromListener", () => {
   test("emits listener values and unsubscribes when the stream ends", async () => {
     const listeners = new Set<(value: number) => void>();
-    const values = await Effect.runPromise(
+    const values = await runEffectPromise(
       fromListener<number>((emit) => {
         const listener = (value: number) => emit(value);
         listeners.add(listener);
@@ -21,7 +22,7 @@ describe("fromListener", () => {
 
   test("unsubscribes when the consumer is interrupted", async () => {
     const listeners = new Set<(value: number) => void>();
-    const fiber = Effect.runFork(
+    const fiber = runEffectFork(
       fromListener<number>((emit) => {
         const listener = (value: number) => emit(value);
         listeners.add(listener);
@@ -29,7 +30,7 @@ describe("fromListener", () => {
       }).pipe(Stream.runDrain),
     );
     expect(listeners.size).toBe(1);
-    await Effect.runPromise(Fiber.interrupt(fiber));
+    await runEffectPromise(Fiber.interrupt(fiber));
     expect(listeners.size).toBe(0);
   });
 });

@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { Effect } from "effect";
 import { isRecord } from "../core/type-guards.js";
@@ -95,8 +96,8 @@ describe("hierarchy cache", () => {
     const cache = createHierarchyCache({ hierarchyCacheTtl: 1000 });
     const { driver, getDumpCount } = createDriver();
 
-    const first = await Effect.runPromise(cache.get(driver, parse));
-    const second = await Effect.runPromise(cache.get(driver, parse));
+    const first = await runEffectPromise(cache.get(driver, parse));
+    const second = await runEffectPromise(cache.get(driver, parse));
 
     expect(first.text).toBe("initial");
     expect(second.text).toBe("initial");
@@ -107,14 +108,14 @@ describe("hierarchy cache", () => {
     const cache = createHierarchyCache({ hierarchyCacheTtl: 1 });
     const { driver, getDumpCount, setHierarchy } = createDriver();
 
-    await Effect.runPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
     expect(getDumpCount()).toBe(1);
 
     // Move the clock past the 1 ms TTL
     setSystemTime(new Date(Date.now() + 5));
     setHierarchy(createElement({ text: "updated" }));
 
-    const result = await Effect.runPromise(cache.get(driver, parse)).finally(() => setSystemTime());
+    const result = await runEffectPromise(cache.get(driver, parse)).finally(() => setSystemTime());
     expect(result.text).toBe("updated");
     expect(getDumpCount()).toBe(2);
   });
@@ -123,13 +124,13 @@ describe("hierarchy cache", () => {
     const cache = createHierarchyCache({ hierarchyCacheTtl: 10_000 });
     const { driver, getDumpCount, setHierarchy } = createDriver();
 
-    await Effect.runPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
     expect(getDumpCount()).toBe(1);
 
     setHierarchy(createElement({ text: "after-mutation" }));
     cache.invalidate();
 
-    const result = await Effect.runPromise(cache.get(driver, parse));
+    const result = await runEffectPromise(cache.get(driver, parse));
     expect(result.text).toBe("after-mutation");
     expect(getDumpCount()).toBe(2);
   });
@@ -138,9 +139,9 @@ describe("hierarchy cache", () => {
     const cache = createHierarchyCache({ hierarchyCacheTtl: 0 });
     const { driver, getDumpCount } = createDriver();
 
-    await Effect.runPromise(cache.get(driver, parse));
-    await Effect.runPromise(cache.get(driver, parse));
-    await Effect.runPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
 
     expect(getDumpCount()).toBe(3);
   });
@@ -149,8 +150,8 @@ describe("hierarchy cache", () => {
     const cache = createHierarchyCache();
     const { driver, getDumpCount } = createDriver();
 
-    await Effect.runPromise(cache.get(driver, parse));
-    await Effect.runPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
 
     // Second call should be cached (within 100ms)
     expect(getDumpCount()).toBe(1);

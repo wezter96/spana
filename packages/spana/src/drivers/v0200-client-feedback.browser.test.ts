@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import {
   byCss,
   byRole,
@@ -224,7 +224,7 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
     server = await startServer();
     dir = mkdtempSync(join(tmpdir(), "spana-020-"));
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: server.url,
@@ -233,12 +233,12 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
       }),
     );
     // A fresh Chromium's first frame (and screenshot) can take seconds on a loaded machine.
-    await Effect.runPromise(driver.launchApp(`${server.url}/plain`));
-    await Effect.runPromise(driver.takeScreenshot);
+    await runEffectPromise(driver.launchApp(`${server.url}/plain`));
+    await runEffectPromise(driver.takeScreenshot);
   }, 30_000);
 
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     if (server) await server.close().catch(() => {});
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -459,8 +459,8 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
       execution: { web: { engine: "cdp", cdpUrl: browser.browserWsUrl } },
     });
     try {
-      await Effect.runPromise(runtime.driver.launchApp(`${server.url}/slow-document`));
-      bunExpect(await Effect.runPromise(runtime.driver.evaluate<string>("document.title"))).toBe(
+      await runEffectPromise(runtime.driver.launchApp(`${server.url}/slow-document`));
+      bunExpect(await runEffectPromise(runtime.driver.evaluate<string>("document.title"))).toBe(
         "Slow",
       );
     } finally {

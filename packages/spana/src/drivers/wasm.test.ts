@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
 import { flow } from "../api/flow.js";
 import { executeFlow } from "../core/engine.js";
 import {
@@ -150,7 +150,7 @@ describe("WASM utilities (Pillar 1 & 4)", () => {
 describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
   test("runs real compiled .wasm binary through executeFlow, tracks memory & catches traps", async () => {
     let lastSum = 0;
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createWasmDriver({
         wasmBytes: REAL_WASM_BYTES,
         treeProvider: () => ({
@@ -229,7 +229,7 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
         config: {},
         resolvePath: (p) => p,
       });
-      const sum = await Effect.runPromise(
+      const sum = await runEffectPromise(
         handle.driver.evaluate((ctx: any) => ctx.exports.add(10, 5)),
       );
       expect(sum).toBe(15);
@@ -336,7 +336,7 @@ describe("Live Chromium Direct CDP WASM, Canvas Semantic Tree, Worker Traps & CO
         headless: true,
         gpu: "swiftshader",
       });
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         makeLightweightCdpDriver({
           cdpUrl: browser.browserWsUrl,
           baseUrl,
@@ -466,7 +466,7 @@ describe("Live Chromium Direct CDP WASM, Canvas Semantic Tree, Worker Traps & CO
         }
         expect(res2.status).toBe("passed");
       } finally {
-        await Effect.runPromise(driver.killApp(baseUrl)).catch(() => {});
+        await runEffectPromise(driver.killApp(baseUrl)).catch(() => {});
       }
     } finally {
       await browser?.close();

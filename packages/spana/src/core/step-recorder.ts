@@ -1,3 +1,4 @@
+import { DriverError } from "../errors.js";
 import { Cause, Effect, Exit, Option } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Attachment, StepResult } from "../report/types.js";
@@ -200,17 +201,22 @@ export function createStepRecorder(
             const bytes = yield* Effect.option(driver.takeScreenshot);
             if (Option.isSome(bytes)) {
               const stepIndex = steps.length + 1;
-              const attachment = yield* Effect.promise(() =>
-                captureStepScreenshot(
-                  driver,
-                  artifactConfig,
-                  flowName,
-                  platform,
-                  stepIndex,
-                  command,
-                  bytes.value,
-                ),
-              );
+              const attachment = yield* Effect.tryPromise({
+                try: () =>
+                  captureStepScreenshot(
+                    driver,
+                    artifactConfig,
+                    flowName,
+                    platform,
+                    stepIndex,
+                    command,
+                    bytes.value,
+                  ),
+                catch: (error) =>
+                  new DriverError({
+                    message: error instanceof Error ? error.message : String(error),
+                  }),
+              }).pipe(Effect.orDie);
               if (attachment) attachments.push(attachment);
             }
           }

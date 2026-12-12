@@ -1,7 +1,7 @@
+import { runEffectPromise } from "../../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:net";
 import { existsSync, statSync } from "node:fs";
-import { Effect } from "effect";
 import { AndroidAgentClient } from "./client.js";
 import {
   buildAndroidAgentQuery,
@@ -190,13 +190,13 @@ describe("Spana lean Android agent", () => {
 
   test("createAndroidAgentDriver supports 1-RTT findNativeElement, JSON hierarchy, and unified pressKey", async () => {
     receivedCalls.length = 0;
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createAndroidAgentDriver("127.0.0.1", port, "emulator-5554", "com.acme.app", {
         enableWebViewCdp: false,
       }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo);
+    const info = await runEffectPromise(driver.getDeviceInfo);
     expect(info.driverType).toBe("android-agent");
     expect(info.screenWidth).toBe(1080);
     expect(info.screenHeight).toBe(2400);
@@ -205,21 +205,21 @@ describe("Spana lean Android agent", () => {
     expect(buildAndroidAgentQuery(systemUI({ type: "textField", nth: 1 }))).toEqual({
       classNames: ["android.widget.EditText", "android.widget.AutoCompleteTextView"],
     });
-    const matched = await Effect.runPromise(
+    const matched = await runEffectPromise(
       driver.findNativeElement!(systemUI({ type: "textField", nth: 1 })),
     );
     expect(matched?.bounds.y).toBe(360);
 
     // Direct JSON hierarchy parsing (no XML)
-    const raw = await Effect.runPromise(driver.dumpHierarchy);
+    const raw = await runEffectPromise(driver.dumpHierarchy);
     const root = parseAndroidAgentHierarchy(raw);
     expect(root.children?.[0]?.id).toBe("com.acme:id/email");
 
     // Unified pressKey + atomic replaceFocusedText
-    await Effect.runPromise(driver.replaceFocusedText!("test@example.com"));
-    await Effect.runPromise(driver.pressKey("Enter"));
+    await runEffectPromise(driver.replaceFocusedText!("test@example.com"));
+    await runEffectPromise(driver.pressKey("Enter"));
     expect(receivedCalls.find((c) => c.method === "pressKeyCode")?.params).toEqual({ keyCode: 66 });
 
-    await Effect.runPromise(driver.killApp(""));
+    await runEffectPromise(driver.killApp(""));
   });
 });

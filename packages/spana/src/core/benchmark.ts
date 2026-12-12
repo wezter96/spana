@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { Effect } from "effect";
 import type { Platform } from "../schemas/selector.js";
 import { systemUI } from "../schemas/selector.js";
@@ -204,28 +205,34 @@ async function runSignInJourneyBenchmark(
 
   const driver: RawDriverService = {
     domChannel,
-    dumpHierarchy: Effect.promise(async () => {
-      nativeDumpCount += 1;
-      await wait(s(p.nativeDumpMs));
-      if (platform === "ios") {
-        return screenState === "oauth-sheet" ? IOS_SHEET_XML : IOS_WV_XML;
-      }
-      if (platform === "android") {
-        return screenState === "oauth-sheet" ? ANDROID_CUSTOM_TAB_XML : ANDROID_WV_XML;
-      }
-      return WEB_OAUTH_JSON;
-    }),
-    tapAtCoordinate: () =>
-      Effect.promise(async () => {
-        await wait(s(p.nativeTapMs));
-        if (screenState === "login") {
-          await wait(s(p.oauthRedirectMs / 2));
-          screenState = "oauth-sheet";
-        } else if (screenState === "oauth-sheet") {
-          await wait(s(p.oauthRedirectMs / 2));
-          screenState = "profile";
+    dumpHierarchy: Effect.tryPromise({
+      try: async () => {
+        nativeDumpCount += 1;
+        await wait(s(p.nativeDumpMs));
+        if (platform === "ios") {
+          return screenState === "oauth-sheet" ? IOS_SHEET_XML : IOS_WV_XML;
         }
-      }),
+        if (platform === "android") {
+          return screenState === "oauth-sheet" ? ANDROID_CUSTOM_TAB_XML : ANDROID_WV_XML;
+        }
+        return WEB_OAUTH_JSON;
+      },
+      catch: (error) => new DriverError({ message: String(error) }),
+    }).pipe(Effect.orDie),
+    tapAtCoordinate: () =>
+      Effect.tryPromise({
+        try: async () => {
+          await wait(s(p.nativeTapMs));
+          if (screenState === "login") {
+            await wait(s(p.oauthRedirectMs / 2));
+            screenState = "oauth-sheet";
+          } else if (screenState === "oauth-sheet") {
+            await wait(s(p.oauthRedirectMs / 2));
+            screenState = "profile";
+          }
+        },
+        catch: (error) => new DriverError({ message: String(error) }),
+      }).pipe(Effect.orDie),
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
     swipe: () => Effect.void,
@@ -275,9 +282,9 @@ async function runSignInJourneyBenchmark(
   screenState = "login";
   nativeDumpCount = 0;
   const uiStart = performance.now();
-  await Effect.runPromise(coord.tap({ testID: "sign-in" }));
-  await Effect.runPromise(coord.tap(systemUI({ text: "Continue" })));
-  await Effect.runPromise(coord.assertVisible({ testID: "profile-id" }));
+  await runEffectPromise(coord.tap({ testID: "sign-in" }));
+  await runEffectPromise(coord.tap(systemUI({ text: "Continue" })));
+  await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
   const uiSignInMs = Math.max(1, Math.round(performance.now() - uiStart));
   const nativeDumpsUI = nativeDumpCount;
 
@@ -288,7 +295,7 @@ async function runSignInJourneyBenchmark(
   await domChannel.setStorage!({ localStorage: { auth_token: "bench-jwt-token" } });
   await domChannel.reload!();
   await domChannel.waitForIdle!();
-  await Effect.runPromise(coord.assertVisible({ testID: "profile-id" }));
+  await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
   const bridgeSignInMs = Math.max(1, Math.round(performance.now() - bridgeStart));
   const nativeDumpsBridge = nativeDumpCount;
 

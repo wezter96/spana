@@ -154,7 +154,15 @@ export function makeElectronCdpDriver(
       cdpUrl: endpoint,
       engineLabel: "electron",
       ...(options.url ? { baseUrl: options.url } : {}),
-    }).pipe(Effect.tapError(() => Effect.promise(() => proc?.close() ?? Promise.resolve())));
+    }).pipe(
+      Effect.tapError(() =>
+        Effect.tryPromise({
+          try: () => proc?.close() ?? Promise.resolve(),
+          catch: (error) =>
+            new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+        }).pipe(Effect.orDie),
+      ),
+    );
     const domChannel = options.domChannel;
 
     const windowSize = base.evaluate<{ w: number; h: number }>(
@@ -193,15 +201,24 @@ export function makeElectronCdpDriver(
         }),
       killApp: (appRef: string) =>
         Effect.gen(function* () {
-          yield* Effect.promise(
-            () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
-          );
+          yield* Effect.tryPromise({
+            try: () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
+            catch: (error) =>
+              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          }).pipe(Effect.orDie);
           yield* base.killApp(appRef).pipe(Effect.ignore);
           // Attached apps are not ours to stop.
-          if (proc) yield* Effect.promise(() => proc.close());
+          if (proc)
+            yield* Effect.tryPromise({
+              try: () => proc.close(),
+              catch: (error) =>
+                new DriverError({
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.orDie);
         }),
     } satisfies RawDriverService;
-  });
+  }).pipe(Effect.withSpan("Spana.makeElectronCdpDriver"));
 }
 
 export function createElectronCdpDriver(

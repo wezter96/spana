@@ -1,3 +1,4 @@
+import { runEffectPromise, runEffectSync } from "../effect/runtime.js";
 import { Effect, Exit, Schema, Scope } from "effect";
 
 /**
@@ -31,8 +32,8 @@ export function createFinalizerScope(): FinalizerScope {
           message: error instanceof Error ? error.message : String(error),
         }),
     }).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => console.warn(`FinalizerScope: finalizer failed: ${error.message}`)),
+      Effect.catchTag("FinalizerFailure", (error) =>
+        Effect.logWarning(`FinalizerScope: finalizer failed: ${error.message}`),
       ),
     );
 
@@ -40,15 +41,15 @@ export function createFinalizerScope(): FinalizerScope {
     add(finalizer) {
       const effect = asFinalizer(finalizer);
       if (closed) {
-        void Effect.runPromise(effect);
+        void runEffectPromise(effect);
         return;
       }
-      Effect.runSync(Scope.addFinalizer(scope, effect));
+      runEffectSync(Scope.addFinalizer(scope, effect));
     },
     async close() {
       if (closed) return;
       closed = true;
-      await Effect.runPromise(Scope.close(scope, Exit.void));
+      await runEffectPromise(Scope.close(scope, Exit.void));
     },
   };
 }

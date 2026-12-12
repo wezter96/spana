@@ -739,5 +739,5 @@ export function createUiAutomator2Driver(
     };
 
     return service;
-  });
+  }).pipe(Effect.withSpan("Spana.createUiAutomator2Driver"));
 }
