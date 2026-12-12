@@ -11,7 +11,7 @@ const rpcUrl =
 
 const link = new RPCLink({
   url: rpcUrl,
-} as any);
+});
 
 export const client: RouterClient<StudioRouter> = createORPCClient(link);
 export const orpc = createTanstackQueryUtils(client);

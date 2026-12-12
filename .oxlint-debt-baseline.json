@@ -1,12 +1,9 @@
 {
-  "anti-slop-effect/no-service-constructor-imports": 12,
   "anti-slop-effect/no-test-code-in-src": 177,
   "anti-slop-effect/require-service-make-layer": 1,
   "effecttsgo/lazy-effect": 10,
   "eslint/no-await-in-loop": 923,
   "typescript/no-implied-eval": 10,
-  "typescript/no-unnecessary-type-assertion": 167,
   "typescript/no-unnecessary-type-parameters": 6,
-  "typescript/no-unsafe-type-assertion": 804,
-  "typescript/restrict-template-expressions": 433
+  "typescript/no-unsafe-type-assertion": 776
 }

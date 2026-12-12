@@ -5,7 +5,7 @@ export function useColorScheme() {
   const colorScheme = systemColorScheme ?? "light";
 
   return {
-    colorScheme: colorScheme as "light" | "dark",
+    colorScheme,
     isDarkColorScheme: colorScheme === "dark",
     setColorScheme: () => {
       // Color scheme is managed by the system in bare mode

@@ -124,3 +124,18 @@ export type ProvError =
   | FlowSyntaxError
   | DeviceNotFoundError
   | ConfigError;
+
+/** Format an unknown thrown value into a human-readable string without `[object Object]`. */
+export function formatError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  if (typeof err === "number" || typeof err === "boolean" || typeof err === "bigint") {
+    return String(err);
+  }
+  if (err === null || err === undefined) return String(err);
+  try {
+    return JSON.stringify(err) ?? Object.prototype.toString.call(err);
+  } catch {
+    return Object.prototype.toString.call(err);
+  }
+}

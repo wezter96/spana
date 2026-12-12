@@ -195,7 +195,7 @@ describe("time-sinks reporter: the report as its own JSON file", () => {
     const out = join(dir, "nested", "time-sinks.json");
     const lines: string[] = [];
     const reporter = createTimeSinksReporter(out, { write: (l) => lines.push(l) });
-    reporter.onRunComplete!({
+    reporter.onRunComplete({
       total: 1,
       passed: 1,
       failed: 0,

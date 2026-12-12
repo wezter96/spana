@@ -8,7 +8,7 @@ import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Option, Stream } from "effect";
-import { DriverError } from "../errors.js";
+import { DriverError, formatError } from "../errors.js";
 import { fromListener } from "../channels/event-stream.js";
 import {
   getHealthyWarmDaemon,
@@ -37,7 +37,6 @@ import type {
   HttpCredentials,
   NetworkConditions,
   RawDriverService,
-  RawHierarchy,
   UploadFileInput,
   VirtualAuthenticatorOptions,
   VirtualCredential,
@@ -1218,7 +1217,7 @@ export function makeLightweightCdpDriver(
         try: () => fetchBrowserWsUrl(httpEndpoint, 5000),
         catch: (e) =>
           new DriverError({
-            message: `Failed to resolve browser CDP WebSocket at ${options.cdpUrl}: ${e}`,
+            message: `Failed to resolve browser CDP WebSocket at ${options.cdpUrl}: ${formatError(e)}`,
           }),
       });
     }
@@ -1235,7 +1234,7 @@ export function makeLightweightCdpDriver(
       try: () => cdpChannel.connect(),
       catch: (e) =>
         new DriverError({
-          message: `Failed to connect lightweight CDP browser at ${options.cdpUrl}: ${e}`,
+          message: `Failed to connect lightweight CDP browser at ${options.cdpUrl}: ${formatError(e)}`,
         }),
     });
 
@@ -1532,7 +1531,7 @@ export function makeLightweightCdpDriver(
       opts?: VirtualAuthenticatorOptions,
     ): Promise<string> => {
       await cdpChannel.sendCommand("WebAuthn.enable", { enableUI: false }, sessionId);
-      const res = (await cdpChannel.sendCommand(
+      const res = await cdpChannel.sendCommand<{ authenticatorId?: string }>(
         "WebAuthn.addVirtualAuthenticator",
         {
           options: {
@@ -1545,7 +1544,7 @@ export function makeLightweightCdpDriver(
           },
         },
         sessionId,
-      )) as { authenticatorId?: string };
+      );
       return res?.authenticatorId ?? "cdp-virtual-auth-1";
     };
 
@@ -1958,12 +1957,12 @@ export function makeLightweightCdpDriver(
     };
 
     const createContextSlot = async (storageStatePath?: string): Promise<CdpContextSlot> => {
-      const ctxRes = (await cdpChannel.sendCommand(
+      const ctxRes = await cdpChannel.sendCommand<{ browserContextId: string }>(
         "Target.createBrowserContext",
         { disposeOnDetach: true },
         null,
-      )) as { browserContextId: string };
-      const targetRes = (await cdpChannel.sendCommand(
+      );
+      const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
         "Target.createTarget",
         {
           url: "about:blank",
@@ -1972,12 +1971,12 @@ export function makeLightweightCdpDriver(
           height: initialHeight,
         },
         null,
-      )) as { targetId: string };
-      const attachRes = (await cdpChannel.sendCommand(
+      );
+      const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
         "Target.attachToTarget",
         { targetId: targetRes.targetId, flatten: true },
         null,
-      )) as { sessionId: string };
+      );
 
       const authenticatorId = await configureSession(
         attachRes.sessionId,
@@ -2035,20 +2034,20 @@ export function makeLightweightCdpDriver(
       let sid: string | undefined;
       try {
         targetId = (
-          (await cdpChannel.sendCommand(
+          await cdpChannel.sendCommand<{ targetId: string }>(
             "Target.createTarget",
             { url: "about:blank", background: true, browserContextId: slot.browserContextId },
             null,
             5_000,
-          )) as { targetId: string }
+          )
         ).targetId;
         sid = (
-          (await cdpChannel.sendCommand(
+          await cdpChannel.sendCommand<{ sessionId: string }>(
             "Target.attachToTarget",
             { targetId, flatten: true },
             null,
             5_000,
-          )) as { sessionId: string }
+          )
         ).sessionId;
         mark("target");
         const { html, identity } = buildWarmDocument(assets);
@@ -2073,7 +2072,7 @@ export function makeLightweightCdpDriver(
                   cdpChannel.sendCommand(
                     "Network.setExtraHTTPHeaders",
                     { headers: { "Accept-Encoding": "identity" } },
-                    sid!,
+                    sid,
                     5_000,
                   ),
                 )
@@ -2474,11 +2473,11 @@ export function makeLightweightCdpDriver(
       (readyTimer as { unref?: () => void }).unref?.();
       void (async () => {
         try {
-          const attachRes = (await cdpChannel.sendCommand(
+          const attachRes = await cdpChannel.sendCommand<{ sessionId?: string }>(
             "Target.attachToTarget",
             { targetId, flatten: true },
             null,
-          )) as { sessionId?: string };
+          );
           const childSid = attachRes?.sessionId;
           if (!childSid) return;
           await setupPopupSession(targetId, childSid, false);
@@ -2726,9 +2725,12 @@ export function makeLightweightCdpDriver(
       if (!child.targetId) return { x: 0, y: 0, scaleX: 1, scaleY: 1 };
       try {
         await cdpChannel.sendCommand("DOM.enable");
-        const owner = (await cdpChannel.sendCommand("DOM.getFrameOwner", {
-          frameId: child.targetId,
-        })) as { backendNodeId?: number; nodeId?: number };
+        const owner = await cdpChannel.sendCommand<{ backendNodeId?: number; nodeId?: number }>(
+          "DOM.getFrameOwner",
+          {
+            frameId: child.targetId,
+          },
+        );
         const boxParams = owner.backendNodeId
           ? { backendNodeId: owner.backendNodeId }
           : { nodeId: owner.nodeId };
@@ -2739,7 +2741,9 @@ export function makeLightweightCdpDriver(
         if (resolved?.object?.objectId) {
           const objectId = resolved.object.objectId;
           try {
-            const callRes = (await cdpChannel.sendCommand("Runtime.callFunctionOn", {
+            const callRes = await cdpChannel.sendCommand<{
+              result?: { value?: { x: number; y: number; scaleX: number; scaleY: number } };
+            }>("Runtime.callFunctionOn", {
               objectId,
               functionDeclaration: `function() {
                 var r = this.getBoundingClientRect();
@@ -2758,9 +2762,7 @@ export function makeLightweightCdpDriver(
                 return { x: r.left + bLeft * sx, y: r.top + bTop * sy, scaleX: sx, scaleY: sy };
               }`,
               returnByValue: true,
-            })) as {
-              result?: { value?: { x: number; y: number; scaleX: number; scaleY: number } };
-            };
+            });
             if (callRes?.result?.value) {
               return callRes.result.value;
             }
@@ -2770,9 +2772,9 @@ export function makeLightweightCdpDriver(
               .catch(ignoreBestEffortFailure);
           }
         }
-        const box = (await cdpChannel.sendCommand("DOM.getBoxModel", boxParams)) as {
+        const box = await cdpChannel.sendCommand<{
           model?: { content?: number[]; border?: number[] };
-        };
+        }>("DOM.getBoxModel", boxParams);
         const quad = box?.model?.content ?? box?.model?.border;
         if (Array.isArray(quad) && quad.length >= 2) {
           return { x: quad[0] ?? 0, y: quad[1] ?? 0, scaleX: 1, scaleY: 1 };
@@ -2813,7 +2815,7 @@ export function makeLightweightCdpDriver(
           name,
           message,
           source: isWorker ? "worker" : "main",
-          ...(isWorker ? { workerUrl: workerSessions.get(sid!) } : {}),
+          ...(isWorker ? { workerUrl: workerSessions.get(sid) } : {}),
           timestamp: Date.now(),
         });
       }
@@ -3366,11 +3368,10 @@ export function makeLightweightCdpDriver(
               if (paused.responseErrorReason !== undefined) {
                 throw new Error(`route.fetch() failed: ${paused.responseErrorReason}`);
               }
-              const got = (await cdpChannel.sendCommand(
-                "Fetch.getResponseBody",
-                { requestId: reqId },
-                sessionKey,
-              )) as { body: string; base64Encoded: boolean };
+              const got = await cdpChannel.sendCommand<{
+                body: string;
+                base64Encoded: boolean;
+              }>("Fetch.getResponseBody", { requestId: reqId }, sessionKey);
               const bytes = Buffer.from(got.body, got.base64Encoded ? "base64" : "utf8");
               const outHeaders: Record<string, string> = {};
               for (const { name, value } of (paused.responseHeaders ?? []) as Array<{
@@ -3468,7 +3469,9 @@ export function makeLightweightCdpDriver(
       activeSlot = yield* Effect.tryPromise({
         try: () => createContextSlot(options.storageState),
         catch: (e) =>
-          new DriverError({ message: `Failed to create direct CDP browser context: ${e}` }),
+          new DriverError({
+            message: `Failed to create direct CDP browser context: ${formatError(e)}`,
+          }),
       });
       cdpChannel.setSessionId(activeSlot.sessionId);
       activeAuthenticatorId = activeSlot.authenticatorId;
@@ -3554,9 +3557,9 @@ export function makeLightweightCdpDriver(
           awaitPromise: false,
         });
         const backendNodeId = await opened;
-        const resolved = (await cdpChannel.sendCommand("DOM.resolveNode", { backendNodeId })) as {
+        const resolved = await cdpChannel.sendCommand<{
           object?: { objectId?: string };
-        };
+        }>("DOM.resolveNode", { backendNodeId });
         const inputObjectId = resolved?.object?.objectId;
         if (!inputObjectId)
           throw new Error("uploadFile(): the opened file chooser's input is gone");
@@ -3745,7 +3748,9 @@ export function makeLightweightCdpDriver(
             }
           },
           catch: (error) =>
-            new DriverError({ message: `CDP JavaScript coverage is unavailable: ${error}` }),
+            new DriverError({
+              message: `CDP JavaScript coverage is unavailable: ${formatError(error)}`,
+            }),
         }),
 
       stopJSCoverage: () =>
@@ -3769,7 +3774,9 @@ export function makeLightweightCdpDriver(
             }
           },
           catch: (error) =>
-            new DriverError({ message: `CDP JavaScript coverage collection failed: ${error}` }),
+            new DriverError({
+              message: `CDP JavaScript coverage collection failed: ${formatError(error)}`,
+            }),
         }),
 
       beginFlow: (_flowName) =>
@@ -3851,7 +3858,7 @@ export function makeLightweightCdpDriver(
               }
               // Recreate tab-0 inside the existing browserContextId
               try {
-                const targetRes = (await cdpChannel.sendCommand(
+                const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
                   "Target.createTarget",
                   {
                     url: "about:blank",
@@ -3860,15 +3867,15 @@ export function makeLightweightCdpDriver(
                     height: initialHeight,
                   },
                   null,
-                )) as { targetId: string };
+                );
                 const existing = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
                 let sid = existing?.sessionId;
                 if (!sid) {
-                  const attachRes = (await cdpChannel.sendCommand(
+                  const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
                     "Target.attachToTarget",
                     { targetId: targetRes.targetId, flatten: true },
                     null,
-                  )) as { sessionId: string };
+                  );
                   sid = attachRes.sessionId;
                 }
                 const authId = await configureSession(sid, options.storageState, false);
@@ -4230,16 +4237,16 @@ export function makeLightweightCdpDriver(
             }
             hasRunFirstFlow = true;
           },
-          catch: (e) => new DriverError({ message: `CDP beginFlow failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP beginFlow failed: ${formatError(e)}` }),
         }),
 
       dumpHierarchy: () =>
         Effect.tryPromise({
           try: async () => {
             const raw = await cdpChannel.evaluate<string>(CDP_DUMP_HIERARCHY_SCRIPT);
-            return (raw ?? "{}") as RawHierarchy;
+            return raw ?? "{}";
           },
-          catch: (e) => new DriverError({ message: `CDP dumpHierarchy failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP dumpHierarchy failed: ${formatError(e)}` }),
         }),
 
       tapAtCoordinate: (x, y) =>
@@ -4281,7 +4288,8 @@ export function makeLightweightCdpDriver(
               }),
             ]);
           },
-          catch: (e) => new DriverError({ message: `CDP tap failed at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP tap failed at (${x}, ${y}): ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
@@ -4340,7 +4348,7 @@ export function makeLightweightCdpDriver(
               }),
             ]);
           },
-          catch: (e) => new DriverError({ message: `CDP doubleTap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP doubleTap failed: ${formatError(e)}` }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
@@ -4379,7 +4387,7 @@ export function makeLightweightCdpDriver(
               pointerType: "mouse",
             });
           },
-          catch: (e) => new DriverError({ message: `CDP longPress failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP longPress failed: ${formatError(e)}` }),
         }),
 
       swipe: (startX, startY, endX, endY, duration) =>
@@ -4463,7 +4471,7 @@ export function makeLightweightCdpDriver(
               });
             }
           },
-          catch: (e) => new DriverError({ message: `CDP swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP swipe failed: ${formatError(e)}` }),
         }),
 
       inputText: (text) =>
@@ -4471,7 +4479,7 @@ export function makeLightweightCdpDriver(
           try: async () => {
             await cdpChannel.sendCommand("Input.insertText", { text });
           },
-          catch: (e) => new DriverError({ message: `CDP inputText failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP inputText failed: ${formatError(e)}` }),
         }),
 
       typeText: (text, opts) =>
@@ -4543,7 +4551,7 @@ export function makeLightweightCdpDriver(
               }
             }
           },
-          catch: (e) => new DriverError({ message: `CDP typeText failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP typeText failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
@@ -4579,7 +4587,7 @@ export function makeLightweightCdpDriver(
               }),
             ]);
           },
-          catch: (e) => new DriverError({ message: `CDP pressKey failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP pressKey failed: ${formatError(e)}` }),
         }),
 
       keyDown: (key) =>
@@ -4602,7 +4610,7 @@ export function makeLightweightCdpDriver(
               ...(desc.text ? { text: desc.text, unmodifiedText: desc.text } : {}),
             });
           },
-          catch: (e) => new DriverError({ message: `CDP keyDown failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP keyDown failed: ${formatError(e)}` }),
         }),
 
       keyUp: (key) =>
@@ -4624,16 +4632,13 @@ export function makeLightweightCdpDriver(
               modifiers: desc.modifiers,
             });
           },
-          catch: (e) => new DriverError({ message: `CDP keyUp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP keyUp failed: ${formatError(e)}` }),
         }),
 
       mouseDown: (x, y, opts) =>
         Effect.tryPromise({
           try: async () => {
-            const resolvedOpts =
-              typeof x === "object" && x !== null
-                ? (x as { button?: "left" | "right" | "middle" })
-                : opts;
+            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
             const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
             const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
             const button = resolvedOpts?.button ?? "left";
@@ -4667,16 +4672,13 @@ export function makeLightweightCdpDriver(
             );
             await Promise.all(mouseTasks);
           },
-          catch: (e) => new DriverError({ message: `CDP mouseDown failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP mouseDown failed: ${formatError(e)}` }),
         }),
 
       mouseUp: (x, y, opts) =>
         Effect.tryPromise({
           try: async () => {
-            const resolvedOpts =
-              typeof x === "object" && x !== null
-                ? (x as { button?: "left" | "right" | "middle" })
-                : opts;
+            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
             const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
             const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
             const button = resolvedOpts?.button ?? "left";
@@ -4695,7 +4697,7 @@ export function makeLightweightCdpDriver(
               pointerType: "mouse",
             });
           },
-          catch: (e) => new DriverError({ message: `CDP mouseUp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP mouseUp failed: ${formatError(e)}` }),
         }),
 
       mouseWheel: (x, y, deltaX, deltaY) =>
@@ -4715,7 +4717,7 @@ export function makeLightweightCdpDriver(
           },
           catch: (e) =>
             new DriverError({
-              message: `CDP mouseWheel (${deltaX}, ${deltaY}) failed at (${x}, ${y}): ${e}`,
+              message: `CDP mouseWheel (${deltaX}, ${deltaY}) failed at (${x}, ${y}): ${formatError(e)}`,
             }),
         }),
 
@@ -4738,7 +4740,7 @@ export function makeLightweightCdpDriver(
             }
             return merged;
           },
-          catch: (e) => new DriverError({ message: `CDP getWasmTraps failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP getWasmTraps failed: ${formatError(e)}` }),
         }),
 
       getWasmMetrics: () =>
@@ -4780,7 +4782,8 @@ export function makeLightweightCdpDriver(
             }
             return { ...raw, traps: mergedTraps };
           },
-          catch: (e) => new DriverError({ message: `CDP getWasmMetrics failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP getWasmMetrics failed: ${formatError(e)}` }),
         }),
 
       hoverAtCoordinate: (x, y, opts) =>
@@ -4834,7 +4837,8 @@ export function makeLightweightCdpDriver(
             lastMouseX = x;
             lastMouseY = y;
           },
-          catch: (e) => new DriverError({ message: `CDP hover failed at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP hover failed at (${x}, ${y}): ${formatError(e)}` }),
         }),
 
       reload: (reloadOpts) =>
@@ -4870,7 +4874,7 @@ export function makeLightweightCdpDriver(
               waiter.cancel();
             }
           },
-          catch: (e) => new DriverError({ message: `CDP reload failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP reload failed: ${formatError(e)}` }),
         }),
 
       getUrl: () =>
@@ -4881,7 +4885,7 @@ export function makeLightweightCdpDriver(
             );
             return url ?? "";
           },
-          catch: (e) => new DriverError({ message: `CDP getUrl failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP getUrl failed: ${formatError(e)}` }),
         }),
 
       getNavigationUrls: () => [...navigationUrls],
@@ -4958,7 +4962,8 @@ export function makeLightweightCdpDriver(
               armIdle();
             });
           },
-          catch: (e) => new DriverError({ message: `CDP waitForLoadState failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP waitForLoadState failed: ${formatError(e)}` }),
         }),
 
       waitForPopup: (triggerFn, waitOpts) =>
@@ -5005,7 +5010,7 @@ export function makeLightweightCdpDriver(
               cleanup();
             }
           },
-          catch: (e) => new DriverError({ message: `CDP waitForPopup failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP waitForPopup failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () => Effect.void,
@@ -5016,9 +5021,12 @@ export function makeLightweightCdpDriver(
             let lastErr: unknown;
             for (let attempt = 0; attempt < 3; attempt++) {
               try {
-                const res = (await cdpChannel.sendCommand("Page.captureScreenshot", {
-                  format: "png",
-                })) as { data?: string };
+                const res = await cdpChannel.sendCommand<{ data?: string }>(
+                  "Page.captureScreenshot",
+                  {
+                    format: "png",
+                  },
+                );
                 return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
               } catch (err) {
                 lastErr = err;
@@ -5036,7 +5044,7 @@ export function makeLightweightCdpDriver(
             }
             throw lastErr;
           },
-          catch: (e) => new DriverError({ message: `CDP screenshot failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP screenshot failed: ${formatError(e)}` }),
         }),
 
       takeFullPageScreenshot: () =>
@@ -5045,11 +5053,14 @@ export function makeLightweightCdpDriver(
             let lastErr: unknown;
             for (let attempt = 0; attempt < 3; attempt++) {
               try {
-                const res = (await cdpChannel.sendCommand("Page.captureScreenshot", {
-                  format: "png",
-                  captureBeyondViewport: true,
-                  fromSurface: true,
-                })) as { data?: string };
+                const res = await cdpChannel.sendCommand<{ data?: string }>(
+                  "Page.captureScreenshot",
+                  {
+                    format: "png",
+                    captureBeyondViewport: true,
+                    fromSurface: true,
+                  },
+                );
                 return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
               } catch (err) {
                 lastErr = err;
@@ -5067,7 +5078,8 @@ export function makeLightweightCdpDriver(
             }
             throw lastErr;
           },
-          catch: (e) => new DriverError({ message: `CDP fullPage screenshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP fullPage screenshot failed: ${formatError(e)}` }),
         }),
 
       takeClippedScreenshot: (clip) =>
@@ -5078,7 +5090,7 @@ export function makeLightweightCdpDriver(
                 "({ x: window.scrollX || 0, y: window.scrollY || 0 })",
               )
               .catch(() => ({ x: 0, y: 0 }));
-            const res = (await cdpChannel.sendCommand("Page.captureScreenshot", {
+            const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
               format: "png",
               fromSurface: true,
               clip: {
@@ -5088,10 +5100,11 @@ export function makeLightweightCdpDriver(
                 height: Math.max(1, clip.height),
                 scale: clip.scale ?? currentDeviceScaleFactor,
               },
-            })) as { data?: string };
+            });
             return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
           },
-          catch: (e) => new DriverError({ message: `CDP clipped screenshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP clipped screenshot failed: ${formatError(e)}` }),
         }),
 
       setGeolocation: (point) =>
@@ -5104,7 +5117,8 @@ export function makeLightweightCdpDriver(
               accuracy: point.accuracy ?? 1,
             });
           },
-          catch: (e) => new DriverError({ message: `CDP setGeolocation failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP setGeolocation failed: ${formatError(e)}` }),
         }),
 
       setPermission: (_appId, permission, state, permOpts) =>
@@ -5133,7 +5147,7 @@ export function makeLightweightCdpDriver(
               );
             }
           },
-          catch: (e) => new DriverError({ message: `CDP setPermission failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP setPermission failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -5158,13 +5172,13 @@ export function makeLightweightCdpDriver(
             }
             await navigate(opts?.deepLink || url || options.baseUrl || "about:blank");
           },
-          catch: (e) => new DriverError({ message: `CDP launchApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP launchApp failed: ${formatError(e)}` }),
         }),
 
       stopApp: () =>
         Effect.tryPromise({
           try: () => navigate("about:blank"),
-          catch: (e) => new DriverError({ message: `CDP stopApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP stopApp failed: ${formatError(e)}` }),
         }),
 
       killApp: () =>
@@ -5209,7 +5223,7 @@ export function makeLightweightCdpDriver(
             }
             await cdpChannel.disconnect();
           },
-          catch: (e) => new DriverError({ message: `CDP disconnect failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP disconnect failed: ${formatError(e)}` }),
         }),
 
       clearAppState: () =>
@@ -5220,13 +5234,13 @@ export function makeLightweightCdpDriver(
               "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
             );
           },
-          catch: (e) => new DriverError({ message: `CDP clearAppState failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP clearAppState failed: ${formatError(e)}` }),
         }),
 
       openLink: (url) =>
         Effect.tryPromise({
           try: () => navigate(url),
-          catch: (e) => new DriverError({ message: `CDP openLink failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP openLink failed: ${formatError(e)}` }),
         }),
 
       back: () =>
@@ -5295,7 +5309,7 @@ export function makeLightweightCdpDriver(
             }
             await cdpChannel.evaluate("window.history.back()");
           },
-          catch: (e) => new DriverError({ message: `CDP back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP back failed: ${formatError(e)}` }),
         }),
 
       forward: () =>
@@ -5364,7 +5378,7 @@ export function makeLightweightCdpDriver(
             }
             await cdpChannel.evaluate("window.history.forward()");
           },
-          catch: (e) => new DriverError({ message: `CDP forward failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP forward failed: ${formatError(e)}` }),
         }),
 
       evaluate: (fn, ...args) =>
@@ -5376,7 +5390,7 @@ export function makeLightweightCdpDriver(
                 : `(${fn.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")})`;
             return (await cdpChannel.evaluateOnce(expr)) as any;
           },
-          catch: (e) => new DriverError({ message: `CDP evaluate failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP evaluate failed: ${formatError(e)}` }),
         }),
 
       addInitScript: (script, ...args) =>
@@ -5401,7 +5415,7 @@ export function makeLightweightCdpDriver(
               ),
             );
           },
-          catch: (e) => new DriverError({ message: `CDP addInitScript failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP addInitScript failed: ${formatError(e)}` }),
         }),
 
       setClockInitScript: (script: string | null) =>
@@ -5424,7 +5438,8 @@ export function makeLightweightCdpDriver(
               ),
             );
           },
-          catch: (e) => new DriverError({ message: `CDP setClockInitScript failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP setClockInitScript failed: ${formatError(e)}` }),
         }),
 
       exposeFunction: (name, fn) =>
@@ -5436,7 +5451,8 @@ export function makeLightweightCdpDriver(
               : [null as string | null];
             await Promise.all(sessions.map((sid) => installExposeFunctionOnSession(sid, name)));
           },
-          catch: (e) => new DriverError({ message: `CDP exposeFunction failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP exposeFunction failed: ${formatError(e)}` }),
         }),
 
       getRawPage: () => ({
@@ -5475,7 +5491,7 @@ export function makeLightweightCdpDriver(
             routeRules.push({ kind: "handler", matcher, handler });
             await ensureFetchIntercept();
           },
-          catch: (e) => new DriverError({ message: `CDP route failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP route failed: ${formatError(e)}` }),
         }),
 
       unroute: (matcher, handler) =>
@@ -5495,7 +5511,7 @@ export function makeLightweightCdpDriver(
               await disableAllFetchInterception();
             }
           },
-          catch: (e) => new DriverError({ message: `CDP unroute failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP unroute failed: ${formatError(e)}` }),
         }),
 
       mockNetwork: (matcher, response) =>
@@ -5504,7 +5520,7 @@ export function makeLightweightCdpDriver(
             routeRules.push({ kind: "mock", matcher, response });
             await ensureFetchIntercept();
           },
-          catch: (e) => new DriverError({ message: `CDP mockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP mockNetwork failed: ${formatError(e)}` }),
         }),
 
       blockNetwork: (matcher) =>
@@ -5513,7 +5529,7 @@ export function makeLightweightCdpDriver(
             routeRules.push({ kind: "block", matcher });
             await ensureFetchIntercept();
           },
-          catch: (e) => new DriverError({ message: `CDP blockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP blockNetwork failed: ${formatError(e)}` }),
         }),
 
       clearNetworkMocks: () =>
@@ -5522,7 +5538,8 @@ export function makeLightweightCdpDriver(
             routeRules.length = 0;
             await disableAllFetchInterception();
           },
-          catch: (e) => new DriverError({ message: `CDP clearNetworkMocks failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP clearNetworkMocks failed: ${formatError(e)}` }),
         }),
 
       saveCookies: (path) =>
@@ -5539,14 +5556,14 @@ export function makeLightweightCdpDriver(
                   .catch(() => null)) as { cookies?: unknown[] } | null;
                 if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
               }
-              const res = (await cdpChannel.sendCommand("Network.getCookies")) as {
+              const res = await cdpChannel.sendCommand<{
                 cookies?: unknown[];
-              };
+              }>("Network.getCookies");
               return res?.cookies ?? [];
             })();
             await writeFile(path, JSON.stringify(cookies, null, 2), "utf8");
           },
-          catch: (e) => new DriverError({ message: `CDP saveCookies failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP saveCookies failed: ${formatError(e)}` }),
         }),
 
       loadCookies: (path) =>
@@ -5557,16 +5574,16 @@ export function makeLightweightCdpDriver(
               await cdpChannel.sendCommand("Network.setCookies", { cookies });
             }
           },
-          catch: (e) => new DriverError({ message: `CDP loadCookies failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP loadCookies failed: ${formatError(e)}` }),
         }),
 
       getCookies: (urls) =>
         Effect.tryPromise({
           try: async () => {
             if (urls && urls.length > 0) {
-              const res = (await cdpChannel.sendCommand("Network.getCookies", { urls })) as {
+              const res = await cdpChannel.sendCommand<{
                 cookies?: BrowserCookie[];
-              };
+              }>("Network.getCookies", { urls });
               return Array.isArray(res?.cookies) ? res.cookies : [];
             }
             // Return ALL cookies in the browser context regardless of current page URL (2.22)
@@ -5584,12 +5601,12 @@ export function makeLightweightCdpDriver(
               .sendCommand("Network.getAllCookies")
               .catch(() => null)) as { cookies?: BrowserCookie[] } | null;
             if (Array.isArray(allRes?.cookies)) return allRes.cookies;
-            const res = (await cdpChannel.sendCommand("Network.getCookies", {})) as {
+            const res = await cdpChannel.sendCommand<{
               cookies?: BrowserCookie[];
-            };
+            }>("Network.getCookies", {});
             return Array.isArray(res?.cookies) ? res.cookies : [];
           },
-          catch: (e) => new DriverError({ message: `CDP getCookies failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP getCookies failed: ${formatError(e)}` }),
         }),
 
       setCookies: (cookies) =>
@@ -5598,7 +5615,7 @@ export function makeLightweightCdpDriver(
             if (cookies.length === 0) return;
             await cdpChannel.sendCommand("Network.setCookies", { cookies });
           },
-          catch: (e) => new DriverError({ message: `CDP setCookies failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP setCookies failed: ${formatError(e)}` }),
         }),
 
       clearCookies: () =>
@@ -5606,7 +5623,7 @@ export function makeLightweightCdpDriver(
           try: async () => {
             await cdpChannel.sendCommand("Network.clearBrowserCookies");
           },
-          catch: (e) => new DriverError({ message: `CDP clearCookies failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP clearCookies failed: ${formatError(e)}` }),
         }),
 
       waitForResponse: (matcher, waitOpts) =>
@@ -5672,11 +5689,10 @@ export function makeLightweightCdpDriver(
                     let lastErr: unknown;
                     for (let attempt = 0; attempt < 60; attempt++) {
                       try {
-                        const bodyRes = (await cdpChannel.sendCommand(
-                          "Network.getResponseBody",
-                          { requestId },
-                          responseSid,
-                        )) as { body?: string; base64Encoded?: boolean };
+                        const bodyRes = await cdpChannel.sendCommand<{
+                          body?: string;
+                          base64Encoded?: boolean;
+                        }>("Network.getResponseBody", { requestId }, responseSid);
                         if (bodyRes?.base64Encoded && bodyRes.body) {
                           return Buffer.from(bodyRes.body, "base64").toString("utf8");
                         }
@@ -5729,7 +5745,8 @@ export function makeLightweightCdpDriver(
               });
             });
           },
-          catch: (e) => new DriverError({ message: `CDP waitForResponse failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP waitForResponse failed: ${formatError(e)}` }),
         }),
 
       onRequest: (listener) => {
@@ -5818,7 +5835,8 @@ export function makeLightweightCdpDriver(
           };
         }).pipe(
           Effect.mapError(
-            (e) => new DriverError({ message: `CDP createIsolatedContext failed: ${e}` }),
+            (e) =>
+              new DriverError({ message: `CDP createIsolatedContext failed: ${formatError(e)}` }),
           ),
         ),
 
@@ -5836,9 +5854,9 @@ export function makeLightweightCdpDriver(
                   .catch(() => null)) as { cookies?: unknown[] } | null;
                 if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
               }
-              const res = (await cdpChannel.sendCommand("Network.getCookies")) as {
+              const res = await cdpChannel.sendCommand<{
                 cookies?: unknown[];
-              };
+              }>("Network.getCookies");
               return res?.cookies ?? [];
             })();
             const originState = await cdpChannel
@@ -5861,7 +5879,7 @@ export function makeLightweightCdpDriver(
             };
             await writeFile(path, JSON.stringify(payload, null, 2), "utf8");
           },
-          catch: (e) => new DriverError({ message: `CDP saveAuthState failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP saveAuthState failed: ${formatError(e)}` }),
         }),
 
       loadAuthState: (path) =>
@@ -5881,7 +5899,7 @@ export function makeLightweightCdpDriver(
               await cdpChannel.sendCommand("Network.setCookies", { cookies: state.cookies });
             }
           },
-          catch: (e) => new DriverError({ message: `CDP loadAuthState failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP loadAuthState failed: ${formatError(e)}` }),
         }),
 
       enableVirtualAuthenticator: (opts) =>
@@ -5898,7 +5916,10 @@ export function makeLightweightCdpDriver(
             }
             return authId;
           },
-          catch: (e) => new DriverError({ message: `CDP enableVirtualAuthenticator failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({
+              message: `CDP enableVirtualAuthenticator failed: ${formatError(e)}`,
+            }),
         }),
 
       removeVirtualAuthenticator: (authenticatorId) =>
@@ -5921,7 +5942,10 @@ export function makeLightweightCdpDriver(
               }
             }
           },
-          catch: (e) => new DriverError({ message: `CDP removeVirtualAuthenticator failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({
+              message: `CDP removeVirtualAuthenticator failed: ${formatError(e)}`,
+            }),
         }),
 
       getVirtualCredentials: (authenticatorId) =>
@@ -5929,12 +5953,16 @@ export function makeLightweightCdpDriver(
           try: async () => {
             const id = authenticatorId ?? activeAuthenticatorId;
             if (!id) return [];
-            const res = (await cdpChannel.sendCommand("WebAuthn.getCredentials", {
-              authenticatorId: id,
-            })) as { credentials?: VirtualCredential[] };
+            const res = await cdpChannel.sendCommand<{ credentials?: VirtualCredential[] }>(
+              "WebAuthn.getCredentials",
+              {
+                authenticatorId: id,
+              },
+            );
             return Array.isArray(res?.credentials) ? res.credentials : [];
           },
-          catch: (e) => new DriverError({ message: `CDP getVirtualCredentials failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP getVirtualCredentials failed: ${formatError(e)}` }),
         }),
 
       addVirtualCredential: (credential: VirtualCredentialInput, authenticatorId?: string) =>
@@ -5964,7 +5992,8 @@ export function makeLightweightCdpDriver(
               },
             });
           },
-          catch: (e) => new DriverError({ message: `CDP addVirtualCredential failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP addVirtualCredential failed: ${formatError(e)}` }),
         }),
 
       clearVirtualCredentials: (authenticatorId) =>
@@ -5974,7 +6003,8 @@ export function makeLightweightCdpDriver(
             if (!id) return;
             await cdpChannel.sendCommand("WebAuthn.clearCredentials", { authenticatorId: id });
           },
-          catch: (e) => new DriverError({ message: `CDP clearVirtualCredentials failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP clearVirtualCredentials failed: ${formatError(e)}` }),
         }),
 
       getConsoleLogs: () => Effect.succeed([...consoleLogs]),
@@ -5998,7 +6028,8 @@ export function makeLightweightCdpDriver(
               await new Promise((r) => setTimeout(r, 50));
             }
           },
-          catch: (e) => new DriverError({ message: `CDP getAriaSnapshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP getAriaSnapshot failed: ${formatError(e)}` }),
         }),
 
       setNetworkConditions: (conditions: NetworkConditions) =>
@@ -6021,7 +6052,8 @@ export function makeLightweightCdpDriver(
               sessions.map((sid) => applyNetworkConditionsToSession(sid, conditions)),
             );
           },
-          catch: (e) => new DriverError({ message: `CDP setNetworkConditions failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP setNetworkConditions failed: ${formatError(e)}` }),
         }),
 
       uploadFile: (selector: Selector, filePath: UploadFileInput) =>
@@ -6039,10 +6071,13 @@ export function makeLightweightCdpDriver(
             const deadline = Date.now() + attachTimeout;
             let objectId: string | undefined;
             while (Date.now() < deadline) {
-              const evalRes = (await cdpChannel.sendCommand("Runtime.evaluate", {
-                expression: expr,
-                returnByValue: false,
-              })) as { result?: { objectId?: string } };
+              const evalRes = await cdpChannel.sendCommand<{ result?: { objectId?: string } }>(
+                "Runtime.evaluate",
+                {
+                  expression: expr,
+                  returnByValue: false,
+                },
+              );
               if (evalRes?.result?.objectId) {
                 objectId = evalRes.result.objectId;
                 break;
@@ -6054,12 +6089,15 @@ export function makeLightweightCdpDriver(
                 `No matching file input found within ${attachTimeout}ms for selector ${JSON.stringify(selector)}`,
               );
             }
-            const isFileInput = (await cdpChannel.sendCommand("Runtime.callFunctionOn", {
-              objectId,
-              functionDeclaration:
-                "function() { return this.tagName === 'INPUT' && String(this.type).toLowerCase() === 'file'; }",
-              returnByValue: true,
-            })) as { result?: { value?: boolean } };
+            const isFileInput = await cdpChannel.sendCommand<{ result?: { value?: boolean } }>(
+              "Runtime.callFunctionOn",
+              {
+                objectId,
+                functionDeclaration:
+                  "function() { return this.tagName === 'INPUT' && String(this.type).toLowerCase() === 'file'; }",
+                returnByValue: true,
+              },
+            );
             if (isFileInput?.result?.value !== true) {
               // A button (or anything else) that opens a hidden file input: click it and fill the
               // file chooser it opens, as Playwright's waitForEvent("filechooser") + setFiles does.
@@ -6126,7 +6164,7 @@ export function makeLightweightCdpDriver(
               });
             }
           },
-          catch: (e) => new DriverError({ message: `CDP uploadFile failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP uploadFile failed: ${formatError(e)}` }),
         }),
 
       downloadFile: (destPath: string) =>
@@ -6152,7 +6190,7 @@ export function makeLightweightCdpDriver(
               }));
             await copyFile(downloaded.filePath, destPath);
           },
-          catch: (e) => new DriverError({ message: `CDP downloadFile failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP downloadFile failed: ${formatError(e)}` }),
         }),
 
       dragAndDrop: (fromX: number, fromY: number, toX: number, toY: number, steps = 10) =>
@@ -6250,7 +6288,7 @@ export function makeLightweightCdpDriver(
             lastMouseX = toX;
             lastMouseY = toY;
           },
-          catch: (e) => new DriverError({ message: `CDP dragAndDrop failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP dragAndDrop failed: ${formatError(e)}` }),
         }),
 
       setViewport: (viewport) =>
@@ -6332,7 +6370,7 @@ export function makeLightweightCdpDriver(
               });
             }
           },
-          catch: (e) => new DriverError({ message: `CDP setViewport failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP setViewport failed: ${formatError(e)}` }),
         }),
 
       // Same rule as the Playwright driver: swap width and height when they disagree with the asked orientation.
@@ -6357,7 +6395,8 @@ export function makeLightweightCdpDriver(
               });
             }
           },
-          catch: (e) => new DriverError({ message: `CDP setOrientation failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP setOrientation failed: ${formatError(e)}` }),
         }),
 
       setEmulation: (emulationOpts: BrowserEmulationOptions) =>
@@ -6429,7 +6468,7 @@ export function makeLightweightCdpDriver(
               await Promise.all(emuOps);
             }
           },
-          catch: (e) => new DriverError({ message: `CDP setEmulation failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP setEmulation failed: ${formatError(e)}` }),
         }),
 
       setDialogHandler: (handler) =>
@@ -6445,20 +6484,23 @@ export function makeLightweightCdpDriver(
                 () => {},
               );
             }
-            const res = (await cdpChannel.sendCommand("Runtime.evaluate", {
-              expression: `(async () => {
+            const res = await cdpChannel.sendCommand<{ result?: { value?: unknown } }>(
+              "Runtime.evaluate",
+              {
+                expression: `(async () => {
                 if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
                   try { return await navigator.clipboard.readText(); } catch {}
                 }
                 return typeof window.__spanaClipboardText === "string" ? window.__spanaClipboardText : "";
               })()`,
-              awaitPromise: true,
-              returnByValue: true,
-              userGesture: true,
-            })) as { result?: { value?: unknown } };
+                awaitPromise: true,
+                returnByValue: true,
+                userGesture: true,
+              },
+            );
             return typeof res?.result?.value === "string" ? res.result.value : "";
           },
-          catch: (e) => new DriverError({ message: `CDP getClipboard failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP getClipboard failed: ${formatError(e)}` }),
         }),
 
       setClipboard: (text: string) =>
@@ -6482,7 +6524,7 @@ export function makeLightweightCdpDriver(
               userGesture: true,
             });
           },
-          catch: (e) => new DriverError({ message: `CDP setClipboard failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP setClipboard failed: ${formatError(e)}` }),
         }),
 
       waitForDownload: (triggerFn, dlOpts) =>
@@ -6544,7 +6586,8 @@ export function makeLightweightCdpDriver(
               },
             };
           },
-          catch: (e) => new DriverError({ message: `CDP waitForDownload failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `CDP waitForDownload failed: ${formatError(e)}` }),
         }),
 
       newTab: (url?: string) =>
@@ -6554,23 +6597,23 @@ export function makeLightweightCdpDriver(
               throw new Error("newTab() requires browser-context mode (engine: 'cdp')");
             }
             const targetUrl = url ? await resolveUrlAsync(url) : "about:blank";
-            const targetRes = (await cdpChannel.sendCommand(
+            const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
               "Target.createTarget",
               {
                 url: targetUrl,
                 browserContextId: activeSlot.browserContextId,
               },
               null,
-            )) as { targetId: string };
+            );
             // Target.setAutoAttach may have already attached & pushed this targetId — reuse it instead of duplicating! (1.26)
             const autoTracked = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
             let sessionId = autoTracked?.sessionId;
             if (!sessionId) {
-              const attachRes = (await cdpChannel.sendCommand(
+              const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
                 "Target.attachToTarget",
                 { targetId: targetRes.targetId, flatten: true },
                 null,
-              )) as { sessionId: string };
+              );
               sessionId = attachRes.sessionId;
             }
             const authenticatorId = await configureSession(sessionId, options.storageState, true);
@@ -6590,7 +6633,7 @@ export function makeLightweightCdpDriver(
             activateSlotTab(activeSlot, tabEntry);
             return tabId;
           },
-          catch: (e) => new DriverError({ message: `CDP newTab failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP newTab failed: ${formatError(e)}` }),
         }),
 
       switchToTab: (index: number) =>
@@ -6599,13 +6642,13 @@ export function makeLightweightCdpDriver(
             if (!activeSlot || !activeSlot.tabs[index]) {
               throw new Error(`Tab index ${index} is out of range.`);
             }
-            const target = activeSlot.tabs[index]!;
+            const target = activeSlot.tabs[index];
             activateSlotTab(activeSlot, target);
             await cdpChannel
               .sendCommand("Target.activateTarget", { targetId: target.targetId }, null)
               .catch(() => {});
           },
-          catch: (e) => new DriverError({ message: `CDP switchToTab failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP switchToTab failed: ${formatError(e)}` }),
         }),
 
       closeTab: () =>
@@ -6623,7 +6666,7 @@ export function makeLightweightCdpDriver(
             );
             if (activeSlot.tabs.length === 0) {
               // Ensure tab-0 always exists if all entries pointed at the same targetId
-              const targetRes = (await cdpChannel.sendCommand(
+              const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
                 "Target.createTarget",
                 {
                   url: "about:blank",
@@ -6632,12 +6675,12 @@ export function makeLightweightCdpDriver(
                   height: initialHeight,
                 },
                 null,
-              )) as { targetId: string };
-              const attachRes = (await cdpChannel.sendCommand(
+              );
+              const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
                 "Target.attachToTarget",
                 { targetId: targetRes.targetId, flatten: true },
                 null,
-              )) as { sessionId: string };
+              );
               const authenticatorId = await configureSession(
                 attachRes.sessionId,
                 options.storageState,
@@ -6659,7 +6702,7 @@ export function makeLightweightCdpDriver(
               .sendCommand("Target.closeTarget", { targetId: closing.targetId }, null)
               .catch(() => {});
           },
-          catch: (e) => new DriverError({ message: `CDP closeTab failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `CDP closeTab failed: ${formatError(e)}` }),
         }),
 
       getTabIds: () =>
@@ -6668,4 +6711,10 @@ export function makeLightweightCdpDriver(
 
     return service;
   });
+}
+
+export function createLightweightCdpDriver(
+  options: LightweightCdpDriverOptions,
+): Effect.Effect<RawDriverService, DriverError> {
+  return makeLightweightCdpDriver(options);
 }

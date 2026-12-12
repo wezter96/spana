@@ -9,7 +9,7 @@ import {
   makeLightweightCdpDriver,
   type DirectCdpBrowserHandle,
 } from "./cdp-browser.js";
-import { CdpWebSocketMultiplexer, type MinimalWebSocket } from "../channels/cdp-client.js";
+import { CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
 import { createCoordinator } from "../smart/coordinator.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { buildWebRuntimePool } from "../runtime/local.js";
@@ -96,7 +96,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
     let realSocketsOpened = 0;
     const mux = new CdpWebSocketMultiplexer(browserHandle.browserWsUrl, (wsUrl) => {
       realSocketsOpened += 1;
-      return new WebSocket(wsUrl) as unknown as MinimalWebSocket;
+      return new WebSocket(wsUrl);
     });
 
     const workers = await Promise.all(

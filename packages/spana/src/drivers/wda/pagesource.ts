@@ -59,10 +59,10 @@ function rawNodeToElement(node: RawNode): Element {
   // matches buttons on iOS just like Android.
   const text = a["value"] || (!isTextField ? accessibilityLabel : undefined) || undefined;
 
-  const x = a["x"] !== undefined ? parseInt(a["x"]!, 10) : 0;
-  const y = a["y"] !== undefined ? parseInt(a["y"]!, 10) : 0;
-  const width = a["width"] !== undefined ? parseInt(a["width"]!, 10) : 0;
-  const height = a["height"] !== undefined ? parseInt(a["height"]!, 10) : 0;
+  const x = a["x"] !== undefined ? parseInt(a["x"], 10) : 0;
+  const y = a["y"] !== undefined ? parseInt(a["y"], 10) : 0;
+  const width = a["width"] !== undefined ? parseInt(a["width"], 10) : 0;
+  const height = a["height"] !== undefined ? parseInt(a["height"], 10) : 0;
   const bounds = { x, y, width, height };
 
   const enabled = a["enabled"] !== undefined ? a["enabled"] === "true" : undefined;

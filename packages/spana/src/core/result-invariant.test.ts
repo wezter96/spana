@@ -182,15 +182,12 @@ describe("a run never reports fewer flows than it ran", () => {
         }) as any,
         readReportFn: async (path) =>
           path.endsWith("-1.json")
-            ? queue.claims(1).map(
-                (n) =>
-                  ({
-                    name: n,
-                    platform: "web",
-                    status: "passed",
-                    durationMs: 1,
-                  }) as TestResult,
-              )
+            ? queue.claims(1).map((n) => ({
+                name: n,
+                platform: "web",
+                status: "passed",
+                durationMs: 1,
+              }))
             : [],
       });
       expect(outcome.results.map((r) => r.name).toSorted()).toEqual(names);

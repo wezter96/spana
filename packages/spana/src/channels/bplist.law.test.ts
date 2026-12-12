@@ -161,7 +161,7 @@ function encode(
         ...keys.map((r) => uintBE(r, refSize)),
         ...vals.map((r) => uintBE(r, refSize)),
       ]);
-    } else out = leafBytes(v as Exclude<Plist, Plist[] | { [k: string]: Plist }>);
+    } else out = leafBytes(v);
     objects[idx] = out;
     return idx;
   }

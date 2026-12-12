@@ -8,16 +8,16 @@ function unwrapTaggedError(error: unknown): TaggedLike {
   if (!error || typeof error !== "object") return {};
   const obj = error as Record<PropertyKey, unknown>;
   if (typeof obj[TAG_KEY] === "string") {
-    return obj as unknown as TaggedLike;
+    return obj;
   }
   const cause = obj[FIBER_FAILURE_CAUSE_SYMBOL] as Record<string, unknown> | undefined;
   if (cause && typeof cause === "object") {
     const inner = (cause["error"] ?? cause["defect"]) as Record<string, unknown> | undefined;
     if (inner && typeof inner === "object" && typeof inner[TAG_KEY] === "string") {
-      return inner as unknown as TaggedLike;
+      return inner;
     }
   }
-  return obj as unknown as TaggedLike;
+  return obj;
 }
 
 interface TaggedLike {
@@ -139,7 +139,7 @@ function categorizeDynamic(
   }
 
   if (tag === "TextMismatchError") {
-    const e = error as TaggedLike;
+    const e = error;
     return {
       category: "text-mismatch",
       suggestion: [

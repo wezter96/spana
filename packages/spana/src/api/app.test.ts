@@ -635,11 +635,7 @@ describe("promise app", () => {
 
   test("pinch fails cleanly on web (no driver support)", async () => {
     const { driver } = createDriver(createElement({ children: [createElement({ text: "Map" })] }));
-    const app = createPromiseApp(
-      { ...driver, pinch: undefined } as RawDriverService,
-      "com.example.app",
-      { parse },
-    );
+    const app = createPromiseApp({ ...driver, pinch: undefined }, "com.example.app", { parse });
     expect(await rejectionOf(app.pinch({ text: "Map" }))).toContain(
       "pinch() is only supported on mobile platforms",
     );
@@ -647,11 +643,7 @@ describe("promise app", () => {
 
   test("zoom fails cleanly on web (no driver support)", async () => {
     const { driver } = createDriver(createElement({ children: [createElement({ text: "Map" })] }));
-    const app = createPromiseApp(
-      { ...driver, zoom: undefined } as RawDriverService,
-      "com.example.app",
-      { parse },
-    );
+    const app = createPromiseApp({ ...driver, zoom: undefined }, "com.example.app", { parse });
     expect(await rejectionOf(app.zoom({ text: "Map" }))).toContain(
       "zoom() is only supported on mobile platforms",
     );
@@ -659,11 +651,9 @@ describe("promise app", () => {
 
   test("multiTouch fails cleanly on web (no driver support)", async () => {
     const { driver } = createDriver(createElement());
-    const app = createPromiseApp(
-      { ...driver, multiTouch: undefined } as RawDriverService,
-      "com.example.app",
-      { parse },
-    );
+    const app = createPromiseApp({ ...driver, multiTouch: undefined }, "com.example.app", {
+      parse,
+    });
     expect(await rejectionOf(app.multiTouch([{ id: 0, actions: [{ type: "down" }] }]))).toContain(
       "multiTouch() is only supported on mobile platforms",
     );
@@ -679,7 +669,7 @@ describe("promise app", () => {
         newTab: undefined,
         getConsoleLogs: undefined,
         getHAR: undefined,
-      } as RawDriverService,
+      },
       "com.example.app",
       { parse },
     );

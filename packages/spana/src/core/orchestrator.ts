@@ -12,6 +12,7 @@ import {
   warnMissing,
 } from "./result-invariant.js";
 import { classifyError } from "../report/classify-error.js";
+import { formatError } from "../errors.js";
 import { runParallel, type DeviceWorkerConfig } from "./parallel.js";
 import { focusFlows, getFlowSkip } from "./runner.js";
 import { buildOrderedWorkUnits } from "./parallel.js";
@@ -223,9 +224,7 @@ async function runPlatform(
           summary: { results: parallelResult.results },
         });
       } catch (hookError) {
-        console.warn(
-          `afterAll hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,
-        );
+        console.warn(`afterAll hook failed: ${formatError(hookError)}`);
       }
     }
 
@@ -427,9 +426,7 @@ async function runPlatform(
         summary: { results },
       });
     } catch (hookError) {
-      console.warn(
-        `afterAll hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,
-      );
+      console.warn(`afterAll hook failed: ${formatError(hookError)}`);
     }
   }
 

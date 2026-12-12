@@ -8,7 +8,7 @@ import { CdpDomChannel } from "../../channels/cdp-client.js";
 import { createCompositeDomChannel } from "../../channels/bridge-server.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import { findHDC, hdcFport, hdcFportRemove } from "../../device/harmony.js";
-import { DriverError } from "../../errors.js";
+import { DriverError, formatError } from "../../errors.js";
 import type { Element } from "../../schemas/element.js";
 import type { LaunchOptions, RawDriverService } from "../raw-driver.js";
 import { parseHarmonyLayout } from "./layout.js";
@@ -251,7 +251,8 @@ export function createHarmonyDriver(
       dumpHierarchy: () =>
         Effect.tryPromise({
           try: () => dumpLayoutRaw(),
-          catch: (e) => new DriverError({ message: `HarmonyOS dumpLayout failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS dumpLayout failed: ${formatError(e)}` }),
         }),
 
       tapAtCoordinate: (x, y) =>
@@ -260,7 +261,7 @@ export function createHarmonyDriver(
             invalidateCache();
             await run(["shell", `uitest uiInput click ${Math.round(x)} ${Math.round(y)}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `HarmonyOS tap failed: ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
@@ -269,7 +270,8 @@ export function createHarmonyDriver(
             invalidateCache();
             await run(["shell", `uitest uiInput doubleClick ${Math.round(x)} ${Math.round(y)}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS doubleTap failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS doubleTap failed: ${formatError(e)}` }),
         }),
 
       longPressAtCoordinate: (x, y) =>
@@ -278,7 +280,8 @@ export function createHarmonyDriver(
             invalidateCache();
             await run(["shell", `uitest uiInput longClick ${Math.round(x)} ${Math.round(y)}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS longPress failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS longPress failed: ${formatError(e)}` }),
         }),
 
       swipe: (sx, sy, ex, ey, durationMs) =>
@@ -293,7 +296,7 @@ export function createHarmonyDriver(
               `uitest uiInput swipe ${Math.round(sx)} ${Math.round(sy)} ${Math.round(ex)} ${Math.round(ey)} ${velocity}`,
             ]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `HarmonyOS swipe failed: ${formatError(e)}` }),
         }),
 
       inputText: (text) =>
@@ -302,7 +305,8 @@ export function createHarmonyDriver(
             invalidateCache();
             await run(["shell", `uitest uiInput text ${shellQuote(text)}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS inputText failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS inputText failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
@@ -311,7 +315,8 @@ export function createHarmonyDriver(
             invalidateCache();
             await run(["shell", `uitest uiInput keyEvent ${mapKeyToUitest(key)}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS pressKey failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS pressKey failed: ${formatError(e)}` }),
         }),
 
       back: () =>
@@ -320,7 +325,7 @@ export function createHarmonyDriver(
             invalidateCache();
             await run(["shell", "uitest uiInput keyEvent Back"]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `HarmonyOS back failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () =>
@@ -329,7 +334,8 @@ export function createHarmonyDriver(
             invalidateCache();
             await run(["shell", "uitest uiInput keyEvent Back"]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS hideKeyboard failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS hideKeyboard failed: ${formatError(e)}` }),
         }),
 
       takeScreenshot: () =>
@@ -341,7 +347,8 @@ export function createHarmonyDriver(
               await run(["file", "recv", REMOTE_SCREENSHOT_PATH, localFile], 15_000);
               return new Uint8Array(readFileSync(localFile));
             }),
-          catch: (e) => new DriverError({ message: `HarmonyOS screenshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS screenshot failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -362,7 +369,8 @@ export function createHarmonyDriver(
               driverType: "harmonyos" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS getDeviceInfo failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS getDeviceInfo failed: ${formatError(e)}` }),
         }),
 
       launchApp: (appBundleName, opts?: LaunchOptions) =>
@@ -377,7 +385,8 @@ export function createHarmonyDriver(
             const urlFlag = opts?.deepLink ? ` -U ${shellQuote(opts.deepLink)}` : "";
             await run(["shell", `aa start -a ${abilityName} -b ${targetBundle}${urlFlag}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS launchApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS launchApp failed: ${formatError(e)}` }),
         }),
 
       stopApp: (appBundleName) =>
@@ -388,7 +397,7 @@ export function createHarmonyDriver(
             if (!targetBundle) return;
             await run(["shell", `aa force-stop ${targetBundle}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS stopApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `HarmonyOS stopApp failed: ${formatError(e)}` }),
         }),
 
       killApp: (appBundleName) =>
@@ -406,7 +415,7 @@ export function createHarmonyDriver(
             }
             await run(["shell", `aa force-stop ${appBundleName}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS killApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `HarmonyOS killApp failed: ${formatError(e)}` }),
         }),
 
       backgroundApp: (durationSec?: number) =>
@@ -419,7 +428,8 @@ export function createHarmonyDriver(
               await run(["shell", `aa start -a ${abilityName} -b ${bundleName}`]);
             }
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS backgroundApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS backgroundApp failed: ${formatError(e)}` }),
         }),
 
       activateApp: (appBundleName?: string) =>
@@ -432,7 +442,8 @@ export function createHarmonyDriver(
             }
             await run(["shell", `aa start -a ${abilityName} -b ${targetBundle}`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS activateApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS activateApp failed: ${formatError(e)}` }),
         }),
 
       getAppState: (appBundleName?: string) =>
@@ -443,7 +454,8 @@ export function createHarmonyDriver(
             const output = await run(["shell", "aa dump -a"]);
             return parseHarmonyAppState(output, targetBundle);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS getAppState failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS getAppState failed: ${formatError(e)}` }),
         }),
 
       clearAppState: (appBundleName) =>
@@ -454,7 +466,8 @@ export function createHarmonyDriver(
             await run(["shell", `aa force-stop ${targetBundle}`]).catch(() => {});
             await run(["shell", `bm clean -n ${targetBundle} -d`]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS clearAppState failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS clearAppState failed: ${formatError(e)}` }),
         }),
 
       openLink: (url) =>
@@ -466,19 +479,22 @@ export function createHarmonyDriver(
               `aa start -a ${abilityName} -b ${bundleName} -U ${shellQuote(url)}`,
             ]);
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS openLink failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS openLink failed: ${formatError(e)}` }),
         }),
 
       acceptSystemAlert: () =>
         Effect.tryPromise({
           try: () => dismissDialog(ACCEPT_ALERT_LABELS),
-          catch: (e) => new DriverError({ message: `HarmonyOS acceptSystemAlert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS acceptSystemAlert failed: ${formatError(e)}` }),
         }),
 
       dismissSystemAlert: () =>
         Effect.tryPromise({
           try: () => dismissDialog(DISMISS_ALERT_LABELS),
-          catch: (e) => new DriverError({ message: `HarmonyOS dismissSystemAlert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS dismissSystemAlert failed: ${formatError(e)}` }),
         }),
 
       evaluate: (js) =>
@@ -495,7 +511,8 @@ export function createHarmonyDriver(
               "HarmonyOS evaluate() requires `apps.harmonyos.webDebuggingPort` (ArkWeb CDP) or `spana-bridge`",
             );
           },
-          catch: (e) => new DriverError({ message: `HarmonyOS evaluate failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `HarmonyOS evaluate failed: ${formatError(e)}` }),
         }),
 
       getContexts: () => Effect.succeed(["NATIVE_APP"]),

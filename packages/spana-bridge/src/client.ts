@@ -132,7 +132,7 @@ function collectSearchRoots(
   if (!root) return;
   out.push({ root, offsetX, offsetY, inShadow, inIframe });
   if (typeof root.querySelectorAll !== "function") return;
-  const nodes = Array.from(root.querySelectorAll("*")) as any[];
+  const nodes = Array.from<any>(root.querySelectorAll("*"));
   for (const el of nodes) {
     if (el?.shadowRoot) {
       collectSearchRoots(el.shadowRoot, offsetX, offsetY, true, inIframe, out);
@@ -211,7 +211,7 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
     } else if (typeof selector === "object" && selector !== null && "role" in selector) {
       const targetRole = selector.role.toLowerCase();
       const targetName = selector.name?.toLowerCase();
-      const all = Array.from(root.querySelectorAll("*")) as any[];
+      const all = Array.from<any>(root.querySelectorAll("*"));
       for (const node of all) {
         const attrRole = String(node.getAttribute?.("role") ?? "").toLowerCase();
         const tag = String(node.tagName ?? "").toLowerCase();
@@ -232,7 +232,7 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
       }
     } else {
       const needle = (typeof selector === "string" ? selector : selector.text).toLowerCase();
-      const all = Array.from(root.querySelectorAll("*")) as any[];
+      const all = Array.from<any>(root.querySelectorAll("*"));
       for (const node of all) {
         let directText = "";
         const children = node.childNodes ?? [];
@@ -582,7 +582,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   const scrollIntoView = (selector: BridgeSelector): BridgeElementMatch | null => {
     const hits = findDomHits(doc, selector);
     if (hits.length === 0) return null;
-    const hit = hits[hits.length - 1]!;
+    const hit = hits[hits.length - 1];
     if (typeof hit.el.scrollIntoView === "function") {
       try {
         hit.el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });

@@ -31,7 +31,7 @@ const element: fc.Arbitrary<Element> = fc.letrec<{ el: Element }>((tie) => ({
     },
     { requiredKeys: ["children", "bounds"] },
   ),
-})).el as fc.Arbitrary<Element>;
+})).el;
 
 const flatten = (e: Element): Element[] => [e, ...(e.children ?? []).flatMap(flatten)];
 

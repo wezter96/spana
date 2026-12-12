@@ -1235,7 +1235,7 @@ const provConfigZodSchema = z
  * need zod (it is bundled into dist, not a dependency).
  */
 export const provConfigSchema: { parse(config: unknown): ProvConfig } = {
-  parse: (config) => provConfigZodSchema.parse(config) as ProvConfig,
+  parse: (config) => provConfigZodSchema.parse(config),
 };
 
 export function defineConfig(config: ProvConfig): ProvConfig {
@@ -1243,7 +1243,7 @@ export function defineConfig(config: ProvConfig): ProvConfig {
 }
 
 export function validateConfig(config: unknown): ProvConfig {
-  return provConfigSchema.parse(config) as ProvConfig;
+  return provConfigSchema.parse(config);
 }
 
 /** A zod validation error, as thrown by `validateConfig`. */

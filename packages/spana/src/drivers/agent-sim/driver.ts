@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { DriverError } from "../../errors.js";
+import { DriverError, formatError } from "../../errors.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import type { LaunchOptions, RawDriverService } from "../raw-driver.js";
 import { formatIOSLaunchArguments } from "../wda/driver.js";
@@ -192,7 +192,8 @@ export function createAgentSimDriver(
             inferScreenSizeFromSnapshot(raw);
             return raw;
           },
-          catch: (e) => new DriverError({ message: `agent-sim snapshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim snapshot failed: ${formatError(e)}` }),
         }),
 
       tapAtCoordinate: (x, y) =>
@@ -207,7 +208,7 @@ export function createAgentSimDriver(
                 await run(["tap", String(Math.round(x)), String(Math.round(y))]);
               },
             ),
-          catch: (e) => new DriverError({ message: `agent-sim tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim tap failed: ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
@@ -231,7 +232,8 @@ export function createAgentSimDriver(
                 await run(["tap", rx, ry]);
               },
             ),
-          catch: (e) => new DriverError({ message: `agent-sim doubleTap failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim doubleTap failed: ${formatError(e)}` }),
         }),
 
       longPressAtCoordinate: (x, y, durationMs) =>
@@ -253,7 +255,8 @@ export function createAgentSimDriver(
                 ]);
               },
             ),
-          catch: (e) => new DriverError({ message: `agent-sim longPress failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim longPress failed: ${formatError(e)}` }),
         }),
 
       swipe: (sx, sy, ex, ey, durationMs) =>
@@ -283,7 +286,7 @@ export function createAgentSimDriver(
                 ]);
               },
             ),
-          catch: (e) => new DriverError({ message: `agent-sim swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim swipe failed: ${formatError(e)}` }),
         }),
 
       pinch: (cx, cy, scale, durationMs) =>
@@ -315,7 +318,7 @@ export function createAgentSimDriver(
               },
             );
           },
-          catch: (e) => new DriverError({ message: `agent-sim pinch failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim pinch failed: ${formatError(e)}` }),
         }),
 
       zoom: (cx, cy, scale, durationMs) =>
@@ -347,7 +350,7 @@ export function createAgentSimDriver(
               },
             );
           },
-          catch: (e) => new DriverError({ message: `agent-sim zoom failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim zoom failed: ${formatError(e)}` }),
         }),
 
       inputText: (text) =>
@@ -355,7 +358,7 @@ export function createAgentSimDriver(
           try: async () => {
             await run(["type", text]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim type failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim type failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
@@ -370,7 +373,8 @@ export function createAgentSimDriver(
               await run(["type", mapped.text]);
             }
           },
-          catch: (e) => new DriverError({ message: `agent-sim pressKey failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim pressKey failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () =>
@@ -382,7 +386,8 @@ export function createAgentSimDriver(
               String(Math.round(screenSize.height * 0.2)),
             ]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim hideKeyboard failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim hideKeyboard failed: ${formatError(e)}` }),
         }),
 
       takeScreenshot: () =>
@@ -393,7 +398,8 @@ export function createAgentSimDriver(
               await run(["screenshot", "--out", outFile]);
               return new Uint8Array(readFileSync(outFile));
             }),
-          catch: (e) => new DriverError({ message: `agent-sim screenshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim screenshot failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -415,7 +421,8 @@ export function createAgentSimDriver(
               driverType: "agent-sim" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `agent-sim getDeviceInfo failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim getDeviceInfo failed: ${formatError(e)}` }),
         }),
 
       launchApp: (appBundleId, opts?: LaunchOptions) =>
@@ -441,7 +448,8 @@ export function createAgentSimDriver(
             }
             await run(cmdArgs);
           },
-          catch: (e) => new DriverError({ message: `agent-sim launchApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim launchApp failed: ${formatError(e)}` }),
         }),
 
       stopApp: (appBundleId) =>
@@ -450,7 +458,7 @@ export function createAgentSimDriver(
             if (!appBundleId) return;
             await run(["terminate", appBundleId]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim stopApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim stopApp failed: ${formatError(e)}` }),
         }),
 
       killApp: (appBundleId) =>
@@ -464,7 +472,7 @@ export function createAgentSimDriver(
             }
             await run(["terminate", appBundleId]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim killApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim killApp failed: ${formatError(e)}` }),
         }),
 
       backgroundApp: () =>
@@ -472,7 +480,8 @@ export function createAgentSimDriver(
           try: async () => {
             await run(["press", "home"]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim backgroundApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim backgroundApp failed: ${formatError(e)}` }),
         }),
 
       activateApp: (targetBundleId) =>
@@ -480,7 +489,8 @@ export function createAgentSimDriver(
           try: async () => {
             await run(["launch", targetBundleId ?? bundleId]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim activateApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim activateApp failed: ${formatError(e)}` }),
         }),
 
       openLink: (url) =>
@@ -488,7 +498,8 @@ export function createAgentSimDriver(
           try: async () => {
             await run(["open", url]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim openLink failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim openLink failed: ${formatError(e)}` }),
         }),
 
       setOrientation: (orientation) =>
@@ -499,7 +510,8 @@ export function createAgentSimDriver(
             await run(["orientation", next]);
             currentOrientation = next;
           },
-          catch: (e) => new DriverError({ message: `agent-sim setOrientation failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim setOrientation failed: ${formatError(e)}` }),
         }),
 
       setClipboard: (text) =>
@@ -507,13 +519,15 @@ export function createAgentSimDriver(
           try: async () => {
             await run(["clipboard", text]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim setClipboard failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim setClipboard failed: ${formatError(e)}` }),
         }),
 
       getClipboard: () =>
         Effect.tryPromise({
           try: async () => (await run(["clipboard"])).trimEnd(),
-          catch: (e) => new DriverError({ message: `agent-sim getClipboard failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim getClipboard failed: ${formatError(e)}` }),
         }),
 
       setGeolocation: ({ latitude, longitude }) =>
@@ -521,7 +535,8 @@ export function createAgentSimDriver(
           try: async () => {
             await run(["location", "set", `${latitude},${longitude}`]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim setGeolocation failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim setGeolocation failed: ${formatError(e)}` }),
         }),
 
       setPermission: (appId, permission, state) =>
@@ -529,7 +544,8 @@ export function createAgentSimDriver(
           try: async () => {
             await run(["privacy", state === "grant" ? "grant" : "revoke", permission, appId]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim setPermission failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim setPermission failed: ${formatError(e)}` }),
         }),
 
       sendPushNotification: (appId, payload) =>
@@ -540,7 +556,10 @@ export function createAgentSimDriver(
               writeFileSync(payloadFile, JSON.stringify(payload), "utf8");
               await run(["push", appId || bundleId, payloadFile]);
             }),
-          catch: (e) => new DriverError({ message: `agent-sim sendPushNotification failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({
+              message: `agent-sim sendPushNotification failed: ${formatError(e)}`,
+            }),
         }),
 
       clearAppState: (appBundleId) =>
@@ -549,7 +568,8 @@ export function createAgentSimDriver(
             await run(["terminate", appBundleId]).catch(() => {});
             await run(["privacy", "reset", "all", appBundleId]).catch(() => {});
           },
-          catch: (e) => new DriverError({ message: `agent-sim clearAppState failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim clearAppState failed: ${formatError(e)}` }),
         }),
 
       back: () =>
@@ -566,7 +586,7 @@ export function createAgentSimDriver(
               "250",
             ]);
           },
-          catch: (e) => new DriverError({ message: `agent-sim back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `agent-sim back failed: ${formatError(e)}` }),
         }),
 
       evaluate: (js) =>
@@ -579,7 +599,8 @@ export function createAgentSimDriver(
               "agent-sim does not expose Safari Web Inspector yet; attach spana-bridge for JS evaluate() in WKWebViews",
             );
           },
-          catch: (e) => new DriverError({ message: `agent-sim evaluate failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `agent-sim evaluate failed: ${formatError(e)}` }),
         }),
 
       getContexts: () => Effect.succeed(["NATIVE_APP"]),

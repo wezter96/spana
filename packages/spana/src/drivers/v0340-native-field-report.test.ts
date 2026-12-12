@@ -370,7 +370,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
           },
           close() {},
         };
-        return ws as any;
+        return ws;
       },
     });
 
@@ -434,13 +434,12 @@ describe("v0.34 native iOS & Android field report fixes", () => {
             },
           ]),
         )) as unknown as typeof fetch,
-      createWebSocket: () =>
-        ({
-          readyState: 1,
-          addEventListener() {},
-          send() {},
-          close() {},
-        }) as any,
+      createWebSocket: () => ({
+        readyState: 1,
+        addEventListener() {},
+        send() {},
+        close() {},
+      }),
     });
 
     await channel.connect();

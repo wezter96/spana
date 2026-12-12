@@ -7,7 +7,7 @@ import type {
   ElectronApplication,
   Page,
 } from "playwright-core";
-import { DriverError } from "../errors.js";
+import { DriverError, formatError } from "../errors.js";
 import type { DomChannel } from "../channels/dom-channel.js";
 import type {
   BrowserConsoleLog,
@@ -142,7 +142,7 @@ export function makeElectronDriver(
         },
         catch: (e) =>
           new DriverError({
-            message: `Failed to connect to Electron over CDP (${resolvedCdpUrl}): ${e}`,
+            message: `Failed to connect to Electron over CDP (${resolvedCdpUrl}): ${formatError(e)}`,
           }),
       });
 
@@ -158,7 +158,9 @@ export function makeElectronDriver(
           return await context.newPage();
         },
         catch: (e) =>
-          new DriverError({ message: `Failed to acquire Electron window over CDP: ${e}` }),
+          new DriverError({
+            message: `Failed to acquire Electron window over CDP: ${formatError(e)}`,
+          }),
       });
     } else {
       const launchArgs = [
@@ -186,7 +188,8 @@ export function makeElectronDriver(
               : {}),
           });
         },
-        catch: (e) => new DriverError({ message: `Failed to launch Electron app: ${e}` }),
+        catch: (e) =>
+          new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
       });
 
       page = yield* Effect.tryPromise({
@@ -196,7 +199,9 @@ export function makeElectronDriver(
           return win;
         },
         catch: (e) =>
-          new DriverError({ message: `Failed to acquire Electron firstWindow(): ${e}` }),
+          new DriverError({
+            message: `Failed to acquire Electron firstWindow(): ${formatError(e)}`,
+          }),
       });
     }
 
@@ -235,20 +240,24 @@ export function makeElectronDriver(
             const tree = await page.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
             return JSON.stringify(tree);
           },
-          catch: (e) => new DriverError({ message: `Electron dumpHierarchy failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron dumpHierarchy failed: ${formatError(e)}` }),
         }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => page.mouse.click(x, y),
-          catch: (e) => new DriverError({ message: `Electron tap failed at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron tap failed at (${x}, ${y}): ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => page.mouse.dblclick(x, y),
           catch: (e) =>
-            new DriverError({ message: `Electron doubleTap failed at (${x}, ${y}): ${e}` }),
+            new DriverError({
+              message: `Electron doubleTap failed at (${x}, ${y}): ${formatError(e)}`,
+            }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
@@ -259,7 +268,8 @@ export function makeElectronDriver(
             await new Promise((r) => setTimeout(r, duration));
             await page.mouse.up();
           },
-          catch: (e) => new DriverError({ message: `Electron longPress failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron longPress failed: ${formatError(e)}` }),
         }),
 
       swipe: (startX, startY, endX, endY, duration) =>
@@ -269,19 +279,20 @@ export function makeElectronDriver(
             await page.mouse.wheel(startX - endX, startY - endY);
             await new Promise((r) => setTimeout(r, duration));
           },
-          catch: (e) => new DriverError({ message: `Electron swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electron swipe failed: ${formatError(e)}` }),
         }),
 
       inputText: (text) =>
         Effect.tryPromise({
           try: () => page.keyboard.insertText(text),
-          catch: (e) => new DriverError({ message: `Electron inputText failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron inputText failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
         Effect.tryPromise({
           try: () => page.keyboard.press(key),
-          catch: (e) => new DriverError({ message: `Electron pressKey failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electron pressKey failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () => Effect.void,
@@ -289,7 +300,8 @@ export function makeElectronDriver(
       takeScreenshot: () =>
         Effect.tryPromise({
           try: async () => new Uint8Array(await page.screenshot()),
-          catch: (e) => new DriverError({ message: `Electron screenshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron screenshot failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -306,7 +318,8 @@ export function makeElectronDriver(
               driverType: "electron" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `Electron getDeviceInfo failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron getDeviceInfo failed: ${formatError(e)}` }),
         }),
 
       launchApp: (appRef, opts?: LaunchOptions) =>
@@ -325,7 +338,8 @@ export function makeElectronDriver(
               await page.goto(targetUrl);
             }
           },
-          catch: (e) => new DriverError({ message: `Electron launchApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron launchApp failed: ${formatError(e)}` }),
         }),
 
       stopApp: () => Effect.void,
@@ -340,7 +354,7 @@ export function makeElectronDriver(
               await cdpBrowser.close();
             }
           },
-          catch: (e) => new DriverError({ message: `Electron killApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electron killApp failed: ${formatError(e)}` }),
         }),
 
       clearAppState: () =>
@@ -348,7 +362,8 @@ export function makeElectronDriver(
           try: async () => {
             await clearStorageAndCookies();
           },
-          catch: (e) => new DriverError({ message: `Electron clearAppState failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron clearAppState failed: ${formatError(e)}` }),
         }),
 
       resetFast: () =>
@@ -357,7 +372,8 @@ export function makeElectronDriver(
             await clearStorageAndCookies();
             await page.reload();
           },
-          catch: (e) => new DriverError({ message: `Electron resetFast failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron resetFast failed: ${formatError(e)}` }),
         }),
 
       openLink: (url) =>
@@ -365,7 +381,7 @@ export function makeElectronDriver(
           try: async () => {
             await page.goto(url);
           },
-          catch: (e) => new DriverError({ message: `Electron openLink failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electron openLink failed: ${formatError(e)}` }),
         }),
 
       back: () =>
@@ -373,7 +389,7 @@ export function makeElectronDriver(
           try: async () => {
             await page.goBack();
           },
-          catch: (e) => new DriverError({ message: `Electron back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electron back failed: ${formatError(e)}` }),
         }),
 
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
@@ -393,7 +409,7 @@ export function makeElectronDriver(
             }
             return (await page.evaluate(script)) as T;
           },
-          catch: (e) => new DriverError({ message: `Electron evaluate failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electron evaluate failed: ${formatError(e)}` }),
         }),
 
       mockNetwork: (matcher, response: BrowserMockResponse) =>
@@ -412,7 +428,8 @@ export function makeElectronDriver(
             });
             appliedRoutes.push({ matcher });
           },
-          catch: (e) => new DriverError({ message: `Electron mockNetwork failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron mockNetwork failed: ${formatError(e)}` }),
         }),
 
       blockNetwork: (matcher) =>
@@ -424,7 +441,8 @@ export function makeElectronDriver(
             });
             appliedRoutes.push({ matcher });
           },
-          catch: (e) => new DriverError({ message: `Electron blockNetwork failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron blockNetwork failed: ${formatError(e)}` }),
         }),
 
       clearNetworkMocks: () =>
@@ -436,7 +454,8 @@ export function makeElectronDriver(
             }
             appliedRoutes.length = 0;
           },
-          catch: (e) => new DriverError({ message: `Electron clearNetworkMocks failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electron clearNetworkMocks failed: ${formatError(e)}` }),
         }),
 
       getConsoleLogs: () => Effect.succeed([...consoleLogs]),

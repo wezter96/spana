@@ -54,9 +54,9 @@ describe("spana-bridge WASM semantic tree & Flutter semantics helpers", () => {
 
     const hits = bridge.query({ testID: "wasm-play" });
     expect(hits).toHaveLength(1);
-    expect(hits[0]!.rect).toEqual({ x: 120, y: 80, width: 120, height: 44 });
-    expect(hits[0]!.role).toBe("button");
-    expect(hits[0]!.text).toBe("Start Game");
+    expect(hits[0].rect).toEqual({ x: 120, y: 80, width: 120, height: 44 });
+    expect(hits[0].role).toBe("button");
+    expect(hits[0].text).toBe("Start Game");
 
     const byRoleHits = bridge.query({ role: "button", name: "Start Game" });
     expect(byRoleHits).toHaveLength(1);

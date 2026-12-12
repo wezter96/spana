@@ -45,7 +45,7 @@ export function compileFeature(source: string, filePath?: string): FlowDefinitio
   let backgroundSteps: readonly GherkinStep[] = [];
   for (const child of feature.children) {
     if (child.background) {
-      backgroundSteps = child.background.steps as readonly GherkinStep[];
+      backgroundSteps = child.background.steps;
     }
   }
 

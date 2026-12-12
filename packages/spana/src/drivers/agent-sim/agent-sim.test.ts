@@ -138,7 +138,7 @@ describe("createAgentSimDriver", () => {
         launchArguments: { env: "test" },
       }),
     );
-    await Effect.runPromise(driver.openLink!("myapp://login"));
+    await Effect.runPromise(driver.openLink("myapp://login"));
     await Effect.runPromise(driver.setOrientation!("landscape"));
     await Effect.runPromise(driver.setGeolocation!({ latitude: 59.33, longitude: 18.06 }));
     await Effect.runPromise(driver.setPermission!("com.example.app", "photos", "grant"));

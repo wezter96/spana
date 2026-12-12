@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { DriverError } from "../../errors.js";
+import { DriverError, formatError } from "../../errors.js";
 import type { Element } from "../../schemas/element.js";
 import type { Selector, SystemUIElementType } from "../../schemas/selector.js";
 import {
@@ -142,7 +142,8 @@ export function createAndroidAgentDriver(
     // Verify agent connectivity up front
     const healthy = yield* Effect.tryPromise({
       try: () => client.ping(1500),
-      catch: (e) => new DriverError({ message: `Failed to connect to Spana Android agent: ${e}` }),
+      catch: (e) =>
+        new DriverError({ message: `Failed to connect to Spana Android agent: ${formatError(e)}` }),
     });
     if (!healthy) {
       return yield* new DriverError({
@@ -162,7 +163,8 @@ export function createAndroidAgentDriver(
       dumpHierarchy: () =>
         Effect.tryPromise({
           try: async () => JSON.stringify(await client.dumpHierarchy()),
-          catch: (e) => new DriverError({ message: `Failed to dump Android hierarchy: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to dump Android hierarchy: ${formatError(e)}` }),
         }),
 
       findNativeElement: (selector) => {
@@ -187,32 +189,35 @@ export function createAndroidAgentDriver(
                 : matches[matches.length - 1]) ?? null
             );
           },
-          catch: (e) => new DriverError({ message: `AndroidAgent findNativeElement failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({
+              message: `AndroidAgent findNativeElement failed: ${formatError(e)}`,
+            }),
         });
       },
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => client.tap(x, y, driverOptions?.syncInput ?? false),
-          catch: (e) => new DriverError({ message: `Tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Tap failed: ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => client.doubleTap(x, y, driverOptions?.syncInput ?? false),
-          catch: (e) => new DriverError({ message: `Double tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Double tap failed: ${formatError(e)}` }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
         Effect.tryPromise({
           try: () => client.longPress(x, y, duration, driverOptions?.syncInput ?? false),
-          catch: (e) => new DriverError({ message: `Long press failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Long press failed: ${formatError(e)}` }),
         }),
 
       swipe: (sx, sy, ex, ey, dur) =>
         Effect.tryPromise({
           try: () => client.swipe(sx, sy, ex, ey, dur, driverOptions?.syncInput ?? false),
-          catch: (e) => new DriverError({ message: `Swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Swipe failed: ${formatError(e)}` }),
         }),
 
       pinch: (cx, cy, scale, duration) =>
@@ -240,7 +245,7 @@ export function createAndroidAgentDriver(
               },
             ]);
           },
-          catch: (e) => new DriverError({ message: `Pinch failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Pinch failed: ${formatError(e)}` }),
         }),
 
       zoom: (cx, cy, scale, duration) =>
@@ -268,13 +273,13 @@ export function createAndroidAgentDriver(
               },
             ]);
           },
-          catch: (e) => new DriverError({ message: `Zoom failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Zoom failed: ${formatError(e)}` }),
         }),
 
       multiTouch: (sequences) =>
         Effect.tryPromise({
           try: () => client.multiTouch(sequences),
-          catch: (e) => new DriverError({ message: `Multi-touch failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Multi-touch failed: ${formatError(e)}` }),
         }),
 
       inputText: (text) =>
@@ -282,7 +287,7 @@ export function createAndroidAgentDriver(
           try: async () => {
             await client.inputText(text);
           },
-          catch: (e) => new DriverError({ message: `Input text failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Input text failed: ${formatError(e)}` }),
         }),
 
       replaceFocusedText: (text) =>
@@ -290,19 +295,20 @@ export function createAndroidAgentDriver(
           try: async () => {
             await client.replaceFocusedText(text);
           },
-          catch: (e) => new DriverError({ message: `Replace focused text failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Replace focused text failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
         Effect.tryPromise({
           try: () => client.pressKeyCode(resolveAndroidKeyCode(key)),
-          catch: (e) => new DriverError({ message: `Press key failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () =>
         Effect.tryPromise({
           try: () => client.pressKeyCode(111), // KEYCODE_ESCAPE / dismiss IME cleanly
-          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
         }),
 
       takeScreenshot: () =>
@@ -312,7 +318,7 @@ export function createAndroidAgentDriver(
               format: driverOptions?.screenshotFormat ?? "png",
               quality: driverOptions?.screenshotQuality ?? 80,
             }),
-          catch: (e) => new DriverError({ message: `Screenshot failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -329,7 +335,7 @@ export function createAndroidAgentDriver(
               driverType: "android-agent" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `Get device info failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
         }),
 
       launchApp: (bundleId, opts?: LaunchOptions) =>
@@ -406,7 +412,7 @@ export function createAndroidAgentDriver(
             hasLaunchedOnce = true;
             appStopped = false;
           },
-          catch: (e) => new DriverError({ message: `Launch app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Launch app failed: ${formatError(e)}` }),
         }),
 
       stopApp: (bundleId) =>
@@ -416,7 +422,7 @@ export function createAndroidAgentDriver(
             await domChannel?.disconnect().catch(() => {});
             adbForceStop(serial, bundleId);
           },
-          catch: (e) => new DriverError({ message: `Stop app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Stop app failed: ${formatError(e)}` }),
         }),
 
       killApp: (bundleId) =>
@@ -430,7 +436,7 @@ export function createAndroidAgentDriver(
             appStopped = true;
             adbForceStop(serial, bundleId);
           },
-          catch: (e) => new DriverError({ message: `Kill app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Kill app failed: ${formatError(e)}` }),
         }),
 
       clearAppState: (bundleId) =>
@@ -451,13 +457,13 @@ export function createAndroidAgentDriver(
             adbForceStop(serial, bundleId);
             adbClearApp(serial, bundleId);
           },
-          catch: (e) => new DriverError({ message: `Clear app state failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Clear app state failed: ${formatError(e)}` }),
         }),
 
       backgroundApp: () =>
         Effect.tryPromise({
           try: () => client.pressKeyCode(3),
-          catch: (e) => new DriverError({ message: `Background app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Background app failed: ${formatError(e)}` }),
         }),
 
       activateApp: (targetPackage) =>
@@ -467,7 +473,7 @@ export function createAndroidAgentDriver(
             if (!pkg) return;
             adbLaunchApp(serial, pkg);
           },
-          catch: (e) => new DriverError({ message: `Activate app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Activate app failed: ${formatError(e)}` }),
         }),
 
       getAppState: (targetPackage) =>
@@ -485,19 +491,21 @@ export function createAndroidAgentDriver(
             const focus = adbShell(serial, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'");
             return focus.includes(pkg) ? ("foreground" as const) : ("background" as const);
           },
-          catch: (e) => new DriverError({ message: `Get app state failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Get app state failed: ${formatError(e)}` }),
         }),
 
       acceptSystemAlert: () =>
         Effect.tryPromise({
           try: () => client.acceptSystemAlert(),
-          catch: (e) => new DriverError({ message: `Accept system alert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Accept system alert failed: ${formatError(e)}` }),
         }),
 
       dismissSystemAlert: () =>
         Effect.tryPromise({
           try: () => client.dismissSystemAlert(),
-          catch: (e) => new DriverError({ message: `Dismiss system alert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Dismiss system alert failed: ${formatError(e)}` }),
         }),
 
       openLink: (url) =>
@@ -506,13 +514,13 @@ export function createAndroidAgentDriver(
             adbOpenLink(serial, url, packageName);
             await waitForAndroidReady(500);
           },
-          catch: (e) => new DriverError({ message: `Open link failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
         }),
 
       back: () =>
         Effect.tryPromise({
           try: () => client.pressKeyCode(4),
-          catch: (e) => new DriverError({ message: `Back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
         }),
 
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
@@ -525,7 +533,7 @@ export function createAndroidAgentDriver(
             }
             return domChannel.evaluate<T>(script, ...args);
           },
-          catch: (e) => new DriverError({ message: `evaluate() failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `evaluate() failed: ${formatError(e)}` }),
         }),
 
       getContexts: () =>
@@ -542,7 +550,7 @@ export function createAndroidAgentDriver(
             }
             return Array.from(contexts);
           },
-          catch: (e) => new DriverError({ message: `getContexts failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getContexts failed: ${formatError(e)}` }),
         }),
 
       getCurrentContext: () => Effect.succeed(currentContext),
@@ -561,7 +569,7 @@ export function createAndroidAgentDriver(
             }
             throw new Error(`Unknown context "${contextId}"`);
           },
-          catch: (e) => new DriverError({ message: `setContext failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `setContext failed: ${formatError(e)}` }),
         }),
 
       mockNetwork: (matcher, response) =>
@@ -572,7 +580,7 @@ export function createAndroidAgentDriver(
             }
             await domChannel.mockNetwork(matcher, response);
           },
-          catch: (e) => new DriverError({ message: `mockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `mockNetwork failed: ${formatError(e)}` }),
         }),
 
       blockNetwork: (matcher) =>
@@ -583,7 +591,7 @@ export function createAndroidAgentDriver(
             }
             await domChannel.blockNetwork(matcher);
           },
-          catch: (e) => new DriverError({ message: `blockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `blockNetwork failed: ${formatError(e)}` }),
         }),
 
       clearNetworkMocks: () =>
@@ -591,19 +599,19 @@ export function createAndroidAgentDriver(
           try: async () => {
             if (domChannel?.clearNetworkMocks) await domChannel.clearNetworkMocks();
           },
-          catch: (e) => new DriverError({ message: `clearNetworkMocks failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `clearNetworkMocks failed: ${formatError(e)}` }),
         }),
 
       getConsoleLogs: () =>
         Effect.tryPromise({
           try: async () => (domChannel?.getConsoleLogs ? domChannel.getConsoleLogs() : []),
-          catch: (e) => new DriverError({ message: `getConsoleLogs failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getConsoleLogs failed: ${formatError(e)}` }),
         }),
 
       getJSErrors: () =>
         Effect.tryPromise({
           try: async () => (domChannel?.getJSErrors ? domChannel.getJSErrors() : []),
-          catch: (e) => new DriverError({ message: `getJSErrors failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getJSErrors failed: ${formatError(e)}` }),
         }),
 
       setNetworkConditions: (conditions: NetworkConditions) =>
@@ -653,7 +661,7 @@ export function createAndroidAgentDriver(
           catch: (e) =>
             e instanceof DriverError
               ? e
-              : new DriverError({ message: `setNetworkConditions failed: ${e}` }),
+              : new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` }),
         }),
     };
 

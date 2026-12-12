@@ -63,11 +63,11 @@ function createFakeChildProcess(): ChildProcess & { killedSignal?: string } {
   const ee = Object.setPrototypeOf(new EventEmitter(), ChildProcess.prototype) as ChildProcess & {
     killedSignal?: string;
   };
-  ee.kill = ((signal?: NodeJS.Signals | number) => {
+  ee.kill = (signal?: NodeJS.Signals | number) => {
     ee.killedSignal = typeof signal === "string" ? signal : String(signal ?? "SIGTERM");
     setImmediate(() => ee.emit("close", 0));
     return true;
-  }) as any;
+  };
   return ee;
 }
 

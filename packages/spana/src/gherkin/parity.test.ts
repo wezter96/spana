@@ -9,6 +9,7 @@ import { globalRegistry } from "./registry.js";
 import { Given, When, Then, Before, After, defineWorld } from "./steps.js";
 import { clearWorldFactory } from "./world.js";
 import type { ScenarioStepResult } from "../report/types.js";
+import { formatError } from "../errors.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 // Shared test state
@@ -106,10 +107,10 @@ Feature: Auth
 
   test("scenario outline produces same results as multiple native flows", async () => {
     Given("a user with role {string}", async (_ctx, role) => {
-      actions.push(`role-${role}`);
+      actions.push(`role-${formatError(role)}`);
     });
     Then("I see {string}", async (_ctx, page) => {
-      actions.push(`page-${page}`);
+      actions.push(`page-${formatError(page)}`);
     });
 
     const feature = `
@@ -266,7 +267,7 @@ Feature: Hooks
       actions.push(`count-${ctx.count}`);
     });
     Then("count is {int}", async (ctx: any, expected) => {
-      actions.push(`verify-${ctx.count}-eq-${expected}`);
+      actions.push(`verify-${ctx.count}-eq-${formatError(expected)}`);
     });
 
     const feature = `

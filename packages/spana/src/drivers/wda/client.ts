@@ -1,4 +1,5 @@
 import { splitGraphemes } from "../../core/graphemes.js";
+import { formatError } from "../../errors.js";
 
 /**
  * HTTP client for WebDriverAgent (WDA) on iOS.
@@ -100,13 +101,9 @@ export class WDAClient {
     }
 
     // Surface WDA error values embedded in a 200 response ({"value":{"error":...}})
-    if (
-      parsed.value !== null &&
-      typeof parsed.value === "object" &&
-      "error" in (parsed.value as object)
-    ) {
+    if (parsed.value !== null && typeof parsed.value === "object" && "error" in parsed.value) {
       const val = parsed.value as Record<string, unknown>;
-      throw new Error(`WDA error: ${val.message ?? val.error}`);
+      throw new Error(`WDA error: ${formatError(val.message ?? val.error)}`);
     }
 
     return parsed.value as T;

@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import type { PromiseApp } from "./app.js";
-import type { ExtendedSelector } from "../schemas/selector.js";
 import {
   ReplayCacheStore,
   ReplaySession,
@@ -478,11 +477,11 @@ export function formatActionsAsFlowCode(flowName: string, actions: RecordedActio
   const lines = actions.map((action) => {
     switch (action.kind) {
       case "tap":
-        return `  await app.tap(${JSON.stringify(action.selector as ExtendedSelector)});`;
+        return `  await app.tap(${JSON.stringify(action.selector)});`;
       case "doubleTap":
-        return `  await app.doubleTap(${JSON.stringify(action.selector as ExtendedSelector)});`;
+        return `  await app.doubleTap(${JSON.stringify(action.selector)});`;
       case "longPress":
-        return `  await app.longPress(${JSON.stringify(action.selector as ExtendedSelector)});`;
+        return `  await app.longPress(${JSON.stringify(action.selector)});`;
       case "inputText":
         return `  await app.inputText(${JSON.stringify(action.text)});`;
       case "pressKey":
@@ -490,7 +489,7 @@ export function formatActionsAsFlowCode(flowName: string, actions: RecordedActio
       case "scroll":
         return `  await app.scroll(${JSON.stringify(action.direction)});`;
       case "scrollUntilVisible":
-        return `  await app.scrollUntilVisible(${JSON.stringify(action.selector as ExtendedSelector)});`;
+        return `  await app.scrollUntilVisible(${JSON.stringify(action.selector)});`;
       case "openLink":
         return `  await app.openLink(${JSON.stringify(action.url)});`;
       default:

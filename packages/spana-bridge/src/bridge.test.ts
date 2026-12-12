@@ -259,14 +259,14 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
 
     const shadowMatches = bridge.query({ testID: "ion-sign-in" });
     expect(shadowMatches).toHaveLength(1);
-    expect(shadowMatches[0]!.inShadowDom).toBe(true);
-    expect(shadowMatches[0]!.rect).toEqual({ x: 16, y: 120, width: 200, height: 44 });
+    expect(shadowMatches[0].inShadowDom).toBe(true);
+    expect(shadowMatches[0].rect).toEqual({ x: 16, y: 120, width: 200, height: 44 });
 
     const iframeMatches = bridge.query({ testID: "card-number" });
     expect(iframeMatches).toHaveLength(1);
-    expect(iframeMatches[0]!.inIframe).toBe(true);
+    expect(iframeMatches[0].inIframe).toBe(true);
     // Accumulated iframe offset: (20+10=30, 300+15=315)
-    expect(iframeMatches[0]!.rect).toEqual({ x: 30, y: 315, width: 180, height: 36 });
+    expect(iframeMatches[0].rect).toEqual({ x: 30, y: 315, width: 180, height: 36 });
 
     bridge.destroy();
   });

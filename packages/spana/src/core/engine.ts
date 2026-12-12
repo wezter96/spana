@@ -1,4 +1,5 @@
 import type { RawDriverService, LaunchOptions } from "../drivers/raw-driver.js";
+import { formatError } from "../errors.js";
 import { FlowSkippedError, isFlowSkippedError, type FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
 import { Effect } from "effect";
@@ -847,9 +848,7 @@ export async function executeFlow(
         result,
       });
     } catch (hookError) {
-      console.warn(
-        `afterEach hook failed: ${hookError instanceof Error ? hookError.message : hookError}`,
-      );
+      console.warn(`afterEach hook failed: ${formatError(hookError)}`);
     }
   }
 

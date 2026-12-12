@@ -29,7 +29,7 @@
     "landmines/no-github-scripts": "error",
     "landmines/package-exports": "error",
     "landmines/test-dir-only-cross-functional": "error",
-    "typescript/restrict-template-expressions": "off",
+    "typescript/restrict-template-expressions": "error",
     "typescript/no-base-to-string": "error",
     "effecttsgo/catch-to-or-else-succeed": "error",
     "effecttsgo/schema-number": "error",
@@ -58,7 +58,7 @@
     "typescript/no-unnecessary-boolean-literal-compare": "error",
     "typescript/no-unnecessary-template-expression": "error",
     "typescript/no-unnecessary-type-arguments": "error",
-    "typescript/no-unnecessary-type-assertion": "off",
+    "typescript/no-unnecessary-type-assertion": "error",
     "typescript/no-unnecessary-type-conversion": "error",
     "typescript/no-unnecessary-type-parameters": "off",
     "typescript/no-unsafe-class-instance-assignment": "error",
@@ -79,7 +79,8 @@
     "anti-slop-effect/require-cause-when-narrowing": "error",
     "anti-slop-effect/require-operation-span": "error",
     "anti-slop-effect/stream-large-files": "error",
-    "anti-slop-effect/throw-in-effect-gen": "error"
+    "anti-slop-effect/throw-in-effect-gen": "error",
+    "anti-slop-effect/no-service-constructor-imports": "error"
   },
   "env": {
     "builtin": true

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { Effect } from "effect";
-import { DriverError } from "../errors.js";
+import { DriverError, formatError } from "../errors.js";
 import type { ElectrobunAppConfig, ElectrobunRenderer } from "../schemas/config.js";
 import {
   resolveElectrobunEngine,
@@ -234,20 +234,26 @@ export function makeElectrobunDriver(
             const tree = await domChannel.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
             return JSON.stringify(tree);
           },
-          catch: (e) => new DriverError({ message: `Electrobun dumpHierarchy failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun dumpHierarchy failed: ${formatError(e)}` }),
         }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => clickViaDomPoint(x, y, false),
-          catch: (e) => new DriverError({ message: `Electrobun tap failed at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({
+              message: `Electrobun tap failed at (${x}, ${y}): ${formatError(e)}`,
+            }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => clickViaDomPoint(x, y, true),
           catch: (e) =>
-            new DriverError({ message: `Electrobun doubleTap failed at (${x}, ${y}): ${e}` }),
+            new DriverError({
+              message: `Electrobun doubleTap failed at (${x}, ${y}): ${formatError(e)}`,
+            }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
@@ -263,7 +269,8 @@ export function makeElectrobunDriver(
               if (el) el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: px, clientY: py }));
             })(${JSON.stringify(x)}, ${JSON.stringify(y)})`);
           },
-          catch: (e) => new DriverError({ message: `Electrobun longPress failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun longPress failed: ${formatError(e)}` }),
         }),
 
       swipe: (startX, startY, endX, endY, duration) =>
@@ -274,7 +281,7 @@ export function makeElectrobunDriver(
             );
             await new Promise((r) => setTimeout(r, duration));
           },
-          catch: (e) => new DriverError({ message: `Electrobun swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electrobun swipe failed: ${formatError(e)}` }),
         }),
 
       inputText: (text) =>
@@ -293,7 +300,8 @@ export function makeElectrobunDriver(
               }
             })(${JSON.stringify(text)})`);
           },
-          catch: (e) => new DriverError({ message: `Electrobun inputText failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun inputText failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
@@ -310,7 +318,8 @@ export function makeElectrobunDriver(
               target.dispatchEvent(new KeyboardEvent("keyup", { key: k, bubbles: true }));
             })(${JSON.stringify(key)})`);
           },
-          catch: (e) => new DriverError({ message: `Electrobun pressKey failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun pressKey failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () => Effect.void,
@@ -331,7 +340,8 @@ export function makeElectrobunDriver(
               "Screenshots on Electrobun require a CDP-capable engine (CEF or WebView2).",
             );
           },
-          catch: (e) => new DriverError({ message: `Electrobun takeScreenshot failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun takeScreenshot failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -356,7 +366,8 @@ export function makeElectrobunDriver(
               driverType: "electrobun" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `Electrobun getDeviceInfo failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun getDeviceInfo failed: ${formatError(e)}` }),
         }),
 
       launchApp: (appRef, opts?: LaunchOptions) =>
@@ -383,7 +394,8 @@ export function makeElectrobunDriver(
               await domChannel.evaluate(`window.location.href = ${JSON.stringify(targetUrl)}`);
             }
           },
-          catch: (e) => new DriverError({ message: `Electrobun launchApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun launchApp failed: ${formatError(e)}` }),
         }),
 
       stopApp: () => Effect.void,
@@ -401,7 +413,8 @@ export function makeElectrobunDriver(
               childProcess = null;
             }
           },
-          catch: (e) => new DriverError({ message: `Electrobun killApp failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun killApp failed: ${formatError(e)}` }),
         }),
 
       clearAppState: () =>
@@ -421,7 +434,8 @@ export function makeElectrobunDriver(
               })()`);
             }
           },
-          catch: (e) => new DriverError({ message: `Electrobun clearAppState failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun clearAppState failed: ${formatError(e)}` }),
         }),
 
       resetFast: () =>
@@ -441,7 +455,8 @@ export function makeElectrobunDriver(
               await domChannel.evaluate("window.location.reload()");
             }
           },
-          catch: (e) => new DriverError({ message: `Electrobun resetFast failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun resetFast failed: ${formatError(e)}` }),
         }),
 
       openLink: (url) =>
@@ -449,7 +464,8 @@ export function makeElectrobunDriver(
           try: async () => {
             await domChannel.evaluate(`window.location.href = ${JSON.stringify(url)}`);
           },
-          catch: (e) => new DriverError({ message: `Electrobun openLink failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun openLink failed: ${formatError(e)}` }),
         }),
 
       back: () =>
@@ -457,13 +473,14 @@ export function makeElectrobunDriver(
           try: async () => {
             await domChannel.evaluate("window.history.back()");
           },
-          catch: (e) => new DriverError({ message: `Electrobun back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Electrobun back failed: ${formatError(e)}` }),
         }),
 
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: () => domChannel.evaluate<T>(script, ...args),
-          catch: (e) => new DriverError({ message: `Electrobun evaluate failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun evaluate failed: ${formatError(e)}` }),
         }),
 
       mockNetwork: (matcher, response) =>
@@ -474,7 +491,8 @@ export function makeElectrobunDriver(
             }
             await domChannel.mockNetwork(matcher, response);
           },
-          catch: (e) => new DriverError({ message: `Electrobun mockNetwork failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun mockNetwork failed: ${formatError(e)}` }),
         }),
 
       blockNetwork: (matcher) =>
@@ -485,7 +503,8 @@ export function makeElectrobunDriver(
             }
             await domChannel.blockNetwork(matcher);
           },
-          catch: (e) => new DriverError({ message: `Electrobun blockNetwork failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun blockNetwork failed: ${formatError(e)}` }),
         }),
 
       clearNetworkMocks: () =>
@@ -493,22 +512,31 @@ export function makeElectrobunDriver(
           try: async () => {
             if (domChannel.clearNetworkMocks) await domChannel.clearNetworkMocks();
           },
-          catch: (e) => new DriverError({ message: `Electrobun clearNetworkMocks failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun clearNetworkMocks failed: ${formatError(e)}` }),
         }),
 
       getConsoleLogs: () =>
         Effect.tryPromise({
           try: async () => (domChannel.getConsoleLogs ? domChannel.getConsoleLogs() : []),
-          catch: (e) => new DriverError({ message: `Electrobun getConsoleLogs failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun getConsoleLogs failed: ${formatError(e)}` }),
         }),
 
       getJSErrors: () =>
         Effect.tryPromise({
           try: async () => (domChannel.getJSErrors ? domChannel.getJSErrors() : []),
-          catch: (e) => new DriverError({ message: `Electrobun getJSErrors failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Electrobun getJSErrors failed: ${formatError(e)}` }),
         }),
     };
 
     return service;
   });
+}
+
+export function createElectrobunDriver(
+  options: ElectrobunDriverOptions,
+): Effect.Effect<RawDriverService, DriverError> {
+  return makeElectrobunDriver(options);
 }

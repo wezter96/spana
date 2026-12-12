@@ -106,8 +106,7 @@ export class WebDriverBidiClient {
     this.webSocketUrl = options.webSocketUrl;
     this.activeContextId = options.contextId;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 15_000;
-    this.createWebSocket =
-      options.createWebSocket ?? ((url) => new WebSocket(url) as unknown as BidiWebSocketLike);
+    this.createWebSocket = options.createWebSocket ?? ((url) => new WebSocket(url));
   }
 
   get contextId(): string | undefined {

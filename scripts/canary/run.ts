@@ -113,7 +113,7 @@ async function main(): Promise<number> {
   const extracted = join(runDir, "candidate");
   mkdirSync(extracted, { recursive: true });
   const untar = spawnSync("tar", ["-xzf", tarball, "-C", extracted, "--strip-components=1"]);
-  if (untar.status !== 0) throw new Error(`tar failed: ${untar.stderr}`);
+  if (untar.status !== 0) throw new Error(`tar failed: ${untar.stderr?.toString("utf8") ?? ""}`);
   // A package manager marks the `bin` targets executable on install (the tarball has them 0644);
   // our copy has to do the same, or `node_modules/.bin/spana` fails with exit 126.
   const manifest = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8")) as {

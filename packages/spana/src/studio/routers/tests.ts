@@ -184,7 +184,7 @@ export const testsRouter = {
       const filtered = filterFlows(flows, {
         tags: input?.tags,
         grep: input?.grep,
-        platforms: input?.platforms as Platform[] | undefined,
+        platforms: input?.platforms,
       });
 
       return {
@@ -223,7 +223,7 @@ export const testsRouter = {
         const filtered = filterFlows(flows, {
           tags: input.tags,
           grep: input.grep,
-          platforms: input.platforms as Platform[] | undefined,
+          platforms: input.platforms,
         });
         const totals: Partial<Record<Platform, number>> = {};
         for (const p of platforms) {
@@ -260,16 +260,7 @@ export const testsRouter = {
           if (input.tags && input.tags.length > 0) {
             args.push("--tag", input.tags.join(","));
           }
-          args.push(
-            ...buildDeviceSelectionArgs(
-              input.devices as
-                | Array<{
-                    platform: Platform;
-                    deviceId?: string;
-                  }>
-                | undefined,
-            ),
-          );
+          args.push(...buildDeviceSelectionArgs(input.devices));
 
           // Create temp config with capture overrides if requested
           let tmpConfig: string | undefined;
@@ -403,7 +394,7 @@ export const testsRouter = {
     if (run.platformTotals) {
       for (const [platform, total] of Object.entries(run.platformTotals)) {
         const done = run.results.filter((r) => r.platform === platform).length;
-        progress[platform] = { done, total: total as number };
+        progress[platform] = { done, total };
       }
     }
 

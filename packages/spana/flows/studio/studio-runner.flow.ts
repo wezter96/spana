@@ -116,8 +116,8 @@ export default flow(
 
     const failMatch = resultsText.match(/(\d+)\s*failed/);
     const passedMatch = resultsText.match(/(\d+)\s*passed/);
-    const failCount = failMatch ? parseInt(failMatch[1]!, 10) : 0;
-    const passedCount = passedMatch ? parseInt(passedMatch[1]!, 10) : 0;
+    const failCount = failMatch ? parseInt(failMatch[1], 10) : 0;
+    const passedCount = passedMatch ? parseInt(passedMatch[1], 10) : 0;
 
     if (failCount > 0) {
       // Take screenshot showing failures

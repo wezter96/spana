@@ -159,7 +159,7 @@ export class CdpHarRecorder {
       timings: { blocked: 0, dns: -1, connect: -1, ssl: -1, send: 0, wait: -1, receive: -1 },
       time: 0,
       ...(entry.resourceType ? { _resourceType: entry.resourceType } : {}),
-    } as BrowserHAREntry);
+    });
   }
 
   toHAR(): BrowserHAR {
@@ -177,7 +177,7 @@ export class CdpHarRecorder {
         pages: Array.from(this.pages.values(), (page) => Object.assign({}, page)),
         entries: [...this.entries, ...inFlight.entries],
       },
-    } as BrowserHAR;
+    };
   }
 
   private requestPart(entry: Pending, postData: string | undefined, version: string) {
@@ -249,6 +249,6 @@ export class CdpHarRecorder {
       timings: { blocked: 0, dns, connect, ssl, send, wait, receive },
       ...(res["remoteIPAddress"] ? { serverIPAddress: String(res["remoteIPAddress"]) } : {}),
       ...(entry.resourceType ? { _resourceType: entry.resourceType } : {}),
-    } as BrowserHAREntry);
+    });
   }
 }

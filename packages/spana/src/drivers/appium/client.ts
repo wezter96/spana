@@ -74,11 +74,7 @@ export class AppiumClient {
     }
 
     // Surface W3C error values embedded in a 200 response
-    if (
-      parsed.value !== null &&
-      typeof parsed.value === "object" &&
-      "error" in (parsed.value as object)
-    ) {
+    if (parsed.value !== null && typeof parsed.value === "object" && "error" in parsed.value) {
       const val = parsed.value as W3CErrorValue;
       throw new Error(`Appium error: ${val.message ?? val.error}`);
     }

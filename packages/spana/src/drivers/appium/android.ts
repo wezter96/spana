@@ -16,7 +16,7 @@
  */
 
 import { Effect } from "effect";
-import { DriverError } from "../../errors.js";
+import { DriverError, formatError } from "../../errors.js";
 import { splitGraphemes } from "../../core/graphemes.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
 import { deviceEffect } from "../device-controls.js";
@@ -65,7 +65,7 @@ export function createAppiumAndroidDriver(
     dumpHierarchy: () =>
       Effect.tryPromise({
         try: () => client.request<string>("GET", client.sessionPath("/source")),
-        catch: (e) => new DriverError({ message: `Failed to get page source: ${e}` }),
+        catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -88,7 +88,7 @@ export function createAppiumAndroidDriver(
               },
             ],
           }),
-        catch: (e) => new DriverError({ message: `Tap failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Tap failed: ${formatError(e)}` }),
       }),
 
     doubleTapAtCoordinate: (x, y) =>
@@ -112,7 +112,7 @@ export function createAppiumAndroidDriver(
           await new Promise((resolve) => setTimeout(resolve, 100));
           await client.request("POST", client.sessionPath("/actions"), { actions: tapSequence });
         },
-        catch: (e) => new DriverError({ message: `Double tap failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Double tap failed: ${formatError(e)}` }),
       }),
 
     longPressAtCoordinate: (x, y, duration) =>
@@ -133,7 +133,7 @@ export function createAppiumAndroidDriver(
               },
             ],
           }),
-        catch: (e) => new DriverError({ message: `Long press failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Long press failed: ${formatError(e)}` }),
       }),
 
     swipe: (sx, sy, ex, ey, dur) =>
@@ -154,7 +154,7 @@ export function createAppiumAndroidDriver(
               },
             ],
           }),
-        catch: (e) => new DriverError({ message: `Swipe failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Swipe failed: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -178,7 +178,7 @@ export function createAppiumAndroidDriver(
             ],
           });
         },
-        catch: (e) => new DriverError({ message: `Input text failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Input text failed: ${formatError(e)}` }),
       }),
 
     pressKey: (key) =>
@@ -187,13 +187,13 @@ export function createAppiumAndroidDriver(
           client.request("POST", client.sessionPath("/appium/device/press_keycode"), {
             keycode: parseInt(key, 10) || 0,
           }),
-        catch: (e) => new DriverError({ message: `Press key failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
       }),
 
     hideKeyboard: () =>
       Effect.tryPromise({
         try: () => client.request("POST", client.sessionPath("/appium/device/hide_keyboard")),
-        catch: (e) => new DriverError({ message: `Hide keyboard failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -205,7 +205,7 @@ export function createAppiumAndroidDriver(
           const base64 = await client.request<string>("GET", client.sessionPath("/screenshot"));
           return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
         },
-        catch: (e) => new DriverError({ message: `Screenshot failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
       }),
 
     getDeviceInfo: () =>
@@ -223,7 +223,7 @@ export function createAppiumAndroidDriver(
             driverType: "appium" as const,
           };
         },
-        catch: (e) => new DriverError({ message: `Get device info failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -277,7 +277,7 @@ export function createAppiumAndroidDriver(
             });
           }
         },
-        catch: (e) => new DriverError({ message: `Launch app failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Launch app failed: ${formatError(e)}` }),
       }),
 
     stopApp: (bundleId) =>
@@ -286,7 +286,7 @@ export function createAppiumAndroidDriver(
           client.request("POST", client.sessionPath("/appium/device/terminate_app"), {
             appId: bundleId,
           }),
-        catch: (e) => new DriverError({ message: `Stop app failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Stop app failed: ${formatError(e)}` }),
       }),
 
     killApp: (bundleId) =>
@@ -295,7 +295,7 @@ export function createAppiumAndroidDriver(
           client.request("POST", client.sessionPath("/appium/device/terminate_app"), {
             appId: bundleId,
           }),
-        catch: (e) => new DriverError({ message: `Kill app failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Kill app failed: ${formatError(e)}` }),
       }),
 
     clearAppState: (bundleId) =>
@@ -310,7 +310,7 @@ export function createAppiumAndroidDriver(
           }
           await client.executeScript("mobile: clearApp", [{ appId: bundleId }]);
         },
-        catch: (e) => new DriverError({ message: `Clear app state failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Clear app state failed: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -323,13 +323,13 @@ export function createAppiumAndroidDriver(
           if (defaultBundleId) args.package = defaultBundleId;
           return client.executeScript("mobile: deepLink", [args]);
         },
-        catch: (e) => new DriverError({ message: `Open link failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
       }),
 
     back: () =>
       Effect.tryPromise({
         try: () => client.request("POST", client.sessionPath("/back")),
-        catch: (e) => new DriverError({ message: `Back failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -339,10 +339,10 @@ export function createAppiumAndroidDriver(
       Effect.tryPromise({
         try: () =>
           client.executeScript(
-            typeof script === "function" ? `return (${script})(...arguments)` : script,
+            typeof script === "function" ? `return (${script.toString()})(...arguments)` : script,
             args,
           ) as Promise<T>,
-        catch: (e) => new DriverError({ message: `evaluate() failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `evaluate() failed: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -351,19 +351,19 @@ export function createAppiumAndroidDriver(
     getContexts: () =>
       Effect.tryPromise({
         try: () => client.getContexts(),
-        catch: (e) => new DriverError({ message: `getContexts failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `getContexts failed: ${formatError(e)}` }),
       }),
 
     getCurrentContext: () =>
       Effect.tryPromise({
         try: () => client.getCurrentContext(),
-        catch: (e) => new DriverError({ message: `getCurrentContext failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `getCurrentContext failed: ${formatError(e)}` }),
       }),
 
     setContext: (contextId: string) =>
       Effect.tryPromise({
         try: () => client.setContext(contextId),
-        catch: (e) => new DriverError({ message: `setContext failed: ${e}` }),
+        catch: (e) => new DriverError({ message: `setContext failed: ${formatError(e)}` }),
       }),
 
     // -----------------------------------------------------------------------
@@ -399,7 +399,8 @@ export function createAppiumAndroidDriver(
             { wifi: true, data: true, airplaneMode: false },
           ]);
         },
-        catch: (e) => new DriverError({ message: `setNetworkConditions failed: ${e}` }),
+        catch: (e) =>
+          new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` }),
       }),
   };
 

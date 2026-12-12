@@ -11,9 +11,9 @@ import type {
 } from "../drivers/raw-driver.js";
 import type { Platform, Selector, ExtendedSelector } from "../schemas/selector.js";
 import type { Element } from "../schemas/element.js";
-import { makePlaywrightDriver } from "../drivers/playwright.js";
-import { makeElectronCdpDriver } from "../drivers/electron-cdp.js";
-import { makeElectrobunDriver } from "../drivers/electrobun.js";
+import { createPlaywrightDriver } from "../drivers/playwright.js";
+import { createElectronCdpDriver } from "../drivers/electron-cdp.js";
+import { createElectrobunDriver } from "../drivers/electrobun.js";
 import { createUiAutomator2Driver } from "../drivers/uiautomator2/driver.js";
 import { createWDADriver } from "../drivers/wda/driver.js";
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
@@ -302,7 +302,7 @@ export class Session {
   }
 
   async evaluate<T = unknown>(fn: ((...args: any[]) => T) | string, ...args: any[]): Promise<T> {
-    return Effect.runPromise(this.driver.evaluate(fn as any, ...args)) as Promise<T>;
+    return Effect.runPromise(this.driver.evaluate<T>(fn as any, ...args));
   }
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {
@@ -488,7 +488,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
   if (opts.platform === "web") {
     const baseUrl = opts.baseUrl ?? "http://localhost:3000";
     const driver = await Effect.runPromise(
-      makePlaywrightDriver({
+      createPlaywrightDriver({
         browser: opts.browser,
         headless: opts.headless ?? true,
         baseUrl,
@@ -503,7 +503,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
   if (opts.platform === "android") {
     const device = opts.device
       ? (() => {
-          const found = findDeviceById(opts.device!);
+          const found = findDeviceById(opts.device);
           if (!found || found.platform !== "android")
             throw new Error(`Android device not found: ${opts.device}`);
           return {
@@ -569,7 +569,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
 
   if (opts.platform === "electron") {
     const driver = await Effect.runPromise(
-      makeElectronCdpDriver({
+      createElectronCdpDriver({
         entry: opts.entry,
         executablePath: opts.executablePath,
         cdpUrl: opts.cdpUrl,
@@ -588,7 +588,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
 
   if (opts.platform === "electrobun") {
     const driver = await Effect.runPromise(
-      makeElectrobunDriver({
+      createElectrobunDriver({
         executablePath: opts.executablePath,
         cdpUrl: opts.cdpUrl,
         cdpPort: opts.cdpPort,

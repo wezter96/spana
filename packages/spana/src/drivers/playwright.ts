@@ -37,7 +37,7 @@ import type {
   Request,
   Route,
 } from "playwright-core";
-import { DriverError } from "../errors.js";
+import { DriverError, formatError } from "../errors.js";
 import { fromListener } from "../channels/event-stream.js";
 import { NetworkIdleTracker } from "../channels/network-idle-tracker.js";
 import {
@@ -61,7 +61,6 @@ import {
   type RawDriverService,
   type RawHierarchy,
   type LaunchOptions,
-  type BrowserCookie,
   type BrowserDialogHandler,
   type BrowserDialogInfo,
   type BrowserDownloadInfo,
@@ -596,7 +595,7 @@ export function makePlaywrightDriver(
             try: async () => (await getBrowserLauncher(browserName)).connect(config.wsEndpoint!),
             catch: (e) =>
               new DriverError({
-                message: `Failed to connect to remote Playwright server (${config.wsEndpoint}): ${e}`,
+                message: `Failed to connect to remote Playwright server (${config.wsEndpoint}): ${formatError(e)}`,
               }),
           })
         : config.cdpEndpoint
@@ -605,14 +604,16 @@ export function makePlaywrightDriver(
                 (await loadPlaywrightCore()).chromium.connectOverCDP(config.cdpEndpoint!),
               catch: (e) =>
                 new DriverError({
-                  message: `Failed to connect to browser over CDP (${config.cdpEndpoint}): ${e}`,
+                  message: `Failed to connect to browser over CDP (${config.cdpEndpoint}): ${formatError(e)}`,
                 }),
             })
           : config.warmBrowser && browserName === "chromium"
             ? yield* Effect.tryPromise({
                 try: async () => (await ensureWarmBrowserDaemon(config)).browser,
                 catch: (e) =>
-                  new DriverError({ message: `Failed to connect to warm Chromium daemon: ${e}` }),
+                  new DriverError({
+                    message: `Failed to connect to warm Chromium daemon: ${formatError(e)}`,
+                  }),
               })
             : yield* Effect.tryPromise({
                 try: async () =>
@@ -621,7 +622,8 @@ export function makePlaywrightDriver(
                     ...resolvePlaywrightChromiumLaunch(config),
                     ...(config.args && config.args.length > 0 ? { args: config.args } : {}),
                   }),
-                catch: (e) => new DriverError({ message: `Failed to launch browser: ${e}` }),
+                catch: (e) =>
+                  new DriverError({ message: `Failed to launch browser: ${formatError(e)}` }),
               });
 
     let context!: BrowserContext;
@@ -1176,7 +1178,7 @@ export function makePlaywrightDriver(
       if (typeof input === "string") return input;
       const items = Array.isArray(input) ? input : [input];
       if (items.every((item) => typeof item === "string")) {
-        return items as string[];
+        return items;
       }
       return items.map((item) =>
         typeof item === "string"
@@ -1513,7 +1515,7 @@ export function makePlaywrightDriver(
 
     yield* Effect.tryPromise({
       try: () => createContextAndPage(config.storageState),
-      catch: (e) => new DriverError({ message: `Failed to create page: ${e}` }),
+      catch: (e) => new DriverError({ message: `Failed to create page: ${formatError(e)}` }),
     });
 
     const queryCrossOriginPlaywrightFrames = async (
@@ -1633,7 +1635,7 @@ export function makePlaywrightDriver(
                   const res = await invokePwDom<DomElementMatch[]>(page, "query", [selector]);
                   const hits =
                     Array.isArray(res) && res.length > 0
-                      ? (res as DomElementMatch[])
+                      ? res
                       : await queryCrossOriginPlaywrightFrames(selector);
                   const filtered = hits.filter((m) => m.visible && (!opts?.forAction || m.enabled));
                   if (filtered.length > 0) return filtered;
@@ -1662,7 +1664,7 @@ export function makePlaywrightDriver(
                     hostTracksNetwork: true,
                   },
                 ]);
-                const hits = Array.isArray(res) ? (res as DomElementMatch[]) : [];
+                const hits = Array.isArray(res) ? res : [];
                 if (hits.length > 0 || Date.now() >= deadline) return hits;
                 const busyMs = tracker.busyForMs(quietMs, opts.idleStreams);
                 if (busyMs <= 0) return hits;
@@ -1838,7 +1840,8 @@ export function makePlaywrightDriver(
       beginFlow: (flowName) =>
         Effect.tryPromise({
           try: () => beginFlow(flowName),
-          catch: (e) => new DriverError({ message: `Failed to prepare flow ${flowName}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to prepare flow ${flowName}: ${formatError(e)}` }),
         }),
 
       dumpHierarchy: () =>
@@ -1873,9 +1876,9 @@ export function makePlaywrightDriver(
                 return JSON.stringify(walk(document.body));
               })()
             `);
-            return tree as RawHierarchy;
+            return tree;
           },
-          catch: (e) => new DriverError({ message: `Failed to dump hierarchy: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to dump hierarchy: ${formatError(e)}` }),
         }),
 
       tapAtCoordinate: (x, y) =>
@@ -1883,13 +1886,15 @@ export function makePlaywrightDriver(
           try: async () => {
             await page.mouse.click(x, y);
           },
-          catch: (e) => new DriverError({ message: `Failed to tap at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to tap at (${x}, ${y}): ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => page.mouse.dblclick(x, y),
-          catch: (e) => new DriverError({ message: `Failed to double tap at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to double tap at (${x}, ${y}): ${formatError(e)}` }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
@@ -1900,7 +1905,8 @@ export function makePlaywrightDriver(
             await new Promise<void>((r) => setTimeout(r, duration));
             await page.mouse.up();
           },
-          catch: (e) => new DriverError({ message: `Failed to long press at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to long press at (${x}, ${y}): ${formatError(e)}` }),
         }),
 
       swipe: (startX, startY, endX, endY, duration) =>
@@ -1939,46 +1945,46 @@ export function makePlaywrightDriver(
             `);
             await new Promise<void>((resolve) => setTimeout(resolve, duration));
           },
-          catch: (e) => new DriverError({ message: `Failed to swipe: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to swipe: ${formatError(e)}` }),
         }),
 
       inputText: (text) =>
         Effect.tryPromise({
           try: () => page.keyboard.insertText(text),
-          catch: (e) => new DriverError({ message: `Failed to input text: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to input text: ${formatError(e)}` }),
         }),
 
       typeText: (text, opts) =>
         Effect.tryPromise({
           try: () => page.keyboard.type(text, opts?.delay ? { delay: opts.delay } : undefined),
-          catch: (e) => new DriverError({ message: `Failed to type text: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to type text: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
         Effect.tryPromise({
           try: () => page.keyboard.press(key),
-          catch: (e) => new DriverError({ message: `Failed to press key ${key}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to press key ${key}: ${formatError(e)}` }),
         }),
 
       keyDown: (key) =>
         Effect.tryPromise({
           try: () => page.keyboard.down(key),
-          catch: (e) => new DriverError({ message: `Failed to press keyDown ${key}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to press keyDown ${key}: ${formatError(e)}` }),
         }),
 
       keyUp: (key) =>
         Effect.tryPromise({
           try: () => page.keyboard.up(key),
-          catch: (e) => new DriverError({ message: `Failed to release keyUp ${key}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to release keyUp ${key}: ${formatError(e)}` }),
         }),
 
       mouseDown: (x, y, opts) =>
         Effect.tryPromise({
           try: async () => {
-            const resolvedOpts =
-              typeof x === "object" && x !== null
-                ? (x as { button?: "left" | "right" | "middle" })
-                : opts;
+            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
             if (typeof x === "number" && typeof y === "number") {
               await page.mouse.move(x, y);
             }
@@ -1986,17 +1992,14 @@ export function makePlaywrightDriver(
           },
           catch: (e) =>
             new DriverError({
-              message: `Failed to mouseDown${typeof x === "number" ? ` at (${x}, ${y})` : ""}: ${e}`,
+              message: `Failed to mouseDown${typeof x === "number" ? ` at (${x}, ${y})` : ""}: ${formatError(e)}`,
             }),
         }),
 
       mouseUp: (x, y, opts) =>
         Effect.tryPromise({
           try: async () => {
-            const resolvedOpts =
-              typeof x === "object" && x !== null
-                ? (x as { button?: "left" | "right" | "middle" })
-                : opts;
+            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
             if (typeof x === "number" && typeof y === "number") {
               await page.mouse.move(x, y);
             }
@@ -2004,7 +2007,7 @@ export function makePlaywrightDriver(
           },
           catch: (e) =>
             new DriverError({
-              message: `Failed to mouseUp${typeof x === "number" ? ` at (${x}, ${y})` : ""}: ${e}`,
+              message: `Failed to mouseUp${typeof x === "number" ? ` at (${x}, ${y})` : ""}: ${formatError(e)}`,
             }),
         }),
 
@@ -2016,7 +2019,7 @@ export function makePlaywrightDriver(
           },
           catch: (e) =>
             new DriverError({
-              message: `Failed to mouseWheel (${deltaX}, ${deltaY}) at (${x}, ${y}): ${e}`,
+              message: `Failed to mouseWheel (${deltaX}, ${deltaY}) at (${x}, ${y}): ${formatError(e)}`,
             }),
         }),
 
@@ -2028,7 +2031,8 @@ export function makePlaywrightDriver(
             const buffer = await page.screenshot();
             return new Uint8Array(buffer);
           },
-          catch: (e) => new DriverError({ message: `Failed to take screenshot: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to take screenshot: ${formatError(e)}` }),
         }),
 
       takeFullPageScreenshot: () =>
@@ -2037,7 +2041,8 @@ export function makePlaywrightDriver(
             const buffer = await page.screenshot({ fullPage: true });
             return new Uint8Array(buffer);
           },
-          catch: (e) => new DriverError({ message: `Failed to take fullPage screenshot: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to take fullPage screenshot: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -2054,7 +2059,8 @@ export function makePlaywrightDriver(
               driverType: "playwright" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `Failed to get device info: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to get device info: ${formatError(e)}` }),
         }),
 
       launchApp: (url, opts?: LaunchOptions) =>
@@ -2109,7 +2115,8 @@ export function makePlaywrightDriver(
             schedulePrefetchNextContext();
             debugLog("launchApp", targetUrl);
           },
-          catch: (e) => new DriverError({ message: `Failed to navigate to ${url}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to navigate to ${url}: ${formatError(e)}` }),
         }),
 
       stopApp: (_id) =>
@@ -2119,7 +2126,7 @@ export function makePlaywrightDriver(
             updateHarPage(page);
             debugLog("stopApp");
           },
-          catch: (e) => new DriverError({ message: `Failed to stop app: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to stop app: ${formatError(e)}` }),
         }),
 
       killApp: (_id) =>
@@ -2147,7 +2154,7 @@ export function makePlaywrightDriver(
             ]);
             await Promise.race([drain, new Promise((r) => setTimeout(r, 3000))]);
           },
-          catch: (e) => new DriverError({ message: `Failed to kill app: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to kill app: ${formatError(e)}` }),
         }),
 
       clearAppState: (_id) =>
@@ -2156,7 +2163,8 @@ export function makePlaywrightDriver(
             await clearStorage();
             debugLog("clearAppState");
           },
-          catch: (e) => new DriverError({ message: `Failed to clear app state: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to clear app state: ${formatError(e)}` }),
         }),
 
       openLink: (url) =>
@@ -2202,7 +2210,8 @@ export function makePlaywrightDriver(
             schedulePrefetchNextContext();
             debugLog("openLink", targetUrl);
           },
-          catch: (e) => new DriverError({ message: `Failed to open link ${url}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to open link ${url}: ${formatError(e)}` }),
         }),
 
       back: () =>
@@ -2217,7 +2226,7 @@ export function makePlaywrightDriver(
             updateHarPage(page);
             debugLog("back", currentPageUrl(page));
           },
-          catch: (e) => new DriverError({ message: `Failed to go back: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to go back: ${formatError(e)}` }),
         }),
 
       forward: () =>
@@ -2232,7 +2241,7 @@ export function makePlaywrightDriver(
             updateHarPage(page);
             debugLog("forward", currentPageUrl(page));
           },
-          catch: (e) => new DriverError({ message: `Failed to go forward: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to go forward: ${formatError(e)}` }),
         }),
 
       reload: (reloadOpts) =>
@@ -2254,7 +2263,7 @@ export function makePlaywrightDriver(
             updateHarPage(page);
             debugLog("reload", currentPageUrl(page));
           },
-          catch: (e) => new DriverError({ message: `Failed to reload page: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to reload page: ${formatError(e)}` }),
         }),
 
       hoverAtCoordinate: (x, y, opts) =>
@@ -2262,7 +2271,8 @@ export function makePlaywrightDriver(
           try: async () => {
             await page.mouse.move(x, y, opts?.steps ? { steps: opts.steps } : undefined);
           },
-          catch: (e) => new DriverError({ message: `Failed to hover at (${x}, ${y}): ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to hover at (${x}, ${y}): ${formatError(e)}` }),
         }),
 
       getUrl: () => Effect.sync(() => currentPageUrl(page)),
@@ -2274,7 +2284,8 @@ export function makePlaywrightDriver(
       waitForLoadState: (state = "load", waitOpts) =>
         Effect.tryPromise({
           try: () => page.waitForLoadState(state, waitOpts),
-          catch: (e) => new DriverError({ message: `waitForLoadState() failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `waitForLoadState() failed: ${formatError(e)}` }),
         }),
 
       waitForPopup: (triggerFn, waitOpts) =>
@@ -2287,13 +2298,13 @@ export function makePlaywrightDriver(
             attachPageDiagnostics(popup);
             return getTabId(popup);
           },
-          catch: (e) => new DriverError({ message: `waitForPopup() failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `waitForPopup() failed: ${formatError(e)}` }),
         }),
 
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: () => evaluateOnPage<T>(page, script, args),
-          catch: (e) => new DriverError({ message: `Evaluate failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Evaluate failed: ${formatError(e)}` }),
         }),
 
       addInitScript: (script, ...args) =>
@@ -2306,13 +2317,13 @@ export function makePlaywrightDriver(
                 : `(${script.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")});`;
             await context.addInitScript(source);
           },
-          catch: (e) => new DriverError({ message: `addInitScript() failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `addInitScript() failed: ${formatError(e)}` }),
         }),
 
       exposeFunction: (name, fn) =>
         Effect.tryPromise({
           try: () => context.exposeFunction(name, fn),
-          catch: (e) => new DriverError({ message: `exposeFunction() failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `exposeFunction() failed: ${formatError(e)}` }),
         }),
 
       getRawPage: () => page,
@@ -2442,7 +2453,9 @@ export function makePlaywrightDriver(
           catch: (e) =>
             e instanceof DriverError
               ? e
-              : new DriverError({ message: `Failed to enable virtual authenticator: ${e}` }),
+              : new DriverError({
+                  message: `Failed to enable virtual authenticator: ${formatError(e)}`,
+                }),
         }),
 
       removeVirtualAuthenticator: (authenticatorId) =>
@@ -2456,7 +2469,9 @@ export function makePlaywrightDriver(
             debugLog("removeVirtualAuthenticator", id);
           },
           catch: (e) =>
-            new DriverError({ message: `Failed to remove virtual authenticator: ${e}` }),
+            new DriverError({
+              message: `Failed to remove virtual authenticator: ${formatError(e)}`,
+            }),
         }),
 
       getVirtualCredentials: (authenticatorId) =>
@@ -2470,7 +2485,8 @@ export function makePlaywrightDriver(
             })) as { credentials?: VirtualCredential[] };
             return Array.isArray(res?.credentials) ? res.credentials : [];
           },
-          catch: (e) => new DriverError({ message: `Failed to read virtual credentials: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to read virtual credentials: ${formatError(e)}` }),
         }),
 
       addVirtualCredential: (credential: VirtualCredentialInput, authenticatorId?: string) =>
@@ -2507,7 +2523,9 @@ export function makePlaywrightDriver(
           catch: (e) =>
             e instanceof DriverError
               ? e
-              : new DriverError({ message: `Failed to import virtual credential: ${e}` }),
+              : new DriverError({
+                  message: `Failed to import virtual credential: ${formatError(e)}`,
+                }),
         }),
 
       clearVirtualCredentials: (authenticatorId) =>
@@ -2519,7 +2537,8 @@ export function makePlaywrightDriver(
             await session.send("WebAuthn.clearCredentials", { authenticatorId: id });
             debugLog("clearVirtualCredentials", id);
           },
-          catch: (e) => new DriverError({ message: `Failed to clear virtual credentials: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to clear virtual credentials: ${formatError(e)}` }),
         }),
 
       route: (matcher, handler) =>
@@ -2530,7 +2549,7 @@ export function makePlaywrightDriver(
             await applyRouteDefinition(definition);
             debugLog("route", typeof matcher === "string" ? matcher : matcher.toString());
           },
-          catch: (e) => new DriverError({ message: `Failed to register route: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to register route: ${formatError(e)}` }),
         }),
 
       unroute: (matcher, handler) =>
@@ -2563,7 +2582,7 @@ export function makePlaywrightDriver(
             }
             debugLog("unroute", typeof matcher === "string" ? matcher : matcher.toString());
           },
-          catch: (e) => new DriverError({ message: `Failed to unroute: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to unroute: ${formatError(e)}` }),
         }),
 
       mockNetwork: (matcher, response) =>
@@ -2575,7 +2594,8 @@ export function makePlaywrightDriver(
             await applyRouteDefinition(definition);
             debugLog("mockNetwork", typeof matcher === "string" ? matcher : matcher.toString());
           },
-          catch: (e) => new DriverError({ message: `Failed to mock network route: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to mock network route: ${formatError(e)}` }),
         }),
 
       blockNetwork: (matcher) =>
@@ -2586,7 +2606,8 @@ export function makePlaywrightDriver(
             await applyRouteDefinition(definition);
             debugLog("blockNetwork", typeof matcher === "string" ? matcher : matcher.toString());
           },
-          catch: (e) => new DriverError({ message: `Failed to block network route: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to block network route: ${formatError(e)}` }),
         }),
 
       clearNetworkMocks: () =>
@@ -2599,7 +2620,8 @@ export function makePlaywrightDriver(
             routeDefinitions.length = 0;
             debugLog("clearNetworkMocks");
           },
-          catch: (e) => new DriverError({ message: `Failed to clear network mocks: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to clear network mocks: ${formatError(e)}` }),
         }),
 
       setNetworkConditions: (conditions) =>
@@ -2609,7 +2631,8 @@ export function makePlaywrightDriver(
             await applyNetworkConditions();
             debugLog("setNetworkConditions", JSON.stringify(conditions));
           },
-          catch: (e) => new DriverError({ message: `Failed to set network conditions: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to set network conditions: ${formatError(e)}` }),
         }),
 
       saveCookies: (path) =>
@@ -2619,7 +2642,8 @@ export function makePlaywrightDriver(
             await writeFile(path, JSON.stringify(cookies, null, 2), "utf8");
             debugLog("saveCookies", path);
           },
-          catch: (e) => new DriverError({ message: `Failed to save cookies to ${path}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to save cookies to ${path}: ${formatError(e)}` }),
         }),
 
       loadCookies: (path) =>
@@ -2633,7 +2657,8 @@ export function makePlaywrightDriver(
             await context.addCookies(cookies);
             debugLog("loadCookies", path);
           },
-          catch: (e) => new DriverError({ message: `Failed to load cookies from ${path}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to load cookies from ${path}: ${formatError(e)}` }),
         }),
 
       getCookies: (urls) =>
@@ -2642,18 +2667,18 @@ export function makePlaywrightDriver(
             const cookies = await (urls && urls.length > 0
               ? context.cookies(urls)
               : context.cookies());
-            return cookies as unknown as BrowserCookie[];
+            return cookies;
           },
-          catch: (e) => new DriverError({ message: `Failed to read cookies: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to read cookies: ${formatError(e)}` }),
         }),
 
       setCookies: (cookies) =>
         Effect.tryPromise({
           try: async () => {
             if (cookies.length === 0) return;
-            await context.addCookies(cookies as never);
+            await context.addCookies(cookies);
           },
-          catch: (e) => new DriverError({ message: `Failed to set cookies: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to set cookies: ${formatError(e)}` }),
         }),
 
       clearCookies: () =>
@@ -2661,7 +2686,7 @@ export function makePlaywrightDriver(
           try: async () => {
             await context.clearCookies();
           },
-          catch: (e) => new DriverError({ message: `Failed to clear cookies: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to clear cookies: ${formatError(e)}` }),
         }),
 
       waitForResponse: (matcher, waitOpts) =>
@@ -2730,7 +2755,7 @@ export function makePlaywrightDriver(
               context.on("page", onNewPage);
             });
           },
-          catch: (e) => new DriverError({ message: `waitForResponse() failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `waitForResponse() failed: ${formatError(e)}` }),
         }),
 
       onRequest: (listener) => {
@@ -2801,7 +2826,8 @@ export function makePlaywrightDriver(
           };
         }).pipe(
           Effect.mapError(
-            (e) => new DriverError({ message: `createIsolatedContext() failed: ${e}` }),
+            (e) =>
+              new DriverError({ message: `createIsolatedContext() failed: ${formatError(e)}` }),
           ),
         ),
 
@@ -2811,7 +2837,8 @@ export function makePlaywrightDriver(
             await context.storageState({ path });
             debugLog("saveAuthState", path);
           },
-          catch: (e) => new DriverError({ message: `Failed to save auth state to ${path}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to save auth state to ${path}: ${formatError(e)}` }),
         }),
 
       loadAuthState: (path) =>
@@ -2822,7 +2849,9 @@ export function makePlaywrightDriver(
             debugLog("loadAuthState", path);
           },
           catch: (e) =>
-            new DriverError({ message: `Failed to load auth state from ${path}: ${e}` }),
+            new DriverError({
+              message: `Failed to load auth state from ${path}: ${formatError(e)}`,
+            }),
         }),
 
       downloadFile: (path) =>
@@ -2832,7 +2861,8 @@ export function makePlaywrightDriver(
             await download.saveAs(path);
             debugLog("downloadFile", path, download.suggestedFilename());
           },
-          catch: (e) => new DriverError({ message: `Failed to download file to ${path}: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to download file to ${path}: ${formatError(e)}` }),
         }),
 
       dragAndDrop: (fromX, fromY, toX, toY, steps = 10) =>
@@ -2843,7 +2873,7 @@ export function makePlaywrightDriver(
             await page.mouse.move(toX, toY, { steps: Math.max(1, Math.round(steps)) });
             await page.mouse.up();
           },
-          catch: (e) => new DriverError({ message: `Failed to dragAndDrop: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to dragAndDrop: ${formatError(e)}` }),
         }),
 
       setViewport: (viewport) =>
@@ -2878,7 +2908,7 @@ export function makePlaywrightDriver(
               }
             }
           },
-          catch: (e) => new DriverError({ message: `Failed to set viewport: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to set viewport: ${formatError(e)}` }),
         }),
 
       setEmulation: (emulationOpts: BrowserEmulationOptions) =>
@@ -2935,7 +2965,7 @@ export function makePlaywrightDriver(
               }
             }
           },
-          catch: (e) => new DriverError({ message: `Failed to set emulation: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to set emulation: ${formatError(e)}` }),
         }),
 
       setDialogHandler: (handler) =>
@@ -2957,7 +2987,7 @@ export function makePlaywrightDriver(
             })()`);
             return typeof val === "string" ? val : "";
           },
-          catch: (e) => new DriverError({ message: `Failed to read clipboard: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to read clipboard: ${formatError(e)}` }),
         }),
 
       setClipboard: (text) =>
@@ -2974,7 +3004,8 @@ export function makePlaywrightDriver(
               }
             })(${encoded})`);
           },
-          catch: (e) => new DriverError({ message: `Failed to write clipboard: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to write clipboard: ${formatError(e)}` }),
         }),
 
       waitForDownload: (triggerFn, dlOpts) =>
@@ -3007,7 +3038,7 @@ export function makePlaywrightDriver(
               saveAs: (destPath: string) => download.saveAs(destPath),
             };
           },
-          catch: (e) => new DriverError({ message: `waitForDownload() failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `waitForDownload() failed: ${formatError(e)}` }),
         }),
 
       uploadFile: (selector, path) =>
@@ -3028,7 +3059,7 @@ export function makePlaywrightDriver(
                 ? path
                 : path.name;
             return new DriverError({
-              message: `Failed to upload file ${label}: ${e}`,
+              message: `Failed to upload file ${label}: ${formatError(e)}`,
             });
           },
         }),
@@ -3047,7 +3078,7 @@ export function makePlaywrightDriver(
             debugLog("newTab", tabId, url ?? "about:blank");
             return tabId;
           },
-          catch: (e) => new DriverError({ message: `Failed to open a new tab: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to open a new tab: ${formatError(e)}` }),
         }),
 
       switchToTab: (index) =>
@@ -3065,7 +3096,7 @@ export function makePlaywrightDriver(
             updateHarPage(page);
             debugLog("switchToTab", index, getTabId(page));
           },
-          catch: (e) => new DriverError({ message: `Failed to switch tabs: ${e}` }),
+          catch: (e) => new DriverError({ message: `Failed to switch tabs: ${formatError(e)}` }),
         }),
 
       closeTab: () =>
@@ -3089,7 +3120,8 @@ export function makePlaywrightDriver(
             updateHarPage(page);
             debugLog("closeTab", closingTabId, "->", getTabId(page));
           },
-          catch: (e) => new DriverError({ message: `Failed to close the current tab: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to close the current tab: ${formatError(e)}` }),
         }),
 
       getTabIds: () =>
@@ -3128,4 +3160,10 @@ export function PlaywrightDriverLive(
   config: PlaywrightConfig = {},
 ): Layer.Layer<RawDriver, DriverError> {
   return RawDriver.layer(makePlaywrightDriver(config));
+}
+
+export function createPlaywrightDriver(
+  config: PlaywrightConfig = {},
+): Effect.Effect<RawDriverService, DriverError> {
+  return makePlaywrightDriver(config);
 }

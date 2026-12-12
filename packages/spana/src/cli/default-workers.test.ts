@@ -34,6 +34,7 @@ describe("capWorkersAtFlows", () => {
     expect(capWorkersAtFlows({ workers: 16 }, 5).workers).toBe(5);
     expect(capWorkersAtFlows({ workers: 4 }, 8).workers).toBe(4);
     expect(capWorkersAtFlows({ workers: 4 }, 0).workers).toBe(1);
-    expect(capWorkersAtFlows({} as { workers?: number }, 3).workers).toBeUndefined();
+    const empty: { workers?: number } = {};
+    expect(capWorkersAtFlows(empty, 3).workers).toBeUndefined();
   });
 });
