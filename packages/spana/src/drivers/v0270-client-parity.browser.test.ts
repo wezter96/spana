@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import { byCss, byRole } from "../schemas/selector.js";
 import { rejectionOf } from "../testing/rejection-of.js";
@@ -118,19 +118,19 @@ beforeAll(async () => {
   if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
   base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
-  cdpDriver = await Effect.runPromise(
+  cdpDriver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
       useBrowserContexts: true,
     }),
   );
-  pwDriver = await Effect.runPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+  pwDriver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
 }, 30_000);
 
 afterAll(async () => {
-  if (cdpDriver) await Effect.runPromise(cdpDriver.killApp("")).catch(() => {});
-  if (pwDriver) await Effect.runPromise(pwDriver.killApp("")).catch(() => {});
+  if (cdpDriver) await runEffectPromise(cdpDriver.killApp("")).catch(() => {});
+  if (pwDriver) await runEffectPromise(pwDriver.killApp("")).catch(() => {});
   if (browser) await browser.close().catch(() => {});
   server?.close();
   if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });

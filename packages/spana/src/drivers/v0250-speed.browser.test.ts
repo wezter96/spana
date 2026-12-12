@@ -1,8 +1,8 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import {
   flow,
   launchDirectCdpBrowser,
@@ -86,7 +86,7 @@ describe("0.25 speed and frame fixes", () => {
     port = addr.port;
     base = `http://127.0.0.1:${port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -95,7 +95,7 @@ describe("0.25 speed and frame fixes", () => {
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });

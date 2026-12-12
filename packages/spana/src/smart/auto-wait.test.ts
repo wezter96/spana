@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { Effect, Result } from "effect";
 import { isRecord } from "../core/type-guards.js";
@@ -93,7 +94,7 @@ describe("auto wait", () => {
     const target = createElement({ text: "Ready" });
     const { driver, getDumpCount } = createDriver([root, createElement({ children: [target] })]);
 
-    const element = await Effect.runPromise(
+    const element = await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, {
         timeout: 50,
         pollInterval: 0,
@@ -107,7 +108,7 @@ describe("auto wait", () => {
   test("waitForElement fails with ElementNotFoundError after the timeout", async () => {
     const { driver } = createDriver([createElement()]);
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(
         waitForElement(driver, { text: "Missing" }, parse, {
           timeout: 5,
@@ -131,7 +132,7 @@ describe("auto wait", () => {
       createElement(),
     ]);
 
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForNotVisible(driver, { text: "Ready" }, parse, {
         timeout: 50,
         pollInterval: 0,
@@ -154,7 +155,7 @@ describe("auto wait", () => {
     const root = createElement({ children: [header, btn] });
     const { driver } = createDriver([root]);
 
-    const element = await Effect.runPromise(
+    const element = await runEffectPromise(
       waitForElement(driver, { selector: { text: "Submit" }, below: { text: "Header" } }, parse, {
         timeout: 50,
         pollInterval: 0,
@@ -168,7 +169,7 @@ describe("auto wait", () => {
     const target = createElement({ text: "Ready" });
     const { driver } = createDriver([createElement({ children: [target] })]);
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(
         waitForNotVisible(driver, { text: "Ready" }, parse, {
           timeout: 5,
@@ -212,7 +213,7 @@ describe("error messages", () => {
   test("waitForElement error message includes selector JSON", async () => {
     const { driver } = createDriver([createElement()]);
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(
         waitForElement(driver, { testID: "login-btn" }, parse, {
           timeout: 5,
@@ -230,7 +231,7 @@ describe("error messages", () => {
     const target = createElement({ text: "Loading" });
     const { driver } = createDriver([createElement({ children: [target] })]);
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(
         waitForNotVisible(driver, { text: "Loading" }, parse, {
           timeout: 5,
@@ -252,7 +253,7 @@ describe("settle timeout", () => {
     // Element present on first check, also present after settle re-check
     const { driver, getDumpCount } = createDriver([rootWithTarget, rootWithTarget]);
 
-    const element = await Effect.runPromise(
+    const element = await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, {
         timeout: 500,
         pollInterval: 0,
@@ -272,7 +273,7 @@ describe("settle timeout", () => {
     // 1st: found, 2nd (settle): gone, 3rd: found again, 4th (settle): still there
     const { driver } = createDriver([rootWithTarget, rootEmpty, rootWithTarget, rootWithTarget]);
 
-    const element = await Effect.runPromise(
+    const element = await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, {
         timeout: 500,
         pollInterval: 0,
@@ -287,7 +288,7 @@ describe("settle timeout", () => {
     const target = createElement({ text: "Ready" });
     const { driver, getDumpCount } = createDriver([createElement({ children: [target] })]);
 
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, {
         timeout: 50,
         pollInterval: 0,
@@ -307,7 +308,7 @@ describe("adaptive polling", () => {
     // First two misses must use initialPollInterval=10 (not pollInterval=500) so the element is found before the 300ms timeout
     const { driver, getDumpCount } = createDriver([rootEmpty, rootEmpty, rootWithTarget]);
 
-    const element = await Effect.runPromise(
+    const element = await runEffectPromise(
       waitForElement(driver, { text: "Found" }, parse, {
         timeout: 300,
         pollInterval: 500,
@@ -325,7 +326,7 @@ describe("adaptive polling", () => {
     const rootWithTarget = createElement({ children: [target] });
     const { driver, getDumpCount } = createDriver([rootEmpty, rootWithTarget]);
 
-    const element = await Effect.runPromise(
+    const element = await runEffectPromise(
       waitForElement(driver, { text: "Found" }, parse, {
         timeout: 2000,
         pollInterval: 5,
@@ -346,13 +347,13 @@ describe("hierarchy cache integration", () => {
     const cache = createHierarchyCache({ hierarchyCacheTtl: 10_000 });
 
     // First call populates cache
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, { timeout: 50, pollInterval: 0 }, cache),
     );
     expect(getDumpCount()).toBe(1);
 
     // Second call with same cache should not dump again
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, { timeout: 50, pollInterval: 0 }, cache),
     );
     expect(getDumpCount()).toBe(1);
@@ -363,14 +364,14 @@ describe("hierarchy cache integration", () => {
     const { driver, getDumpCount } = createDriver([root]);
     const cache = createHierarchyCache({ hierarchyCacheTtl: 10_000 });
 
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, { timeout: 50, pollInterval: 0 }, cache),
     );
     expect(getDumpCount()).toBe(1);
 
     cache.invalidate();
 
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForElement(driver, { text: "Ready" }, parse, { timeout: 50, pollInterval: 0 }, cache),
     );
     expect(getDumpCount()).toBe(2);
@@ -382,10 +383,10 @@ describe("hierarchy cache integration", () => {
     const cache = createHierarchyCache({ hierarchyCacheTtl: 10_000 });
 
     // Pre-populate cache with empty root
-    await Effect.runPromise(cache.get(driver, parse));
+    await runEffectPromise(cache.get(driver, parse));
     expect(getDumpCount()).toBe(1);
 
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForNotVisible(
         driver,
         { text: "Missing" },
@@ -439,7 +440,7 @@ describe("hierarchy cache integration", () => {
     };
 
     // timeout=250 < pollInterval=500: only succeeds if reactive waitForSelector wakes without sleeping on pollInterval
-    const el = await Effect.runPromise(
+    const el = await runEffectPromise(
       waitForElement(driverWithDom, { testID: "async-cta" }, parse, {
         timeout: 250,
         pollInterval: 500,
@@ -474,7 +475,7 @@ describe("hierarchy cache integration", () => {
       },
     };
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(
         waitForElement(driverWithDom, { testID: "missing-btn" }, parse, {
           timeout: 3000,

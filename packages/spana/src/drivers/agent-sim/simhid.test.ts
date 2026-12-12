@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import { parseAgentSimStatusOutput } from "../../device/discover.js";
 import {
   createAgentSimDriver,
@@ -136,7 +136,7 @@ describe("SimHidSocketClient", () => {
   test("agent-sim driver routes taps directly to simhid.sock without invoking the CLI", async () => {
     receivedLines.length = 0;
     const cliCalls: string[][] = [];
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createAgentSimDriver("com.example.app", {
         simHidSocketPath: socketPath,
         defaultScreenSize: { width: 400, height: 800 },
@@ -147,9 +147,9 @@ describe("SimHidSocketClient", () => {
       }),
     );
 
-    await Effect.runPromise(driver.tapAtCoordinate(100, 200));
+    await runEffectPromise(driver.tapAtCoordinate(100, 200));
     await waitForLine((l) => l === "touch up 0.25000 0.25000");
-    await Effect.runPromise(driver.killApp(""));
+    await runEffectPromise(driver.killApp(""));
 
     expect(cliCalls).toHaveLength(0);
     expect(receivedLines).toContain("touch down 0.25000 0.25000 none");

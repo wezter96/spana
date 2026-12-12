@@ -92,7 +92,9 @@ const byRule = countDiagnostics(allDiagnostics);
 const counts = new Map([...byRule].map(([rule, diagnostics]) => [rule, diagnostics.length]));
 
 if (update) {
-  const sorted = Object.fromEntries([...counts].toSorted(([a], [b]) => a.localeCompare(b)));
+  const sorted = Object.fromEntries(
+    [...counts].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
   writeFileSync(baselinePath, `${JSON.stringify(sorted, null, 2)}\n`);
   console.log(
     `lint-ratchet: baseline updated (${counts.size} rules, ${allDiagnostics.length} hits)`,

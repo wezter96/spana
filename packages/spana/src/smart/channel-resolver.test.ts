@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
@@ -261,14 +262,14 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
     });
 
     // Step 1: tap({ testID: "sign-in" }) — found via DOM, tapped natively at center (24+171=195, 59+300+24=383)
-    await Effect.runPromise(coord.tap({ testID: "sign-in" }));
+    await runEffectPromise(coord.tap({ testID: "sign-in" }));
     expect(fake.taps[0]).toEqual({ x: 195, y: 383 });
     expect(domChannel.tapDomCount).toBe(0);
 
     // Step 2: SFSafariViewController opens — tap(systemUI({ text: "Continue" }))
     screen.xml = IOS_SF_SAFARI_OAUTH_SHEET_XML;
     const domQueriesBeforeSystemTap = domChannel.queryCount;
-    await Effect.runPromise(coord.tap(systemUI({ text: "Continue" })));
+    await runEffectPromise(coord.tap(systemUI({ text: "Continue" })));
     // systemUI skips DOM channel completely and taps native button center (40+155=195, 520+24=544)
     expect(domChannel.queryCount).toBe(domQueriesBeforeSystemTap);
     expect(fake.taps[1]).toEqual({ x: 195, y: 544 });
@@ -276,7 +277,7 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
     // Step 3: Back in WKWebView — assertVisible({ testID: "profile-id" }) hits DOM only (0 native dumps!)
     screen.xml = IOS_WKWEBVIEW_LOGIN_XML;
     const dumpsBeforeAssert = fake.dumps;
-    const profileEl = await Effect.runPromise(coord.assertVisible({ testID: "profile-id" }));
+    const profileEl = await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
     expect(profileEl.id).toBe("profile-id");
     expect(profileEl.text).toBe("user_42");
     expect(fake.dumps).toBe(dumpsBeforeAssert);
@@ -307,7 +308,7 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
       platform: "ios",
     });
 
-    await Effect.runPromise(coord.tap({ testID: "sign-in" }, { tapMode: "dom" }));
+    await runEffectPromise(coord.tap({ testID: "sign-in" }, { tapMode: "dom" }));
     expect(domChannel.tapDomCount).toBe(1);
     expect(fake.taps).toHaveLength(0);
     expect(fake.dumps).toBe(0);
@@ -318,7 +319,7 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
     const domChannel = createStubDomChannel({});
     const fake = createFakeDriver(screen, domChannel);
 
-    const resolved = await Effect.runPromise(
+    const resolved = await runEffectPromise(
       resolveElementAcrossChannels(
         fake.driver,
         { text: "Continue" },
@@ -393,7 +394,7 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
       platform: "ios",
     });
 
-    await Effect.runPromise(coord.tap({ testID: "footer-submit" }));
+    await runEffectPromise(coord.tap({ testID: "footer-submit" }));
     expect(scrollCalls).toBe(1);
     expect(fake.taps[0]).toEqual({ x: 195, y: 423 });
   });
@@ -424,17 +425,17 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
       platform: "ios",
     });
 
-    await Effect.runPromise(coord.tap({ testID: "sign-in" }));
+    await runEffectPromise(coord.tap({ testID: "sign-in" }));
     const dumpsAfterFirst = fake.dumps;
     expect(dumpsAfterFirst).toBe(1);
 
     // Second tap reuses cached WebView frame — 0 extra native hierarchy dumps!
-    await Effect.runPromise(coord.tap({ testID: "sign-in" }));
+    await runEffectPromise(coord.tap({ testID: "sign-in" }));
     expect(fake.dumps).toBe(dumpsAfterFirst);
 
     // Viewport rotation changes dimensions -> cache invalidates and refreshes once
     viewport = { width: 751, height: 390 };
-    await Effect.runPromise(coord.tap({ testID: "sign-in" }));
+    await runEffectPromise(coord.tap({ testID: "sign-in" }));
     expect(fake.dumps).toBe(dumpsAfterFirst + 1);
   });
 
@@ -464,7 +465,7 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
       platform: "web",
     });
 
-    await Effect.runPromise(coord.tap({ testID: "hero-cta" }));
+    await runEffectPromise(coord.tap({ testID: "hero-cta" }));
     expect(fake.dumps).toBe(0);
     expect(fake.taps[0]).toEqual({ x: 180, y: 222 });
   });

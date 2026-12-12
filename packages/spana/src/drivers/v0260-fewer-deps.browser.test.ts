@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import http from "node:http";
@@ -66,23 +67,23 @@ beforeAll(async () => {
   if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
   base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true });
-  cdp = await Effect.runPromise(
+  cdp = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       useBrowserContexts: true,
       recordHar: true,
     }),
   );
-  pw = await Effect.runPromise(makePlaywrightDriver({ headless: true, recordHar: true }));
+  pw = await runEffectPromise(makePlaywrightDriver({ headless: true, recordHar: true }));
 });
 
 afterAll(async () => {
-  for (const d of [cdp, pw]) if (d) await Effect.runPromise(d.killApp("")).catch(() => {});
+  for (const d of [cdp, pw]) if (d) await runEffectPromise(d.killApp("")).catch(() => {});
   if (browser) await browser.close().catch(() => {});
   server?.close();
 });
 
-const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(e);
+const run = <A, E>(e: Effect.Effect<A, E>) => runEffectPromise(e);
 
 async function harOf(driver: RawDriverService): Promise<BrowserHAR> {
   await run(driver.launchApp(`${base}/old`));
@@ -206,7 +207,7 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
     }
   };
   beforeAll(async () => {
-    electron = await Effect.runPromise(
+    electron = await runEffectPromise(
       makeElectronCdpDriver({
         executablePath: electronExe,
         entry: appDir,
@@ -300,7 +301,7 @@ describe.skipIf(!electronExe)("0.26 Electron attach over Direct CDP", () => {
       : undefined;
     if (!wsUrl) throw new Error("Expected webSocketDebuggerUrl in /json/version response");
     for (const cdpUrl of [proc.endpoint, wsUrl]) {
-      const attached = await Effect.runPromise(makeElectronCdpDriver({ cdpUrl }));
+      const attached = await runEffectPromise(makeElectronCdpDriver({ cdpUrl }));
       const title = `new Promise(r => document.readyState === "complete" ? r(document.title) : addEventListener("load", () => r(document.title)))`;
       expect(await run(attached.evaluate(title))).toBe("Electron fixture");
       await run(attached.killApp(""));

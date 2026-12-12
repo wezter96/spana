@@ -19,20 +19,29 @@ const browserLayer = Chromium.layerWebSocket(url).pipe(
 const elapsed = await Effect.runPromise(
   Effect.gen(function* () {
     yield* Page.setContent(html);
-    for (let i = 0; i < 20; i++) {
-      if ((yield* Locator.innerText(locator)) !== "Inside")
-        return yield* Effect.fail(new Error("Kurogo result mismatch"));
-    }
+    const checkText = Effect.flatMap(Locator.innerText(locator), (text) =>
+      text === "Inside" ? Effect.void : Effect.fail(new Error("Kurogo result mismatch")),
+    );
+    yield* Effect.forEach(
+      Array.from({ length: 20 }, (_, i) => i),
+      () => checkText,
+      {
+        concurrency: 1,
+        discard: true,
+      },
+    );
     const start = performance.now();
-    for (let i = 0; i < iterations; i++) {
-      if (scenario === "text-updates") {
-        yield* Page.evaluate((value) => {
-          document.getElementById("counter").textContent = String(value);
-        }, i);
-      }
-      if ((yield* Locator.innerText(locator)) !== "Inside")
-        return yield* Effect.fail(new Error("Kurogo result mismatch"));
-    }
+    yield* Effect.forEach(
+      Array.from({ length: iterations }, (_, i) => i),
+      (i) =>
+        (scenario === "text-updates"
+          ? Page.evaluate((value) => {
+              document.getElementById("counter").textContent = String(value);
+            }, i)
+          : Effect.void
+        ).pipe(Effect.andThen(checkText)),
+      { concurrency: 1, discard: true },
+    );
     return performance.now() - start;
   }).pipe(
     Page.withIsolated({ viewport: { width: 1280, height: 720 } }),

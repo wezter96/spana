@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * Spana MCP Agent Performance Benchmark (Model-Agnostic!)
  *
@@ -17,7 +18,6 @@
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { Effect } from "effect";
 import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { Session } from "../src/agent/session.js";
@@ -488,7 +488,7 @@ const createMcp = () =>
   new SpanaMcpServer({
     connectFn: async (opts) => {
       const targetUrl = opts.baseUrl ?? appUrl;
-      const driver = await Effect.runPromise(
+      const driver = await runEffectPromise(
         createPlaywrightDriver({
           sharedBrowser: browser,
           baseUrl: targetUrl,
@@ -497,7 +497,7 @@ const createMcp = () =>
           recordHar: false,
         }),
       );
-      await Effect.runPromise(driver.launchApp(targetUrl));
+      await runEffectPromise(driver.launchApp(targetUrl));
       return new Session(driver, "web", parseWebHierarchy, targetUrl);
     },
   });

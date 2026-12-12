@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * 1:1 Port of SökHem's `e2e/smoke.spec.ts` (all 15 @smoke tests) executed with Spana
  * against either live `https://sokhem.se` or local `http://localhost:4892`.
@@ -9,7 +10,6 @@
  */
 import { existsSync, writeFileSync } from "node:fs";
 import type { Browser } from "playwright-core";
-import { Effect } from "effect";
 import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { createCoordinator } from "../src/smart/coordinator.js";
@@ -25,7 +25,7 @@ function findChromiumExecutable(): string | undefined {
 
 type SpanaDriver = Awaited<ReturnType<typeof runMakeDriver>>;
 async function runMakeDriver(sharedBrowser: Browser) {
-  return Effect.runPromise(
+  return runEffectPromise(
     createPlaywrightDriver({
       sharedBrowser,
       baseUrl: BASE_URL,
@@ -96,7 +96,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
     name: "Auth modal opens when sign-in link is clicked",
     async run({ driver, coord, goto, waitForJs }) {
       await goto("/");
-      const triggerCoords = await Effect.runPromise(
+      const triggerCoords = await runEffectPromise(
         driver.evaluate<{ x: number; y: number } | null>(`(() => {
           const el = Array.from(document.querySelectorAll("button, a")).find(
             e => /Logga in|Skapa konto|Sign in/i.test(e.textContent || "") && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0
@@ -112,7 +112,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
         let opened = false;
         while (Date.now() < deadline) {
           opened = Boolean(
-            await Effect.runPromise(
+            await runEffectPromise(
               driver.evaluate(
                 `(() => { const m = document.querySelector('[role="dialog"], [data-radix-dialog-content], .auth-modal, form'); return !!m && m.getBoundingClientRect().height > 0; })()`,
               ),
@@ -120,7 +120,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
           );
           if (opened) break;
           // Re-read coordinates each attempt so Vite dev-mode CSS injection shifts never miss
-          const liveCoords = await Effect.runPromise(
+          const liveCoords = await runEffectPromise(
             driver.evaluate<{ x: number; y: number } | null>(`(() => {
               const el = Array.from(document.querySelectorAll("button, a")).find(
                 e => /Logga in|Skapa konto|Sign in/i.test(e.textContent || "") && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0
@@ -131,7 +131,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
             })()`),
           );
           if (liveCoords) {
-            await Effect.runPromise(coord.tapXY(liveCoords.x, liveCoords.y));
+            await runEffectPromise(coord.tapXY(liveCoords.x, liveCoords.y));
           }
           await new Promise((r) => setTimeout(r, 150));
         }
@@ -158,7 +158,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
       await waitForJs(
         `(() => { const a = document.querySelector('header a[aria-label="SökHem"]'); return !!a && a.getBoundingClientRect().width > 0; })()`,
       );
-      await Effect.runPromise(
+      await runEffectPromise(
         driver.evaluate(`document.querySelector('header a[aria-label="SökHem"]')?.click()`),
       );
       await waitForJs(`/\\/(sv|en)?\\/?$/.test(window.location.pathname)`);
@@ -180,7 +180,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
       await waitForJs(
         `(() => { const h = document.querySelector("h1"); return !!h && h.getBoundingClientRect().height > 0; })()`,
       );
-      const jsErrors = await Effect.runPromise(driver.getJSErrors!());
+      const jsErrors = await runEffectPromise(driver.getJSErrors!());
       const nonHydration = jsErrors.filter(
         (e) => !e.message.includes("Hydration") && !e.message.includes("hydrating"),
       );
@@ -227,7 +227,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
       await waitForJs(
         `Array.from(document.querySelectorAll("a[href*='/kunskapsbank/']")).some(a => a.querySelector("h2, h3") && a.getBoundingClientRect().height > 0)`,
       );
-      const badHref = await Effect.runPromise(
+      const badHref = await runEffectPromise(
         driver.evaluate(`(() => {
           const links = Array.from(document.querySelectorAll("a[href*='/kunskapsbank/']")).filter(a => a.querySelector("h2, h3"));
           for (const l of links) {
@@ -267,7 +267,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
       await waitForJs(
         `Array.from(document.querySelectorAll("a[href*='/kunskapsbank/']")).some(a => a.querySelector("h2, h3") && a.getBoundingClientRect().height > 0)`,
       );
-      await Effect.runPromise(
+      await runEffectPromise(
         driver.evaluate(`(() => {
           const card = Array.from(document.querySelectorAll("a[href*='/kunskapsbank/']")).find(a => a.querySelector("h2, h3"));
           if (card) { card.scrollIntoView({ block: "center" }); card.click(); return card.getAttribute("href"); }
@@ -300,7 +300,7 @@ async function runSpanaSokhem(
     Array.from({ length: workerCount }, () => runMakeDriver(sharedBrowser)),
   );
   // Launch initial blank context on each worker (fast — no full page wait needed)
-  await Promise.all(drivers.map((d) => Effect.runPromise(d.launchApp("about:blank"))));
+  await Promise.all(drivers.map((d) => runEffectPromise(d.launchApp("about:blank"))));
 
   const queue = [...SOKHEM_SMOKE_FLOWS];
   const perFlow: Array<{ name: string; ms: number; status: "passed" | "failed"; error?: string }> =
@@ -316,14 +316,14 @@ async function runSpanaSokhem(
 
       const goto = async (route: string) => {
         const target = route.startsWith("http") ? route : `${BASE_URL}${route}`;
-        await Effect.runPromise(driver.openLink(target));
+        await runEffectPromise(driver.openLink(target));
       };
 
       const waitForJs = async (predicate: string, timeoutMs = 15_000) => {
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
           try {
-            const ok = await Effect.runPromise(driver.evaluate(`Boolean(${predicate})`));
+            const ok = await runEffectPromise(driver.evaluate(`Boolean(${predicate})`));
             if (ok) return;
           } catch {
             // Navigation in progress — retry
@@ -353,7 +353,7 @@ async function runSpanaSokhem(
         }
       }
 
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }),
   );
 

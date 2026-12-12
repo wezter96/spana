@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -207,7 +208,7 @@ sleep 5
       defaults: { platform: "web", actionStableFrames: 0, checkHitTest: false },
     });
 
-    await Effect.runPromise(coord.tap({ testID: "continue" }));
+    await runEffectPromise(coord.tap({ testID: "continue" }));
     expect(tapCalls).toBe(1);
     expect(checkTapGuardCalls).toBe(0);
     expect(waitOptsSeen).toHaveLength(1);
@@ -238,8 +239,8 @@ sleep 5
         platform: "web",
         webEngine: "obscura",
       });
-      await Effect.runPromise(obsCoord.runAccessibilityAudit("web"));
-      await Effect.runPromise(obsCoord.runAccessibilityAudit("web"));
+      await runEffectPromise(obsCoord.runAccessibilityAudit("web"));
+      await runEffectPromise(obsCoord.runAccessibilityAudit("web"));
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(String(warnSpy.mock.calls[0]?.[0] ?? "")).toMatch(
         /obscura.*DOM\/ARIA.*color-contrast/i,

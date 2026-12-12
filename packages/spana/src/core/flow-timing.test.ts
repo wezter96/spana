@@ -161,10 +161,9 @@ describe("FlowTimer time sinks (0.29)", () => {
     expect(s.assertionMs).toBeLessThan(100);
     expect(s.timedOutMs).toBeGreaterThanOrEqual(420);
     const timeouts = s.sites.filter((x) => x.kind === "timeout").map((x) => x.call);
-    expect(timeouts.toSorted((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual([
-      "app.isVisible",
-      "app.waitForFunction",
-    ]);
+    expect(
+      timeouts.toSorted((a, b) => ((a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0)),
+    ).toEqual(["app.isVisible", "app.waitForFunction"]);
     expect(s.sites.find((x) => x.call === "app.isVisible")!.site).toMatch(
       /flow-timing\.test\.ts:\d+$/,
     );

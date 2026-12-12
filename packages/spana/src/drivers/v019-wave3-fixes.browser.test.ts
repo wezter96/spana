@@ -1,10 +1,10 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Effect } from "effect";
 import {
   byCss,
   byLabel,
@@ -285,7 +285,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
     tmpDir = mkdtempSync(join(tmpdir(), "spana-wave3-test-"));
     server = await startWave3Server();
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: server.url,
@@ -297,7 +297,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
 
   afterAll(async () => {
     try {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     } catch {}
     try {
       await browser.close();
@@ -320,7 +320,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   }
 
   test("1. setEmulation({ locale }) preserves sanitized Chrome UA and custom userAgent", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave3-ua-locale"));
+    await runEffectPromise(driver.beginFlow!("wave3-ua-locale"));
     const { app } = makeAppAndExpect();
 
     // Locale-only call must NEVER revert UA to HeadlessChrome
@@ -353,7 +353,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   });
 
   test("2. toPassAccessibilityAudit caches axe-core and skips redundant ~560KB re-injection", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave3-axe-cache"));
+    await runEffectPromise(driver.beginFlow!("wave3-axe-cache"));
     const { app, expect } = makeAppAndExpect();
 
     const src1 = await loadCachedAxeSource();
@@ -430,7 +430,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
     bunExpect(cdpRes3.skipReason).toBe("skipped via flow.skip()");
 
     // Verify Playwright driver produces identical clean skipped results + lastNavigationStatus + regex upload
-    const pwDriver = await Effect.runPromise(
+    const pwDriver = await runEffectPromise(
       makePlaywrightDriver({ headless: true, baseUrl: server.url }),
     );
     try {
@@ -459,7 +459,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
       });
       bunExpect(await pwApp.getText({ testID: "file-out" })).toBe("pw-receipt.pdf");
     } finally {
-      await Effect.runPromise(pwDriver.killApp("cleanup")).catch(() => {});
+      await runEffectPromise(pwDriver.killApp("cleanup")).catch(() => {});
     }
   });
 
@@ -523,7 +523,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
     bunExpect(validated.execution?.web?.viewport?.deviceScaleFactor).toBe(3);
     bunExpect(validated.execution?.web?.httpCredentials?.username).toBe("u");
 
-    await Effect.runPromise(driver.beginFlow!("wave3-mobile-hidden"));
+    await runEffectPromise(driver.beginFlow!("wave3-mobile-hidden"));
     const { app } = makeAppAndExpect();
     await app.setViewport({
       width: 390,
@@ -564,7 +564,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   });
 
   test("6. Direct CDP httpCredentials, lastNavigationStatus(), and file:// -> https:// route() with CORS OPTIONS", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave3-network-auth-cors"));
+    await runEffectPromise(driver.beginFlow!("wave3-network-auth-cors"));
     const { app } = makeAppAndExpect();
 
     // lastNavigationStatus on Direct CDP: 200, 404, 500, 302->200
@@ -642,7 +642,7 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   });
 
   test("7. Monotirith fixes: opacity:0/inert, closed select option, evaluate across nav, return keyword, regex upload, half-clipped click, ARIA roles, Set-Cookie domain, child-context screenshot", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave3-bolagy-fixes"));
+    await runEffectPromise(driver.beginFlow!("wave3-bolagy-fixes"));
     const { app, expect } = makeAppAndExpect();
 
     // parseSetCookieHeader leading dot for Domain=

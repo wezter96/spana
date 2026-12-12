@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * Fresh vs hot-cache per-flow cost on a real app page.
  *
@@ -12,7 +13,6 @@
  *
  * MODES=hot-cache,fresh,fresh-warm (fresh-warm = fresh with the experimental freshCacheWarm)
  */
-import { Effect } from "effect";
 import { isRecord } from "../src/core/type-guards.js";
 import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 
@@ -44,7 +44,7 @@ const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.l
 
 async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
   const contextIsolation = mode.startsWith("fresh") ? "fresh" : "hot-cache";
-  const driver = await Effect.runPromise(
+  const driver = await runEffectPromise(
     createLightweightCdpDriver({
       cdpUrl: wsUrl,
       baseUrl: BASE_URL,
@@ -61,18 +61,18 @@ async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
     for (let i = 0; i < FLOWS; i++) {
       const route = ROUTES[i % ROUTES.length]!;
       const t0 = performance.now();
-      await Effect.runPromise(driver.beginFlow!(`flow-${i}`));
+      await runEffectPromise(driver.beginFlow!(`flow-${i}`));
       const t1 = performance.now();
       await cdp.send("Performance.enable", { timeDomain: "timeTicks" }).catch(() => {});
-      await Effect.runPromise(driver.launchApp(`${BASE_URL}${route}`));
+      await runEffectPromise(driver.launchApp(`${BASE_URL}${route}`));
       const t2 = performance.now();
       const deadline = Date.now() + 15_000;
-      while (!(await Effect.runPromise(driver.evaluate<boolean>(READY)))) {
+      while (!(await runEffectPromise(driver.evaluate<boolean>(READY)))) {
         if (Date.now() > deadline) throw new Error(`not ready: ${route}`);
         await new Promise((r) => setTimeout(r, 10));
       }
       const t3 = performance.now();
-      const res = await Effect.runPromise(
+      const res = await runEffectPromise(
         driver.evaluate<string>(
           `JSON.stringify(performance.getEntriesByType("resource").map((e) => ({ t: e.transferSize, d: e.decodedBodySize })))`,
         ),
@@ -120,7 +120,7 @@ async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
       ),
     );
   } finally {
-    await Effect.runPromise(driver.killApp("")).catch(() => {});
+    await runEffectPromise(driver.killApp("")).catch(() => {});
   }
   return samples;
 }

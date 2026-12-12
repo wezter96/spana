@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -137,13 +138,13 @@ describe("0.22 Direct CDP by default (item 3)", () => {
   let driver: RawDriverService;
   beforeAll(async () => {
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
     );
-    await Effect.runPromise(driver.launchApp("data:text/html,<p>clock</p>"));
+    await runEffectPromise(driver.launchApp("data:text/html,<p>clock</p>"));
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
   });
 
@@ -196,13 +197,13 @@ describe("0.22 no page dump after a DOM miss on web (item 4)", () => {
   let driver: RawDriverService;
   beforeAll(async () => {
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
     );
-    await Effect.runPromise(driver.launchApp("data:text/html,<button>Save</button>"));
+    await runEffectPromise(driver.launchApp("data:text/html,<button>Save</button>"));
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
   });
 
@@ -267,7 +268,7 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -276,7 +277,7 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });
@@ -284,8 +285,8 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
   let flowNo = 0;
   const startFlow = async () => {
     // What the engine does at a flow boundary: begin the flow (hot-cache reset), then launch.
-    await Effect.runPromise(driver.beginFlow!(`snapshot-flow-${++flowNo}`));
-    await Effect.runPromise(driver.launchApp(base));
+    await runEffectPromise(driver.beginFlow!(`snapshot-flow-${++flowNo}`));
+    await runEffectPromise(driver.launchApp(base));
     const cfg = {
       parse: parseWebHierarchy,
       platform: "web" as const,
@@ -373,7 +374,7 @@ describe("0.22 coverage impact map (item 8)", () => {
     base = `http://127.0.0.1:${addr.port}`;
     outDir = mkdtempSync(join(tmpdir(), "spana-impact-"));
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -382,7 +383,7 @@ describe("0.22 coverage impact map (item 8)", () => {
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
     if (outDir) rmSync(outDir, { recursive: true, force: true });
@@ -494,7 +495,7 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
     base = `http://127.0.0.1:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-cassette-"));
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -503,7 +504,7 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
     if (dir) rmSync(dir, { recursive: true, force: true });

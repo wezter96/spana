@@ -1,3 +1,5 @@
+import { DriverError } from "../src/errors.js";
+import { runEffectPromise } from "../src/effect/runtime.js";
 // Focused wait-detection microbenchmark, NOT whole-E2E throughput. Run without browser tests.
 import { writeFileSync } from "node:fs";
 import { Effect } from "effect";
@@ -22,13 +24,13 @@ const rounds = Number(process.env["BENCH_ROUNDS"] ?? 7);
 if (!Number.isSafeInteger(rounds) || rounds < 1) throw new RangeError("Invalid rounds");
 const delays = [5, 25, 70, 250, 750];
 const browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
-const driver = await Effect.runPromise(
+const driver = await runEffectPromise(
   createLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, freshContextPerFlow: false }),
 );
 const config = { parse: parseWebHierarchy, platform: "web" as const };
 const before = loaded.createPromiseApp(driver, "about:blank", config);
 const after = createPromiseApp(driver, "about:blank", config);
-const session = await Effect.runPromise(
+const session = await runEffectPromise(
   AppSession.make(driver, { appId: "about:blank", platform: "web", coordinator: config }),
 );
 const script = `(() => { globalThis.__spanaProbeCalls++; return performance.now() >= globalThis.__spanaProbeTarget ? { label: "ready", calls: globalThis.__spanaProbeCalls } : false; })()`;
@@ -41,9 +43,9 @@ const samples: Array<{
 }> = [];
 const names = ["before-fixed100", "after-adaptive", "native-adaptive", "after-fixed100"];
 try {
-  await Effect.runPromise(driver.launchApp("about:blank"));
+  await runEffectPromise(driver.launchApp("about:blank"));
   const version = await driver.getCdpSession!().send("Browser.getVersion");
-  await Effect.runPromise(
+  await runEffectPromise(
     Effect.forEach(
       Array.from({ length: rounds }, (_, i) => i),
       (round) => {
@@ -57,40 +59,46 @@ try {
             Effect.forEach(
               order,
               (name) =>
-                Effect.promise(async () => {
-                  await Effect.runPromise(
-                    driver.evaluate(
-                      `globalThis.__spanaProbeCalls = 0; globalThis.__spanaProbeTarget = performance.now() + ${delay}`,
-                    ),
-                  );
-                  const start = performance.now();
-                  const value: unknown =
-                    name === "native-adaptive"
-                      ? await Effect.runPromise(
-                          waitForFunction(script, undefined, { timeout: 2500 }).pipe(
-                            Effect.provideService(AppSession, session),
-                          ),
-                        )
-                      : await (name === "before-fixed100" ? before : after).waitForFunction(
-                          script,
-                          undefined,
-                          {
-                            timeout: 2500,
-                            ...(name === "after-fixed100" ? { pollInterval: 100 } : {}),
-                          },
-                        );
-                  const elapsedMs = performance.now() - start;
-                  if (
-                    value === null ||
-                    typeof value !== "object" ||
-                    !("label" in value) ||
-                    value.label !== "ready" ||
-                    !("calls" in value) ||
-                    typeof value.calls !== "number"
-                  )
-                    throw new Error("Predicate semantic mismatch");
-                  samples.push({ round, name, delay, elapsedMs, calls: value.calls });
-                }),
+                Effect.tryPromise({
+                  try: async () => {
+                    await runEffectPromise(
+                      driver.evaluate(
+                        `globalThis.__spanaProbeCalls = 0; globalThis.__spanaProbeTarget = performance.now() + ${delay}`,
+                      ),
+                    );
+                    const start = performance.now();
+                    const value: unknown =
+                      name === "native-adaptive"
+                        ? await runEffectPromise(
+                            waitForFunction(script, undefined, { timeout: 2500 }).pipe(
+                              Effect.provideService(AppSession, session),
+                            ),
+                          )
+                        : await (name === "before-fixed100" ? before : after).waitForFunction(
+                            script,
+                            undefined,
+                            {
+                              timeout: 2500,
+                              ...(name === "after-fixed100" ? { pollInterval: 100 } : {}),
+                            },
+                          );
+                    const elapsedMs = performance.now() - start;
+                    if (
+                      value === null ||
+                      typeof value !== "object" ||
+                      !("label" in value) ||
+                      value.label !== "ready" ||
+                      !("calls" in value) ||
+                      typeof value.calls !== "number"
+                    )
+                      throw new Error("Predicate semantic mismatch");
+                    samples.push({ round, name, delay, elapsedMs, calls: value.calls });
+                  },
+                  catch: (error) =>
+                    new DriverError({
+                      message: error instanceof Error ? error.message : String(error),
+                    }),
+                }).pipe(Effect.orDie),
               { concurrency: 1 },
             ),
           { concurrency: 1 },
@@ -131,6 +139,6 @@ try {
   if (process.env["BENCH_OUTPUT"]) writeFileSync(process.env["BENCH_OUTPUT"], text);
   console.log(JSON.stringify(medians, null, 2));
 } finally {
-  await Effect.runPromise(driver.killApp(""));
+  await runEffectPromise(driver.killApp(""));
   await browser.close();
 }
