@@ -1,7 +1,16 @@
 import { runEffectPromise } from "../effect/runtime.js";
-import { Effect, Result } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
-import { DriverError, ElementNotFoundError } from "../errors.js";
+import {
+  AppCrashedError,
+  AppNotInstalledError,
+  ConfigError,
+  DeviceDisconnectedError,
+  DriverError,
+  ElementNotFoundError,
+  TextMismatchError,
+  WaitTimeoutError,
+} from "../errors.js";
 import { withDriverSpan } from "../drivers/driver-tracing.js";
 import type {
   RawDriverService,
@@ -849,6 +858,35 @@ function wrapRawPageWithStepRecording<PageType>(
 }
 
 /** Steps that change the app when they run: retrying one inside `toPass` can apply it twice. */
+const toSpanaStepError = (
+  error: unknown,
+):
+  | ElementNotFoundError
+  | TextMismatchError
+  | WaitTimeoutError
+  | DriverError
+  | DeviceDisconnectedError
+  | AppCrashedError
+  | AppNotInstalledError
+  | ConfigError => {
+  if (
+    Schema.is(ElementNotFoundError)(error) ||
+    Schema.is(TextMismatchError)(error) ||
+    Schema.is(WaitTimeoutError)(error) ||
+    Schema.is(DriverError)(error) ||
+    Schema.is(DeviceDisconnectedError)(error) ||
+    Schema.is(AppCrashedError)(error) ||
+    Schema.is(AppNotInstalledError)(error) ||
+    Schema.is(ConfigError)(error)
+  ) {
+    return error;
+  }
+  return new DriverError({
+    message: error instanceof Error ? error.message : String(error),
+    cause: error,
+  });
+};
+
 const TAP_LIKE_STEP = /^(tap|tapXY|doubleTap|longPress|longPressXY|mouse\.click)\b/;
 
 export function createPromiseApp<T extends string = string, R extends string = string>(
@@ -893,8 +931,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         withDriverSpan(
           Effect.tryPromise({
             try: action,
-            catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+            catch: toSpanaStepError,
           }),
           {
             service: "App",
