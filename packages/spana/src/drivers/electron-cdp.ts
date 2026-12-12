@@ -7,8 +7,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { DriverError } from "../errors.js";
-import { makeLightweightCdpDriver } from "./cdp-browser.js";
+import { DriverError, formatError } from "../errors.js";
+import { createLightweightCdpDriver } from "./cdp-browser.js";
 import type { ElectronDriverOptions } from "./electron.js";
 import type { LaunchOptions, RawDriverService } from "./raw-driver.js";
 
@@ -135,7 +135,8 @@ export function makeElectronCdpDriver(
       ? undefined
       : yield* Effect.tryPromise({
           try: () => launchElectronForCdp(options),
-          catch: (e) => new DriverError({ message: `Failed to launch Electron app: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
         });
     // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
     // own window is wanted, so use the HTTP endpoint of that host instead.
@@ -143,7 +144,7 @@ export function makeElectronCdpDriver(
       attachUrl && /^wss?:\/\/[^/]+\/devtools\/browser\//.test(attachUrl)
         ? attachUrl.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
         : (attachUrl ?? proc!.endpoint);
-    const base = yield* makeLightweightCdpDriver({
+    const base = yield* createLightweightCdpDriver({
       cdpUrl: endpoint,
       engineLabel: "electron",
       ...(options.url ? { baseUrl: options.url } : {}),
@@ -195,4 +196,10 @@ export function makeElectronCdpDriver(
         }),
     } satisfies RawDriverService;
   });
+}
+
+export function createElectronCdpDriver(
+  options: ElectronDriverOptions,
+): Effect.Effect<RawDriverService, DriverError> {
+  return makeElectronCdpDriver(options);
 }

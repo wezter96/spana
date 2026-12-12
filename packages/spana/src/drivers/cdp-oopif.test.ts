@@ -253,8 +253,6 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
     // Since 0.22 an omitted engine is "auto": Direct CDP for Chromium, also with playwright-core installed.
     const defaultOmitted: ProvConfig = {};
     expect(resolveWebEngine(defaultOmitted)).toBe("cdp");
-    expect(resolveWebEngine({ execution: { web: { browser: "firefox" } } } as ProvConfig)).toBe(
-      "playwright",
-    );
+    expect(resolveWebEngine({ execution: { web: { browser: "firefox" } } })).toBe("playwright");
   });
 });

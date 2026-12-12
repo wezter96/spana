@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { DriverError } from "../../errors.js";
+import { DriverError, formatError } from "../../errors.js";
 import {
   adbLaunchApp,
   adbForceStop,
@@ -85,7 +85,7 @@ export function createUiAutomator2Driver(
       try: () => client.createSession(packageName),
       catch: (e) =>
         new DriverError({
-          message: `Failed to create UiAutomator2 session: ${e}`,
+          message: `Failed to create UiAutomator2 session: ${formatError(e)}`,
         }),
     });
 
@@ -103,7 +103,8 @@ export function createUiAutomator2Driver(
       dumpHierarchy: () =>
         Effect.tryPromise({
           try: () => client.getSource(),
-          catch: (e) => new DriverError({ message: `Failed to get page source: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -112,7 +113,7 @@ export function createUiAutomator2Driver(
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => client.performTap(x, y),
-          catch: (e) => new DriverError({ message: `Tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Tap failed: ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
@@ -128,37 +129,37 @@ export function createUiAutomator2Driver(
             await client.performTap(x, y);
             await client.performTap(x, y);
           },
-          catch: (e) => new DriverError({ message: `Double tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Double tap failed: ${formatError(e)}` }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
         Effect.tryPromise({
           try: () => client.performLongPress(x, y, duration),
-          catch: (e) => new DriverError({ message: `Long press failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Long press failed: ${formatError(e)}` }),
         }),
 
       swipe: (sx, sy, ex, ey, dur) =>
         Effect.tryPromise({
           try: () => client.performSwipe(sx, sy, ex, ey, dur),
-          catch: (e) => new DriverError({ message: `Swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Swipe failed: ${formatError(e)}` }),
         }),
 
       pinch: (cx, cy, scale, duration) =>
         Effect.tryPromise({
           try: () => client.performPinch(cx, cy, scale, duration),
-          catch: (e) => new DriverError({ message: `Pinch failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Pinch failed: ${formatError(e)}` }),
         }),
 
       zoom: (cx, cy, scale, duration) =>
         Effect.tryPromise({
           try: () => client.performZoom(cx, cy, scale, duration),
-          catch: (e) => new DriverError({ message: `Zoom failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Zoom failed: ${formatError(e)}` }),
         }),
 
       multiTouch: (sequences) =>
         Effect.tryPromise({
           try: () => client.performMultiTouch(sequences),
-          catch: (e) => new DriverError({ message: `Multi-touch failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Multi-touch failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -167,25 +168,26 @@ export function createUiAutomator2Driver(
       inputText: (text) =>
         Effect.tryPromise({
           try: () => client.sendKeys(text),
-          catch: (e) => new DriverError({ message: `Input text failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Input text failed: ${formatError(e)}` }),
         }),
 
       replaceFocusedText: (text) =>
         Effect.tryPromise({
           try: () => client.setFocusedText(text),
-          catch: (e) => new DriverError({ message: `Replace focused text failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Replace focused text failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
         Effect.tryPromise({
           try: () => client.pressKeyCode(resolveAndroidKeyCode(key)),
-          catch: (e) => new DriverError({ message: `Press key failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () =>
         Effect.tryPromise({
           try: () => client.hideKeyboard(),
-          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -197,7 +199,7 @@ export function createUiAutomator2Driver(
             const base64 = await client.getScreenshot();
             return new Uint8Array(Buffer.from(base64, "base64"));
           },
-          catch: (e) => new DriverError({ message: `Screenshot failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -214,7 +216,7 @@ export function createUiAutomator2Driver(
               driverType: "uiautomator2" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `Get device info failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -310,7 +312,7 @@ export function createUiAutomator2Driver(
             hasLaunchedOnce = true;
             appStopped = false;
           },
-          catch: (e) => new DriverError({ message: `Launch app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Launch app failed: ${formatError(e)}` }),
         }),
 
       stopApp: (bundleId) =>
@@ -320,13 +322,13 @@ export function createUiAutomator2Driver(
             await domChannel?.disconnect().catch(() => {});
             adbForceStop(serial, bundleId);
           },
-          catch: (e) => new DriverError({ message: `Stop app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Stop app failed: ${formatError(e)}` }),
         }),
 
       backgroundApp: () =>
         Effect.tryPromise({
           try: () => client.pressKeyCode(3),
-          catch: (e) => new DriverError({ message: `Background app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Background app failed: ${formatError(e)}` }),
         }),
 
       activateApp: (targetPackage) =>
@@ -340,7 +342,7 @@ export function createUiAutomator2Driver(
               adbLaunchApp(serial, pkg);
             }
           },
-          catch: (e) => new DriverError({ message: `Activate app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Activate app failed: ${formatError(e)}` }),
         }),
 
       getAppState: (targetPackage) =>
@@ -359,7 +361,7 @@ export function createUiAutomator2Driver(
             if (focus.includes(pkg)) return "foreground" as const;
             return "background" as const;
           },
-          catch: (e) => new DriverError({ message: `Get app state failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Get app state failed: ${formatError(e)}` }),
         }),
 
       acceptSystemAlert: () =>
@@ -391,7 +393,8 @@ export function createUiAutomator2Driver(
             await client.performTap(x, y);
             return true;
           },
-          catch: (e) => new DriverError({ message: `Accept system alert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Accept system alert failed: ${formatError(e)}` }),
         }),
 
       dismissSystemAlert: () =>
@@ -422,7 +425,8 @@ export function createUiAutomator2Driver(
             await client.performTap(x, y);
             return true;
           },
-          catch: (e) => new DriverError({ message: `Dismiss system alert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Dismiss system alert failed: ${formatError(e)}` }),
         }),
 
       killApp: (bundleId) =>
@@ -433,7 +437,7 @@ export function createUiAutomator2Driver(
             appStopped = true;
             adbForceStop(serial, bundleId);
           },
-          catch: (e) => new DriverError({ message: `Kill app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Kill app failed: ${formatError(e)}` }),
         }),
 
       clearAppState: (bundleId) =>
@@ -455,7 +459,7 @@ export function createUiAutomator2Driver(
             adbForceStop(serial, bundleId);
             adbClearApp(serial, bundleId);
           },
-          catch: (e) => new DriverError({ message: `Clear app state failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Clear app state failed: ${formatError(e)}` }),
         }),
 
       resetFast: () =>
@@ -484,7 +488,7 @@ export function createUiAutomator2Driver(
               await domChannel.evaluate("window.location.reload()");
             }
           },
-          catch: (e) => new DriverError({ message: `Fast reset failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Fast reset failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -506,14 +510,14 @@ export function createUiAutomator2Driver(
               }
             }
           },
-          catch: (e) => new DriverError({ message: `Open link failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
         }),
 
       back: () =>
         Effect.tryPromise({
           // KEYCODE_BACK = 4
           try: () => client.pressKeyCode(4),
-          catch: (e) => new DriverError({ message: `Back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -531,7 +535,9 @@ export function createUiAutomator2Driver(
                 if (typeof client.executeScript === "function") {
                   try {
                     return (await client.executeScript(
-                      typeof script === "function" ? `return (${script})(...arguments)` : script,
+                      typeof script === "function"
+                        ? `return (${script.toString()})(...arguments)`
+                        : script,
                       args,
                     )) as T;
                   } catch {
@@ -542,11 +548,11 @@ export function createUiAutomator2Driver(
               }
             }
             return (await client.executeScript(
-              typeof script === "function" ? `return (${script})(...arguments)` : script,
+              typeof script === "function" ? `return (${script.toString()})(...arguments)` : script,
               args,
             )) as T;
           },
-          catch: (e) => new DriverError({ message: `evaluate() failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `evaluate() failed: ${formatError(e)}` }),
         }),
 
       getContexts: () =>
@@ -573,7 +579,7 @@ export function createUiAutomator2Driver(
             }
             return Array.from(contexts);
           },
-          catch: (e) => new DriverError({ message: `getContexts failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getContexts failed: ${formatError(e)}` }),
         }),
 
       getCurrentContext: () =>
@@ -589,7 +595,7 @@ export function createUiAutomator2Driver(
             }
             return currentContext;
           },
-          catch: (e) => new DriverError({ message: `getCurrentContext failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getCurrentContext failed: ${formatError(e)}` }),
         }),
 
       setContext: (contextId: string) =>
@@ -617,7 +623,7 @@ export function createUiAutomator2Driver(
             await client.setContext(contextId);
             currentContext = contextId;
           },
-          catch: (e) => new DriverError({ message: `setContext failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `setContext failed: ${formatError(e)}` }),
         }),
 
       mockNetwork: (matcher, response) =>
@@ -630,7 +636,7 @@ export function createUiAutomator2Driver(
             }
             await domChannel.mockNetwork(matcher, response);
           },
-          catch: (e) => new DriverError({ message: `mockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `mockNetwork failed: ${formatError(e)}` }),
         }),
 
       blockNetwork: (matcher) =>
@@ -643,7 +649,7 @@ export function createUiAutomator2Driver(
             }
             await domChannel.blockNetwork(matcher);
           },
-          catch: (e) => new DriverError({ message: `blockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `blockNetwork failed: ${formatError(e)}` }),
         }),
 
       clearNetworkMocks: () =>
@@ -653,19 +659,19 @@ export function createUiAutomator2Driver(
               await domChannel.clearNetworkMocks();
             }
           },
-          catch: (e) => new DriverError({ message: `clearNetworkMocks failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `clearNetworkMocks failed: ${formatError(e)}` }),
         }),
 
       getConsoleLogs: () =>
         Effect.tryPromise({
           try: async () => (domChannel?.getConsoleLogs ? domChannel.getConsoleLogs() : []),
-          catch: (e) => new DriverError({ message: `getConsoleLogs failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getConsoleLogs failed: ${formatError(e)}` }),
         }),
 
       getJSErrors: () =>
         Effect.tryPromise({
           try: async () => (domChannel?.getJSErrors ? domChannel.getJSErrors() : []),
-          catch: (e) => new DriverError({ message: `getJSErrors failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getJSErrors failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -731,7 +737,7 @@ export function createUiAutomator2Driver(
           },
           catch: (e) => {
             if (e instanceof DriverError) return e;
-            return new DriverError({ message: `setNetworkConditions failed: ${e}` });
+            return new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` });
           },
         }),
     };

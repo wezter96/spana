@@ -84,8 +84,8 @@ sleep 5
           ?.actionStableFrames;
       const obscura = { execution: { web: { engine: "obscura" } } } as ProvConfig;
       expect(frames(obscura)).toBe(0);
-      expect(frames({ execution: { web: { engine: "cdp" } } } as ProvConfig)).toBeUndefined();
-      expect(frames({ ...obscura, defaults: { actionStableFrames: 2 } } as ProvConfig)).toBe(2);
+      expect(frames({ execution: { web: { engine: "cdp" } } })).toBeUndefined();
+      expect(frames({ ...obscura, defaults: { actionStableFrames: 2 } })).toBe(2);
       process.env["SPANA_ACTION_STABLE_FRAMES"] = "1";
       expect(frames(obscura)).toBeUndefined();
     } finally {

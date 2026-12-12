@@ -1,4 +1,5 @@
 import { splitGraphemes } from "../../core/graphemes.js";
+import { formatError } from "../../errors.js";
 
 /**
  * HTTP client for the Appium UiAutomator2 server.
@@ -57,13 +58,9 @@ export class UiAutomator2Client {
     }
 
     // Surface WDA-style error values embedded in a 200 response
-    if (
-      parsed.value !== null &&
-      typeof parsed.value === "object" &&
-      "error" in (parsed.value as object)
-    ) {
+    if (parsed.value !== null && typeof parsed.value === "object" && "error" in parsed.value) {
       const val = parsed.value as Record<string, unknown>;
-      throw new Error(`UiAutomator2 error: ${val.message ?? val.error}`);
+      throw new Error(`UiAutomator2 error: ${formatError(val.message ?? val.error)}`);
     }
 
     return parsed.value as T;

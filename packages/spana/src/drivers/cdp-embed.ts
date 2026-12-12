@@ -6,7 +6,7 @@ import type { WebGpuMode, WebResourceBlockType, WebViewportConfig } from "../sch
 import type { CoordinatorConfig } from "../smart/coordinator.js";
 import {
   launchDirectCdpBrowser,
-  makeLightweightCdpDriver,
+  createLightweightCdpDriver,
   type DirectCdpBrowserHandle,
 } from "./cdp-browser.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
@@ -161,7 +161,7 @@ export async function createCdpApp<T extends string = string, R extends string =
   let driver: RawDriverService;
   try {
     driver = await Effect.runPromise(
-      makeLightweightCdpDriver({
+      createLightweightCdpDriver({
         cdpUrl,
         baseUrl,
         engineLabel: "cdp",
