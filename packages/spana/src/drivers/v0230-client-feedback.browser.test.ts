@@ -223,10 +223,10 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
   test("a flow that starts on about:blank restores onto the end page, passkey included", async () => {
     const outcomes: string[] = [];
     const first = flow("pk first", { autoLaunch: false }, async ({ app, expect }) => {
-      outcomes.push(await app.snapshot("passkey-user", signUp(app as any, expect)));
+      outcomes.push(await app.snapshot("passkey-user", signUp(app, expect)));
     });
     const second = flow("pk second", { autoLaunch: false }, async ({ app, expect }) => {
-      outcomes.push(await app.snapshot("passkey-user", signUp(app as any, expect)));
+      outcomes.push(await app.snapshot("passkey-user", signUp(app, expect)));
       await expect({ testID: "state" }).toHaveText("signed in /dash");
       await app.tap({ testID: "stepup" });
       await expect({ testID: "state" }).toHaveText("step-up ok");
@@ -240,7 +240,7 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
     let validations = 0;
     let outcome = "";
     const again = flow("pk validate", { autoLaunch: false }, async ({ app, expect }) => {
-      outcome = await app.snapshot("passkey-user", signUp(app as any, expect), {
+      outcome = await app.snapshot("passkey-user", signUp(app, expect), {
         validate: async () => {
           validations++;
           throw new Error("session revoked");

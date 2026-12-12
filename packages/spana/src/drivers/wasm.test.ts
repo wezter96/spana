@@ -230,7 +230,7 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
         resolvePath: (p) => p,
       });
       const sum = await Effect.runPromise(
-        handle.driver.evaluate!((ctx: any) => ctx.exports.add(10, 5)),
+        handle.driver.evaluate((ctx: any) => ctx.exports.add(10, 5)),
       );
       expect(sum).toBe(15);
       await handle.cleanup();

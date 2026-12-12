@@ -85,7 +85,7 @@ const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(e);
 async function harOf(driver: RawDriverService): Promise<BrowserHAR> {
   await run(driver.launchApp(`${base}/old`));
   await run(driver.evaluate("window.__done"));
-  return (await run(driver.getHAR!())) as BrowserHAR;
+  return await run(driver.getHAR!());
 }
 
 const summary = (har: BrowserHAR) =>
@@ -121,7 +121,7 @@ describe("0.26 HAR on Direct CDP", () => {
 
   test("a new flow starts with an empty HAR", async () => {
     await run(cdp.beginFlow!("second"));
-    expect(((await run(cdp.getHAR!())) as BrowserHAR).log.entries).toHaveLength(0);
+    expect((await run(cdp.getHAR!())).log.entries).toHaveLength(0);
   });
 });
 
@@ -136,7 +136,7 @@ describe("0.26 ARIA snapshot on Direct CDP", () => {
             `new Promise(r => document.readyState === "complete" ? r(1) : addEventListener("load", () => r(1)))`,
           ),
         );
-        return (await run(d.getAriaSnapshot!({ css: "body" }))) as string;
+        return await run(d.getAriaSnapshot!({ css: "body" }));
       };
       const mine = await snap(cdp);
       expect(mine.split("\n").length).toBeGreaterThan(10);

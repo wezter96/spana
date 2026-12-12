@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Effect } from "effect";
-import { DriverError } from "../errors.js";
+import { DriverError, formatError } from "../errors.js";
 import type { Element } from "../schemas/element.js";
 import type { BrowserConsoleLog, BrowserJSError, RawDriverService } from "./raw-driver.js";
 import { defineDriverAdapter, type DriverAdapter } from "./adapter-registry.js";
@@ -168,7 +168,7 @@ export function createWasmDriver(
           env: options.env ?? {},
           preopens: options.preopens ?? {},
         });
-        const mod = await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>);
+        const mod = await WebAssembly.compile(bytes);
         compiledModule = mod;
         const imports: WasmImports = {
           ...(wasi.getImportObject() as WasmImports),
@@ -195,7 +195,7 @@ export function createWasmDriver(
 
       // Default: in-process WebAssembly.instantiate
       try {
-        const mod = await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>);
+        const mod = await WebAssembly.compile(bytes);
         compiledModule = mod;
         const inst = await WebAssembly.instantiate(mod, (options.imports ?? {}) as any);
         instance = inst;
@@ -272,7 +272,7 @@ export function createWasmDriver(
       launchApp: (bundleId) =>
         Effect.tryPromise({
           try: () => instantiateNow(bundleId),
-          catch: (e) => new DriverError({ message: `WASM launchApp failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `WASM launchApp failed: ${formatError(e)}` }),
         }),
 
       stopApp: () =>
@@ -297,7 +297,8 @@ export function createWasmDriver(
               await instantiateNow(bundleId);
             }
           },
-          catch: (e) => new DriverError({ message: `WASM clearAppState failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `WASM clearAppState failed: ${formatError(e)}` }),
         }),
 
       dumpHierarchy: () =>
@@ -318,7 +319,8 @@ export function createWasmDriver(
               },
             });
           },
-          catch: (e) => new DriverError({ message: `WASM dumpHierarchy failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `WASM dumpHierarchy failed: ${formatError(e)}` }),
         }),
 
       evaluate: <T = unknown>(script: string | ((...args: any[]) => T), ...args: any[]) =>

@@ -275,7 +275,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
               return [];
             }
           }
-          const res = await domChannel.query(selector as Selector);
+          const res = await domChannel.query(selector);
           domQueryAnswered = true;
           return res;
         },
@@ -344,7 +344,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
         // (eliminates ~90% of native WDA/UiAutomator2 XML dumps across consecutive WebView taps;
         // auto-invalidates if viewport dimensions change, e.g. on orientation rotation).
         const now = Date.now();
-        const cachedFrame = webViewFrameCache.get(driver as object);
+        const cachedFrame = webViewFrameCache.get(driver);
         let webViewFrame: Bounds | undefined;
         if (
           cachedFrame &&
@@ -356,7 +356,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
         } else {
           const nativeRoot = yield* getNativeHierarchy(driver, parse, cache);
           webViewFrame = findWebViewFrame(nativeRoot);
-          webViewFrameCache.set(driver as object, {
+          webViewFrameCache.set(driver, {
             frame: webViewFrame,
             viewportWidth: targetMatch.viewportWidth,
             viewportHeight: targetMatch.viewportHeight,

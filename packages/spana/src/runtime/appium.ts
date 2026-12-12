@@ -7,6 +7,7 @@ import { createAppiumIOSDriver } from "../drivers/appium/ios.js";
 import { parseAndroidHierarchy } from "../drivers/uiautomator2/pagesource.js";
 import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
 import { detectProvider } from "../cloud/provider.js";
+import { formatError } from "../errors.js";
 
 export async function buildAppiumAndroidRuntime(
   config: ProvConfig,
@@ -98,7 +99,7 @@ export async function buildAppiumIOSRuntime(
       settings: { snapshotMaxDepth },
     });
   } catch (e) {
-    console.warn(`Failed to set snapshotMaxDepth (continuing): ${e}`);
+    console.warn(`Failed to set snapshotMaxDepth (continuing): ${formatError(e)}`);
   }
 
   const driver = await Effect.runPromise(createAppiumIOSDriver(client));

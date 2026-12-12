@@ -236,7 +236,7 @@ describe.each(engines)(
         await page.locator("#name").fill("Ada", { timeout: 1_500 });
         await page.locator("#notes").fill("line", { timeout: 1_500 });
         await page.locator("#editor").fill("rich", { timeout: 1_500 });
-        return (await page.evaluate(READ_COVERED)) as CoveredState;
+        return await page.evaluate<CoveredState>(READ_COVERED);
       });
       expect(got).toEqual({ name: "Ada", notes: "line", editor: "rich", popClicks: 0 });
     });

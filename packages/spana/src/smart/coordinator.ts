@@ -15,7 +15,12 @@ import {
   type SelectOptionInput,
 } from "../channels/dom-channel.js";
 import type { WaitTimeoutError } from "../errors.js";
-import { DriverError, ElementNotFoundError, TextMismatchError } from "../errors.js";
+import {
+  DriverError,
+  ElementNotFoundError,
+  TextMismatchError,
+  formatError as formatUnknownError,
+} from "../errors.js";
 import {
   filterViolations,
   formatViolationSummary,
@@ -381,7 +386,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       if (node.text) parts.push(node.text);
       if (node.children) {
         for (let i = node.children.length - 1; i >= 0; i--) {
-          stack.push(node.children[i]!);
+          stack.push(node.children[i]);
         }
       }
     }
@@ -689,7 +694,10 @@ export function createCoordinator<T extends string = string, R extends string = 
           return channel?.isConnected()
             ? Effect.tryPromise({
                 try: () => channel.evaluate<A>(script),
-                catch: (e) => new DriverError({ message: `Accessibility audit failed: ${e}` }),
+                catch: (e) =>
+                  new DriverError({
+                    message: `Accessibility audit failed: ${formatUnknownError(e)}`,
+                  }),
               })
             : driver.evaluate<A>(script);
         };
@@ -709,7 +717,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           rawResult = yield* evaluateAxe<AxeResult>(injectAndRunScript);
           hasInjectedAxe = true;
         }
-        const axeResult = rawResult as AxeResult;
+        const axeResult = rawResult;
         return (axeResult?.violations ?? []).map((v) => ({
           ruleId: v.id,
           severity: (v.impact ?? "minor") as AccessibilityViolation["severity"],
@@ -1267,7 +1275,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const vp = yield* driver
             .evaluate<[number, number]>("[window.innerWidth, window.innerHeight]")
             .pipe(Effect.orElseSucceed(() => undefined));
-          if (Array.isArray(vp) && vp[0]! > 0 && vp[1]! > 0) [vpW, vpH] = vp;
+          if (Array.isArray(vp) && vp[0] > 0 && vp[1] > 0) [vpW, vpH] = vp;
           return undefined;
         });
         return Effect.flatMap(readViewport, () =>
@@ -1501,7 +1509,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           if (canDirectClip && targetElement) {
             cropOriginX = targetElement.bounds.x;
             cropOriginY = targetElement.bounds.y;
-            const clipped = yield* driver.takeClippedScreenshot!(targetElement.bounds);
+            const clipped = yield* driver.takeClippedScreenshot(targetElement.bounds);
             screenshotBuf = Buffer.from(clipped);
           } else {
             const raw =
@@ -1511,9 +1519,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             if (targetElement !== undefined) {
               cropOriginX = targetElement.bounds.x;
               cropOriginY = targetElement.bounds.y;
-              screenshotBuf = yield* Effect.promise(() =>
-                cropToElement(raw, targetElement!.bounds),
-              );
+              screenshotBuf = yield* Effect.promise(() => cropToElement(raw, targetElement.bounds));
             } else {
               screenshotBuf = Buffer.from(raw);
             }
@@ -2242,7 +2248,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             selector,
             opts,
             (el) => {
-              const focusable = isFocusable(el as unknown as Record<string, unknown>, {
+              const focusable = isFocusable(el, {
                 platform: platform as import("../schemas/selector.js").Platform,
               });
               return { matched: focusable, actual: focusable ? "focusable" : "not focusable" };
@@ -2448,7 +2454,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         ) {
           const tapped = yield* Effect.tryPromise({
             try: () => driver.domChannel!.tapDom(selector as Selector),
-            catch: (e) => new DriverError({ message: `DOM tap failed: ${e}` }),
+            catch: (e) => new DriverError({ message: `DOM tap failed: ${formatUnknownError(e)}` }),
           });
           if (tapped) {
             yield* timedPhase("settle", afterMutation());
@@ -2757,7 +2763,8 @@ export function createCoordinator<T extends string = string, R extends string = 
                   timeoutMs: timeout,
                   ...(verifyDelayMs !== undefined ? { verifyDelayMs } : {}),
                 }),
-              catch: (e) => new DriverError({ message: `DOM fill failed: ${e}` }),
+              catch: (e) =>
+                new DriverError({ message: `DOM fill failed: ${formatUnknownError(e)}` }),
             }),
           );
           if (Result.isSuccess(fillAttempt) && fillAttempt.success) {
@@ -3020,7 +3027,8 @@ export function createCoordinator<T extends string = string, R extends string = 
                   driver.domChannel!.evaluate<{ ok: boolean; selected?: string[]; error?: string }>(
                     script,
                   ),
-                catch: (e) => new DriverError({ message: `selectOption() failed: ${e}` }),
+                catch: (e) =>
+                  new DriverError({ message: `selectOption() failed: ${formatUnknownError(e)}` }),
               })
             : yield* driver.evaluate<{ ok: boolean; selected?: string[]; error?: string }>(script);
           if (res?.ok) break;

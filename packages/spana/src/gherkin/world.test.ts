@@ -9,9 +9,9 @@ const mockFlowCtx: FlowContext = {
   workerIndex: 0,
   parallelIndex: 0,
   sessions: {} as any,
-  skip: (() => {
+  skip: () => {
     throw new Error("skip");
-  }) as any,
+  },
 };
 
 beforeEach(() => {

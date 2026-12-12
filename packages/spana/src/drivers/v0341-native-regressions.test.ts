@@ -101,7 +101,7 @@ describe("v0.34.1 native iOS & Android regression fixes", () => {
             });
           },
           close() {},
-        } as any;
+        };
       },
     });
 

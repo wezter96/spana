@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { DriverError } from "../../errors.js";
+import { DriverError, formatError } from "../../errors.js";
 import type { Element } from "../../schemas/element.js";
 import type { Selector, SystemUIElementType } from "../../schemas/selector.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
@@ -324,7 +324,7 @@ export function createWDADriver(
           }),
         catch: (e) =>
           new DriverError({
-            message: `Failed to connect iOS Simulator HID helper: ${e}`,
+            message: `Failed to connect iOS Simulator HID helper: ${formatError(e)}`,
           }),
       }).pipe(
         Effect.catch((err) => {
@@ -559,7 +559,8 @@ export function createWDADriver(
       // Create session — must succeed before we can do anything
       const createdId = yield* Effect.tryPromise({
         try: () => createSessionWithRetry(bundleId || undefined),
-        catch: (e) => new DriverError({ message: `Failed to create WDA session: ${e}` }),
+        catch: (e) =>
+          new DriverError({ message: `Failed to create WDA session: ${formatError(e)}` }),
       });
       driverOptions?.onSessionCreated?.(createdId);
 
@@ -571,7 +572,8 @@ export function createWDADriver(
             snapshotMaxDepth,
             screenshotFormat: driverOptions?.screenshotFormat,
           }),
-        catch: (e) => new DriverError({ message: `Failed to configure WDA settings: ${e}` }),
+        catch: (e) =>
+          new DriverError({ message: `Failed to configure WDA settings: ${formatError(e)}` }),
       });
     }
 
@@ -592,7 +594,8 @@ export function createWDADriver(
       dumpHierarchy: () =>
         Effect.tryPromise({
           try: () => withSessionRecovery(() => client.getSource()),
-          catch: (e) => new DriverError({ message: `Failed to get page source: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
         }),
 
       findNativeElement: (selector) => {
@@ -631,7 +634,8 @@ export function createWDADriver(
                 : elements[elements.length - 1]) ?? null
             );
           },
-          catch: (e) => new DriverError({ message: `WDA predicate find failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `WDA predicate find failed: ${formatError(e)}` }),
         });
       },
 
@@ -648,7 +652,7 @@ export function createWDADriver(
               },
               () => client.tap(x, y),
             ),
-          catch: (e) => new DriverError({ message: `Tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Tap failed: ${formatError(e)}` }),
         }),
 
       doubleTapAtCoordinate: (x, y) =>
@@ -661,7 +665,7 @@ export function createWDADriver(
               },
               () => client.doubleTap(x, y),
             ),
-          catch: (e) => new DriverError({ message: `Double tap failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Double tap failed: ${formatError(e)}` }),
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
@@ -672,7 +676,7 @@ export function createWDADriver(
               (hid) => hid.longPress(x, y, duration, { orientation: currentOrientation }),
               () => client.longPress(x, y, msToSec(duration)),
             ),
-          catch: (e) => new DriverError({ message: `Long press failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Long press failed: ${formatError(e)}` }),
         }),
 
       swipe: (sx, sy, ex, ey, dur) =>
@@ -696,7 +700,7 @@ export function createWDADriver(
               () => client.swipe(sx, csy, ex, cey, msToSec(dur)),
             );
           },
-          catch: (e) => new DriverError({ message: `Swipe failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Swipe failed: ${formatError(e)}` }),
         }),
 
       pinch: (cx, cy, scale, duration) =>
@@ -707,7 +711,7 @@ export function createWDADriver(
                 hid.pinch(cx, cy, 200 * scale, 10, duration, { orientation: currentOrientation }),
               () => client.pinch(cx, cy, scale, msToSec(duration)),
             ),
-          catch: (e) => new DriverError({ message: `Pinch failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Pinch failed: ${formatError(e)}` }),
         }),
 
       zoom: (cx, cy, scale, duration) =>
@@ -718,13 +722,13 @@ export function createWDADriver(
                 hid.pinch(cx, cy, 10, 200 * scale, duration, { orientation: currentOrientation }),
               () => client.zoom(cx, cy, scale, msToSec(duration)),
             ),
-          catch: (e) => new DriverError({ message: `Zoom failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Zoom failed: ${formatError(e)}` }),
         }),
 
       multiTouch: (sequences) =>
         Effect.tryPromise({
           try: () => withSessionRecovery(() => client.multiTouch(sequences)),
-          catch: (e) => new DriverError({ message: `Multi-touch failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Multi-touch failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -737,7 +741,7 @@ export function createWDADriver(
               await waitForFocusAfterHidTap();
               await client.sendKeys(text, driverOptions?.typingFrequency ?? 25);
             }),
-          catch: (e) => new DriverError({ message: `Input text failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Input text failed: ${formatError(e)}` }),
         }),
 
       replaceFocusedText: (text) =>
@@ -756,7 +760,8 @@ export function createWDADriver(
                 await client.sendKeys(text, driverOptions?.typingFrequency ?? 25);
               }
             }),
-          catch: (e) => new DriverError({ message: `Replace focused text failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Replace focused text failed: ${formatError(e)}` }),
         }),
 
       pressKey: (key) =>
@@ -771,7 +776,7 @@ export function createWDADriver(
               );
             }
           },
-          catch: (e) => new DriverError({ message: `Press key failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
         }),
 
       hideKeyboard: () =>
@@ -788,7 +793,7 @@ export function createWDADriver(
             );
             await sleep(300);
           },
-          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -829,7 +834,7 @@ export function createWDADriver(
             }
             return await withSessionRecovery(() => client.getScreenshot());
           },
-          catch: (e) => new DriverError({ message: `Screenshot failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
         }),
 
       getDeviceInfo: () =>
@@ -846,7 +851,7 @@ export function createWDADriver(
               driverType: "wda" as const,
             };
           },
-          catch: (e) => new DriverError({ message: `Get device info failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -986,7 +991,7 @@ export function createWDADriver(
             hasLaunchedOnce = true;
             appStopped = false;
           },
-          catch: (e) => new DriverError({ message: `Launch app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Launch app failed: ${formatError(e)}` }),
         }),
 
       stopApp: (appBundleId) =>
@@ -1000,7 +1005,7 @@ export function createWDADriver(
 
             return client.terminateApp(appBundleId);
           },
-          catch: (e) => new DriverError({ message: `Stop app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Stop app failed: ${formatError(e)}` }),
         }),
 
       killApp: (appBundleId) =>
@@ -1030,19 +1035,19 @@ export function createWDADriver(
 
             await client.terminateApp(appBundleId);
           },
-          catch: (e) => new DriverError({ message: `Kill app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Kill app failed: ${formatError(e)}` }),
         }),
 
       backgroundApp: (durationSec) =>
         Effect.tryPromise({
           try: () => withSessionRecovery(() => client.deactivateApp(durationSec ?? -1)),
-          catch: (e) => new DriverError({ message: `Background app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Background app failed: ${formatError(e)}` }),
         }),
 
       activateApp: (targetBundleId) =>
         Effect.tryPromise({
           try: () => withSessionRecovery(() => client.activateApp(targetBundleId ?? bundleId)),
-          catch: (e) => new DriverError({ message: `Activate app failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Activate app failed: ${formatError(e)}` }),
         }),
 
       getAppState: (targetBundleId) =>
@@ -1064,7 +1069,7 @@ export function createWDADriver(
                 return "unknown" as const;
             }
           },
-          catch: (e) => new DriverError({ message: `Get app state failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Get app state failed: ${formatError(e)}` }),
         }),
 
       acceptSystemAlert: () =>
@@ -1075,7 +1080,8 @@ export function createWDADriver(
               action: () => withSessionRecovery(() => client.acceptAlert()),
               getAlertText: () => withSessionRecovery(() => client.getAlertText()),
             }),
-          catch: (e) => new DriverError({ message: `Accept system alert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Accept system alert failed: ${formatError(e)}` }),
         }),
 
       dismissSystemAlert: () =>
@@ -1086,7 +1092,8 @@ export function createWDADriver(
               action: () => withSessionRecovery(() => client.dismissAlert()),
               getAlertText: () => withSessionRecovery(() => client.getAlertText()),
             }),
-          catch: (e) => new DriverError({ message: `Dismiss system alert failed: ${e}` }),
+          catch: (e) =>
+            new DriverError({ message: `Dismiss system alert failed: ${formatError(e)}` }),
         }),
 
       clearAppState: (appBundleId) =>
@@ -1112,7 +1119,7 @@ export function createWDADriver(
 
             await client.terminateApp(appBundleId);
           },
-          catch: (e) => new DriverError({ message: `Clear app state failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Clear app state failed: ${formatError(e)}` }),
         }),
 
       resetFast: () =>
@@ -1138,7 +1145,7 @@ export function createWDADriver(
               await domChannel.evaluate("window.location.reload()");
             }
           },
-          catch: (e) => new DriverError({ message: `Fast reset failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Fast reset failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -1154,7 +1161,7 @@ export function createWDADriver(
 
             await client.openUrl(url);
           },
-          catch: (e) => new DriverError({ message: `Open link failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
         }),
 
       back: () =>
@@ -1162,7 +1169,7 @@ export function createWDADriver(
           // iOS has no hardware back button; pressing home is the closest
           // equivalent for dismissing the current context.
           try: () => client.pressHome(),
-          catch: (e) => new DriverError({ message: `Back failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -1214,7 +1221,7 @@ export function createWDADriver(
             }
             return contexts;
           },
-          catch: (e) => new DriverError({ message: `getContexts failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getContexts failed: ${formatError(e)}` }),
         }),
 
       getCurrentContext: () => Effect.succeed(currentContext),
@@ -1242,7 +1249,7 @@ export function createWDADriver(
             }
             throw new Error(`Unknown context "${contextId}"`);
           },
-          catch: (e) => new DriverError({ message: `setContext failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `setContext failed: ${formatError(e)}` }),
         }),
 
       mockNetwork: (matcher, response) =>
@@ -1255,7 +1262,7 @@ export function createWDADriver(
             }
             await domChannel.mockNetwork(matcher, response);
           },
-          catch: (e) => new DriverError({ message: `mockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `mockNetwork failed: ${formatError(e)}` }),
         }),
 
       blockNetwork: (matcher) =>
@@ -1268,7 +1275,7 @@ export function createWDADriver(
             }
             await domChannel.blockNetwork(matcher);
           },
-          catch: (e) => new DriverError({ message: `blockNetwork failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `blockNetwork failed: ${formatError(e)}` }),
         }),
 
       clearNetworkMocks: () =>
@@ -1278,19 +1285,19 @@ export function createWDADriver(
               await domChannel.clearNetworkMocks();
             }
           },
-          catch: (e) => new DriverError({ message: `clearNetworkMocks failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `clearNetworkMocks failed: ${formatError(e)}` }),
         }),
 
       getConsoleLogs: () =>
         Effect.tryPromise({
           try: async () => (domChannel.getConsoleLogs ? domChannel.getConsoleLogs() : []),
-          catch: (e) => new DriverError({ message: `getConsoleLogs failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getConsoleLogs failed: ${formatError(e)}` }),
         }),
 
       getJSErrors: () =>
         Effect.tryPromise({
           try: async () => (domChannel.getJSErrors ? domChannel.getJSErrors() : []),
-          catch: (e) => new DriverError({ message: `getJSErrors failed: ${e}` }),
+          catch: (e) => new DriverError({ message: `getJSErrors failed: ${formatError(e)}` }),
         }),
 
       // -----------------------------------------------------------------------
@@ -1343,7 +1350,7 @@ export function createWDADriver(
           },
           catch: (e) => {
             if (e instanceof DriverError) return e;
-            return new DriverError({ message: `Set network conditions failed: ${e}` });
+            return new DriverError({ message: `Set network conditions failed: ${formatError(e)}` });
           },
         }),
     };

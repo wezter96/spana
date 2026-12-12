@@ -971,7 +971,7 @@ export class SpanaMcpServer {
     // stdout carries JSON-RPC only. Anything else that prints (spana_run_flow's reporter, driver
     // warnings) goes to stderr, or the client sees a broken message stream.
     const protocolWrite = process.stdout.write.bind(process.stdout);
-    process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+    process.stdout.write = process.stderr.write.bind(process.stderr);
     // Bun's console.log does not go through process.stdout.write.
     console.log = console.info = console.debug = console.error.bind(console);
     const send = (msg: JsonRpcResponse) => protocolWrite(`${JSON.stringify(msg)}\n`);

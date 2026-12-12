@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
-import { DriverError } from "../errors.js";
+import { DriverError, formatError } from "../errors.js";
 
 export interface RecoverableBrowser {
   driver: RawDriverService;
@@ -46,7 +46,7 @@ export function withBrowserRecovery(
       try: ensureLive,
       catch: (e) =>
         new DriverError({
-          message: `Browser connection lost and a new browser could not be started: ${e}`,
+          message: `Browser connection lost and a new browser could not be started: ${formatError(e)}`,
         }),
     }).pipe(
       Effect.flatMap(() =>

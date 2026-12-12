@@ -10,7 +10,7 @@ import type { DiscoveredDevice } from "../device/discover.js";
 import type { RuntimeResult } from "./types.js";
 import {
   launchDirectCdpBrowser,
-  makeLightweightCdpDriver,
+  createLightweightCdpDriver,
   type DirectCdpBrowserHandle,
 } from "../drivers/cdp-browser.js";
 import { CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
@@ -25,6 +25,7 @@ import type { SpanaBridgeChannel } from "../channels/bridge-server.js";
 import { resolveDriverAdapter } from "../drivers/adapter-registry.js";
 import { withBrowserRecovery } from "./browser-recovery.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { formatError } from "../errors.js";
 
 /** Document loads and history navigations get their own limit, apart from `defaults.waitTimeout`. */
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
@@ -394,9 +395,9 @@ export async function buildWebRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => handle.cleanup(),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-          ),
+          () => handle.cleanup(),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "web",
           mode: "local",
@@ -466,7 +467,7 @@ export async function buildWebRuntime(
         : undefined;
     const makeCdpDriver = (cdpUrl: string) =>
       Effect.runPromise(
-        makeLightweightCdpDriver({
+        createLightweightCdpDriver({
           cdpUrl,
           baseUrl: webUrl,
           engineLabel: engine,
@@ -555,15 +556,15 @@ export async function buildWebRuntime(
     runtime: {
       driver,
       cleanup: cleanupOnce(
-          () => Effect.runPromise(driver.killApp("")),
-          () =>
-            prelaunchedBrowser && prelaunched?.ownsBrowser
-              ? prelaunchedBrowser.close()
-              : Promise.resolve(),
-          () => (launchedDirectCdp ? launchedDirectCdp.close() : Promise.resolve()),
-          () => recoveryClose?.() ?? Promise.resolve(),
-          () => bridge?.disconnect() ?? Promise.resolve(),
-        ),
+        () => Effect.runPromise(driver.killApp("")),
+        () =>
+          prelaunchedBrowser && prelaunched?.ownsBrowser
+            ? prelaunchedBrowser.close()
+            : Promise.resolve(),
+        () => (launchedDirectCdp ? launchedDirectCdp.close() : Promise.resolve()),
+        () => recoveryClose?.() ?? Promise.resolve(),
+        () => bridge?.disconnect() ?? Promise.resolve(),
+      ),
       metadata: {
         platform: "web",
         mode: "local",
@@ -749,7 +750,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
       const workerWebUrl = resolveWebAppUrl(config.apps?.web?.url, workerIndex, workerIndex);
       const makeCdpDriver = (cdpUrl: string, shared = true) =>
         Effect.runPromise(
-          makeLightweightCdpDriver({
+          createLightweightCdpDriver({
             cdpUrl,
             baseUrl: workerWebUrl,
             engineLabel: "cdp",
@@ -797,9 +798,9 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
         runtime: {
           driver,
           cleanup: cleanupOnce(async () => {
-              await Effect.runPromise(driver.killApp(""));
-              await recovery?.close();
-            }),
+            await Effect.runPromise(driver.killApp(""));
+            await recovery?.close();
+          }),
           metadata: {
             platform: "web",
             mode: "local",
@@ -936,7 +937,7 @@ export async function buildWebRuntimePool(
         );
         const makeCdpDriver = (cdpUrl: string, shared = true) =>
           Effect.runPromise(
-            makeLightweightCdpDriver({
+            createLightweightCdpDriver({
               cdpUrl,
               baseUrl: workerWebUrl,
               engineLabel: "cdp",
@@ -979,17 +980,17 @@ export async function buildWebRuntimePool(
           : undefined;
         const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
         const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
-          return {
+        return {
           runtime: {
             driver,
             cleanup: cleanupOnce(async () => {
-                await Effect.runPromise(driver.killApp(""));
-                await recovery?.close();
-                bucket.remaining -= 1;
-                if (bucket.remaining <= 0 && bucket.handle) {
-                  await bucket.handle.close();
-                }
-              }),
+              await Effect.runPromise(driver.killApp(""));
+              await recovery?.close();
+              bucket.remaining -= 1;
+              if (bucket.remaining <= 0 && bucket.handle) {
+                await bucket.handle.close();
+              }
+            }),
             metadata: {
               platform: "web",
               mode: "local",
@@ -1124,12 +1125,12 @@ export async function buildWebRuntimePool(
       runtime: {
         driver,
         cleanup: cleanupOnce(async () => {
-            await Effect.runPromise(driver.killApp(""));
-            bucket.remaining -= 1;
-            if (bucket.remaining <= 0 && bucket.owns) {
-              await bucket.browser.close();
-            }
-          }),
+          await Effect.runPromise(driver.killApp(""));
+          bucket.remaining -= 1;
+          if (bucket.remaining <= 0 && bucket.owns) {
+            await bucket.browser.close();
+          }
+        }),
         metadata: {
           platform: "web",
           mode: "local",
@@ -1172,9 +1173,9 @@ export async function buildElectronRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => handle.cleanup(),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-          ),
+          () => handle.cleanup(),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "electron",
           mode: "local",
@@ -1224,9 +1225,9 @@ export async function buildElectronRuntime(
     runtime: {
       driver,
       cleanup: cleanupOnce(
-          () => Effect.runPromise(driver.killApp("")),
-          () => bridge?.disconnect() ?? Promise.resolve(),
-        ),
+        () => Effect.runPromise(driver.killApp("")),
+        () => bridge?.disconnect() ?? Promise.resolve(),
+      ),
       metadata: {
         platform: "electron",
         mode: "local",
@@ -1272,9 +1273,9 @@ export async function buildElectrobunRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => handle.cleanup(),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-          ),
+          () => handle.cleanup(),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "electrobun",
           mode: "local",
@@ -1322,9 +1323,9 @@ export async function buildElectrobunRuntime(
     runtime: {
       driver,
       cleanup: cleanupOnce(
-          () => Effect.runPromise(driver.killApp("")),
-          () => bridge?.disconnect() ?? Promise.resolve(),
-        ),
+        () => Effect.runPromise(driver.killApp("")),
+        () => bridge?.disconnect() ?? Promise.resolve(),
+      ),
       metadata: {
         platform: "electrobun",
         mode: "local",
@@ -1380,9 +1381,9 @@ export async function buildLocalAndroidRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => handle.cleanup(),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-          ),
+          () => handle.cleanup(),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "android",
           mode: "local",
@@ -1482,16 +1483,16 @@ export async function buildLocalAndroidRuntime(
         runtime: {
           driver,
           cleanup: cleanupOnce(
-              () => Effect.runPromise(driver.killApp("")),
-              () => bridge?.disconnect() ?? Promise.resolve(),
-              () => {
-                if (reversedBridgePort !== null) {
-                  adbReverseRemove(device.serial, reversedBridgePort);
-                }
-                return Promise.resolve();
-              },
-              () => conn.cleanup(),
-            ),
+            () => Effect.runPromise(driver.killApp("")),
+            () => bridge?.disconnect() ?? Promise.resolve(),
+            () => {
+              if (reversedBridgePort !== null) {
+                adbReverseRemove(device.serial, reversedBridgePort);
+              }
+              return Promise.resolve();
+            },
+            () => conn.cleanup(),
+          ),
           metadata: {
             platform: "android",
             mode: "local",
@@ -1514,12 +1515,12 @@ export async function buildLocalAndroidRuntime(
       if (androidEngine === "agent") {
         await bridge?.disconnect().catch(() => {});
         console.log(
-          `Spana Android agent setup failed on ${device.serial}: ${agentErr instanceof Error ? agentErr.message : agentErr}`,
+          `Spana Android agent setup failed on ${device.serial}: ${formatError(agentErr)}`,
         );
         return null;
       }
       console.log(
-        `Spana Android agent unavailable on ${device.serial} (${agentErr instanceof Error ? agentErr.message : agentErr}); falling back to UiAutomator2.`,
+        `Spana Android agent unavailable on ${device.serial} (${formatError(agentErr)}); falling back to UiAutomator2.`,
       );
     }
   }
@@ -1541,16 +1542,16 @@ export async function buildLocalAndroidRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => Effect.runPromise(driver.killApp("")),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-            () => {
-              if (reversedBridgePort !== null) {
-                adbReverseRemove(device.serial, reversedBridgePort);
-              }
-              return Promise.resolve();
-            },
-            () => conn.cleanup?.() ?? Promise.resolve(),
-          ),
+          () => Effect.runPromise(driver.killApp("")),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+          () => {
+            if (reversedBridgePort !== null) {
+              adbReverseRemove(device.serial, reversedBridgePort);
+            }
+            return Promise.resolve();
+          },
+          () => conn.cleanup?.() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "android",
           mode: "local",
@@ -1571,7 +1572,7 @@ export async function buildLocalAndroidRuntime(
     };
   } catch (e) {
     await bridge?.disconnect().catch(() => {});
-    console.log(`Android setup failed on ${device.serial}: ${e instanceof Error ? e.message : e}`);
+    console.log(`Android setup failed on ${device.serial}: ${formatError(e)}`);
     return null;
   }
 }
@@ -1618,9 +1619,9 @@ export async function buildLocalIOSRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => handle.cleanup(),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-          ),
+          () => handle.cleanup(),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "ios",
           mode: "local",
@@ -1675,9 +1676,9 @@ export async function buildLocalIOSRuntime(
         runtime: {
           driver,
           cleanup: cleanupOnce(
-              () => Effect.runPromise(driver.killApp("")),
-              () => bridge?.disconnect() ?? Promise.resolve(),
-            ),
+            () => Effect.runPromise(driver.killApp("")),
+            () => bridge?.disconnect() ?? Promise.resolve(),
+          ),
           metadata: {
             platform: "ios",
             mode: "local",
@@ -1731,10 +1732,10 @@ export async function buildLocalIOSRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => Effect.runPromise(driver.killApp("")),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-            () => conn.cleanup?.() ?? Promise.resolve(),
-          ),
+          () => Effect.runPromise(driver.killApp("")),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+          () => conn.cleanup?.() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "ios",
           mode: "local",
@@ -1792,22 +1793,18 @@ export async function buildLocalIOSRuntime(
         try {
           conn.cleanup();
         } catch (cleanupError) {
-          console.warn(
-            `Failed to clean up physical device tunnel: ${cleanupError instanceof Error ? cleanupError.message : cleanupError}`,
-          );
+          console.warn(`Failed to clean up physical device tunnel: ${formatError(cleanupError)}`);
         }
       }
 
       if (!allowSimulatorFallback) {
         await bridge?.disconnect().catch(() => {});
-        console.log(
-          `iOS setup failed for device ${physicalDevice.udid}: ${e instanceof Error ? e.message : e}`,
-        );
+        console.log(`iOS setup failed for device ${physicalDevice.udid}: ${formatError(e)}`);
         return null;
       }
 
       console.log(
-        `Physical device setup failed (${physicalDevice.name}): ${e instanceof Error ? e.message : e}. Falling back to simulator.`,
+        `Physical device setup failed (${physicalDevice.name}): ${formatError(e)}. Falling back to simulator.`,
       );
       return null;
     }
@@ -1832,9 +1829,7 @@ export async function buildLocalIOSRuntime(
       return await createIOSRuntime(targetDevice.id, conn, targetDevice.id);
     } catch (e) {
       await bridge?.disconnect().catch(() => {});
-      console.log(
-        `iOS setup failed for device ${targetDevice.id}: ${e instanceof Error ? e.message : e}`,
-      );
+      console.log(`iOS setup failed for device ${targetDevice.id}: ${formatError(e)}`);
       return null;
     }
   }
@@ -1876,7 +1871,7 @@ export async function buildLocalIOSRuntime(
     return await createIOSRuntime(simulator.udid, conn, simulator.udid);
   } catch (e) {
     await bridge?.disconnect().catch(() => {});
-    console.log(`iOS setup failed on ${simulator.name}: ${e instanceof Error ? e.message : e}`);
+    console.log(`iOS setup failed on ${simulator.name}: ${formatError(e)}`);
     return null;
   }
 }
@@ -1912,9 +1907,9 @@ export async function buildLocalHarmonyRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => handle.cleanup(),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-          ),
+          () => handle.cleanup(),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+        ),
         metadata: {
           platform: "harmonyos",
           mode: "local",
@@ -1972,15 +1967,15 @@ export async function buildLocalHarmonyRuntime(
       runtime: {
         driver,
         cleanup: cleanupOnce(
-            () => Effect.runPromise(driver.killApp("")),
-            () => bridge?.disconnect() ?? Promise.resolve(),
-            () => {
-              if (reversedBridgePort !== null) {
-                hdcRportRemove(target, reversedBridgePort, reversedBridgePort);
-              }
-              return Promise.resolve();
-            },
-          ),
+          () => Effect.runPromise(driver.killApp("")),
+          () => bridge?.disconnect() ?? Promise.resolve(),
+          () => {
+            if (reversedBridgePort !== null) {
+              hdcRportRemove(target, reversedBridgePort, reversedBridgePort);
+            }
+            return Promise.resolve();
+          },
+        ),
         metadata: {
           platform: "harmonyos",
           mode: "local",
@@ -2001,7 +1996,7 @@ export async function buildLocalHarmonyRuntime(
     };
   } catch (e) {
     await bridge?.disconnect().catch(() => {});
-    console.log(`HarmonyOS setup failed on ${target}: ${e instanceof Error ? e.message : e}`);
+    console.log(`HarmonyOS setup failed on ${target}: ${formatError(e)}`);
     return null;
   }
 }

@@ -82,7 +82,7 @@ describe("0.22 warm browser by default (item 2)", () => {
     const again = await launchDirectCdpBrowser(warm);
     const other = await launchDirectCdpBrowser({ ...warm, args: ["--lang=sv"] });
     opened.push(other);
-    bunExpect(again.pid).toBe(a.pid!);
+    bunExpect(again.pid).toBe(a.pid);
     bunExpect(other.pid).not.toBe(a.pid!);
     await Promise.all([a.close(), again.close(), other.close()]);
   });

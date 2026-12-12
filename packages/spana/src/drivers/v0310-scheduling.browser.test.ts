@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTestCommandWithResult } from "../cli/test-command.js";
+import { formatError } from "../errors.js";
 
 // uts-one (424 flows, 7 apps, 8 shards x 4 workers) after 0.30.0:
 // 1. exclusive flows and resource locks scheduled by spana (in-process and across processes),
@@ -174,7 +175,7 @@ describe("0.31: projects running in one wave", () => {
     expectNoOverlap(spans.filter((x) => x.name.includes("-l")));
     expectNoOverlap(spans.filter((x) => x.name.startsWith("b-")));
     const before = s.hooks();
-    const keys = before.map((h) => `${h.project}:${h.workerIndex}`);
+    const keys = before.map((h) => `${formatError(h.project)}:${formatError(h.workerIndex)}`);
     expect(new Set(keys).size).toBe(keys.length);
     for (const span of spans) {
       const project = span.name.split("-")[0];

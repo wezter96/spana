@@ -54,7 +54,7 @@ export const recordingRouter = {
       }),
     )
     .handler(async ({ input }) => {
-      const action = store.addAction(input.sessionId, input.action as any);
+      const action = store.addAction(input.sessionId, input.action);
       if (!action) throw new Error(`Session not found: ${input.sessionId}`);
       return { actionId: action.id };
     }),

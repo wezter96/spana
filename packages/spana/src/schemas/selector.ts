@@ -387,7 +387,7 @@ export function systemUI<T extends string = string>(
     | ({ accessibilityLabel: string } & SelectorModifiers<T>)
     | ({ type: SystemUIElementType } & SelectorModifiers<T>),
 ): ObjectSelector<T> & { systemUI: true } {
-  return { ...selector, systemUI: true } as ObjectSelector<T> & { systemUI: true };
+  return { ...selector, systemUI: true };
 }
 
 export function isSystemUISelector<T extends string = string>(sel: ExtendedSelector<T>): boolean {
