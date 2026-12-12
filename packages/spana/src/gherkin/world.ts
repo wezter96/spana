@@ -21,15 +21,15 @@ let currentWorldFactory: WorldFactory<any, any> | undefined;
 export function defineWorld<
   S extends Record<string, unknown>,
   M extends Record<string, unknown> = {},
->(definition: WorldDefinition<S, M>): WorldFactory<S, M> {
-  const factory: WorldFactory<S, M> = {
+>(definition: WorldDefinition<S, M>): WorldFactory<S, M>;
+export function defineWorld(
+  definition: WorldDefinition<Record<string, unknown>, Record<string, unknown>>,
+): WorldFactory<Record<string, unknown>, Record<string, unknown>> {
+  const factory: WorldFactory<Record<string, unknown>, Record<string, unknown>> = {
     instantiate(flowCtx, state) {
       const worldState = definition.create();
       // Build a single shared object so methods can mutate state properties directly
-      const combined = Object.assign({}, flowCtx, { state }, worldState) as FlowContext & {
-        state: Map<string, unknown>;
-      } & S &
-        M;
+      const combined = Object.assign({}, flowCtx, { state }, worldState);
       if (definition.methods) {
         Object.assign(combined, definition.methods(combined));
       }

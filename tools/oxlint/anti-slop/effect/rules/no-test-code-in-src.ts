@@ -17,6 +17,7 @@ interface Options {
 	readonly sourceDirectories: ReadonlySet<string>;
 	readonly testDirectories: ReadonlySet<string>;
 	readonly testNamePatterns: readonly RegExp[];
+	readonly allowColocatedTestFiles: boolean;
 }
 
 function stringList(option: unknown, key: string, fallback: readonly string[]): readonly string[] {
@@ -25,11 +26,18 @@ function stringList(option: unknown, key: string, fallback: readonly string[]): 
 	return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : fallback;
 }
 
+function booleanOption(option: unknown, key: string, fallback: boolean): boolean {
+	if (typeof option !== "object" || option === null || !(key in option)) return fallback;
+	const value: unknown = Object.entries(option).find(([name]) => name === key)?.[1];
+	return typeof value === "boolean" ? value : fallback;
+}
+
 function readOptions(option: unknown): Options {
 	return {
 		sourceDirectories: new Set(stringList(option, "sourceDirectories", defaultSourceDirectories)),
 		testDirectories: new Set(stringList(option, "testDirectories", defaultTestDirectories)),
 		testNamePatterns: stringList(option, "testNamePatterns", defaultTestNamePatterns).map((pattern) => new RegExp(pattern, "u")),
+		allowColocatedTestFiles: booleanOption(option, "allowColocatedTestFiles", false),
 	};
 }
 
@@ -81,6 +89,7 @@ export const noTestCodeInSrcRule = defineRule({
 					sourceDirectories: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
 					testDirectories: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
 					testNamePatterns: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
+					allowColocatedTestFiles: { type: "boolean" },
 				},
 				additionalProperties: false,
 			},
@@ -90,6 +99,7 @@ export const noTestCodeInSrcRule = defineRule({
 				sourceDirectories: defaultSourceDirectories,
 				testDirectories: defaultTestDirectories,
 				testNamePatterns: defaultTestNamePatterns,
+				allowColocatedTestFiles: false,
 			},
 		],
 	},
@@ -98,6 +108,8 @@ export const noTestCodeInSrcRule = defineRule({
 		const segments = context.filename.replaceAll("\\", "/").split("/");
 		const sourceIndex = segments.findIndex((segment) => options.sourceDirectories.has(segment));
 		if (sourceIndex < 0) return {};
+		const inTestDirectory = segments.slice(sourceIndex + 1, -1).some((segment) => options.testDirectories.has(segment));
+		if (options.allowColocatedTestFiles && TEST_FILE.test(context.filename) && !inTestDirectory) return {};
 		const sourceDirectory = segments[sourceIndex] ?? "src";
 
 		const isTestName = (name: string) => options.testNamePatterns.some((pattern) => pattern.test(name));
@@ -114,7 +126,6 @@ export const noTestCodeInSrcRule = defineRule({
 
 		return {
 			Program(node) {
-				const inTestDirectory = segments.slice(sourceIndex + 1, -1).some((segment) => options.testDirectories.has(segment));
 				if (TEST_FILE.test(context.filename) || inTestDirectory) {
 					context.report({ node, messageId: "testFileInSource", data: { directory: sourceDirectory } });
 				}

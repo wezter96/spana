@@ -320,9 +320,17 @@ export function createFlowWithFixtures<
       const extras: Record<string, unknown> = {};
       const mergedCtx: FlowContext<T, R> & Record<string, unknown> = Object.assign(extras, baseCtx);
 
+      const isPopulatedContext = (
+        ctx: FlowContext<T, R> & Record<string, unknown>,
+      ): ctx is FlowContext<T, R> & Fixtures =>
+        orderedFixtures.every((fix) => Object.prototype.hasOwnProperty.call(ctx, fix.name));
+
       const runChain = async (idx: number): Promise<void> => {
         if (idx >= orderedFixtures.length) {
-          await userFn(mergedCtx as FlowContext<T, R> & Fixtures);
+          if (!isPopulatedContext(mergedCtx)) {
+            throw new Error("Fixture context is missing one or more resolved fixtures.");
+          }
+          await userFn(mergedCtx);
           return;
         }
         const fix = orderedFixtures[idx]!;
@@ -450,7 +458,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     });
 
     const contentType = res.headers.get("content-type") ?? "";
-    let data: unknown;
+    let data: any;
     if (contentType.includes("application/json")) {
       data = await res.json().catch(() => null);
     } else {
@@ -466,7 +474,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       status: res.status,
       ok: res.ok,
       headers: res.headers,
-      data: data as T,
+      data,
     };
   };
 

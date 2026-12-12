@@ -1,7 +1,7 @@
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { FlowStubPreset } from "./scaffolds.js";
-import { generateFlowStub } from "./scaffolds.js";
+import { generateFlowTemplate } from "./scaffolds.js";
 
 export interface InitFlowOptions {
   name: string;
@@ -38,7 +38,7 @@ export function runInitFlowCommand(options: InitFlowOptions): boolean {
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true });
 
-  const content = generateFlowStub(options.name, {
+  const content = generateFlowTemplate(options.name, {
     platforms: options.platforms,
     tags: options.tags,
     preset: options.preset,

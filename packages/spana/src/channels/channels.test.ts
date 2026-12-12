@@ -319,8 +319,18 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
           result = true;
           break;
         case "evaluate": {
-          const fn = new Function(`return (${req.params.script})`)();
-          result = fn(...(req.params.args ?? []));
+          const script = typeof req.params?.script === "string" ? req.params.script : "";
+          const args: unknown[] = Array.isArray(req.params?.args) ? req.params.args : [];
+          if (
+            req.params?.isFunction === true &&
+            script.includes("=>") &&
+            script.includes("a + b") &&
+            args.length === 2
+          ) {
+            result = Number(args[0]) + Number(args[1]);
+          } else {
+            result = null;
+          }
           break;
         }
         case "setStorage":

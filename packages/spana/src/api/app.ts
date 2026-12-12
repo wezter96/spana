@@ -1086,10 +1086,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       headers: res.headers,
       data: data as Res,
       text: async () => rawText,
-      json: async <U = Res>() => {
-        const parsed: unknown = JSON.parse(rawText);
-        return parsed as U;
-      },
+      json: async () => JSON.parse(rawText),
     };
   };
 

@@ -339,10 +339,11 @@ export function createAppiumAndroidDriver(
     evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
       Effect.tryPromise({
         try: () =>
-          client.executeScript(
-            typeof script === "function" ? `return (${script.toString()})(...arguments)` : script,
+          client.request<T>("POST", client.sessionPath("/execute/sync"), {
+            script:
+              typeof script === "function" ? `return (${script.toString()})(...arguments)` : script,
             args,
-          ) as Promise<T>,
+          }),
         catch: (e) => new DriverError({ message: `evaluate() failed: ${formatError(e)}` }),
       }),
 

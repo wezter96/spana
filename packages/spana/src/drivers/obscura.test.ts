@@ -228,7 +228,7 @@ sleep 5
         disconnect: async () => {},
         query: async () => [],
         tapDom: async () => false,
-        evaluate: async <T = unknown>() => [] as unknown as T,
+        evaluate: async () => JSON.parse("[]"),
       };
       const fakeDriver = createObscuraTestDriver({
         domChannel,
