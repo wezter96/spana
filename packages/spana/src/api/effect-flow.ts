@@ -1,53 +1,248 @@
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
-import type { PromiseApp } from "./app.js";
+import type {
+  BrowserMouse,
+  BrowserRequestClient,
+  BrowserRequestOptions,
+  BrowserRequestResponse,
+  PromiseApp,
+} from "./app.js";
 import { flow, type FlowConfig, type FlowContext, type FlowDefinition } from "./flow.js";
 
 type AnyFn = (...args: never[]) => unknown;
+type IsAsync<F extends AnyFn> = [ReturnType<F>] extends [never]
+  ? false
+  : ReturnType<F> extends Promise<unknown>
+    ? true
+    : false;
 
 /**
  * The promise-returning methods of `T` as Effect-returning methods.
  * Nested namespaces are transformed recursively; synchronous members are kept.
  */
-export type Effectified<T> = T extends (...args: infer A) => Promise<infer R>
-  ? (...args: A) => Effect.Effect<R, DriverError>
-  : T extends AnyFn
-    ? T
-    : T extends object
-      ? { readonly [K in keyof T]: Effectified<T[K]> }
-      : T;
-
-const proxies = new WeakMap<object, object>();
+export type Effectified<T> = T extends AnyFn
+  ? IsAsync<T> extends true
+    ? T extends (...args: infer A) => Promise<infer R>
+      ? (...args: A) => Effect.Effect<R, DriverError>
+      : never
+    : T
+  : T extends object
+    ? { readonly [K in keyof T]: Effectified<T[K]> }
+    : T;
 
 /**
- * Wrap an object so every promise-returning method returns an `Effect`
- * that fails with `DriverError` instead of rejecting.
+ * Runtime return types are erased. Explicitly classify every member of an arbitrary
+ * object: never call it speculatively to find out whether it returns a Promise.
+ * Synchronous factories (and their return values) are deliberately left unchanged.
  */
-export function effectify<T extends object>(target: T): Effectified<T> {
-  let proxy = proxies.get(target);
-  if (!proxy) {
-    proxy = new Proxy(target, {
-      get(obj, property, receiver) {
-        const value = Reflect.get(obj, property, receiver);
+export type EffectifyContract<T> = {
+  readonly [K in keyof T]: T[K] extends AnyFn
+    ? IsAsync<T[K]> extends true
+      ? "async"
+      : "sync"
+    : T[K] extends object
+      ? EffectifyContract<T[K]>
+      : "value";
+};
+
+type SyncMethods<T> = {
+  [K in keyof T]: T[K] extends AnyFn ? (IsAsync<T[K]> extends true ? never : K) : never;
+}[keyof T];
+
+// Exhaustive: adding/removing a synchronous PromiseApp method is a type error here.
+const appSyncMethods = {
+  lastNavigationStatus: true,
+  onRequest: true,
+  frame: true,
+  getPage: true,
+  cdp: true,
+} satisfies Record<SyncMethods<PromiseApp>, true>;
+
+const appNamespaces = {
+  keyboard: true,
+  mouse: true,
+  clock: true,
+  request: true,
+} satisfies Record<
+  {
+    [K in keyof PromiseApp]: PromiseApp[K] extends AnyFn
+      ? never
+      : PromiseApp[K] extends object
+        ? K
+        : never;
+  }[keyof PromiseApp],
+  true
+>;
+
+export interface EffectMouse extends Omit<Effectified<BrowserMouse>, "down" | "up"> {
+  down(opts?: { button?: "left" | "right" | "middle" }): Effect.Effect<void, DriverError>;
+  down(
+    x: number,
+    y: number,
+    opts?: { button?: "left" | "right" | "middle" },
+  ): Effect.Effect<void, DriverError>;
+  up(opts?: { button?: "left" | "right" | "middle" }): Effect.Effect<void, DriverError>;
+  up(
+    x: number,
+    y: number,
+    opts?: { button?: "left" | "right" | "middle" },
+  ): Effect.Effect<void, DriverError>;
+}
+
+/** Generic method signatures cannot be reconstructed by a conditional mapped type. */
+export interface EffectRequestClient {
+  fetch<T = unknown>(
+    url: string,
+    opts?: Parameters<BrowserRequestClient["fetch"]>[1],
+  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+  get<T = unknown>(
+    url: string,
+    opts?: BrowserRequestOptions,
+  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+  post<T = unknown>(
+    url: string,
+    body?: unknown,
+    opts?: BrowserRequestOptions,
+  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+  put<T = unknown>(
+    url: string,
+    body?: unknown,
+    opts?: BrowserRequestOptions,
+  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+  patch<T = unknown>(
+    url: string,
+    body?: unknown,
+    opts?: BrowserRequestOptions,
+  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+  delete<T = unknown>(
+    url: string,
+    opts?: BrowserRequestOptions,
+  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+}
+
+/** Compatibility view; use spana-test/effect for native operations and lifecycles. */
+export interface EffectPromiseApp<
+  T extends string = string,
+  R extends string = string,
+> extends Omit<
+  Effectified<PromiseApp<T, R>>,
+  "evaluate" | "waitForFunction" | "$eval" | "$$eval" | "request" | "mouse"
+> {
+  evaluate<Result = unknown>(
+    fn: () => Result | Promise<Result>,
+  ): Effect.Effect<Awaited<Result>, DriverError>;
+  evaluate<Arg, Result = unknown>(
+    fn: (arg: Arg) => Result | Promise<Result>,
+    arg: Arg,
+  ): Effect.Effect<Awaited<Result>, DriverError>;
+  evaluate<Result = unknown>(
+    fn: ((...args: any[]) => Result | Promise<Result>) | string,
+    ...args: any[]
+  ): Effect.Effect<Awaited<Result>, DriverError>;
+  waitForFunction<Result = unknown>(
+    fn: ((...args: any[]) => Result | Promise<Result>) | string,
+    arg?: unknown,
+    opts?: { timeout?: number; pollInterval?: number },
+  ): Effect.Effect<Awaited<Result>, DriverError>;
+  $eval<Result = unknown, Arg = unknown>(
+    selector: Parameters<PromiseApp<T, R>["$eval"]>[0],
+    fn: (element: any, arg: Arg) => Result | Promise<Result>,
+    arg?: Arg,
+    opts?: { timeout?: number },
+  ): Effect.Effect<Awaited<Result>, DriverError>;
+  $$eval<Result = unknown, Arg = unknown>(
+    selector: Parameters<PromiseApp<T, R>["$$eval"]>[0],
+    fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+    arg?: Arg,
+  ): Effect.Effect<Awaited<Result>, DriverError>;
+  readonly request: EffectRequestClient;
+  readonly mouse: EffectMouse;
+}
+
+type RuntimeContract = {
+  readonly [key: PropertyKey]: "async" | "sync" | "value" | RuntimeContract;
+};
+const appContract: RuntimeContract = Object.freeze({});
+type Contract = RuntimeContract;
+const proxies = new WeakMap<object, WeakMap<Contract, object>>();
+
+/** Adapt a PromiseApp using its known contract, or an arbitrary object with an explicit contract. */
+export function effectify<T extends string, R extends string>(
+  target: PromiseApp<T, R>,
+): EffectPromiseApp<T, R>;
+export function effectify<T extends object>(
+  target: T,
+  contract: EffectifyContract<T>,
+): Effectified<T>;
+export function effectify(target: object, contract: Contract = appContract): object {
+  return wrap(target, contract);
+}
+
+function wrap(target: object, contract: Contract): object {
+  const cached = proxies.get(target)?.get(contract);
+  if (cached) return cached;
+  const members = new Map<PropertyKey, { original: unknown; wrapped: unknown }>();
+  // Use a facade, so wrapping a frozen namespace does not violate Proxy invariants.
+  const proxy = new Proxy(
+    {},
+    {
+      ownKeys: () => Reflect.ownKeys(target),
+      has: (_facade, property) => Reflect.has(target, property),
+      getOwnPropertyDescriptor(_facade, property) {
+        const descriptor = Reflect.getOwnPropertyDescriptor(target, property);
+        return descriptor ? { ...descriptor, configurable: true } : undefined;
+      },
+      get(_facade, property) {
+        if (property === "then") return undefined;
+        const value: unknown = Reflect.get(target, property, target);
+        const mode =
+          contract === appContract
+            ? Object.hasOwn(appSyncMethods, property)
+              ? "sync"
+              : Object.hasOwn(appNamespaces, property)
+                ? appContract
+                : "async"
+            : contract[property];
+        if (mode === "sync" || mode === "value" || mode === undefined) {
+          if (typeof value !== "function") return value;
+          const previous = members.get(property);
+          if (previous?.original === value) return previous.wrapped;
+          const wrapped: unknown = value.bind(target);
+          members.set(property, { original: value, wrapped });
+          return wrapped;
+        }
         if (typeof value === "function") {
-          return (...args: unknown[]) =>
+          const previous = members.get(property);
+          if (previous?.original === value) return previous.wrapped;
+          const wrapped = (...args: unknown[]) =>
             Effect.tryPromise({
-              try: () => Promise.resolve(value.apply(obj, args)),
+              try: () => Promise.resolve(Reflect.apply(value, target, args)),
               catch: (error) =>
                 error instanceof DriverError
                   ? error
                   : new DriverError({
                       message: error instanceof Error ? error.message : String(error),
+                      cause: error,
                     }),
             });
+          members.set(property, { original: value, wrapped });
+          return wrapped;
         }
-        if (value !== null && typeof value === "object") return effectify(value);
+        if (
+          value !== null &&
+          typeof value === "object" &&
+          (mode === appContract || typeof mode === "object")
+        ) {
+          return wrap(value, mode === appContract ? appContract : mode);
+        }
         return value;
       },
-    });
-    proxies.set(target, proxy);
-  }
-  return proxy as Effectified<T>;
+    },
+  );
+  const byContract = proxies.get(target) ?? new WeakMap<Contract, object>();
+  byContract.set(contract, proxy);
+  proxies.set(target, byContract);
+  return proxy;
 }
 
 export interface EffectFlowContext<
@@ -55,7 +250,7 @@ export interface EffectFlowContext<
   R extends string = string,
 > extends Omit<FlowContext<T, R>, "app"> {
   /** The flow app with every async method exposed as an `Effect`. */
-  app: Effectified<PromiseApp<T, R>>;
+  app: EffectPromiseApp<T, R>;
 }
 
 export type EffectFlowFn<T extends string = string, R extends string = string, E = never> = (

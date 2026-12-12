@@ -48,6 +48,7 @@ export class DriverError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("DriverError", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
   command: Schema.optional(Schema.String),
   exitCode: Schema.optional(Schema.Finite),
   stdout: Schema.optional(Schema.String),

@@ -5,5 +5,5 @@
   "eslint/no-await-in-loop": 923,
   "typescript/no-implied-eval": 10,
   "typescript/no-unnecessary-type-parameters": 6,
-  "typescript/no-unsafe-type-assertion": 34
+  "typescript/no-unsafe-type-assertion": 33
 }

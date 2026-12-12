@@ -36,14 +36,33 @@ export default effectFlow("user can log in", (ctx) =>
 );
 ```
 
-Use `effectify()` to get the same Effect-shaped view of any promise-returning object, so both styles can share helpers:
+Use `effectify(ctx.app)` for the compatibility view of an existing `PromiseApp`:
 
 ```ts
 import { effectify } from "spana-test";
 
 const effectApp = effectify(ctx.app);
-yield* effectApp.tap({ testID: "save" });
+yield * effectApp.tap({ testID: "save" });
+const unsubscribe = effectApp.onRequest((request) => console.log(request.url));
+unsubscribe(); // still synchronous, as are frame(), getPage(), cdp(), lastNavigationStatus()
 ```
+
+For arbitrary objects, an explicit contract is required. JavaScript erases return types: calling a method to detect a Promise would execute actions eagerly, and checking whether its declaration uses `async` misses ordinary Promise-returning functions.
+
+```ts
+const api = effectify(
+  { read: () => Promise.resolve(1), label: () => "ready", version: "1" },
+  { read: "async", label: "sync", version: "value" },
+);
+yield * api.read(); // lazy; rerunning the Effect invokes read() again
+api.label(); // synchronous; synchronous throws remain synchronous
+```
+
+Contracts recursively describe namespace objects. Synchronous factories and their return values remain raw; `frame()` returns the existing Promise-based frame helper, and `newContext()` resolves to the existing Promise-based context. Adapt those separately with a contract if needed. Promise callback parameters remain Promise callbacks. The `then` name is reserved to prevent accidental Promise assimilation of the adapter.
+
+The `PromiseApp` view preserves the generic signatures of `evaluate`, `$eval`, `$$eval`, `waitForFunction`, API requests and `getPage`, plus the mouse overloads. Arbitrary higher-rank generic async functions cannot be reconstructed by TypeScript's conditional mapped types: write an explicitly typed wrapper for those rather than asserting a more precise result. Synchronous generic methods are preserved unchanged.
+
+This is a compatibility bridge, not a native execution path: interrupting the Effect stops waiting, but cannot cancel an already-started Promise/device operation. Unexpected failures become `DriverError` with their original `cause`; existing `DriverError` objects are retained.
 
 ## What is Effect-native
 

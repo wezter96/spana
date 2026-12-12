@@ -26,6 +26,10 @@ export {
   type EffectFlowContext,
   type EffectFlowFn,
   type Effectified,
+  type EffectifyContract,
+  type EffectPromiseApp,
+  type EffectRequestClient,
+  type EffectMouse,
 } from "./api/effect-flow.js";
 export {
   createPromiseApp,
