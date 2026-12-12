@@ -35,7 +35,9 @@ describe("0.22.1 feedback: screenshot diffs and failure capture", () => {
       res.end(req.url === "/heavy" ? HEAVY : "<!doctype html><body><h1>Hi</h1></body>");
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+    base = `http://127.0.0.1:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-v0221-"));
     browser = await launchDirectCdpBrowser({ headless: true });
     cdp = await Effect.runPromise(

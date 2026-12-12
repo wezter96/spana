@@ -263,7 +263,10 @@ function startWave3Server() {
     });
 
     server.listen(0, "127.0.0.1", () => {
-      const addr = server.address() as { port: number };
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        throw new Error("Server failed to bind a TCP port");
+      }
       resolveServer({
         url: `http://127.0.0.1:${addr.port}`,
         close: () => new Promise<void>((r) => server.close(() => r())),

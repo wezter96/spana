@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
@@ -75,8 +74,9 @@ beforeAll(async () => {
     res.end(WEBAUTHN_HTML);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  const port = (server.address() as AddressInfo).port;
-  baseUrl = `http://localhost:${port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+  baseUrl = `http://localhost:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true });
 }, 30_000);
 

@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect as bunExpect, spyOn, test } from "bun:test";
+import { CdpDomChannel } from "../channels/cdp-client.js";
 import http from "node:http";
 import { Effect } from "effect";
 import {
@@ -147,7 +148,8 @@ function startWave4Server() {
     });
 
     server.listen(0, "127.0.0.1", () => {
-      const addr = server.address() as { port: number };
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
       resolveServer({
         url: `http://127.0.0.1:${addr.port}`,
         close: () => new Promise((resolveClose) => server.close(() => resolveClose())),
@@ -277,23 +279,12 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
 
   test("FIX C: hot-cache dirty-tracking emits ZERO redundant CDP commands on untouched flows & restores mutated state cleanly", async () => {
     // Spy on CDP sendCommand calls on the underlying domChannel
-    const channel = driver.domChannel as unknown as {
-      sendCommand: (
-        method: string,
-        params?: Record<string, unknown>,
-        ...rest: unknown[]
-      ) => Promise<unknown>;
-    };
-    const origSend = channel.sendCommand.bind(channel);
-    const recordedMethods: string[] = [];
-    channel.sendCommand = (
-      method: string,
-      params?: Record<string, unknown>,
-      ...rest: unknown[]
-    ) => {
-      recordedMethods.push(method);
-      return origSend(method, params, ...rest);
-    };
+    if (!(driver.domChannel instanceof CdpDomChannel)) {
+      throw new Error("Expected CdpDomChannel");
+    }
+    const channel = driver.domChannel;
+    const sendSpy = spyOn(channel, "sendCommand");
+    const recordedMethods = () => sendSpy.mock.calls.map((c) => c[0]);
 
     try {
       // Flow 1: untouched desktop navigation (no viewport/touch/emulation/network/routes/initScripts)
@@ -302,9 +293,9 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
       await app.openLink(`${server.url}/simple`);
 
       // Flow 2 beginFlow: MUST emit ZERO redundant health-check, frameTree, storageKey, emulation, network, fetch, or script-removal commands!
-      recordedMethods.length = 0;
+      sendSpy.mockClear();
       await Effect.runPromise(driver.beginFlow!("wave4-fix-c-2"));
-      const cleanResetMethods = [...recordedMethods];
+      const cleanResetMethods = recordedMethods();
       bunExpect(cleanResetMethods).not.toContain("Page.getFrameTree");
       bunExpect(cleanResetMethods).not.toContain("Storage.getStorageKeyForFrame");
       bunExpect(cleanResetMethods).not.toContain("Emulation.clearDeviceMetricsOverride");
@@ -328,9 +319,9 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
       await app.openLink(`${server.url}/simple`);
 
       // Flow 3 beginFlow: MUST emit Emulation.setDeviceMetricsOverride ONLY (ZERO touch/clearDeviceMetricsOverride!)
-      recordedMethods.length = 0;
+      sendSpy.mockClear();
       await Effect.runPromise(driver.beginFlow!("wave4-fix-c-3"));
-      const resizeResetMethods = [...recordedMethods];
+      const resizeResetMethods = recordedMethods();
       bunExpect(resizeResetMethods).toContain("Emulation.setDeviceMetricsOverride");
       bunExpect(resizeResetMethods).not.toContain("Emulation.clearDeviceMetricsOverride");
       bunExpect(resizeResetMethods).not.toContain("Emulation.setTouchEmulationEnabled");
@@ -352,9 +343,9 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
       ).toBe(!initialDark);
 
       // Flow 4 beginFlow: MUST restore mobile/touch hover media, colorScheme, locale, AND network cleanly!
-      recordedMethods.length = 0;
+      sendSpy.mockClear();
       await Effect.runPromise(driver.beginFlow!("wave4-fix-c-4"));
-      const mutatedResetMethods = [...recordedMethods];
+      const mutatedResetMethods = recordedMethods();
       bunExpect(mutatedResetMethods).toContain("Emulation.clearDeviceMetricsOverride");
       bunExpect(mutatedResetMethods).toContain("Emulation.setTouchEmulationEnabled");
       bunExpect(mutatedResetMethods).toContain("Emulation.setEmitTouchEventsForMouse");
@@ -378,9 +369,9 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
 
       // Fresh-page axe audit: first call in a coordinator runs in 1 Runtime.evaluate (no wasted probe RTT),
       // while second call on the same document reuses window.axe without re-injecting.
-      recordedMethods.length = 0;
+      sendSpy.mockClear();
       await expect(byCss("body")).toPassAccessibilityAudit();
-      const firstAuditEvals = recordedMethods.filter((m) => m === "Runtime.evaluate").length;
+      const firstAuditEvals = recordedMethods().filter((m) => m === "Runtime.evaluate").length;
       bunExpect(firstAuditEvals).toBe(1);
 
       await app.evaluate("window.axe.__wave4Cached = true");
@@ -389,7 +380,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
         await app.evaluate<boolean>("Boolean(window.axe && window.axe.__wave4Cached)"),
       ).toBe(true);
     } finally {
-      channel.sendCommand = origSend;
+      sendSpy.mockRestore();
     }
   });
 });

@@ -114,7 +114,9 @@ beforeAll(async () => {
     res.end(page);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+  base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
   cdpDriver = await Effect.runPromise(
     makeLightweightCdpDriver({

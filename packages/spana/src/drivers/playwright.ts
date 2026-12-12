@@ -3,10 +3,10 @@ import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Effect, Layer, Option, Stream } from "effect";
 import {
   buildDomFillScript,
@@ -25,6 +25,7 @@ import {
 } from "../channels/dom-channel.js";
 import { allocateFreePort } from "../core/port-allocator.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
+import { isRecord } from "../core/type-guards.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../runtime/daemon-manager.js";
 import type {
   Browser,
@@ -180,10 +181,12 @@ async function evaluateOnPage<T = unknown>(
     return (await activePage.evaluate(script)) as T;
   }
   if (args.length === 0) {
-    return (await activePage.evaluate(script as never)) as T;
+    const zeroArgFn: () => T = script;
+    return await activePage.evaluate<T>(zeroArgFn);
   }
   if (args.length === 1) {
-    return (await activePage.evaluate(script as never, args[0] as never)) as T;
+    const oneArgFn: (arg: unknown) => T = script;
+    return await activePage.evaluate<T, unknown>(oneArgFn, args[0]);
   }
   const serializedArgs = args.map((arg) => serializeEvaluateArg(arg)).join(", ");
   return (await activePage.evaluate(`(${script.toString()})(${serializedArgs})`)) as T;
@@ -380,7 +383,7 @@ function hasContentTypeHeader(headers: Record<string, string>): boolean {
 
 function buildMockResponse(response: BrowserMockResponse): {
   status: number;
-  body?: string;
+  body?: string | Buffer;
   json?: unknown;
   headers: Record<string, string>;
 } {
@@ -405,9 +408,10 @@ function buildMockResponse(response: BrowserMockResponse): {
 
   return {
     status: response.status ?? 200,
-    body: (response.bodyBase64 !== undefined
-      ? Buffer.from(response.bodyBase64, "base64")
-      : (response.body ?? "")) as string,
+    body:
+      response.bodyBase64 !== undefined
+        ? Buffer.from(response.bodyBase64, "base64")
+        : (response.body ?? ""),
     headers,
   };
 }
@@ -477,6 +481,150 @@ function selectorToFrameCss(frameSel: Selector): string {
   return "iframe";
 }
 
+type PlaywrightAriaRole = Parameters<Page["getByRole"]>[0];
+
+const PLAYWRIGHT_ARIA_ROLES: ReadonlySet<string> = new Set<PlaywrightAriaRole>([
+  "alert",
+  "alertdialog",
+  "application",
+  "article",
+  "banner",
+  "blockquote",
+  "button",
+  "caption",
+  "cell",
+  "checkbox",
+  "code",
+  "columnheader",
+  "combobox",
+  "complementary",
+  "contentinfo",
+  "definition",
+  "deletion",
+  "dialog",
+  "directory",
+  "document",
+  "emphasis",
+  "feed",
+  "figure",
+  "form",
+  "generic",
+  "grid",
+  "gridcell",
+  "group",
+  "heading",
+  "img",
+  "insertion",
+  "link",
+  "list",
+  "listbox",
+  "listitem",
+  "log",
+  "main",
+  "marquee",
+  "math",
+  "meter",
+  "menu",
+  "menubar",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "navigation",
+  "none",
+  "note",
+  "option",
+  "paragraph",
+  "presentation",
+  "progressbar",
+  "radio",
+  "radiogroup",
+  "region",
+  "row",
+  "rowgroup",
+  "rowheader",
+  "scrollbar",
+  "search",
+  "searchbox",
+  "separator",
+  "slider",
+  "spinbutton",
+  "status",
+  "strong",
+  "subscript",
+  "superscript",
+  "switch",
+  "tab",
+  "table",
+  "tablist",
+  "tabpanel",
+  "term",
+  "textbox",
+  "time",
+  "timer",
+  "toolbar",
+  "tooltip",
+  "tree",
+  "treegrid",
+  "treeitem",
+]);
+
+function isPlaywrightAriaRole(role: string): role is PlaywrightAriaRole {
+  return PLAYWRIGHT_ARIA_ROLES.has(role);
+}
+
+function parseDialogType(type: string): BrowserDialogInfo["type"] {
+  switch (type) {
+    case "alert":
+    case "beforeunload":
+    case "confirm":
+    case "prompt":
+      return type;
+    default:
+      return "alert";
+  }
+}
+
+type PlaywrightInputFiles =
+  | string
+  | ReadonlyArray<string>
+  | { name: string; mimeType: string; buffer: Buffer }
+  | ReadonlyArray<{ name: string; mimeType: string; buffer: Buffer }>;
+
+function splitFrameSelector(selector: Selector): { frame: Selector; inner: Selector } | null {
+  if (
+    typeof selector !== "object" ||
+    selector === null ||
+    !("frame" in selector) ||
+    !selector.frame
+  ) {
+    return null;
+  }
+  return { frame: selector.frame, inner: { ...selector, frame: undefined } };
+}
+
+function isDomElementMatch(value: unknown): value is DomElementMatch {
+  if (!isRecord(value)) return false;
+  const rect = value["rect"];
+  return (
+    isRecord(rect) &&
+    typeof rect["x"] === "number" &&
+    typeof rect["y"] === "number" &&
+    typeof rect["width"] === "number" &&
+    typeof rect["height"] === "number" &&
+    typeof value["visible"] === "boolean" &&
+    typeof value["enabled"] === "boolean"
+  );
+}
+
+function parseDomElementMatches(value: unknown): DomElementMatch[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isDomElementMatch);
+}
+
+function isDomWaitForMatchResult(value: unknown): value is DomWaitForMatchResult {
+  return isRecord(value) && typeof value["matched"] === "boolean";
+}
+
 function resolvePlaywrightLocator(
   root: Page | Locator | FrameLocator,
   selector: Selector,
@@ -509,17 +657,21 @@ function resolvePlaywrightLocator(
   } else if ("css" in selector) {
     locator = scope.locator(selector.css);
   } else if ("role" in selector) {
-    locator = scope.getByRole(selector.role as never, {
-      ...(selector.name !== undefined ? { name: selector.name } : {}),
-      ...(selector.exact !== undefined ? { exact: selector.exact } : {}),
-      ...(selector.level !== undefined ? { level: selector.level } : {}),
-      ...(selector.pressed !== undefined ? { pressed: selector.pressed } : {}),
-      ...(selector.checked !== undefined ? { checked: selector.checked } : {}),
-      ...(selector.selected !== undefined ? { selected: selector.selected } : {}),
-      ...(selector.expanded !== undefined ? { expanded: selector.expanded } : {}),
-      ...(selector.disabled !== undefined ? { disabled: selector.disabled } : {}),
-      ...(selector.includeHidden !== undefined ? { includeHidden: selector.includeHidden } : {}),
-    });
+    if (isPlaywrightAriaRole(selector.role)) {
+      locator = scope.getByRole(selector.role, {
+        ...(selector.name !== undefined ? { name: selector.name } : {}),
+        ...(selector.exact !== undefined ? { exact: selector.exact } : {}),
+        ...(selector.level !== undefined ? { level: selector.level } : {}),
+        ...(selector.pressed !== undefined ? { pressed: selector.pressed } : {}),
+        ...(selector.checked !== undefined ? { checked: selector.checked } : {}),
+        ...(selector.selected !== undefined ? { selected: selector.selected } : {}),
+        ...(selector.expanded !== undefined ? { expanded: selector.expanded } : {}),
+        ...(selector.disabled !== undefined ? { disabled: selector.disabled } : {}),
+        ...(selector.includeHidden !== undefined ? { includeHidden: selector.includeHidden } : {}),
+      });
+    } else {
+      locator = scope.locator(`[role="${selector.role.replaceAll('"', '\\"')}"]`);
+    }
   } else if ("label" in selector) {
     locator = scope.getByLabel(
       selector.label,
@@ -981,7 +1133,7 @@ export function makePlaywrightDriver(
         if (!activeHandler) return;
         let handled = false;
         const info: BrowserDialogInfo = {
-          type: dialog.type() as BrowserDialogInfo["type"],
+          type: parseDialogType(dialog.type()),
           message: dialog.message(),
           defaultValue: dialog.defaultValue(),
           accept: async (promptText?: string) => {
@@ -1174,15 +1326,19 @@ export function makePlaywrightDriver(
       }
     };
 
-    const normalizePlaywrightFiles = (input: UploadFileInput) => {
+    const normalizePlaywrightFiles = (input: UploadFileInput): PlaywrightInputFiles => {
       if (typeof input === "string") return input;
       const items = Array.isArray(input) ? input : [input];
-      if (items.every((item) => typeof item === "string")) {
+      if (items.every((item): item is string => typeof item === "string")) {
         return items;
       }
       return items.map((item) =>
         typeof item === "string"
-          ? item
+          ? {
+              name: basename(item),
+              mimeType: "application/octet-stream",
+              buffer: readFileSync(item),
+            }
           : {
               name: item.name,
               mimeType: item.mimeType,
@@ -1194,7 +1350,7 @@ export function makePlaywrightDriver(
     // Playwright's setInputFiles takes an <input type=file> or the <label> of one. Like the Direct
     // CDP engine, spana also takes a wrapper holding a file input, or anything that opens a file
     // chooser when clicked (a button over a hidden input).
-    const setFilesOn = async (target: Locator, pwFiles: never) => {
+    const setFilesOn = async (target: Locator, pwFiles: PlaywrightInputFiles) => {
       try {
         await target.setInputFiles(pwFiles);
         return;
@@ -1214,7 +1370,7 @@ export function makePlaywrightDriver(
     };
 
     const setInputFiles = async (selector: Selector, path: UploadFileInput) => {
-      const pwFiles = normalizePlaywrightFiles(path) as never;
+      const pwFiles = normalizePlaywrightFiles(path);
       if (typeof selector === "string") {
         try {
           await setFilesOn(page.getByLabel(selector, { exact: true }), pwFiles);
@@ -1521,17 +1677,10 @@ export function makePlaywrightDriver(
     const queryCrossOriginPlaywrightFrames = async (
       selector: Selector,
     ): Promise<DomElementMatch[]> => {
-      if (
-        typeof selector !== "object" ||
-        selector === null ||
-        !("frame" in selector) ||
-        !selector.frame
-      ) {
-        return [];
-      }
-      const { frame: frameSel, ...innerRest } = selector as unknown as Record<string, unknown>;
-      const innerSel = innerRest as Selector;
-      const frameCss = selectorToFrameCss(frameSel as Selector);
+      const split = splitFrameSelector(selector);
+      if (!split) return [];
+      const { frame: frameSel, inner: innerSel } = split;
+      const frameCss = selectorToFrameCss(frameSel);
       const iframeHandle = await page
         .locator(frameCss)
         .first()
@@ -1543,16 +1692,31 @@ export function makePlaywrightDriver(
         iframeHandle.boundingBox().catch(() => null),
       ]);
       if (!contentFrame) return [];
-      const matches = await contentFrame.evaluate(buildDomQueryScript(innerSel)).catch(() => []);
-      if (!Array.isArray(matches) || matches.length === 0) return [];
+      const rawMatches: unknown = await contentFrame
+        .evaluate(buildDomQueryScript(innerSel))
+        .catch(() => []);
+      const matches = parseDomElementMatches(rawMatches);
+      if (matches.length === 0) return [];
       const ox = frameBox?.x ?? 0;
       const oy = frameBox?.y ?? 0;
-      return (matches as DomElementMatch[]).map((m) =>
+      return matches.map((m) =>
         Object.assign({}, m, {
           inIframe: true,
           rect: Object.assign({}, m.rect, { x: m.rect.x + ox, y: m.rect.y + oy }),
         }),
       );
+    };
+
+    const invokePwDom = async (
+      target: { evaluate: (script: string) => Promise<unknown> },
+      method: InjectedRuntimeMethod,
+      args: unknown[],
+    ): Promise<unknown> => {
+      const callExpr = buildInjectedCallScript(method, ...args);
+      const res = await target.evaluate(callExpr);
+      if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res;
+      await target.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+      return await target.evaluate(callExpr);
     };
 
     const domChannel: DomChannel | undefined =
@@ -1573,11 +1737,11 @@ export function makePlaywrightDriver(
               script: string | ((doc: any, win: any, ...args: any[]) => T),
               ...args: any[]
             ): Promise<T> => {
-              const parentRes = (await page
+              const parentRes: unknown = await page
                 .evaluate(buildDomFrameEvaluateScript(frameSelector, script, args))
-                .catch(() => null)) as { __spanaFrameEvalOk?: boolean; value?: T } | null;
-              if (parentRes?.__spanaFrameEvalOk) {
-                return parentRes.value as T;
+                .catch(() => null);
+              if (isRecord(parentRes) && parentRes["__spanaFrameEvalOk"] === true) {
+                return parentRes["value"] as T;
               }
               const iframeHandle = await page
                 .locator(selectorToFrameCss(frameSelector))
@@ -1596,33 +1760,11 @@ export function makePlaywrightDriver(
               return (await cf.evaluate(expr)) as T;
             },
             query: async (selector) => {
-              const invokePwDom = async <T>(
-                target: { evaluate: (script: string) => Promise<unknown> },
-                method: InjectedRuntimeMethod,
-                args: unknown[],
-              ): Promise<T> => {
-                const callExpr = buildInjectedCallScript(method, ...args);
-                const res = await target.evaluate(callExpr);
-                if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res as T;
-                await target.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
-                return (await target.evaluate(callExpr)) as T;
-              };
-              const res = await invokePwDom<DomElementMatch[]>(page, "query", [selector]);
-              if (Array.isArray(res) && res.length > 0) return res;
+              const res = parseDomElementMatches(await invokePwDom(page, "query", [selector]));
+              if (res.length > 0) return res;
               return queryCrossOriginPlaywrightFrames(selector);
             },
             waitForSelector: async (selector, opts) => {
-              const invokePwDom = async <T>(
-                target: { evaluate: (script: string) => Promise<unknown> },
-                method: InjectedRuntimeMethod,
-                args: unknown[],
-              ): Promise<T> => {
-                const callExpr = buildInjectedCallScript(method, ...args);
-                const res = await target.evaluate(callExpr);
-                if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res as T;
-                await target.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
-                return (await target.evaluate(callExpr)) as T;
-              };
               if (
                 typeof selector === "object" &&
                 selector !== null &&
@@ -1632,11 +1774,9 @@ export function makePlaywrightDriver(
                 const start = Date.now();
                 const timeoutMs = opts?.timeoutMs ?? 5000;
                 while (Date.now() - start < timeoutMs) {
-                  const res = await invokePwDom<DomElementMatch[]>(page, "query", [selector]);
+                  const res = parseDomElementMatches(await invokePwDom(page, "query", [selector]));
                   const hits =
-                    Array.isArray(res) && res.length > 0
-                      ? res
-                      : await queryCrossOriginPlaywrightFrames(selector);
+                    res.length > 0 ? res : await queryCrossOriginPlaywrightFrames(selector);
                   const filtered = hits.filter((m) => m.visible && (!opts?.forAction || m.enabled));
                   if (filtered.length > 0) return filtered;
                   await new Promise((r) => setTimeout(r, 50));
@@ -1644,11 +1784,9 @@ export function makePlaywrightDriver(
                 return [];
               }
               if (!opts?.failFastWhenIdle) {
-                const res = await invokePwDom<DomElementMatch[]>(page, "waitForSelector", [
-                  selector,
-                  opts ?? {},
-                ]);
-                return Array.isArray(res) ? res : [];
+                return parseDomElementMatches(
+                  await invokePwDom(page, "waitForSelector", [selector, opts ?? {}]),
+                );
               }
               // The page reports DOM quiet; an early empty answer stands only once the network
               // (seen from the host, streams included) has been quiet too, as on Direct CDP (1.22).
@@ -1656,15 +1794,16 @@ export function makePlaywrightDriver(
               const deadline = Date.now() + (opts.timeoutMs ?? 5000);
               const quietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
               for (;;) {
-                const res = await invokePwDom<DomElementMatch[]>(page, "waitForSelector", [
-                  selector,
-                  {
-                    ...opts,
-                    timeoutMs: Math.max(10, deadline - Date.now()),
-                    hostTracksNetwork: true,
-                  },
-                ]);
-                const hits = Array.isArray(res) ? res : [];
+                const hits = parseDomElementMatches(
+                  await invokePwDom(page, "waitForSelector", [
+                    selector,
+                    {
+                      ...opts,
+                      timeoutMs: Math.max(10, deadline - Date.now()),
+                      hostTracksNetwork: true,
+                    },
+                  ]),
+                );
                 if (hits.length > 0 || Date.now() >= deadline) return hits;
                 const busyMs = tracker.busyForMs(quietMs, opts.idleStreams);
                 if (busyMs <= 0) return hits;
@@ -1700,17 +1839,10 @@ export function makePlaywrightDriver(
               }
             },
             waitForMatch: async (selector, opts) => {
-              if (
-                typeof selector === "object" &&
-                selector !== null &&
-                "frame" in selector &&
-                selector.frame
-              ) {
-                const { frame: frameSel, ...innerRest } = selector as unknown as Record<
-                  string,
-                  unknown
-                >;
-                const frameCss = selectorToFrameCss(frameSel as Selector);
+              const split = splitFrameSelector(selector);
+              if (split) {
+                const { frame: frameSel, inner: innerSel } = split;
+                const frameCss = selectorToFrameCss(frameSel);
                 const timeoutMs = opts?.timeoutMs ?? 5000;
                 const deadline = Date.now() + timeoutMs;
                 let cf: import("playwright-core").Frame | null = null;
@@ -1730,28 +1862,26 @@ export function makePlaywrightDriver(
                   );
                 }
                 const remaining = Math.max(50, deadline - Date.now());
-                const frameRes = await cf
+                const frameRes: unknown = await cf
                   .evaluate(
-                    buildDomWaitForMatchScript(innerRest as Selector, {
+                    buildDomWaitForMatchScript(innerSel, {
                       ...opts,
                       timeoutMs: remaining,
                     }),
                   )
                   .catch(() => null);
-                if (frameRes && typeof frameRes === "object") {
-                  return frameRes as DomWaitForMatchResult;
+                if (isDomWaitForMatchResult(frameRes)) {
+                  return frameRes;
                 }
                 return { matched: false };
               }
               const callExpr = buildInjectedCallScript("waitForMatch", selector, opts ?? {});
-              let res = await page.evaluate(callExpr);
+              let res: unknown = await page.evaluate(callExpr);
               if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
                 await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
                 res = await page.evaluate(callExpr);
               }
-              return res && typeof res === "object"
-                ? (res as DomWaitForMatchResult)
-                : { matched: false };
+              return isDomWaitForMatchResult(res) ? res : { matched: false };
             },
             fillDom: async (selector, value, opts) => {
               const callExpr = buildInjectedCallScript("fill", selector, value, opts ?? {});
@@ -1761,18 +1891,10 @@ export function makePlaywrightDriver(
                 res = await page.evaluate(callExpr);
               }
               if (res) return true;
-              if (
-                typeof selector === "object" &&
-                selector !== null &&
-                "frame" in selector &&
-                selector.frame
-              ) {
-                const { frame: frameSel, ...innerRest } = selector as unknown as Record<
-                  string,
-                  unknown
-                >;
+              const split = splitFrameSelector(selector);
+              if (split) {
                 const iframeHandle = await page
-                  .locator(selectorToFrameCss(frameSel as Selector))
+                  .locator(selectorToFrameCss(split.frame))
                   .first()
                   .elementHandle()
                   .catch(() => null);
@@ -1782,7 +1904,7 @@ export function makePlaywrightDriver(
                 if (cf) {
                   return Boolean(
                     await cf
-                      .evaluate(buildDomFillScript(innerRest as Selector, value, opts))
+                      .evaluate(buildDomFillScript(split.inner, value, opts))
                       .catch(() => false),
                   );
                 }
@@ -1791,12 +1913,12 @@ export function makePlaywrightDriver(
             },
             scrollIntoView: async (selector) => {
               const callExpr = buildInjectedCallScript("scrollIntoView", selector);
-              let res = await page.evaluate(callExpr);
+              let res: unknown = await page.evaluate(callExpr);
               if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
                 await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
                 res = await page.evaluate(callExpr);
               }
-              return res && typeof res === "object" ? (res as DomElementMatch) : null;
+              return isDomElementMatch(res) ? res : null;
             },
             tapDom: async (selector) => {
               const callExpr = buildInjectedCallScript("tap", selector);
@@ -1806,18 +1928,10 @@ export function makePlaywrightDriver(
                 res = await page.evaluate(callExpr);
               }
               if (res) return true;
-              if (
-                typeof selector === "object" &&
-                selector !== null &&
-                "frame" in selector &&
-                selector.frame
-              ) {
-                const { frame: frameSel, ...innerRest } = selector as unknown as Record<
-                  string,
-                  unknown
-                >;
+              const split = splitFrameSelector(selector);
+              if (split) {
                 const iframeHandle = await page
-                  .locator(selectorToFrameCss(frameSel as Selector))
+                  .locator(selectorToFrameCss(split.frame))
                   .first()
                   .elementHandle()
                   .catch(() => null);
@@ -1826,7 +1940,7 @@ export function makePlaywrightDriver(
                   : null;
                 if (cf) {
                   return Boolean(
-                    await cf.evaluate(buildDomTapScript(innerRest as Selector)).catch(() => false),
+                    await cf.evaluate(buildDomTapScript(split.inner)).catch(() => false),
                   );
                 }
               }
@@ -2415,27 +2529,42 @@ export function makePlaywrightDriver(
             params?: Record<string, unknown>,
           ): Promise<T> => {
             const session = await ensureCdpSession();
-            return (await session.send(method as never, params as never)) as T;
+            const sendFn: unknown = Reflect.get(session, "send");
+            if (typeof sendFn !== "function") {
+              throw new Error("CDP session does not support send()");
+            }
+            const sendResult: unknown = await Reflect.apply(
+              sendFn,
+              session,
+              params !== undefined ? [method, params] : [method],
+            );
+            return sendResult as T;
           },
           on: (event: string, listener: (params: Record<string, unknown>) => void) => {
             let unsubscribed = false;
             let attachedSession: CDPSession | undefined;
             const wrapped = (params: unknown) => {
-              if (!unsubscribed) listener((params ?? {}) as Record<string, unknown>);
+              if (!unsubscribed) listener(isRecord(params) ? params : {});
             };
             void ensureCdpSession()
               .then((session) => {
                 if (unsubscribed) return;
                 attachedSession = session;
-                session.on(event as never, wrapped as never);
+                const onFn: unknown = Reflect.get(session, "on");
+                if (typeof onFn === "function") {
+                  Reflect.apply(onFn, session, [event, wrapped]);
+                }
               })
               .catch((err) => {
                 console.debug("[spana] Failed to attach CDP event listener:", err);
               });
             return () => {
               unsubscribed = true;
-              if (attachedSession && typeof attachedSession.off === "function") {
-                attachedSession.off(event as never, wrapped as never);
+              const offFn: unknown = attachedSession
+                ? Reflect.get(attachedSession, "off")
+                : undefined;
+              if (attachedSession && typeof offFn === "function") {
+                Reflect.apply(offFn, attachedSession, [event, wrapped]);
               }
             };
           },

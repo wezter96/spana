@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { asOptNumber, isRecord } from "../core/type-guards.js";
 import http from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
@@ -24,7 +25,9 @@ beforeAll(async () => {
     res.end("<!doctype html><title>workers</title><p>ok</p>");
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+  base = `http://127.0.0.1:${addr.port}`;
   root = mkdtempSync(join(tmpdir(), "spana-workers-"));
 });
 
@@ -71,23 +74,35 @@ export default {
   ${config}
 };\n`,
   );
-  const read = <T>(file: string) =>
+  const readLines = (file: string): unknown[] =>
     readFileSync(file, "utf8")
       .split("\n")
       .filter(Boolean)
-      .map((l) => JSON.parse(l) as T);
+      .map((l): unknown => JSON.parse(l));
   return {
     dir,
     /** Most flows that ran at the same moment. */
     maxConcurrent: () => {
-      const spans = read<Span>(log);
+      const spans: Span[] = [];
+      for (const item of readLines(log)) {
+        if (!isRecord(item)) continue;
+        const start = asOptNumber(item["start"]);
+        const end = asOptNumber(item["end"]);
+        if (start !== undefined && end !== undefined) spans.push({ start, end });
+      }
       return Math.max(
         ...spans.map((s) => spans.filter((o) => o.start <= s.start && s.start < o.end).length),
       );
     },
-    workerCounts: () => [
-      ...new Set(read<{ workerCount: number }>(hookLog).map((h) => h.workerCount)),
-    ],
+    workerCounts: () => {
+      const counts: number[] = [];
+      for (const item of readLines(hookLog)) {
+        if (!isRecord(item)) continue;
+        const wc = asOptNumber(item["workerCount"]);
+        if (wc !== undefined) counts.push(wc);
+      }
+      return [...new Set(counts)];
+    },
   };
 }
 

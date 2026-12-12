@@ -61,7 +61,8 @@ function startServer() {
       res.end(PAGES[path] ?? "<html><body>Not found</body></html>");
     });
     server.listen(0, "127.0.0.1", () => {
-      const addr = server.address() as { port: number };
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP AddressInfo");
       resolveServer({
         url: `http://127.0.0.1:${addr.port}`,
         close: () => new Promise((resolveClose) => server.close(() => resolveClose())),

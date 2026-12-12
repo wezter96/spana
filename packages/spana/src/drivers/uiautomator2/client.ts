@@ -1,4 +1,5 @@
 import { splitGraphemes } from "../../core/graphemes.js";
+import { asOptString, isRecord } from "../../core/type-guards.js";
 import { formatError } from "../../errors.js";
 
 /**
@@ -13,11 +14,6 @@ import { formatError } from "../../errors.js";
  * extension only accepts direction + percent.
  */
 
-interface Ua2Response {
-  sessionId?: string;
-  value: unknown;
-}
-
 export class UiAutomator2Client {
   private baseUrl: string;
   private sessionId: string | null = null;
@@ -30,7 +26,7 @@ export class UiAutomator2Client {
   // HTTP helpers
   // ---------------------------------------------------------------------------
 
-  private async request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request(method: string, path: string, body?: unknown): Promise<unknown> {
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
       method,
@@ -43,27 +39,28 @@ export class UiAutomator2Client {
     const res = await fetch(url, init);
     const text = await res.text();
 
-    let parsed: Ua2Response;
+    let parsedRaw: unknown;
     try {
-      parsed = JSON.parse(text) as Ua2Response;
+      parsedRaw = JSON.parse(text);
     } catch {
       throw new Error(`UiAutomator2: failed to parse response: ${text}`);
     }
+    const parsed = isRecord(parsedRaw) ? parsedRaw : {};
+    const value = parsed["value"];
 
     if (!res.ok) {
-      const val = parsed.value as Record<string, unknown> | undefined;
-      const rawMsg = val?.message ?? val?.error;
+      const val = isRecord(value) ? value : undefined;
+      const rawMsg = val?.["message"] ?? val?.["error"];
       const msg = typeof rawMsg === "string" ? rawMsg : text;
       throw new Error(`UiAutomator2 ${method} ${path} → ${res.status}: ${msg}`);
     }
 
     // Surface WDA-style error values embedded in a 200 response
-    if (parsed.value !== null && typeof parsed.value === "object" && "error" in parsed.value) {
-      const val = parsed.value as Record<string, unknown>;
-      throw new Error(`UiAutomator2 error: ${formatError(val.message ?? val.error)}`);
+    if (isRecord(value) && "error" in value) {
+      throw new Error(`UiAutomator2 error: ${formatError(value["message"] ?? value["error"])}`);
     }
 
-    return parsed.value as T;
+    return value;
   }
 
   private sessionPath(path: string): string {
@@ -95,25 +92,22 @@ export class UiAutomator2Client {
     });
 
     const text = await res.text();
-    let parsed: Record<string, unknown>;
+    let parsedRaw: unknown;
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
+      parsedRaw = JSON.parse(text);
     } catch {
       throw new Error(`UiAutomator2: failed to parse session response: ${text}`);
     }
+    const parsed = isRecord(parsedRaw) ? parsedRaw : {};
+    const valRecord = isRecord(parsed["value"]) ? parsed["value"] : undefined;
 
     if (!res.ok) {
-      const val = parsed["value"] as Record<string, unknown> | undefined;
       throw new Error(
-        `UiAutomator2: failed to create session: ${typeof val?.message === "string" ? val.message : text}`,
+        `UiAutomator2: failed to create session: ${typeof valRecord?.["message"] === "string" ? valRecord["message"] : text}`,
       );
     }
 
-    let sessionId =
-      (parsed["sessionId"] as string | undefined) ??
-      ((parsed["value"] as Record<string, unknown> | undefined)?.["sessionId"] as
-        | string
-        | undefined);
+    const sessionId = asOptString(parsed["sessionId"]) ?? asOptString(valRecord?.["sessionId"]);
 
     if (!sessionId) {
       throw new Error("UiAutomator2: no sessionId in session response");
@@ -135,33 +129,33 @@ export class UiAutomator2Client {
   // ---------------------------------------------------------------------------
 
   async getSource(): Promise<string> {
-    const value = await this.request<string>("GET", this.sessionPath("/source"));
-    return value;
+    const value = await this.request("GET", this.sessionPath("/source"));
+    return typeof value === "string" ? value : "";
   }
 
   async getScreenshot(): Promise<string> {
-    const value = await this.request<string>("GET", this.sessionPath("/screenshot"));
-    return value;
+    const value = await this.request("GET", this.sessionPath("/screenshot"));
+    return typeof value === "string" ? value : "";
   }
 
   async getWindowSize(): Promise<{ width: number; height: number }> {
+    const parseSize = (v: unknown): { width: number; height: number } | null =>
+      isRecord(v) && typeof v["width"] === "number" && typeof v["height"] === "number"
+        ? { width: v["width"], height: v["height"] }
+        : null;
     try {
-      return await this.request<{ width: number; height: number }>(
-        "GET",
-        this.sessionPath("/window/current/size"),
-      );
+      const parsed = parseSize(await this.request("GET", this.sessionPath("/window/current/size")));
+      if (parsed) return parsed;
     } catch {
-      // Fallback: try legacy endpoint
-      try {
-        return await this.request<{ width: number; height: number }>(
-          "GET",
-          this.sessionPath("/window/size"),
-        );
-      } catch {
-        // Default screen size if neither endpoint is available
-        return { width: 1080, height: 1920 };
-      }
+      // Fall through to legacy endpoint
     }
+    try {
+      const parsed = parseSize(await this.request("GET", this.sessionPath("/window/size")));
+      if (parsed) return parsed;
+    } catch {
+      // Default screen size if neither endpoint is available
+    }
+    return { width: 1080, height: 1920 };
   }
 
   async setOrientation(orientation: "PORTRAIT" | "LANDSCAPE"): Promise<void> {
@@ -441,11 +435,13 @@ export class UiAutomator2Client {
   // ---------------------------------------------------------------------------
 
   async getContexts(): Promise<string[]> {
-    return this.request<string[]>("GET", this.sessionPath("/contexts"));
+    const value = await this.request("GET", this.sessionPath("/contexts"));
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
   }
 
   async getCurrentContext(): Promise<string> {
-    return this.request<string>("GET", this.sessionPath("/context"));
+    const value = await this.request("GET", this.sessionPath("/context"));
+    return typeof value === "string" ? value : "";
   }
 
   async setContext(contextId: string): Promise<void> {

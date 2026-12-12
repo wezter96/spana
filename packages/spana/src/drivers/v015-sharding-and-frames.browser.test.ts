@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { CdpDomChannel } from "../channels/cdp-client.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,15 +101,12 @@ describe("v0.15 portable CI timings, cached inFrame isolated worlds & configurab
     );
 
     try {
-      const cdpChannel = driver.domChannel as unknown as {
-        sendCommand: (...args: any[]) => Promise<any>;
-      };
-      let createWorldCalls = 0;
-      const origSend = cdpChannel.sendCommand.bind(cdpChannel);
-      cdpChannel.sendCommand = (method: string, ...rest: any[]) => {
-        if (method === "Page.createIsolatedWorld") createWorldCalls += 1;
-        return origSend(method, ...rest);
-      };
+      if (!(driver.domChannel instanceof CdpDomChannel)) {
+        throw new Error("Expected CdpDomChannel");
+      }
+      const sendSpy = spyOn(driver.domChannel, "sendCommand");
+      const createWorldCalls = () =>
+        sendSpy.mock.calls.filter(([method]) => method === "Page.createIsolatedWorld").length;
 
       const coord = createCoordinator(driver, {
         parse: parseWebHierarchy,
@@ -132,14 +130,15 @@ describe("v0.15 portable CI timings, cached inFrame isolated worlds & configurab
       );
 
       // All 5 iframe actions reused ONE cached isolated world!
-      expect(createWorldCalls).toBe(1);
+      expect(createWorldCalls()).toBe(1);
 
       // Navigate inside the iframe -> world cache must invalidate and seamlessly recover
       await Effect.runPromise(coord.tap(inFrame("Preview Canvas", { testID: "nav-b" })));
       await Effect.runPromise(
         coord.assertText(inFrame("Preview Canvas", { testID: "frame-heading" }), "Frame B"),
       );
-      expect(createWorldCalls).toBeGreaterThanOrEqual(2);
+      expect(createWorldCalls()).toBeGreaterThanOrEqual(2);
+      sendSpy.mockRestore();
     } finally {
       await Effect.runPromise(driver.killApp(""));
     }

@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { UiAutomator2Client } from "./client.js";
 
 interface QueuedResponse {
@@ -40,7 +39,9 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  port = (server.address() as AddressInfo).port;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+  port = addr.port;
 });
 
 afterAll(async () => {
@@ -57,7 +58,7 @@ async function captureError(action: () => Promise<unknown>): Promise<Error> {
     await action();
     throw new Error("Expected action to fail");
   } catch (error) {
-    return error as Error;
+    return error instanceof Error ? error : new Error(String(error));
   }
 }
 

@@ -134,7 +134,14 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         // --- Flow 1: addInitScript overrides canvas getContext + verify all Wave-2 features ---
         await Effect.runPromise(driver.beginFlow!("wave2-flow-1"));
         await app.addInitScript(() => {
-          (globalThis as any).HTMLCanvasElement.prototype.getContext = () => null;
+          const ctor: unknown = Reflect.get(globalThis, "HTMLCanvasElement");
+          if (
+            typeof ctor === "function" &&
+            typeof ctor.prototype === "object" &&
+            ctor.prototype !== null
+          ) {
+            Reflect.set(ctor.prototype, "getContext", () => null);
+          }
         });
         await app.openLink("/");
 

@@ -1,3 +1,4 @@
+import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Element } from "../schemas/element.js";
 
 /**
@@ -62,7 +63,56 @@ function rawNodeToElement(node: RawWebNode): Element {
  * @throws SyntaxError if the string is not valid JSON
  * @throws Error if the JSON does not have a `bounds` field at the root
  */
+function toStringRecord(value: unknown): Record<string, string> | undefined {
+  if (!isRecord(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+function toRawWebNode(value: unknown): RawWebNode {
+  if (!isRecord(value) || !isRecord(value["bounds"])) {
+    throw new Error("Invalid web hierarchy node: missing bounds");
+  }
+  const b = value["bounds"];
+  const x = asOptNumber(b["x"]);
+  const y = asOptNumber(b["y"]);
+  const width = asOptNumber(b["width"]);
+  const height = asOptNumber(b["height"]);
+  if (x === undefined || y === undefined || width === undefined || height === undefined) {
+    throw new Error("Invalid web hierarchy node: bounds must have numeric x, y, width, height");
+  }
+  const id = asOptString(value["id"]);
+  const text = asOptString(value["text"]);
+  const val = asOptString(value["value"]);
+  const accessibilityLabel = asOptString(value["accessibilityLabel"]);
+  const role = asOptString(value["role"]);
+  const tag = asOptString(value["tag"]);
+  const enabled = asOptBoolean(value["enabled"]);
+  const visible = asOptBoolean(value["visible"]);
+  const clickable = asOptBoolean(value["clickable"]);
+  const attributes = toStringRecord(value["attributes"]);
+  const rawChildren = Array.isArray(value["children"]) ? value["children"] : undefined;
+  const children = rawChildren ? rawChildren.map(toRawWebNode) : undefined;
+  return {
+    ...(id !== undefined ? { id } : {}),
+    ...(text !== undefined ? { text } : {}),
+    ...(val !== undefined ? { value: val } : {}),
+    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
+    ...(role !== undefined ? { role } : {}),
+    ...(tag !== undefined ? { tag } : {}),
+    bounds: { x, y, width, height },
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(visible !== undefined ? { visible } : {}),
+    ...(clickable !== undefined ? { clickable } : {}),
+    ...(attributes !== undefined ? { attributes } : {}),
+    ...(children !== undefined ? { children } : {}),
+  };
+}
+
 export function parseWebHierarchy(json: string): Element {
-  const raw = JSON.parse(json) as RawWebNode;
-  return rawNodeToElement(raw);
+  const parsed: unknown = JSON.parse(json);
+  return rawNodeToElement(toRawWebNode(parsed));
 }
