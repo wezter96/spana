@@ -56,9 +56,11 @@ export interface EffectFlowContext<T extends string = string, R extends string =
   app: Effectified<PromiseApp<T, R>>;
 }
 
-export type EffectFlowFn<T extends string = string, R extends string = string> = (
-  ctx: EffectFlowContext<T, R>,
-) => Effect.Effect<unknown, unknown>;
+export type EffectFlowFn<
+  T extends string = string,
+  R extends string = string,
+  E = never,
+> = (ctx: EffectFlowContext<T, R>) => Effect.Effect<unknown, E>;
 
 /**
  * Define a flow whose body is an Effect program.
@@ -67,19 +69,19 @@ export type EffectFlowFn<T extends string = string, R extends string = string> =
  * so `Effect.gen`, `Effect.all`, `Effect.timeout` and friends compose directly
  * with the flow API. The rest of the context, including `expect`, is unchanged.
  */
-export function effectFlow<T extends string = string, R extends string = string>(
+export function effectFlow<T extends string = string, R extends string = string, E = never>(
   name: string,
-  fn: EffectFlowFn<T, R>,
+  fn: EffectFlowFn<T, R, E>,
 ): FlowDefinition<T, R>;
-export function effectFlow<T extends string = string, R extends string = string>(
+export function effectFlow<T extends string = string, R extends string = string, E = never>(
   name: string,
   config: FlowConfig<R>,
-  fn: EffectFlowFn<T, R>,
+  fn: EffectFlowFn<T, R, E>,
 ): FlowDefinition<T, R>;
-export function effectFlow<T extends string = string, R extends string = string>(
+export function effectFlow<T extends string = string, R extends string = string, E = never>(
   name: string,
-  configOrFn: FlowConfig<R> | EffectFlowFn<T, R>,
-  maybeFn?: EffectFlowFn<T, R>,
+  configOrFn: FlowConfig<R> | EffectFlowFn<T, R, E>,
+  maybeFn?: EffectFlowFn<T, R, E>,
 ): FlowDefinition<T, R> {
   const config = typeof configOrFn === "function" ? {} : configOrFn;
   const body = typeof configOrFn === "function" ? configOrFn : maybeFn!;

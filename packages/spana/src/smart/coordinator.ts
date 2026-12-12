@@ -1,5 +1,5 @@
 import { addStepTiming, timedPhase } from "../core/step-timing.js";
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Predicate, Result } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
 import type { ExtendedSelector, Platform, Selector, TapMode } from "../schemas/selector.js";
@@ -260,7 +260,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           yield* Effect.tryPromise({
             try: () => driver.domChannel!.waitForIdle!({ timeout: 150, quietPeriodMs: 30 }),
             catch: () => undefined,
-          }).pipe(Effect.catch(() => Effect.void));
+          }).pipe(Effect.ignore);
         } else {
           yield* Effect.sleep(Duration.millis(100));
         }
@@ -287,8 +287,9 @@ export function createCoordinator<T extends string = string, R extends string = 
               ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
               : null,
         }).pipe(
-          Effect.catch((err) =>
-            err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+          Effect.catchIf(
+            (err): err is null => !(err instanceof DriverError),
+            () => Effect.succeed(null),
           ),
         );
         if (matches) {
@@ -306,13 +307,13 @@ export function createCoordinator<T extends string = string, R extends string = 
         ),
       );
 
-      if (result._tag === "Success") {
+      if (Result.isSuccess(result)) {
         return true;
       }
 
       if (
-        result.failure._tag === "ElementNotFoundError" ||
-        result.failure._tag === "WaitTimeoutError"
+        Predicate.isTagged(result.failure, "ElementNotFoundError") ||
+        Predicate.isTagged(result.failure, "WaitTimeoutError")
       ) {
         return false;
       }
@@ -342,8 +343,9 @@ export function createCoordinator<T extends string = string, R extends string = 
               ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
               : null,
         }).pipe(
-          Effect.catch((err) =>
-            err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+          Effect.catchIf(
+            (err): err is null => !(err instanceof DriverError),
+            () => Effect.succeed(null),
           ),
         );
         if (matches) {
@@ -444,8 +446,9 @@ export function createCoordinator<T extends string = string, R extends string = 
               return null;
             },
           }).pipe(
-            Effect.catch((err) =>
-              err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+            Effect.catchIf(
+              (err): err is null => !(err instanceof DriverError),
+              () => Effect.succeed(null),
             ),
           );
 
@@ -517,8 +520,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                 ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                 : null,
           }).pipe(
-            Effect.catch((err) =>
-              err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+            Effect.catchIf(
+              (err): err is null => !(err instanceof DriverError),
+              () => Effect.succeed(null),
             ),
           );
           if (domMatches && domMatches.length > 0) {
@@ -880,8 +884,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                   ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                   : null,
             }).pipe(
-              Effect.catch((err) =>
-                err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+              Effect.catchIf(
+                (err): err is null => !(err instanceof DriverError),
+                () => Effect.succeed(null),
               ),
             );
             if (matches) {
@@ -926,10 +931,10 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => driver.domChannel!.query(effectiveSelector as Selector),
                 catch: () => null,
-              }).pipe(Effect.catch(() => Effect.succeed(null)));
+              }).pipe(Effect.orElseSucceed(() => null));
               if (matches && matches.length > 0) {
                 const target = matches[matches.length - 1]!;
-                return target.enabled !== false;
+                return target.enabled;
               }
               if (Date.now() - start >= timeout) {
                 return yield* new ElementNotFoundError({
@@ -972,7 +977,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domChannel.query(effectiveSelector as Selector),
                 catch: () => null,
-              }).pipe(Effect.catch(() => Effect.succeed(null)));
+              }).pipe(Effect.orElseSucceed(() => null));
               if (matches && matches.length > 0) {
                 const visibleMatches = matches.filter((m) => m.visible);
                 const target =
@@ -1129,8 +1134,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
-                Effect.catch((err) =>
-                  err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+                Effect.catchIf(
+                  (err): err is null => !(err instanceof DriverError),
+                  () => Effect.succeed(null),
                 ),
               );
               if (reactive) {
@@ -1158,8 +1164,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
-                Effect.catch((err) =>
-                  err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+                Effect.catchIf(
+                  (err): err is null => !(err instanceof DriverError),
+                  () => Effect.succeed(null),
                 ),
               );
               if (matches) {
@@ -1208,7 +1215,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           viewportRead = true;
           const vp = yield* driver
             .evaluate<[number, number]>("[window.innerWidth, window.innerHeight]")
-            .pipe(Effect.catch(() => Effect.succeed(undefined)));
+            .pipe(Effect.orElseSucceed(() => undefined));
           if (Array.isArray(vp) && vp[0]! > 0 && vp[1]! > 0) [vpW, vpH] = vp;
         });
         return Effect.flatMap(readViewport, () =>
@@ -1325,11 +1332,11 @@ export function createCoordinator<T extends string = string, R extends string = 
               const matches = yield* Effect.tryPromise({
                 try: () => domChannel.query(effectiveSelector as Selector),
                 catch: () => null,
-              }).pipe(Effect.catch(() => Effect.succeed(null)));
+              }).pipe(Effect.orElseSucceed(() => null));
               if (matches && matches.length > 0) {
                 const target =
                   opts?.includeHidden === false
-                    ? matches.filter((m) => m.visible).at(-1)
+                    ? matches.findLast((m) => m.visible)
                     : matches[matches.length - 1];
                 if (target) {
                   return target.attributes?.[name] ?? null;
@@ -1438,11 +1445,13 @@ export function createCoordinator<T extends string = string, R extends string = 
             // A full-page shot starts at the document origin, element rects at the viewport's.
             const scroll =
               options.fullPage && driver.takeFullPageScreenshot && driver.domChannel?.isConnected()
-                ? yield* Effect.tryPromise(() =>
-                    driver.domChannel!.evaluate<{ x: number; y: number }>(
-                      "({ x: window.scrollX, y: window.scrollY })",
-                    ),
-                  ).pipe(Effect.catch(() => Effect.succeed({ x: 0, y: 0 })))
+                ? yield* Effect.tryPromise({
+                    try: () =>
+                      driver.domChannel!.evaluate<{ x: number; y: number }>(
+                        "({ x: window.scrollX, y: window.scrollY })",
+                      ),
+                    catch: () => null,
+                  }).pipe(Effect.orElseSucceed(() => ({ x: 0, y: 0 })))
                 : { x: 0, y: 0 };
             // Every match of each mask selector is covered (Playwright's `mask: [locator]`).
             for (const maskSel of options.maskSelectors) {
@@ -1866,7 +1875,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                     timeoutMs: remaining,
                   }),
                 catch: () => null,
-              }).pipe(Effect.catch(() => Effect.succeed(null)));
+              }).pipe(Effect.orElseSucceed(() => null));
 
               if (reactive) {
                 if (reactive.matched) return;
@@ -1883,7 +1892,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               .evaluate<string>(
                 "typeof document !== 'undefined' ? String(document.title || '') : ''",
               )
-              .pipe(Effect.catch(() => Effect.succeed("")));
+              .pipe(Effect.orElseSucceed(() => ""));
             lastTitle = title;
             if (negate ? !matchesTitle(title) : matchesTitle(title)) return;
             if (Date.now() >= deadline) break;
@@ -1941,8 +1950,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
-                Effect.catch((err) =>
-                  err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+                Effect.catchIf(
+                  (err): err is null => !(err instanceof DriverError),
+                  () => Effect.succeed(null),
                 ),
               );
 
@@ -1970,8 +1980,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
-                Effect.catch((err) =>
-                  err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+                Effect.catchIf(
+                  (err): err is null => !(err instanceof DriverError),
+                  () => Effect.succeed(null),
                 ),
               );
               if (matches) {
@@ -2065,12 +2076,12 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           const readCurrentUrl = () =>
             driver.getUrl
-              ? driver.getUrl().pipe(Effect.catch(() => Effect.succeed("")))
+              ? driver.getUrl().pipe(Effect.orElseSucceed(() => ""))
               : driver
                   .evaluate<string>(
                     "typeof window !== 'undefined' && window.location ? window.location.href : ''",
                   )
-                  .pipe(Effect.catch(() => Effect.succeed("")));
+                  .pipe(Effect.orElseSucceed(() => ""));
 
           // Fast path: non-negated waitForURL can resolve in 0 CDP RTTs if a committed navigation URL already matches.
           if (!negate && checkRecentNavUrls()) {
@@ -2105,7 +2116,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                     timeoutMs: Math.min(remaining, 300),
                   }),
                 catch: () => null,
-              }).pipe(Effect.catch(() => Effect.succeed(null)));
+              }).pipe(Effect.orElseSucceed(() => null));
 
               if (reactive?.matched) return;
               if (reactive?.actual) lastUrl = reactive.actual;
@@ -2340,7 +2351,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             yield* Effect.tryPromise({
               try: () => driver.domChannel!.checkTapGuard!(),
               catch: () => false,
-            }).pipe(Effect.catch(() => Effect.succeed(false)));
+            }).pipe(Effect.orElseSucceed(() => false));
           }
           return false;
         }
@@ -2381,7 +2392,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             Effect.tryPromise({
               try: () => driver.domChannel!.checkTapGuard!(),
               catch: () => false,
-            }).pipe(Effect.catch(() => Effect.succeed(false))),
+            }).pipe(Effect.orElseSucceed(() => false)),
           );
           if (missed) {
             if (Date.now() < deadline && attempts < 20) {
@@ -2469,7 +2480,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const armed = yield* Effect.tryPromise({
             try: () => driver.domChannel!.evaluate<boolean>(armScript),
             catch: () => false,
-          }).pipe(Effect.catch(() => Effect.succeed(false)));
+          }).pipe(Effect.orElseSucceed(() => false));
 
           yield* timedPhase("dispatch", performPointer(x, y, resolved));
 
@@ -2489,7 +2500,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                   ? fastEval.call(driver.domChannel, checkScript)
                   : driver.domChannel!.evaluate<boolean>(checkScript),
               catch: () => false,
-            }).pipe(Effect.catch(() => Effect.succeed(false)));
+            }).pipe(Effect.orElseSucceed(() => false));
 
             if (missed) {
               if (Date.now() < deadline && attempts < 20) {
@@ -2663,7 +2674,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               catch: (e) => new DriverError({ message: `DOM fill failed: ${e}` }),
             }),
           );
-          if (fillAttempt._tag === "Success" && fillAttempt.success) {
+          if (Result.isSuccess(fillAttempt) && fillAttempt.success) {
             yield* afterMutation();
             return;
           }
@@ -2677,7 +2688,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 buildDomSelectEditableContentsScript(selector as Selector),
               ),
             catch: () => null,
-          }).pipe(Effect.catch(() => Effect.succeed(null)));
+          }).pipe(Effect.orElseSucceed(() => null));
           if (editable === "selected") {
             if (text.length > 0) yield* driver.inputText(text);
             else yield* driver.pressKey("Delete");
@@ -2703,7 +2714,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               cache,
             ),
           );
-          if (fallbackEl._tag === "Success") {
+          if (Result.isSuccess(fallbackEl)) {
             const { x, y } = centerOf(fallbackEl.success);
             yield* driver.tapAtCoordinate(x, y);
             const selectAllKey = process.platform === "darwin" ? "Meta+a" : "Control+a";
@@ -2725,7 +2736,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 obstructedBy?: string;
               }>(buildDomActionabilityDiagScript(selector as Selector)),
             catch: () => null,
-          }).pipe(Effect.catch(() => Effect.succeed(null)));
+          }).pipe(Effect.orElseSucceed(() => null));
 
           if (actionDiag?.found && actionDiag.visible && actionDiag.enabled === false) {
             return yield* new ElementNotFoundError({
@@ -2857,7 +2868,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             const ok = yield* Effect.tryPromise({
               try: () => driver.domChannel!.evaluate<boolean>(script),
               catch: () => false,
-            }).pipe(Effect.catch(() => Effect.succeed(false)));
+            }).pipe(Effect.orElseSucceed(() => false));
             if (ok) {
               yield* afterMutation();
               return;
@@ -2884,7 +2895,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             }
             return false;
           })()`;
-          yield* driver.evaluate<boolean>(script).pipe(Effect.catch(() => Effect.succeed(false)));
+          yield* driver.evaluate<boolean>(script).pipe(Effect.orElseSucceed(() => false));
         }
         yield* afterMutation();
       }),
@@ -2962,7 +2973,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                   ? channel.focusDom(selector as Selector)
                   : channel.evaluate<boolean>(script),
               catch: () => false,
-            }).pipe(Effect.catch(() => Effect.succeed(false)));
+            }).pipe(Effect.orElseSucceed(() => false));
             if (ok) {
               yield* afterMutation();
               return;
@@ -2995,7 +3006,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const script = buildDomFocusScript(selector as Selector);
           const ok = yield* driver
             .evaluate<boolean>(script)
-            .pipe(Effect.catch(() => Effect.succeed(false)));
+            .pipe(Effect.orElseSucceed(() => false));
           if (ok) {
             yield* afterMutation();
             return;
@@ -3051,14 +3062,14 @@ export function createCoordinator<T extends string = string, R extends string = 
 
         const platform = (yield* driver.getDeviceInfo()).platform;
         const hideKeyboardResult = yield* Effect.result(driver.hideKeyboard());
-        if (hideKeyboardResult._tag === "Success") {
+        if (Result.isSuccess(hideKeyboardResult)) {
           yield* afterMutation();
           return;
         }
 
         if (platform === "android") {
           const backResult = yield* Effect.result(driver.back());
-          if (backResult._tag === "Success") {
+          if (Result.isSuccess(backResult)) {
             yield* afterMutation();
             return;
           }
@@ -3126,8 +3137,9 @@ export function createCoordinator<T extends string = string, R extends string = 
                     ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
                     : null,
               }).pipe(
-                Effect.catch((err) =>
-                  err instanceof DriverError ? Effect.fail(err) : Effect.succeed(null),
+                Effect.catchIf(
+                  (err): err is null => !(err instanceof DriverError),
+                  () => Effect.succeed(null),
                 ),
               );
               if (matches) {
@@ -3138,7 +3150,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                   const scrolled = yield* Effect.tryPromise({
                     try: () => domChannel.scrollIntoView!(selector as Selector),
                     catch: () => null,
-                  }).pipe(Effect.catch(() => Effect.succeed(null)));
+                  }).pipe(Effect.orElseSucceed(() => null));
                   if (scrolled && scrolled.visible && isRectInViewport(scrolled)) {
                     return true;
                   }
@@ -3191,7 +3203,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           }
 
           const backResult = yield* Effect.result(driver.back());
-          if (backResult._tag === "Failure") {
+          if (Result.isFailure(backResult)) {
             return yield* new DriverError({
               message: `backUntilVisible() failed on back attempt ${backCount + 1}: ${backResult.failure.message}`,
             });

@@ -276,10 +276,9 @@ export function suite<T extends string = string, R extends string = string>(
       if (threw) throw flowError;
     };
 
-    const flowDef: FlowDefinition<T, R> = {
-      ...entry,
+    const flowDef: FlowDefinition<T, R> = Object.assign({}, entry, {
       fn: wrappedFn,
-    };
+    });
     (flowDef as unknown as Record<symbol, SuiteAfterAllController>)[SUITE_AFTER_ALL_CONTROLLER] =
       controller;
     return flowDef;

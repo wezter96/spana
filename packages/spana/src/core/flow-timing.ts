@@ -514,7 +514,7 @@ export class FlowTimer {
     const sites = [...this.sites.values()]
       .toSorted((a, b) => b.ms - a.ms)
       .slice(0, 10)
-      .map((s) => ({ ...s, ms: round(s.ms) }));
+      .map((s) => Object.assign({}, s, { ms: round(s.ms) }));
     return {
       setupMs: round(this.phases.setupMs),
       hooksMs: round(this.phases.hooksMs),

@@ -95,13 +95,11 @@ function writeTextAttachment(
 export function resolveArtifactConfig(
   ...configs: Array<ArtifactConfigInput | undefined>
 ): ResolvedArtifactConfig {
-  return configs.reduce<ResolvedArtifactConfig>(
-    (resolved, config) => ({
-      ...resolved,
-      ...config,
-    }),
-    { ...DEFAULT_ARTIFACT_CONFIG },
-  );
+  const resolved: ResolvedArtifactConfig = { ...DEFAULT_ARTIFACT_CONFIG };
+  for (const config of configs) {
+    if (config) Object.assign(resolved, config);
+  }
+  return resolved;
 }
 
 /** Capture artifacts (screenshot + hierarchy) from the current driver state */

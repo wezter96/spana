@@ -562,15 +562,18 @@ function toImportableCredentials(creds: VirtualCredential[] | undefined): Virtua
       (c): c is VirtualCredential & { privateKey: string } =>
         typeof c.privateKey === "string" && c.privateKey.length > 0,
     )
-    .map((c) => ({
-      credentialId: c.credentialId,
-      isResidentCredential: c.isResidentCredential,
-      privateKey: c.privateKey,
-      signCount: c.signCount,
-      ...(c.rpId !== undefined ? { rpId: c.rpId } : {}),
-      ...(c.userHandle !== undefined ? { userHandle: c.userHandle } : {}),
-      ...(c.userName !== undefined ? { userName: c.userName } : {}),
-    }));
+    .map((c) => {
+      const input: VirtualCredentialInput = {
+        credentialId: c.credentialId,
+        isResidentCredential: c.isResidentCredential,
+        privateKey: c.privateKey,
+        signCount: c.signCount,
+      };
+      if (c.rpId !== undefined) input.rpId = c.rpId;
+      if (c.userHandle !== undefined) input.userHandle = c.userHandle;
+      if (c.userName !== undefined) input.userName = c.userName;
+      return input;
+    });
 }
 
 /**
