@@ -497,18 +497,38 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   function normWs(val) {
     return String(val == null ? "" : val).replace(/[\\s\\u00a0\\u202f]+/g, " ").trim();
   }
-  function matchSpec(actual, spec, exact) {
-    var raw = String(actual || "");
-    var str = normWs(raw);
+  function compileSpec(spec, exact) {
     if (spec && typeof spec === "object" && typeof spec.__spanaRegex === "string") {
       try {
-        var re = new RegExp(spec.__spanaRegex, spec.flags || "");
-        return re.test(raw) || re.test(str);
-      } catch (e) { return false; }
+        return { re: new RegExp(spec.__spanaRegex, spec.flags || ""), exact: Boolean(exact), invalid: false };
+      } catch (e) {
+        return { re: null, exact: Boolean(exact), invalid: true };
+      }
     }
     var needle = normWs(spec);
-    if (exact) return str === needle;
-    return str.toLowerCase().indexOf(needle.toLowerCase()) !== -1;
+    return {
+      re: null,
+      exact: Boolean(exact),
+      needle: needle,
+      lowerNeedle: exact ? needle : needle.toLowerCase(),
+      invalid: false,
+    };
+  }
+  function matchCompiledSpec(actual, compiled) {
+    if (!compiled || compiled.invalid) return false;
+    var raw = String(actual || "");
+    var str = normWs(raw);
+    if (compiled.re) {
+      if (compiled.re.global || compiled.re.sticky) compiled.re.lastIndex = 0;
+      if (compiled.re.test(raw)) return true;
+      if (compiled.re.global || compiled.re.sticky) compiled.re.lastIndex = 0;
+      return compiled.re.test(str);
+    }
+    if (compiled.exact) return str === compiled.needle;
+    return str.toLowerCase().indexOf(compiled.lowerNeedle) !== -1;
+  }
+  function matchSpec(actual, spec, exact) {
+    return matchCompiledSpec(actual, compileSpec(spec, exact));
   }
   function isInsideSectioningContent(el) {
     var cur = el && el.parentElement;
@@ -596,9 +616,14 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   // Name-from-content separates any child that is not laid out as plain inline
   // (Chrome/Playwright parity): flex/grid items are blockified, so sibling
   // <span>s in a flex button still read as separate words.
-  function isSpacedNameChild(child, cTag) {
-    var cwin = (child.ownerDocument && child.ownerDocument.defaultView) || window;
-    var cst = cwin && cwin.getComputedStyle ? cwin.getComputedStyle(child) : null;
+  var _lastTextStyleEl = null;
+  var _lastTextStyle = null;
+  function isSpacedNameChild(child, cTag, knownStyle) {
+    var cst = knownStyle;
+    if (!cst) {
+      var cwin = (child.ownerDocument && child.ownerDocument.defaultView) || window;
+      cst = cwin && cwin.getComputedStyle ? cwin.getComputedStyle(child) : null;
+    }
     if (cst && cst.display) return cst.display !== "inline";
     return Boolean(BLOCK_TAGS[cTag]);
   }
@@ -611,12 +636,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   // Whitespace is collapsed once over the joined name (the spec's flat string), so an inline
   // child's own leading/trailing space survives: Filters<span> (1)</span> -> "Filters (1)" (2.37).
   function visibleTextOf(node, allowHiddenRoot, skipControl) {
-    return normWs(rawVisibleTextOf(node, allowHiddenRoot, skipControl));
+    return normWs(rawVisibleTextOf(node, allowHiddenRoot, skipControl, false));
   }
-  function rawVisibleTextOf(node, allowHiddenRoot, skipControl) {
+  function rawVisibleTextOf(node, allowHiddenRoot, skipControl, needStyle) {
     if (!node) return "";
     if (node.nodeType === 3) return node.nodeValue || "";
     if (node.nodeType !== 1 && node.nodeType !== 11) return "";
+    var ownStyle = null;
     if (node.nodeType === 1) {
       if (skipControl && node === skipControl) return "";
       var t = node.tagName ? node.tagName.toUpperCase() : "";
@@ -638,31 +664,48 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       }
       if (!allowHiddenRoot) {
         if (node.getAttribute && node.getAttribute("aria-hidden") === "true") return "";
-        var win = (node.ownerDocument && node.ownerDocument.defaultView) || window;
-        if (win && win.getComputedStyle) {
-          var st = win.getComputedStyle(node);
-          if (st && (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse")) {
-            return "";
+        var fastVisible = false;
+        if (!needStyle && typeof node.checkVisibility === "function") {
+          try {
+            if (node.checkVisibility({ visibilityProperty: true })) fastVisible = true;
+          } catch (e) {}
+        }
+        if (!fastVisible) {
+          var win = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+          if (win && win.getComputedStyle) {
+            ownStyle = win.getComputedStyle(node);
+            if (ownStyle && (ownStyle.display === "none" || ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse")) {
+              return "";
+            }
           }
         }
       }
     }
     var out = [];
     if (node.shadowRoot) {
-      var stxt = rawVisibleTextOf(node.shadowRoot, false, skipControl);
+      var stxt = rawVisibleTextOf(node.shadowRoot, false, skipControl, false);
       if (stxt) out.push(stxt);
     }
     var kids = node.childNodes || [];
     for (var i = 0; i < kids.length; i++) {
       var child = kids[i];
-      var k = rawVisibleTextOf(child, false, skipControl);
+      var k = rawVisibleTextOf(child, false, skipControl, true);
       if (!k) continue;
       var cTag = child && child.nodeType === 1 && child.tagName ? child.tagName.toUpperCase() : "";
-      if (cTag && isSpacedNameChild(child, cTag)) {
-        out.push(" ", k, " ");
+      if (cTag) {
+        var knownSt = _lastTextStyleEl === child ? _lastTextStyle : null;
+        if (isSpacedNameChild(child, cTag, knownSt)) {
+          out.push(" ", k, " ");
+        } else {
+          out.push(k);
+        }
       } else {
         out.push(k);
       }
+    }
+    if (ownStyle) {
+      _lastTextStyleEl = node;
+      _lastTextStyle = ownStyle;
     }
     return out.join("");
   }
@@ -734,21 +777,35 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   function isHiddenByCheckVisibility(el) {
     if (!el || el.nodeType !== 1) return false;
     if (typeof el.checkVisibility === "function") {
-      var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-      var cs = win && win.getComputedStyle ? win.getComputedStyle(el) : null;
-      if (cs && cs.display === "contents") return false;
       try {
-        return !el.checkVisibility();
+        if (el.checkVisibility()) return false;
       } catch (e) {
         return false;
       }
+      var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var cs = win && win.getComputedStyle ? win.getComputedStyle(el) : null;
+      if (cs && cs.display === "contents") return false;
+      return true;
     }
     var details = el.closest ? el.closest("details,summary") : null;
     return !!(details && details !== el && details.nodeName === "DETAILS" && !details.open);
   }
   function isVisiblyHiddenInAncestorChain(el) {
     if (!el) return true;
-    if (isHiddenByCheckVisibility(el)) return true;
+    // Fast path: native Blink checkVisibility({ visibilityProperty: true }) checks the entire
+    // ancestor box chain (display: none, content-visibility: hidden, closed <details>) AND own
+    // computed visibility (hidden/collapse) in C++ with 0 getComputedStyle() calls.
+    // Note: display: contents has no box so checkVisibility() returns false and falls through.
+    if (el.nodeType === 1 && typeof el.checkVisibility === "function") {
+      try {
+        if (el.checkVisibility({ visibilityProperty: true })) return false;
+      } catch (e) {}
+      var fastWin = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var fastCs = fastWin && fastWin.getComputedStyle ? fastWin.getComputedStyle(el) : null;
+      if (!fastCs || fastCs.display !== "contents") return true;
+    } else if (isHiddenByCheckVisibility(el)) {
+      return true;
+    }
     var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     var cur = el;
     var guard = 0;
@@ -773,6 +830,11 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   // (Playwright's toBeVisible), but an action prefers an opaque match: a closed menu kept at
   // opacity 0 must not take the click meant for the button the user sees.
   function isTransparent(el) {
+    if (el && el.nodeType === 1 && typeof el.checkVisibility === "function") {
+      try {
+        if (el.checkVisibility({ opacityProperty: true })) return false;
+      } catch (e) {}
+    }
     var win = (el && el.ownerDocument && el.ownerDocument.defaultView) || window;
     var cur = el;
     var guard = 0;
@@ -795,29 +857,15 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   }
   function isHiddenInAncestorChain(el) {
     if (!el) return true;
-    if (isHiddenByCheckVisibility(el)) return true;
-    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    // Attribute-only aria-hidden walk avoids getComputedStyle on every ancestor.
     var cur = el;
     var guard = 0;
     while (cur && guard++ < 48) {
-      if (cur.getAttribute) {
-        if (cur.getAttribute("aria-hidden") === "true") return true;
-      }
-      if (cur.nodeType === 1 && win && win.getComputedStyle) {
-        var cs = win.getComputedStyle(cur);
-        if (cs) {
-          if (cs.display === "none") return true;
-          if (cs.contentVisibility === "hidden") return true;
-        }
-      }
+      if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") return true;
       var root = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
       cur = cur.parentElement || (root && root.host) || null;
     }
-    if (el.nodeType === 1 && win && win.getComputedStyle) {
-      var selfCs = win.getComputedStyle(el);
-      if (selfCs && (selfCs.visibility === "hidden" || selfCs.visibility === "collapse")) return true;
-    }
-    return false;
+    return isVisiblyHiddenInAncestorChain(el);
   }
   function isAriaHidden(el) {
     if (el && el.tagName && el.tagName.toUpperCase() === "OPTION") {
@@ -828,6 +876,12 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     if (isHiddenInAncestorChain(el)) return true;
     if (el && el.nodeType === 1) {
+      // If checkVisibility() is true, el has a layout box so it cannot be display: contents.
+      if (typeof el.checkVisibility === "function") {
+        try {
+          if (el.checkVisibility()) return false;
+        } catch (e) {}
+      }
       var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
       var st = win && win.getComputedStyle ? win.getComputedStyle(el) : null;
       if (st && st.display === "contents") {
@@ -899,21 +953,20 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (!el) return "";
     var doc = el.ownerDocument || document;
     var labelledBy = el.getAttribute && el.getAttribute("aria-labelledby");
+    var hasLabelledByRefs = false;
     if (labelledBy) {
       var parts = [];
       var ids = labelledBy.trim().split(/\\s+/);
       for (var i = 0; i < ids.length; i++) {
         var ref = doc.getElementById ? doc.getElementById(ids[i]) : null;
         if (ref) {
+          hasLabelledByRefs = true;
           var rt = visibleTextOf(ref, true, null);
           if (rt) parts.push(rt);
         }
       }
       if (parts.length > 0) return parts.join(" ").replace(/\\s+/g, " ").trim();
     }
-    var hasLabelledByRefs = !!(labelledBy && labelledBy.trim().split(/\\s+/).some(function(id) {
-      return doc.getElementById ? !!doc.getElementById(id) : false;
-    }));
     var ariaLabel = el.getAttribute && el.getAttribute("aria-label");
     if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
     var tag = el.tagName ? el.tagName.toUpperCase() : "";
@@ -1058,36 +1111,120 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (!isFinite(sy) || sy <= 0) sy = 1;
     return { left: fr.left + bLeft * sx, top: fr.top + bTop * sy, scaleX: sx, scaleY: sy };
   }
+  function ensureShadowHook() {
+    if (typeof window === "undefined" || window.__spanaShadowHooked) return;
+    window.__spanaShadowHooked = true;
+    window.__spanaShadowGen = window.__spanaShadowGen || 0;
+    try {
+      if (typeof Element !== "undefined" && Element.prototype && typeof Element.prototype.attachShadow === "function") {
+        var origAttachShadow = Element.prototype.attachShadow;
+        Element.prototype.attachShadow = function() {
+          window.__spanaShadowGen = (window.__spanaShadowGen || 0) + 1;
+          return origAttachShadow.apply(this, arguments);
+        };
+      }
+    } catch (e) {}
+  }
+  function getDirectChildHosts(root) {
+    ensureShadowHook();
+    var canCache =
+      typeof window !== "undefined" &&
+      typeof WeakMap === "function" &&
+      typeof MutationObserver === "function" &&
+      (root.nodeType === 9 || root.nodeType === 11);
+    var shadowGen = typeof window !== "undefined" ? (window.__spanaShadowGen || 0) : 0;
+    var cache = null;
+    var entry = null;
+    if (canCache) {
+      cache = window.__spanaRootCache || (window.__spanaRootCache = new WeakMap());
+      entry = cache.get(root);
+      if (entry) {
+        if (entry.obs && typeof entry.obs.takeRecords === "function" && entry.obs.takeRecords().length > 0) {
+          entry.dirty = true;
+        }
+        if (!entry.dirty && entry.shadowGen === shadowGen) {
+          return entry;
+        }
+      }
+    } else if (
+      root.nodeType === 1 &&
+      typeof window !== "undefined" &&
+      window.__spanaRootCache &&
+      typeof root.getRootNode === "function"
+    ) {
+      // Fast path for Element scopes (e.g. within()): if the enclosing Document/ShadowRoot
+      // is cached and has zero shadow hosts and zero iframes, no descendant can have one either.
+      var enclosing = root.getRootNode();
+      if (enclosing && (enclosing.nodeType === 9 || enclosing.nodeType === 11)) {
+        var encEntry = window.__spanaRootCache.get(enclosing);
+        if (encEntry) {
+          if (encEntry.obs && typeof encEntry.obs.takeRecords === "function" && encEntry.obs.takeRecords().length > 0) {
+            encEntry.dirty = true;
+          }
+          if (!encEntry.dirty && encEntry.shadowGen === shadowGen && encEntry.shadowHosts.length === 0 && encEntry.iframes.length === 0) {
+            return encEntry;
+          }
+        }
+      }
+    }
+    var shadowHosts = [];
+    var iframes = [];
+    var nodes = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.shadowRoot) shadowHosts.push(el);
+      if (el.tagName === "IFRAME") iframes.push(el);
+    }
+    if (canCache && cache) {
+      if (!entry) {
+        entry = { shadowHosts: shadowHosts, iframes: iframes, dirty: false, shadowGen: shadowGen, obs: null };
+        try {
+          var obs = new MutationObserver(function() { entry.dirty = true; });
+          obs.observe(root, { childList: true, subtree: true });
+          entry.obs = obs;
+          cache.set(root, entry);
+        } catch (e) {}
+      } else {
+        entry.shadowHosts = shadowHosts;
+        entry.iframes = iframes;
+        entry.dirty = false;
+        entry.shadowGen = shadowGen;
+      }
+      return entry;
+    }
+    return { shadowHosts: shadowHosts, iframes: iframes };
+  }
   function collectRoots(root, offsetX, offsetY, scaleX, scaleY, inShadow, inIframe, out) {
     if (!root) return;
     out.push({ root: root, offsetX: offsetX, offsetY: offsetY, scaleX: scaleX, scaleY: scaleY, inShadow: inShadow, inIframe: inIframe });
     if (root.shadowRoot) {
       collectRoots(root.shadowRoot, offsetX, offsetY, scaleX, scaleY, true, inIframe, out);
     }
-    var nodes = root.querySelectorAll ? root.querySelectorAll("*") : [];
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (el.shadowRoot) {
-        collectRoots(el.shadowRoot, offsetX, offsetY, scaleX, scaleY, true, inIframe, out);
+    var hosts = getDirectChildHosts(root);
+    for (var s = 0; s < hosts.shadowHosts.length; s++) {
+      var sh = hosts.shadowHosts[s];
+      if (sh && sh.shadowRoot) {
+        collectRoots(sh.shadowRoot, offsetX, offsetY, scaleX, scaleY, true, inIframe, out);
       }
-      if (el.tagName === "IFRAME") {
-        try {
-          var frameDoc = el.contentDocument;
-          if (frameDoc) {
-            var ft = getIframeTransform(el);
-            collectRoots(
-              frameDoc,
-              offsetX + ft.left * scaleX,
-              offsetY + ft.top * scaleY,
-              scaleX * ft.scaleX,
-              scaleY * ft.scaleY,
-              inShadow,
-              true,
-              out
-            );
-          }
-        } catch (e) {}
-      }
+    }
+    for (var f = 0; f < hosts.iframes.length; f++) {
+      var iframeEl = hosts.iframes[f];
+      try {
+        var frameDoc = iframeEl.contentDocument;
+        if (frameDoc) {
+          var ft = getIframeTransform(iframeEl);
+          collectRoots(
+            frameDoc,
+            offsetX + ft.left * scaleX,
+            offsetY + ft.top * scaleY,
+            scaleX * ft.scaleX,
+            scaleY * ft.scaleY,
+            inShadow,
+            true,
+            out
+          );
+        }
+      } catch (e) {}
     }
   }
   function findTextInRoot(root, needle, exact, ctx, pushHit) {
@@ -1098,10 +1235,11 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     var lowerNeedle = trimmedNeedle.toLowerCase();
     if (!isRegex && !trimmedNeedle) return;
     // Unanchored regexes can prune subtrees whose aggregate textContent doesn't match at all.
+    var compiledNeedle = compileSpec(needle, exact);
     var pruneRegex = null;
     if (isRegex && needle.__spanaRegex.indexOf("^") === -1 && needle.__spanaRegex.indexOf("$") === -1) {
       try {
-        pruneRegex = new RegExp(needle.__spanaRegex, (needle.__spanaFlags || "").replace(/g/g, ""));
+        pruneRegex = new RegExp(needle.__spanaRegex, (needle.flags || needle.__spanaFlags || "").replace(/g/g, ""));
       } catch (e) {
         pruneRegex = null;
       }
@@ -1116,7 +1254,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       for (var bi = 0; bi < btnInputs.length; bi++) {
         var bNode = btnInputs[bi];
         var bVal = normWs(bNode.value || "");
-        if (bVal && matchSpec(bVal, needle, exact)) {
+        if (bVal && matchCompiledSpec(bVal, compiledNeedle)) {
           pushHit(bNode, ctx);
         }
       }
@@ -1148,7 +1286,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       }
       if (childMatched) return true;
 
-      if (normText && matchSpec(normText, needle, exact)) {
+      if (normText && matchCompiledSpec(normText, compiledNeedle)) {
         pushHit(node, ctx);
         return true;
       }
@@ -1250,19 +1388,21 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (!root || !root.querySelectorAll) return;
     var preSelector = ROLE_CSS_PREFILTER[roleLower] || "*";
     var candidates = root.querySelectorAll(preSelector);
+    var compiledName = (nameSpec !== undefined && nameSpec !== null) ? compileSpec(nameSpec, Boolean(exact)) : null;
+    var targetLevel = (level !== undefined && level !== null) ? Number(level) : null;
     for (var i = 0; i < candidates.length; i++) {
       var el = candidates[i];
       if (getImplicitRole(el) !== roleLower) continue;
       if (!includeHidden && isAriaHidden(el)) continue;
-      if (level !== undefined && level !== null && headingLevelOf(el) !== Number(level)) continue;
+      if (targetLevel !== null && headingLevelOf(el) !== targetLevel) continue;
       if (pressed !== undefined && pressed !== null) {
         var ap = (el.getAttribute && el.getAttribute("aria-pressed") || "").trim().toLowerCase();
         if (pressed ? ap !== "true" : ap !== "false") continue;
       }
       if (stateSel && !roleStatesMatch(el, roleLower, stateSel)) continue;
-      if (nameSpec !== undefined && nameSpec !== null) {
+      if (compiledName !== null) {
         var accName = getAccessibleName(el);
-        if (!matchSpec(accName, nameSpec, Boolean(exact))) continue;
+        if (!matchCompiledSpec(accName, compiledName)) continue;
       }
       pushHit(el, ctx);
     }
@@ -1285,19 +1425,25 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (!sel || typeof sel !== "object" || "point" in sel) return hits;
     var filtered = hits;
     if (sel.hasText !== undefined) {
+      var compiledHasText = compileSpec(sel.hasText, false);
       filtered = filtered.filter(function(h) {
         var normTc = normWs(h.el.textContent || "");
+        if (matchCompiledSpec(normTc, compiledHasText)) return true;
         var innerT = normWs(h.el.innerText || "");
+        if (matchCompiledSpec(innerT, compiledHasText)) return true;
         var fallbackTxt = normWs(buttonInputValue(h.el) || getAccessibleName(h.el) || "");
-        return matchSpec(normTc, sel.hasText, false) || matchSpec(innerT, sel.hasText, false) || matchSpec(fallbackTxt, sel.hasText, false);
+        return matchCompiledSpec(fallbackTxt, compiledHasText);
       });
     }
     if (sel.hasNotText !== undefined) {
+      var compiledHasNotText = compileSpec(sel.hasNotText, false);
       filtered = filtered.filter(function(h) {
         var normTc = normWs(h.el.textContent || "");
+        if (matchCompiledSpec(normTc, compiledHasNotText)) return false;
         var innerT = normWs(h.el.innerText || "");
+        if (matchCompiledSpec(innerT, compiledHasNotText)) return false;
         var fallbackTxt = normWs(buttonInputValue(h.el) || getAccessibleName(h.el) || "");
-        return !matchSpec(normTc, sel.hasNotText, false) && !matchSpec(innerT, sel.hasNotText, false) && !matchSpec(fallbackTxt, sel.hasNotText, false);
+        return !matchCompiledSpec(fallbackTxt, compiledHasNotText);
       });
     }
     if (sel.has !== undefined) {
@@ -1444,6 +1590,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     function findByLabelInRoot(root, spec, exact, ctx, push) {
       if (!root || !root.querySelectorAll) return;
+      var compiledSpec = compileSpec(spec, exact);
       var seen = new Set();
       var addCtrl = function(c) {
         if (!c || seen.has(c)) return;
@@ -1482,8 +1629,8 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
         var rawLblText = visibleTextOf(lblEl, false, ctrlFromLbl) || normWs(lblEl.textContent || "");
         var fullLblText = !lblEl.contains(ctrlFromLbl) ? normWs(lblEl.textContent || "") : "";
         if (
-          (rawLblText && matchSpec(rawLblText, spec, exact)) ||
-          (fullLblText && matchSpec(fullLblText, spec, exact))
+          (rawLblText && matchCompiledSpec(rawLblText, compiledSpec)) ||
+          (fullLblText && matchCompiledSpec(fullLblText, compiledSpec))
         ) {
           addCtrl(ctrlFromLbl);
         }
@@ -1514,17 +1661,18 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
           }
           labelText = parts.join(" ").trim();
         }
-        if (labelText && matchSpec(labelText, spec, exact)) {
+        if (labelText && matchCompiledSpec(labelText, compiledSpec)) {
           addCtrl(ctrl);
         }
       }
     }
     function findByAttrSpecInRoot(root, attrName, spec, exact, ctx, push) {
       if (!root || !root.querySelectorAll) return;
+      var compiledSpec = compileSpec(spec, exact);
       var nodes = root.querySelectorAll("[" + attrName + "]");
       for (var ni = 0; ni < nodes.length; ni++) {
         var val = nodes[ni].getAttribute(attrName);
-        if (val !== null && matchSpec(val, spec, exact)) {
+        if (val !== null && matchCompiledSpec(val, compiledSpec)) {
           push(nodes[ni], ctx);
         }
       }
@@ -1538,7 +1686,9 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
 
     // O(1)-ish Light-DOM fast path: avoids scanning thousands of nodes with querySelectorAll("*")
     // unless Shadow DOM / iframe piercing is needed or no Light-DOM match exists.
+    var searchedMain = false;
     if (scopeRoot && scopeRoot.querySelectorAll && !hasModifiers) {
+      searchedMain = true;
       if (typeof sel === "object" && sel !== null && "testID" in sel) {
         var fastTid = esc(sel.testID);
         var fastFound = scopeRoot.querySelectorAll('[data-testid="' + fastTid + '"], [testID="' + fastTid + '"]');
@@ -1584,7 +1734,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
 
     var roots = [];
     collectRoots(scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, roots);
-    for (var r = 0; r < roots.length; r++) {
+    for (var r = searchedMain ? 1 : 0; r < roots.length; r++) {
       var ctx = roots[r];
       var root = ctx.root;
       if (!root || !root.querySelectorAll) continue;
@@ -1802,11 +1952,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     var el = hit.el;
     var rect = el.getBoundingClientRect();
-    var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
-    if (styleForRect && styleForRect.display === "contents") {
-      var contentsRect = getContentsUnionRect(el, 0);
-      if (contentsRect) rect = contentsRect;
+    if (rect.width === 0 && rect.height === 0) {
+      var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
+      if (styleForRect && styleForRect.display === "contents") {
+        var contentsRect = getContentsUnionRect(el, 0);
+        if (contentsRect) rect = contentsRect;
+      }
     }
     var sx = hit.scaleX != null ? hit.scaleX : 1;
     var sy = hit.scaleY != null ? hit.scaleY : 1;
@@ -1825,11 +1977,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   function getClippedViewportBox(hit) {
     var el = hit.el;
     var rect = el.getBoundingClientRect();
-    var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
-    if (styleForRect && styleForRect.display === "contents") {
-      var contentsRect = getContentsUnionRect(el, 0);
-      if (contentsRect) rect = contentsRect;
+    if (rect.width === 0 && rect.height === 0) {
+      var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
+      if (styleForRect && styleForRect.display === "contents") {
+        var contentsRect = getContentsUnionRect(el, 0);
+        if (contentsRect) rect = contentsRect;
+      }
     }
     var sx = hit.scaleX != null ? hit.scaleX : 1;
     var sy = hit.scaleY != null ? hit.scaleY : 1;
@@ -2018,11 +2172,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (hit.wasmNode) return true;
     var el = hit.el;
     var rect = el.getBoundingClientRect();
-    var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
-    if (styleForRect && styleForRect.display === "contents") {
-      var contentsRect = getContentsUnionRect(el, 0);
-      if (contentsRect) rect = contentsRect;
+    if (rect.width === 0 && rect.height === 0) {
+      var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
+      if (styleForRect && styleForRect.display === "contents") {
+        var contentsRect = getContentsUnionRect(el, 0);
+        if (contentsRect) rect = contentsRect;
+      }
     }
     var sx = hit.scaleX != null ? hit.scaleX : 1;
     var sy = hit.scaleY != null ? hit.scaleY : 1;
@@ -2040,11 +2196,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   function ensureInViewport(hit) {
     var el = hit.el;
     var rect = el.getBoundingClientRect();
-    var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
-    if (styleForRect && styleForRect.display === "contents") {
-      var contentsRect = getContentsUnionRect(el, 0);
-      if (contentsRect) rect = contentsRect;
+    if (rect.width === 0 && rect.height === 0) {
+      var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
+      if (styleForRect && styleForRect.display === "contents") {
+        var contentsRect = getContentsUnionRect(el, 0);
+        if (contentsRect) rect = contentsRect;
+      }
     }
     var sx = hit.scaleX != null ? hit.scaleX : 1;
     var sy = hit.scaleY != null ? hit.scaleY : 1;
@@ -2297,6 +2455,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   }
   function isVisible(el, rect, depth) {
     if (!el) return false;
+    if (el.nodeType === 1 && typeof el.checkVisibility === "function") {
+      try {
+        if (el.checkVisibility({ visibilityProperty: true })) {
+          return Boolean(rect && rect.width > 0 && rect.height > 0);
+        }
+      } catch (e) {}
+    }
     if (isVisiblyHiddenInAncestorChain(el)) return false;
     var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     var style = win && win.getComputedStyle ? win.getComputedStyle(el) : null;
@@ -2370,11 +2535,13 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     var el = hit.el;
     var rect = el.getBoundingClientRect();
-    var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
-    if (styleForRect && styleForRect.display === "contents") {
-      var contentsRect = getContentsUnionRect(el, 0);
-      if (contentsRect) rect = contentsRect;
+    if (rect.width === 0 && rect.height === 0) {
+      var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var styleForRect = winForRect && winForRect.getComputedStyle ? winForRect.getComputedStyle(el) : null;
+      if (styleForRect && styleForRect.display === "contents") {
+        var contentsRect = getContentsUnionRect(el, 0);
+        if (contentsRect) rect = contentsRect;
+      }
     }
     var attrs = {};
     if (el.attributes) {
@@ -2485,18 +2652,19 @@ export function buildDomRevealScript(selector: Selector): string {
   const serialized = JSON.stringify(serializeSelectorForDom(selector));
   return `(function(sel) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
-    var hits = findAcrossRoots(sel);
-    if (hits.length === 0) return false;
-    var el = hits[hits.length - 1].el;
-    if (!el || typeof el.getBoundingClientRect !== "function") return false;
-    var r = el.getBoundingClientRect();
     var vw = window.innerWidth || document.documentElement.clientWidth || 0;
     var vh = window.innerHeight || document.documentElement.clientHeight || 0;
-    if (r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw) return false;
+    var vp = vw > 0 && vh > 0 ? [vw, vh] : null;
+    var hits = findAcrossRoots(sel);
+    if (hits.length === 0) return { scrolled: false, viewport: vp };
+    var el = hits[hits.length - 1].el;
+    if (!el || typeof el.getBoundingClientRect !== "function") return { scrolled: false, viewport: vp };
+    var r = el.getBoundingClientRect();
+    if (r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw) return { scrolled: false, viewport: vp };
     try {
       el.scrollIntoView({ block: r.height > vh ? "start" : "center", inline: "nearest", behavior: "instant" });
     } catch (e) { try { el.scrollIntoView(true); } catch (e2) {} }
-    return true;
+    return { scrolled: true, viewport: vp };
   })(${serialized})`;
 }
 

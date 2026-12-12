@@ -52,31 +52,55 @@ export function flattenElements(root: Element): Element[] {
   return result;
 }
 
+const WS_RUN_RE = /[\s\u00a0\u202f]+/g;
+const NEEDS_WS_NORM_RE = /[\t\n\r\v\f\u00a0\u202f]|  |^ | $/;
+
 function normalizeWs(s: string): string {
-  return s.replaceAll(/[\s\u00a0\u202f]+/g, " ").trim();
+  if (s.length === 0) return "";
+  if (!NEEDS_WS_NORM_RE.test(s)) return s;
+  return s.replaceAll(WS_RUN_RE, " ").trim();
 }
 
-function matchTextSpec(actual: string, spec: string | RegExp, exact?: boolean): boolean {
-  const normActual = normalizeWs(actual);
+interface CompiledTextSpec {
+  readonly regex?: RegExp;
+  readonly needle?: string;
+  readonly exact: boolean;
+}
+
+function compileTextSpec(spec: string | RegExp, exact?: boolean): CompiledTextSpec {
   if (spec instanceof RegExp) {
-    return spec.test(actual) || spec.test(normActual);
+    return { regex: spec, exact: Boolean(exact) };
   }
-  const normSpec = normalizeWs(spec);
-  return exact
-    ? normActual === normSpec
-    : normActual.toLowerCase().includes(normSpec.toLowerCase());
+  const norm = normalizeWs(spec);
+  return {
+    needle: exact ? norm : norm.toLowerCase(),
+    exact: Boolean(exact),
+  };
+}
+
+function matchCompiledTextSpec(actual: string, compiled: CompiledTextSpec): boolean {
+  const normActual = normalizeWs(actual);
+  if (compiled.regex) {
+    return compiled.regex.test(actual) || compiled.regex.test(normActual);
+  }
+  return compiled.exact
+    ? normActual === compiled.needle
+    : normActual.toLowerCase().includes(compiled.needle!);
 }
 
 function computeAccessibleName(element: Element): string {
-  if (element.accessibilityLabel && normalizeWs(element.accessibilityLabel).length > 0) {
-    return normalizeWs(element.accessibilityLabel);
+  if (element.accessibilityLabel) {
+    const norm = normalizeWs(element.accessibilityLabel);
+    if (norm.length > 0) return norm;
   }
   const ariaLabel = element.attributes?.["aria-label"];
-  if (ariaLabel && normalizeWs(ariaLabel).length > 0) {
-    return normalizeWs(ariaLabel);
+  if (ariaLabel) {
+    const norm = normalizeWs(ariaLabel);
+    if (norm.length > 0) return norm;
   }
-  if (element.text && normalizeWs(element.text).length > 0) {
-    return normalizeWs(element.text);
+  if (element.text) {
+    const norm = normalizeWs(element.text);
+    if (norm.length > 0) return norm;
   }
   if (!element.children || element.children.length === 0) {
     return "";
@@ -91,12 +115,16 @@ function computeAccessibleName(element: Element): string {
     if (child.attributes?.["aria-hidden"] === "true") continue;
     if (child.visible === false) continue;
     const childLabel = child.accessibilityLabel ?? child.attributes?.["aria-label"];
-    if (childLabel && normalizeWs(childLabel).length > 0) {
-      parts.push(normalizeWs(childLabel));
-      continue;
+    if (childLabel) {
+      const norm = normalizeWs(childLabel);
+      if (norm.length > 0) {
+        parts.push(norm);
+        continue;
+      }
     }
-    if (child.text && normalizeWs(child.text).length > 0) {
-      parts.push(normalizeWs(child.text));
+    if (child.text) {
+      const norm = normalizeWs(child.text);
+      if (norm.length > 0) parts.push(norm);
     }
     if (child.children && child.children.length > 0) {
       for (let i = child.children.length - 1; i >= 0; i--) {
@@ -104,97 +132,115 @@ function computeAccessibleName(element: Element): string {
       }
     }
   }
-  return normalizeWs(parts.join(" "));
+  return parts.length === 1 ? parts[0]! : normalizeWs(parts.join(" "));
 }
 
-/** Check if an element matches a selector */
-export function matchesSelector(element: Element, selector: Selector): boolean {
-  if (typeof selector === "string") {
-    // String shorthand = text match (case-insensitive, Unicode NBSP normalized)
-    return element.text !== undefined && matchTextSpec(element.text, selector, false);
+function hasMatchingDescendant(element: Element, predicate: (el: Element) => boolean): boolean {
+  if (!element.children || element.children.length === 0) return false;
+  const stack: Element[] = [];
+  for (let i = element.children.length - 1; i >= 0; i--) {
+    stack.push(element.children[i]!);
   }
-  let baseMatch = false;
-  if ("testID" in selector) {
-    baseMatch = element.id === selector.testID;
-  } else if ("text" in selector) {
-    baseMatch =
-      element.text !== undefined && matchTextSpec(element.text, selector.text, selector.exact);
-  } else if ("accessibilityLabel" in selector) {
-    baseMatch = element.accessibilityLabel === selector.accessibilityLabel;
-  } else if ("type" in selector) {
-    const allowed = SYSTEM_UI_ELEMENT_TYPES[selector.type];
-    const elType = (element.elementType ?? "").toLowerCase();
-    baseMatch = allowed ? allowed.has(elType) : false;
-  } else if ("role" in selector) {
-    // Playwright's role engine hides aria-hidden="true" subtrees but never reads `inert`.
-    if (!selector.includeHidden && element.attributes?.["aria-hidden"] === "true") {
-      return false;
-    }
-    const elRole = (element.attributes?.role ?? element.elementType ?? "").toLowerCase();
-    const roleMatch = elRole === selector.role.toLowerCase();
-    if (!roleMatch) return false;
-    if (selector.pressed !== undefined) {
-      const ariaPressed = (element.attributes?.["aria-pressed"] ?? "").trim().toLowerCase();
-      if (selector.pressed ? ariaPressed !== "true" : ariaPressed !== "false") return false;
-    }
-    if (selector.name === undefined) {
-      baseMatch = true;
-    } else {
-      const candidateName = computeAccessibleName(element);
-      baseMatch = matchTextSpec(candidateName, selector.name, selector.exact);
-    }
-  } else if ("css" in selector) {
-    // Native hierarchy fallback cannot evaluate arbitrary CSS; DOM channel handles `{ css }`.
-    baseMatch = false;
-  } else if ("anyOf" in selector && Array.isArray(selector.anyOf)) {
-    baseMatch = selector.anyOf.some((branch) => matchesSelector(element, branch));
-  } else if ("point" in selector) {
-    const { x, y } = selector.point;
-    const b = element.bounds;
-    baseMatch = x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
-  }
-
-  if (!baseMatch) return false;
-
-  if (!("point" in selector)) {
-    const text = element.text ?? element.accessibilityLabel ?? "";
-    if (selector.hasText !== undefined) {
-      if (!matchTextSpec(text, selector.hasText, false)) return false;
-    }
-    if (selector.hasNotText !== undefined) {
-      if (matchTextSpec(text, selector.hasNotText, false)) return false;
-    }
-    if (selector.has !== undefined) {
-      const descendants = flattenElements(element).slice(1);
-      if (!descendants.some((d) => matchesSelector(d, selector.has!))) return false;
-    }
-    if (selector.hasNot !== undefined) {
-      const descendants = flattenElements(element).slice(1);
-      if (descendants.some((d) => matchesSelector(d, selector.hasNot!))) return false;
-    }
-  }
-
-  return true;
-}
-
-/** Flatten elements while optionally pruning `aria-hidden="true"` subtrees (Playwright's role engine ignores `inert`). */
-function flattenElementsForSelector(root: Element, skipAriaHiddenSubtrees: boolean): Element[] {
-  if (!skipAriaHiddenSubtrees) return flattenElements(root);
-  const result: Element[] = [];
-  const stack: Element[] = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
-    if (node.attributes?.["aria-hidden"] === "true") {
-      continue;
-    }
-    result.push(node);
+    if (predicate(node)) return true;
     if (node.children) {
       for (let i = node.children.length - 1; i >= 0; i--) {
         stack.push(node.children[i]!);
       }
     }
   }
-  return result;
+  return false;
+}
+
+/** Compile a selector into a reusable per-element predicate so specs are normalized once per search. */
+function compileSelectorMatcher(selector: Selector): (element: Element) => boolean {
+  if (typeof selector === "string") {
+    const compiled = compileTextSpec(selector, false);
+    return (element) =>
+      element.text !== undefined && matchCompiledTextSpec(element.text, compiled);
+  }
+
+  let baseMatcher: (element: Element) => boolean;
+  if ("testID" in selector) {
+    const testID = selector.testID;
+    baseMatcher = (element) => element.id === testID;
+  } else if ("text" in selector) {
+    const compiled = compileTextSpec(selector.text, selector.exact);
+    baseMatcher = (element) =>
+      element.text !== undefined && matchCompiledTextSpec(element.text, compiled);
+  } else if ("accessibilityLabel" in selector) {
+    const accessibilityLabel = selector.accessibilityLabel;
+    baseMatcher = (element) => element.accessibilityLabel === accessibilityLabel;
+  } else if ("type" in selector) {
+    const allowed = SYSTEM_UI_ELEMENT_TYPES[selector.type];
+    baseMatcher = allowed
+      ? (element) => allowed.has((element.elementType ?? "").toLowerCase())
+      : () => false;
+  } else if ("role" in selector) {
+    const roleLower = selector.role.toLowerCase();
+    const includeHidden = Boolean(selector.includeHidden);
+    const pressed = selector.pressed;
+    const compiledName =
+      selector.name !== undefined ? compileTextSpec(selector.name, selector.exact) : undefined;
+    baseMatcher = (element) => {
+      // Playwright's role engine hides aria-hidden="true" subtrees but never reads `inert`.
+      if (!includeHidden && element.attributes?.["aria-hidden"] === "true") {
+        return false;
+      }
+      const elRole = (element.attributes?.role ?? element.elementType ?? "").toLowerCase();
+      if (elRole !== roleLower) return false;
+      if (pressed !== undefined) {
+        const ariaPressed = (element.attributes?.["aria-pressed"] ?? "").trim().toLowerCase();
+        if (pressed ? ariaPressed !== "true" : ariaPressed !== "false") return false;
+      }
+      if (compiledName === undefined) return true;
+      return matchCompiledTextSpec(computeAccessibleName(element), compiledName);
+    };
+  } else if ("css" in selector) {
+    // Native hierarchy fallback cannot evaluate arbitrary CSS; DOM channel handles `{ css }`.
+    baseMatcher = () => false;
+  } else if ("anyOf" in selector && Array.isArray(selector.anyOf)) {
+    const branches = selector.anyOf.map(compileSelectorMatcher);
+    baseMatcher = (element) => branches.some((branch) => branch(element));
+  } else if ("point" in selector) {
+    const { x, y } = selector.point;
+    return (element) => {
+      const b = element.bounds;
+      return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+    };
+  } else {
+    baseMatcher = () => false;
+  }
+
+  const hasTextCompiled =
+    selector.hasText !== undefined ? compileTextSpec(selector.hasText, false) : undefined;
+  const hasNotTextCompiled =
+    selector.hasNotText !== undefined ? compileTextSpec(selector.hasNotText, false) : undefined;
+  const hasCompiled = selector.has !== undefined ? compileSelectorMatcher(selector.has) : undefined;
+  const hasNotCompiled =
+    selector.hasNot !== undefined ? compileSelectorMatcher(selector.hasNot) : undefined;
+
+  if (!hasTextCompiled && !hasNotTextCompiled && !hasCompiled && !hasNotCompiled) {
+    return baseMatcher;
+  }
+
+  return (element) => {
+    if (!baseMatcher(element)) return false;
+    if (hasTextCompiled || hasNotTextCompiled) {
+      const text = element.text ?? element.accessibilityLabel ?? "";
+      if (hasTextCompiled && !matchCompiledTextSpec(text, hasTextCompiled)) return false;
+      if (hasNotTextCompiled && matchCompiledTextSpec(text, hasNotTextCompiled)) return false;
+    }
+    if (hasCompiled && !hasMatchingDescendant(element, hasCompiled)) return false;
+    if (hasNotCompiled && hasMatchingDescendant(element, hasNotCompiled)) return false;
+    return true;
+  };
+}
+
+/** Check if an element matches a selector */
+export function matchesSelector(element: Element, selector: Selector): boolean {
+  return compileSelectorMatcher(selector)(element);
 }
 
 /** Find all elements matching a selector */
@@ -204,9 +250,31 @@ export function findElements(root: Element, selector: Selector): Element[] {
     selector !== null &&
     "role" in selector &&
     !selector.includeHidden;
-  const matched = flattenElementsForSelector(root, skipAriaHidden).filter((el) =>
-    matchesSelector(el, selector),
-  );
+  const matcher = compileSelectorMatcher(selector);
+  const stopOnFirst =
+    typeof selector === "object" &&
+    selector !== null &&
+    !("point" in selector) &&
+    Boolean(selector.first);
+
+  const matched: Element[] = [];
+  const stack: Element[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (skipAriaHidden && node.attributes?.["aria-hidden"] === "true") {
+      continue;
+    }
+    if (matcher(node)) {
+      matched.push(node);
+      if (stopOnFirst) return matched;
+    }
+    if (node.children) {
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push(node.children[i]!);
+      }
+    }
+  }
+
   if (typeof selector === "object" && selector !== null && !("point" in selector)) {
     if (selector.first) return matched.length > 0 ? [matched[0]!] : [];
     if (selector.last) return matched.length > 0 ? [matched[matched.length - 1]!] : [];

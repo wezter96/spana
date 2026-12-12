@@ -481,8 +481,11 @@ const EVAL_START_BINDING = "__spanaEvalStarted";
  * global here and in same-origin child frames (addBinding installs it in every context), so page
  * code never sees it (3.35).
  */
-function buildEvalStartProbe(name: string, token: string): string {
+function buildEvalStartProbe(name: string, token: string, scopedToSingleContext = false): string {
   const n = JSON.stringify(name);
+  if (scopedToSingleContext) {
+    return `(() => { const f = globalThis[${n}]; try { delete globalThis[${n}]; } catch {} if (typeof f === "function") f(${JSON.stringify(token)}); })();\n`;
+  }
   return `(() => { const f = globalThis[${n}]; const sweep = (w) => { try { delete w[${n}]; for (let i = 0; i < w.frames.length; i++) sweep(w.frames[i]); } catch {} }; sweep(globalThis); if (typeof f === "function") f(${JSON.stringify(token)}); })();\n`;
 }
 
@@ -810,6 +813,7 @@ export class CdpDomChannel implements DomChannel {
           const params = parsed["params"];
           const sessionId =
             typeof parsed["sessionId"] === "string" ? parsed["sessionId"] : undefined;
+          const ctxSidKey = sessionId ?? this.activeSessionId ?? "";
           if (method === "Page.frameNavigated" || method === "Page.frameDetached") {
             const fid =
               typeof params?.frame?.id === "string"
@@ -818,14 +822,61 @@ export class CdpDomChannel implements DomChannel {
                   ? params.frameId
                   : undefined;
             if (fid) {
-              this.inProcessFrameWorlds.delete(`${sessionId ?? this.activeSessionId ?? ""}:${fid}`);
+              this.inProcessFrameWorlds.delete(`${ctxSidKey}:${fid}`);
+              if (method === "Page.frameDetached") {
+                this.childFrameIds.delete(`${ctxSidKey}:${fid}`);
+              }
               // Main frame navigation destroys all child frame worlds on this session
               if (method === "Page.frameNavigated" && !params?.frame?.parentId) {
-                const prefix = `${sessionId ?? this.activeSessionId ?? ""}:`;
+                this.mainFrameIds.set(ctxSidKey, fid);
+                this.mainContextIds.delete(ctxSidKey);
+                const prefix = `${ctxSidKey}:`;
                 for (const key of this.inProcessFrameWorlds.keys()) {
                   if (key.startsWith(prefix)) this.inProcessFrameWorlds.delete(key);
                 }
+                for (const key of this.childFrameIds) {
+                  if (key.startsWith(prefix)) this.childFrameIds.delete(key);
+                }
               }
+            }
+          } else if (method === "Page.frameAttached") {
+            const fid = typeof params?.frameId === "string" ? params.frameId : undefined;
+            if (fid) this.childFrameIds.add(`${ctxSidKey}:${fid}`);
+          } else if (method === "Runtime.executionContextCreated") {
+            const ctx = params?.context;
+            const ctxId = typeof ctx?.id === "number" ? ctx.id : undefined;
+            const aux = ctx?.auxData;
+            if (
+              ctxId !== undefined &&
+              aux?.isDefault === true &&
+              (aux.type === undefined || aux.type === "default")
+            ) {
+              const frameId = typeof aux.frameId === "string" ? aux.frameId : undefined;
+              const knownMain = this.mainFrameIds.get(ctxSidKey);
+              if (knownMain) {
+                if (frameId === knownMain) this.mainContextIds.set(ctxSidKey, ctxId);
+              } else if (frameId && !this.childFrameIds.has(`${ctxSidKey}:${frameId}`)) {
+                if (!this.mainContextIds.has(ctxSidKey)) {
+                  this.mainFrameIds.set(ctxSidKey, frameId);
+                  this.mainContextIds.set(ctxSidKey, ctxId);
+                }
+              }
+            }
+          } else if (method === "Runtime.executionContextDestroyed") {
+            const destroyedId =
+              typeof params?.executionContextId === "number"
+                ? params.executionContextId
+                : undefined;
+            if (destroyedId !== undefined && this.mainContextIds.get(ctxSidKey) === destroyedId) {
+              this.mainContextIds.delete(ctxSidKey);
+            }
+          } else if (method === "Runtime.executionContextsCleared") {
+            this.mainContextIds.delete(ctxSidKey);
+          } else if (method === "Target.detachedFromTarget") {
+            const detachedSid = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+            if (detachedSid) {
+              this.mainContextIds.delete(detachedSid);
+              this.mainFrameIds.delete(detachedSid);
             }
           }
           if (
@@ -1237,7 +1288,11 @@ export class CdpDomChannel implements DomChannel {
     const body = buildEvaluateExpression(script, args);
     // The probe statement reports (over Runtime.bindingCalled) that the code began to run.
     const expression = startToken
-      ? buildEvalStartProbe(`${EVAL_START_BINDING}_${startToken}`, startToken) + body
+      ? buildEvalStartProbe(
+          `${EVAL_START_BINDING}_${startToken}`,
+          startToken,
+          contextId !== undefined,
+        ) + body
       : body;
     const effectiveTimeout = timeoutMs ?? this.timeoutMs;
     const deadline = Date.now() + effectiveTimeout;
@@ -1364,13 +1419,19 @@ export class CdpDomChannel implements DomChannel {
     ...args: any[]
   ): Promise<T> {
     const sid = this.activeSessionId;
+    const sidKey = sid ?? "";
     for (let attempt = 0; ; attempt++) {
-      // The binding exists only for this call: sent right before the code, the probe deletes the
-      // global as it starts, and removeBinding keeps it out of documents created later (3.35).
-      // One name per call, so concurrent calls do not delete each other's probe.
+      // The binding exists only for this call: when the main frame's default executionContextId
+      // is tracked, scope addBinding strictly to that single context (no iframe broadcast, no
+      // cross-frame sweep, no Runtime.removeBinding needed). Falls back to session-wide binding
+      // when the context ID is not yet known (e.g. immediately after connect). One name per call,
+      // so concurrent calls do not delete each other's probe (3.35).
       const token = `e${++this.evalSeq}`;
       const name = `${EVAL_START_BINDING}_${token}`;
-      const bound = this.sendCommand("Runtime.addBinding", { name }, sid).then(
+      const scopedCtxId = this.mainContextIds.get(sidKey);
+      const addBindingParams =
+        scopedCtxId !== undefined ? { name, executionContextId: scopedCtxId } : { name };
+      const bound = this.sendCommand("Runtime.addBinding", addBindingParams, sid).then(
         () => true,
         () => false,
       );
@@ -1380,7 +1441,7 @@ export class CdpDomChannel implements DomChannel {
           script,
           undefined,
           args,
-          undefined,
+          scopedCtxId,
           1,
           token,
         );
@@ -1395,17 +1456,25 @@ export class CdpDomChannel implements DomChannel {
           : !/Cannot find context/i.test(msg);
         if (!destroyed) throw err;
         if (started) throw new EvalInterruptedError(msg);
+        if (scopedCtxId !== undefined && this.mainContextIds.get(sidKey) === scopedCtxId) {
+          this.mainContextIds.delete(sidKey);
+        }
         if (attempt >= 1) throw err;
         await new Promise((r) => setTimeout(r, 60));
       } finally {
         this.evalStarts.delete(token);
-        this.sendCommand("Runtime.removeBinding", { name }, sid).catch(ignoreBestEffortFailure);
+        if (scopedCtxId === undefined) {
+          this.sendCommand("Runtime.removeBinding", { name }, sid).catch(ignoreBestEffortFailure);
+        }
       }
     }
   }
 
   private evalSeq = 0;
   private evalStarts = new Set<string>();
+  private mainContextIds = new Map<string, number>();
+  private mainFrameIds = new Map<string, string>();
+  private childFrameIds = new Set<string>();
 
   async evaluateOnSession<T = unknown>(
     sessionId: string | null | undefined,
@@ -2284,27 +2353,29 @@ export class CdpDomChannel implements DomChannel {
     opts?: DomWaitForSelectorOptions,
   ): Promise<DomElementMatch[]> {
     const frameAction = Boolean(opts?.forAction) && this.hasExplicitFrame(selector);
-    if (frameAction) await this.revealFrameElement(selector);
+    const knownViewport = frameAction ? await this.revealFrameElement(selector) : null;
     const matches = await this.waitForSelectorOnceRaw(selector, opts);
     if (!frameAction || matches.length === 0) return matches;
-    if (await this.clickPointsOnScreen(matches)) return matches;
+    if (await this.clickPointsOnScreen(matches, knownViewport)) return matches;
     await this.scrollIntoView(selector).catch(ignoreBestEffortFailure);
     this.frameLayoutChangedAt = Date.now();
     const again = await this.waitForSelectorOnceRaw(selector, {
       ...opts,
       timeoutMs: Math.min(opts?.timeoutMs ?? 5000, 1000),
     });
-    return again.length > 0 && (await this.clickPointsOnScreen(again)) ? again : [];
+    return again.length > 0 && (await this.clickPointsOnScreen(again, knownViewport)) ? again : [];
   }
 
-  private async revealFrameElement(selector: Selector): Promise<void> {
+  private async revealFrameElement(selector: Selector): Promise<[number, number] | null> {
     const frameSel = (selector as { frame?: Selector }).frame;
-    if (!frameSel) return;
-    const scrolled = await this.evaluateOnSession<boolean>(
-      undefined,
-      buildDomRevealScript(frameSel),
-    ).catch(() => false);
+    if (!frameSel) return null;
+    const res = await this.evaluateOnSession<
+      boolean | { scrolled?: boolean; viewport?: [number, number] | null }
+    >(undefined, buildDomRevealScript(frameSel)).catch(() => false);
+    const scrolled = typeof res === "boolean" ? res : Boolean(res?.scrolled);
     if (scrolled) this.frameLayoutChangedAt = Date.now();
+    const vp = typeof res === "object" && res !== null ? res.viewport : null;
+    return Array.isArray(vp) && vp.length === 2 ? vp : null;
   }
 
   /** When spana last scrolled a frame into view or an out-of-process frame attached. */
@@ -2321,11 +2392,17 @@ export class CdpDomChannel implements DomChannel {
       : "if-moved";
   }
 
-  private async clickPointsOnScreen(matches: DomElementMatch[]): Promise<boolean> {
-    const vp = await this.evaluateOnSession<[number, number]>(
-      undefined,
-      "[window.innerWidth, window.innerHeight]",
-    ).catch(() => null);
+  private async clickPointsOnScreen(
+    matches: DomElementMatch[],
+    knownViewport?: [number, number] | null,
+  ): Promise<boolean> {
+    const vp =
+      Array.isArray(knownViewport) && knownViewport.length === 2
+        ? knownViewport
+        : await this.evaluateOnSession<[number, number]>(
+            undefined,
+            "[window.innerWidth, window.innerHeight]",
+          ).catch(() => null);
     if (!Array.isArray(vp)) return true;
     return matches.every((m) => {
       const p = m.clickPoint ?? { x: m.rect.x + m.rect.width / 2, y: m.rect.y + m.rect.height / 2 };
@@ -2529,19 +2606,20 @@ export class CdpDomChannel implements DomChannel {
     if (inProcessFrames.length > 0) {
       const innerSel = this.stripFrameFromSelector(selector);
       const childFallback = () => buildDomWaitForHiddenScript(innerSel, opts);
-      for (const frame of inProcessFrames) {
-        const ok = Boolean(
-          await this.invokeInProcessFrame<boolean>(
+      const results = await Promise.all(
+        inProcessFrames.map((frame) =>
+          this.invokeInProcessFrame<boolean>(
             frame.frameId,
             "waitForHidden",
             [innerSel, opts ?? {}],
             childFallback,
             rpcTimeout,
-          ).catch(() => true),
-        );
-        if (!ok) return false;
-      }
-      return true;
+          )
+            .then(Boolean)
+            .catch(() => true),
+        ),
+      );
+      return results.every(Boolean);
     }
 
     const mainHidden = Boolean(
@@ -2557,19 +2635,21 @@ export class CdpDomChannel implements DomChannel {
     const innerSel = this.stripFrameFromSelector(selector);
     const childFallback = () => buildDomWaitForHiddenScript(innerSel, opts);
     const candidates = await this.resolveMatchingChildSessions(selector);
-    for (const child of candidates) {
-      const ok = Boolean(
-        await this.invokeDom<boolean>(
+    if (candidates.length === 0) return true;
+    const childResults = await Promise.all(
+      candidates.map((child) =>
+        this.invokeDom<boolean>(
           child.sessionId,
           "waitForHidden",
           [innerSel, opts ?? {}],
           childFallback,
           rpcTimeout,
-        ).catch(() => true),
-      );
-      if (!ok) return false;
-    }
-    return true;
+        )
+          .then(Boolean)
+          .catch(() => true),
+      ),
+    );
+    return childResults.every(Boolean);
   }
 
   async waitForMatch(
