@@ -2,14 +2,11 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "extends": ["./.oxlintrc.json"],
   "rules": {
-    "typescript/restrict-template-expressions": "error",
     "typescript/no-implied-eval": "error",
     "effecttsgo/lazy-effect": "error",
     "eslint/no-await-in-loop": "error",
-    "typescript/no-unnecessary-type-assertion": "error",
     "typescript/no-unnecessary-type-parameters": "error",
     "typescript/no-unsafe-type-assertion": "error",
-    "anti-slop-effect/no-service-constructor-imports": "error",
     "anti-slop-effect/no-test-code-in-src": "error",
     "anti-slop-effect/require-service-make-layer": "error"
   },
