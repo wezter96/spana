@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { Effect, Tracer } from "effect";
 import { DriverError } from "../errors.js";
@@ -36,7 +37,7 @@ describe("urlAttributes", () => {
 describe("withDriverSpan", () => {
   test("emits a client span with the operation attributes", async () => {
     const { spans, tracer } = makeRecordingTracer();
-    await Effect.runPromise(
+    await runEffectPromise(
       withDriverSpan(Effect.void, { service: "App", method: "tap" }).pipe(
         Effect.provideService(Tracer.Tracer, tracer),
       ),
@@ -50,7 +51,7 @@ describe("withDriverSpan", () => {
 
   test("records the error tag, not the error message", async () => {
     const { spans, tracer } = makeRecordingTracer();
-    await Effect.runPromise(
+    await runEffectPromise(
       withDriverSpan(Effect.fail(new DriverError({ message: "secret text" })), {
         service: "App",
         method: "inputText",
@@ -62,7 +63,7 @@ describe("withDriverSpan", () => {
 
   test("TracerDisabledWhen suppresses spans", async () => {
     const { spans, tracer } = makeRecordingTracer();
-    await Effect.runPromise(
+    await runEffectPromise(
       withDriverSpan(Effect.void, { service: "App", method: "tap" }).pipe(
         Effect.provideService(Tracer.Tracer, tracer),
         Effect.provideService(TracerDisabledWhen, () => true),
@@ -73,7 +74,7 @@ describe("withDriverSpan", () => {
 
   test("TracerAttributeFilter drops attributes", async () => {
     const { spans, tracer } = makeRecordingTracer();
-    await Effect.runPromise(
+    await runEffectPromise(
       withDriverSpan(Effect.void, { service: "App", method: "tap" }).pipe(
         Effect.provideService(Tracer.Tracer, tracer),
         Effect.provideService(TracerAttributeFilter, (name) => name !== "spana.method"),
@@ -84,7 +85,7 @@ describe("withDriverSpan", () => {
 
   test("SpanNameGenerator renames spans", async () => {
     const { spans, tracer } = makeRecordingTracer();
-    await Effect.runPromise(
+    await runEffectPromise(
       withDriverSpan(Effect.void, { service: "App", method: "tap" }).pipe(
         Effect.provideService(Tracer.Tracer, tracer),
         Effect.provideService(SpanNameGenerator, () => "custom.span"),

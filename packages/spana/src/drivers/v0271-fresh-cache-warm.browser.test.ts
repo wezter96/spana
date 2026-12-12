@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 /**
  * contextIsolation: "fresh" pre-loads the next context's HTTP cache with the static assets recent
  * flows kept loading (cdp-static-cache.ts). It must stay as isolated as before: nothing a flow
@@ -109,7 +110,7 @@ afterAll(async () => {
   server?.close();
 });
 
-const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(e);
+const run = <A, E>(e: Effect.Effect<A, E>) => runEffectPromise(e);
 const stats = (d: RawDriverService): { warmed: number } | null => {
   const raw = d.getRawPage?.();
   if (!isRecord(raw)) return null;

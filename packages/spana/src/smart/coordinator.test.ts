@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { Effect, Result } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -107,9 +108,9 @@ describe("coordinator", () => {
     ]);
     const coordinator = createCoordinator(driver, { parse });
 
-    await Effect.runPromise(coordinator.tap({ text: "Ready" }));
-    await Effect.runPromise(coordinator.doubleTap({ text: "Ready" }));
-    await Effect.runPromise(coordinator.longPress({ text: "Ready" }));
+    await runEffectPromise(coordinator.tap({ text: "Ready" }));
+    await runEffectPromise(coordinator.doubleTap({ text: "Ready" }));
+    await runEffectPromise(coordinator.longPress({ text: "Ready" }));
 
     // doubleTap now uses two tapAtCoordinate calls instead of doubleTapAtCoordinate
     expect(taps).toEqual([
@@ -136,7 +137,7 @@ describe("coordinator", () => {
     const { driver, taps } = createDriver([createElement({ children: [card] })]);
     const coordinator = createCoordinator(driver, { parse });
 
-    await Effect.runPromise(coordinator.tap({ text: "Nested CTA" }));
+    await runEffectPromise(coordinator.tap({ text: "Nested CTA" }));
 
     expect(taps).toEqual([{ x: 80, y: 70 }]);
   });
@@ -149,8 +150,8 @@ describe("coordinator", () => {
       screenHeight: 200,
     });
 
-    await Effect.runPromise(coordinator.swipe("left", { duration: 700 }));
-    await Effect.runPromise(coordinator.scroll("up"));
+    await runEffectPromise(coordinator.swipe("left", { duration: 700 }));
+    await runEffectPromise(coordinator.scroll("up"));
 
     expect(swipes).toEqual([
       { startX: 70, startY: 100, endX: 30, endY: 100, duration: 700 },
@@ -169,7 +170,7 @@ describe("coordinator", () => {
       screenHeight: 200,
     });
 
-    await Effect.runPromise(coordinator.scrollUntilVisible({ testID: "target-card" }));
+    await runEffectPromise(coordinator.scrollUntilVisible({ testID: "target-card" }));
 
     expect(swipes).toEqual([{ startX: 50, startY: 130, endX: 50, endY: 70, duration: 500 }]);
   });
@@ -182,7 +183,7 @@ describe("coordinator", () => {
       screenHeight: 200,
     });
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(coordinator.scrollUntilVisible({ testID: "missing-card" }, { maxScrolls: 2 })),
     );
 
@@ -207,7 +208,7 @@ describe("coordinator", () => {
     });
     const coordinator = createCoordinator(driver, { parse });
 
-    await Effect.runPromise(coordinator.dismissKeyboard());
+    await runEffectPromise(coordinator.dismissKeyboard());
 
     expect(backCalls).toEqual([1]);
   });
@@ -227,7 +228,7 @@ describe("coordinator", () => {
     );
     const coordinator = createCoordinator(driver, { parse });
 
-    await Effect.runPromise(coordinator.backUntilVisible({ testID: "home-title" }));
+    await runEffectPromise(coordinator.backUntilVisible({ testID: "home-title" }));
 
     expect(backCalls).toEqual([1]);
   });
@@ -238,7 +239,7 @@ describe("coordinator", () => {
     });
     const coordinator = createCoordinator(driver, { parse });
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(coordinator.backUntilVisible({ testID: "home-title" })),
     );
 
@@ -252,7 +253,7 @@ describe("coordinator", () => {
       createElement({ children: [createElement({ text: "Hello" })] }),
     ]);
     const coordinator = createCoordinator(driver, { parse });
-    const text = await Effect.runPromise(coordinator.getText({ text: "Hello" }));
+    const text = await runEffectPromise(coordinator.getText({ text: "Hello" }));
     expect(text).toBe("Hello");
   });
 
@@ -264,7 +265,7 @@ describe("coordinator", () => {
     ]);
     const coordinator = createCoordinator(driver, { parse });
 
-    const result = await Effect.runPromise(
+    const result = await runEffectPromise(
       Effect.result(
         coordinator.assertText({ text: "Actual" }, "Expected", { timeout: 50, pollInterval: 10 }),
       ),
@@ -330,11 +331,11 @@ describe("coordinator hierarchy cache", () => {
       hierarchyCacheTtl: 10_000,
     });
 
-    await Effect.runPromise(coordinator.tap({ text: "Button" }));
+    await runEffectPromise(coordinator.tap({ text: "Button" }));
     const dumpAfterTap = getDumpCount();
 
     // tap invalidates cache, so assertVisible must dump fresh
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBe(dumpAfterTap + 1);
   });
 
@@ -348,14 +349,14 @@ describe("coordinator hierarchy cache", () => {
       hierarchyCacheTtl: 10_000,
     });
 
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBe(1);
 
     // Reuses cache — element found on first poll
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBe(1);
 
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBe(1);
   });
 
@@ -369,8 +370,8 @@ describe("coordinator hierarchy cache", () => {
       hierarchyCacheTtl: 0,
     });
 
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
 
     expect(getDumpCount()).toBe(2);
   });
@@ -387,12 +388,12 @@ describe("coordinator hierarchy cache", () => {
       screenHeight: 200,
     });
 
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBe(1);
 
-    await Effect.runPromise(coordinator.scroll("down"));
+    await runEffectPromise(coordinator.scroll("down"));
 
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBeGreaterThan(1);
   });
 
@@ -406,12 +407,12 @@ describe("coordinator hierarchy cache", () => {
       hierarchyCacheTtl: 10_000,
     });
 
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBe(1);
 
-    await Effect.runPromise(coordinator.inputText("hello"));
+    await runEffectPromise(coordinator.inputText("hello"));
 
-    await Effect.runPromise(coordinator.assertVisible({ text: "Button" }));
+    await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBeGreaterThan(1);
   });
 });

@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import { flow } from "../api/flow.js";
 import { executeFlow } from "./engine.js";
 import { createHtmlReporter } from "../report/html.js";
@@ -64,7 +64,7 @@ describeWithChrome("E2E: Video Playback, Cross-Origin Iframe (OOPIF) & engine: a
 
     const { server, port } = await startStaticServer(appHtml);
     const browser = await launchDirectCdpBrowser({ headless: true });
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: `http://127.0.0.1:${port}`,
@@ -144,7 +144,7 @@ describeWithChrome("E2E: Video Playback, Cross-Origin Iframe (OOPIF) & engine: a
 
     const { server, port } = await startStaticServer(appHtml);
     const browser = await launchDirectCdpBrowser({ headless: true });
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: `http://127.0.0.1:${port}`,
@@ -225,7 +225,7 @@ describeWithChrome("E2E: Video Playback, Cross-Origin Iframe (OOPIF) & engine: a
     const hostSrv = await startStaticServer(hostHtml);
 
     const browser = await launchDirectCdpBrowser({ headless: true });
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: `http://127.0.0.1:${hostSrv.port}`,

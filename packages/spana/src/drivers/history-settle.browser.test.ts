@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
@@ -45,7 +45,7 @@ afterAll(async () => {
 
 describe("history settle", () => {
   test("back() waits through a re-rendering page and is fast on a quiet one", async () => {
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
     );
     const app = createPromiseApp(
@@ -83,7 +83,7 @@ describe("history settle", () => {
       }
       expect(Math.min(...times)).toBeLessThan(70);
     } finally {
-      await Effect.runPromise(driver.killApp(""));
+      await runEffectPromise(driver.killApp(""));
     }
   });
 });

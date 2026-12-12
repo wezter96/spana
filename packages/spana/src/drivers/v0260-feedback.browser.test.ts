@@ -1,8 +1,8 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import {
   flow,
   launchDirectCdpBrowser,
@@ -82,12 +82,12 @@ describe("0.26 tap guard (2.38)", () => {
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });
@@ -180,17 +180,17 @@ describe("0.26 app.snapshot restore (2.42)", () => {
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     port = addr.port;
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
         freshContextPerFlow: true,
       }),
     );
-    pw = await Effect.runPromise(makePlaywrightDriver({ headless: true }));
+    pw = await runEffectPromise(makePlaywrightDriver({ headless: true }));
   });
   afterAll(async () => {
-    for (const d of [driver, pw]) if (d) await Effect.runPromise(d.killApp("")).catch(() => {});
+    for (const d of [driver, pw]) if (d) await runEffectPromise(d.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });

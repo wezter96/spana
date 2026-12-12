@@ -102,7 +102,7 @@ describe("orchestrate", () => {
       expect(
         result.results
           .map((entry) => [entry.name, entry.status] as const)
-          .toSorted((a, b) => a[0].localeCompare(b[0])),
+          .toSorted((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       ).toEqual([
         ["focused", "passed"],
         ["repair", "skipped"],

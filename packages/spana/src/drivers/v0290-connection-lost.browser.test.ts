@@ -1,10 +1,10 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTestCommandWithResult } from "../cli/test-command.js";
-import { Effect } from "effect";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import { createPromiseExpect, type PromiseExpectFn } from "../api/expect.js";
 import { byRole } from "../schemas/selector.js";
@@ -38,7 +38,7 @@ beforeAll(async () => {
   if (!addr || typeof addr === "string") throw new Error("Expected TCP AddressInfo");
   base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
-  driver = await Effect.runPromise(
+  driver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
@@ -78,10 +78,10 @@ describe("0.29: a lost browser connection fails the step at once", () => {
     expect(await rejectionOf(app.tap(byRole("button", "Alive")))).toContain(
       "Browser connection lost",
     );
-    expect(await rejectionOf(Effect.runPromise(driver.takeScreenshot))).toContain(
+    expect(await rejectionOf(runEffectPromise(driver.takeScreenshot))).toContain(
       "Browser connection lost",
     );
-    expect(await rejectionOf(Effect.runPromise(driver.dumpHierarchy))).toContain(
+    expect(await rejectionOf(runEffectPromise(driver.dumpHierarchy))).toContain(
       "Browser connection lost",
     );
   });

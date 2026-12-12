@@ -1,8 +1,11 @@
+import { runEffectPromise, runEffectPromiseExit } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ManagedRuntime,
+  Duration,
   Cause,
   Clock,
   Context,
@@ -103,6 +106,15 @@ function fakeContext(
   };
 }
 
+async function runWithTestClock<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
+  const runtime = ManagedRuntime.make(TestClock.layer());
+  try {
+    return await runtime.runPromise(effect);
+  } finally {
+    await runtime.dispose();
+  }
+}
+
 describe("effectify", () => {
   test("turns promise methods into Effects, recursively", async () => {
     const calls: string[] = [];
@@ -114,7 +126,7 @@ describe("effectify", () => {
       },
       { tap: "async", mouse: { click: "async" }, version: "value" },
     );
-    await Effect.runPromise(
+    await runEffectPromise(
       Effect.gen(function* () {
         yield* app.tap("login");
         yield* app.mouse.click(3, 4);
@@ -133,7 +145,7 @@ describe("effectify", () => {
       },
       { tap: "async" },
     );
-    const error = await Effect.runPromise(app.tap().pipe(Effect.flip));
+    const error = await runEffectPromise(app.tap().pipe(Effect.flip));
     expect(error).toBeInstanceOf(DriverError);
     expect(error.message).toBe("device gone");
   });
@@ -155,9 +167,9 @@ describe("effectify", () => {
     const next = app.next();
     const failure = app.fail();
     expect(calls).toBe(0);
-    expect(await Effect.runPromise(next)).toBe(1);
-    expect(await Effect.runPromise(next)).toBe(2);
-    const error = await Effect.runPromise(Effect.flip(failure));
+    expect(await runEffectPromise(next)).toBe(1);
+    expect(await runEffectPromise(next)).toBe(2);
+    const error = await runEffectPromise(Effect.flip(failure));
     expect(error.cause).toBe(cause);
   });
 
@@ -215,11 +227,11 @@ describe("effectify", () => {
       },
       { fail: "async", primitive: "async", missing: "async" },
     );
-    expect(await Effect.runPromise(Effect.flip(target.fail()))).toBe(original);
-    const primitive = await Effect.runPromise(Effect.flip(target.primitive()));
+    expect(await runEffectPromise(Effect.flip(target.fail()))).toBe(original);
+    const primitive = await runEffectPromise(Effect.flip(target.primitive()));
     expect(primitive.cause).toBe("offline");
     expect(primitive.message).toBe("offline");
-    const missing = await Effect.runPromise(Effect.flip(target.missing()));
+    const missing = await runEffectPromise(Effect.flip(target.missing()));
     expect(missing.cause).toBeInstanceOf(ElementNotFoundError);
   });
 
@@ -231,7 +243,7 @@ describe("effectify", () => {
     expect(effectify(target, contract)).toBe(app);
     expect(app.nested).toBe(app.nested);
     expect(app.nested.get).toBe(app.nested.get);
-    expect(await Effect.runPromise(app.nested.get())).toBe(7);
+    expect(await runEffectPromise(app.nested.get())).toBe(7);
     expect(await Promise.resolve(app)).toBe(app);
     const other = effectify(target, { nested: { get: "async" }, read: "sync" });
     expect(other).not.toBe(app);
@@ -282,14 +294,14 @@ describe("effectify", () => {
         ),
     });
     try {
-      const response = await Effect.runPromise(
+      const response = await runEffectPromise(
         app.request.get<{ id: number }>(server.url.toString()),
       );
       const body: { id: number } = await response.json();
       expect(body.id).toBe(1);
       await Promise.all(
         (["post", "put", "patch"] as const).map(async (method) => {
-          const written = await Effect.runPromise(
+          const written = await runEffectPromise(
             app.request[method]<{ body: { id: number }; header: string }>(
               server.url.toString(),
               { id: 2 },
@@ -302,19 +314,19 @@ describe("effectify", () => {
     } finally {
       await server.stop(true);
     }
-    expect(await Effect.runPromise(result)).toBe(42);
-    expect(await Effect.runPromise(waited)).toBe("ready");
+    expect(await runEffectPromise(result)).toBe(42);
+    expect(await runEffectPromise(waited)).toBe("ready");
     expect(page).toBe(raw);
     expect(app.lastNavigationStatus()).toBe(200);
     const unsubscribe = app.onRequest(() => {});
     expect(listening).toBe(true);
     unsubscribe();
     expect(listening).toBe(false);
-    await Effect.runPromise(app.mouse.click(1, 2));
-    await Effect.runPromise(app.mouse.down({ button: "right" }));
-    await Effect.runPromise(app.mouse.down(1, 2));
-    await Effect.runPromise(app.mouse.up());
-    await Effect.runPromise(app.mouse.up(1, 2, { button: "left" }));
+    await runEffectPromise(app.mouse.click(1, 2));
+    await runEffectPromise(app.mouse.down({ button: "right" }));
+    await runEffectPromise(app.mouse.down(1, 2));
+    await runEffectPromise(app.mouse.up());
+    await runEffectPromise(app.mouse.up(1, 2, { button: "left" }));
   });
 });
 
@@ -447,7 +459,7 @@ const withDriver =
     );
 
 const run = <A, E>(effect: Effect.Effect<A, E, Spana.AppSession>, driver: RawDriverService) =>
-  Effect.runPromise(withDriver(driver)(effect));
+  runEffectPromise(withDriver(driver)(effect));
 
 function recorderFor(driver: RawDriverService) {
   return createStepRecorder(
@@ -512,7 +524,7 @@ describe("spana-test/effect operations", () => {
 
     const nativeSide = fakeDriver();
     const nativeRecorder = recorderFor(nativeSide.driver);
-    await Effect.runPromise(
+    await runEffectPromise(
       Effect.gen(function* () {
         yield* Spana.tap({ testID: "login" });
         yield* Spana.getText({ testID: "title" });
@@ -543,7 +555,7 @@ describe("spana-test/effect operations", () => {
       },
     });
     const { driver } = fakeDriver();
-    await Effect.runPromise(
+    await runEffectPromise(
       Spana.tap({ testID: "login" }).pipe(
         Effect.withSpan("user-flow"),
         withDriver(driver),
@@ -575,7 +587,7 @@ describe("spana-test/effect operations", () => {
     expect(serial.maxInFlight()).toBe(1);
 
     const wide = fakeDriver({ tapDelayMs: 20 });
-    await Effect.runPromise(
+    await runEffectPromise(
       Effect.all(
         [
           Spana.tap({ testID: "login" }),
@@ -593,10 +605,10 @@ describe("spana-test/effect operations", () => {
   test("records an interrupted step and releases the slot", async () => {
     const slow = fakeDriver({ tapDelayMs: 10_000 });
     const recorder = recorderFor(slow.driver);
-    await Effect.runPromise(
+    await runEffectPromise(
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(Spana.tap({ testID: "login" }));
-        yield* Effect.sleep(30);
+        yield* Effect.sleep(Duration.millis(30));
         yield* Fiber.interrupt(fiber);
         yield* Spana.inputText("next");
       }).pipe(withDriver(slow.driver, { recorder })),
@@ -644,12 +656,12 @@ describe("spana-test/effect scoped sessions", () => {
       driver,
     );
     expect(closed).toEqual([1]);
-    const error = await Effect.runPromise(
+    const error = await runEffectPromise(
       Effect.flip(Spana.tap({ testID: "login" }).pipe(Spana.withSession(leaked))),
     );
     expect(error).toBeInstanceOf(DriverError);
     expect(error.message).toBe("Session closed");
-    const nested = await Effect.runPromise(
+    const nested = await runEffectPromise(
       Effect.flip(Effect.scoped(Spana.isolatedContext()).pipe(Spana.withSession(leaked))),
     );
     expect(nested.message).toBe("Session closed");
@@ -670,11 +682,11 @@ describe("spana-test/effect scoped sessions", () => {
         const first = yield* Effect.forkChild(
           Spana.tap({ testID: "login" }).pipe(Spana.withSession(ctx)),
         );
-        yield* Effect.sleep(5);
+        yield* Effect.sleep(Duration.millis(5));
         const second = yield* Effect.forkChild(
           Spana.tap({ testID: "login" }).pipe(Spana.withSession(ctx)),
         );
-        yield* Effect.sleep(5);
+        yield* Effect.sleep(Duration.millis(5));
         yield* Scope.close(scope, Exit.void);
         yield* Fiber.join(first);
         return yield* Effect.flip(Fiber.join(second));
@@ -715,7 +727,7 @@ describe("spana-test/effect scoped sessions", () => {
 
   test("releases on body failure and on interruption", async () => {
     const { driver, closed } = contextDriver();
-    const failed = await Effect.runPromiseExit(
+    const failed = await runEffectPromiseExit(
       withDriver(driver)(
         Effect.scoped(
           Effect.gen(function* () {
@@ -750,7 +762,7 @@ describe("spana-test/effect scoped sessions", () => {
 
   test("a failing or hanging close is bounded and never masks the scope's result", async () => {
     const options = { appId: "x", platform: "web" as const, coordinator, releaseTimeoutMs: 20 };
-    const failing = await Effect.runPromiseExit(
+    const failing = await runEffectPromiseExit(
       Effect.scoped(
         Spana.scopedAppSession(
           Effect.succeed({
@@ -762,7 +774,7 @@ describe("spana-test/effect scoped sessions", () => {
       ),
     );
     expect(Exit.isSuccess(failing)).toBe(true);
-    const hanging = await Effect.runPromiseExit(
+    const hanging = await runEffectPromiseExit(
       Effect.scoped(
         Spana.scopedAppSession(
           Effect.succeed({ driver: fakeDriver().driver, close: Effect.never }),
@@ -789,7 +801,7 @@ describe("spana-test/effect scoped sessions", () => {
     }
     const exits = await Promise.all(
       invalid.map((bad) =>
-        Effect.runPromiseExit(
+        runEffectPromiseExit(
           Spana.makeAppSession(driver, {
             appId: "x",
             platform: "web",
@@ -914,7 +926,9 @@ describe("flow runner timeout with Effect bodies", () => {
         "slow",
         Effect.gen(function* () {
           yield* Effect.addFinalizer(() =>
-            Effect.sleep(60).pipe(Effect.andThen(Effect.sync(() => order.push("finalized")))),
+            Effect.sleep(Duration.millis(60)).pipe(
+              Effect.andThen(Effect.sync(() => order.push("finalized"))),
+            ),
           );
           yield* Spana.tap({ testID: "login" });
           return yield* Effect.never;
@@ -958,7 +972,7 @@ describe("flow runner timeout with Effect bodies", () => {
 describe("shared waitForFunction polling", () => {
   test("adaptive fast probes use the Effect clock and rerun lazily", async () => {
     const seen: number[] = [];
-    const value = await Effect.runPromise(
+    const value = await runWithTestClock(
       Effect.gen(function* () {
         const waiting = waitForTruthy(
           () =>
@@ -972,7 +986,7 @@ describe("shared waitForFunction polling", () => {
         const fiber = yield* Effect.forkChild(waiting);
         yield* TestClock.adjust(100);
         return yield* Fiber.join(fiber);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
     );
     expect(value).toBe("ready");
     expect(seen).toEqual([0, 25, 50, 75]);
@@ -980,7 +994,7 @@ describe("shared waitForFunction polling", () => {
 
   test("adaptive long waits bound extra startup probes and do not accumulate evaluation drift", async () => {
     const seen: number[] = [];
-    const value = await Effect.runPromise(
+    const value = await runWithTestClock(
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(
           waitForTruthy(
@@ -988,7 +1002,7 @@ describe("shared waitForFunction polling", () => {
               Effect.gen(function* () {
                 const now = yield* Clock.currentTimeMillis;
                 seen.push(now);
-                yield* Effect.sleep(5);
+                yield* Effect.sleep(Duration.millis(5));
                 return now >= 750 ? "long-ready" : "";
               }),
             { timeout: 1000 },
@@ -996,7 +1010,7 @@ describe("shared waitForFunction polling", () => {
         );
         yield* TestClock.adjust(900);
         return yield* Fiber.join(fiber);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
     );
     expect(value).toBe("long-ready");
     expect(seen).toEqual([0, 25, 50, 75, 100, 200, 300, 400, 500, 600, 700, 800]);
@@ -1004,14 +1018,14 @@ describe("shared waitForFunction polling", () => {
 
   test("an explicit fixed interval is unchanged and never overlaps async evaluations", async () => {
     const seen: number[] = [];
-    const value = await Effect.runPromise(
+    const value = await runWithTestClock(
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(
           waitForTruthy(
             () =>
               Effect.gen(function* () {
                 seen.push(yield* Clock.currentTimeMillis);
-                yield* Effect.sleep(5);
+                yield* Effect.sleep(Duration.millis(5));
                 return seen.length === 3 ? 42 : 0;
               }),
             { timeout: 500, pollInterval: 10 },
@@ -1019,7 +1033,7 @@ describe("shared waitForFunction polling", () => {
         );
         yield* TestClock.adjust(100);
         return yield* Fiber.join(fiber);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
     );
     expect(value).toBe(42);
     expect(seen).toEqual([0, 15, 30]);
@@ -1031,7 +1045,7 @@ describe("shared waitForFunction polling", () => {
       message: "predicate exploded",
       cause: new Error("original"),
     });
-    const errors = await Effect.runPromise(
+    const errors = await runWithTestClock(
       Effect.gen(function* () {
         let calls = 0;
         const transient = yield* Effect.forkChild(
@@ -1056,7 +1070,7 @@ describe("shared waitForFunction polling", () => {
         );
         yield* TestClock.adjust(25);
         return { timedOut, failure, calls, value: yield* Fiber.join(success) };
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
     );
     expect(errors.timedOut.cause).toBe(navigation);
     expect(errors.timedOut.message).toContain("timed out after 60ms");
@@ -1067,7 +1081,7 @@ describe("shared waitForFunction polling", () => {
 
   test("bounds a hanging evaluation and interruption stops future probes", async () => {
     let calls = 0;
-    await Effect.runPromise(
+    await runWithTestClock(
       Effect.gen(function* () {
         const hang = yield* Effect.forkChild(
           Effect.flip(waitForTruthy(() => Effect.never, { timeout: 50 })),
@@ -1089,7 +1103,7 @@ describe("shared waitForFunction polling", () => {
         yield* Deferred.await(started);
         yield* Fiber.interrupt(pending);
         yield* TestClock.adjust(1000);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
     );
     expect(calls).toBe(1);
   });
@@ -1097,7 +1111,7 @@ describe("shared waitForFunction polling", () => {
   test("invalid timings fail lazily, and zero timeout performs no evaluation", async () => {
     let calls = 0;
     const evaluate = () => Effect.sync(() => ++calls);
-    const errors = await Effect.runPromise(
+    const errors = await runEffectPromise(
       Effect.all([
         Effect.flip(waitForTruthy(evaluate, { timeout: 0 })),
         Effect.flip(waitForTruthy(evaluate, { timeout: NaN })),

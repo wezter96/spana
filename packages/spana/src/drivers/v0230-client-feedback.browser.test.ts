@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import {
   flow,
   launchDirectCdpBrowser,
@@ -77,7 +77,7 @@ describe("0.23 client feedback", () => {
     server = await startServer();
     dir = mkdtempSync(join(tmpdir(), "spana-023-"));
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -86,7 +86,7 @@ describe("0.23 client feedback", () => {
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -188,7 +188,7 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
     base = `http://localhost:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-023-pk-"));
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -198,7 +198,7 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -286,7 +286,7 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     p = addr.port;
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         useBrowserContexts: true,
@@ -295,7 +295,7 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
     );
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });
@@ -384,10 +384,10 @@ describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", (
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
-    driver = await Effect.runPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+    driver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
   });
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     server?.close();
   });
 

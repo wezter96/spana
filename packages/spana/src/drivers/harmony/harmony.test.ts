@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { Effect } from "effect";
 import { parseHdcTargets } from "../../device/harmony.js";
 import {
   createHarmonyDriver,
@@ -86,7 +86,7 @@ describe("HarmonyOS hdc & uitest layout", () => {
       return "";
     };
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createHarmonyDriver("127.0.0.1:5555", "com.example.harmony", {
         abilityName: "EntryAbility",
         layoutCacheTtlMs: 5000,
@@ -94,7 +94,7 @@ describe("HarmonyOS hdc & uitest layout", () => {
       }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo);
+    const info = await runEffectPromise(driver.getDeviceInfo);
     expect(info).toEqual({
       platform: "harmonyos",
       deviceId: "127.0.0.1:5555",
@@ -107,27 +107,27 @@ describe("HarmonyOS hdc & uitest layout", () => {
 
     // Second dumpHierarchy within TTL should hit cache (no extra dumpLayout call)
     const dumpCountBefore = recorded.filter((c) => c[1]?.includes("dumpLayout")).length;
-    await Effect.runPromise(driver.dumpHierarchy);
+    await runEffectPromise(driver.dumpHierarchy);
     const dumpCountAfter = recorded.filter((c) => c[1]?.includes("dumpLayout")).length;
     expect(dumpCountAfter).toBe(dumpCountBefore);
 
-    await Effect.runPromise(driver.tapAtCoordinate(200.4, 300.6));
-    await Effect.runPromise(driver.doubleTapAtCoordinate(200, 300));
-    await Effect.runPromise(driver.longPressAtCoordinate(200, 300, 800));
-    await Effect.runPromise(driver.swipe(500, 1800, 500, 600, 300));
-    await Effect.runPromise(driver.inputText("hello@example.com"));
-    await Effect.runPromise(driver.pressKey("enter"));
-    await Effect.runPromise(driver.back);
-    await Effect.runPromise(
+    await runEffectPromise(driver.tapAtCoordinate(200.4, 300.6));
+    await runEffectPromise(driver.doubleTapAtCoordinate(200, 300));
+    await runEffectPromise(driver.longPressAtCoordinate(200, 300, 800));
+    await runEffectPromise(driver.swipe(500, 1800, 500, 600, 300));
+    await runEffectPromise(driver.inputText("hello@example.com"));
+    await runEffectPromise(driver.pressKey("enter"));
+    await runEffectPromise(driver.back);
+    await runEffectPromise(
       driver.launchApp("com.example.harmony", {
         clearState: true,
         deepLink: "myapp://callback?code=123",
       }),
     );
-    const accepted = await Effect.runPromise(driver.acceptSystemAlert!());
+    const accepted = await runEffectPromise(driver.acceptSystemAlert!());
     expect(accepted).toBe(true);
 
-    const shot = await Effect.runPromise(driver.takeScreenshot);
+    const shot = await runEffectPromise(driver.takeScreenshot);
     expect(Array.from(shot)).toEqual([0xff, 0xd8, 0xff, 0xd9]);
 
     expect(recorded).toContainEqual(["shell", "uitest uiInput click 200 301"]);
@@ -174,25 +174,25 @@ describe("HarmonyOS hdc & uitest layout", () => {
       return "";
     };
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       createHarmonyDriver("127.0.0.1:5555", "com.example.harmony", {
         abilityName: "EntryAbility",
         runner,
       }),
     );
 
-    expect(await Effect.runPromise(driver.getAppState!())).toBe("foreground");
+    expect(await runEffectPromise(driver.getAppState!())).toBe("foreground");
 
-    await Effect.runPromise(driver.backgroundApp!());
+    await runEffectPromise(driver.backgroundApp!());
     expect(recorded).toContainEqual(["shell", "uitest uiInput keyEvent Home"]);
 
     currentDump = bgDump;
-    expect(await Effect.runPromise(driver.getAppState!())).toBe("background");
+    expect(await runEffectPromise(driver.getAppState!())).toBe("background");
 
-    await Effect.runPromise(driver.activateApp!());
+    await runEffectPromise(driver.activateApp!());
     expect(recorded).toContainEqual(["shell", "aa start -a EntryAbility -b com.example.harmony"]);
 
     currentDump = "";
-    expect(await Effect.runPromise(driver.getAppState!())).toBe("not_running");
+    expect(await runEffectPromise(driver.getAppState!())).toBe("not_running");
   });
 });

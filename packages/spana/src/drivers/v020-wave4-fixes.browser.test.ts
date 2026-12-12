@@ -1,7 +1,7 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, spyOn, test } from "bun:test";
 import { CdpDomChannel } from "../channels/cdp-client.js";
 import http from "node:http";
-import { Effect } from "effect";
 import {
   byCss,
   byRole,
@@ -166,7 +166,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   beforeAll(async () => {
     server = await startWave4Server();
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: server.url,
@@ -179,7 +179,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   }, 30_000);
 
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     if (server) await server.close().catch(() => {});
   });
@@ -196,7 +196,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   };
 
   test("FIX A1: app.check() & app.tap() scroll checkbox clipped 28px below position:fixed dialog bottom (inside 720px viewport)", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave4-fix-a1"));
+    await runEffectPromise(driver.beginFlow!("wave4-fix-a1"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-modal-inner-scroll`);
 
@@ -241,7 +241,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   });
 
   test("FIX A2: position:fixed element that is ITSELF scrollable scrolls target checkbox & button into view", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave4-fix-a2"));
+    await runEffectPromise(driver.beginFlow!("wave4-fix-a2"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-self-scrollable`);
 
@@ -254,7 +254,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   });
 
   test("FIX A3: scrollable position:fixed dialog scrolls target clear of internal sticky footer", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave4-fix-a3"));
+    await runEffectPromise(driver.beginFlow!("wave4-fix-a3"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-modal-sticky-footer`);
 
@@ -263,7 +263,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   });
 
   test("FIX A4: non-scrollable position:fixed dialog covered by full-viewport overlay remains blocked", async () => {
-    await Effect.runPromise(driver.beginFlow!("wave4-fix-a4"));
+    await runEffectPromise(driver.beginFlow!("wave4-fix-a4"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-blocked-overlay`);
 
@@ -288,13 +288,13 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
 
     try {
       // Flow 1: untouched desktop navigation (no viewport/touch/emulation/network/routes/initScripts)
-      await Effect.runPromise(driver.beginFlow!("wave4-fix-c-1"));
+      await runEffectPromise(driver.beginFlow!("wave4-fix-c-1"));
       const { app, expect } = makeAppAndExpect();
       await app.openLink(`${server.url}/simple`);
 
       // Flow 2 beginFlow: MUST emit ZERO redundant health-check, frameTree, storageKey, emulation, network, fetch, or script-removal commands!
       sendSpy.mockClear();
-      await Effect.runPromise(driver.beginFlow!("wave4-fix-c-2"));
+      await runEffectPromise(driver.beginFlow!("wave4-fix-c-2"));
       const cleanResetMethods = recordedMethods();
       bunExpect(cleanResetMethods).not.toContain("Page.getFrameTree");
       bunExpect(cleanResetMethods).not.toContain("Storage.getStorageKeyForFrame");
@@ -320,7 +320,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
 
       // Flow 3 beginFlow: MUST emit Emulation.setDeviceMetricsOverride ONLY (ZERO touch/clearDeviceMetricsOverride!)
       sendSpy.mockClear();
-      await Effect.runPromise(driver.beginFlow!("wave4-fix-c-3"));
+      await runEffectPromise(driver.beginFlow!("wave4-fix-c-3"));
       const resizeResetMethods = recordedMethods();
       bunExpect(resizeResetMethods).toContain("Emulation.setDeviceMetricsOverride");
       bunExpect(resizeResetMethods).not.toContain("Emulation.clearDeviceMetricsOverride");
@@ -344,7 +344,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
 
       // Flow 4 beginFlow: MUST restore mobile/touch hover media, colorScheme, locale, AND network cleanly!
       sendSpy.mockClear();
-      await Effect.runPromise(driver.beginFlow!("wave4-fix-c-4"));
+      await runEffectPromise(driver.beginFlow!("wave4-fix-c-4"));
       const mutatedResetMethods = recordedMethods();
       bunExpect(mutatedResetMethods).toContain("Emulation.clearDeviceMetricsOverride");
       bunExpect(mutatedResetMethods).toContain("Emulation.setTouchEmulationEnabled");

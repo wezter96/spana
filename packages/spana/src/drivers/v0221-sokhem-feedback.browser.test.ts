@@ -1,9 +1,9 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import { byCss, flow, makeLightweightCdpDriver, type RawDriverService } from "../index.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
 import { makePlaywrightDriver } from "./playwright.js";
@@ -40,17 +40,17 @@ describe("0.22.1 feedback: screenshot diffs and failure capture", () => {
     base = `http://127.0.0.1:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-v0221-"));
     browser = await launchDirectCdpBrowser({ headless: true });
-    cdp = await Effect.runPromise(
+    cdp = await runEffectPromise(
       makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
     );
-    pw = await Effect.runPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+    pw = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
     // Playwright 1.59's headless shell fails its very first capture on some hosts (seen on
     // Ubuntu 26.04); one throwaway shot keeps that out of the assertions below.
-    await Effect.runPromise(pw.openLink(base));
-    await Effect.runPromise(pw.takeScreenshot).catch(() => {});
+    await runEffectPromise(pw.openLink(base));
+    await runEffectPromise(pw.takeScreenshot).catch(() => {});
   });
   afterAll(async () => {
-    for (const d of [cdp, pw]) if (d) await Effect.runPromise(d.killApp("")).catch(() => {});
+    for (const d of [cdp, pw]) if (d) await runEffectPromise(d.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
     if (dir) rmSync(dir, { recursive: true, force: true });

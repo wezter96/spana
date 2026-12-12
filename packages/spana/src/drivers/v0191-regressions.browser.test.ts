@@ -1,6 +1,6 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import http from "node:http";
-import { Effect } from "effect";
 import {
   byCss,
   byRole,
@@ -79,7 +79,7 @@ describe("0.19.1 regressions — flex accname, option hasText, click point & top
   beforeAll(async () => {
     server = await startServer();
     browser = await launchDirectCdpBrowser({ headless: true });
-    driver = await Effect.runPromise(
+    driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
         baseUrl: server.url,
@@ -90,7 +90,7 @@ describe("0.19.1 regressions — flex accname, option hasText, click point & top
   }, 30_000);
 
   afterAll(async () => {
-    if (driver) await Effect.runPromise(driver.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     if (server) await server.close().catch(() => {});
   });

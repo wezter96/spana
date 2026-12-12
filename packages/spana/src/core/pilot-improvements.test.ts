@@ -1,3 +1,4 @@
+import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -180,7 +181,7 @@ describe("in-page actionability & zero-polling DOM waits", () => {
     const parse = parseElement;
 
     // timeout=250 < pollInterval=500: only succeeds if reactive waitForHidden resolves without sleeping on pollInterval
-    await Effect.runPromise(
+    await runEffectPromise(
       waitForNotVisible(driver, { testID: "loading" }, parse, {
         timeout: 250,
         pollInterval: 500,
@@ -213,12 +214,12 @@ describe("in-page actionability & zero-polling DOM waits", () => {
       platform: "web",
     });
 
-    await Effect.runPromise(coord.assertText({ testID: "h1" }, "Welcome"));
-    await Effect.runPromise(coord.assertContainsText({ testID: "h1" }, "Wel"));
-    await Effect.runPromise(coord.assertMatchesText({ testID: "h1" }, /^Wel/));
-    await Effect.runPromise(coord.assertValue({ testID: "email" }, "a@b.co"));
-    await Effect.runPromise(coord.assertAttribute({ testID: "btn" }, "data-state", "ready"));
-    await Effect.runPromise(coord.assertAccessibilityLabel({ testID: "btn" }, "Save"));
+    await runEffectPromise(coord.assertText({ testID: "h1" }, "Welcome"));
+    await runEffectPromise(coord.assertContainsText({ testID: "h1" }, "Wel"));
+    await runEffectPromise(coord.assertMatchesText({ testID: "h1" }, /^Wel/));
+    await runEffectPromise(coord.assertValue({ testID: "email" }, "a@b.co"));
+    await runEffectPromise(coord.assertAttribute({ testID: "btn" }, "data-state", "ready"));
+    await runEffectPromise(coord.assertAccessibilityLabel({ testID: "btn" }, "Save"));
 
     expect(seenKinds).toEqual([
       "text",
@@ -253,7 +254,7 @@ describe("in-page actionability & zero-polling DOM waits", () => {
       platform: "web",
     });
 
-    await Effect.runPromise(coord.fill({ testID: "email" }, "hello@spana.dev"));
+    await runEffectPromise(coord.fill({ testID: "email" }, "hello@spana.dev"));
     expect(filled).toEqual([{ sel: { testID: "email" }, val: "hello@spana.dev" }]);
   });
 });
@@ -316,7 +317,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
       },
     };
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: "ws://127.0.0.1:9350/devtools/browser/abc",
         useBrowserContexts: true,
@@ -328,37 +329,37 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     );
 
     // First flow uses initial context (ctx-1 / sid-1) and prefetches ctx-2
-    await Effect.runPromise(driver.beginFlow!("flow-1"));
+    await runEffectPromise(driver.beginFlow!("flow-1"));
     const rawPage1 = driver.getRawPage!();
     expect(isRecord(rawPage1) ? rawPage1["sessionId"] : undefined).toBe("sid-1");
 
     // Multi-arg evaluate
-    const sum = await Effect.runPromise(
+    const sum = await runEffectPromise(
       driver.evaluate((a: number, b: number, c: number) => a + b + c, 1, 2, 3),
     );
     expect(sum).toBe(6);
 
     // Virtual authenticator credentials
-    const creds = await Effect.runPromise(driver.getVirtualCredentials!());
+    const creds = await runEffectPromise(driver.getVirtualCredentials!());
     expect(creds).toHaveLength(1);
     expect(creds[0]!.credentialId).toBe("cred-1");
 
     // Second flow swaps to prefetched ctx-2 / sid-2 and disposes ctx-1 in background
-    await Effect.runPromise(driver.beginFlow!("flow-2"));
+    await runEffectPromise(driver.beginFlow!("flow-2"));
     const rawPage2 = driver.getRawPage!();
     expect(isRecord(rawPage2) ? rawPage2["sessionId"] : undefined).toBe("sid-2");
 
     // Multi-tab management & network conditions over direct CDP
-    const tab2 = await Effect.runPromise(driver.newTab!("https://example.com"));
+    const tab2 = await runEffectPromise(driver.newTab!("https://example.com"));
     expect(tab2).toMatch(/^tab-/);
-    const tabIds = await Effect.runPromise(driver.getTabIds!());
+    const tabIds = await runEffectPromise(driver.getTabIds!());
     expect(tabIds).toHaveLength(2);
-    await Effect.runPromise(driver.switchToTab!(0));
-    await Effect.runPromise(driver.closeTab!());
-    expect(await Effect.runPromise(driver.getTabIds!())).toHaveLength(1);
-    await Effect.runPromise(driver.setNetworkConditions!({ profile: "3g" }));
+    await runEffectPromise(driver.switchToTab!(0));
+    await runEffectPromise(driver.closeTab!());
+    expect(await runEffectPromise(driver.getTabIds!())).toHaveLength(1);
+    await runEffectPromise(driver.setNetworkConditions!({ profile: "3g" }));
 
-    await Effect.runPromise(driver.killApp(""));
+    await runEffectPromise(driver.killApp(""));
     expect(sent.some((m) => m.method === "Target.createBrowserContext")).toBe(true);
     expect(sent.some((m) => m.method === "Target.disposeBrowserContext")).toBe(true);
     expect(sent.some((m) => m.method === "WebAuthn.addVirtualAuthenticator")).toBe(true);
@@ -440,7 +441,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
       },
     };
 
-    const driver = await Effect.runPromise(
+    const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: "ws://127.0.0.1:9350/devtools/browser/abc",
         useBrowserContexts: true,
@@ -452,8 +453,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     );
 
     // Flow 1: tab 0 gets sid-1 / auth-1
-    await Effect.runPromise(driver.beginFlow!("flow-1"));
-    await Effect.runPromise(driver.getVirtualCredentials!());
+    await runEffectPromise(driver.beginFlow!("flow-1"));
+    await runEffectPromise(driver.getVirtualCredentials!());
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-1",
@@ -461,8 +462,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     });
 
     // newTab creates sid-2 / auth-2 and switches active authenticator to auth-2
-    await Effect.runPromise(driver.newTab!("https://example.com"));
-    await Effect.runPromise(driver.getVirtualCredentials!());
+    await runEffectPromise(driver.newTab!("https://example.com"));
+    await runEffectPromise(driver.getVirtualCredentials!());
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-2",
@@ -470,8 +471,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     });
 
     // switchToTab(0) restores sid-1 / auth-1
-    await Effect.runPromise(driver.switchToTab!(0));
-    await Effect.runPromise(driver.getVirtualCredentials!());
+    await runEffectPromise(driver.switchToTab!(0));
+    await runEffectPromise(driver.getVirtualCredentials!());
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-1",
@@ -479,8 +480,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     });
 
     // closeTab() closes tab 0 and falls back to tab 1 (sid-2 / auth-2)
-    await Effect.runPromise(driver.closeTab!());
-    await Effect.runPromise(driver.getVirtualCredentials!());
+    await runEffectPromise(driver.closeTab!());
+    await runEffectPromise(driver.getVirtualCredentials!());
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-2",
@@ -491,7 +492,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     const addCountBeforeFlow2 = sent.filter(
       (m) => m.method === "WebAuthn.addVirtualAuthenticator",
     ).length;
-    await Effect.runPromise(driver.beginFlow!("flow-2"));
+    await runEffectPromise(driver.beginFlow!("flow-2"));
     const clearCallsFlow2 = sent.filter((m) => m.method === "WebAuthn.clearCredentials");
     expect(clearCallsFlow2.at(-1)).toMatchObject({
       sessionId: "sid-2",
@@ -503,11 +504,11 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     expect(sessionAuths.get("sid-2")?.size).toBe(1);
 
     // Leaving an extra tab open at end of flow: beginFlow closes tab 1 and restores tab 0's auth-2
-    await Effect.runPromise(driver.newTab!("https://example.com/extra"));
+    await runEffectPromise(driver.newTab!("https://example.com/extra"));
     const addCountBeforeFlow3 = sent.filter(
       (m) => m.method === "WebAuthn.addVirtualAuthenticator",
     ).length;
-    await Effect.runPromise(driver.beginFlow!("flow-3"));
+    await runEffectPromise(driver.beginFlow!("flow-3"));
     const clearCallsFlow3 = sent.filter((m) => m.method === "WebAuthn.clearCredentials");
     expect(clearCallsFlow3.at(-1)).toMatchObject({
       sessionId: "sid-2",
@@ -517,7 +518,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
       addCountBeforeFlow3,
     );
 
-    await Effect.runPromise(driver.killApp(""));
+    await runEffectPromise(driver.killApp(""));
   });
 });
 
