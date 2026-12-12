@@ -353,8 +353,8 @@ if (command === "test") {
   console.log(`Report: ${reportHtml}`);
   if (!noOpen) {
     const { spawn } = await import("node:child_process");
-    const opener =
-      process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+    const openerByPlatform: Record<string, string> = { darwin: "open", win32: "cmd" };
+    const opener = openerByPlatform[process.platform] ?? "xdg-open";
     const openArgs = process.platform === "win32" ? ["/c", "start", "", reportHtml] : [reportHtml];
     spawn(opener, openArgs, { detached: true, stdio: "ignore" }).unref();
   }

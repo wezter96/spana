@@ -148,19 +148,6 @@ function maskSecretsInString(text: string, secrets?: Record<string, SecretValue 
   return masked;
 }
 
-function resolveSecretPlaceholders(
-  action: RecordedAction,
-  secrets?: Record<string, SecretValue | string>,
-): RecordedAction {
-  if (!secrets || action.kind !== "inputText") return action;
-  let resolved = action.text;
-  for (const [key, val] of Object.entries(secrets)) {
-    const raw = isSecretValue(val) ? val.reveal() : val;
-    resolved = resolved.replaceAll(`{{${key}}}`, raw);
-  }
-  return { kind: "inputText", text: resolved };
-}
-
 function parseJsonObject(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -327,7 +314,7 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
       );
       return {
         passed: Boolean(parsed["passed"]),
-        reason: String(parsed["reason"] ?? ""),
+        reason: typeof parsed["reason"] === "string" ? parsed["reason"] : "",
       };
     }
     return chatJson(
@@ -418,10 +405,6 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
       try {
         // Intercept secret-containing replay actions via placeholder resolution if needed
         const outcome = await session.act(goal);
-        if (opts?.secrets && outcome.status === "replayed") {
-          // Ensure any placeholder-templated secrets are honored if callers used {{key}}
-          void resolveSecretPlaceholders;
-        }
         return outcome;
       } finally {
         activeSecrets = undefined;
@@ -439,7 +422,7 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
         screenSummary,
       })) as { passed?: boolean; reason?: string };
       const passed = Boolean(result?.passed);
-      const reason = String(result?.reason ?? (passed ? "Verified" : "Assertion failed"));
+      const reason = result?.reason ?? (passed ? "Verified" : "Assertion failed");
       if (!passed) {
         throw new Error(`agent.verify("${assertion}") failed: ${reason}`);
       }
@@ -510,6 +493,8 @@ export function formatActionsAsFlowCode(flowName: string, actions: RecordedActio
         return `  await app.scrollUntilVisible(${JSON.stringify(action.selector as ExtendedSelector)});`;
       case "openLink":
         return `  await app.openLink(${JSON.stringify(action.url)});`;
+      default:
+        return "";
     }
   });
   const body = lines.length > 0 ? lines.join("\n") : "  // No actions recorded";

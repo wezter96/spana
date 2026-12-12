@@ -56,7 +56,7 @@ function extractFrontmatterField(content: string, key: string): string {
   if (endIndex === -1) return "";
   const frontmatter = content.slice(3, endIndex);
   const match = frontmatter.match(new RegExp(`^${key}:\\s*(.+)$`, "m"));
-  return match ? match[1]!.trim().replaceAll(/^["']|["']$/g, "") : "";
+  return match ? match[1].trim().replaceAll(/^["']|["']$/g, "") : "";
 }
 
 function extractTitle(content: string): string {
@@ -127,7 +127,7 @@ function buildSearchEntry(raw: string, url: string): SearchEntry {
     const hMatch = !inFence ? /^(#{2,3})\s+(.+)$/.exec(line) : null;
     if (hMatch) {
       flush();
-      const headingText = hMatch[2]!.replaceAll(/[`*_~]/g, "").trim();
+      const headingText = hMatch[2].replaceAll(/[`*_~]/g, "").trim();
       const baseSlug = slugifyHeading(headingText);
       const count = seenAnchors.get(baseSlug) ?? 0;
       seenAnchors.set(baseSlug, count + 1);

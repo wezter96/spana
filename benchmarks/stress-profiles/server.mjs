@@ -793,7 +793,8 @@ const primaryServer = http.createServer((req, res) => {
 
   if (path === "/health") {
     res.writeHead(200, { "content-type": "text/plain" });
-    return res.end("ok");
+    res.end("ok");
+    return;
   }
   if (path === "/p1-spa") return sendHtml(res, renderP1Spa());
   if (path === "/p2-forms") return sendHtml(res, renderP2Forms());
@@ -892,7 +893,8 @@ const primaryServer = http.createServer((req, res) => {
       "content-type": "application/json",
       "set-cookie": "stress_session=valid; Path=/; SameSite=Lax",
     });
-    return res.end(JSON.stringify({ ok: true }));
+    res.end(JSON.stringify({ ok: true }));
+    return;
   }
   if (path === "/api/events") {
     res.writeHead(200, {
@@ -917,7 +919,8 @@ const primaryServer = http.createServer((req, res) => {
       "content-type": "text/plain; charset=utf-8",
       "content-disposition": 'attachment; filename="stress-report.txt"',
     });
-    return res.end("Spana Stress Download Payload v1\n");
+    res.end("Spana Stress Download Payload v1\n");
+    return;
   }
   if (path === "/api/slow") {
     const ms = Math.min(Number(u.searchParams.get("ms") || 5000), 15000);

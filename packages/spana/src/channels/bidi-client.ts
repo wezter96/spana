@@ -63,7 +63,9 @@ export function deserializeBidiRemoteValue(remote: unknown): unknown {
     case "number":
       return obj["value"];
     case "bigint":
-      return BigInt(String(obj["value"] ?? "0"));
+      return BigInt(
+        typeof obj["value"] === "string" || typeof obj["value"] === "number" ? obj["value"] : "0",
+      );
     case "array":
     case "set":
       return Array.isArray(obj["value"])
@@ -244,7 +246,9 @@ export class WebDriverBidiClient {
   async captureScreenshot(): Promise<Uint8Array> {
     const context = this.requireContextId();
     const res = await this.send("browsingContext.captureScreenshot", { context });
-    return new Uint8Array(Buffer.from(String(res["data"] ?? ""), "base64"));
+    return new Uint8Array(
+      Buffer.from(typeof res["data"] === "string" ? res["data"] : "", "base64"),
+    );
   }
 
   private requireContextId(): string {
@@ -270,7 +274,7 @@ export class WebDriverBidiClient {
       if (msg["type"] === "error") {
         pending.reject(
           new Error(
-            `WebDriver BiDi error (${String(msg["error"] ?? "unknown")}): ${String(msg["message"] ?? "")}`,
+            `WebDriver BiDi error (${typeof msg["error"] === "string" ? msg["error"] : "unknown"}): ${typeof msg["message"] === "string" ? msg["message"] : ""}`,
           ),
         );
       } else {
@@ -369,13 +373,11 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async tapDom(selector: Selector): Promise<boolean> {
-    return Boolean(await this.client.evaluate<boolean>(buildDomTapScript(selector), false));
+    return this.client.evaluate<boolean>(buildDomTapScript(selector), false);
   }
 
   async fillDom(selector: Selector, value: string, options?: DomFillOptions): Promise<boolean> {
-    return Boolean(
-      await this.client.evaluate<boolean>(buildDomFillScript(selector, value, options), true),
-    );
+    return this.client.evaluate<boolean>(buildDomFillScript(selector, value, options), true);
   }
 
   async waitForSelector(
@@ -390,9 +392,7 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async waitForHidden(selector: Selector, options?: DomWaitForHiddenOptions): Promise<boolean> {
-    return Boolean(
-      await this.client.evaluate<boolean>(buildDomWaitForHiddenScript(selector, options), true),
-    );
+    return this.client.evaluate<boolean>(buildDomWaitForHiddenScript(selector, options), true);
   }
 
   async waitForMatch(

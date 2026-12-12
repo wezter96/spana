@@ -50,25 +50,29 @@ export function startBenchServer(port = 0): Promise<{ url: string; close: () => 
     const later = (ms: number, fn: () => void) => setTimeout(fn, ms);
     if (path === "/app.js") {
       res.writeHead(200, { "content-type": "text/javascript", "cache-control": "max-age=3600" });
-      return res.end(APP_JS);
+      res.end(APP_JS);
+      return;
     }
     if (path === "/api/login" && req.method === "POST") {
-      return later(LOGIN_DELAY_MS, () => {
+      later(LOGIN_DELAY_MS, () => {
         res.writeHead(200, { "content-type": "application/json", "set-cookie": "sid=abc; Path=/" });
         res.end(JSON.stringify({ name: "Ada" }));
       });
+      return;
     }
     if (path === "/api/items") {
-      return later(API_DELAY_MS, () => {
+      later(API_DELAY_MS, () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(items));
       });
+      return;
     }
     if (path.startsWith("/api/items/")) {
-      return later(API_DELAY_MS, () => {
+      later(API_DELAY_MS, () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(items[Number(path.slice(11))] ?? {}));
       });
+      return;
     }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(
