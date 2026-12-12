@@ -6832,7 +6832,7 @@ yield* effectApp.tap({ testID: "save" });
 
 ## Driver spans
 
-Every driver operation emits an Effect client span named `Spana.<method>`. Spans carry only low-risk data: the driver service and method, the URL scheme/host/port for `openLink`, and the error tag. Selectors, typed text, coordinates, headers, cookies and storage are never recorded.
+Every `app` operation in a flow emits an Effect client span named `Spana.<method>`. Spans carry only low-risk data: the service and method name, plus the error tag on failure. Selectors, typed text, coordinates, headers, cookies and storage are never recorded. Custom Effect code can wrap its own operations with `withDriverSpan(effect, { service, method })`.
 
 Tune them per effect with `Effect.provideService`:
 

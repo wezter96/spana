@@ -1,5 +1,4 @@
 import { Context, Effect, type Predicate, References, Tracer } from "effect";
-import type { RawDriverService } from "./raw-driver.js";
 
 /**
  * Effect `Tracer` integration for driver operations.
@@ -105,32 +104,5 @@ export function withDriverSpan<A, E, R>(
       spanName,
       { kind: "client", attributes: filtered },
     );
-  });
-}
-
-function attributesFor(method: string, args: unknown[]): Record<string, unknown> {
-  if (method === "openLink" && typeof args[0] === "string") return urlAttributes(args[0]);
-  return {};
-}
-
-/**
- * Wrap a driver so every method returning an Effect emits a span.
- * Non-Effect results pass through unchanged.
- */
-export function withDriverTracing<T extends string = string, R extends string = string>(
-  driver: RawDriverService<T, R>,
-  service = "Driver",
-): RawDriverService<T, R> {
-  return new Proxy(driver, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver);
-      if (typeof value !== "function") return value;
-      const method = String(property);
-      return (...args: unknown[]) => {
-        const result: unknown = Reflect.apply(value, target, args);
-        if (!Effect.isEffect(result)) return result;
-        return withDriverSpan(result, { service, method }, () => attributesFor(method, args));
-      };
-    },
   });
 }

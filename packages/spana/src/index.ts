@@ -7,7 +7,7 @@ export {
   TracerAttributeFilter,
   TracerDisabledWhen,
   urlAttributes,
-  withDriverTracing,
+  withDriverSpan,
   type SpanOperation,
 } from "./drivers/driver-tracing.js";
 export {

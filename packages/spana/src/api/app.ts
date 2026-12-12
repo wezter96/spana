@@ -1,6 +1,7 @@
 import { Effect, Result } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
 import { DriverError, ElementNotFoundError } from "../errors.js";
+import { withDriverSpan } from "../drivers/driver-tracing.js";
 import type {
   RawDriverService,
   LaunchOptions,
@@ -879,7 +880,14 @@ export function createPromiseApp<T extends string = string, R extends string = s
     options.onActiveDriver?.(driver);
     const tapLike = TAP_LIKE_STEP.exec(command);
     if (tapLike) warnIfInRetryScope(tapLike[1]!);
-    return recorder ? recorder.runStep(command, action, opts) : action();
+    const traced = () =>
+      Effect.runPromise(
+        withDriverSpan(Effect.promise(action), {
+          service: "App",
+          method: command.split("(")[0] ?? command,
+        }),
+      );
+    return recorder ? recorder.runStep(command, traced, opts) : traced();
   };
 
   const runDeviceStep = <A extends unknown[]>(
