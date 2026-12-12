@@ -7,7 +7,7 @@ export interface ValidationError {
   error: string;
 }
 
-export interface ValidationWarning {
+interface ValidationWarning {
   file: string;
   message: string;
 }
@@ -52,12 +52,8 @@ export async function validateFlowFile(filePath: string): Promise<ValidationErro
 }
 
 export async function validateFlows(paths: string[]): Promise<ValidationError[]> {
-  const errors: ValidationError[] = [];
-  for (const path of paths) {
-    const err = await validateFlowFile(path);
-    if (err) errors.push(err);
-  }
-  return errors;
+  const results = await Promise.all(paths.map((path) => validateFlowFile(path)));
+  return results.filter((err): err is ValidationError => err !== null);
 }
 
 const VALID_PLATFORMS = new Set(["web", "android", "ios"]);
@@ -100,41 +96,52 @@ export async function validateProject(flowDir: string): Promise<ValidationResult
   // Load flows and check for duplicates + invalid platforms
   const flowNames = new Map<string, string>(); // name -> file
 
-  for (const p of paths) {
-    try {
-      const defs = await loadTestSource(p);
-      for (const def of defs) {
-        if (!def?.name || typeof def.fn !== "function") {
-          errors.push({ file: p, error: "Invalid flow definition: missing name or fn" });
-          continue;
-        }
+  const loaded = await Promise.all(
+    paths.map(async (p) => {
+      try {
+        return { p, ok: true as const, defs: await loadTestSource(p) };
+      } catch (e) {
+        return {
+          p,
+          ok: false as const,
+          error: `Failed to load: ${e instanceof Error ? e.message : String(e)}`,
+        };
+      }
+    }),
+  );
 
-        const existing = flowNames.get(def.name);
-        if (existing) {
-          errors.push({
-            file: p,
-            error: `Duplicate flow name "${def.name}" (also in ${existing})`,
-          });
-        } else {
-          flowNames.set(def.name, p);
-        }
+  for (const item of loaded) {
+    if (!item.ok) {
+      errors.push({ file: item.p, error: item.error });
+      continue;
+    }
+    const { p, defs } = item;
+    for (const def of defs) {
+      if (!def?.name || typeof def.fn !== "function") {
+        errors.push({ file: p, error: "Invalid flow definition: missing name or fn" });
+        continue;
+      }
 
-        if (def.config?.platforms) {
-          for (const plat of def.config.platforms) {
-            if (!VALID_PLATFORMS.has(plat)) {
-              errors.push({
-                file: p,
-                error: `Invalid platform "${plat}" - must be web, android, or ios`,
-              });
-            }
+      const existing = flowNames.get(def.name);
+      if (existing) {
+        errors.push({
+          file: p,
+          error: `Duplicate flow name "${def.name}" (also in ${existing})`,
+        });
+      } else {
+        flowNames.set(def.name, p);
+      }
+
+      if (def.config?.platforms) {
+        for (const plat of def.config.platforms) {
+          if (!VALID_PLATFORMS.has(plat)) {
+            errors.push({
+              file: p,
+              error: `Invalid platform "${plat}" - must be web, android, or ios`,
+            });
           }
         }
       }
-    } catch (e) {
-      errors.push({
-        file: p,
-        error: `Failed to load: ${e instanceof Error ? e.message : String(e)}`,
-      });
     }
   }
 

@@ -704,9 +704,14 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     if (entries.capacitorPreferences) {
       if (options.storageAdapter?.setPreferences) {
         await options.storageAdapter.setPreferences(entries.capacitorPreferences);
-      } else if (win?.Capacitor?.Plugins?.Preferences?.set) {
-        for (const [key, value] of Object.entries(entries.capacitorPreferences)) {
-          await win.Capacitor.Plugins.Preferences.set({ key, value });
+      } else {
+        const prefs = win?.Capacitor?.Plugins?.Preferences;
+        if (prefs?.set) {
+          await Promise.all(
+            Object.entries(entries.capacitorPreferences).map(([key, value]) =>
+              prefs.set?.({ key, value }),
+            ),
+          );
         }
       }
     }

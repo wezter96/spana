@@ -1,4 +1,4 @@
-export const MACHINE_SCHEMA_VERSION = 1 as const;
+const MACHINE_SCHEMA_VERSION = 1 as const;
 
 const DOCS_ROOT = "https://wezter96.github.io/spana";
 

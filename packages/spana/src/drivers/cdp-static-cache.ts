@@ -22,7 +22,7 @@
  * flow still gets a brand-new browser context.
  */
 
-export const STATIC_CACHE_RESOURCE_TYPES = ["Script", "Stylesheet", "Font", "Image"] as const;
+const STATIC_CACHE_RESOURCE_TYPES = ["Script", "Stylesheet", "Font", "Image"] as const;
 
 const CACHEABLE_TYPES = new Set<string>(STATIC_CACHE_RESOURCE_TYPES);
 

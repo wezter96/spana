@@ -296,18 +296,14 @@ export async function startWebServers(
       started.push(handle);
     }
   } catch (err) {
-    for (const handle of started.toReversed()) {
-      await handle.stop().catch(() => {});
-    }
+    await Promise.all(started.toReversed().map((handle) => handle.stop().catch(() => {})));
     throw err;
   }
 
   return {
     servers: started,
     stopAll: async () => {
-      for (const handle of started.toReversed()) {
-        await handle.stop().catch(() => {});
-      }
+      await Promise.all(started.toReversed().map((handle) => handle.stop().catch(() => {})));
     },
   };
 }

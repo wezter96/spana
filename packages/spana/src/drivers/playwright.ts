@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { Effect, Layer, Option, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
 import {
   buildDomFillScript,
   buildDomFrameEvaluateScript,
@@ -57,34 +57,33 @@ import { deviceEffect } from "./device-controls.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
 import type { BrowserName, WebViewportConfig } from "../schemas/config.js";
 import type { Selector } from "../schemas/selector.js";
-import {
-  RawDriver,
-  type RawDriverService,
-  type RawHierarchy,
-  type LaunchOptions,
-  type BrowserDialogHandler,
-  type BrowserDialogInfo,
-  type BrowserDownloadInfo,
-  type BrowserEmulationOptions,
-  type BrowserMockResponse,
-  type BrowserRequestInfo,
-  type BrowserResponseInfo,
-  type BrowserRoute,
-  type BrowserRouteHandler,
-  type HttpCredentials,
-  type NetworkConditions,
-  type BrowserRouteMatcher,
-  type BrowserConsoleLog,
-  type BrowserHAR,
-  type BrowserHAREntry,
-  type BrowserHARHeader,
-  type BrowserHARPage,
-  type BrowserJSError,
-  type CdpSessionHandle,
-  type UploadFileInput,
-  type VirtualAuthenticatorOptions,
-  type VirtualCredential,
-  type VirtualCredentialInput,
+import type {
+  RawDriverService,
+  RawHierarchy,
+  LaunchOptions,
+  BrowserDialogHandler,
+  BrowserDialogInfo,
+  BrowserDownloadInfo,
+  BrowserEmulationOptions,
+  BrowserMockResponse,
+  BrowserRequestInfo,
+  BrowserResponseInfo,
+  BrowserRoute,
+  BrowserRouteHandler,
+  HttpCredentials,
+  NetworkConditions,
+  BrowserRouteMatcher,
+  BrowserConsoleLog,
+  BrowserHAR,
+  BrowserHAREntry,
+  BrowserHARHeader,
+  BrowserHARPage,
+  BrowserJSError,
+  CdpSessionHandle,
+  UploadFileInput,
+  VirtualAuthenticatorOptions,
+  VirtualCredential,
+  VirtualCredentialInput,
 } from "./raw-driver.js";
 
 type RouteDefinition =
@@ -2691,18 +2690,24 @@ export function makePlaywrightDriver(
               }
               return false;
             };
+            const toRemove: AppliedRoute[] = [];
             const remainingApplied: AppliedRoute[] = [];
             const removedDefs = new Set<RouteDefinition>();
             for (const appliedRoute of appliedRoutes) {
               const sameMatcher = matchesSame(appliedRoute.matcher, matcher);
               const sameHandler = handler === undefined || appliedRoute.userHandler === handler;
               if (sameMatcher && sameHandler) {
-                await context.unroute(appliedRoute.matcher, appliedRoute.handler);
+                toRemove.push(appliedRoute);
                 removedDefs.add(appliedRoute.definition);
               } else {
                 remainingApplied.push(appliedRoute);
               }
             }
+            await Promise.all(
+              toRemove.map((appliedRoute) =>
+                context.unroute(appliedRoute.matcher, appliedRoute.handler),
+              ),
+            );
             appliedRoutes = remainingApplied;
             for (let i = routeDefinitions.length - 1; i >= 0; i--) {
               if (removedDefs.has(routeDefinitions[i]!)) {
@@ -2742,9 +2747,11 @@ export function makePlaywrightDriver(
       clearNetworkMocks: () =>
         Effect.tryPromise({
           try: async () => {
-            for (const appliedRoute of appliedRoutes) {
-              await context.unroute(appliedRoute.matcher, appliedRoute.handler);
-            }
+            await Promise.all(
+              appliedRoutes.map((appliedRoute) =>
+                context.unroute(appliedRoute.matcher, appliedRoute.handler),
+              ),
+            );
             appliedRoutes = [];
             routeDefinitions.length = 0;
             debugLog("clearNetworkMocks");
@@ -3283,12 +3290,6 @@ export function makePlaywrightDriver(
 
     return service;
   });
-}
-
-export function PlaywrightDriverLive(
-  config: PlaywrightConfig = {},
-): Layer.Layer<RawDriver, DriverError> {
-  return RawDriver.layer(makePlaywrightDriver(config));
 }
 
 export function createPlaywrightDriver(

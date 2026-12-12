@@ -100,7 +100,7 @@ const CREDENTIAL_HEADERS = new Set([
 const without = (headers: Record<string, string>, drop: Set<string>) =>
   Object.fromEntries(Object.entries(headers).filter(([h]) => !drop.has(h.toLowerCase())));
 
-export function cassettePath(dir: string, flowKey: string): string {
+function cassettePath(dir: string, flowKey: string): string {
   const hash = createHash("sha256").update(flowKey).digest("hex").slice(0, 12);
   const slug = flowKey.replaceAll(/[^a-zA-Z0-9-_]+/g, "_").slice(-60);
   return join(dir, `${slug}-${hash}.json`);

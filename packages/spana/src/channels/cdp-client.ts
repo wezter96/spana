@@ -1726,48 +1726,49 @@ export class CdpDomChannel implements DomChannel {
 
     // Resolve exact CDP frameId for each matched <iframe> via DOM.describeNode so multiple
     // iframes sharing an origin never collide (2.18d).
-    const enriched: Array<{
-      frameId?: string;
-      src: string;
-      name: string;
-      x: number;
-      y: number;
-      scaleX: number;
-      scaleY: number;
-      sameOriginAccessible: boolean;
-      isSrcdoc?: boolean;
-    }> = [];
-    for (let idx = 0; idx < metaList.length; idx++) {
-      const info = metaList[idx]!;
-      let frameId: string | undefined;
-      try {
-        const evalParams: Record<string, unknown> = {
-          expression: `((fSel, idx) => { ${matcherFn} return __matchIframes(fSel)[idx] || null; })(${JSON.stringify(frameSel)}, ${idx})`,
-          returnByValue: false,
-        };
-        if (contextId !== undefined) evalParams["contextId"] = contextId;
-        const evalRes = await this.sendCommand<{ result?: { objectId?: string } }>(
-          "Runtime.evaluate",
-          evalParams,
-          sessionId,
-          2_000,
-        );
-        const objectId = evalRes?.result?.objectId;
-        if (objectId) {
-          const desc = await this.sendCommand<{
-            node?: { frameId?: string; contentDocument?: { frameId?: string } };
-          }>("DOM.describeNode", { objectId, depth: 1 }, sessionId, 2_000).catch(() => null);
-          frameId = desc?.node?.contentDocument?.frameId ?? desc?.node?.frameId;
-          void this.sendCommand("Runtime.releaseObject", { objectId }, sessionId, 1_000).catch(
-            ignoreBestEffortFailure,
+    return Promise.all(
+      metaList.map(async (info, idx) => {
+        let frameId: string | undefined;
+        try {
+          const evalParams: Record<string, unknown> = {
+            expression: `((fSel, idx) => { ${matcherFn} return __matchIframes(fSel)[idx] || null; })(${JSON.stringify(frameSel)}, ${idx})`,
+            returnByValue: false,
+          };
+          if (contextId !== undefined) evalParams["contextId"] = contextId;
+          const evalRes = await this.sendCommand<{ result?: { objectId?: string } }>(
+            "Runtime.evaluate",
+            evalParams,
+            sessionId,
+            2_000,
           );
+          const objectId = evalRes?.result?.objectId;
+          if (objectId) {
+            const desc = await this.sendCommand<{
+              node?: { frameId?: string; contentDocument?: { frameId?: string } };
+            }>("DOM.describeNode", { objectId, depth: 1 }, sessionId, 2_000).catch(() => null);
+            frameId = desc?.node?.contentDocument?.frameId ?? desc?.node?.frameId;
+            void this.sendCommand("Runtime.releaseObject", { objectId }, sessionId, 1_000).catch(
+              ignoreBestEffortFailure,
+            );
+          }
+        } catch {
+          // Fall back to src/name matching if DOM.describeNode is unavailable
         }
-      } catch {
-        // Fall back to src/name matching if DOM.describeNode is unavailable
-      }
-      enriched.push({ ...info, ...(frameId ? { frameId } : {}) });
-    }
-    return enriched;
+        const item: {
+          frameId?: string;
+          src: string;
+          name: string;
+          x: number;
+          y: number;
+          scaleX: number;
+          scaleY: number;
+          sameOriginAccessible: boolean;
+          isSrcdoc?: boolean;
+        } = Object.assign({}, info);
+        if (frameId) item.frameId = frameId;
+        return item;
+      }),
+    );
   }
 
   /**

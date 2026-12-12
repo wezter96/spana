@@ -13,7 +13,7 @@ export type StepContext<W = unknown> = FlowContext & {
 
 export type StepFn<W = unknown> = (ctx: StepContext<W>, ...args: unknown[]) => Promise<void>;
 
-export interface HookHandler<W = unknown> {
+interface HookHandler<W = unknown> {
   keyword: "Before" | "After";
   tagExpression?: string;
   fn: StepFn<W>;

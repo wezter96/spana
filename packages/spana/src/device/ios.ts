@@ -194,11 +194,6 @@ export function installedUrlSchemesOnSimulator(udid: string, bundleId: string): 
   }
 }
 
-/** Open a URL or deep link on simulator */
-export function openUrlOnSimulator(udid: string, url: string): void {
-  execFileSync("xcrun", ["simctl", "openurl", udid, url], { stdio: "ignore" });
-}
-
 /** Terminate app on simulator */
 export function terminateOnSimulator(udid: string, bundleId: string): void {
   try {
@@ -425,7 +420,7 @@ export function connectPhysicalDevice(
  * Install an app on a physical iOS device using xcrun devicectl (Xcode 15+).
  * Accepts .app bundles or .ipa files.
  */
-export function installOnPhysicalDevice(udid: string, appPath: string): void {
+function installOnPhysicalDevice(udid: string, appPath: string): void {
   try {
     execFileSync("xcrun", ["devicectl", "device", "install", "app", "--device", udid, appPath], {
       stdio: "inherit",
@@ -441,7 +436,7 @@ export function installOnPhysicalDevice(udid: string, appPath: string): void {
 /**
  * Check if an app is installed on a physical device.
  */
-export function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
+function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
   try {
     const tmpFile = `/tmp/spana-applist-${Date.now()}.json`;
@@ -470,7 +465,7 @@ export function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean 
 // Requires sudo.
 
 /** pfctl anchor name used by spana for network rules */
-export const SPANA_ANCHOR = "com.spana.network";
+const SPANA_ANCHOR = "com.spana.network";
 
 /**
  * Block or unblock all outbound network traffic using pfctl.

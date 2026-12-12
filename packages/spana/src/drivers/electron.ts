@@ -499,10 +499,11 @@ export function makeElectronDriver(
       clearNetworkMocks: () =>
         Effect.tryPromise({
           try: async () => {
-            if (!context?.unroute) return;
-            for (const entry of appliedRoutes) {
-              await context.unroute(entry.matcher).catch(() => {});
-            }
+            const ctx = context;
+            if (!ctx?.unroute) return;
+            await Promise.all(
+              appliedRoutes.map((entry) => ctx.unroute!(entry.matcher).catch(() => {})),
+            );
             appliedRoutes.length = 0;
           },
           catch: (e) =>

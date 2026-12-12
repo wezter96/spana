@@ -23,15 +23,6 @@ export class TextMismatchError extends Schema.TaggedError<
 
 // Timeout errors
 
-export class TimeoutError extends Schema.TaggedError<
-  TimeoutError,
-  { readonly brand: unique symbol }
->()("TimeoutError", {
-  message: Schema.String,
-  operation: Schema.String,
-  timeoutMs: Schema.Finite,
-}) {}
-
 export class WaitTimeoutError extends Schema.TaggedError<
   WaitTimeoutError,
   { readonly brand: unique symbol }
@@ -86,23 +77,6 @@ export class AppNotInstalledError extends Schema.TaggedError<
 
 // Config errors
 
-export class FlowSyntaxError extends Schema.TaggedError<
-  FlowSyntaxError,
-  { readonly brand: unique symbol }
->()("FlowSyntaxError", {
-  message: Schema.String,
-  filePath: Schema.String,
-}) {}
-
-export class DeviceNotFoundError extends Schema.TaggedError<
-  DeviceNotFoundError,
-  { readonly brand: unique symbol }
->()("DeviceNotFoundError", {
-  message: Schema.String,
-  platform: Schema.optional(Schema.String),
-  deviceId: Schema.optional(Schema.String),
-}) {}
-
 export class ConfigError extends Schema.TaggedError<
   ConfigError,
   { readonly brand: unique symbol }
@@ -110,21 +84,6 @@ export class ConfigError extends Schema.TaggedError<
   message: Schema.String,
   filePath: Schema.optional(Schema.String),
 }) {}
-
-// Union type of all error types
-
-export type ProvError =
-  | ElementNotFoundError
-  | TextMismatchError
-  | TimeoutError
-  | WaitTimeoutError
-  | DriverError
-  | DeviceDisconnectedError
-  | AppCrashedError
-  | AppNotInstalledError
-  | FlowSyntaxError
-  | DeviceNotFoundError
-  | ConfigError;
 
 /** Format an unknown thrown value into a human-readable string without `[object Object]`. */
 export function formatError(err: unknown): string {

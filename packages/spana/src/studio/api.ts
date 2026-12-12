@@ -3,8 +3,6 @@ import { inspectorRouter } from "./routers/inspector.js";
 import { recordingRouter } from "./routers/recording.js";
 import { testsRouter } from "./routers/tests.js";
 
-export { o, publicProcedure } from "./procedures.js";
-
 export const studioRouter = {
   devices: devicesRouter,
   inspector: inspectorRouter,

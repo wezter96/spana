@@ -70,7 +70,7 @@ export interface ScrollUntilVisibleOptions<_T extends string = string> extends W
   maxScrolls?: number;
 }
 
-export type KeyboardDismissStrategy = "auto" | "driver" | "back";
+type KeyboardDismissStrategy = "auto" | "driver" | "back";
 
 export interface DismissKeyboardOptions {
   /** Default: "auto" (driver hideKeyboard, then Android back fallback). */

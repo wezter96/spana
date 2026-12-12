@@ -1,28 +1,6 @@
 import type { Element } from "../../schemas/element.js";
 import { asOptString, isRecord } from "../../core/type-guards.js";
 
-export interface AgentSimElement {
-  ref?: string;
-  role: string;
-  label?: string | null;
-  value?: string | null;
-  hint?: string | null;
-  id?: string | null;
-  states?: string[];
-  /** `[x, y, width, height]` in logical screen points. */
-  frame: [number, number, number, number];
-  owner?: string;
-}
-
-export interface AgentSimSnapshot {
-  app?: string | null;
-  locked?: boolean;
-  notification_center?: boolean;
-  modal?: string | null;
-  orientation?: string | null;
-  elements?: AgentSimElement[];
-}
-
 const ROLE_TO_XCUI_TYPE: Record<string, string> = {
   button: "XCUIElementTypeButton",
   textfield: "XCUIElementTypeTextField",

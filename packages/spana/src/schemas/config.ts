@@ -13,16 +13,9 @@ import type { PromiseExpectFn } from "../api/expect.js";
 import { z } from "zod";
 import { isRecord } from "../core/type-guards.js";
 
-export type {
-  DeviceStateConfig,
-  LaunchOptions,
-  VirtualAuthenticatorOptions,
-  WebServerConfig,
-  ProjectConfig,
-  AgentProviderConfig,
-};
+export type { DeviceStateConfig, LaunchOptions };
 
-export interface IOSSigningConfig {
+interface IOSSigningConfig {
   /** Apple Development Team ID (from developer.apple.com or Xcode) */
   teamId: string;
   /** Code signing identity (default: "Apple Development") */
@@ -375,7 +368,7 @@ export interface WebExecutionConfig {
   navigationTimeout?: number;
 }
 
-export interface CloudAppReferenceConfig {
+interface CloudAppReferenceConfig {
   /** Existing remote app reference, e.g. bs://... or storage:... */
   id?: string;
   /** Local file path to upload when the provider supports managed upload */
@@ -384,12 +377,12 @@ export interface CloudAppReferenceConfig {
   name?: string;
 }
 
-export interface BrowserStackAppConfig extends CloudAppReferenceConfig {
+interface BrowserStackAppConfig extends CloudAppReferenceConfig {
   /** Stable BrowserStack app alias */
   customId?: string;
 }
 
-export interface BrowserStackLocalConfig {
+interface BrowserStackLocalConfig {
   enabled?: boolean;
   binary?: string;
   identifier?: string;
@@ -402,7 +395,7 @@ export interface BrowserStackHelperConfig {
   options?: Record<string, unknown>;
 }
 
-export interface SauceConnectConfig {
+interface SauceConnectConfig {
   enabled?: boolean;
   binary?: string;
   tunnelName?: string;
@@ -447,7 +440,7 @@ export interface AppiumExecutionConfig {
   autoStartArgs?: readonly string[];
 }
 
-export interface ExecutionConfig {
+interface ExecutionConfig {
   mode?: "local" | "appium";
   web?: WebExecutionConfig;
   appium?: AppiumExecutionConfig;
@@ -487,7 +480,7 @@ export interface ArtifactConfig {
 }
 
 /** Flow outcome passed to `hooks.afterEach` (`result`) and `hooks.afterAll` (`summary.results`). */
-export interface HookFlowResult {
+interface HookFlowResult {
   name: string;
   status: "passed" | "failed" | "skipped";
   platform?: Platform;
@@ -499,7 +492,7 @@ export interface HookFlowResult {
  * Skip the current flow from `beforeEach`.
  * `ctx.skip("reason")` skips immediately; `ctx.skip(condition, "reason")` skips when `condition` is true.
  */
-export interface HookSkip {
+interface HookSkip {
   (reason?: string): never;
   (condition: boolean, reason?: string): void;
 }
@@ -510,7 +503,7 @@ export interface HookSkip {
  * (a local Android or iOS runtime that did not start). `skip` is set on `beforeEach`,
  * `result` on `afterEach`, and `summary` on `afterAll`.
  */
-export interface HookContext {
+interface HookContext {
   app?: PromiseApp;
   expect?: PromiseExpectFn;
   platform?: Platform;

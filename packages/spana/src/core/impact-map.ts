@@ -194,6 +194,10 @@ export async function executedSourceFiles(
     appSites.size > 0 && !appSites.has(siteOf(url.hostname))
       ? `vendor:${url.origin}${url.pathname}`
       : `url:${url.pathname}`;
+  const pendingEntries: Array<{
+    entry: CoverageEntry;
+    pending: Promise<{ text: string; map?: SourceMapJson } | undefined>;
+  }> = [];
   for (const entry of entries) {
     if (!/^https?:/.test(entry.url)) continue;
     if (options.ignoreScripts?.some((p) => matchesScriptPattern(entry.url, p))) continue;
@@ -230,7 +234,12 @@ export async function executedSourceFiles(
       })();
       cache.set(entry.url, pending);
     }
-    const script = await pending;
+    pendingEntries.push({ entry, pending });
+  }
+  const resolvedScripts = await Promise.all(pendingEntries.map(({ pending }) => pending));
+  for (let i = 0; i < pendingEntries.length; i++) {
+    const { entry } = pendingEntries[i]!;
+    const script = resolvedScripts[i];
     if (!script) {
       // Fail open: without the script its sources are unknown. A url: entry matches no changed
       // file, so this flow cannot be skipped by a change the map misses.
@@ -324,9 +333,9 @@ export function selectImpactedFlows(
   };
 }
 
-export const DEFAULT_IMPACT_MAP_FILE = ".spana/impact-map.json";
+const DEFAULT_IMPACT_MAP_FILE = ".spana/impact-map.json";
 
-export function readImpactMap(path: string): ImpactMap | undefined {
+function readImpactMap(path: string): ImpactMap | undefined {
   if (!existsSync(path)) return undefined;
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));

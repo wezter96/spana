@@ -13,7 +13,7 @@
  * The `<style id="__spana_instant_anim">` marker also tells the in-page wait scripts to skip their
  * stable-frames check.
  */
-export const INSTANT_ANIMATIONS_CSS =
+const INSTANT_ANIMATIONS_CSS =
   "*, *::before, *::after { transition-duration: 0.001ms !important; transition-delay: 0ms !important; animation-duration: 0.001ms !important; animation-delay: 0ms !important; scroll-behavior: auto !important; }\n" +
   "::view-transition-group(*), ::view-transition-image-pair(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 0.001ms !important; animation-delay: 0ms !important; }";
 

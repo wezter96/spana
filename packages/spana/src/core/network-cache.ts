@@ -184,26 +184,35 @@ export async function attachNetworkReplayCache(
   options: AttachNetworkCacheOptions,
 ): Promise<AttachNetworkCacheResult> {
   const cache = new NetworkReplayCache({ cacheDir: options.cacheDir });
+  const resolved = await Promise.all(
+    options.routes.map(async (route) => ({
+      route,
+      ...(await cache.resolve(route.url, {
+        method: route.method,
+        mode: options.mode,
+        headers: route.headers,
+        fetchFn: options.fetchFn,
+      })),
+    })),
+  );
+
   let cacheHits = 0;
   let networkFetches = 0;
-
-  for (const route of options.routes) {
-    const { entry, source } = await cache.resolve(route.url, {
-      method: route.method,
-      mode: options.mode,
-      headers: route.headers,
-      fetchFn: options.fetchFn,
-    });
+  for (const { source } of resolved) {
     if (source === "cache") cacheHits += 1;
     else networkFetches += 1;
-
-    await app.mockNetwork(route.matcher ?? route.url, {
-      status: entry.status,
-      contentType: entry.contentType,
-      headers: entry.headers,
-      body: entry.body,
-    });
   }
+
+  await Promise.all(
+    resolved.map(({ route, entry }) =>
+      app.mockNetwork(route.matcher ?? route.url, {
+        status: entry.status,
+        contentType: entry.contentType,
+        headers: entry.headers,
+        body: entry.body,
+      }),
+    ),
+  );
 
   return {
     cacheHits,

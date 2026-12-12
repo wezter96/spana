@@ -12,8 +12,8 @@ import { isWasmTrapError, type WasmMetrics, type WasmTrap } from "./wasm-utils.j
 const execFileAsync = promisify(execFile);
 
 export type WasmRuntimeMode = "in-process" | "wasi" | "wasmtime";
-export type WasmImports = Record<string, Record<string, unknown>>;
-export type WasmExports = Record<string, unknown>;
+type WasmImports = Record<string, Record<string, unknown>>;
+type WasmExports = Record<string, unknown>;
 
 export interface WasmDriverOptions {
   /** Path to a compiled `.wasm` binary (or pass raw `wasmBytes`). */

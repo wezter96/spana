@@ -473,13 +473,15 @@ export class Session {
     } catch {
       // ignore
     }
-    for (const cleanup of this.cleanups) {
-      try {
-        await cleanup();
-      } catch {
-        /* ignore */
-      }
-    }
+    await Promise.all(
+      this.cleanups.map(async (cleanup) => {
+        try {
+          await cleanup();
+        } catch {
+          /* ignore */
+        }
+      }),
+    );
   }
 }
 

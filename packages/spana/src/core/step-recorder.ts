@@ -4,12 +4,12 @@ import type { ResolvedArtifactConfig } from "./artifacts.js";
 import { captureStepScreenshot } from "./artifacts.js";
 import { withStepTimings } from "./step-timing.js";
 
-export interface StepRecordOptions {
+interface StepRecordOptions {
   selector?: unknown;
   captureScreenshot?: boolean;
 }
 
-export interface ScreenshotStepOptions {
+interface ScreenshotStepOptions {
   selector?: unknown;
   name?: string;
 }

@@ -167,12 +167,7 @@ async function discoverAndLoad(flowDir: string): Promise<FlowDefinition[]> {
         await loadStepFiles(stepPaths);
       }
     }
-    const flows: FlowDefinition[] = [];
-    for (const p of flowPaths) {
-      const loaded = await loadTestSource(p);
-      flows.push(...loaded);
-    }
-    return flows;
+    return (await Promise.all(flowPaths.map((p) => loadTestSource(p)))).flat();
   }
 }
 

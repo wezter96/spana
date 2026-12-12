@@ -180,7 +180,7 @@ export function findHeadlessShellExecutable(): string | undefined {
 }
 
 /** Full Chrome for Testing: spana's browser cache (`spana install chrome`), then Playwright's. */
-export function findCachedChrome(): string | undefined {
+function findCachedChrome(): string | undefined {
   return findSpanaInstalledBrowser("chrome") ?? findPlaywrightCachedChromium();
 }
 
@@ -202,7 +202,7 @@ export function headlessShellParityArgs(extraArgs: readonly string[] = []): stri
 }
 
 /** Why this run needs full Chrome even though `chromiumBinary` is `"auto"`, or undefined. */
-export function headlessShellIneligibleReason(request: ChromiumBinaryRequest): string | undefined {
+function headlessShellIneligibleReason(request: ChromiumBinaryRequest): string | undefined {
   if (request.headless === false) return "headed mode";
   if (request.extensions && request.extensions.length > 0) return "browser extensions";
   if (request.gpu === "hardware") return 'gpu: "hardware"';

@@ -189,7 +189,7 @@ function captureStack(): { stack?: string } {
  * helper's caller rather than the helper), else the first frame outside spana, node_modules and
  * the runtime.
  */
-export function userFrame(stack: string | undefined, preferPath?: string): string | undefined {
+function userFrame(stack: string | undefined, preferPath?: string): string | undefined {
   if (!stack) return undefined;
   let first: string | undefined;
   for (const line of stack.split("\n").slice(1)) {

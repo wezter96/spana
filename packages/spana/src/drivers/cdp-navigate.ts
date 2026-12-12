@@ -68,7 +68,7 @@ const PROGRESS_EVENTS = [
   "Network.requestWillBeSent",
 ] as const;
 
-export const DEFAULT_NAVIGATE_STALL_MS = 3_000;
+const DEFAULT_NAVIGATE_STALL_MS = 3_000;
 
 function navigateStallMsFromEnv(): number | undefined {
   const raw = process.env["SPANA_NAVIGATE_STALL_MS"];

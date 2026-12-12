@@ -202,12 +202,12 @@ export function buildFilterCandidates(
 
 // ── Built-in Decision-Model Filter ──────────────────────────────────────────
 
-export interface DecisionJudgeInput {
+interface DecisionJudgeInput {
   candidate: FilterCandidate;
   changes: GitChanges;
 }
 
-export interface DecisionJudgeResult {
+interface DecisionJudgeResult {
   /** Probability [0..1] that the PR changes can affect this flow. */
   probability: number;
   reason?: string;
@@ -354,30 +354,38 @@ export function decisionFilter(options: DecisionFilterOptions): TestFilter {
         };
       }
 
-      if (!options.judge) {
+      const judge = options.judge;
+      if (!judge) {
         return { exclude: {}, note: "no judge configured — failed open" };
       }
 
-      for (const candidate of eligible) {
-        try {
-          const verdict = await options.judge({ candidate, changes });
-          calls += verdict.usage?.calls ?? 1;
-          tokens += verdict.usage?.tokens ?? 0;
-          costUsd += verdict.usage?.costUsd ?? 0;
-
-          if (
-            typeof verdict.probability === "number" &&
-            !Number.isNaN(verdict.probability) &&
-            verdict.probability >= 0 &&
-            verdict.probability < threshold
-          ) {
-            const pct = Math.round(verdict.probability * 100);
-            exclude[candidate.id] =
-              verdict.reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`;
+      const verdicts = await Promise.all(
+        eligible.map(async (candidate) => {
+          try {
+            return { candidate, verdict: await judge({ candidate, changes }) };
+          } catch {
+            // Fail open on any model/network error
+            return null;
           }
-        } catch {
-          // Fail open on any model/network error
-          continue;
+        }),
+      );
+
+      for (const entry of verdicts) {
+        if (!entry) continue;
+        const { candidate, verdict } = entry;
+        calls += verdict.usage?.calls ?? 1;
+        tokens += verdict.usage?.tokens ?? 0;
+        costUsd += verdict.usage?.costUsd ?? 0;
+
+        if (
+          typeof verdict.probability === "number" &&
+          !Number.isNaN(verdict.probability) &&
+          verdict.probability >= 0 &&
+          verdict.probability < threshold
+        ) {
+          const pct = Math.round(verdict.probability * 100);
+          exclude[candidate.id] =
+            verdict.reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`;
         }
       }
 

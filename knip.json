@@ -1,8 +1,5 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "ignoreWorkspaces": [
-    "examples/varar"
-  ],
   "ignoreBinaries": [
     "adb",
     "apt-cache",
@@ -14,54 +11,22 @@
     "system_profiler"
   ],
   "ignoreIssues": {
-    "packages/spana/src/drivers/cdp-embed.ts": [
-      "duplicates"
-    ],
-    "packages/spana/src/studio/procedures.ts": [
-      "duplicates"
-    ]
-  },
-  "rules": {
-    "exports": "warn",
-    "types": "warn"
+    "packages/spana/src/drivers/cdp-embed.ts": ["duplicates"]
   },
   "workspaces": {
     ".": {
-      "entry": [
-        "scripts/**/*.ts",
-        "benchmarks/**/*.ts"
-      ],
-      "project": [
-        "scripts/**/*.ts",
-        "benchmarks/**/*.ts"
-      ],
-      "ignoreDependencies": [
-        "tsrs",
-        "@effect/language-service"
-      ]
+      "entry": ["scripts/**/*.ts", "benchmarks/**/*.ts", "tools/oxlint/spana/**/*.ts"],
+      "project": ["scripts/**/*.ts", "benchmarks/**/*.ts", "tools/oxlint/spana/**/*.ts"],
+      "ignoreDependencies": ["tsrs", "@effect/language-service"]
     },
     "packages/*": {
-      "entry": [
-        "src/index.ts",
-        "src/*.ts"
-      ],
-      "project": [
-        "src/**/*.ts"
-      ]
+      "entry": ["src/index.ts", "src/*.ts"],
+      "project": ["src/**/*.ts"]
     },
     "packages/config": {},
     "packages/spana": {
-      "entry": [
-        "src/*/index.ts",
-        "scripts/**/*.ts",
-        "flows/**/*.ts",
-        "spana.config.ts"
-      ],
-      "project": [
-        "src/**/*.ts",
-        "scripts/**/*.ts",
-        "flows/**/*.ts"
-      ]
+      "entry": ["src/*/index.ts", "scripts/**/*.ts", "flows/**/*.ts", "spana.config.ts"],
+      "project": ["src/**/*.ts", "scripts/**/*.ts", "flows/**/*.ts"]
     },
     "packages/spana-bridge": {
       "entry": [
@@ -71,82 +36,37 @@
         "src/protocol.ts",
         "src/wasm.ts"
       ],
-      "project": [
-        "src/**/*.ts"
-      ]
+      "project": ["src/**/*.ts"]
     },
     "packages/env": {
-      "entry": [
-        "src/*.ts"
-      ],
-      "project": [
-        "src/**/*.ts"
-      ]
+      "entry": ["src/*.ts"],
+      "project": ["src/**/*.ts"]
     },
     "packages/ui": {
-      "entry": [
-        "src/**/*.{ts,tsx}"
-      ],
-      "project": [
-        "src/**/*.{ts,tsx}"
-      ]
+      "entry": ["src/**/*.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx,css}"]
     },
     "apps/native": {
-      "entry": [
-        "app/**/*.{ts,tsx}",
-        "**/*.config.{ts,mjs,js}"
-      ],
-      "project": [
-        "**/*.{ts,tsx}"
-      ],
-      "ignoreDependencies": [
-        "@spana/config",
-        "expo-updates"
-      ]
+      "entry": ["app/**/*.{ts,tsx}", "**/*.config.{ts,mjs,js}"],
+      "project": ["**/*.{ts,tsx}"],
+      "ignoreDependencies": ["@spana/config", "expo-updates"]
     },
     "apps/web": {
-      "entry": [
-        "src/**/*.{ts,tsx}",
-        "flows/**/*.ts",
-        "spana.config.ts",
-        "**/*.config.{ts,mjs,js}"
-      ],
-      "project": [
-        "**/*.{ts,tsx}"
-      ],
-      "ignoreDependencies": [
-        "@spana/config",
-        "postcss",
-        "tailwindcss"
-      ]
+      "entry": ["src/**/*.{ts,tsx}", "flows/**/*.ts", "spana.config.ts", "**/*.config.{ts,mjs,js}"],
+      "project": ["**/*.{ts,tsx,css}"],
+      "ignoreDependencies": ["@spana/config", "postcss", "tailwindcss"]
     },
     "apps/studio": {
-      "entry": [
-        "src/**/*.{ts,tsx}",
-        "**/*.config.{ts,mjs,js}"
-      ],
-      "project": [
-        "**/*.{ts,tsx}"
-      ],
-      "ignoreDependencies": [
-        "tailwindcss"
-      ]
+      "entry": ["src/**/*.{ts,tsx}", "**/*.config.{ts,mjs,js}"],
+      "project": ["**/*.{ts,tsx,css}"]
     },
     "apps/docs": {
-      "entry": [
-        "src/**/*.{ts,tsx}"
-      ],
-      "project": [
-        "**/*.{ts,tsx}"
-      ]
+      "entry": ["src/**/*.{ts,tsx}"],
+      "project": ["**/*.{ts,tsx,astro,mdx}"]
     },
     "apps/tui": {
-      "entry": [
-        "src/**/*.{ts,tsx}"
-      ],
-      "project": [
-        "**/*.{ts,tsx}"
-      ]
+      "entry": ["src/**/*.{ts,tsx}"],
+      "project": ["**/*.{ts,tsx}"]
     }
   }
 }

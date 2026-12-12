@@ -617,9 +617,7 @@ export class VirtualCredentialStore {
     const creds = this.store.get(persona);
     if (!creds || creds.length === 0) return 0;
     const authId = await app.enableVirtualAuthenticator(opts);
-    for (const cred of creds) {
-      await app.addVirtualCredential(cred, authId);
-    }
+    await Promise.all(creds.map((cred) => app.addVirtualCredential(cred, authId)));
     return creds.length;
   }
 }

@@ -449,10 +449,15 @@ if (command === "test") {
       installLinuxDeps(kinds, {
         log: (m) => console.log(m),
       });
-    for (const kind of kinds) {
-      const r = await installBrowser(kind, {
-        log: (m) => console.log(m),
-      });
+    const installed = await Promise.all(
+      kinds.map(async (kind) => ({
+        kind,
+        result: await installBrowser(kind, {
+          log: (m) => console.log(m),
+        }),
+      })),
+    );
+    for (const { kind, result: r } of installed) {
       console.log(
         r.alreadyInstalled
           ? `${kind} ${r.version} is already installed: ${r.executablePath}`

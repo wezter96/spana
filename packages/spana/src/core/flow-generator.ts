@@ -1,7 +1,5 @@
 import type { Selector } from "../schemas/selector.js";
 
-export type { Selector };
-
 export interface RecordedAction {
   id: string;
   type:

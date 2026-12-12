@@ -14,7 +14,7 @@ export interface DiscoverOptions {
   stepFiles?: string[];
 }
 
-export function compileGrepPattern(pattern: string | RegExp): RegExp {
+function compileGrepPattern(pattern: string | RegExp): RegExp {
   if (pattern instanceof RegExp) return pattern;
   // Support /pattern/flags literal syntax
   const slashMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);

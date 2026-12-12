@@ -3,7 +3,7 @@ import { join, basename } from "node:path";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import type { StepResult, FlowError, Attachment } from "./types.js";
 
-export interface BundleStep {
+interface BundleStep {
   index: number;
   command: string;
   selector: unknown;
@@ -11,7 +11,7 @@ export interface BundleStep {
   error?: string;
 }
 
-export interface RuntimeDiagnosticsSummary {
+interface RuntimeDiagnosticsSummary {
   consoleErrorCount: number;
   consoleWarnCount: number;
   recentConsoleErrors: string[];
