@@ -10,31 +10,30 @@ import { isRecord } from "../core/type-guards.js";
 function makeBaseStubDriver(): RawDriverService {
   const root = { bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [] };
   return {
-    dumpHierarchy: () => Effect.succeed(JSON.stringify(root)),
+    dumpHierarchy: Effect.succeed(JSON.stringify(root)),
     tapAtCoordinate: () => Effect.void,
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array([137, 80, 78, 71])),
-    getDeviceInfo: () =>
-      Effect.succeed({
-        platform: "ios",
-        deviceId: "stub-ios",
-        name: "Stub iOS",
-        isEmulator: true,
-        screenWidth: 390,
-        screenHeight: 844,
-        driverType: "wda",
-      }),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array([137, 80, 78, 71])),
+    getDeviceInfo: Effect.succeed({
+      platform: "ios",
+      deviceId: "stub-ios",
+      name: "Stub iOS",
+      isEmulator: true,
+      screenWidth: 390,
+      screenHeight: 844,
+      driverType: "wda",
+    }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
   };
 }

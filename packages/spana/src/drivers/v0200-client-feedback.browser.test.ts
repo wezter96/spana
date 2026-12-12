@@ -234,7 +234,7 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
     );
     // A fresh Chromium's first frame (and screenshot) can take seconds on a loaded machine.
     await Effect.runPromise(driver.launchApp(`${server.url}/plain`));
-    await Effect.runPromise(driver.takeScreenshot());
+    await Effect.runPromise(driver.takeScreenshot);
   }, 30_000);
 
   afterAll(async () => {

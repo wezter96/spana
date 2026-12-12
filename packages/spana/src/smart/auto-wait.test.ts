@@ -32,26 +32,26 @@ function createDriver(hierarchies: Element[]) {
   let dumpCount = 0;
 
   const driver: RawDriverService = {
-    dumpHierarchy: () => {
+    dumpHierarchy: Effect.sync(() => {
       const index = Math.min(dumpCount, hierarchies.length - 1);
       dumpCount += 1;
-      return Effect.succeed(JSON.stringify(hierarchies[index]));
-    },
+      return JSON.stringify(hierarchies[index]);
+    }),
     tapAtCoordinate: () => Effect.void,
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array([1, 2, 3])),
-    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array([1, 2, 3])),
+    getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
   };
 

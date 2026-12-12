@@ -210,10 +210,10 @@ describe("0.22 no page dump after a DOM miss on web (item 4)", () => {
     let dumps = 0;
     const counting: RawDriverService = {
       ...driver,
-      dumpHierarchy: () => {
+      dumpHierarchy: Effect.suspend(() => {
         dumps++;
-        return driver.dumpHierarchy();
-      },
+        return driver.dumpHierarchy;
+      }),
     };
     const cfg = { parse: parseWebHierarchy, platform: "web" as const, defaults: { timeout: 500 } };
     const app = createPromiseApp(counting, "", cfg, undefined, { platform: "web" });

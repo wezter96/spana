@@ -239,7 +239,7 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
   });
 
   test("reports Electron and the real window size (no viewport override)", async () => {
-    const info = await run(electron.getDeviceInfo());
+    const info = await run(electron.getDeviceInfo);
     expect(info).toMatchObject({
       platform: "electron",
       driverType: "electron",

@@ -495,35 +495,33 @@ describe("v0.18.0 unit checks (2.32, 3.29, 3.30)", () => {
       swipe: () => Effect.void,
       inputText: () => Effect.void,
       pressKey: () => Effect.void,
-      hideKeyboard: () => Effect.void,
-      dumpHierarchy: () =>
-        Effect.succeed(
-          JSON.stringify({
-            tag: "body",
-            bounds: { x: 0, y: 0, width: 100, height: 100 },
-            visible: true,
-            enabled: true,
-            clickable: false,
-            children: [],
-          }),
-        ),
-      takeScreenshot: () => Effect.succeed(new Uint8Array()),
-      getDeviceInfo: () =>
-        Effect.succeed({
-          platform: "web" as const,
-          deviceId: "mock",
-          name: "mock",
-          isEmulator: true,
-          screenWidth: 800,
-          screenHeight: 600,
-          driverType: "playwright" as const,
+      hideKeyboard: Effect.void,
+      dumpHierarchy: Effect.succeed(
+        JSON.stringify({
+          tag: "body",
+          bounds: { x: 0, y: 0, width: 100, height: 100 },
+          visible: true,
+          enabled: true,
+          clickable: false,
+          children: [],
         }),
+      ),
+      takeScreenshot: Effect.succeed(new Uint8Array()),
+      getDeviceInfo: Effect.succeed({
+        platform: "web" as const,
+        deviceId: "mock",
+        name: "mock",
+        isEmulator: true,
+        screenWidth: 800,
+        screenHeight: 600,
+        driverType: "playwright" as const,
+      }),
       launchApp: () => Effect.void,
       stopApp: () => Effect.void,
       killApp: () => Effect.void,
       clearAppState: () => Effect.void,
       openLink: () => Effect.void,
-      back: () => Effect.void,
+      back: Effect.void,
       evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
     };
 

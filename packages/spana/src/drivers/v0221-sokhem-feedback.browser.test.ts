@@ -47,7 +47,7 @@ describe("0.22.1 feedback: screenshot diffs and failure capture", () => {
     // Playwright 1.59's headless shell fails its very first capture on some hosts (seen on
     // Ubuntu 26.04); one throwaway shot keeps that out of the assertions below.
     await Effect.runPromise(pw.openLink(base));
-    await Effect.runPromise(pw.takeScreenshot()).catch(() => {});
+    await Effect.runPromise(pw.takeScreenshot).catch(() => {});
   });
   afterAll(async () => {
     for (const d of [cdp, pw]) if (d) await Effect.runPromise(d.killApp("")).catch(() => {});

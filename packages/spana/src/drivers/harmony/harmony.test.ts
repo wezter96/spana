@@ -94,7 +94,7 @@ describe("HarmonyOS hdc & uitest layout", () => {
       }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo());
+    const info = await Effect.runPromise(driver.getDeviceInfo);
     expect(info).toEqual({
       platform: "harmonyos",
       deviceId: "127.0.0.1:5555",
@@ -107,7 +107,7 @@ describe("HarmonyOS hdc & uitest layout", () => {
 
     // Second dumpHierarchy within TTL should hit cache (no extra dumpLayout call)
     const dumpCountBefore = recorded.filter((c) => c[1]?.includes("dumpLayout")).length;
-    await Effect.runPromise(driver.dumpHierarchy());
+    await Effect.runPromise(driver.dumpHierarchy);
     const dumpCountAfter = recorded.filter((c) => c[1]?.includes("dumpLayout")).length;
     expect(dumpCountAfter).toBe(dumpCountBefore);
 
@@ -117,7 +117,7 @@ describe("HarmonyOS hdc & uitest layout", () => {
     await Effect.runPromise(driver.swipe(500, 1800, 500, 600, 300));
     await Effect.runPromise(driver.inputText("hello@example.com"));
     await Effect.runPromise(driver.pressKey("enter"));
-    await Effect.runPromise(driver.back());
+    await Effect.runPromise(driver.back);
     await Effect.runPromise(
       driver.launchApp("com.example.harmony", {
         clearState: true,
@@ -127,7 +127,7 @@ describe("HarmonyOS hdc & uitest layout", () => {
     const accepted = await Effect.runPromise(driver.acceptSystemAlert!());
     expect(accepted).toBe(true);
 
-    const shot = await Effect.runPromise(driver.takeScreenshot());
+    const shot = await Effect.runPromise(driver.takeScreenshot);
     expect(Array.from(shot)).toEqual([0xff, 0xd8, 0xff, 0xd9]);
 
     expect(recorded).toContainEqual(["shell", "uitest uiInput click 200 301"]);

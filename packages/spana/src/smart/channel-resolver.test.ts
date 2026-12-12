@@ -120,11 +120,10 @@ function createFakeDriver(
 
   const driver: RawDriverService = {
     domChannel,
-    dumpHierarchy: () =>
-      Effect.sync(() => {
-        state.dumps += 1;
-        return hierarchyRef.xml;
-      }),
+    dumpHierarchy: Effect.sync(() => {
+      state.dumps += 1;
+      return hierarchyRef.xml;
+    }),
     tapAtCoordinate: (x, y) =>
       Effect.sync(() => {
         state.taps.push({ x, y });
@@ -134,24 +133,23 @@ function createFakeDriver(
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array()),
-    getDeviceInfo: () =>
-      Effect.succeed({
-        platform: "ios",
-        deviceId: "sim-1",
-        name: "iPhone 16",
-        isEmulator: true,
-        screenWidth: 390,
-        screenHeight: 844,
-        driverType: "wda",
-      }),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array()),
+    getDeviceInfo: Effect.succeed({
+      platform: "ios",
+      deviceId: "sim-1",
+      name: "iPhone 16",
+      isEmulator: true,
+      screenWidth: 390,
+      screenHeight: 844,
+      driverType: "wda",
+    }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
   };
 
