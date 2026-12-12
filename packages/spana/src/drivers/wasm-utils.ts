@@ -77,7 +77,7 @@ export interface WasmMetrics {
  * scaling at ~16 workers. With these flags screenshots match `--disable-gpu` and Playwright's default
  * byte for byte, and WebGL/WebGPU canvases still render on deterministic SwiftShader.
  */
-export const SWIFTSHADER_SOFTWARE_COMPOSITING_ARGS: readonly string[] = [
+const SWIFTSHADER_SOFTWARE_COMPOSITING_ARGS: readonly string[] = [
   "--use-gl=angle",
   "--use-angle=swiftshader",
   "--enable-unsafe-swiftshader",

@@ -21,7 +21,7 @@ import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
 import { isRecord } from "../core/type-guards.js";
 import { spanaBrowsersDir } from "./browser-install.js";
 
-export const OBSCURA_VERSION = "0.2.8";
+const OBSCURA_VERSION = "0.2.8";
 
 // SHA-256 of the release archives (from the release's SHA256SUMS, checked by hand on 2026-12-01).
 // A download that does not match is refused, so a replaced release file never runs.

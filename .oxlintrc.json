@@ -8,6 +8,10 @@
     {
       "name": "anti-slop-effect",
       "specifier": "./tools/oxlint/anti-slop/effect/index.ts"
+    },
+    {
+      "name": "spana",
+      "specifier": "./tools/oxlint/spana/index.ts"
     }
   ],
   "plugins": ["typescript", "unicorn", "oxc"],
@@ -23,7 +27,6 @@
   },
   "rules": {
     "unicorn/prefer-string-replace-all": "error",
-    "eslint/no-underscore-dangle": "off",
     "unicorn/no-array-fill-with-reference-type": "off",
     "unicorn/consistent-function-scoping": "off",
     "landmines/no-github-scripts": "error",
@@ -51,7 +54,6 @@
     "effecttsgo/unsafe-effect-type-assertion": "error",
     "typescript/no-useless-default-assignment": "error",
     "effecttsgo/effect-try-without-catch": "error",
-    "eslint/no-await-in-loop": "off",
     "oxc/no-accumulating-spread": "error",
     "oxc/no-map-spread": "error",
     "typescript/consistent-return": "error",
@@ -80,7 +82,10 @@
     "anti-slop-effect/require-operation-span": "error",
     "anti-slop-effect/stream-large-files": "error",
     "anti-slop-effect/throw-in-effect-gen": "error",
-    "anti-slop-effect/no-service-constructor-imports": "error"
+    "anti-slop-effect/no-service-constructor-imports": "error",
+    "no-await-in-loop": "off",
+    "spana/no-independent-await-in-loop": "error",
+    "no-underscore-dangle": "off"
   },
   "env": {
     "builtin": true

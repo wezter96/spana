@@ -4,7 +4,6 @@
   "rules": {
     "typescript/no-implied-eval": "error",
     "effecttsgo/lazy-effect": "error",
-    "eslint/no-await-in-loop": "error",
     "typescript/no-unnecessary-type-parameters": "error",
     "typescript/no-unsafe-type-assertion": "error",
     "anti-slop-effect/no-test-code-in-src": "error",

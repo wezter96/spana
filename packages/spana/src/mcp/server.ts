@@ -419,7 +419,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
 ];
 
 /** Sent in `initialize`: each model request costs seconds, so tell the agent how to need fewer of them. */
-export const SPANA_MCP_INSTRUCTIONS =
+const SPANA_MCP_INSTRUCTIONS =
   "Each tool call that needs a new model turn costs seconds. Fewer turns: (1) when you can predict the next steps from any screen you have seen (also pages you will go back to), send them together with spana_batch (it waits like a .flow.ts between steps and returns the final screen); put an observe step where you need to read a page on the way, e.g. tap a result, observe, back, tap the next page, tap a result; (2) single actions take observe: true to return the next screen, so do not call spana_observe after them; (3) pick repeated elements by position with { testID, nth } (0-based, as shown in the screen lines). Every successful step is recorded for spana_export_flow; add assert_text steps for values the test should check.";
 
 /**

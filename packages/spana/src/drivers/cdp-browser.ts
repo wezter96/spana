@@ -897,7 +897,7 @@ interface CdpRouteRule {
  * literal. (The old chained replace turned the `.*` from `**` into `.[^/]*`, so `**` matched one
  * segment only.) Unanchored, as spana's string matchers always were.
  */
-export function urlGlobToRegexSource(glob: string): string {
+function urlGlobToRegexSource(glob: string): string {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;
@@ -6147,24 +6147,24 @@ export function makeLightweightCdpDriver(
             if (hasInMemoryPayload) {
               // Preserve explicit mimeType on in-memory UploadFilePayload items via DataTransfer + new File() (3.24)
               const serializedItems: Array<{ name: string; mimeType: string; bytes: number[] }> =
-                [];
-              for (const item of rawItems) {
-                if (typeof item === "string") {
-                  const buf = await readFile(item);
-                  const base = item.split(/[\\/]/).pop() || "upload.bin";
-                  serializedItems.push({
-                    name: base,
-                    mimeType: "application/octet-stream",
-                    bytes: Array.from(new Uint8Array(buf)),
-                  });
-                } else {
-                  serializedItems.push({
-                    name: item.name || "upload.bin",
-                    mimeType: item.mimeType || "application/octet-stream",
-                    bytes: Array.from(new Uint8Array(item.buffer)),
-                  });
-                }
-              }
+                await Promise.all(
+                  rawItems.map(async (item) => {
+                    if (typeof item === "string") {
+                      const buf = await readFile(item);
+                      const base = item.split(/[\\/]/).pop() || "upload.bin";
+                      return {
+                        name: base,
+                        mimeType: "application/octet-stream",
+                        bytes: Array.from(new Uint8Array(buf)),
+                      };
+                    }
+                    return {
+                      name: item.name || "upload.bin",
+                      mimeType: item.mimeType || "application/octet-stream",
+                      bytes: Array.from(new Uint8Array(item.buffer)),
+                    };
+                  }),
+                );
               await cdpChannel.sendCommand("Runtime.callFunctionOn", {
                 objectId,
                 functionDeclaration: `function(items) {

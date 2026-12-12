@@ -1,6 +1,6 @@
 import type { Platform, Selector } from "../schemas/selector.js";
 
-export type ActionType =
+type ActionType =
   | "tap"
   | "doubleTap"
   | "longPress"
@@ -22,7 +22,7 @@ export interface RecordedAction {
   screenshotPath?: string;
 }
 
-export type RecordingStatus = "recording" | "stopped";
+type RecordingStatus = "recording" | "stopped";
 
 export interface RecordingSession {
   id: string;

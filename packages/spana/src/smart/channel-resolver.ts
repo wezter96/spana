@@ -14,19 +14,19 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 
 /** Returns true if `err` is an explicit invalid CSS / unsupported selector error that must never be swallowed. */
-export function isInvalidSelectorError(err: unknown): boolean {
+function isInvalidSelectorError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg.includes("Invalid CSS selector") || msg.includes("Unsupported selector");
 }
 
 /** The page's renderer crashed (`PageCrashedError`): no retry can succeed until it navigates. */
-export function isPageCrashedError(err: unknown): boolean {
+function isPageCrashedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg.startsWith("Page crashed:") || msg.includes("CDP error: Target crashed");
 }
 
 /** The browser's CDP connection is gone: nothing on this browser can succeed again. */
-export function isBrowserConnectionLostError(err: unknown): boolean {
+function isBrowserConnectionLostError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg.includes("Browser connection lost:");
 }
@@ -49,7 +49,7 @@ import {
 } from "./element-matcher.js";
 import type { HierarchyCache } from "./hierarchy-cache.js";
 
-export type ResolvedChannel = "dom" | "native";
+type ResolvedChannel = "dom" | "native";
 
 export interface ResolvedElementResult {
   element: Element;
@@ -184,7 +184,7 @@ export function isOffscreenInViewport(match: DomElementMatch): boolean {
  * Select the best visible match returned by `DomChannel.query()`.
  * Mirrors Spana's native matcher: prefer visible, in-bounds, clickable, deepest.
  */
-export function pickBestDomMatch(matches: DomElementMatch[]): DomElementMatch | undefined {
+function pickBestDomMatch(matches: DomElementMatch[]): DomElementMatch | undefined {
   const allVisible = matches.filter((m) => m.visible);
   if (allVisible.length === 0) return undefined;
   // An opacity:0 match (a closed menu) only wins when nothing opaque matches.

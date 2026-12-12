@@ -1,5 +1,3 @@
-import { Schema } from "effect";
-
 export type Platform = "android" | "ios" | "harmonyos" | "web" | "electron" | "electrobun";
 
 export type TapMode = "native" | "dom";
@@ -38,53 +36,6 @@ export interface SelectorModifiers<T extends string = string> {
   /** Shorthand for `nth: -1` (`.last()`). */
   last?: boolean;
 }
-
-// Runtime schema definitions — used for Schema.decode / .parse on config-time
-// selector payloads. The TypeScript types below are generic over a testID
-// string union `T` so projects can pass a typed set of testIDs and get
-// autocomplete + misspelling protection at the call site.
-const _TestIDSelectorSchema = Schema.Struct({ testID: Schema.String });
-const _TextSelectorSchema = Schema.Struct({
-  text: Schema.String,
-  systemUI: Schema.optional(Schema.Boolean),
-});
-const _AccessibilityLabelSelectorSchema = Schema.Struct({
-  accessibilityLabel: Schema.String,
-  systemUI: Schema.optional(Schema.Boolean),
-});
-const _SystemUITypeSelectorSchema = Schema.Struct({
-  type: Schema.Literals(["textField", "secureTextField", "button", "switch", "link", "text"]),
-  systemUI: Schema.optional(Schema.Boolean),
-});
-const _RoleSelectorSchema = Schema.Struct({
-  role: Schema.String,
-  name: Schema.optional(Schema.String),
-  exact: Schema.optional(Schema.Boolean),
-  level: Schema.optional(Schema.Finite),
-  pressed: Schema.optional(Schema.Boolean),
-  checked: Schema.optional(Schema.Boolean),
-  selected: Schema.optional(Schema.Boolean),
-  expanded: Schema.optional(Schema.Boolean),
-  disabled: Schema.optional(Schema.Boolean),
-  includeHidden: Schema.optional(Schema.Boolean),
-});
-const _CssSelectorSchema = Schema.Struct({
-  css: Schema.String,
-});
-const _PointSelectorSchema = Schema.Struct({
-  point: Schema.Struct({ x: Schema.Finite, y: Schema.Finite }),
-});
-
-export const SelectorSchema = Schema.Union([
-  Schema.String,
-  _TestIDSelectorSchema,
-  _TextSelectorSchema,
-  _AccessibilityLabelSelectorSchema,
-  _SystemUITypeSelectorSchema,
-  _RoleSelectorSchema,
-  _CssSelectorSchema,
-  _PointSelectorSchema,
-]);
 
 export type ObjectSelector<T extends string = string> =
   | ({ testID: T } & SelectorModifiers<T>)

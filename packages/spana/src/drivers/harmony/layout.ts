@@ -1,26 +1,6 @@
 import type { Element } from "../../schemas/element.js";
 import { asOptString, isRecord } from "../../core/type-guards.js";
 
-export interface HarmonyLayoutNode {
-  attributes?: {
-    type?: string;
-    text?: string;
-    id?: string;
-    key?: string;
-    bounds?: string;
-    clickable?: string | boolean;
-    enabled?: string | boolean;
-    visible?: string | boolean;
-    focused?: string | boolean;
-    checked?: string | boolean;
-    selected?: string | boolean;
-    scrollable?: string | boolean;
-    description?: string;
-    hint?: string;
-  };
-  children?: HarmonyLayoutNode[];
-}
-
 /** Parse HarmonyOS `uitest` bounds string `"[x1,y1][x2,y2]"` into `{ x, y, width, height }`. */
 export function parseHarmonyBounds(raw?: string): {
   x: number;

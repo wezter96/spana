@@ -4,7 +4,7 @@
 // a round trip to the test process). Chrome matches these as globs: `*` is any run of
 // characters, `?` any one character, so `*.png?*` also covers `a.png?v=3` and `a.png#x`.
 
-export type ResourceBlockType = "image" | "font" | "media" | "stylesheet";
+type ResourceBlockType = "image" | "font" | "media" | "stylesheet";
 
 const EXTENSIONS: Record<ResourceBlockType, string[]> = {
   image: ["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "avif", "bmp"],

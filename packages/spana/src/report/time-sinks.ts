@@ -55,7 +55,7 @@ export interface TimeSinkReport {
 }
 
 /** Below this much idle time in total, the console stays quiet. */
-export const TIME_SINK_CONSOLE_MIN_IDLE_MS = 1000;
+const TIME_SINK_CONSOLE_MIN_IDLE_MS = 1000;
 
 /** Print the report when there is idle time or labeled waits worth a look. */
 export function shouldPrintTimeSinks(report: TimeSinkReport): boolean {

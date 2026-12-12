@@ -13,9 +13,9 @@ import type { Element } from "../../schemas/element.js";
 import type { LaunchOptions, RawDriverService } from "../raw-driver.js";
 import { parseHarmonyLayout } from "./layout.js";
 
-export type HdcRunner = (args: string[], timeoutMs?: number) => Promise<string>;
+type HdcRunner = (args: string[], timeoutMs?: number) => Promise<string>;
 
-export interface HarmonyDriverOptions {
+interface HarmonyDriverOptions {
   /** Entry ability name for `aa start -a <ability> -b <bundle>` (default: `"EntryAbility"`). */
   abilityName?: string;
   /** Fixed TCP port where the HarmonyOS app's ArkWeb DevTools listen (`webDebuggingPort`). */

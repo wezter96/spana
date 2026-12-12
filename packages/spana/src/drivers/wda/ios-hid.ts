@@ -62,10 +62,7 @@ export function resolveIosHidSourcePath(
  * Compile `SpanaIosHid.swift` once per source hash into `~/.spana/cache/ios-hid/` and return
  * the cached binary path. Returns `null` on non-macOS hosts or if `swiftc` is unavailable.
  */
-export function ensureIosHidBinary(options?: {
-  sourcePath?: string;
-  cacheDir?: string;
-}): string | null {
+function ensureIosHidBinary(options?: { sourcePath?: string; cacheDir?: string }): string | null {
   if (process.platform !== "darwin") return null;
 
   const sourcePath = options?.sourcePath ?? resolveIosHidSourcePath();

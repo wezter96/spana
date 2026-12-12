@@ -1079,75 +1079,74 @@ export async function buildWebRuntimePool(
   }
 
   const poolPwDeviceOpts = resolveWebDeviceOptions(webExecution);
-  const results: RuntimeResult[] = [];
-  for (let i = 0; i < workerCount; i++) {
-    const bucket = browserBuckets[i % browserBuckets.length]!;
-    const workerWebUrl = resolveWebAppUrl(
-      config.apps?.web?.url,
-      workerOffset + i,
-      workerOffset + i,
-    );
-    const driver = await Effect.runPromise(
-      makePlaywrightDriver({
-        browser: webExecution?.browser,
-        headless: webExecution?.headless ?? true,
-        executablePath: webExecution?.executablePath,
-        chromiumBinary: webExecution?.chromiumBinary,
-        channel: webExecution?.channel,
-        args: webExecution?.args,
-        viewport: poolPwDeviceOpts.viewport,
-        deviceScaleFactor: poolPwDeviceOpts.deviceScaleFactor,
-        mobile: poolPwDeviceOpts.mobile,
-        isMobile: poolPwDeviceOpts.isMobile,
-        hasTouch: poolPwDeviceOpts.hasTouch,
-        httpCredentials: poolPwDeviceOpts.httpCredentials,
-        userAgent: poolPwDeviceOpts.userAgent,
-        locale: webExecution?.locale ?? config.defaults?.locale,
-        timezoneId: webExecution?.timezoneId,
-        colorScheme: webExecution?.colorScheme,
-        reducedMotion: webExecution?.reducedMotion,
-        baseUrl: workerWebUrl,
-        storageState: webExecution?.storageState,
-        verboseLogging: webExecution?.verboseLogging,
-        sharedBrowser: bucket.browser,
-        recordHar: Boolean(config.artifacts?.har),
-        waitUntil: webExecution?.waitUntil,
-        navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
-        instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
-        profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
-        blockResources: webExecution?.blockResources,
-        freshContextPerFlow: webExecution?.freshContextPerFlow,
-        virtualAuthenticator: webExecution?.virtualAuthenticator,
-        readyExpression: webExecution?.readyExpression,
-        warmBrowserScope: webExecution?.warmBrowserScope,
-      }),
-    );
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
-
-    results.push({
-      runtime: {
-        driver,
-        cleanup: cleanupOnce(async () => {
-          await Effect.runPromise(driver.killApp(""));
-          bucket.remaining -= 1;
-          if (bucket.remaining <= 0 && bucket.owns) {
-            await bucket.browser.close();
-          }
+  return Promise.all(
+    Array.from({ length: workerCount }, async (_v, i): Promise<RuntimeResult> => {
+      const bucket = browserBuckets[i % browserBuckets.length]!;
+      const workerWebUrl = resolveWebAppUrl(
+        config.apps?.web?.url,
+        workerOffset + i,
+        workerOffset + i,
+      );
+      const driver = await Effect.runPromise(
+        makePlaywrightDriver({
+          browser: webExecution?.browser,
+          headless: webExecution?.headless ?? true,
+          executablePath: webExecution?.executablePath,
+          chromiumBinary: webExecution?.chromiumBinary,
+          channel: webExecution?.channel,
+          args: webExecution?.args,
+          viewport: poolPwDeviceOpts.viewport,
+          deviceScaleFactor: poolPwDeviceOpts.deviceScaleFactor,
+          mobile: poolPwDeviceOpts.mobile,
+          isMobile: poolPwDeviceOpts.isMobile,
+          hasTouch: poolPwDeviceOpts.hasTouch,
+          httpCredentials: poolPwDeviceOpts.httpCredentials,
+          userAgent: poolPwDeviceOpts.userAgent,
+          locale: webExecution?.locale ?? config.defaults?.locale,
+          timezoneId: webExecution?.timezoneId,
+          colorScheme: webExecution?.colorScheme,
+          reducedMotion: webExecution?.reducedMotion,
+          baseUrl: workerWebUrl,
+          storageState: webExecution?.storageState,
+          verboseLogging: webExecution?.verboseLogging,
+          sharedBrowser: bucket.browser,
+          recordHar: Boolean(config.artifacts?.har),
+          waitUntil: webExecution?.waitUntil,
+          navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+          instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
+          profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
+          blockResources: webExecution?.blockResources,
+          freshContextPerFlow: webExecution?.freshContextPerFlow,
+          virtualAuthenticator: webExecution?.virtualAuthenticator,
+          readyExpression: webExecution?.readyExpression,
+          warmBrowserScope: webExecution?.warmBrowserScope,
         }),
-        metadata: {
-          platform: "web",
-          mode: "local",
-          deviceId: `playwright-context-${i + 1}`,
-        },
-      },
-      engineConfig: buildEngineConfig(workerWebUrl, "web", parseWebHierarchy, config, {
-        width: deviceInfo.screenWidth,
-        height: deviceInfo.screenHeight,
-      }),
-    });
-  }
+      );
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
 
-  return results;
+      return {
+        runtime: {
+          driver,
+          cleanup: cleanupOnce(async () => {
+            await Effect.runPromise(driver.killApp(""));
+            bucket.remaining -= 1;
+            if (bucket.remaining <= 0 && bucket.owns) {
+              await bucket.browser.close();
+            }
+          }),
+          metadata: {
+            platform: "web",
+            mode: "local",
+            deviceId: `playwright-context-${i + 1}`,
+          },
+        },
+        engineConfig: buildEngineConfig(workerWebUrl, "web", parseWebHierarchy, config, {
+          width: deviceInfo.screenWidth,
+          height: deviceInfo.screenHeight,
+        }),
+      };
+    }),
+  );
 }
 
 export async function buildElectronRuntime(
