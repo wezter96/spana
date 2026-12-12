@@ -140,31 +140,30 @@ describe("Playwright migration feedback — unit coverage", () => {
     expect(listDomTransports().some((t) => t.name === "mock-bidi-transport")).toBe(true);
 
     const fakeDriver: RawDriverService = {
-      dumpHierarchy: () => Effect.succeed("{}"),
+      dumpHierarchy: Effect.succeed("{}"),
       tapAtCoordinate: () => Effect.void,
       doubleTapAtCoordinate: () => Effect.void,
       longPressAtCoordinate: () => Effect.void,
       swipe: () => Effect.void,
       inputText: () => Effect.void,
       pressKey: () => Effect.void,
-      hideKeyboard: () => Effect.void,
-      takeScreenshot: () => Effect.succeed(new Uint8Array()),
-      getDeviceInfo: () =>
-        Effect.succeed({
-          platform: "web",
-          deviceId: "servo-1",
-          name: "Servo Custom",
-          isEmulator: false,
-          screenWidth: 1440,
-          screenHeight: 900,
-          driverType: "playwright",
-        }),
+      hideKeyboard: Effect.void,
+      takeScreenshot: Effect.succeed(new Uint8Array()),
+      getDeviceInfo: Effect.succeed({
+        platform: "web",
+        deviceId: "servo-1",
+        name: "Servo Custom",
+        isEmulator: false,
+        screenWidth: 1440,
+        screenHeight: 900,
+        driverType: "playwright",
+      }),
       launchApp: () => Effect.void,
       stopApp: () => Effect.void,
       killApp: () => Effect.void,
       clearAppState: () => Effect.void,
       openLink: () => Effect.void,
-      back: () => Effect.void,
+      back: Effect.void,
       evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
     };
 

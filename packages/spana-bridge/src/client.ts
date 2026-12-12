@@ -1,3 +1,4 @@
+import { evaluateScript } from "./eval-script.js";
 import type {
   BridgeClearStorageOptions,
   BridgeConsoleLog,
@@ -99,24 +100,6 @@ function escapeAttrValue(value: string): string {
 
 function isBridgeRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-async function evaluateScript<T = unknown>(
-  script: string,
-  isFunction = false,
-  args: unknown[] = [],
-): Promise<T> {
-  let result: unknown;
-  if (isFunction) {
-    const fn = new Function(`return (${script})`)();
-    result = await fn(...args);
-  } else {
-    const runner = /\breturn\b/.test(script)
-      ? new Function(`return (async () => { ${script} })()`)
-      : new Function(`return (${script})`);
-    result = await runner();
-  }
-  return result as T;
 }
 
 interface SearchRootContext {

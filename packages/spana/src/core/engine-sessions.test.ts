@@ -38,7 +38,7 @@ function createDriver(overrides: Partial<RawDriverService> = {}) {
   });
 
   const driver: RawDriverService = {
-    dumpHierarchy: () => Effect.succeed(JSON.stringify(hierarchy)),
+    dumpHierarchy: Effect.succeed(JSON.stringify(hierarchy)),
     tapAtCoordinate: (x, y) => {
       events.push(["tapAtCoordinate", x, y]);
       return Effect.void;
@@ -63,12 +63,12 @@ function createDriver(overrides: Partial<RawDriverService> = {}) {
       events.push(["pressKey", key]);
       return Effect.void;
     },
-    hideKeyboard: () => {
+    hideKeyboard: Effect.suspend(() => {
       events.push(["hideKeyboard"]);
       return Effect.void;
-    },
-    takeScreenshot: () => Effect.succeed(new Uint8Array([1, 2, 3])),
-    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    }),
+    takeScreenshot: Effect.succeed(new Uint8Array([1, 2, 3])),
+    getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: (appId, opts) => {
       events.push(["launchApp", appId, opts]);
       return Effect.void;
@@ -89,10 +89,10 @@ function createDriver(overrides: Partial<RawDriverService> = {}) {
       events.push(["openLink", url]);
       return Effect.void;
     },
-    back: () => {
+    back: Effect.suspend(() => {
       events.push(["back"]);
       return Effect.void;
-    },
+    }),
     evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
     ...overrides,
   };

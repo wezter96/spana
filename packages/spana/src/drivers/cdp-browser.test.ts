@@ -150,14 +150,14 @@ describe("makeLightweightCdpDriver", () => {
       }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo());
+    const info = await Effect.runPromise(driver.getDeviceInfo);
     expect(info.platform).toBe("web");
     expect(info.deviceId).toBe("lightpanda:ws://127.0.0.1:9222/devtools/page/1");
 
     await Effect.runPromise(driver.launchApp("/checkout"));
     await Effect.runPromise(driver.tapAtCoordinate(70, 40));
     await Effect.runPromise(driver.inputText("hello"));
-    const png = await Effect.runPromise(driver.takeScreenshot());
+    const png = await Effect.runPromise(driver.takeScreenshot);
     expect(Buffer.from(png).toString("utf-8")).toBe("png-bytes");
 
     const matches = await driver.domChannel!.query({ testID: "buy-now" });

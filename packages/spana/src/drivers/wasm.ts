@@ -7,6 +7,8 @@ import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-g
 import type { Element } from "../schemas/element.js";
 import type { BrowserConsoleLog, BrowserJSError, RawDriverService } from "./raw-driver.js";
 import { defineDriverAdapter, type DriverAdapter } from "./adapter-registry.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
+import { evaluateWasmExpression } from "./wasm-eval.js";
 import { isWasmTrapError, type WasmMetrics, type WasmTrap } from "./wasm-utils.js";
 
 const execFileAsync = promisify(execFile);
@@ -327,27 +329,25 @@ export function createWasmDriver(
             new DriverError({ message: `WASM clearAppState failed: ${formatError(e)}` }),
         }),
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!instance) return JSON.stringify(emptyRoot());
-            const mem = findPrimaryMemory(instance.exports);
-            if (options.treeProvider) {
-              const tree = await options.treeProvider(instance.exports, mem);
-              return JSON.stringify(tree);
-            }
-            return JSON.stringify({
-              ...emptyRoot(),
-              text: options.modulePath ?? "wasm-module",
-              attributes: {
-                exports: Object.keys(instance.exports).join(","),
-                wasmMemoryBytes: String(readMemoryBytes()),
-              },
-            });
-          },
-          catch: (e) =>
-            new DriverError({ message: `WASM dumpHierarchy failed: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: async () => {
+          if (!instance) return JSON.stringify(emptyRoot());
+          const mem = findPrimaryMemory(instance.exports);
+          if (options.treeProvider) {
+            const tree = await options.treeProvider(instance.exports, mem);
+            return JSON.stringify(tree);
+          }
+          return JSON.stringify({
+            ...emptyRoot(),
+            text: options.modulePath ?? "wasm-module",
+            attributes: {
+              exports: Object.keys(instance.exports).join(","),
+              wasmMemoryBytes: String(readMemoryBytes()),
+            },
+          });
+        },
+        catch: (e) => new DriverError({ message: `WASM dumpHierarchy failed: ${formatError(e)}` }),
+      }),
 
       evaluate: <T = unknown>(script: string | ((...args: any[]) => T), ...args: any[]) =>
         Effect.tryPromise({
@@ -357,16 +357,12 @@ export function createWasmDriver(
             }
             const ctx = buildEvalContext();
             try {
-              const res =
+              const res: unknown =
                 typeof script === "function"
                   ? await script(ctx, ...args)
-                  : await new Function("wasm", "exports", "memory", `return (${script})`)(
-                      ctx,
-                      ctx.exports,
-                      ctx.memory,
-                    );
+                  : await evaluateWasmExpression(script, { ...ctx, memory: ctx.memory });
               readMemoryBytes();
-              return res;
+              return uncheckedCast<T>(res);
             } catch (err) {
               recordError(err);
               throw err;
@@ -389,20 +385,19 @@ export function createWasmDriver(
       swipe: () => Effect.void,
       inputText: () => Effect.void,
       pressKey: () => Effect.void,
-      hideKeyboard: () => Effect.void,
-      takeScreenshot: () => Effect.sync(() => new Uint8Array()),
-      getDeviceInfo: () =>
-        Effect.sync(() => ({
-          deviceId: options.modulePath ?? "wasm-in-process",
-          name: `Spana WASM (${runtime}${compiledModule ? ", loaded" : ""})`,
-          platform: "web" as const,
-          isEmulator: false,
-          screenWidth: 1280,
-          screenHeight: 720,
-          driverType: "wasm" as const,
-        })),
+      hideKeyboard: Effect.void,
+      takeScreenshot: Effect.sync(() => new Uint8Array()),
+      getDeviceInfo: Effect.sync(() => ({
+        deviceId: options.modulePath ?? "wasm-in-process",
+        name: `Spana WASM (${runtime}${compiledModule ? ", loaded" : ""})`,
+        platform: "web" as const,
+        isEmulator: false,
+        screenWidth: 1280,
+        screenHeight: 720,
+        driverType: "wasm" as const,
+      })),
       openLink: () => Effect.void,
-      back: () => Effect.void,
+      back: Effect.void,
     };
 
     return service;

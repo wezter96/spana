@@ -250,7 +250,7 @@ export async function runExploreCommand(args: string[]): Promise<number> {
         ? undefined
         : async () => {
             const dom = await captureCompactScreenSummary(app);
-            const native = await Effect.runPromise(Effect.orDie(driver.dumpHierarchy()))
+            const native = await Effect.runPromise(Effect.orDie(driver.dumpHierarchy))
               .then((raw) => summarizeElementTree(parse(raw)))
               .catch(() => "");
             return native ? `${dom}\nNATIVE:\n${native}` : dom;

@@ -1963,13 +1963,12 @@ export function makePlaywrightDriver(
             new DriverError({ message: `Failed to prepare flow ${flowName}: ${formatError(e)}` }),
         }),
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: async (): Promise<RawHierarchy> => {
-            // page.evaluate runs in the browser context — DOM types exist there, not in our TS
-            // Stringified in the page: Playwright's own serializer takes ~15x longer for a
-            // large tree (800 ms vs 50 ms for 16,000 elements), paid on every failure capture.
-            const tree = await page.evaluate<string>(`
+      dumpHierarchy: Effect.tryPromise({
+        try: async (): Promise<RawHierarchy> => {
+          // page.evaluate runs in the browser context — DOM types exist there, not in our TS
+          // Stringified in the page: Playwright's own serializer takes ~15x longer for a
+          // large tree (800 ms vs 50 ms for 16,000 elements), paid on every failure capture.
+          const tree = await page.evaluate<string>(`
               (function() {
                 function walk(el) {
                   var rect = el.getBoundingClientRect();
@@ -1995,10 +1994,10 @@ export function makePlaywrightDriver(
                 return JSON.stringify(walk(document.body));
               })()
             `);
-            return tree;
-          },
-          catch: (e) => new DriverError({ message: `Failed to dump hierarchy: ${formatError(e)}` }),
-        }),
+          return tree;
+        },
+        catch: (e) => new DriverError({ message: `Failed to dump hierarchy: ${formatError(e)}` }),
+      }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
@@ -2142,17 +2141,15 @@ export function makePlaywrightDriver(
             }),
         }),
 
-      hideKeyboard: () => Effect.void,
+      hideKeyboard: Effect.void,
 
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const buffer = await page.screenshot();
-            return new Uint8Array(buffer);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Failed to take screenshot: ${formatError(e)}` }),
-        }),
+      takeScreenshot: Effect.tryPromise({
+        try: async () => {
+          const buffer = await page.screenshot();
+          return new Uint8Array(buffer);
+        },
+        catch: (e) => new DriverError({ message: `Failed to take screenshot: ${formatError(e)}` }),
+      }),
 
       takeFullPageScreenshot: () =>
         Effect.tryPromise({
@@ -2164,23 +2161,21 @@ export function makePlaywrightDriver(
             new DriverError({ message: `Failed to take fullPage screenshot: ${formatError(e)}` }),
         }),
 
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const viewport = page.viewportSize() ?? { width: 1280, height: 720 };
-            return {
-              platform: "web" as const,
-              deviceId: `playwright-${browserName}`,
-              name: browserLabels[browserName],
-              isEmulator: false,
-              screenWidth: viewport.width,
-              screenHeight: viewport.height,
-              driverType: "playwright" as const,
-            };
-          },
-          catch: (e) =>
-            new DriverError({ message: `Failed to get device info: ${formatError(e)}` }),
-        }),
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          const viewport = page.viewportSize() ?? { width: 1280, height: 720 };
+          return {
+            platform: "web" as const,
+            deviceId: `playwright-${browserName}`,
+            name: browserLabels[browserName],
+            isEmulator: false,
+            screenWidth: viewport.width,
+            screenHeight: viewport.height,
+            driverType: "playwright" as const,
+          };
+        },
+        catch: (e) => new DriverError({ message: `Failed to get device info: ${formatError(e)}` }),
+      }),
 
       launchApp: (url, opts?: LaunchOptions) =>
         Effect.tryPromise({
@@ -2333,20 +2328,19 @@ export function makePlaywrightDriver(
             new DriverError({ message: `Failed to open link ${url}: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const navRes = await page.goBack(
-              config.navigationTimeout !== undefined
-                ? { timeout: config.navigationTimeout }
-                : undefined,
-            );
-            if (navRes) lastNavigationStatus = navRes.status();
-            updateHarPage(page);
-            debugLog("back", currentPageUrl(page));
-          },
-          catch: (e) => new DriverError({ message: `Failed to go back: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        try: async () => {
+          const navRes = await page.goBack(
+            config.navigationTimeout !== undefined
+              ? { timeout: config.navigationTimeout }
+              : undefined,
+          );
+          if (navRes) lastNavigationStatus = navRes.status();
+          updateHarPage(page);
+          debugLog("back", currentPageUrl(page));
+        },
+        catch: (e) => new DriverError({ message: `Failed to go back: ${formatError(e)}` }),
+      }),
 
       forward: () =>
         Effect.tryPromise({

@@ -2,10 +2,7 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "extends": ["./.oxlintrc.json"],
   "rules": {
-    "typescript/no-implied-eval": "error",
-    "effecttsgo/lazy-effect": "error",
-    "typescript/no-unnecessary-type-parameters": "error",
-    "typescript/no-unsafe-type-assertion": "error"
+    "typescript/no-unnecessary-type-parameters": "error"
   },
   "ignorePatterns": ["apps/web/src/routeTree.gen.ts", "tools/oxlint/anti-slop/**"]
 }

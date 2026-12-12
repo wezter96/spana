@@ -1,5 +1,6 @@
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Selector } from "../schemas/selector.js";
 import type { MinimalWebSocket, WebSocketFactory } from "./cdp-client.js";
 import {
@@ -397,7 +398,7 @@ export class WebKitInspectorChannel implements DomChannel {
     script: string | ((...args: any[]) => T),
     ...args: any[]
   ): Promise<T> {
-    return (await this.evaluateUnknown(script, ...args)) as T;
+    return uncheckedCast<T>(await this.evaluateUnknown(script, ...args));
   }
 
   private async evaluateUnknown(

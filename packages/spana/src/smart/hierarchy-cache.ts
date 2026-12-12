@@ -33,7 +33,7 @@ export function createHierarchyCache(config?: HierarchyCacheConfig): HierarchyCa
         if (ttl > 0 && cachedRoot && now - cachedAt < ttl) {
           return cachedRoot;
         }
-        const raw = yield* driver.dumpHierarchy();
+        const raw = yield* driver.dumpHierarchy;
         const root = parse(raw);
         if (ttl > 0) {
           cachedRoot = root;

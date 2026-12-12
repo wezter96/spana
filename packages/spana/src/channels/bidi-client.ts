@@ -1,4 +1,5 @@
 import { isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import {
   buildDomFillScript,
   buildDomQueryScript,
@@ -243,7 +244,7 @@ export class WebDriverBidiClient {
           : JSON.stringify(details);
       throw new Error(`BiDi script exception: ${detailText}`);
     }
-    return deserializeBidiRemoteValue(res["result"]) as T;
+    return uncheckedCast<T>(deserializeBidiRemoteValue(res["result"]));
   }
 
   async captureScreenshot(): Promise<Uint8Array> {

@@ -121,7 +121,7 @@ export async function captureArtifacts(
 
   if (config.screenshot) {
     try {
-      const screenshot = await Effect.runPromise(Effect.orDie(driver.takeScreenshot()));
+      const screenshot = await Effect.runPromise(Effect.orDie(driver.takeScreenshot));
       const path = join(dir, "screenshot.png");
       writeFileSync(path, screenshot);
       attachments.push(createAttachment(`${status}-screenshot`, "image/png", path));
@@ -132,7 +132,7 @@ export async function captureArtifacts(
 
   if (config.uiHierarchy) {
     try {
-      const hierarchy = await Effect.runPromise(Effect.orDie(driver.dumpHierarchy()));
+      const hierarchy = await Effect.runPromise(Effect.orDie(driver.dumpHierarchy));
       const path = join(dir, "hierarchy.json");
       writeFileSync(path, hierarchy, "utf-8");
       attachments.push(createAttachment(`${status}-hierarchy`, "application/json", path));
@@ -217,9 +217,7 @@ export async function captureArtifacts(
   if (status === "failed" && config.nativeLogs) {
     if (platform === "android") {
       try {
-        const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo())).catch(
-          () => null,
-        );
+        const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo)).catch(() => null);
         const logcat = await captureAndroidLogcat(info?.deviceId);
         if (logcat) {
           attachments.push(
@@ -262,7 +260,7 @@ export async function captureStepScreenshot(
     mkdirSync(dir, { recursive: true });
     const fileName = `${String(stepIndex).padStart(3, "0")}-${safeName(stepName)}.png`;
     const path = join(dir, fileName);
-    const bytes = screenshot ?? (await Effect.runPromise(Effect.orDie(driver.takeScreenshot())));
+    const bytes = screenshot ?? (await Effect.runPromise(Effect.orDie(driver.takeScreenshot)));
     writeFileSync(path, bytes);
     return createAttachment(stepName, "image/png", path);
   } catch {

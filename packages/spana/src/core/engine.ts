@@ -394,7 +394,7 @@ export async function executeFlow(
 
     let viewport: { width: number; height: number } | undefined;
     try {
-      const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo()));
+      const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo));
       if (info.screenWidth > 0 && info.screenHeight > 0) {
         viewport = { width: info.screenWidth, height: info.screenHeight };
       }
@@ -476,7 +476,7 @@ export async function executeFlow(
           ? Effect.runPromise(Effect.orDie(driver.getHAR())).catch(() => undefined)
           : Promise.resolve(undefined),
         driver.dumpHierarchy
-          ? Effect.runPromise(Effect.orDie(driver.dumpHierarchy())).catch(() => undefined)
+          ? Effect.runPromise(Effect.orDie(driver.dumpHierarchy)).catch(() => undefined)
           : Promise.resolve(undefined),
       ]);
       const richTrace = buildRichFlowTrace({
@@ -609,7 +609,7 @@ export async function executeFlow(
           exportMp4: artifactConfig.video !== "off",
         });
       } else if (artifactConfig.video !== "off" && (platform === "android" || platform === "ios")) {
-        const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo())).catch(
+        const info = await Effect.runPromise(Effect.orDie(driver.getDeviceInfo)).catch(
           () => undefined,
         );
         if (info?.deviceId) {

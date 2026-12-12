@@ -438,7 +438,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           return matches.filter((m) => m.visible).map((m) => domMatchToElement(m).bounds);
         }
       }
-      const root = parse(yield* driver.dumpHierarchy());
+      const root = parse(yield* driver.dumpHierarchy);
       return findElements(root, selector)
         .filter((el) => el.visible !== false)
         .map((el) => el.bounds);
@@ -642,13 +642,13 @@ export function createCoordinator<T extends string = string, R extends string = 
 
   const dismissKeyboardWithDriver = (): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
-      yield* driver.hideKeyboard();
+      yield* driver.hideKeyboard;
       yield* afterMutation();
     });
 
   const dismissKeyboardWithBack = (): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
-      yield* driver.back();
+      yield* driver.back;
       yield* afterMutation();
     });
 
@@ -983,7 +983,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               return visibleOnly ? matches.filter((m) => m.visible).length : matches.length;
             }
           }
-          const raw = yield* driver.dumpHierarchy();
+          const raw = yield* driver.dumpHierarchy;
           const root = parse(raw);
           if (isRelativeSelectorLike(effectiveSelector)) {
             const resolved = yield* resolveElementAcrossChannels(
@@ -1313,7 +1313,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 attached = matches.length > 0;
               }
             } else {
-              const raw = yield* driver.dumpHierarchy();
+              const raw = yield* driver.dumpHierarchy;
               const root = parse(raw);
               attached =
                 findElements(root, isRelativeSelectorLike(selector) ? selector.selector : selector)
@@ -1598,7 +1598,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             const raw =
               options.fullPage && driver.takeFullPageScreenshot
                 ? yield* driver.takeFullPageScreenshot()
-                : yield* driver.takeScreenshot();
+                : yield* driver.takeScreenshot;
             if (targetElement !== undefined) {
               cropOriginX = targetElement.bounds.x;
               cropOriginY = targetElement.bounds.y;
@@ -2172,7 +2172,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               }
             }
 
-            const raw = yield* driver.dumpHierarchy();
+            const raw = yield* driver.dumpHierarchy;
             const root = parse(raw);
             const matched = findElements(
               root,
@@ -3220,7 +3220,7 @@ export function createCoordinator<T extends string = string, R extends string = 
 
     hideKeyboard: (): Effect.Effect<void, DriverError> =>
       Effect.gen(function* () {
-        yield* driver.hideKeyboard();
+        yield* driver.hideKeyboard;
         cache.invalidate();
       }),
 
@@ -3234,15 +3234,15 @@ export function createCoordinator<T extends string = string, R extends string = 
           return yield* dismissKeyboardWithBack();
         }
 
-        const platform = (yield* driver.getDeviceInfo()).platform;
-        const hideKeyboardResult = yield* Effect.result(driver.hideKeyboard());
+        const platform = (yield* driver.getDeviceInfo).platform;
+        const hideKeyboardResult = yield* Effect.result(driver.hideKeyboard);
         if (Result.isSuccess(hideKeyboardResult)) {
           yield* afterMutation();
           return undefined;
         }
 
         if (platform === "android") {
-          const backResult = yield* Effect.result(driver.back());
+          const backResult = yield* Effect.result(driver.back);
           if (Result.isSuccess(backResult)) {
             yield* afterMutation();
             return undefined;
@@ -3378,7 +3378,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             break;
           }
 
-          const backResult = yield* Effect.result(driver.back());
+          const backResult = yield* Effect.result(driver.back);
           if (Result.isFailure(backResult)) {
             return yield* new DriverError({
               message: `backUntilVisible() failed on back attempt ${backCount + 1}: ${backResult.failure.message}`,

@@ -196,7 +196,7 @@ describe("Spana lean Android agent", () => {
       }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo());
+    const info = await Effect.runPromise(driver.getDeviceInfo);
     expect(info.driverType).toBe("android-agent");
     expect(info.screenWidth).toBe(1080);
     expect(info.screenHeight).toBe(2400);
@@ -211,7 +211,7 @@ describe("Spana lean Android agent", () => {
     expect(matched?.bounds.y).toBe(360);
 
     // Direct JSON hierarchy parsing (no XML)
-    const raw = await Effect.runPromise(driver.dumpHierarchy());
+    const raw = await Effect.runPromise(driver.dumpHierarchy);
     const root = parseAndroidAgentHierarchy(raw);
     expect(root.children?.[0]?.id).toBe("com.acme:id/email");
 

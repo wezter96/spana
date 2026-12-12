@@ -204,18 +204,17 @@ async function runSignInJourneyBenchmark(
 
   const driver: RawDriverService = {
     domChannel,
-    dumpHierarchy: () =>
-      Effect.promise(async () => {
-        nativeDumpCount += 1;
-        await wait(s(p.nativeDumpMs));
-        if (platform === "ios") {
-          return screenState === "oauth-sheet" ? IOS_SHEET_XML : IOS_WV_XML;
-        }
-        if (platform === "android") {
-          return screenState === "oauth-sheet" ? ANDROID_CUSTOM_TAB_XML : ANDROID_WV_XML;
-        }
-        return WEB_OAUTH_JSON;
-      }),
+    dumpHierarchy: Effect.promise(async () => {
+      nativeDumpCount += 1;
+      await wait(s(p.nativeDumpMs));
+      if (platform === "ios") {
+        return screenState === "oauth-sheet" ? IOS_SHEET_XML : IOS_WV_XML;
+      }
+      if (platform === "android") {
+        return screenState === "oauth-sheet" ? ANDROID_CUSTOM_TAB_XML : ANDROID_WV_XML;
+      }
+      return WEB_OAUTH_JSON;
+    }),
     tapAtCoordinate: () =>
       Effect.promise(async () => {
         await wait(s(p.nativeTapMs));
@@ -232,37 +231,36 @@ async function runSignInJourneyBenchmark(
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array()),
-    getDeviceInfo: () =>
-      Effect.succeed({
-        platform,
-        deviceId: `bench-${platform}`,
-        name: platform,
-        isEmulator: isMobile,
-        screenWidth: isMobile ? 390 : 1280,
-        screenHeight: isMobile ? 844 : 800,
-        driverType: (() => {
-          switch (platform) {
-            case "ios":
-              return "wda";
-            case "android":
-              return "uiautomator2";
-            case "electron":
-              return "electron";
-            case "electrobun":
-              return "electrobun";
-            default:
-              return "playwright";
-          }
-        })(),
-      }),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.sync(() => new Uint8Array()),
+    getDeviceInfo: Effect.succeed({
+      platform,
+      deviceId: `bench-${platform}`,
+      name: platform,
+      isEmulator: isMobile,
+      screenWidth: isMobile ? 390 : 1280,
+      screenHeight: isMobile ? 844 : 800,
+      driverType: (() => {
+        switch (platform) {
+          case "ios":
+            return "wda";
+          case "android":
+            return "uiautomator2";
+          case "electron":
+            return "electron";
+          case "electrobun":
+            return "electrobun";
+          default:
+            return "playwright";
+        }
+      })(),
+    }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () =>
       Effect.fail(new DriverError({ message: "evaluate not implemented in benchmark stub" })),
   };

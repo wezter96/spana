@@ -615,35 +615,33 @@ describe("v0.34 native iOS & Android field report fixes", () => {
   test("0010: waitForElement skips timeout diagnostics hierarchy dump when diagnoseOnTimeout is false", async () => {
     let dumpCount = 0;
     const driver: RawDriverService = {
-      dumpHierarchy: () =>
-        Effect.sync(() => {
-          dumpCount += 1;
-          return "<AppiumAUT><XCUIElementTypeApplication x='0' y='0' width='390' height='844' visible='true'/></AppiumAUT>";
-        }),
+      dumpHierarchy: Effect.sync(() => {
+        dumpCount += 1;
+        return "<AppiumAUT><XCUIElementTypeApplication x='0' y='0' width='390' height='844' visible='true'/></AppiumAUT>";
+      }),
       tapAtCoordinate: () => Effect.void,
       doubleTapAtCoordinate: () => Effect.void,
       longPressAtCoordinate: () => Effect.void,
       swipe: () => Effect.void,
       inputText: () => Effect.void,
       pressKey: () => Effect.void,
-      hideKeyboard: () => Effect.void,
-      takeScreenshot: () => Effect.succeed(new Uint8Array()),
-      getDeviceInfo: () =>
-        Effect.succeed({
-          platform: "ios",
-          deviceId: "mock",
-          name: "mock",
-          isEmulator: true,
-          screenWidth: 390,
-          screenHeight: 844,
-          driverType: "wda",
-        }),
+      hideKeyboard: Effect.void,
+      takeScreenshot: Effect.succeed(new Uint8Array()),
+      getDeviceInfo: Effect.succeed({
+        platform: "ios",
+        deviceId: "mock",
+        name: "mock",
+        isEmulator: true,
+        screenWidth: 390,
+        screenHeight: 844,
+        driverType: "wda",
+      }),
       launchApp: () => Effect.void,
       stopApp: () => Effect.void,
       killApp: () => Effect.void,
       clearAppState: () => Effect.void,
       openLink: () => Effect.void,
-      back: () => Effect.void,
+      back: Effect.void,
       evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
     };
 
@@ -708,31 +706,30 @@ describe("v0.34 native iOS & Android field report fixes", () => {
     expect(grepped).toHaveLength(1);
 
     const noopDriver: RawDriverService = {
-      dumpHierarchy: () => Effect.succeed("{}"),
+      dumpHierarchy: Effect.succeed("{}"),
       tapAtCoordinate: () => Effect.void,
       doubleTapAtCoordinate: () => Effect.void,
       longPressAtCoordinate: () => Effect.void,
       swipe: () => Effect.void,
       inputText: () => Effect.void,
       pressKey: () => Effect.void,
-      hideKeyboard: () => Effect.void,
-      takeScreenshot: () => Effect.succeed(new Uint8Array()),
-      getDeviceInfo: () =>
-        Effect.succeed({
-          platform: "web",
-          deviceId: "mock",
-          name: "mock",
-          isEmulator: true,
-          screenWidth: 1280,
-          screenHeight: 720,
-          driverType: "playwright",
-        }),
+      hideKeyboard: Effect.void,
+      takeScreenshot: Effect.succeed(new Uint8Array()),
+      getDeviceInfo: Effect.succeed({
+        platform: "web",
+        deviceId: "mock",
+        name: "mock",
+        isEmulator: true,
+        screenWidth: 1280,
+        screenHeight: 720,
+        driverType: "playwright",
+      }),
       launchApp: () => Effect.void,
       stopApp: () => Effect.void,
       killApp: () => Effect.void,
       clearAppState: () => Effect.void,
       openLink: () => Effect.void,
-      back: () => Effect.void,
+      back: Effect.void,
       evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
     };
 

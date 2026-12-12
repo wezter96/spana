@@ -68,25 +68,27 @@ type HierarchyParser = (raw: string) => Element;
 function asDumpOnlyDriver<T extends string, R extends string>(
   driver: RawDriverService<T, R>,
 ): RawDriverService {
-  const unsupported = () =>
-    Effect.fail(new DriverError({ message: "Hierarchy dump-only driver adapter" }));
+  const unsupportedEffect = Effect.fail(
+    new DriverError({ message: "Hierarchy dump-only driver adapter" }),
+  );
+  const unsupported = () => unsupportedEffect;
   return {
-    dumpHierarchy: () => driver.dumpHierarchy(),
+    dumpHierarchy: driver.dumpHierarchy,
     tapAtCoordinate: unsupported,
     doubleTapAtCoordinate: unsupported,
     longPressAtCoordinate: unsupported,
     swipe: unsupported,
     inputText: unsupported,
     pressKey: unsupported,
-    hideKeyboard: unsupported,
-    takeScreenshot: unsupported,
-    getDeviceInfo: () => driver.getDeviceInfo(),
+    hideKeyboard: unsupportedEffect,
+    takeScreenshot: unsupportedEffect,
+    getDeviceInfo: driver.getDeviceInfo,
     launchApp: unsupported,
     stopApp: unsupported,
     killApp: unsupported,
     clearAppState: unsupported,
     openLink: unsupported,
-    back: unsupported,
+    back: unsupportedEffect,
     evaluate: unsupported,
   };
 }
@@ -99,7 +101,7 @@ function getHierarchy<T extends string = string, R extends string = string>(
 ): Effect.Effect<Element, DriverError> {
   if (cache) return cache.get(asDumpOnlyDriver(driver), parse);
   return Effect.gen(function* () {
-    const raw = yield* driver.dumpHierarchy();
+    const raw = yield* driver.dumpHierarchy;
     return parse(raw);
   });
 }

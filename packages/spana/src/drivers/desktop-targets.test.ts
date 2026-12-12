@@ -81,7 +81,7 @@ describe("Electron target driver", () => {
     expect(launchOpts.args).toContain("./dist/main.js");
     expect(launchOpts.args).toContain("--remote-debugging-port=9229");
 
-    const info = await Effect.runPromise(driver.getDeviceInfo());
+    const info = await Effect.runPromise(driver.getDeviceInfo);
     expect(info.platform).toBe("electron");
     expect(info.driverType).toBe("electron");
 
@@ -118,7 +118,7 @@ describe("Electron target driver", () => {
     );
 
     expect(attachedUrl).toBe("http://127.0.0.1:9222");
-    const shot = await Effect.runPromise(driver.takeScreenshot());
+    const shot = await Effect.runPromise(driver.takeScreenshot);
     expect(Array.from(shot)).toEqual([137, 80, 78, 71]);
     await Effect.runPromise(driver.killApp(""));
     expect(closed).toBe(true);
@@ -190,7 +190,7 @@ describe("Electrobun target driver & engine flag verification", () => {
       }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo());
+    const info = await Effect.runPromise(driver.getDeviceInfo);
     expect(info.platform).toBe("electrobun");
     expect(info.driverType).toBe("electrobun");
     expect(info.screenWidth).toBe(1024);

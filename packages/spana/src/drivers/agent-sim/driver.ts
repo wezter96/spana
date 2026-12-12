@@ -191,16 +191,14 @@ export function createAgentSimDriver(
     const service: RawDriverService = {
       ...(options?.domChannel ? { domChannel: options.domChannel } : {}),
 
-      dumpHierarchy: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const raw = await run(["snapshot", "--json"]);
-            inferScreenSizeFromSnapshot(raw);
-            return raw;
-          },
-          catch: (e) =>
-            new DriverError({ message: `agent-sim snapshot failed: ${formatError(e)}` }),
-        }),
+      dumpHierarchy: Effect.tryPromise({
+        try: async () => {
+          const raw = await run(["snapshot", "--json"]);
+          inferScreenSizeFromSnapshot(raw);
+          return raw;
+        },
+        catch: (e) => new DriverError({ message: `agent-sim snapshot failed: ${formatError(e)}` }),
+      }),
 
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
@@ -383,53 +381,50 @@ export function createAgentSimDriver(
             new DriverError({ message: `agent-sim pressKey failed: ${formatError(e)}` }),
         }),
 
-      hideKeyboard: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await run([
-              "tap",
-              String(Math.round(screenSize.width / 2)),
-              String(Math.round(screenSize.height * 0.2)),
-            ]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `agent-sim hideKeyboard failed: ${formatError(e)}` }),
-        }),
+      hideKeyboard: Effect.tryPromise({
+        try: async () => {
+          await run([
+            "tap",
+            String(Math.round(screenSize.width / 2)),
+            String(Math.round(screenSize.height * 0.2)),
+          ]);
+        },
+        catch: (e) =>
+          new DriverError({ message: `agent-sim hideKeyboard failed: ${formatError(e)}` }),
+      }),
 
-      takeScreenshot: () =>
-        Effect.tryPromise({
-          try: () =>
-            withTempDir(async (dir) => {
-              const outFile = join(dir, "screen.png");
-              await run(["screenshot", "--out", outFile]);
-              return new Uint8Array(readFileSync(outFile));
-            }),
-          catch: (e) =>
-            new DriverError({ message: `agent-sim screenshot failed: ${formatError(e)}` }),
-        }),
+      takeScreenshot: Effect.tryPromise({
+        try: () =>
+          withTempDir(async (dir) => {
+            const outFile = join(dir, "screen.png");
+            await run(["screenshot", "--out", outFile]);
+            return new Uint8Array(readFileSync(outFile));
+          }),
+        catch: (e) =>
+          new DriverError({ message: `agent-sim screenshot failed: ${formatError(e)}` }),
+      }),
 
-      getDeviceInfo: () =>
-        Effect.tryPromise({
-          try: async () => {
-            try {
-              const raw = await run(["snapshot", "--json"]);
-              inferScreenSizeFromSnapshot(raw);
-            } catch {
-              // Fall back to defaultScreenSize
-            }
-            return {
-              platform: "ios" as const,
-              deviceId: device ?? "agent-sim",
-              name: deviceDisplayName,
-              isEmulator: true,
-              screenWidth: screenSize.width,
-              screenHeight: screenSize.height,
-              driverType: "agent-sim" as const,
-            };
-          },
-          catch: (e) =>
-            new DriverError({ message: `agent-sim getDeviceInfo failed: ${formatError(e)}` }),
-        }),
+      getDeviceInfo: Effect.tryPromise({
+        try: async () => {
+          try {
+            const raw = await run(["snapshot", "--json"]);
+            inferScreenSizeFromSnapshot(raw);
+          } catch {
+            // Fall back to defaultScreenSize
+          }
+          return {
+            platform: "ios" as const,
+            deviceId: device ?? "agent-sim",
+            name: deviceDisplayName,
+            isEmulator: true,
+            screenWidth: screenSize.width,
+            screenHeight: screenSize.height,
+            driverType: "agent-sim" as const,
+          };
+        },
+        catch: (e) =>
+          new DriverError({ message: `agent-sim getDeviceInfo failed: ${formatError(e)}` }),
+      }),
 
       launchApp: (appBundleId, opts?: LaunchOptions) =>
         Effect.tryPromise({
@@ -578,22 +573,21 @@ export function createAgentSimDriver(
             new DriverError({ message: `agent-sim clearAppState failed: ${formatError(e)}` }),
         }),
 
-      back: () =>
-        Effect.tryPromise({
-          try: async () => {
-            // iOS edge-swipe back gesture
-            await run([
-              "swipe",
-              "5",
-              String(Math.round(screenSize.height / 2)),
-              String(Math.round(screenSize.width * 0.8)),
-              String(Math.round(screenSize.height / 2)),
-              "--ms",
-              "250",
-            ]);
-          },
-          catch: (e) => new DriverError({ message: `agent-sim back failed: ${formatError(e)}` }),
-        }),
+      back: Effect.tryPromise({
+        try: async () => {
+          // iOS edge-swipe back gesture
+          await run([
+            "swipe",
+            "5",
+            String(Math.round(screenSize.height / 2)),
+            String(Math.round(screenSize.width * 0.8)),
+            String(Math.round(screenSize.height / 2)),
+            "--ms",
+            "250",
+          ]);
+        },
+        catch: (e) => new DriverError({ message: `agent-sim back failed: ${formatError(e)}` }),
+      }),
 
       evaluate: (js) =>
         Effect.tryPromise({

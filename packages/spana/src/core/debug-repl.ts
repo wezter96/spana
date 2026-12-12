@@ -50,7 +50,7 @@ export async function runDebugReplOnce(context: DebugReplContext): Promise<boole
   }
 
   const hierarchy = async () =>
-    context.parseHierarchy(await Effect.runPromise(context.driver.dumpHierarchy()));
+    context.parseHierarchy(await Effect.runPromise(context.driver.dumpHierarchy));
   const selectors = async () => toSuggestedSelectors(await hierarchy());
 
   console.log("");

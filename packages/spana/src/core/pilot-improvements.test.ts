@@ -97,34 +97,32 @@ function createTestFlowContext(appOverrides: Partial<PromiseApp> = {}): FlowCont
 function createBaseDriver(domChannel?: DomChannel): RawDriverService {
   return {
     domChannel,
-    dumpHierarchy: () =>
-      Effect.succeed(
-        JSON.stringify({ bounds: { x: 0, y: 0, width: 1280, height: 720 }, children: [] }),
-      ),
+    dumpHierarchy: Effect.succeed(
+      JSON.stringify({ bounds: { x: 0, y: 0, width: 1280, height: 720 }, children: [] }),
+    ),
     tapAtCoordinate: () => Effect.void,
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
     swipe: () => Effect.void,
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array([1, 2, 3])),
-    getDeviceInfo: () =>
-      Effect.succeed({
-        platform: "web",
-        deviceId: "test",
-        name: "Test",
-        isEmulator: false,
-        screenWidth: 1280,
-        screenHeight: 720,
-        driverType: "playwright",
-      }),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array([1, 2, 3])),
+    getDeviceInfo: Effect.succeed({
+      platform: "web",
+      deviceId: "test",
+      name: "Test",
+      isEmulator: false,
+      screenWidth: 1280,
+      screenHeight: 720,
+      driverType: "playwright",
+    }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
   };
 }

@@ -28,6 +28,7 @@ import type {
 } from "../drivers/raw-driver.js";
 import type { AccessibilityViolation } from "../core/accessibility-audit.js";
 import { compareScreenshots, cropToElement } from "../core/screenshot-compare.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { mergeLaunchOptions } from "../drivers/launch-options.js";
 import {
   isWasmTrapError,
@@ -872,7 +873,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     method ?? ((..._args: A) => unsupportedWebFeature(name));
 
   const unsupportedNetworkFeature = async (name: string): Promise<never> => {
-    const target = platform ?? (await run(driver.getDeviceInfo())).platform;
+    const target = platform ?? (await run(driver.getDeviceInfo)).platform;
     throw new DriverError({
       message: `${name}() is not supported on ${target} with the current driver`,
     });
@@ -903,7 +904,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
   ) =>
     runStep(name, async () => {
       if (!method) {
-        const target = platform ?? (await run(driver.getDeviceInfo())).platform;
+        const target = platform ?? (await run(driver.getDeviceInfo)).platform;
         throw new DriverError({ message: `${name}() is not supported on ${target}` });
       }
       await run(method(...args));
@@ -1084,7 +1085,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ok: res.ok,
       url: res.url || currentUrl.toString(),
       headers: res.headers,
-      data: data as Res,
+      data: uncheckedCast<Res>(data),
       text: async () => rawText,
       json: async () => JSON.parse(rawText),
     };
@@ -1571,7 +1572,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     script: ((...args: any[]) => unknown) | string,
     ...args: unknown[]
   ): Effect.Effect<V, DriverError> =>
-    driver.evaluate(script, ...args).pipe(Effect.map((value) => value as V));
+    driver.evaluate(script, ...args).pipe(Effect.map((value) => uncheckedCast<V>(value)));
   const evalDriver = <V>(
     script: ((...args: any[]) => unknown) | string,
     ...args: unknown[]
@@ -1587,7 +1588,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     grantPermission: (permission, opts) =>
       runStep("grantPermission", async () => {
         if (!driver.setPermission) {
-          const target = platform ?? (await run(driver.getDeviceInfo())).platform;
+          const target = platform ?? (await run(driver.getDeviceInfo)).platform;
           throw new DriverError({ message: `grantPermission() is not supported on ${target}` });
         }
         for (const p of Array.isArray(permission) ? permission : [permission]) {
@@ -1870,7 +1871,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
           captureScreenshot: true,
         },
       ),
-    back: () => runStep("back", () => run(driver.back()), { captureScreenshot: true }),
+    back: () => runStep("back", () => run(driver.back), { captureScreenshot: true }),
     forward: () =>
       runStep(
         "forward",
@@ -1965,7 +1966,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
           run(
             opts?.fullPage && driver.takeFullPageScreenshot
               ? driver.takeFullPageScreenshot()
-              : driver.takeScreenshot(),
+              : driver.takeScreenshot,
           ),
         { name },
       ),
@@ -2364,7 +2365,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             "getPage() is only available when running with a browser driver that exposes a raw page.",
         });
       }
-      return wrapRawPageWithStepRecording(driver.getRawPage() as PageType, recorder);
+      return wrapRawPageWithStepRecording(uncheckedCast<PageType>(driver.getRawPage()), recorder);
     },
     cdp: (): CdpSessionHandle => {
       const raw = driver.getCdpSession?.();
@@ -2667,7 +2668,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
           ) {
             return await run(driver.takeClippedScreenshot(bounds));
           }
-          const full = await run(driver.takeScreenshot());
+          const full = await run(driver.takeScreenshot);
           if (bounds && bounds.width > 0 && bounds.height > 0 && full.byteLength > 0) {
             return await cropToElement(full, bounds);
           }

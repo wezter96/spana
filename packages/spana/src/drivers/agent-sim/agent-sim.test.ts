@@ -113,7 +113,7 @@ describe("createAgentSimDriver", () => {
       createAgentSimDriver("com.example.app", { device: "pool1", runner }),
     );
 
-    const info = await Effect.runPromise(driver.getDeviceInfo());
+    const info = await Effect.runPromise(driver.getDeviceInfo);
     expect(info).toEqual({
       platform: "ios",
       deviceId: "pool1",
@@ -146,7 +146,7 @@ describe("createAgentSimDriver", () => {
     const clip = await Effect.runPromise(driver.getClipboard!());
     expect(clip).toBe("copied-text");
 
-    const shot = await Effect.runPromise(driver.takeScreenshot());
+    const shot = await Effect.runPromise(driver.takeScreenshot);
     expect(Array.from(shot)).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     expect(recorded).toContainEqual(["tap", "100", "201"]);

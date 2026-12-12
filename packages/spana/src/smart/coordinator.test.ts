@@ -40,11 +40,11 @@ function createDriver(hierarchies: Element[], overrides: Partial<RawDriverServic
   }> = [];
 
   const baseDriver: RawDriverService = {
-    dumpHierarchy: () => {
+    dumpHierarchy: Effect.sync(() => {
       const index = Math.min(dumpCount, hierarchies.length - 1);
       dumpCount += 1;
-      return Effect.succeed(JSON.stringify(hierarchies[index]));
-    },
+      return JSON.stringify(hierarchies[index]);
+    }),
     tapAtCoordinate: (x, y) => {
       taps.push({ x, y });
       return Effect.void;
@@ -63,15 +63,15 @@ function createDriver(hierarchies: Element[], overrides: Partial<RawDriverServic
     },
     inputText: () => Effect.void,
     pressKey: () => Effect.void,
-    hideKeyboard: () => Effect.void,
-    takeScreenshot: () => Effect.succeed(new Uint8Array([1, 2, 3])),
-    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    hideKeyboard: Effect.void,
+    takeScreenshot: Effect.succeed(new Uint8Array([1, 2, 3])),
+    getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
     killApp: () => Effect.void,
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
-    back: () => Effect.void,
+    back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
   };
 
@@ -195,14 +195,15 @@ describe("coordinator", () => {
   test("dismissKeyboard falls back to back on Android when hideKeyboard fails", async () => {
     const backCalls: number[] = [];
     const { driver } = createDriver([createElement()], {
-      getDeviceInfo: () =>
-        Effect.succeed({ ...deviceInfo, platform: "android", driverType: "uiautomator2" }),
-      hideKeyboard: () =>
-        Effect.fail(new DriverError({ message: "no on-screen keyboard visible" })),
-      back: () => {
+      getDeviceInfo: Effect.succeed({
+        ...deviceInfo,
+        platform: "android",
+        driverType: "uiautomator2",
+      }),
+      hideKeyboard: Effect.fail(new DriverError({ message: "no on-screen keyboard visible" })),
+      back: Effect.sync(() => {
         backCalls.push(1);
-        return Effect.void;
-      },
+      }),
     });
     const coordinator = createCoordinator(driver, { parse });
 
@@ -219,10 +220,9 @@ describe("coordinator", () => {
         createElement({ children: [createElement({ id: "home-title" })] }),
       ],
       {
-        back: () => {
+        back: Effect.sync(() => {
           backCalls.push(1);
-          return Effect.void;
-        },
+        }),
       },
     );
     const coordinator = createCoordinator(driver, { parse });
@@ -234,7 +234,7 @@ describe("coordinator", () => {
 
   test("backUntilVisible surfaces driver failures immediately", async () => {
     const { driver } = createDriver([createElement()], {
-      back: () => Effect.fail(new DriverError({ message: "back() is not supported on iOS" })),
+      back: Effect.fail(new DriverError({ message: "back() is not supported on iOS" })),
     });
     const coordinator = createCoordinator(driver, { parse });
 
@@ -284,13 +284,13 @@ describe("coordinator", () => {
 function createCountingDriver(hierarchies: Element[]) {
   let dumpCount = 0;
   const inner = createDriver(hierarchies);
-  const originalDump = inner.driver.dumpHierarchy.bind(inner.driver);
+  const originalDump = inner.driver.dumpHierarchy;
 
   const countingDriver: RawDriverService = {
-    dumpHierarchy: () => {
+    dumpHierarchy: Effect.suspend(() => {
       dumpCount++;
-      return originalDump();
-    },
+      return originalDump;
+    }),
     tapAtCoordinate: inner.driver.tapAtCoordinate,
     doubleTapAtCoordinate: inner.driver.doubleTapAtCoordinate,
     longPressAtCoordinate: inner.driver.longPressAtCoordinate,

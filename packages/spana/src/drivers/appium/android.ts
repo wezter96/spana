@@ -63,11 +63,10 @@ export function createAppiumAndroidDriver(
     // -----------------------------------------------------------------------
     // Hierarchy
     // -----------------------------------------------------------------------
-    dumpHierarchy: () =>
-      Effect.tryPromise({
-        try: () => client.request<string>("GET", client.sessionPath("/source")),
-        catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
-      }),
+    dumpHierarchy: Effect.tryPromise({
+      try: () => client.request<string>("GET", client.sessionPath("/source")),
+      catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
+    }),
 
     // -----------------------------------------------------------------------
     // Coordinate-level actions
@@ -191,41 +190,40 @@ export function createAppiumAndroidDriver(
         catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
       }),
 
-    hideKeyboard: () =>
-      Effect.tryPromise({
-        try: () => client.request("POST", client.sessionPath("/appium/device/hide_keyboard")),
-        catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
-      }),
+    hideKeyboard: Effect.tryPromise({
+      try: async () => {
+        await client.request("POST", client.sessionPath("/appium/device/hide_keyboard"));
+      },
+      catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
+    }),
 
     // -----------------------------------------------------------------------
     // Queries
     // -----------------------------------------------------------------------
-    takeScreenshot: () =>
-      Effect.tryPromise({
-        try: async () => {
-          const base64 = await client.request<string>("GET", client.sessionPath("/screenshot"));
-          return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-        },
-        catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
-      }),
+    takeScreenshot: Effect.tryPromise({
+      try: async () => {
+        const base64 = await client.request<string>("GET", client.sessionPath("/screenshot"));
+        return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      },
+      catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
+    }),
 
-    getDeviceInfo: () =>
-      Effect.tryPromise({
-        try: async () => {
-          const size = await getAppiumWindowSize(client);
-          const caps = client.getSessionCaps();
-          return {
-            platform: "android" as const,
-            deviceId: client.getSessionId() ?? "appium",
-            name: asOptString(caps["deviceName"]) ?? "Android Device (Appium)",
-            isEmulator: false,
-            screenWidth: size.width,
-            screenHeight: size.height,
-            driverType: "appium" as const,
-          };
-        },
-        catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
-      }),
+    getDeviceInfo: Effect.tryPromise({
+      try: async () => {
+        const size = await getAppiumWindowSize(client);
+        const caps = client.getSessionCaps();
+        return {
+          platform: "android" as const,
+          deviceId: client.getSessionId() ?? "appium",
+          name: asOptString(caps["deviceName"]) ?? "Android Device (Appium)",
+          isEmulator: false,
+          screenWidth: size.width,
+          screenHeight: size.height,
+          driverType: "appium" as const,
+        };
+      },
+      catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
+    }),
 
     // -----------------------------------------------------------------------
     // App lifecycle
@@ -327,11 +325,12 @@ export function createAppiumAndroidDriver(
         catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
       }),
 
-    back: () =>
-      Effect.tryPromise({
-        try: () => client.request("POST", client.sessionPath("/back")),
-        catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
-      }),
+    back: Effect.tryPromise({
+      try: async () => {
+        await client.request("POST", client.sessionPath("/back"));
+      },
+      catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
+    }),
 
     // -----------------------------------------------------------------------
     // Scripting (works when switched to a WebView context)

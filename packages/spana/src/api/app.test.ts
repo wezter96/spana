@@ -36,11 +36,11 @@ function createDriver(hierarchy: Element | Element[]) {
   };
 
   const driver: RawDriverService = {
-    dumpHierarchy: () => {
+    dumpHierarchy: Effect.suspend(() => {
       const index = Math.min(dumpCount, hierarchies.length - 1);
       dumpCount += 1;
       return Effect.succeed(JSON.stringify(hierarchies[index]));
-    },
+    }),
     tapAtCoordinate: (x, y) => {
       events.push(["tapAtCoordinate", x, y]);
       return Effect.void;
@@ -65,15 +65,15 @@ function createDriver(hierarchy: Element | Element[]) {
       events.push(["pressKey", key]);
       return Effect.void;
     },
-    hideKeyboard: () => {
+    hideKeyboard: Effect.suspend(() => {
       events.push(["hideKeyboard"]);
       return Effect.void;
-    },
-    takeScreenshot: () => {
+    }),
+    takeScreenshot: Effect.suspend(() => {
       events.push(["takeScreenshot"]);
       return Effect.succeed(new Uint8Array([1, 2, 3]));
-    },
-    getDeviceInfo: () => Effect.succeed(deviceInfo),
+    }),
+    getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: (appId, opts) => {
       events.push(["launchApp", appId, opts]);
       return Effect.void;
@@ -94,10 +94,10 @@ function createDriver(hierarchy: Element | Element[]) {
       events.push(["openLink", url]);
       return Effect.void;
     },
-    back: () => {
+    back: Effect.suspend(() => {
       events.push(["back"]);
       return Effect.void;
-    },
+    }),
     evaluate: () => Effect.fail(new DriverError({ message: "evaluate not implemented in stub" })),
     mockNetwork: (matcher, response) => {
       events.push(["mockNetwork", matcher, response]);

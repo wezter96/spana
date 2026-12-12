@@ -390,7 +390,7 @@ export async function buildWebRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -550,7 +550,7 @@ export async function buildWebRuntime(
     );
   }
   const driver = bridge ? { ...rawDriver, domChannel: bridge } : rawDriver;
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
   return {
     runtime: {
@@ -793,7 +793,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
           )
         : undefined;
       const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
       return {
         runtime: {
           driver,
@@ -979,7 +979,7 @@ export async function buildWebRuntimePool(
             )
           : undefined;
         const driver = recovery?.driver ?? (await makeCdpDriver(bucket.cdpUrl));
-        const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+        const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
         return {
           runtime: {
             driver,
@@ -1122,7 +1122,7 @@ export async function buildWebRuntimePool(
           warmBrowserScope: webExecution?.warmBrowserScope,
         }),
       );
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
       return {
         runtime: {
@@ -1170,7 +1170,7 @@ export async function buildElectronRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1221,7 +1221,7 @@ export async function buildElectronRuntime(
       domChannel: bridge,
     }),
   );
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
   return {
     runtime: {
@@ -1270,7 +1270,7 @@ export async function buildElectrobunRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1319,7 +1319,7 @@ export async function buildElectrobunRuntime(
       domChannel: bridge,
     }),
   );
-  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+  const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
   return {
     runtime: {
@@ -1378,7 +1378,7 @@ export async function buildLocalAndroidRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1479,7 +1479,7 @@ export async function buildLocalAndroidRuntime(
           screenshotQuality: config.apps?.android?.screenshotQuality,
         }),
       );
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
       return {
         runtime: {
@@ -1538,7 +1538,7 @@ export async function buildLocalAndroidRuntime(
         cdpPort: config.apps?.android?.cdpPort,
       }),
     );
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
     return {
       runtime: {
@@ -1616,7 +1616,7 @@ export async function buildLocalIOSRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1673,7 +1673,7 @@ export async function buildLocalIOSRuntime(
           domChannel: bridge,
         }),
       );
-      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+      const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
       return {
         runtime: {
           driver,
@@ -1728,7 +1728,7 @@ export async function buildLocalIOSRuntime(
           : undefined,
       }),
     );
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
 
     return {
       runtime: {
@@ -1904,7 +1904,7 @@ export async function buildLocalHarmonyRuntime(
       bridge && !handle.driver.domChannel
         ? { ...handle.driver, domChannel: bridge }
         : handle.driver;
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,
@@ -1964,7 +1964,7 @@ export async function buildLocalHarmonyRuntime(
         domChannel: bridge,
       }),
     );
-    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo());
+    const deviceInfo = await Effect.runPromise(driver.getDeviceInfo);
     return {
       runtime: {
         driver,

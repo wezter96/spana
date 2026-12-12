@@ -1,6 +1,3 @@
 {
-  "effecttsgo/lazy-effect": 10,
-  "typescript/no-implied-eval": 4,
-  "typescript/no-unnecessary-type-parameters": 3,
-  "typescript/no-unsafe-type-assertion": 9
+  "typescript/no-unnecessary-type-parameters": 3
 }

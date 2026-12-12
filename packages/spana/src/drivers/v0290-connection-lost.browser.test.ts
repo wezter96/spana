@@ -78,10 +78,10 @@ describe("0.29: a lost browser connection fails the step at once", () => {
     expect(await rejectionOf(app.tap(byRole("button", "Alive")))).toContain(
       "Browser connection lost",
     );
-    expect(await rejectionOf(Effect.runPromise(driver.takeScreenshot()))).toContain(
+    expect(await rejectionOf(Effect.runPromise(driver.takeScreenshot))).toContain(
       "Browser connection lost",
     );
-    expect(await rejectionOf(Effect.runPromise(driver.dumpHierarchy()))).toContain(
+    expect(await rejectionOf(Effect.runPromise(driver.dumpHierarchy))).toContain(
       "Browser connection lost",
     );
   });

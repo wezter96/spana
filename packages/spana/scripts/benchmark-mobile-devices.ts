@@ -156,7 +156,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
   const driver = await Effect.runPromise(
     createUiAutomator2Driver(conn.host, conn.port, serial, "com.android.settings"),
   );
-  const info = await Effect.runPromise(driver.getDeviceInfo());
+  const info = await Effect.runPromise(driver.getDeviceInfo);
 
   try {
     // Launch Android Settings cleanly
@@ -169,7 +169,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
     let totalNodes = 0;
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const xml = await Effect.runPromise(driver.dumpHierarchy());
+      const xml = await Effect.runPromise(driver.dumpHierarchy);
       dumpSamples.push(Math.round(performance.now() - t0));
       totalXmlBytes += xml.length;
       totalNodes += countNodes(parseAndroidHierarchy(xml));
@@ -183,7 +183,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
     let totalPngBytes = 0;
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const png = await Effect.runPromise(driver.takeScreenshot());
+      const png = await Effect.runPromise(driver.takeScreenshot);
       shotSamples.push(Math.round(performance.now() - t0));
       totalPngBytes += png.byteLength;
     }
@@ -443,7 +443,7 @@ async function runIOSBenchmark(opts: {
       60,
     ),
   );
-  const info = await Effect.runPromise(driver.getDeviceInfo());
+  const info = await Effect.runPromise(driver.getDeviceInfo);
   const sessionInitMs = Math.round(performance.now() - initT0);
   console.log(`  WDA session init: ${sessionInitMs}ms (${info.screenWidth}x${info.screenHeight})`);
 
@@ -458,7 +458,7 @@ async function runIOSBenchmark(opts: {
     let sampleLabels: string[] = [];
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const xml = await Effect.runPromise(driver.dumpHierarchy());
+      const xml = await Effect.runPromise(driver.dumpHierarchy);
       dumpSamples.push(Math.round(performance.now() - t0));
       totalXmlBytes += xml.length;
       const tree = parseIOSHierarchy(xml);
@@ -482,7 +482,7 @@ async function runIOSBenchmark(opts: {
     let totalPngBytes = 0;
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const png = await Effect.runPromise(driver.takeScreenshot());
+      const png = await Effect.runPromise(driver.takeScreenshot);
       shotSamples.push(Math.round(performance.now() - t0));
       totalPngBytes += png.byteLength;
     }
