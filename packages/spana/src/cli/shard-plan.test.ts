@@ -23,9 +23,9 @@ describe("shard plan", () => {
           platforms: ["web"],
           results: flows.map((f) => ({
             ...f,
-            platform: "web",
-            status: "passed",
-          })) as never,
+            platform: "web" as const,
+            status: "passed" as const,
+          })),
           sourcePathsByFlowName: new Map(),
         }),
       );
@@ -46,13 +46,12 @@ describe("shard plan", () => {
           buildLastRunState({
             flowDir: "flows",
             platforms: ["web"],
-            results: selected.map((f) =>
-              Object.assign({}, f, {
-                durationMs: f.durationMs * 2,
-                platform: "web",
-                status: "passed",
-              }),
-            ) as never,
+            results: selected.map((f) => ({
+              name: f.name,
+              durationMs: f.durationMs * 2,
+              platform: "web" as const,
+              status: "passed" as const,
+            })),
             sourcePathsByFlowName: new Map(),
           }),
         );
@@ -74,9 +73,9 @@ describe("shard plan", () => {
         timingsFile,
         flows.map((f) => ({
           ...f,
-          platform: "web",
-          status: "passed",
-        })) as never,
+          platform: "web" as const,
+          status: "passed" as const,
+        })),
       );
       const loads: number[] = [];
       const ids = new Set<string>();

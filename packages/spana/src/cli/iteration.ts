@@ -3,6 +3,7 @@ import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { mkdirSync, existsSync } from "node:fs";
 import type { FlowResult } from "../report/types.js";
+import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 
 const SCHEMA_VERSION = 1;
 
@@ -60,12 +61,58 @@ export function buildLastRunState(options: {
   };
 }
 
+function toStringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") return null;
+    out.push(item);
+  }
+  return out;
+}
+
 export async function readLastRunState(filePath: string): Promise<LastRunState | null> {
   try {
     const raw = await readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed.schemaVersion !== SCHEMA_VERSION) return null;
-    return parsed as LastRunState;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || parsed["schemaVersion"] !== SCHEMA_VERSION) return null;
+    const flowDir = asOptString(parsed["flowDir"]);
+    const platforms = toStringArray(parsed["platforms"]);
+    const failedFlowNames = toStringArray(parsed["failedFlowNames"]);
+    const failedSourcePaths = toStringArray(parsed["failedSourcePaths"]);
+    const rawFlows = parsed["flows"];
+    if (
+      flowDir === undefined ||
+      !platforms ||
+      !failedFlowNames ||
+      !failedSourcePaths ||
+      !Array.isArray(rawFlows)
+    ) {
+      return null;
+    }
+    const flows: LastRunFlowRecord[] = [];
+    for (const item of rawFlows) {
+      if (!isRecord(item)) continue;
+      const name = asOptString(item["name"]);
+      const platform = asOptString(item["platform"]);
+      const passed = item["passed"];
+      if (name === undefined || platform === undefined || typeof passed !== "boolean") continue;
+      flows.push({
+        name,
+        platform,
+        passed,
+        durationMs: asOptNumber(item["durationMs"]),
+        sourcePath: asOptString(item["sourcePath"]),
+      });
+    }
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      flowDir,
+      platforms,
+      failedFlowNames,
+      failedSourcePaths,
+      flows,
+    };
   } catch {
     return null;
   }
@@ -93,27 +140,20 @@ export async function writeLastRunState(filePath: string, state: LastRunState): 
 }
 
 function mergeParsedDurationHints(raw: unknown, out: Record<string, number>): void {
-  if (!raw || typeof raw !== "object") return;
-  const obj = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return;
+  const obj = raw;
   if (Array.isArray(obj["flows"])) {
     for (const entry of obj["flows"]) {
-      if (
-        entry &&
-        typeof entry === "object" &&
-        typeof (entry as Record<string, unknown>)["name"] === "string" &&
-        typeof (entry as Record<string, unknown>)["durationMs"] === "number"
-      ) {
-        const name = (entry as Record<string, unknown>)["name"] as string;
-        const durationMs = (entry as Record<string, unknown>)["durationMs"] as number;
-        if (durationMs > 0) out[name] = Math.max(out[name] ?? 0, Math.round(durationMs));
+      if (!isRecord(entry)) continue;
+      const name = asOptString(entry["name"]);
+      const durationMs = asOptNumber(entry["durationMs"]);
+      if (name !== undefined && durationMs !== undefined && durationMs > 0) {
+        out[name] = Math.max(out[name] ?? 0, Math.round(durationMs));
       }
     }
     return;
   }
-  const mapSource =
-    obj["durations"] && typeof obj["durations"] === "object" && !Array.isArray(obj["durations"])
-      ? (obj["durations"] as Record<string, unknown>)
-      : obj;
+  const mapSource = isRecord(obj["durations"]) ? obj["durations"] : obj;
   for (const [name, val] of Object.entries(mapSource)) {
     if (typeof val === "number" && Number.isFinite(val) && val > 0) {
       out[name] = Math.max(out[name] ?? 0, Math.round(val));

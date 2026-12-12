@@ -29,6 +29,7 @@ import {
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
 import { addStepTiming } from "../core/step-timing.js";
 import { isDevServerReloadChannel } from "./network-idle-tracker.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
 
 /**
  * `SPANA_CDP_LOG=<file>`: append every CDP message this process sends and receives (long ones
@@ -117,9 +118,8 @@ function defaultWebSocketFactory(url: string): MinimalWebSocket {
   if (isLoopbackWsUrl(url)) {
     try {
       // Loopback CDP traffic has effectively infinite bandwidth; permessage-deflate only burns CPU.
-      return new WebSocket(url, {
-        perMessageDeflate: false,
-      } as unknown as string[]);
+      const ws: unknown = Reflect.construct(WebSocket, [url, { perMessageDeflate: false }]);
+      if (ws instanceof WebSocket) return ws;
     } catch {
       // Fallback for strict WHATWG WebSocket implementations that reject an options object.
     }
@@ -289,7 +289,9 @@ export class CdpWebSocketMultiplexer {
             : "";
       let parsed: Record<string, any>;
       try {
-        parsed = JSON.parse(raw) as Record<string, any>;
+        const rawParsed: unknown = JSON.parse(raw);
+        if (!isRecord(rawParsed)) return;
+        parsed = rawParsed;
       } catch {
         return;
       }
@@ -344,10 +346,12 @@ export class CdpWebSocketMultiplexer {
         if (owner) {
           this.sessionOwner.set(params.sessionId, owner);
         }
-      } else if (method === "Target.detachedFromTarget" && typeof params?.sessionId === "string") {
-        const detachedSid = params.sessionId as string;
-        if (!owner) owner = this.sessionOwner.get(detachedSid);
-        this.sessionOwner.delete(detachedSid);
+      } else if (method === "Target.detachedFromTarget" && isRecord(params)) {
+        const detachedSid = asOptString(params["sessionId"]);
+        if (detachedSid !== undefined) {
+          if (!owner) owner = this.sessionOwner.get(detachedSid);
+          this.sessionOwner.delete(detachedSid);
+        }
       }
 
       if (owner) {
@@ -379,7 +383,9 @@ export class CdpWebSocketMultiplexer {
   handleClientSend(client: VirtualCdpWebSocket, data: string): void {
     let parsed: Record<string, any>;
     try {
-      parsed = JSON.parse(data) as Record<string, any>;
+      const rawParsed: unknown = JSON.parse(data);
+      if (!isRecord(rawParsed)) return;
+      parsed = rawParsed;
     } catch {
       return;
     }
@@ -393,10 +399,10 @@ export class CdpWebSocketMultiplexer {
 
     const method = typeof parsed["method"] === "string" ? parsed["method"] : "";
     const sessionId = typeof parsed["sessionId"] === "string" ? parsed["sessionId"] : undefined;
-    const browserContextId =
-      typeof parsed["params"]?.browserContextId === "string"
-        ? (parsed["params"].browserContextId as string)
-        : undefined;
+    const rawParams: unknown = parsed["params"];
+    const browserContextId = isRecord(rawParams)
+      ? asOptString(rawParams["browserContextId"])
+      : undefined;
 
     if (sessionId && !this.sessionOwner.has(sessionId)) {
       this.sessionOwner.set(sessionId, client);
@@ -691,9 +697,22 @@ export class CdpDomChannel implements DomChannel {
       try {
         const res = await this.fetchFn(`${this.endpointUrl}${path}`);
         if (!res.ok) continue;
-        const data = await res.json();
+        const data: unknown = await res.json();
         if (Array.isArray(data)) {
-          return data as CdpTargetDescriptor[];
+          const targets: CdpTargetDescriptor[] = [];
+          for (const item of data) {
+            if (!isRecord(item)) continue;
+            const id = asOptString(item["id"]);
+            if (id === undefined) continue;
+            targets.push({
+              id,
+              type: asOptString(item["type"]),
+              title: asOptString(item["title"]),
+              url: asOptString(item["url"]),
+              webSocketDebuggerUrl: asOptString(item["webSocketDebuggerUrl"]),
+            });
+          }
+          return targets;
         }
       } catch {
         // try next path
@@ -759,13 +778,8 @@ export class CdpDomChannel implements DomChannel {
 
       const onError = (err: unknown) => {
         // A WebSocket ErrorEvent stringifies as "[object ErrorEvent]"; its message says what failed.
-        const detail =
-          err instanceof Error
-            ? err.message
-            : typeof (err as { message?: unknown })?.message === "string" &&
-                (err as { message: string }).message
-              ? (err as { message: string }).message
-              : String(err);
+        const errMessage = isRecord(err) ? asOptString(err["message"]) : undefined;
+        const detail = err instanceof Error ? err.message : errMessage || String(err);
         const error = new Error(`CDP WebSocket error: ${detail}`);
         if (!settled) {
           settled = true;
@@ -797,7 +811,9 @@ export class CdpDomChannel implements DomChannel {
                 ? event.data.toString("utf8")
                 : "";
           try {
-            parsed = JSON.parse(raw) as Record<string, any>;
+            const rawParsed: unknown = JSON.parse(raw);
+            if (!isRecord(rawParsed)) return;
+            parsed = rawParsed;
           } catch {
             return;
           }
@@ -1035,11 +1051,15 @@ export class CdpDomChannel implements DomChannel {
         }
         break;
       case "Network.webSocketWillSendHandshakeRequest": {
-        const headers = (params?.request?.headers ?? {}) as Record<string, string>;
+        const rawReq: unknown = isRecord(params) ? params["request"] : undefined;
+        const rawHeaders: unknown = isRecord(rawReq) ? rawReq["headers"] : undefined;
+        const headers = isRecord(rawHeaders) ? rawHeaders : {};
         const protocol = Object.entries(headers).find(
           ([name]) => name.toLowerCase() === "sec-websocket-protocol",
         )?.[1];
-        if (protocol && /hmr|livereload/i.test(protocol)) this.inflightRequests.delete(key);
+        if (typeof protocol === "string" && /hmr|livereload/i.test(protocol)) {
+          this.inflightRequests.delete(key);
+        }
         break;
       }
       case "Network.loadingFinished":
@@ -1545,10 +1565,23 @@ export class CdpDomChannel implements DomChannel {
     );
   }
 
+  private getExplicitFrame(selector: Selector): Selector | undefined {
+    if (typeof selector === "object" && selector !== null && "frame" in selector) {
+      return selector.frame;
+    }
+    return undefined;
+  }
+
   private stripFrameFromSelector(selector: Selector): Selector {
-    if (this.hasExplicitFrame(selector)) {
-      const { frame: _frame, ...rest } = selector as unknown as Record<string, unknown>;
-      return rest as Selector;
+    if (
+      typeof selector === "object" &&
+      selector !== null &&
+      "frame" in selector &&
+      selector.frame
+    ) {
+      const copy = { ...selector };
+      delete copy.frame;
+      return copy;
     }
     return selector;
   }
@@ -1746,8 +1779,8 @@ export class CdpDomChannel implements DomChannel {
   private async resolveInProcessChildFrames(
     selector: Selector,
   ): Promise<Array<{ frameId: string; url: string; offset: CdpFrameTransform }>> {
-    if (!this.hasExplicitFrame(selector)) return [];
-    const frameSel = (selector as { frame?: unknown }).frame;
+    const frameSel = this.getExplicitFrame(selector);
+    if (!frameSel) return [];
 
     const treeRes = await this.sendCommand<{
       frameTree?: {
@@ -2065,12 +2098,11 @@ export class CdpDomChannel implements DomChannel {
     const inspected = await this.inspectMatchingIframes(frameSelector);
     if (inspected.some((i) => i.sameOriginAccessible)) {
       const parentExpr = buildDomFrameEvaluateScript(frameSelector, script, args);
-      const res = await this.evaluateOnSession<{ __spanaFrameEvalOk?: boolean; value?: T }>(
-        undefined,
-        parentExpr,
-      );
+      const res = await this.evaluateOnSession<
+        { __spanaFrameEvalOk: true; value: T } | { __spanaFrameEvalOk?: false }
+      >(undefined, parentExpr);
       if (res?.__spanaFrameEvalOk) {
-        return res.value as T;
+        return res.value;
       }
     }
 
@@ -2105,12 +2137,11 @@ export class CdpDomChannel implements DomChannel {
 
     // 4. Final parent-realm attempt (e.g. iframe mounted between inspect and evaluate)
     const retryExpr = buildDomFrameEvaluateScript(frameSelector, script, args);
-    const retryRes = await this.evaluateOnSession<{ __spanaFrameEvalOk?: boolean; value?: T }>(
-      undefined,
-      retryExpr,
-    );
+    const retryRes = await this.evaluateOnSession<
+      { __spanaFrameEvalOk: true; value: T } | { __spanaFrameEvalOk?: false }
+    >(undefined, retryExpr);
     if (retryRes?.__spanaFrameEvalOk) {
-      return retryRes.value as T;
+      return retryRes.value;
     }
     throw new Error(`Iframe matching ${JSON.stringify(frameSelector)} not found`);
   }
@@ -2378,7 +2409,7 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private async revealFrameElement(selector: Selector): Promise<[number, number] | null> {
-    const frameSel = (selector as { frame?: Selector }).frame;
+    const frameSel = this.getExplicitFrame(selector);
     if (!frameSel) return null;
     const res = await this.evaluateOnSession<
       boolean | { scrolled?: boolean; viewport?: [number, number] | null }
@@ -2594,7 +2625,7 @@ export class CdpDomChannel implements DomChannel {
       }
     });
     if (finalMatches.length === 0 && explicitFrame) {
-      const frameSel = (selector as { frame?: unknown }).frame;
+      const frameSel = this.getExplicitFrame(selector);
       const stillMissing =
         (await this.inspectMatchingIframes(frameSel)).length === 0 &&
         (await this.resolveInProcessChildFrames(selector)).length === 0 &&
@@ -2676,7 +2707,7 @@ export class CdpDomChannel implements DomChannel {
 
     // Explicit frame handling with late-mounting frame polling & clear missing-frame diagnostic (2.18a, 2.18b)
     if (explicitFrame) {
-      const frameSel = (selector as { frame?: unknown }).frame;
+      const frameSel = this.getExplicitFrame(selector);
       let frameEverFound = false;
       let lastRes: DomWaitForMatchResult = { matched: false };
 

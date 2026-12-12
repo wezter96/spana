@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { EventEmitter } from "node:events";
-import type { Socket } from "node:net";
+import { Socket } from "node:net";
 import {
   AppleWebInspectorClient,
   decodeWebInspectorFrames,
@@ -38,9 +37,9 @@ describe("Apple webinspectord zero-dependency protocol", () => {
   test("completes handshake, page listing, socket setup, and Runtime.evaluate over Unix socket", async () => {
     const written: string[] = [];
 
-    class FakeUnixSocket extends EventEmitter {
-      destroyed = false;
-      write(data: Buffer) {
+    class FakeUnixSocket extends Socket {
+      override write(chunk: Uint8Array | string): boolean {
+        const data = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk);
         const { frames } = decodeWebInspectorFrames(data);
         for (const frame of frames) {
           written.push(frame);
@@ -74,9 +73,9 @@ describe("Apple webinspectord zero-dependency protocol", () => {
         }
         return true;
       }
-      destroy() {
-        this.destroyed = true;
+      override destroy(): this {
         this.emit("close");
+        return this;
       }
     }
 
@@ -86,7 +85,7 @@ describe("Apple webinspectord zero-dependency protocol", () => {
       connectSocket: () => {
         const sock = new FakeUnixSocket();
         queueMicrotask(() => sock.emit("connect"));
-        return sock as unknown as Socket;
+        return sock;
       },
     });
 

@@ -1,4 +1,5 @@
 import { execSync, spawn, type ChildProcess } from "node:child_process";
+import { isRecord } from "../core/type-guards.js";
 import type { Selector } from "../schemas/selector.js";
 import type { MinimalWebSocket, WebSocketFactory } from "./cdp-client.js";
 import {
@@ -59,8 +60,8 @@ export function parseWebKitTargetListing(payload: unknown): WebKitInspectorTarge
   if (!Array.isArray(payload)) return [];
   const results: WebKitInspectorTarget[] = [];
   for (const item of payload) {
-    if (!item || typeof item !== "object") continue;
-    const obj = item as Record<string, unknown>;
+    if (!isRecord(item)) continue;
+    const obj = item;
     const rawId = obj["id"] ?? obj["pageId"] ?? obj["devtoolsFrontendUrl"];
     const id = typeof rawId === "string" || typeof rawId === "number" ? String(rawId) : "";
     const wsUrl =
@@ -324,23 +325,28 @@ export class WebKitInspectorChannel implements DomChannel {
             : Buffer.isBuffer(event.data)
               ? event.data.toString("utf8")
               : "";
-        let parsed: Record<string, any>;
+        let parsedRaw: unknown;
         try {
-          parsed = JSON.parse(raw) as Record<string, any>;
+          parsedRaw = JSON.parse(raw);
         } catch {
           return;
         }
-        const id = parsed["id"];
+        if (!isRecord(parsedRaw)) return;
+        const id = parsedRaw["id"];
         if (typeof id === "number") {
           const entry = this.pending.get(id);
           if (!entry) return;
           this.pending.delete(id);
           clearTimeout(entry.timer);
-          if (parsed["error"]) {
-            const msg = parsed["error"].message ?? JSON.stringify(parsed["error"]);
+          const err = parsedRaw["error"];
+          if (err) {
+            const msg =
+              isRecord(err) && typeof err["message"] === "string"
+                ? err["message"]
+                : JSON.stringify(err);
             entry.reject(new Error(`WebKit Inspector error: ${msg}`));
           } else {
-            entry.resolve(parsed["result"]);
+            entry.resolve(parsedRaw["result"]);
           }
         }
       };
@@ -391,6 +397,13 @@ export class WebKitInspectorChannel implements DomChannel {
     script: string | ((...args: any[]) => T),
     ...args: any[]
   ): Promise<T> {
+    return (await this.evaluateUnknown(script, ...args)) as T;
+  }
+
+  private async evaluateUnknown(
+    script: string | ((...args: any[]) => unknown),
+    ...args: any[]
+  ): Promise<unknown> {
     const rawExpression = buildEvaluateExpression(script, args);
     const token = `__sp_${this.nextId}_${Date.now()}`;
     // Single-round-trip wrapper: synchronous values return directly via returnByValue: true;
@@ -407,7 +420,7 @@ export class WebKitInspectorChannel implements DomChannel {
     })()`;
 
     const response = await this.sendCommand<{
-      result?: { type?: string; value?: any; description?: string; objectId?: string };
+      result?: { type?: string; value?: unknown; description?: string; objectId?: string };
       wasThrown?: boolean;
       exceptionDetails?: { text?: string; exception?: { description?: string } };
     }>("Runtime.evaluate", {
@@ -444,7 +457,7 @@ export class WebKitInspectorChannel implements DomChannel {
       // Never retry a function script's own SyntaxError.
       if (typeof script === "string" && isSyntaxErr(initialErr)) {
         const directResp = await this.sendCommand<{
-          result?: { type?: string; value?: T; description?: string };
+          result?: { type?: string; value?: unknown; description?: string };
           wasThrown?: boolean;
           exceptionDetails?: { text?: string; exception?: { description?: string } };
         }>("Runtime.evaluate", {
@@ -456,15 +469,15 @@ export class WebKitInspectorChannel implements DomChannel {
         if (directErr !== null) {
           throw new Error(`WebKit Inspector evaluate failed: ${directErr}`);
         }
-        return directResp?.result?.value as T;
+        return directResp?.result?.value;
       }
       throw new Error(`WebKit Inspector evaluate failed: ${initialErr}`);
     }
 
     const envelope = response?.result?.value;
-    if (envelope && typeof envelope === "object" && "__spanaAsync" in envelope) {
-      if (!envelope.__spanaAsync) {
-        return envelope.value as T;
+    if (isRecord(envelope) && "__spanaAsync" in envelope) {
+      if (!envelope["__spanaAsync"]) {
+        return envelope["value"];
       }
 
       // Await the parked Promise by reference via Runtime.awaitPromise
@@ -484,7 +497,7 @@ export class WebKitInspectorChannel implements DomChannel {
 
       try {
         const awaited = await this.sendCommand<{
-          result?: { type?: string; value?: T; description?: string };
+          result?: { type?: string; value?: unknown; description?: string };
           wasThrown?: boolean;
           exceptionDetails?: { text?: string; exception?: { description?: string } };
         }>("Runtime.awaitPromise", {
@@ -505,7 +518,7 @@ export class WebKitInspectorChannel implements DomChannel {
           throw new Error(`WebKit Inspector evaluate failed: ${detail}`);
         }
 
-        return awaited?.result?.value as T;
+        return awaited?.result?.value;
       } finally {
         await this.sendCommand("Runtime.releaseObject", { objectId: promiseObjectId }).catch(
           () => {},
@@ -513,7 +526,7 @@ export class WebKitInspectorChannel implements DomChannel {
       }
     }
 
-    return envelope as T;
+    return envelope;
   }
 
   async query(selector: Selector): Promise<DomElementMatch[]> {

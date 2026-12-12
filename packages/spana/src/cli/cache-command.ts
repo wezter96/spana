@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { ReplayCacheEntry } from "../core/replay-cache.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
 
 export interface CacheInspectEntry {
   key: string;
@@ -41,17 +41,19 @@ export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResul
   for (const file of files) {
     const fullPath = join(resolved, file);
     try {
-      const parsed = JSON.parse(readFileSync(fullPath, "utf-8")) as Partial<ReplayCacheEntry>;
-      if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.actions)) continue;
+      const parsed: unknown = JSON.parse(readFileSync(fullPath, "utf-8"));
+      if (!isRecord(parsed) || parsed["schemaVersion"] !== 1 || !Array.isArray(parsed["actions"])) {
+        continue;
+      }
       entries.push({
-        key: parsed.key ?? file.replace(/\.json$/, ""),
+        key: asOptString(parsed["key"]) ?? file.replace(/\.json$/, ""),
         filePath: fullPath,
-        flowName: parsed.flowName ?? "(unknown)",
-        platform: parsed.platform ?? "(unknown)",
-        goal: parsed.goal ?? "",
-        actionCount: parsed.actions.length,
-        recordedAt: parsed.recordedAt ?? "",
-        verifiedBy: parsed.verifiedBy ?? "",
+        flowName: asOptString(parsed["flowName"]) ?? "(unknown)",
+        platform: asOptString(parsed["platform"]) ?? "(unknown)",
+        goal: asOptString(parsed["goal"]) ?? "",
+        actionCount: parsed["actions"].length,
+        recordedAt: asOptString(parsed["recordedAt"]) ?? "",
+        verifiedBy: asOptString(parsed["verifiedBy"]) ?? "",
       });
     } catch {
       // Ignore malformed cache entries during inspection

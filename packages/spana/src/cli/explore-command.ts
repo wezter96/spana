@@ -43,10 +43,11 @@ export function parseExploreArgs(
   args: string[],
 ): (ExploreArgs & { goal: string }) | { error: string } {
   const out: ExploreArgs = { platform: "web", json: false, headed: false };
+  let platformRaw: string | undefined = "web";
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const next = () => args[++i];
-    if (arg === "--platform") out.platform = next() as Platform;
+    if (arg === "--platform") platformRaw = next();
     else if (arg === "--device") out.device = next();
     else if (arg === "--url") out.url = next();
     else if (arg === "--session") out.session = next();
@@ -64,9 +65,10 @@ export function parseExploreArgs(
   }
   if (!out.goal) return { error: "Missing goal" };
   const goal = out.goal;
-  if (!["web", "ios", "android"].includes(out.platform)) {
-    return { error: `--platform must be web, ios or android (got ${out.platform})` };
+  if (platformRaw !== "web" && platformRaw !== "ios" && platformRaw !== "android") {
+    return { error: `--platform must be web, ios or android (got ${String(platformRaw)})` };
   }
+  out.platform = platformRaw;
   for (const [flag, v] of [
     ["--max-steps", out.maxSteps],
     ["--timeout", out.timeoutMs],

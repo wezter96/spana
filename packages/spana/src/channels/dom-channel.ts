@@ -334,7 +334,7 @@ export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new W
         }
         return `[${items.join(",")}]`;
       }
-      const entries = Object.entries(val as Record<string, unknown>).map(
+      const entries = Object.entries(val).map(
         ([k, v]) => `${JSON.stringify(k)}:${serializeEvaluateArg(v, seen)}`,
       );
       return `{${entries.join(",")}}`;
@@ -471,7 +471,7 @@ export function serializeSelectorForDom(sel: unknown): unknown {
   }
   if (sel && typeof sel === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(sel as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(sel)) {
       if (v !== undefined) {
         out[k] = serializeSelectorForDom(v);
       }

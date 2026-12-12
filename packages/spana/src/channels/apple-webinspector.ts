@@ -4,6 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
 
 /**
  * Zero-dependency Apple WebInspector RPC framing over Unix domain sockets
@@ -74,8 +75,8 @@ function encodePlistValue(value: unknown): string {
   if (Array.isArray(value)) {
     return `<array>${value.map(encodePlistValue).join("")}</array>`;
   }
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
+  if (isRecord(value)) {
+    const entries = Object.entries(value)
       .map(([k, v]) => `<key>${escapeXml(k)}</key>${encodePlistValue(v)}`)
       .join("");
     return `<dict>${entries}</dict>`;
@@ -147,8 +148,8 @@ function parseConnectedAppEntry(
   fallbackAppId: string | undefined,
   raw: unknown,
 ): WebInspectorConnectedApp | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return null;
+  const obj = raw;
   const appId =
     typeof obj["WIRApplicationIdentifierKey"] === "string"
       ? obj["WIRApplicationIdentifierKey"]
@@ -174,15 +175,12 @@ function parseConnectedAppEntry(
  */
 export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWebInspectorFrame {
   const decoded = parseBinaryPlist(raw);
-  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+  if (!isRecord(decoded)) {
     return { selector: null };
   }
-  const root = decoded as Record<string, unknown>;
+  const root = decoded;
   const selector = typeof root["__selector"] === "string" ? root["__selector"] : null;
-  const arg =
-    root["__argument"] && typeof root["__argument"] === "object"
-      ? (root["__argument"] as Record<string, unknown>)
-      : {};
+  const arg = isRecord(root["__argument"]) ? root["__argument"] : {};
 
   const appId =
     typeof arg["WIRApplicationIdentifierKey"] === "string"
@@ -194,15 +192,10 @@ export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWe
       : undefined;
 
   let connectedApps: WebInspectorConnectedApp[] | undefined;
-  if (
-    selector === "_rpc_reportConnectedApplicationList:" &&
-    arg["WIRApplicationDictionaryKey"] &&
-    typeof arg["WIRApplicationDictionaryKey"] === "object"
-  ) {
+  const appDict = arg["WIRApplicationDictionaryKey"];
+  if (selector === "_rpc_reportConnectedApplicationList:" && isRecord(appDict)) {
     connectedApps = [];
-    for (const [key, val] of Object.entries(
-      arg["WIRApplicationDictionaryKey"] as Record<string, unknown>,
-    )) {
+    for (const [key, val] of Object.entries(appDict)) {
       const entry = parseConnectedAppEntry(key, val);
       if (entry) connectedApps.push(entry);
     }
@@ -215,13 +208,15 @@ export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWe
   const msgData = arg["WIRMessageDataKey"];
   if (Buffer.isBuffer(msgData) || msgData instanceof Uint8Array) {
     try {
-      messageDataJson = JSON.parse(Buffer.from(msgData).toString("utf-8")) as Record<string, any>;
+      const parsedMsg: unknown = JSON.parse(Buffer.from(msgData).toString("utf-8"));
+      if (isRecord(parsedMsg)) messageDataJson = parsedMsg;
     } catch {
       // malformed JSON inside data block
     }
   } else if (typeof msgData === "string") {
     try {
-      messageDataJson = JSON.parse(msgData) as Record<string, any>;
+      const parsedMsg: unknown = JSON.parse(msgData);
+      if (isRecord(parsedMsg)) messageDataJson = parsedMsg;
     } catch {
       // malformed JSON
     }
@@ -231,10 +226,10 @@ export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWe
   if (selector === "_rpc_applicationSentListing:" && appId) {
     pages = [];
     const listing = arg["WIRListingKey"];
-    if (listing && typeof listing === "object") {
-      for (const value of Object.values(listing as Record<string, unknown>)) {
-        if (!value || typeof value !== "object") continue;
-        const pageObj = value as Record<string, unknown>;
+    if (isRecord(listing)) {
+      for (const value of Object.values(listing)) {
+        if (!isRecord(value)) continue;
+        const pageObj = value;
         const pageId = pageObj["WIRPageIdentifierKey"];
         if (typeof pageId !== "number") continue;
         pages.push({
@@ -297,7 +292,8 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
   if (dataMatch?.[1]) {
     try {
       const decoded = Buffer.from(dataMatch[1].replaceAll(/\s+/g, ""), "base64").toString("utf-8");
-      messageDataJson = JSON.parse(decoded) as Record<string, any>;
+      const parsedMsg: unknown = JSON.parse(decoded);
+      if (isRecord(parsedMsg)) messageDataJson = parsedMsg;
     } catch {
       // malformed JSON inside data block
     }
@@ -715,15 +711,18 @@ export class AppleWebInspectorClient {
 
     // Modern WebKit Target model events
     if (msg["method"] === "Target.targetCreated") {
-      const info = msg["params"]?.["targetInfo"] as
-        | { targetId?: string; type?: string }
-        | undefined;
-      if (info?.targetId) {
-        const isPage = info.type === "page" || info.type === "web-page" || !info.type;
-        if (!this.activeTargetId || isPage) {
-          this.activeTargetId = info.targetId;
-          while (this.targetWaiters.length > 0) {
-            this.targetWaiters.shift()!(info.targetId);
+      const rawParams: unknown = msg["params"];
+      const info = isRecord(rawParams) ? rawParams["targetInfo"] : undefined;
+      if (isRecord(info)) {
+        const targetId = asOptString(info["targetId"]);
+        const targetType = asOptString(info["type"]);
+        if (targetId) {
+          const isPage = targetType === "page" || targetType === "web-page" || !targetType;
+          if (!this.activeTargetId || isPage) {
+            this.activeTargetId = targetId;
+            while (this.targetWaiters.length > 0) {
+              this.targetWaiters.shift()!(targetId);
+            }
           }
         }
       }
@@ -742,8 +741,10 @@ export class AppleWebInspectorClient {
       const rawInner = msg["params"]?.["message"];
       if (typeof rawInner === "string") {
         try {
-          const inner = JSON.parse(rawInner) as Record<string, any>;
-          this.resolvePendingRpc(inner);
+          const inner: unknown = JSON.parse(rawInner);
+          if (isRecord(inner)) {
+            this.resolvePendingRpc(inner);
+          }
         } catch {
           // ignore malformed inner JSON
         }

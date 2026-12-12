@@ -302,30 +302,31 @@ export class AndroidWebViewCdpChannel implements DomChannel {
   ): Promise<void> {
     if (!this.isConnected()) await this.connect();
     await this.ensureInterception();
-    const regex =
-      typeof matcher === "string"
-        ? matcher.includes("*")
-          ? new RegExp(
-              matcher
-                .split(/(\*\*|\*)/)
-                .map((part) => {
-                  switch (part) {
-                    case "**":
-                      return ".*";
-                    case "*":
-                      return "[^/]*";
-                    default:
-                      return part.replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&");
-                  }
-                })
-                .join(""),
-            )
-          : undefined
-        : new RegExp(matcher.source, matcher.flags.replaceAll(/[gy]/g, ""));
-    this.routes.push({
-      matches: regex ? (url) => regex.test(url) : (url) => url.includes(matcher as string),
-      response,
-    });
+    if (typeof matcher === "string") {
+      if (matcher.includes("*")) {
+        const regex = new RegExp(
+          matcher
+            .split(/(\*\*|\*)/)
+            .map((part) => {
+              switch (part) {
+                case "**":
+                  return ".*";
+                case "*":
+                  return "[^/]*";
+                default:
+                  return part.replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&");
+              }
+            })
+            .join(""),
+        );
+        this.routes.push({ matches: (url) => regex.test(url), response });
+      } else {
+        this.routes.push({ matches: (url) => url.includes(matcher), response });
+      }
+      return;
+    }
+    const regex = new RegExp(matcher.source, matcher.flags.replaceAll(/[gy]/g, ""));
+    this.routes.push({ matches: (url) => regex.test(url), response });
   }
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {

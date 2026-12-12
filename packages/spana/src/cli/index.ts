@@ -1,4 +1,7 @@
 import type { Platform } from "../schemas/selector.js";
+import type { ProvConfig } from "../schemas/config.js";
+import type { WebPerfReport } from "../diagnostics/web-perf.js";
+import { isRecord } from "../core/type-guards.js";
 import {
   buildDocsUrl,
   createMachineFailure,
@@ -10,6 +13,49 @@ import { isFlowStubPreset, isInitPreset } from "./scaffolds.js";
 
 const args = process.argv.slice(2);
 const command = args[0];
+
+function parsePlatform(value: string): Platform | undefined {
+  switch (value) {
+    case "android":
+    case "ios":
+    case "harmonyos":
+    case "web":
+    case "electron":
+    case "electrobun":
+      return value;
+    default:
+      return undefined;
+  }
+}
+
+function parsePlatforms(csv: string): Platform[] {
+  const out: Platform[] = [];
+  for (const part of csv.split(",")) {
+    const parsed = parsePlatform(part);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function parseDriverKind(value: string): "local" | "appium" | undefined {
+  return value === "local" || value === "appium" ? value : undefined;
+}
+
+function parseBrowserKind(value: string): "chromium" | "firefox" | "webkit" | undefined {
+  return value === "chromium" || value === "firefox" || value === "webkit" ? value : undefined;
+}
+
+function isWebPerfReport(value: unknown): value is WebPerfReport {
+  return (
+    isRecord(value) &&
+    typeof value["generatedAt"] === "string" &&
+    isRecord(value["budgets"]) &&
+    isRecord(value["totals"]) &&
+    Array.isArray(value["routes"]) &&
+    Array.isArray(value["issues"]) &&
+    Array.isArray(value["snapshots"])
+  );
+}
 
 function printTestHelp(): void {
   console.log("Usage: spana test [path...] [options]");
@@ -101,7 +147,7 @@ if (command === "test") {
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...(args[++i]!.split(",") as Platform[]));
+      platforms.push(...parsePlatforms(args[++i]!));
     } else if (arg === "--tag" && args[i + 1]) {
       tags = args[++i]!.split(",");
     } else if (arg === "--grep" && args[i + 1]) {
@@ -120,7 +166,7 @@ if (command === "test") {
     } else if (arg === "--device" && args[i + 1]) {
       device = args[++i];
     } else if (arg === "--driver" && args[i + 1]) {
-      driver = args[++i] as "local" | "appium";
+      driver = parseDriverKind(args[++i]!);
     } else if (arg === "--appium-url" && args[i + 1]) {
       appiumUrl = args[++i];
     } else if (arg === "--appium-auto-start") {
@@ -171,7 +217,7 @@ if (command === "test") {
     } else if (arg === "--processes" && args[i + 1]) {
       processes = parseInt(args[++i]!, 10);
     } else if (arg === "--browser" && args[i + 1]) {
-      browser = args[++i] as "chromium" | "firefox" | "webkit";
+      browser = parseBrowserKind(args[++i]!);
     } else if (arg === "--devices" && args[i + 1]) {
       devices = args[++i]!.split(",");
     } else if (arg === "--verbose") {
@@ -274,7 +320,12 @@ if (command === "test") {
     );
     process.exit(1);
   }
-  const report = JSON.parse(raw) as import("../diagnostics/web-perf.js").WebPerfReport;
+  const parsedReport: unknown = JSON.parse(raw);
+  if (!isWebPerfReport(parsedReport)) {
+    console.error(`Invalid performance report format at ${absPath}.`);
+    process.exit(1);
+  }
+  const report = parsedReport;
   if (sub === "fix") {
     if (asJson) {
       console.log(JSON.stringify({ totals: report.totals, issues: report.issues }, null, 2));
@@ -307,7 +358,7 @@ if (command === "test") {
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...(args[++i]!.split(",") as Platform[]));
+      platforms.push(...parsePlatforms(args[++i]!));
     } else if (arg === "--tag" && args[i + 1]) {
       tags = args[++i]!.split(",");
     } else if (arg === "--grep" && args[i + 1]) {
@@ -380,8 +431,13 @@ if (command === "test") {
       process.exit(1);
     }
   }
-  const kinds = which === "all" ? (["headless-shell", "chrome"] as const) : ([which] as const);
-  if (!kinds.every((k) => k === "headless-shell" || k === "chrome")) {
+  const kinds: readonly ("headless-shell" | "chrome")[] =
+    which === "all"
+      ? ["headless-shell", "chrome"]
+      : which === "headless-shell" || which === "chrome"
+        ? [which]
+        : [];
+  if (kinds.length === 0) {
     console.log(
       `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all|obscura] [--with-deps]`,
     );
@@ -390,11 +446,11 @@ if (command === "test") {
   const { installBrowser, installLinuxDeps } = await import("../drivers/browser-install.js");
   try {
     if (withDeps)
-      installLinuxDeps(kinds as readonly ("headless-shell" | "chrome")[], {
+      installLinuxDeps(kinds, {
         log: (m) => console.log(m),
       });
     for (const kind of kinds) {
-      const r = await installBrowser(kind as "headless-shell" | "chrome", {
+      const r = await installBrowser(kind, {
         log: (m) => console.log(m),
       });
       console.log(
@@ -447,7 +503,9 @@ if (command === "test") {
   let jsonMode = false;
   let configPath: string | undefined;
   for (let i = 1; i < args.length; i++) {
-    if (args[i] === "--platform" && args[i + 1]) platform = args[++i] as Platform;
+    if (args[i] === "--platform" && args[i + 1]) {
+      platform = parsePlatform(args[++i]!) ?? platform;
+    }
     if (args[i] === "--pretty") pretty = true;
     if (args[i] === "--json") jsonMode = true;
     if (args[i] === "--config" && args[i + 1]) configPath = args[++i];
@@ -657,11 +715,11 @@ if (command === "test") {
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...(args[++i]!.split(",") as Platform[]));
+      platforms.push(...parsePlatforms(args[++i]!));
     } else if (arg === "--config" && args[i + 1]) {
       configPath = args[++i];
     } else if (arg === "--driver" && args[i + 1]) {
-      driver = args[++i] as "local" | "appium";
+      driver = parseDriverKind(args[++i]!);
     } else if (arg === "--appium-url" && args[i + 1]) {
       appiumUrl = args[++i];
     } else if (arg === "--caps" && args[i + 1]) {
@@ -696,16 +754,16 @@ if (command === "test") {
     if (args[i] === "--no-open") open = false;
     if (args[i] === "--config" && args[i + 1]) configPath = args[++i];
   }
-  let config: Record<string, any> = {};
+  let config: ProvConfig;
   try {
     const { loadConfig } = await import("./config-loader.js");
-    config = (await loadConfig({ configPath, allowMissing: true })).config as Record<string, any>;
+    config = (await loadConfig({ configPath, allowMissing: true })).config;
   } catch (error) {
     console.log(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
   const { runStudioCommand } = await import("./studio-command.js");
-  await runStudioCommand({ port, open, config: config as any });
+  await runStudioCommand({ port, open, config });
 } else if (command === "init") {
   const force = args.includes("--force");
   let preset: string | undefined;
@@ -737,7 +795,7 @@ if (command === "test") {
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...(args[++i]!.split(",") as Platform[]));
+      platforms.push(...parsePlatforms(args[++i]!));
     } else if (arg === "--tag" && args[i + 1]) {
       tags = args[++i]!.split(",");
     } else if (arg === "--output" && args[i + 1]) {
@@ -850,9 +908,9 @@ if (command === "test") {
   const here = dirname(fileURLToPath(import.meta.url));
   for (const rel of ["../../package.json", "../package.json"]) {
     try {
-      const pkg = JSON.parse(readFileSync(resolve(here, rel), "utf-8")) as { version?: string };
-      if (pkg.version) {
-        version = pkg.version;
+      const pkg: unknown = JSON.parse(readFileSync(resolve(here, rel), "utf-8"));
+      if (isRecord(pkg) && typeof pkg["version"] === "string" && pkg["version"]) {
+        version = pkg["version"];
         break;
       }
     } catch {

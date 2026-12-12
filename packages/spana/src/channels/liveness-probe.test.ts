@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { CdpDomChannel, type MinimalWebSocket } from "./cdp-client.js";
 import * as cdpClient from "./cdp-client.js";
+import { isRecord } from "../core/type-guards.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 // 0.29.1: a command timeout probes the browser with Browser.getVersion. In 0.29.0 one probe that
@@ -38,7 +39,19 @@ function fakeBrowserSocket(
       }
     },
     send(data: string) {
-      const req = JSON.parse(data) as Request;
+      const parsed: unknown = JSON.parse(data);
+      if (
+        !isRecord(parsed) ||
+        typeof parsed["id"] !== "number" ||
+        typeof parsed["method"] !== "string"
+      ) {
+        throw new Error(`Invalid CDP request: ${data}`);
+      }
+      const req: Request = {
+        id: parsed["id"],
+        method: parsed["method"],
+        ...(isRecord(parsed["params"]) ? { params: parsed["params"] } : {}),
+      };
       const result = respond(req, socket);
       if (result) queueMicrotask(() => socket.reply(req.id, result));
     },
