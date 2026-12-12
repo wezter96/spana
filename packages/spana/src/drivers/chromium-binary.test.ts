@@ -22,18 +22,17 @@ const ENV_KEYS = [
   "SPANA_BROWSERS_PATH",
 ] as const;
 
+const shellRelByPlatform: Record<string, string> = {
+  darwin: "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+  linux: "chrome-headless-shell-linux64/chrome-headless-shell",
+};
 const shellRel =
-  process.platform === "darwin"
-    ? "chrome-headless-shell-mac-arm64/chrome-headless-shell"
-    : process.platform === "linux"
-      ? "chrome-headless-shell-linux64/chrome-headless-shell"
-      : "chrome-headless-shell-win64/chrome-headless-shell.exe";
-const chromeRel =
-  process.platform === "darwin"
-    ? "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-    : process.platform === "linux"
-      ? "chrome-linux64/chrome"
-      : "chrome-win64/chrome.exe";
+  shellRelByPlatform[process.platform] ?? "chrome-headless-shell-win64/chrome-headless-shell.exe";
+const chromeRelByPlatform: Record<string, string> = {
+  darwin: "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+  linux: "chrome-linux64/chrome",
+};
+const chromeRel = chromeRelByPlatform[process.platform] ?? "chrome-win64/chrome.exe";
 
 let cache: string;
 let saved: Record<string, string | undefined>;

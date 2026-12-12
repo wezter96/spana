@@ -285,7 +285,7 @@ describe("hooks.beforeWorker / afterWorker", () => {
     const result = await runParallel({ workers: workers(3, hooks), flows });
     expect(result.passed).toBe(6);
     expect(seen.every((x) => x.hookRanFirst)).toBe(true);
-    const used = [...new Set(seen.map((s) => s.workerIndex))].toSorted();
+    const used = [...new Set(seen.map((s) => s.workerIndex))].toSorted((a, b) => a - b);
     expect(events.filter((e) => e.startsWith("before:")).toSorted()).toEqual(
       used.map((i) => `before:${i}/3`),
     );
@@ -359,7 +359,7 @@ describe("exclusive window: measured", () => {
       while (idle > 0) {
         const r = sched.tryNext();
         if (r === null || r === "wait") break;
-        running.push({ end: t + durations[r.unit[0]!]!, release: r.release });
+        running.push({ end: t + durations[r.unit[0]!]!, release: () => r.release() });
         idle--;
       }
       if (running.length === 0) break;

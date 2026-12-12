@@ -114,7 +114,7 @@ export async function startSharedFlowQueueServer(
           body = { flowName: null, flowNames: null };
         } else {
           const leaseId = String(nextLease++);
-          leases.set(leaseId, { release: r.release, ...(claimant ? { claimant } : {}) });
+          leases.set(leaseId, { release: () => r.release(), ...(claimant ? { claimant } : {}) });
           if (claimant) {
             const list = claimsByClaimant.get(claimant) ?? [];
             list.push(...r.unit);

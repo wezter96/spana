@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import { Effect } from "effect";
 import { flow, type FlowDefinition } from "../api/flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -163,7 +163,10 @@ describe("a run never reports fewer flows than it ran", () => {
           reportJsonPath: `/tmp/spana-missing-${shardIndex}.json`,
         }),
         spawnFn: ((_cmd: string, args: string[], opts: { env: Record<string, string> }) => {
-          const ee = new EventEmitter() as ChildProcess;
+          const ee = Object.setPrototypeOf(
+            new EventEmitter(),
+            ChildProcess.prototype,
+          ) as ChildProcess;
           const shard = Number(args[0]);
           void (async () => {
             // Each process claims two flows; process 2 "crashes" with no report.

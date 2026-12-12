@@ -39,8 +39,8 @@ export function resolveBrowserExtensions(
       | undefined;
     return {
       path: absPath,
-      name: String(manifest["name"] ?? "Unnamed Extension"),
-      version: String(manifest["version"] ?? "0.0.0"),
+      name: typeof manifest["name"] === "string" ? manifest["name"] : "Unnamed Extension",
+      version: typeof manifest["version"] === "string" ? manifest["version"] : "0.0.0",
       manifestVersion,
       ...(action?.default_popup ? { defaultPopup: action.default_popup } : {}),
     };
@@ -89,13 +89,13 @@ export async function getLoadedExtensions(cdp: {
   const targets = Array.isArray(res?.targetInfos) ? res.targetInfos : [];
   const results: LoadedExtensionTarget[] = [];
   for (const t of targets) {
-    const url = String(t.url ?? "");
+    const url = t.url ?? "";
     const match = url.match(/^chrome-extension:\/\/([a-z0-9]{16,})\//i);
     if (!match?.[1]) continue;
     results.push({
       extensionId: match[1],
-      targetId: String(t.targetId ?? ""),
-      type: String(t.type ?? "unknown"),
+      targetId: t.targetId ?? "",
+      type: t.type ?? "unknown",
       url,
       ...(t.title ? { title: t.title } : {}),
     });

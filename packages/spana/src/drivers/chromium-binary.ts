@@ -111,15 +111,20 @@ function findInPlaywrightCache(
 export function findPlaywrightCachedChromium(): string | undefined {
   return findInPlaywrightCache(
     "chromium",
-    process.platform === "darwin"
-      ? [
-          "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-          "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-          "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-        ]
-      : process.platform === "linux"
-        ? ["chrome-linux64/chrome", "chrome-linux/chrome"]
-        : ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"],
+    (() => {
+      switch (process.platform) {
+        case "darwin":
+          return [
+            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+            "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+          ];
+        case "linux":
+          return ["chrome-linux64/chrome", "chrome-linux/chrome"];
+        default:
+          return ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"];
+      }
+    })(),
     playwrightCoreRevision("chromium"),
   );
 }
@@ -134,22 +139,27 @@ export function findPlaywrightCachedChromium(): string | undefined {
 export function findPlaywrightCachedHeadlessShell(): string | undefined {
   return findInPlaywrightCache(
     "chromium_headless_shell",
-    process.platform === "darwin"
-      ? [
-          "chrome-headless-shell-mac-arm64/chrome-headless-shell",
-          "chrome-headless-shell-mac-x64/chrome-headless-shell",
-          "chrome-mac/headless_shell",
-        ]
-      : process.platform === "linux"
-        ? [
+    (() => {
+      switch (process.platform) {
+        case "darwin":
+          return [
+            "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+            "chrome-headless-shell-mac-x64/chrome-headless-shell",
+            "chrome-mac/headless_shell",
+          ];
+        case "linux":
+          return [
             "chrome-headless-shell-linux64/chrome-headless-shell",
             "chrome-headless-shell-linux-arm64/chrome-headless-shell",
             "chrome-linux/headless_shell",
-          ]
-        : [
+          ];
+        default:
+          return [
             "chrome-headless-shell-win64/chrome-headless-shell.exe",
             "chrome-win/headless_shell.exe",
-          ],
+          ];
+      }
+    })(),
   );
 }
 

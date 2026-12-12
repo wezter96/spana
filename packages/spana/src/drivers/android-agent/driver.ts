@@ -137,11 +137,7 @@ export function createAndroidAgentDriver(
     if (driverOptions?.domChannel) channels.push(driverOptions.domChannel);
     if (cdpChannel) channels.push(cdpChannel);
     const domChannel: DomChannel | undefined =
-      channels.length === 0
-        ? undefined
-        : channels.length === 1
-          ? channels[0]
-          : createCompositeDomChannel(channels);
+      channels.length > 1 ? createCompositeDomChannel(channels) : channels[0];
 
     // Verify agent connectivity up front
     const healthy = yield* Effect.tryPromise({

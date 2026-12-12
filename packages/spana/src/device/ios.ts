@@ -5,7 +5,7 @@ import { allocatePort, releasePort } from "../core/port-allocator.js";
 export interface IOSSimulator {
   udid: string;
   name: string;
-  state: "Booted" | "Shutdown" | string;
+  state: "Booted" | "Shutdown" | (string & {});
   runtime: string; // e.g. "iOS 17.5"
   isAvailable: boolean;
 }
@@ -234,7 +234,7 @@ export function deleteIOSSimulator(udid: string): void {
 export interface IOSPhysicalDevice {
   udid: string;
   name: string;
-  connectionType: "USB" | "Wi-Fi" | string;
+  connectionType: "USB" | "Wi-Fi" | (string & {});
 }
 
 /**

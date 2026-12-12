@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ChildProcess } from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import { Effect } from "effect";
 import {
   buildPlaybackTraceFromSteps,
@@ -60,7 +60,9 @@ function createMockCdp(): {
 }
 
 function createFakeChildProcess(): ChildProcess & { killedSignal?: string } {
-  const ee = new EventEmitter() as ChildProcess & { killedSignal?: string };
+  const ee = Object.setPrototypeOf(new EventEmitter(), ChildProcess.prototype) as ChildProcess & {
+    killedSignal?: string;
+  };
   ee.kill = ((signal?: NodeJS.Signals | number) => {
     ee.killedSignal = typeof signal === "string" ? signal : String(signal ?? "SIGTERM");
     setImmediate(() => ee.emit("close", 0));

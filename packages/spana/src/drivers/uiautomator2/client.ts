@@ -51,7 +51,8 @@ export class UiAutomator2Client {
 
     if (!res.ok) {
       const val = parsed.value as Record<string, unknown> | undefined;
-      const msg = val?.message ?? val?.error ?? text;
+      const rawMsg = val?.message ?? val?.error;
+      const msg = typeof rawMsg === "string" ? rawMsg : text;
       throw new Error(`UiAutomator2 ${method} ${path} → ${res.status}: ${msg}`);
     }
 
@@ -106,7 +107,9 @@ export class UiAutomator2Client {
 
     if (!res.ok) {
       const val = parsed["value"] as Record<string, unknown> | undefined;
-      throw new Error(`UiAutomator2: failed to create session: ${val?.message ?? text}`);
+      throw new Error(
+        `UiAutomator2: failed to create session: ${typeof val?.message === "string" ? val.message : text}`,
+      );
     }
 
     let sessionId =
@@ -333,7 +336,8 @@ export class UiAutomator2Client {
           case "up":
             return { type: "pointerUp" as const, button: 0 };
           case "pause":
-            return { type: "pause" as const, duration: a.duration };
+          default:
+            return { type: "pause" as const, duration: "duration" in a ? a.duration : 0 };
         }
       }),
     }));

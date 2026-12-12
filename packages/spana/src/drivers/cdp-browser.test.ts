@@ -28,7 +28,7 @@ function createFakeCdpSocket() {
 
       let result: Record<string, unknown> = {};
       if (msg.method === "Runtime.evaluate") {
-        const expr = String(msg.params?.expression ?? "");
+        const expr = typeof msg.params?.expression === "string" ? msg.params.expression : "";
         if (expr.includes("findAcrossRoots")) {
           result = {
             result: {

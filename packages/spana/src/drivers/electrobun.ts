@@ -45,11 +45,16 @@ export interface ElectrobunLaunchPlan {
  */
 export function resolveElectrobunLaunchPlan(
   config: ElectrobunAppConfig,
-  hostOs: HostOS = process.platform === "win32"
-    ? "win32"
-    : process.platform === "linux"
-      ? "linux"
-      : "darwin",
+  hostOs: HostOS = (() => {
+    switch (process.platform) {
+      case "win32":
+        return "win32";
+      case "linux":
+        return "linux";
+      default:
+        return "darwin";
+    }
+  })(),
 ): ElectrobunLaunchPlan {
   const renderer: ElectrobunRenderer = config.renderer ?? "native";
   const { engine, channels } = resolveElectrobunEngine(renderer, hostOs);

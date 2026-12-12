@@ -1,3 +1,4 @@
+import { WaitTimeoutError } from "../errors.js";
 import { describe, expect, test } from "bun:test";
 import { FlowTimer } from "./flow-timing.js";
 import { timeSink, waitUntil } from "./labeled-wait.js";
@@ -121,8 +122,10 @@ describe("FlowTimer time sinks (0.29)", () => {
 
   test("calls that run to their timeout are counted apart from their category", async () => {
     const timer = new FlowTimer({ sourcePath: import.meta.path });
-    const timeoutError = Object.assign(new Error("Element not found within 300ms"), {
-      _tag: "WaitTimeoutError",
+    const timeoutError = new WaitTimeoutError({
+      message: "Element not found within 300ms",
+      selector: { text: "never" },
+      timeoutMs: 300,
     });
     const app = timer.instrument(
       {
@@ -158,7 +161,10 @@ describe("FlowTimer time sinks (0.29)", () => {
     expect(s.assertionMs).toBeLessThan(100);
     expect(s.timedOutMs).toBeGreaterThanOrEqual(420);
     const timeouts = s.sites.filter((x) => x.kind === "timeout").map((x) => x.call);
-    expect(timeouts.toSorted()).toEqual(["app.isVisible", "app.waitForFunction"]);
+    expect(timeouts.toSorted((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual([
+      "app.isVisible",
+      "app.waitForFunction",
+    ]);
     expect(s.sites.find((x) => x.call === "app.isVisible")!.site).toMatch(
       /flow-timing\.test\.ts:\d+$/,
     );

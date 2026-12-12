@@ -7,7 +7,10 @@ import { Effect, Exit, Schema, Scope } from "effect";
  * earlier one fails, and closing twice is a no-op. A finalizer added after close
  * runs immediately in the background, matching `Scope` semantics.
  */
-class FinalizerFailure extends Schema.TaggedError<FinalizerFailure>()("FinalizerFailure", {
+class FinalizerFailure extends Schema.TaggedError<
+  FinalizerFailure,
+  { readonly brand: unique symbol }
+>()("FinalizerFailure", {
   message: Schema.String,
 }) {}
 
@@ -29,9 +32,7 @@ export function createFinalizerScope(): FinalizerScope {
         }),
     }).pipe(
       Effect.catch((error) =>
-        Effect.sync(() =>
-          console.warn(`FinalizerScope: finalizer failed: ${error.message}`),
-        ),
+        Effect.sync(() => console.warn(`FinalizerScope: finalizer failed: ${error.message}`)),
       ),
     );
 

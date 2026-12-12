@@ -146,6 +146,7 @@ export function normalizeRole(
       return IOS_TRAIT_ROLE_MAP[elementType] ?? elementType;
     }
   }
+  return elementType.toLowerCase();
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +201,7 @@ export function isFocusable(
       );
     }
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------

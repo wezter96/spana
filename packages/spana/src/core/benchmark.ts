@@ -130,12 +130,11 @@ export async function runSignInJourneyBenchmark(
   const p = HARNESS_PROFILES[platform];
   const s = (ms: number) => Math.max(0, Math.round(ms * scaleFactor));
 
-  const parse =
-    platform === "ios"
-      ? parseIOSHierarchy
-      : platform === "android"
-        ? parseAndroidHierarchy
-        : parseWebHierarchy;
+  const parsers: Record<string, typeof parseWebHierarchy> = {
+    ios: parseIOSHierarchy,
+    android: parseAndroidHierarchy,
+  };
+  const parse = parsers[platform] ?? parseWebHierarchy;
 
   const isMobile = platform === "ios" || platform === "android";
   let screenState: "login" | "oauth-sheet" | "profile" = "login";
@@ -242,16 +241,20 @@ export async function runSignInJourneyBenchmark(
         isEmulator: isMobile,
         screenWidth: isMobile ? 390 : 1280,
         screenHeight: isMobile ? 844 : 800,
-        driverType:
-          platform === "ios"
-            ? "wda"
-            : platform === "android"
-              ? "uiautomator2"
-              : platform === "electron"
-                ? "electron"
-                : platform === "electrobun"
-                  ? "electrobun"
-                  : "playwright",
+        driverType: (() => {
+          switch (platform) {
+            case "ios":
+              return "wda";
+            case "android":
+              return "uiautomator2";
+            case "electron":
+              return "electron";
+            case "electrobun":
+              return "electrobun";
+            default:
+              return "playwright";
+          }
+        })(),
       }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,

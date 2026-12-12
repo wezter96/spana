@@ -98,7 +98,11 @@ describe("orchestrate", () => {
         ],
         { retries: 2 },
       );
-      expect(result.results.map((entry) => [entry.name, entry.status]).toSorted()).toEqual([
+      expect(
+        result.results
+          .map((entry) => [entry.name, entry.status] as const)
+          .toSorted((a, b) => a[0].localeCompare(b[0])),
+      ).toEqual([
         ["focused", "passed"],
         ["repair", "skipped"],
         ["retry disabled", "failed"],

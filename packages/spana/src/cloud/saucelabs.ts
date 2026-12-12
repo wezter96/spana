@@ -173,8 +173,8 @@ export class SauceLabsProvider implements CloudProvider {
     meta["sessionId"] = sessionId;
     if (caps["sauce:options"]) {
       const opts = caps["sauce:options"] as Record<string, unknown>;
-      if (opts.build) meta["build"] = String(opts.build);
-      if (opts.name) meta["name"] = String(opts.name);
+      if (typeof opts.build === "string") meta["build"] = opts.build;
+      if (typeof opts.name === "string") meta["name"] = opts.name;
     }
   }
 

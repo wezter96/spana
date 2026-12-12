@@ -355,7 +355,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
           req.method === "WebAuthn.getCredentials" ||
           req.method === "WebAuthn.clearCredentials"
         ) {
-          const authId = String(req.params.authenticatorId ?? "");
+          const authId =
+            typeof req.params.authenticatorId === "string" ? req.params.authenticatorId : "";
           const known = sessionAuths.get(req.sessionId ?? "");
           if (!known || !known.has(authId)) {
             error = {
@@ -470,7 +471,8 @@ describe("API setup client & per-persona auth cache", () => {
       headers: { authorization: "Bearer secret" },
       fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
         calls.push({
-          url: String(input),
+          url:
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
           method: init?.method ?? "GET",
           body: typeof init?.body === "string" ? init.body : undefined,
         });

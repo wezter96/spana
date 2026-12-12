@@ -103,11 +103,16 @@ export const TARGET_CHANNEL_MATRIX: Record<Platform, TargetDescriptor> = {
 
 export function resolveElectrobunEngine(
   renderer: "native" | "cef" = "native",
-  hostOs: HostOS = process.platform === "win32"
-    ? "win32"
-    : process.platform === "linux"
-      ? "linux"
-      : "darwin",
+  hostOs: HostOS = (() => {
+    switch (process.platform) {
+      case "win32":
+        return "win32";
+      case "linux":
+        return "linux";
+      default:
+        return "darwin";
+    }
+  })(),
 ): { engine: TargetEngine; channels: TargetChannel[] } {
   if (renderer === "cef") {
     return {

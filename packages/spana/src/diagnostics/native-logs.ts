@@ -36,7 +36,7 @@ function defaultExecFile(
         reject(err);
         return;
       }
-      resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+      resolve({ stdout: stdout ?? "", stderr: stderr ?? "" });
     });
   });
 }
