@@ -93,6 +93,8 @@ export interface DomWaitForSelectorOptions {
    * before resolving (0 extra round-trips on Direct CDP when paired with `Runtime.addBinding`).
    */
   armTapGuard?: boolean;
+  /** When `forAction` is false, include attached but non-visible elements instead of filtering them out. */
+  includeHidden?: boolean;
 }
 
 export interface DomWaitForHiddenOptions {
@@ -2772,13 +2774,14 @@ export function buildDomWaitForSelectorScript(
   const checkHitTest = force
     ? false
     : opts.checkHitTest !== undefined
-      ? Boolean(opts.checkHitTest)
+      ? opts.checkHitTest
       : forAction;
-  const waitForAppReady = opts.waitForAppReady !== undefined ? Boolean(opts.waitForAppReady) : true;
+  const waitForAppReady = opts.waitForAppReady ?? true;
   const armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
   const hostTracksNetwork = Boolean(opts.hostTracksNetwork);
+  const allowHidden = Boolean(!forAction && opts.includeHidden);
 
-  return `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard, hostTracksNetwork) {
+  return `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard, hostTracksNetwork, allowHidden) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     if (failFastWhenIdle && !hostTracksNetwork) ensureNetworkTracker();
     var instantAnim = Boolean(typeof document !== "undefined" && document.getElementById && document.getElementById("__spana_instant_anim"));
@@ -2911,7 +2914,7 @@ export function buildDomWaitForSelectorScript(
       for (var i = 0; i < rawHits.length; i++) {
         var h = rawHits[i];
         var m = toMatch(h);
-        if (!m.visible) { lastFail = getVisibilityFailureReason(h.el, h.el && h.el.getBoundingClientRect ? h.el.getBoundingClientRect() : null) || "not visible"; continue; }
+        if (!allowHidden && !m.visible) { lastFail = getVisibilityFailureReason(h.el, h.el && h.el.getBoundingClientRect ? h.el.getBoundingClientRect() : null) || "not visible"; continue; }
         if (forAction && !force && !m.enabled) { lastFail = "element is disabled"; continue; }
         ready.push({ hit: h, match: m });
       }
@@ -3120,7 +3123,7 @@ export function buildDomWaitForSelectorScript(
       armIdleTimer();
       attempt();
     });
-  })(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard}, ${hostTracksNetwork})`;
+  })(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard}, ${hostTracksNetwork}, ${allowHidden})`;
 }
 
 /**
@@ -3464,7 +3467,7 @@ export function buildDomFillScript(
   const serializedSel = JSON.stringify(serializeSelectorForDom(selector));
   const serializedVal = JSON.stringify(value);
   const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
-  const checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : false;
+  const checkHitTest = opts.checkHitTest ?? false;
   const verifyDelayMs =
     opts.verifyDelayMs !== undefined
       ? Math.max(0, Math.round(opts.verifyDelayMs))
@@ -3690,6 +3693,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     var checkHitTest = force ? false : (opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : forAction);
     var waitForAppReady = opts.waitForAppReady !== undefined ? Boolean(opts.waitForAppReady) : true;
     var armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
+    var allowHidden = Boolean(!forAction && opts.includeHidden);
     if (failFastWhenIdle && !opts.hostTracksNetwork) ensureNetworkTracker();
     var instantAnim = Boolean(typeof document !== "undefined" && document.getElementById && document.getElementById("__spana_instant_anim"));
     var explicitStableFrames = (instantAnim || force) ? 0 : reqStableFrames;
@@ -3821,7 +3825,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       for (var i = 0; i < rawHits.length; i++) {
         var h = rawHits[i];
         var m = toMatch(h);
-        if (!m.visible) { lastFail = getVisibilityFailureReason(h.el, h.el && h.el.getBoundingClientRect ? h.el.getBoundingClientRect() : null) || "not visible"; continue; }
+        if (!allowHidden && !m.visible) { lastFail = getVisibilityFailureReason(h.el, h.el && h.el.getBoundingClientRect ? h.el.getBoundingClientRect() : null) || "not visible"; continue; }
         if (forAction && !force && !m.enabled) { lastFail = "element is disabled"; continue; }
         ready.push({ hit: h, match: m });
       }

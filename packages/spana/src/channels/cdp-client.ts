@@ -281,7 +281,12 @@ export class CdpWebSocketMultiplexer {
     };
 
     const onMessage = (event: { data?: unknown }) => {
-      const raw = typeof event.data === "string" ? event.data : String(event.data ?? "");
+      const raw =
+        typeof event.data === "string"
+          ? event.data
+          : Buffer.isBuffer(event.data)
+            ? event.data.toString("utf8")
+            : "";
       let parsed: Record<string, any>;
       try {
         parsed = JSON.parse(raw) as Record<string, any>;
@@ -785,7 +790,12 @@ export class CdpDomChannel implements DomChannel {
         if (event.parsed && typeof event.parsed === "object") {
           parsed = event.parsed;
         } else {
-          const raw = typeof event.data === "string" ? event.data : String(event.data ?? "");
+          const raw =
+            typeof event.data === "string"
+              ? event.data
+              : Buffer.isBuffer(event.data)
+                ? event.data.toString("utf8")
+                : "";
           try {
             parsed = JSON.parse(raw) as Record<string, any>;
           } catch {
@@ -873,7 +883,8 @@ export class CdpDomChannel implements DomChannel {
           } else if (method === "Runtime.executionContextsCleared") {
             this.mainContextIds.delete(ctxSidKey);
           } else if (method === "Target.detachedFromTarget") {
-            const detachedSid = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+            const detachedSid =
+              typeof params?.sessionId === "string" ? params.sessionId : undefined;
             if (detachedSid) {
               this.mainContextIds.delete(detachedSid);
               this.mainFrameIds.delete(detachedSid);
@@ -1095,7 +1106,7 @@ export class CdpDomChannel implements DomChannel {
     const res = await this.evaluateFast<boolean>(
       "(window.__spanaRt&&window.__spanaRt.checkTapGuard?window.__spanaRt.checkTapGuard():(()=>{const m=!!window.__spanaTapMissed;if(window.__spanaTapGuardCleanup)window.__spanaTapGuardCleanup();delete window.__spanaTapMissed;return m;})())",
     );
-    return Boolean(res);
+    return res;
   }
 
   private async invokeDom<T>(
@@ -2233,7 +2244,7 @@ export class CdpDomChannel implements DomChannel {
       if (Date.now() >= deadline) return false;
       await new Promise((r) => setTimeout(r, 50));
     }
-    return Boolean(domQuiet);
+    return domQuiet;
   }
 
   /**
@@ -2622,14 +2633,12 @@ export class CdpDomChannel implements DomChannel {
       return results.every(Boolean);
     }
 
-    const mainHidden = Boolean(
-      await this.invokeDom<boolean>(
-        undefined,
-        "waitForHidden",
-        [selector, opts ?? {}],
-        fallback,
-        rpcTimeout,
-      ),
+    const mainHidden = await this.invokeDom<boolean>(
+      undefined,
+      "waitForHidden",
+      [selector, opts ?? {}],
+      fallback,
+      rpcTimeout,
     );
     if (!mainHidden || this.childSessions.size === 0) return mainHidden;
     const innerSel = this.stripFrameFromSelector(selector);
@@ -2817,15 +2826,13 @@ export class CdpDomChannel implements DomChannel {
       const inProcessFrames = await this.resolveInProcessChildFrames(selector);
       if (inProcessFrames.length > 0) {
         for (const frame of inProcessFrames) {
-          const ok = Boolean(
-            await this.invokeInProcessFrame<boolean>(
-              frame.frameId,
-              "fill",
-              [innerSel, value, opts ?? {}],
-              childFallback,
-              rpcTimeout,
-            ).catch(() => false),
-          );
+          const ok = await this.invokeInProcessFrame<boolean>(
+            frame.frameId,
+            "fill",
+            [innerSel, value, opts ?? {}],
+            childFallback,
+            rpcTimeout,
+          ).catch(() => false);
           if (ok) return true;
         }
         return false;
@@ -2835,15 +2842,13 @@ export class CdpDomChannel implements DomChannel {
       const holders =
         this.childSessions.size > 0 ? await this.resolveMatchingChildSessions(selector) : [];
       for (const child of holders) {
-        const ok = Boolean(
-          await this.invokeDom<boolean>(
-            child.sessionId,
-            "fill",
-            [innerSel, value, opts ?? {}],
-            childFallback,
-            rpcTimeout,
-          ).catch(() => false),
-        );
+        const ok = await this.invokeDom<boolean>(
+          child.sessionId,
+          "fill",
+          [innerSel, value, opts ?? {}],
+          childFallback,
+          rpcTimeout,
+        ).catch(() => false);
         if (ok) return true;
       }
       if (holders.length > 0) return false;
@@ -2854,63 +2859,53 @@ export class CdpDomChannel implements DomChannel {
         opts?.timeoutMs ?? 5000,
         async (ms) => {
           const sliceOpts = { ...opts, timeoutMs: ms };
-          return Boolean(
-            await this.invokeDom<boolean>(
-              undefined,
-              "fill",
-              [selector, value, sliceOpts],
-              () => buildDomFillScript(selector, value, sliceOpts),
-              Math.max(ms + 5000, this.timeoutMs),
-            ).catch(() => false),
-          );
+          return await this.invokeDom<boolean>(
+            undefined,
+            "fill",
+            [selector, value, sliceOpts],
+            () => buildDomFillScript(selector, value, sliceOpts),
+            Math.max(ms + 5000, this.timeoutMs),
+          ).catch(() => false);
         },
         (ok) => ok,
         async (child, ms) => {
           const childOpts = { ...opts, timeoutMs: ms };
-          return Boolean(
-            await this.invokeDom<boolean>(
-              child.sessionId,
-              "fill",
-              [innerSel, value, childOpts],
-              () => buildDomFillScript(innerSel, value, childOpts),
-              Math.max(ms + 5000, this.timeoutMs),
-            ).catch(() => false),
-          );
+          return await this.invokeDom<boolean>(
+            child.sessionId,
+            "fill",
+            [innerSel, value, childOpts],
+            () => buildDomFillScript(innerSel, value, childOpts),
+            Math.max(ms + 5000, this.timeoutMs),
+          ).catch(() => false);
         },
       );
     }
-    const mainFilled = Boolean(
-      await this.invokeDom<boolean>(
-        undefined,
-        "fill",
-        [selector, value, opts ?? {}],
-        fallback,
-        rpcTimeout,
-      ),
+    const mainFilled = await this.invokeDom<boolean>(
+      undefined,
+      "fill",
+      [selector, value, opts ?? {}],
+      fallback,
+      rpcTimeout,
     );
     if (mainFilled || this.childSessions.size === 0) return mainFilled;
     const candidates = await this.resolveMatchingChildSessions(selector);
     for (const child of candidates) {
-      const ok = Boolean(
-        await this.invokeDom<boolean>(
-          child.sessionId,
-          "fill",
-          [innerSel, value, opts ?? {}],
-          childFallback,
-          rpcTimeout,
-        ).catch(() => false),
-      );
+      const ok = await this.invokeDom<boolean>(
+        child.sessionId,
+        "fill",
+        [innerSel, value, opts ?? {}],
+        childFallback,
+        rpcTimeout,
+      ).catch(() => false);
       if (ok) return true;
     }
     return false;
   }
 
   async focusDom(selector: Selector): Promise<boolean> {
-    const focused = Boolean(
-      await this.evaluateOnSession<boolean>(undefined, buildDomFocusScript(selector)).catch(
-        () => false,
-      ),
-    );
+    const focused = await this.invokeDom<boolean>(undefined, "focus", [selector], () =>
+      buildDomFocusScript(selector),
+    ).catch(() => false);
     if (focused || !this.hasExplicitFrame(selector)) return focused;
     // A cross-origin frame is not reachable from the parent document: focus inside it.
     await this.revealFrameElement(selector);
@@ -2941,9 +2936,7 @@ export class CdpDomChannel implements DomChannel {
 
   async tapDom(selector: Selector): Promise<boolean> {
     const fallback = () => buildDomTapScript(selector);
-    const mainTapped = Boolean(
-      await this.invokeDom<boolean>(undefined, "tap", [selector], fallback),
-    );
+    const mainTapped = await this.invokeDom<boolean>(undefined, "tap", [selector], fallback);
     const explicitFrame = this.hasExplicitFrame(selector);
     if (mainTapped || (this.childSessions.size === 0 && !explicitFrame)) return mainTapped;
     const innerSel = this.stripFrameFromSelector(selector);
@@ -2951,25 +2944,24 @@ export class CdpDomChannel implements DomChannel {
     if (this.childSessions.size > 0) {
       const candidates = await this.resolveMatchingChildSessions(selector);
       for (const child of candidates) {
-        const ok = Boolean(
-          await this.invokeDom<boolean>(child.sessionId, "tap", [innerSel], childFallback).catch(
-            () => false,
-          ),
-        );
+        const ok = await this.invokeDom<boolean>(
+          child.sessionId,
+          "tap",
+          [innerSel],
+          childFallback,
+        ).catch(() => false);
         if (ok) return true;
       }
     }
     if (explicitFrame) {
       const inProcessFrames = await this.resolveInProcessChildFrames(selector);
       for (const frame of inProcessFrames) {
-        const ok = Boolean(
-          await this.invokeInProcessFrame<boolean>(
-            frame.frameId,
-            "tap",
-            [innerSel],
-            childFallback,
-          ).catch(() => false),
-        );
+        const ok = await this.invokeInProcessFrame<boolean>(
+          frame.frameId,
+          "tap",
+          [innerSel],
+          childFallback,
+        ).catch(() => false);
         if (ok) return true;
       }
     }

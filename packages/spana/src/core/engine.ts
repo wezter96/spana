@@ -493,42 +493,48 @@ export async function executeFlow(
     }
   }
 
-  // Apply per-flow viewport, locale, and userAgent overrides before first navigation
-  if (
-    (flow.config.viewport ||
-      flow.config.deviceScaleFactor !== undefined ||
-      flow.config.isMobile !== undefined ||
-      flow.config.hasTouch !== undefined) &&
-    driver.setViewport
-  ) {
-    try {
+  // Apply per-flow viewport, locale, and userAgent overrides in parallel before first navigation
+  {
+    const overrideOps: Array<Promise<unknown>> = [];
+    if (
+      (flow.config.viewport ||
+        flow.config.deviceScaleFactor !== undefined ||
+        flow.config.isMobile !== undefined ||
+        flow.config.hasTouch !== undefined) &&
+      driver.setViewport
+    ) {
       const vp = flow.config.viewport;
       const baseWidth = vp?.width ?? mergedCoordinatorConfig.screenWidth ?? 1280;
       const baseHeight = vp?.height ?? mergedCoordinatorConfig.screenHeight ?? 720;
-      await Effect.runPromise(
-        driver.setViewport({
-          width: baseWidth,
-          height: baseHeight,
-          deviceScaleFactor: vp?.deviceScaleFactor ?? flow.config.deviceScaleFactor,
-          mobile: vp?.mobile ?? vp?.isMobile ?? flow.config.isMobile,
-          isMobile: vp?.isMobile ?? vp?.mobile ?? flow.config.isMobile,
-          hasTouch: vp?.hasTouch ?? flow.config.hasTouch,
-        }),
+      overrideOps.push(
+        Effect.runPromise(
+          driver.setViewport({
+            width: baseWidth,
+            height: baseHeight,
+            deviceScaleFactor: vp?.deviceScaleFactor ?? flow.config.deviceScaleFactor,
+            mobile: vp?.mobile ?? vp?.isMobile ?? flow.config.isMobile,
+            isMobile: vp?.isMobile ?? vp?.mobile ?? flow.config.isMobile,
+            hasTouch: vp?.hasTouch ?? flow.config.hasTouch,
+          }),
+        ),
       );
-    } catch (error) {
-      return buildFailureResult(error);
     }
-  }
-  if ((flow.config.locale || flow.config.userAgent) && driver.setEmulation) {
-    try {
-      await Effect.runPromise(
-        driver.setEmulation({
-          ...(flow.config.locale ? { locale: flow.config.locale } : {}),
-          ...(flow.config.userAgent ? { userAgent: flow.config.userAgent } : {}),
-        }),
+    if ((flow.config.locale || flow.config.userAgent) && driver.setEmulation) {
+      overrideOps.push(
+        Effect.runPromise(
+          driver.setEmulation({
+            ...(flow.config.locale ? { locale: flow.config.locale } : {}),
+            ...(flow.config.userAgent ? { userAgent: flow.config.userAgent } : {}),
+          }),
+        ),
       );
-    } catch (error) {
-      return buildFailureResult(error);
+    }
+    if (overrideOps.length > 0) {
+      try {
+        await Promise.all(overrideOps);
+      } catch (error) {
+        return buildFailureResult(error);
+      }
     }
   }
 

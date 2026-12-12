@@ -454,7 +454,7 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           if (reactive) {
             sawReactiveResult = true;
-            if (reactive.matched) return;
+            if (reactive.matched) return undefined;
             if (reactive.actual !== undefined) {
               lastActual = reactive.actual;
             }
@@ -539,7 +539,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         }
         if (element) {
           const result = check(element);
-          if (negate ? !result.matched : result.matched) return;
+          if (negate ? !result.matched : result.matched) return undefined;
           lastActual = result.actual;
         }
         yield* Effect.sleep(Duration.millis(pollInterval));
@@ -590,6 +590,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       }
       yield* fn.call(driver, x, y, scale, duration);
       yield* afterMutation();
+      return undefined;
     });
 
   const assertEnabledState = (
@@ -925,11 +926,34 @@ export function createCoordinator<T extends string = string, R extends string = 
           ) {
             const timeout = opts.timeout ?? defaults?.timeout ?? 5000;
             const pollInterval = opts.pollInterval ?? defaults?.pollInterval ?? 100;
-            const effectiveSelector = withIncludeHiddenSelector(selector);
+            const effectiveSelector = withIncludeHiddenSelector(selector) as Selector;
+            const domCh = driver.domChannel;
+            if (domCh.waitForSelector) {
+              const reactiveMatches = yield* Effect.tryPromise({
+                try: () =>
+                  domCh.waitForSelector!(effectiveSelector, {
+                    timeoutMs: timeout,
+                    forAction: false,
+                    includeHidden: true,
+                    stableFrames: 0,
+                  }),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null));
+              if (reactiveMatches && reactiveMatches.length > 0) {
+                return reactiveMatches[reactiveMatches.length - 1]!.enabled;
+              }
+              if (Array.isArray(reactiveMatches)) {
+                return yield* new ElementNotFoundError({
+                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
+                  selector,
+                  timeoutMs: timeout,
+                });
+              }
+            }
             const start = Date.now();
             while (true) {
               const matches = yield* Effect.tryPromise({
-                try: () => driver.domChannel!.query(effectiveSelector as Selector),
+                try: () => domCh.query(effectiveSelector),
                 catch: () => null,
               }).pipe(Effect.orElseSucceed(() => null));
               if (matches && matches.length > 0) {
@@ -969,13 +993,44 @@ export function createCoordinator<T extends string = string, R extends string = 
             !isRelativeSelectorLike(selector) &&
             domChannel?.isConnected()
           ) {
-            const effectiveSelector = opts?.includeHidden
-              ? withIncludeHiddenSelector(selector)
-              : selector;
+            const effectiveSelector = (
+              opts?.includeHidden ? withIncludeHiddenSelector(selector) : selector
+            ) as Selector;
+            const includeHiddenInWait = opts?.includeHidden !== false;
+            if (domChannel.waitForSelector) {
+              const reactiveMatches = yield* Effect.tryPromise({
+                try: () =>
+                  domChannel.waitForSelector!(effectiveSelector, {
+                    timeoutMs: timeout,
+                    forAction: false,
+                    includeHidden: includeHiddenInWait,
+                    stableFrames: 0,
+                  }),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null));
+              if (reactiveMatches && reactiveMatches.length > 0) {
+                const visibleMatches = reactiveMatches.filter((m) => m.visible);
+                const target =
+                  opts?.includeHidden === false
+                    ? visibleMatches[visibleMatches.length - 1]
+                    : (visibleMatches[visibleMatches.length - 1] ??
+                      reactiveMatches[reactiveMatches.length - 1]);
+                if (target) {
+                  return target.checked === true || target.attributes?.["aria-checked"] === "true";
+                }
+              }
+              if (Array.isArray(reactiveMatches)) {
+                return yield* new ElementNotFoundError({
+                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
+                  selector,
+                  timeoutMs: timeout,
+                });
+              }
+            }
             const start = Date.now();
             while (true) {
               const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(effectiveSelector as Selector),
+                try: () => domChannel.query(effectiveSelector),
                 catch: () => null,
               }).pipe(Effect.orElseSucceed(() => null));
               if (matches && matches.length > 0) {
@@ -985,9 +1040,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                     ? visibleMatches[visibleMatches.length - 1]
                     : (visibleMatches[visibleMatches.length - 1] ?? matches[matches.length - 1]);
                 if (target) {
-                  return Boolean(
-                    target.checked === true || target.attributes?.["aria-checked"] === "true",
-                  );
+                  return target.checked === true || target.attributes?.["aria-checked"] === "true";
                 }
               }
               if (Date.now() - start >= timeout) {
@@ -1007,9 +1060,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             { ...defaults, ...opts, platform: opts?.platform ?? config.platform },
             cache,
           );
-          return Boolean(
-            element.checked === true || element.attributes?.["aria-checked"] === "true",
-          );
+          return element.checked === true || element.attributes?.["aria-checked"] === "true";
         }),
 
       assertValue: (
@@ -1140,7 +1191,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 ),
               );
               if (reactive) {
-                if (reactive.matched) return;
+                if (reactive.matched) return undefined;
                 if (reactive.actual !== undefined) lastActual = reactive.actual;
                 if (Date.now() >= deadline) break;
                 yield* Effect.sleep(
@@ -1178,7 +1229,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               attached = findElements(root, selector as Selector).length > 0;
             }
             lastActual = attached ? "attached" : "detached";
-            if (negate ? !attached : attached) return;
+            if (negate ? !attached : attached) return undefined;
             if (Date.now() >= deadline) break;
             yield* Effect.sleep(
               Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
@@ -1211,12 +1262,13 @@ export function createCoordinator<T extends string = string, R extends string = 
         let vpH = config.screenHeight ?? 720;
         let viewportRead = config.platform !== undefined && config.platform !== "web";
         const readViewport = Effect.gen(function* () {
-          if (viewportRead) return;
+          if (viewportRead) return undefined;
           viewportRead = true;
           const vp = yield* driver
             .evaluate<[number, number]>("[window.innerWidth, window.innerHeight]")
             .pipe(Effect.orElseSucceed(() => undefined));
           if (Array.isArray(vp) && vp[0]! > 0 && vp[1]! > 0) [vpW, vpH] = vp;
+          return undefined;
         });
         return Effect.flatMap(readViewport, () =>
           pollUntilMatch(
@@ -1327,10 +1379,40 @@ export function createCoordinator<T extends string = string, R extends string = 
             !isRelativeSelectorLike(effectiveSelector) &&
             domChannel?.isConnected()
           ) {
+            const domSelector = effectiveSelector as Selector;
+            const includeHiddenInWait = opts?.includeHidden !== false;
+            if (domChannel.waitForSelector) {
+              const reactiveMatches = yield* Effect.tryPromise({
+                try: () =>
+                  domChannel.waitForSelector!(domSelector, {
+                    timeoutMs: timeout,
+                    forAction: false,
+                    includeHidden: includeHiddenInWait,
+                    stableFrames: 0,
+                  }),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null));
+              if (reactiveMatches && reactiveMatches.length > 0) {
+                const target =
+                  opts?.includeHidden === false
+                    ? reactiveMatches.findLast((m) => m.visible)
+                    : reactiveMatches[reactiveMatches.length - 1];
+                if (target) {
+                  return target.attributes?.[name] ?? null;
+                }
+              }
+              if (Array.isArray(reactiveMatches)) {
+                return yield* new ElementNotFoundError({
+                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
+                  selector,
+                  timeoutMs: timeout,
+                });
+              }
+            }
             const start = Date.now();
             while (true) {
               const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(effectiveSelector as Selector),
+                try: () => domChannel.query(domSelector),
                 catch: () => null,
               }).pipe(Effect.orElseSucceed(() => null));
               if (matches && matches.length > 0) {
@@ -1490,7 +1572,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                   )
                 : screenshotBuf;
             yield* Effect.promise(() => Promise.resolve(writeBaseline(baselinePath, toWrite)));
-            return;
+            return undefined;
           }
 
           const outputPrefix = () => {
@@ -1515,7 +1597,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 : screenshotBuf;
             if (options.missingBaseline === "write") {
               writeBaseline(baselinePath, toWrite);
-              return;
+              return undefined;
             }
             const actualPath = `${outputPrefix()}-actual.png`;
             writeFileSync(actualPath, toWrite);
@@ -1557,6 +1639,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               message: `Screenshot mismatch for "${name}": ${detail}. Expected: ${prefix}-expected.png, Actual: ${prefix}-actual.png${result.diffImage ? `, Diff: ${prefix}-diff.png` : ""}`,
             });
           }
+          return undefined;
         }),
 
       assertAccessibilityLabel: (
@@ -1878,7 +1961,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               }).pipe(Effect.orElseSucceed(() => null));
 
               if (reactive) {
-                if (reactive.matched) return;
+                if (reactive.matched) return undefined;
                 if (reactive.actual !== undefined) lastTitle = reactive.actual;
                 if (Date.now() >= deadline) break;
                 yield* Effect.sleep(
@@ -1894,7 +1977,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               )
               .pipe(Effect.orElseSucceed(() => ""));
             lastTitle = title;
-            if (negate ? !matchesTitle(title) : matchesTitle(title)) return;
+            if (negate ? !matchesTitle(title) : matchesTitle(title)) return undefined;
             if (Date.now() >= deadline) break;
             yield* Effect.sleep(
               Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
@@ -1957,7 +2040,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               );
 
               if (reactive) {
-                if (reactive.matched) return;
+                if (reactive.matched) return undefined;
                 if (reactive.actual !== undefined) lastActualStr = reactive.actual;
                 if (Date.now() >= deadline) break;
                 yield* Effect.sleep(
@@ -1991,7 +2074,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                   : matches.length;
                 lastCount = count;
                 lastActualStr = String(count);
-                if (negate ? count !== expectedCount : count === expectedCount) return;
+                if (negate ? count !== expectedCount : count === expectedCount) return undefined;
                 if (Date.now() >= deadline) break;
                 yield* Effect.sleep(
                   Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
@@ -2008,7 +2091,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               : matched.length;
             lastCount = count;
             lastActualStr = String(count);
-            if (negate ? count !== expectedCount : count === expectedCount) return;
+            if (negate ? count !== expectedCount : count === expectedCount) return undefined;
             if (Date.now() >= deadline) break;
             yield* Effect.sleep(
               Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
@@ -2042,7 +2125,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             if (typeof expected === "function") {
               // Playwright passes the predicate a URL; an unparsable one (about:blank aside) never matches.
               try {
-                return Boolean(expected(new URL(url)));
+                return expected(new URL(url));
               } catch {
                 return false;
               }
@@ -2085,18 +2168,18 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           // Fast path: non-negated waitForURL can resolve in 0 CDP RTTs if a committed navigation URL already matches.
           if (!negate && checkRecentNavUrls()) {
-            return;
+            return undefined;
           }
 
           // Immediate check before invoking reactive DOM wait (catches rapid redirect & current URL)
           const initialUrl = yield* readCurrentUrl();
           lastUrl = initialUrl;
           if (negate ? !matchesUrl(initialUrl) : matchesUrl(initialUrl) || checkRecentNavUrls()) {
-            return;
+            return undefined;
           }
 
           while (Date.now() < deadline) {
-            if (checkRecentNavUrls()) return;
+            if (checkRecentNavUrls()) return undefined;
             const domChannel = driver.domChannel;
             if (
               (config.platform === "web" || !config.platform) &&
@@ -2118,14 +2201,15 @@ export function createCoordinator<T extends string = string, R extends string = 
                 catch: () => null,
               }).pipe(Effect.orElseSucceed(() => null));
 
-              if (reactive?.matched) return;
+              if (reactive?.matched) return undefined;
               if (reactive?.actual) lastUrl = reactive.actual;
-              if (checkRecentNavUrls()) return;
+              if (checkRecentNavUrls()) return undefined;
             }
 
             const url = yield* readCurrentUrl();
             if (url) lastUrl = url;
-            if (negate ? !matchesUrl(url) : matchesUrl(url) || checkRecentNavUrls()) return;
+            if (negate ? !matchesUrl(url) : matchesUrl(url) || checkRecentNavUrls())
+              return undefined;
             if (Date.now() >= deadline) break;
             yield* Effect.sleep(
               Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
@@ -2281,6 +2365,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             const summary = formatViolationSummary(filtered);
             return yield* new DriverError({ message: summary });
           }
+          return undefined;
         }),
     };
   };
@@ -2312,7 +2397,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         platform: opts?.platform ?? config.platform,
       };
       let attempts = 0;
-      const skipHitTestGuard = Boolean(opts?.force || mergedOpts.checkHitTest === false);
+      const skipHitTestGuard = opts?.force === true || mergedOpts.checkHitTest === false;
       const canInlineTapGuard =
         !skipHitTestGuard &&
         !(options?.allowDomTap && effectiveTapMode === "dom") &&
@@ -2454,11 +2539,11 @@ export function createCoordinator<T extends string = string, R extends string = 
                           window.__spanaTapMissed = true;
                         }
                       }
-                      if (window.__spanaTapMissed) return;
+                      if (window.__spanaTapMissed) return undefined;
                       Promise.resolve().then(cleanup);
                     };
                     const onEvt = (e) => {
-                      if (!e.isTrusted) return;
+                      if (!e.isTrusted) return undefined;
                       const curHit = document.elementFromPoint(e.clientX, e.clientY) || e.target;
                       if (!match(curHit) && !match(e.target)) {
                         e.stopImmediatePropagation();
@@ -2624,7 +2709,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           yield* driver.evaluate(
             `(() => {
               const el = document.elementFromPoint(${x}, ${y});
-              if (!el) return;
+              if (!el) return undefined;
               const init = { bubbles: true, cancelable: true, composed: true, clientX: ${x}, clientY: ${y} };
               try { el.dispatchEvent(new PointerEvent("pointerover", init)); } catch {}
               try { el.dispatchEvent(new PointerEvent("pointerenter", { ...init, bubbles: false })); } catch {}
@@ -2639,6 +2724,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           });
         }
         yield* afterMutation();
+        return undefined;
       }),
 
     /**
@@ -2676,7 +2762,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           );
           if (Result.isSuccess(fillAttempt) && fillAttempt.success) {
             yield* afterMutation();
-            return;
+            return undefined;
           }
 
           // Contenteditable editors (TipTap/ProseMirror/Lexical) need real keyboard input. As in
@@ -2693,7 +2779,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             if (text.length > 0) yield* driver.inputText(text);
             else yield* driver.pressKey("Delete");
             yield* afterMutation();
-            return;
+            return undefined;
           }
 
           // Fallback for stubborn React controlled inputs that rejected/reset synthetic DOM writes
@@ -2724,7 +2810,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               yield* driver.inputText(text);
             }
             yield* afterMutation();
-            return;
+            return undefined;
           }
 
           const actionDiag = yield* Effect.tryPromise({
@@ -2779,6 +2865,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           yield* driver.inputText(text);
         }
         yield* afterMutation();
+        return undefined;
       }),
 
     pressKey: (key: string): Effect.Effect<void, DriverError> =>
@@ -2803,7 +2890,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             shouldSkip: (el) => el.checked === true || el.attributes?.["aria-checked"] === "true",
           },
         );
-        if (!clicked) return;
+        if (!clicked) return undefined;
         const verifyTimeout = Math.max(500, deadline - Date.now());
         yield* assertions.assertChecked(selector, { ...opts, timeout: verifyTimeout }, false).pipe(
           Effect.catchTag("TextMismatchError", () =>
@@ -2814,6 +2901,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             ),
           ),
         );
+        return undefined;
       }),
 
     uncheck: (
@@ -2833,7 +2921,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               !(el.checked === true || el.attributes?.["aria-checked"] === "true"),
           },
         );
-        if (!clicked) return;
+        if (!clicked) return undefined;
         const verifyTimeout = Math.max(500, deadline - Date.now());
         yield* assertions.assertChecked(selector, { ...opts, timeout: verifyTimeout }, true).pipe(
           Effect.catchTag("TextMismatchError", () =>
@@ -2844,6 +2932,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             ),
           ),
         );
+        return undefined;
       }),
 
     blur: (
@@ -2871,7 +2960,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             }).pipe(Effect.orElseSucceed(() => false));
             if (ok) {
               yield* afterMutation();
-              return;
+              return undefined;
             }
             if (Date.now() >= deadline) break;
             yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
@@ -2898,6 +2987,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           yield* driver.evaluate<boolean>(script).pipe(Effect.orElseSucceed(() => false));
         }
         yield* afterMutation();
+        return undefined;
       }),
 
     selectOption: (
@@ -2976,7 +3066,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             }).pipe(Effect.orElseSucceed(() => false));
             if (ok) {
               yield* afterMutation();
-              return;
+              return undefined;
             }
             if (Date.now() >= deadline) break;
             yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
@@ -3009,7 +3099,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             .pipe(Effect.orElseSucceed(() => false));
           if (ok) {
             yield* afterMutation();
-            return;
+            return undefined;
           }
         }
         const { x, y } =
@@ -3023,6 +3113,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             : centerOf(resolved.element);
         yield* driver.tapAtCoordinate(x, y);
         yield* afterMutation();
+        return undefined;
       }),
 
     dragTo: (
@@ -3064,14 +3155,14 @@ export function createCoordinator<T extends string = string, R extends string = 
         const hideKeyboardResult = yield* Effect.result(driver.hideKeyboard());
         if (Result.isSuccess(hideKeyboardResult)) {
           yield* afterMutation();
-          return;
+          return undefined;
         }
 
         if (platform === "android") {
           const backResult = yield* Effect.result(driver.back());
           if (Result.isSuccess(backResult)) {
             yield* afterMutation();
-            return;
+            return undefined;
           }
 
           return yield* new DriverError({
@@ -3164,7 +3255,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         while (scrollCount <= maxScrolls && Date.now() <= deadline) {
           const found = yield* probeVisibleInViewport();
           if (found) {
-            return;
+            return undefined;
           }
 
           if (scrollCount === maxScrolls) {
@@ -3195,7 +3286,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         while (backCount <= maxBacks && Date.now() <= deadline) {
           const found = yield* probeVisible(selector, opts);
           if (found) {
-            return;
+            return undefined;
           }
 
           if (backCount === maxBacks) {
@@ -3243,6 +3334,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         }
         yield* driver.multiTouch(sequences);
         yield* afterMutation();
+        return undefined;
       }),
 
     ...assertions,

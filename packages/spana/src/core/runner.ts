@@ -135,10 +135,11 @@ export async function discoverFlows(pathOrDir: string): Promise<string[]> {
 
   async function walk(dir: string): Promise<void> {
     const entries = await readdir(dir, { withFileTypes: true });
+    const subdirs: Array<Promise<void>> = [];
     for (const entry of entries) {
       const fullPath = join(dir, entry.name);
       if (entry.isDirectory()) {
-        await walk(fullPath);
+        subdirs.push(walk(fullPath));
       } else if (
         entry.name.endsWith(".flow.ts") ||
         entry.name.endsWith(".test.ts") ||
@@ -147,6 +148,7 @@ export async function discoverFlows(pathOrDir: string): Promise<string[]> {
         results.push(fullPath);
       }
     }
+    if (subdirs.length > 0) await Promise.all(subdirs);
   }
 
   await walk(absolute);
@@ -166,16 +168,18 @@ export async function discoverStepFiles(pathOrDir: string): Promise<string[]> {
 
   async function walk(dir: string): Promise<void> {
     const entries = await readdir(dir, { withFileTypes: true });
+    const subdirs: Array<Promise<void>> = [];
     for (const entry of entries) {
       const fullPath = join(dir, entry.name);
       if (entry.isDirectory()) {
-        await walk(fullPath);
+        subdirs.push(walk(fullPath));
       } else if (entry.name.endsWith(".steps.ts") || dir.includes("/steps")) {
         if (entry.name.endsWith(".ts")) {
           results.push(fullPath);
         }
       }
     }
+    if (subdirs.length > 0) await Promise.all(subdirs);
   }
 
   await walk(absolute);
@@ -248,6 +252,7 @@ export function getFlowSkip(flow: FlowDefinition, platform: Platform): FlowResul
       };
     }
   }
+  return undefined;
 }
 
 export interface BalancedShardOptions<T> {
