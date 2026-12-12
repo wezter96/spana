@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
+import { DriverError } from "../errors.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
@@ -96,7 +98,7 @@ function createDriver(hierarchy: Element | Element[]) {
       events.push(["back"]);
       return Effect.void;
     },
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "evaluate not implemented in stub" })),
     mockNetwork: (matcher, response) => {
       events.push(["mockNetwork", matcher, response]);
       return Effect.void;
@@ -222,7 +224,50 @@ function createRecorder() {
   return { recorder, stepCalls, screenshotCalls };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+function toElement(value: unknown): Element {
+  if (!isRecord(value) || !isRecord(value["bounds"])) {
+    throw new Error("Invalid element payload");
+  }
+  const b = value["bounds"];
+  const id = asOptString(value["id"]);
+  const text = asOptString(value["text"]);
+  const val = asOptString(value["value"]);
+  const accessibilityLabel = asOptString(value["accessibilityLabel"]);
+  const elementType = asOptString(value["elementType"]);
+  const enabled = asOptBoolean(value["enabled"]);
+  const visible = asOptBoolean(value["visible"]);
+  const clickable = asOptBoolean(value["clickable"]);
+  const rawAttrs = isRecord(value["attributes"]) ? value["attributes"] : undefined;
+  let attributes: Record<string, string> | undefined;
+  if (rawAttrs) {
+    attributes = {};
+    for (const [k, v] of Object.entries(rawAttrs)) {
+      if (typeof v === "string") attributes[k] = v;
+    }
+  }
+  const rawChildren = Array.isArray(value["children"]) ? value["children"] : undefined;
+  const children = rawChildren ? rawChildren.map(toElement) : undefined;
+  return {
+    ...(id !== undefined ? { id } : {}),
+    ...(text !== undefined ? { text } : {}),
+    ...(val !== undefined ? { value: val } : {}),
+    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
+    ...(elementType !== undefined ? { elementType } : {}),
+    bounds: {
+      x: asOptNumber(b["x"]) ?? 0,
+      y: asOptNumber(b["y"]) ?? 0,
+      width: asOptNumber(b["width"]) ?? 0,
+      height: asOptNumber(b["height"]) ?? 0,
+    },
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(visible !== undefined ? { visible } : {}),
+    ...(clickable !== undefined ? { clickable } : {}),
+    ...(attributes !== undefined ? { attributes } : {}),
+    ...(children !== undefined ? { children } : {}),
+  };
+}
+
+const parse = (raw: string): Element => toElement(JSON.parse(raw));
 
 describe("promise app", () => {
   test("records wrapped commands with selectors, screenshots, and app lifecycle metadata", async () => {

@@ -32,11 +32,14 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
 }
 
-function countNodes(node: { children?: unknown[] } | undefined): number {
-  if (!node) return 0;
+function countNodes(node: unknown): number {
+  if (!node || typeof node !== "object") return 0;
   let total = 1;
-  for (const child of (node.children as Array<{ children?: unknown[] }> | undefined) ?? []) {
-    total += countNodes(child);
+  const children = "children" in node ? node.children : undefined;
+  if (Array.isArray(children)) {
+    for (const child of children) {
+      total += countNodes(child);
+    }
   }
   return total;
 }
@@ -276,7 +279,9 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
         res.end(html);
       });
       await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-      const webPort = (srv.address() as { port: number }).port;
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+      const webPort = addr.port;
       const cdpHostPort = await allocateFreePort(9422);
 
       adb(serial, ["reverse", `tcp:${webPort}`, `tcp:${webPort}`]);
@@ -589,7 +594,8 @@ async function main() {
   const iosModel = parseArg("--ios-model") ?? "iPhone";
   const iosOs = parseArg("--ios-os") ?? "unknown";
   const iosUdid = parseArg("--ios-udid") ?? "unknown";
-  const iosType = (parseArg("--ios-type") as "physical" | "simulator" | undefined) ?? "physical";
+  const rawIosType = parseArg("--ios-type");
+  const iosType: "physical" | "simulator" = rawIosType === "simulator" ? "simulator" : "physical";
 
   const outPath = resolve(
     import.meta.dirname,

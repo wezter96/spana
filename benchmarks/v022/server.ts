@@ -81,8 +81,9 @@ export function startBenchServer(port = 0): Promise<{ url: string; close: () => 
   });
   return new Promise((resolve) =>
     server.listen(port, "127.0.0.1", () => {
-      const p = (server.address() as { port: number }).port;
-      resolve({ url: `http://127.0.0.1:${p}`, close: () => server.close() });
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+      resolve({ url: `http://127.0.0.1:${addr.port}`, close: () => server.close() });
     }),
   );
 }

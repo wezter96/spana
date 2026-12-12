@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { DriverError } from "../errors.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,7 +63,7 @@ function createDriver(hierarchies: Element[], screenshots?: Uint8Array[]) {
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: () => Effect.void,
-    evaluate: () => Effect.void as any,
+    evaluate: () => Effect.fail(new DriverError({ message: "stub evaluate" })),
   };
 
   return {
@@ -94,7 +95,10 @@ function createRecorder() {
   return { recorder, stepCalls };
 }
 
-const parse = (raw: string): Element => JSON.parse(raw) as Element;
+const parse = (raw: string): Element => {
+  const el: Element = JSON.parse(raw);
+  return el;
+};
 
 test("ARIA snapshots compare inline YAML and update or read golden files", async () => {
   const root = makeTempDir();
@@ -380,10 +384,11 @@ describe("promise expect", () => {
     let evaluateScript = "";
     const driver: RawDriverService = {
       ...baseDriver,
-      evaluate: ((script: string) => {
-        evaluateScript = script;
-        return Effect.succeed({ violations: [] });
-      }) as RawDriverService["evaluate"],
+      evaluate: <T = unknown>(script: string | ((...args: any[]) => T)) => {
+        if (typeof script === "string") evaluateScript = script;
+        const result: T = JSON.parse('{"violations":[]}');
+        return Effect.succeed(result);
+      },
     };
 
     const expectFor = createPromiseExpect(driver, { parse });

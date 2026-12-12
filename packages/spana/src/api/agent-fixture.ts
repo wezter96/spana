@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { PromiseApp } from "./app.js";
 import {
   ReplayCacheStore,
@@ -42,10 +43,7 @@ export function secret(valueOrEnvName: string, opts?: { fromEnv?: boolean }): Se
 
 export function isSecretValue(value: unknown): value is SecretValue {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as Record<string, unknown>)["__spanaSecret"] === true &&
-    typeof (value as Record<string, unknown>)["reveal"] === "function"
+    isRecord(value) && value["__spanaSecret"] === true && typeof value["reveal"] === "function"
   );
 }
 
@@ -151,7 +149,11 @@ function parseJsonObject(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced?.[1]?.trim() ?? trimmed;
-  return JSON.parse(candidate) as Record<string, unknown>;
+  const parsed: unknown = JSON.parse(candidate);
+  if (!isRecord(parsed)) {
+    throw new Error("Expected JSON object in agent response");
+  }
+  return parsed;
 }
 
 export async function captureCompactScreenSummary(app: PromiseApp): Promise<string> {
@@ -245,31 +247,34 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
       const body = await res.text().catch(() => "");
       throw new Error(`Agent provider HTTP ${res.status}: ${body.slice(0, 300)}`);
     }
-    const payload = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      usage?: {
-        prompt_tokens?: number;
-        completion_tokens?: number;
-        total_tokens?: number;
-        cost?: number;
-      };
-    };
-    const content = payload.choices?.[0]?.message?.content ?? "{}";
-    const u = payload.usage;
+    const rawPayload: unknown = await res.json();
+    const payload = isRecord(rawPayload) ? rawPayload : undefined;
+    const firstChoice = Array.isArray(payload?.["choices"]) ? payload["choices"][0] : undefined;
+    const message =
+      isRecord(firstChoice) && isRecord(firstChoice["message"])
+        ? firstChoice["message"]
+        : undefined;
+    const content = asOptString(message?.["content"]) ?? "{}";
+    const u = isRecord(payload?.["usage"]) ? payload["usage"] : undefined;
+    const promptTokens = asOptNumber(u?.["prompt_tokens"]) ?? 0;
+    const completionTokens = asOptNumber(u?.["completion_tokens"]) ?? 0;
+    const totalTokens = asOptNumber(u?.["total_tokens"]) ?? promptTokens + completionTokens;
+    const cost = asOptNumber(u?.["cost"]);
     const usage: AgentChatUsage | undefined = u
       ? {
-          promptTokens: u.prompt_tokens ?? 0,
-          completionTokens: u.completion_tokens ?? 0,
-          totalTokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
+          promptTokens,
+          completionTokens,
+          totalTokens,
           // Only some providers (e.g. OpenRouter) report cost; never estimate it.
-          ...(typeof u.cost === "number" ? { cost: u.cost } : {}),
+          ...(cost !== undefined ? { cost } : {}),
         }
       : undefined;
     try {
       return { json: parseJsonObject(content), usage };
     } catch (err) {
       // The tokens were spent even when the reply is not JSON; let the caller count them.
-      throw Object.assign(err as Error, { usage });
+      const errorObj = err instanceof Error ? err : new Error(String(err));
+      throw Object.assign(errorObj, { usage });
     }
   };
   const chatJson = async (systemPrompt: string, userPrompt: string) =>
@@ -415,13 +420,14 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
         throw new Error(`agent.verify("${assertion}") requires an agent provider or askFn.`);
       }
       const screenSummary = await captureCompactScreenSummary(options.app);
-      const result = (await askFn({
+      const rawResult = await askFn({
         kind: "verify",
         prompt: assertion,
         screenSummary,
-      })) as { passed?: boolean; reason?: string };
-      const passed = Boolean(result?.passed);
-      const reason = result?.reason ?? (passed ? "Verified" : "Assertion failed");
+      });
+      const result = isRecord(rawResult) ? rawResult : undefined;
+      const passed = Boolean(result?.["passed"]);
+      const reason = asOptString(result?.["reason"]) ?? (passed ? "Verified" : "Assertion failed");
       if (!passed) {
         throw new Error(`agent.verify("${assertion}") failed: ${reason}`);
       }

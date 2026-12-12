@@ -3,6 +3,7 @@ import { runInRetryScope } from "./retry-scope.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve as resolvePath } from "node:path";
 import { Effect } from "effect";
+import { isRecord } from "../core/type-guards.js";
 import { assertDataSnapshot, type DataSnapshotOptions } from "./snapshots.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { isRelativeSelector, type ExtendedSelector } from "../schemas/selector.js";
@@ -232,14 +233,12 @@ function deepEqual(a: unknown, b: unknown): boolean {
     }
     return true;
   }
+  if (!isRecord(a) || !isRecord(b)) return false;
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
   if (aKeys.length !== bKeys.length) return false;
   for (const k of aKeys) {
-    if (
-      !Object.prototype.hasOwnProperty.call(b, k) ||
-      !deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])
-    ) {
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !deepEqual(a[k], b[k])) {
       return false;
     }
   }
@@ -641,11 +640,13 @@ export function createPromiseExpect<T extends string = string, R extends string 
       toHaveLength: (expected) =>
         check(
           `toHaveLength(${expected})`,
-          (v) =>
-            v !== null &&
-            v !== undefined &&
-            typeof (v as unknown as { length?: unknown }).length === "number" &&
-            (v as unknown as { length: number }).length === expected,
+          (v) => {
+            if (typeof v === "string" || Array.isArray(v)) return v.length === expected;
+            if (typeof v === "object" && v !== null && "length" in v) {
+              return typeof v.length === "number" && v.length === expected;
+            }
+            return false;
+          },
           (v) =>
             negate
               ? `Expected polled value NOT to have length ${expected}`
@@ -829,9 +830,11 @@ export function createPromiseExpect<T extends string = string, R extends string 
       ),
   });
 
-  const expectFn = ((
+  function expectFnBase(selector: ExtendedSelector<T>): PromiseExpectation<T>;
+  function expectFnBase(fn: () => unknown): ToPassExpectation;
+  function expectFnBase(
     selectorOrFn: ExtendedSelector<T> | (() => unknown),
-  ): PromiseExpectation<T> | ToPassExpectation => {
+  ): PromiseExpectation<T> | ToPassExpectation {
     if (typeof selectorOrFn !== "function") {
       return buildSelectorExpectation(selectorOrFn, runSelectorStep);
     }
@@ -845,7 +848,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
           ),
         ),
     };
-  }) as PromiseExpectFn<T>;
+  }
 
   const toHaveURL = (expected: UrlExpectation, opts?: WaitOptions) => {
     const label = `expect.toHaveURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
@@ -941,34 +944,31 @@ export function createPromiseExpect<T extends string = string, R extends string 
         );
       }
     });
-  expectFn.toHaveURL = toHaveURL;
-  expectFn.toHaveTitle = toHaveTitle;
-  expectFn.toMatchScreenshot = (name: string, options?: ScreenshotAssertionOptions<T>) =>
-    recordStep(`expect.toMatchScreenshot(${JSON.stringify(name)})`, () =>
-      matchScreenshot(undefined, name, options),
-    );
-  expectFn.noWasmTraps = noWasmTraps;
-  expectFn.wasmMemoryBelow = wasmMemoryBelow;
-  expectFn.minFps = minFps;
-  expectFn.soft = Object.assign(
-    (selector: ExtendedSelector<T>) => buildSelectorExpectation(selector, runSoftSelectorStep),
-    {
-      toHaveURL: (expected: UrlExpectation, opts?: WaitOptions) =>
-        recordSoft(() => toHaveURL(expected, opts)),
-      toHaveTitle: (expected: string | RegExp, opts?: WaitOptions) =>
-        recordSoft(() => toHaveTitle(expected, opts)),
-      noWasmTraps: () => recordSoft(() => noWasmTraps()),
-      wasmMemoryBelow: (limit: number | string) => recordSoft(() => wasmMemoryBelow(limit)),
-      minFps: (requiredFps: number, opts?: { durationMs?: number }) =>
-        recordSoft(() => minFps(requiredFps, opts)),
-    },
-  );
-
-  Object.defineProperty(expectFn, "not", {
-    enumerable: true,
-    // Configurable, so the per-flow call timing can wrap it (and count expect.not.* calls).
-    configurable: true,
-    value: {
+  const expectFn: PromiseExpectFn<T> = Object.assign(expectFnBase, {
+    toHaveURL,
+    toHaveTitle,
+    toMatchScreenshot: (name: string, options?: ScreenshotAssertionOptions<T>) =>
+      recordStep(`expect.toMatchScreenshot(${JSON.stringify(name)})`, () =>
+        matchScreenshot(undefined, name, options),
+      ),
+    noWasmTraps,
+    wasmMemoryBelow,
+    minFps,
+    soft: Object.assign(
+      (selector: ExtendedSelector<T>) => buildSelectorExpectation(selector, runSoftSelectorStep),
+      {
+        toHaveURL: (expected: UrlExpectation, opts?: WaitOptions) =>
+          recordSoft(() => toHaveURL(expected, opts)),
+        toHaveTitle: (expected: string | RegExp, opts?: WaitOptions) =>
+          recordSoft(() => toHaveTitle(expected, opts)),
+        noWasmTraps: () => recordSoft(() => noWasmTraps()),
+        wasmMemoryBelow: (limit: number | string) => recordSoft(() => wasmMemoryBelow(limit)),
+        minFps: (requiredFps: number, opts?: { durationMs?: number }) =>
+          recordSoft(() => minFps(requiredFps, opts)),
+      },
+    ),
+    // Configurable own property, so the per-flow call timing can wrap it (and count expect.not.* calls).
+    not: {
       toHaveURL: (expected: UrlExpectation, opts?: WaitOptions) => {
         const label = `expect.not.toHaveURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
         return recordStep(label, () => run(coord.waitForURL(expected, opts, true)));
@@ -978,23 +978,18 @@ export function createPromiseExpect<T extends string = string, R extends string 
         return recordStep(label, () => run(coord.waitForTitle(expected, opts, true)));
       },
     },
+    poll: <V>(fn: () => V | Promise<V>, opts?: RetryAssertionOptions): PollExpectation<V> => ({
+      ...buildPollMatchers(fn, opts, false),
+      not: buildPollMatchers(fn, opts, true),
+    }),
+    toMatchSnapshot: (actual: unknown, name: string, opts?: DataSnapshotOptions) =>
+      recordStep(`expect.toMatchSnapshot(${JSON.stringify(name)})`, async () => {
+        assertDataSnapshot(actual, name, {
+          ...opts,
+          updateBaselines: opts?.updateBaselines ?? ctx.updateBaselines,
+        });
+      }),
   });
-
-  expectFn.poll = <V>(
-    fn: () => V | Promise<V>,
-    opts?: RetryAssertionOptions,
-  ): PollExpectation<V> => ({
-    ...buildPollMatchers(fn, opts, false),
-    not: buildPollMatchers(fn, opts, true),
-  });
-
-  expectFn.toMatchSnapshot = (actual: unknown, name: string, opts?: DataSnapshotOptions) =>
-    recordStep(`expect.toMatchSnapshot(${JSON.stringify(name)})`, async () => {
-      assertDataSnapshot(actual, name, {
-        ...opts,
-        updateBaselines: opts?.updateBaselines ?? ctx.updateBaselines,
-      });
-    });
 
   return expectFn;
 }

@@ -1,10 +1,48 @@
 import { describe, expect, test } from "bun:test";
 import { createFlowWithFixtures, defineSetup, extractDestructuredParamNames } from "./fixtures.js";
+import { Effect } from "effect";
+import { createPromiseApp } from "./app.js";
+import { createPromiseExpect } from "./expect.js";
 import type { FlowContext } from "./flow.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 function makeFakeContext(log: string[]): FlowContext {
+  const stubDriver: RawDriverService = {
+    dumpHierarchy: () => Effect.succeed("{}"),
+    tapAtCoordinate: () => Effect.void,
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: () => Effect.void,
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array()),
+    getDeviceInfo: () =>
+      Effect.succeed({
+        platform: "ios",
+        deviceId: "stub",
+        name: "stub",
+        isEmulator: true,
+        screenWidth: 100,
+        screenHeight: 100,
+        driverType: "wda",
+      }),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: () => Effect.void,
+    back: () => Effect.void,
+    evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
+  };
+  const coordCfg = {
+    parse: () => ({ bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [] }),
+  };
+  const baseApp = createPromiseApp(stubDriver, "stub", coordCfg, undefined, { platform: "ios" });
   const app = {
+    ...baseApp,
     clearStorage: async () => {
       log.push("app.clearStorage");
     },
@@ -20,16 +58,15 @@ function makeFakeContext(log: string[]): FlowContext {
     loadAuthState: async (path: string) => {
       log.push(`app.loadAuthState:${path}`);
     },
-    evaluate: async () => undefined,
-  } as any;
+  };
 
   return {
     app,
-    expect: (() => ({})) as any,
+    expect: createPromiseExpect(stubDriver, coordCfg),
     platform: "ios",
     workerIndex: 0,
     parallelIndex: 0,
-    sessions: {} as any,
+    sessions: { open: () => Promise.reject(new Error("unused")) },
     skip: () => {
       throw new Error("skip");
     },

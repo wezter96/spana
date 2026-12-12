@@ -207,7 +207,10 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
 
     expect(handle).not.toBeNull();
     expect(handle!.url).toBe("ws://127.0.0.1:9445");
-    expect((exposed["__spanaBridgeMeta"] as any).url).toBe("ws://127.0.0.1:9445");
+    const meta = exposed["__spanaBridgeMeta"];
+    expect(typeof meta === "object" && meta !== null && "url" in meta ? meta.url : undefined).toBe(
+      "ws://127.0.0.1:9445",
+    );
     handle!.destroy();
   });
 

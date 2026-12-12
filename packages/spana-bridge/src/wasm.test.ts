@@ -47,8 +47,9 @@ describe("spana-bridge WASM semantic tree & Flutter semantics helpers", () => {
       reconnectDelayMs: 0,
       WebSocketImpl: class FakeWS {
         addEventListener() {}
+        send() {}
         close() {}
-      } as any,
+      },
       env: { window: fakeWin, document: fakeDoc },
     });
 

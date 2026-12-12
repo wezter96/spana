@@ -46,7 +46,8 @@ export function registerWasmSemanticTree(
   provider: WasmSemanticTreeProvider,
   options: RegisterWasmSemanticTreeOptions = {},
 ): () => void {
-  const win = options.win ?? (typeof window !== "undefined" ? (window as any) : undefined);
+  const win: object | undefined =
+    options.win ?? (typeof window !== "undefined" ? window : undefined);
   if (!win) return () => {};
 
   const wrapped = (): WasmSemanticNode[] => {
@@ -60,10 +61,10 @@ export function registerWasmSemanticTree(
     );
   };
 
-  win.__SPANA_WASM_TREE__ = wrapped;
+  Reflect.set(win, "__SPANA_WASM_TREE__", wrapped);
   return () => {
-    if (win.__SPANA_WASM_TREE__ === wrapped) {
-      delete win.__SPANA_WASM_TREE__;
+    if (Reflect.get(win, "__SPANA_WASM_TREE__") === wrapped) {
+      Reflect.deleteProperty(win, "__SPANA_WASM_TREE__");
     }
   };
 }
@@ -75,12 +76,10 @@ export function registerWasmSemanticTree(
  */
 export function setWasmReady(
   ready: boolean | (() => boolean),
-  win: Record<string, any> | undefined = typeof window !== "undefined"
-    ? (window as any)
-    : undefined,
+  win: object | undefined = typeof window !== "undefined" ? window : undefined,
 ): void {
   if (!win) return;
-  win.__SPANA_WASM_READY__ = ready;
+  Reflect.set(win, "__SPANA_WASM_READY__", ready);
 }
 
 /**

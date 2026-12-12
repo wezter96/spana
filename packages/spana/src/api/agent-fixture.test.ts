@@ -2,7 +2,10 @@ import { describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PromiseApp } from "./app.js";
+import { Effect } from "effect";
+import { createPromiseApp, type PromiseApp } from "./app.js";
+import { DriverError } from "../errors.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
 import {
   createFlowAgent,
   formatActionsAsFlowCode,
@@ -18,16 +21,48 @@ import {
 } from "../cli/cache-command.js";
 
 function makeStubApp(calls: string[]): PromiseApp {
+  const driver: RawDriverService = {
+    dumpHierarchy: () => Effect.succeed("{}"),
+    tapAtCoordinate: () => Effect.void,
+    doubleTapAtCoordinate: () => Effect.void,
+    longPressAtCoordinate: () => Effect.void,
+    swipe: () => Effect.void,
+    inputText: () => Effect.void,
+    pressKey: () => Effect.void,
+    hideKeyboard: () => Effect.void,
+    takeScreenshot: () => Effect.succeed(new Uint8Array()),
+    getDeviceInfo: () =>
+      Effect.succeed({
+        platform: "web",
+        deviceId: "stub",
+        name: "stub",
+        isEmulator: true,
+        screenWidth: 1280,
+        screenHeight: 720,
+        driverType: "playwright",
+      }),
+    launchApp: () => Effect.void,
+    stopApp: () => Effect.void,
+    killApp: () => Effect.void,
+    clearAppState: () => Effect.void,
+    openLink: () => Effect.void,
+    back: () => Effect.void,
+    evaluate: () => Effect.fail(new DriverError({ message: "evaluate not implemented in stub" })),
+  };
+  const base = createPromiseApp(driver, "stub", {
+    parse: () => ({ bounds: { x: 0, y: 0, width: 1280, height: 720 } }),
+    platform: "web",
+  });
   return {
-    tap: async (sel: unknown) => {
+    ...base,
+    tap: async (sel) => {
       calls.push(`tap:${JSON.stringify(sel)}`);
     },
     inputText: async (text: string) => {
       calls.push(`input:${text}`);
     },
     url: async () => "http://localhost:3000/login",
-    evaluate: async () => '{"title":"Login","elements":[]}',
-  } as unknown as PromiseApp;
+  };
 }
 
 describe("first-class agent fixture, secrets, explore & cache CLI", () => {

@@ -231,15 +231,16 @@ export function createFlowWithFixtures<
   R extends string = string,
 >(options: CreateFixturesOptions<Fixtures, SessionName, T, R>) {
   const fixtureMap = new Map<string, NormalizedFixture<T, R>>();
-  const rawFixtures = options.fixtures ?? ({} as FixtureMap<Fixtures, T, R>);
   const setups = (options.setups ?? {}) as Record<string, NamedSetupDefinition<T, R>>;
 
-  for (const [name, def] of Object.entries(rawFixtures)) {
-    const fn = typeof def === "function" ? def : def.setup;
-    const auto = typeof def === "function" ? false : Boolean(def.auto);
-    const explicitDeps = typeof def === "function" ? undefined : def.deps;
-    const inferredDeps = explicitDeps ?? extractDestructuredParamNames(fn);
-    fixtureMap.set(name, { name, setup: fn, auto, deps: inferredDeps });
+  if (options.fixtures) {
+    for (const [name, def] of Object.entries(options.fixtures)) {
+      const fn = typeof def === "function" ? def : def.setup;
+      const auto = typeof def === "function" ? false : Boolean(def.auto);
+      const explicitDeps = typeof def === "function" ? undefined : def.deps;
+      const inferredDeps = explicitDeps ?? extractDestructuredParamNames(fn);
+      fixtureMap.set(name, { name, setup: fn, auto, deps: inferredDeps });
+    }
   }
 
   function resolveFixtureOrder(requested: string[]): NormalizedFixture<T, R>[] {
@@ -316,7 +317,8 @@ export function createFlowWithFixtures<
 
       // 2. Resolve lazy fixture graph & run nested setup -> use -> LIFO teardown
       const orderedFixtures = resolveFixtureOrder(requestedNames);
-      const mergedCtx: Record<string, unknown> = { ...baseCtx };
+      const extras: Record<string, unknown> = {};
+      const mergedCtx: FlowContext<T, R> & Record<string, unknown> = Object.assign(extras, baseCtx);
 
       const runChain = async (idx: number): Promise<void> => {
         if (idx >= orderedFixtures.length) {
@@ -328,7 +330,7 @@ export function createFlowWithFixtures<
         let flowError: unknown;
         let hasFlowError = false;
 
-        await fix.setup(mergedCtx as FlowContext<T, R> & Record<string, unknown>, async (val) => {
+        await fix.setup(mergedCtx, async (val) => {
           useCalled = true;
           mergedCtx[fix.name] = val;
           try {
