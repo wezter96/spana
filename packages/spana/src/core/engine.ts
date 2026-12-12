@@ -1,4 +1,5 @@
 import type { RawDriverService, LaunchOptions } from "../drivers/raw-driver.js";
+import { withDriverTracing } from "../drivers/driver-tracing.js";
 import { FlowSkippedError, isFlowSkippedError, type FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
 import { Effect } from "effect";
@@ -135,6 +136,18 @@ export interface EngineConfig {
 }
 
 export async function executeFlow(
+  flow: FlowDefinition,
+  driver: RawDriverService,
+  config: EngineConfig,
+): Promise<TestResult> {
+  return executeFlowTraced(
+    flow,
+    withDriverTracing(driver, config.driverType ?? config.platform),
+    config,
+  );
+}
+
+async function executeFlowTraced(
   flow: FlowDefinition,
   driver: RawDriverService,
   config: EngineConfig,

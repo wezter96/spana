@@ -52,6 +52,23 @@ yield* effectApp.tap({ testID: "save" });
 - **Runner:** parallel workers are Effect fibers; retries use `Effect.sleep` and the scheduler closes with `Effect.ensuring`.
 - **Studio:** the backend runs on `ManagedRuntime` + `Layer`.
 
+## Driver spans
+
+Every driver operation emits an Effect client span named `Spana.<method>`. Spans carry only low-risk data: the driver service and method, the URL scheme/host/port for `openLink`, and the error tag. Selectors, typed text, coordinates, headers, cookies and storage are never recorded.
+
+Tune them per effect with `Effect.provideService`:
+
+```ts
+import { SpanNameGenerator, TracerAttributeFilter, TracerDisabledWhen } from "spana-test";
+import { Effect } from "effect";
+
+const program = anEffect.pipe(
+  Effect.provideService(TracerDisabledWhen, (op) => op.method === "dumpHierarchy"),
+  Effect.provideService(TracerAttributeFilter, (name) => name !== "server.address"),
+  Effect.provideService(SpanNameGenerator, (op) => `spana.${op.method}`),
+);
+```
+
 ## Prefer Effect.fn for named operations
 
 Use `Effect.gen` for inline composition. Use `Effect.fn` when you name a reusable operation that returns an Effect: it gives the span a name and keeps stack traces useful.

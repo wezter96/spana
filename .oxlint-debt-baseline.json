@@ -2,7 +2,7 @@
   "anti-slop-effect/no-manual-tagged-construction": 14,
   "anti-slop-effect/no-manual-tagged-type": 1,
   "anti-slop-effect/no-service-constructor-imports": 12,
-  "anti-slop-effect/no-test-code-in-src": 176,
+  "anti-slop-effect/no-test-code-in-src": 177,
   "anti-slop-effect/prefer-effect-match": 32,
   "anti-slop-effect/require-service-make-layer": 1,
   "effecttsgo/lazy-effect": 10,

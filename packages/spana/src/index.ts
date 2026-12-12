@@ -3,6 +3,14 @@
 // User-facing API
 export { buildInfo } from "./build-info.js";
 export {
+  SpanNameGenerator,
+  TracerAttributeFilter,
+  TracerDisabledWhen,
+  urlAttributes,
+  withDriverTracing,
+  type SpanOperation,
+} from "./drivers/driver-tracing.js";
+export {
   flow,
   FlowSkippedError,
   isFlowSkippedError,
