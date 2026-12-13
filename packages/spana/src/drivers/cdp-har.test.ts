@@ -42,20 +42,21 @@ describe("CdpHarRecorder", () => {
     har.onLoadingFinished("s:1", { timestamp: 100.03, encodedDataLength: 321 });
 
     const [e] = har.toHAR().log.entries;
-    expect(e!.pageref).toBe("tab-1");
-    expect(e!.startedDateTime).toBe(new Date(1_700_000_000_000).toISOString());
-    expect(e!.request.method).toBe("POST");
-    expect(e!.request.queryString).toEqual([{ name: "q", value: "1" }]);
-    expect(e!.request.headers).toContainEqual({ name: "cookie", value: "a=1" });
-    expect(e!.request.postData).toEqual({ mimeType: "application/json", text: '{"a":1}' });
-    expect(e!.response.status).toBe(201);
-    expect(e!.response.httpVersion).toBe("HTTP/2.0");
-    expect(e!.response.headers).toContainEqual({ name: "set-cookie", value: "b=2" });
-    expect(e!.response.content).toEqual({ size: 321, mimeType: "application/json" });
-    expect(e!.serverIPAddress).toBe("1.2.3.4");
-    expect(e!.timings).toMatchObject({ dns: 2, connect: 5, ssl: 4, send: 1, wait: 11 });
-    expect(e!.timings.receive).toBeCloseTo(10, 5);
-    expect(e!.time).toBeCloseTo(2 + 5 + 1 + 11 + 10, 5);
+    if (!e) throw new Error("expected HAR entry");
+    expect(e.pageref).toBe("tab-1");
+    expect(e.startedDateTime).toBe(new Date(1_700_000_000_000).toISOString());
+    expect(e.request.method).toBe("POST");
+    expect(e.request.queryString).toEqual([{ name: "q", value: "1" }]);
+    expect(e.request.headers).toContainEqual({ name: "cookie", value: "a=1" });
+    expect(e.request.postData).toEqual({ mimeType: "application/json", text: '{"a":1}' });
+    expect(e.response.status).toBe(201);
+    expect(e.response.httpVersion).toBe("HTTP/2.0");
+    expect(e.response.headers).toContainEqual({ name: "set-cookie", value: "b=2" });
+    expect(e.response.content).toEqual({ size: 321, mimeType: "application/json" });
+    expect(e.serverIPAddress).toBe("1.2.3.4");
+    expect(e.timings).toMatchObject({ dns: 2, connect: 5, ssl: 4, send: 1, wait: 11 });
+    expect(e.timings.receive).toBeCloseTo(10, 5);
+    expect(e.time).toBeCloseTo(2 + 5 + 1 + 11 + 10, 5);
   });
 
   test("a redirect closes the first hop with its 3xx and starts the next", () => {
@@ -77,7 +78,7 @@ describe("CdpHarRecorder", () => {
       ["http://x.test/new", 200, ""],
     ]);
     expect(pages).toHaveLength(1);
-    expect(pages[0]!.title).toBe("http://x.test/new");
+    expect(pages[0]?.title).toBe("http://x.test/new");
   });
 
   test("a failed request has status 0 and the error text; reset empties the log", () => {
@@ -88,8 +89,9 @@ describe("CdpHarRecorder", () => {
     har.onLoadingFailed("s:2", { errorText: "net::ERR_CONNECTION_REFUSED" });
     har.onLoadingFinished("s:9", {}); // unknown id: ignored
     const [e] = har.toHAR().log.entries;
-    expect(e!.response.status).toBe(0);
-    expect(e!.response.statusText).toBe("net::ERR_CONNECTION_REFUSED");
+    if (!e) throw new Error("expected HAR entry");
+    expect(e.response.status).toBe(0);
+    expect(e.response.statusText).toBe("net::ERR_CONNECTION_REFUSED");
     har.reset();
     expect(har.toHAR().log.entries).toHaveLength(0);
   });

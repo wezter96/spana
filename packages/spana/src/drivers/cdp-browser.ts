@@ -514,10 +514,10 @@ async function launchDirectCdpBrowserUnlocked(
     }
     if (resolveStderrWs) {
       const m = /DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)(\/[^\s]+))/.exec(stderrBuf);
-      if (m) {
-        const browserWsUrl = m[1]!;
-        const port = Number.parseInt(m[2]!, 10);
-        const wsPath = m[3]!;
+      if (m?.[1] && m[2] && m[3]) {
+        const browserWsUrl = m[1];
+        const port = Number.parseInt(m[2], 10);
+        const wsPath = m[3];
         const done = resolveStderrWs;
         resolveStderrWs = undefined;
         done({ port, wsPath, browserWsUrl, httpEndpoint: `http://127.0.0.1:${port}` });
@@ -1135,11 +1135,11 @@ function parseCdpKeyDescriptor(
   // A held Shift types the shifted character (US layout), as Playwright's keyboard does:
   // "Shift+a" → "A", "Shift+1" → "!", "Shift+Comma" → "<".
   if ((modifiers & 8) !== 0) {
-    if (CDP_CODE_TO_CHAR[baseKey]) baseKey = CDP_CODE_TO_CHAR[baseKey]!;
+    baseKey = CDP_CODE_TO_CHAR[baseKey] ?? baseKey;
     if (/^[a-z]$/.test(baseKey)) baseKey = baseKey.toUpperCase();
-    else if (CDP_SHIFTED_CHAR[baseKey]) baseKey = CDP_SHIFTED_CHAR[baseKey]!;
-  } else if (CDP_CODE_TO_CHAR[baseKey]) {
-    baseKey = CDP_CODE_TO_CHAR[baseKey]!;
+    else baseKey = CDP_SHIFTED_CHAR[baseKey] ?? baseKey;
+  } else {
+    baseKey = CDP_CODE_TO_CHAR[baseKey] ?? baseKey;
   }
 
   const special = CDP_SPECIAL_KEYS[baseKey];
@@ -1205,487 +1205,486 @@ export const FILE_CHOOSER_TIMEOUT_MS = 2_000;
  *   built-in WebAuthn virtual passkeys, network mocking (`Fetch`), cookies/auth state,
  *   and single-round-trip MutationObserver actionability via `CdpDomChannel`.
  */
-export function makeLightweightCdpDriver(
+export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDriver")(function* (
   options: LightweightCdpDriverOptions,
-): Effect.Effect<RawDriverService, DriverError> {
-  return Effect.gen(function* () {
-    const isBrowserWs = options.cdpUrl.includes("/devtools/browser/");
-    const useContexts =
-      options.useBrowserContexts ||
-      options.freshContextPerFlow ||
-      options.contextIsolation !== undefined ||
-      isBrowserWs;
-    const effectiveFreshContextPerFlow =
-      options.freshContextPerFlow ?? options.contextIsolation !== undefined;
-    const isWs = options.cdpUrl.startsWith("ws://") || options.cdpUrl.startsWith("wss://");
+): Effect.fn.Return<RawDriverService, DriverError> {
+  const isBrowserWs = options.cdpUrl.includes("/devtools/browser/");
+  const useContexts =
+    options.useBrowserContexts ||
+    options.freshContextPerFlow ||
+    options.contextIsolation !== undefined ||
+    isBrowserWs;
+  const effectiveFreshContextPerFlow =
+    options.freshContextPerFlow ?? options.contextIsolation !== undefined;
+  const isWs = options.cdpUrl.startsWith("ws://") || options.cdpUrl.startsWith("wss://");
 
-    const httpEndpoint = isWs
-      ? options.cdpUrl.replace(/^ws(s?):\/\//, "http$1://").replace(/\/devtools\/.*$/, "")
-      : options.cdpUrl.replace(/\/+$/, "");
+  const httpEndpoint = isWs
+    ? options.cdpUrl.replace(/^ws(s?):\/\//, "http$1://").replace(/\/devtools\/.*$/, "")
+    : options.cdpUrl.replace(/\/+$/, "");
 
-    let connectWsUrl: string | undefined = isWs ? options.cdpUrl : undefined;
-    if (useContexts && !connectWsUrl) {
-      connectWsUrl = yield* Effect.tryPromise({
-        try: () => fetchBrowserWsUrl(httpEndpoint, 5000),
-        catch: (e) =>
-          new DriverError({
-            message: `Failed to resolve browser CDP WebSocket at ${options.cdpUrl}: ${formatError(e)}`,
-          }),
-      });
-    }
-
-    const cdpChannel = new CdpDomChannel({
-      endpointUrl: httpEndpoint,
-      ...ifTruthy(connectWsUrl, (val) => ({ webSocketUrl: val })),
-      timeoutMs: options.evaluateTimeout ?? 10_000,
-      fetchFn: options.fetchFn,
-      createWebSocket: options.createWebSocket,
-    });
-
-    yield* Effect.tryPromise({
-      try: () => cdpChannel.connect(),
+  let connectWsUrl: string | undefined = isWs ? options.cdpUrl : undefined;
+  if (useContexts && !connectWsUrl) {
+    connectWsUrl = yield* Effect.tryPromise({
+      try: () => fetchBrowserWsUrl(httpEndpoint, 5000),
       catch: (e) =>
         new DriverError({
-          message: `Failed to connect lightweight CDP browser at ${options.cdpUrl}: ${formatError(e)}`,
+          message: `Failed to resolve browser CDP WebSocket at ${options.cdpUrl}: ${formatError(e)}`,
         }),
     });
+  }
 
-    const initialWidth = options.viewport?.width ?? 1280;
-    const initialHeight = options.viewport?.height ?? 720;
-    const initialDeviceScaleFactor =
-      options.deviceScaleFactor ?? options.viewport?.deviceScaleFactor ?? 1;
-    const initialMobile =
-      options.isMobile ??
-      options.mobile ??
-      options.viewport?.isMobile ??
-      options.viewport?.mobile ??
-      false;
-    const initialHasTouch = options.hasTouch ?? options.viewport?.hasTouch ?? initialMobile;
-    let width = initialWidth;
-    let height = initialHeight;
-    let currentDeviceScaleFactor = initialDeviceScaleFactor;
-    let currentMobile = initialMobile;
-    let currentHasTouch = initialHasTouch;
-    let activeUserAgent: string | undefined = options.emulation?.userAgent;
-    let activeLocale: string | undefined = options.emulation?.locale;
-    const activeHttpCredentials: HttpCredentials | undefined = options.httpCredentials;
-    let mainFrameId: string | null = null;
-    let lastNavigationStatus: number | null = null;
-    const authAttemptedRequestIds = new Set<string>();
-    let hasDeviceMetricsDirty = false;
-    let hasTouchEmulationDirty = false;
-    let hasUserAgentDirty = false;
-    let hasLocaleDirty = false;
-    let hasEmulatedMediaDirty = false;
-    let hasTimezoneDirty = false;
-    let hasNetworkConditionsDirty = false;
-    let hasSubframeNavigation = false;
-    let slotNeedsHealthCheck = false;
-    let geolocationMutated = false;
-    let permissionsMutated = false;
-    // Browser.grantPermissions replaces an origin's grants, so each call sends everything granted so far (3.34).
-    const grantedPermissions = new Map<string, Set<string>>();
-    const grantPermissionsMerged = async (names: string[], origin?: string) => {
-      const ctxId = activeSlot?.browserContextId;
-      const key = `${ctxId ?? ""}|${origin ?? ""}`;
-      const existing = grantedPermissions.get(key);
-      if (existing && names.every((n) => existing.has(n))) {
-        return;
-      }
-      // Kept only once Chrome accepts it: a rejected name must not break later grants.
-      const granted = new Set([...optionalItems(existing), ...names]);
-      permissionsMutated = true;
-      await cdpChannel.sendCommand(
-        "Browser.grantPermissions",
-        {
-          permissions: [...granted],
-          ...ifTruthy(origin, (v) => ({ origin: v })),
-          ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
-        },
-        null,
-      );
-      grantedPermissions.set(key, granted);
-    };
-    const networkEnabledSessions = new Set<string | null>();
-    const ensureNetworkEnabled = async (sid: string | null = null): Promise<void> => {
-      if (networkEnabledSessions.has(sid)) return;
-      await cdpChannel.sendCommand("Network.enable", {}, sid).catch(() => {});
-      networkEnabledSessions.add(sid);
-    };
-    let slotHasCustomStorageState = false;
-    let isAtBlank = true;
-    const label = options.engineLabel ?? "cdp";
-    const contextIsolation = options.contextIsolation ?? "hot-cache";
-    // Static assets to pre-load into the next fresh context's HTTP cache (cdp-static-cache.ts).
-    const warmList =
-      useContexts &&
-      effectiveFreshContextPerFlow &&
-      contextIsolation === "fresh" &&
-      (options.freshCacheWarm ?? process.env["SPANA_FRESH_CACHE_WARM"] === "1")
-        ? new WarmAssetList()
-        : undefined;
-    const warmStats = { warmed: 0, assets: 0, totalMs: 0, waitedMs: 0 };
-    let currentTopOrigin: string | undefined;
-    // requestId → asset of a warmable request seen on the active slot, until its response arrives.
-    const warmCandidates = new Map<
-      string,
+  const cdpChannel = new CdpDomChannel({
+    endpointUrl: httpEndpoint,
+    ...ifTruthy(connectWsUrl, (val) => ({ webSocketUrl: val })),
+    timeoutMs: options.evaluateTimeout ?? 10_000,
+    fetchFn: options.fetchFn,
+    createWebSocket: options.createWebSocket,
+  });
+
+  yield* Effect.tryPromise({
+    try: () => cdpChannel.connect(),
+    catch: (e) =>
+      new DriverError({
+        message: `Failed to connect lightweight CDP browser at ${options.cdpUrl}: ${formatError(e)}`,
+      }),
+  });
+
+  const initialWidth = options.viewport?.width ?? 1280;
+  const initialHeight = options.viewport?.height ?? 720;
+  const initialDeviceScaleFactor =
+    options.deviceScaleFactor ?? options.viewport?.deviceScaleFactor ?? 1;
+  const initialMobile =
+    options.isMobile ??
+    options.mobile ??
+    options.viewport?.isMobile ??
+    options.viewport?.mobile ??
+    false;
+  const initialHasTouch = options.hasTouch ?? options.viewport?.hasTouch ?? initialMobile;
+  let width = initialWidth;
+  let height = initialHeight;
+  let currentDeviceScaleFactor = initialDeviceScaleFactor;
+  let currentMobile = initialMobile;
+  let currentHasTouch = initialHasTouch;
+  let activeUserAgent: string | undefined = options.emulation?.userAgent;
+  let activeLocale: string | undefined = options.emulation?.locale;
+  const activeHttpCredentials: HttpCredentials | undefined = options.httpCredentials;
+  let mainFrameId: string | null = null;
+  let lastNavigationStatus: number | null = null;
+  const authAttemptedRequestIds = new Set<string>();
+  let hasDeviceMetricsDirty = false;
+  let hasTouchEmulationDirty = false;
+  let hasUserAgentDirty = false;
+  let hasLocaleDirty = false;
+  let hasEmulatedMediaDirty = false;
+  let hasTimezoneDirty = false;
+  let hasNetworkConditionsDirty = false;
+  let hasSubframeNavigation = false;
+  let slotNeedsHealthCheck = false;
+  let geolocationMutated = false;
+  let permissionsMutated = false;
+  // Browser.grantPermissions replaces an origin's grants, so each call sends everything granted so far (3.34).
+  const grantedPermissions = new Map<string, Set<string>>();
+  const grantPermissionsMerged = async (names: string[], origin?: string) => {
+    const ctxId = activeSlot?.browserContextId;
+    const key = `${ctxId ?? ""}|${origin ?? ""}`;
+    const existing = grantedPermissions.get(key);
+    if (existing && names.every((n) => existing.has(n))) {
+      return;
+    }
+    // Kept only once Chrome accepts it: a rejected name must not break later grants.
+    const granted = new Set([...optionalItems(existing), ...names]);
+    permissionsMutated = true;
+    await cdpChannel.sendCommand(
+      "Browser.grantPermissions",
       {
-        url: string;
-        type: WarmResourceType;
-        lifetime?: number;
-        varies?: boolean;
-        origin?: string;
-        setsCookie?: boolean;
-      }
-    >();
-    // URLs that ever answered with Set-Cookie: never warmed.
-    const neverWarm = new Set<string>();
-    // Warm-up tab sessions → the document Spana answers their navigation with.
-    const warmSessions = new Map<string, string>();
-    const warmsInFlight = new Set<Promise<void>>();
-    const readyInitScript = options.readyExpression
-      ? `(() => { window.__SPANA_APP_READY__ = () => { try { return Boolean(${options.readyExpression}); } catch { return false; } }; })();`
-      : undefined;
-
-    let activeSlot: CdpContextSlot | undefined;
-    let prefetchedSlotPromise: Promise<CdpContextSlot> | undefined;
-    let hasRunFirstFlow = false;
-    let activeAuthenticatorId: string | undefined;
-    const activateSlotTab = (slot: CdpContextSlot, tab: CdpTabEntry) => {
-      slot.targetId = tab.targetId;
-      slot.sessionId = tab.sessionId;
-      slot.authenticatorId = tab.authenticatorId;
-      activeAuthenticatorId = tab.authenticatorId;
-      cdpChannel.setSessionId(tab.sessionId);
-    };
-    const setSlotAuthenticatorId = (slot: CdpContextSlot, authenticatorId: string | undefined) => {
-      slot.authenticatorId = authenticatorId;
-      const activeTab = slot.tabs.find((t) => t.sessionId === slot.sessionId);
-      if (activeTab) activeTab.authenticatorId = authenticatorId;
-      activeAuthenticatorId = authenticatorId;
-    };
-    let dialogHandler: BrowserDialogHandler | null = null;
-    const backgroundDisposals: Array<Promise<unknown>> = [];
-    const consoleLogs: BrowserConsoleLog[] = [];
-    const jsErrors: BrowserJSError[] = [];
-    const routeRules: CdpRouteRule[] = [];
-    // route.fetch() continues a paused request with response interception and waits here for
-    // its response stage (keyed by requestId).
-    interface FetchPausedResponseParams {
-      readonly requestId?: string;
-      readonly responseStatusCode?: number;
-      readonly responseStatusText?: string;
-      readonly responseHeaders?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
-      readonly responseErrorReason?: string;
-    }
-    const responseWaiters = new Map<string, (params: FetchPausedResponseParams) => void>();
-    // Flow-scoped init scripts, fake-clock init script, and exposed bindings (cleared in beginFlow — 1.19)
-    const flowInitScripts: string[] = [];
-    const flowInitScriptIds = new Map<string | null, string[]>();
-    let clockInitScript: string | null = null;
-    const clockInitScriptIds = new Map<string | null, string[]>();
-    const flowExposedFunctions = new Map<string, (...args: unknown[]) => unknown>();
-    const flowExposedBindingNames = new Map<string | null, Set<string>>();
-    const flowExposedScriptIds = new Map<string | null, string[]>();
-    const requestListeners = new Set<(req: BrowserRequestInfo) => void>();
-    const navigationUrls: string[] = [];
-    const observedOrigins = new Set<string>();
-    const observedStorageKeys = new Set<string>();
-    const uploadTempDirs: string[] = [];
-
-    const recordScriptId = (
-      map: Map<string | null, string[]>,
-      sessionId: string | null,
-      res: unknown,
-    ) => {
-      const id = isRecord(res) ? res["identifier"] : undefined;
-      if (typeof id === "string" && id.length > 0) {
-        const list = map.get(sessionId) ?? [];
-        list.push(id);
-        map.set(sessionId, list);
-      }
-    };
-
-    const removeTrackedScripts = async (map: Map<string | null, string[]>) => {
-      const ops: Array<Promise<unknown>> = [];
-      for (const [sid, ids] of map.entries()) {
-        for (const identifier of ids) {
-          ops.push(
-            cdpChannel
-              .sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier }, sid)
-              .catch(() => {}),
-          );
-        }
-      }
-      map.clear();
-      if (ops.length > 0) {
-        await Promise.all(ops);
-      }
-    };
-
-    const cleanupFlowScopedHooks = async () => {
-      if (
-        flowInitScripts.length === 0 &&
-        clockInitScript === null &&
-        flowExposedFunctions.size === 0 &&
-        flowExposedBindingNames.size === 0 &&
-        flowInitScriptIds.size === 0 &&
-        clockInitScriptIds.size === 0 &&
-        flowExposedScriptIds.size === 0
-      ) {
-        return;
-      }
-      flowInitScripts.length = 0;
-      clockInitScript = null;
-      flowExposedFunctions.clear();
-      const bindingOps: Array<Promise<unknown>> = [];
-      for (const [sid, names] of flowExposedBindingNames.entries()) {
-        for (const name of names) {
-          bindingOps.push(
-            cdpChannel.sendCommand("Runtime.removeBinding", { name }, sid).catch(() => {}),
-          );
-        }
-      }
-      flowExposedBindingNames.clear();
-      await Promise.all([
-        removeTrackedScripts(flowInitScriptIds),
-        removeTrackedScripts(clockInitScriptIds),
-        removeTrackedScripts(flowExposedScriptIds),
-        ...bindingOps,
-      ]);
-    };
-    let currentNetworkConditions: NetworkConditions | undefined;
-    let cachedUserAgent: string | undefined;
-    let defaultCleanUserAgent: string | undefined;
-    const hasExplicitUserAgent = Boolean(
-      options.emulation?.userAgent || options.sanitizeHeadlessUserAgent === false,
+        permissions: [...granted],
+        ...ifTruthy(origin, (v) => ({ origin: v })),
+        ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
+      },
+      null,
     );
-    const sanitizeHeadlessUserAgent = (ua: string): string =>
-      hasExplicitUserAgent ? ua : ua.replaceAll(/HeadlessChrome\//gi, "Chrome/");
-    const fetchEnabledSessions = new Set<string | null>();
-    let heldModifiers = 0;
-    let pressedMouseButtons = 0;
-    let lastMouseX = 0;
-    let lastMouseY = 0;
-    let activeResponseWatchers = 0;
-    let nextTabSeq = 1;
-    let downloadDir: string | undefined;
-    const downloadConfiguredContexts = new Set<string>();
-    const navigationTimeoutMs = options.navigationTimeout ?? 30_000;
-    const popupWaiters: Array<{
-      resolve: (tabId: string) => void;
-      reject: (err: Error) => void;
-    }> = [];
-    interface CompletedCdpDownload {
-      filePath: string;
-      suggestedFilename: string;
+    grantedPermissions.set(key, granted);
+  };
+  const networkEnabledSessions = new Set<string | null>();
+  const ensureNetworkEnabled = async (sid: string | null = null): Promise<void> => {
+    if (networkEnabledSessions.has(sid)) return;
+    await cdpChannel.sendCommand("Network.enable", {}, sid).catch(() => {});
+    networkEnabledSessions.add(sid);
+  };
+  let slotHasCustomStorageState = false;
+  let isAtBlank = true;
+  const label = options.engineLabel ?? "cdp";
+  const contextIsolation = options.contextIsolation ?? "hot-cache";
+  // Static assets to pre-load into the next fresh context's HTTP cache (cdp-static-cache.ts).
+  const warmList =
+    useContexts &&
+    effectiveFreshContextPerFlow &&
+    contextIsolation === "fresh" &&
+    (options.freshCacheWarm ?? process.env["SPANA_FRESH_CACHE_WARM"] === "1")
+      ? new WarmAssetList()
+      : undefined;
+  const warmStats = { warmed: 0, assets: 0, totalMs: 0, waitedMs: 0 };
+  let currentTopOrigin: string | undefined;
+  // requestId → asset of a warmable request seen on the active slot, until its response arrives.
+  const warmCandidates = new Map<
+    string,
+    {
       url: string;
+      type: WarmResourceType;
+      lifetime?: number;
+      varies?: boolean;
+      origin?: string;
+      setsCookie?: boolean;
     }
-    const completedDownloads: CompletedCdpDownload[] = [];
-    const downloadWaiters: Array<{
-      resolve: (dl: CompletedCdpDownload) => void;
-      reject: (err: Error) => void;
-    }> = [];
-    const pendingDownloadGuids = new Map<string, CompletedCdpDownload>();
+  >();
+  // URLs that ever answered with Set-Cookie: never warmed.
+  const neverWarm = new Set<string>();
+  // Warm-up tab sessions → the document Spana answers their navigation with.
+  const warmSessions = new Map<string, string>();
+  const warmsInFlight = new Set<Promise<void>>();
+  const readyInitScript = options.readyExpression
+    ? `(() => { window.__SPANA_APP_READY__ = () => { try { return Boolean(${options.readyExpression}); } catch { return false; } }; })();`
+    : undefined;
 
-    cdpChannel.onEvent("Browser.downloadWillBegin", (params) => {
-      if (params.guid && downloadDir) {
-        const guid = params.guid;
-        pendingDownloadGuids.set(guid, {
-          filePath: join(downloadDir, guid),
-          suggestedFilename: params.suggestedFilename ?? guid,
-          url: params.url ?? "",
-        });
+  let activeSlot: CdpContextSlot | undefined;
+  let prefetchedSlotPromise: Promise<CdpContextSlot> | undefined;
+  let hasRunFirstFlow = false;
+  let activeAuthenticatorId: string | undefined;
+  const activateSlotTab = (slot: CdpContextSlot, tab: CdpTabEntry) => {
+    slot.targetId = tab.targetId;
+    slot.sessionId = tab.sessionId;
+    slot.authenticatorId = tab.authenticatorId;
+    activeAuthenticatorId = tab.authenticatorId;
+    cdpChannel.setSessionId(tab.sessionId);
+  };
+  const setSlotAuthenticatorId = (slot: CdpContextSlot, authenticatorId: string | undefined) => {
+    slot.authenticatorId = authenticatorId;
+    const activeTab = slot.tabs.find((t) => t.sessionId === slot.sessionId);
+    if (activeTab) activeTab.authenticatorId = authenticatorId;
+    activeAuthenticatorId = authenticatorId;
+  };
+  let dialogHandler: BrowserDialogHandler | null = null;
+  const backgroundDisposals: Array<Promise<unknown>> = [];
+  const consoleLogs: BrowserConsoleLog[] = [];
+  const jsErrors: BrowserJSError[] = [];
+  const routeRules: CdpRouteRule[] = [];
+  // route.fetch() continues a paused request with response interception and waits here for
+  // its response stage (keyed by requestId).
+  interface FetchPausedResponseParams {
+    readonly requestId?: string;
+    readonly responseStatusCode?: number;
+    readonly responseStatusText?: string;
+    readonly responseHeaders?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+    readonly responseErrorReason?: string;
+  }
+  const responseWaiters = new Map<string, (params: FetchPausedResponseParams) => void>();
+  // Flow-scoped init scripts, fake-clock init script, and exposed bindings (cleared in beginFlow — 1.19)
+  const flowInitScripts: string[] = [];
+  const flowInitScriptIds = new Map<string | null, string[]>();
+  let clockInitScript: string | null = null;
+  const clockInitScriptIds = new Map<string | null, string[]>();
+  const flowExposedFunctions = new Map<string, (...args: unknown[]) => unknown>();
+  const flowExposedBindingNames = new Map<string | null, Set<string>>();
+  const flowExposedScriptIds = new Map<string | null, string[]>();
+  const requestListeners = new Set<(req: BrowserRequestInfo) => void>();
+  const navigationUrls: string[] = [];
+  const observedOrigins = new Set<string>();
+  const observedStorageKeys = new Set<string>();
+  const uploadTempDirs: string[] = [];
+
+  const recordScriptId = (
+    map: Map<string | null, string[]>,
+    sessionId: string | null,
+    res: unknown,
+  ) => {
+    const id = isRecord(res) ? res["identifier"] : undefined;
+    if (typeof id === "string" && id.length > 0) {
+      const list = map.get(sessionId) ?? [];
+      list.push(id);
+      map.set(sessionId, list);
+    }
+  };
+
+  const removeTrackedScripts = async (map: Map<string | null, string[]>) => {
+    const ops: Array<Promise<unknown>> = [];
+    for (const [sid, ids] of map.entries()) {
+      for (const identifier of ids) {
+        ops.push(
+          cdpChannel
+            .sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier }, sid)
+            .catch(() => {}),
+        );
       }
-    });
+    }
+    map.clear();
+    if (ops.length > 0) {
+      await Promise.all(ops);
+    }
+  };
 
-    cdpChannel.onEvent("Browser.downloadProgress", (params) => {
-      if (params.state === "completed" && params.guid) {
-        const guid = params.guid;
-        const entry: CompletedCdpDownload | undefined =
-          pendingDownloadGuids.get(guid) ??
-          (downloadDir
-            ? {
-                filePath: join(downloadDir, guid),
-                suggestedFilename: guid,
-                url: "",
-              }
-            : undefined);
-        pendingDownloadGuids.delete(guid);
-        if (!entry) return;
-        const waiter = downloadWaiters.shift();
-        if (waiter) waiter.resolve(entry);
-        else completedDownloads.push(entry);
+  const cleanupFlowScopedHooks = async () => {
+    if (
+      flowInitScripts.length === 0 &&
+      clockInitScript === null &&
+      flowExposedFunctions.size === 0 &&
+      flowExposedBindingNames.size === 0 &&
+      flowInitScriptIds.size === 0 &&
+      clockInitScriptIds.size === 0 &&
+      flowExposedScriptIds.size === 0
+    ) {
+      return;
+    }
+    flowInitScripts.length = 0;
+    clockInitScript = null;
+    flowExposedFunctions.clear();
+    const bindingOps: Array<Promise<unknown>> = [];
+    for (const [sid, names] of flowExposedBindingNames.entries()) {
+      for (const name of names) {
+        bindingOps.push(
+          cdpChannel.sendCommand("Runtime.removeBinding", { name }, sid).catch(() => {}),
+        );
       }
-    });
+    }
+    flowExposedBindingNames.clear();
+    await Promise.all([
+      removeTrackedScripts(flowInitScriptIds),
+      removeTrackedScripts(clockInitScriptIds),
+      removeTrackedScripts(flowExposedScriptIds),
+      ...bindingOps,
+    ]);
+  };
+  let currentNetworkConditions: NetworkConditions | undefined;
+  let cachedUserAgent: string | undefined;
+  let defaultCleanUserAgent: string | undefined;
+  const hasExplicitUserAgent = Boolean(
+    options.emulation?.userAgent || options.sanitizeHeadlessUserAgent === false,
+  );
+  const sanitizeHeadlessUserAgent = (ua: string): string =>
+    hasExplicitUserAgent ? ua : ua.replaceAll(/HeadlessChrome\//gi, "Chrome/");
+  const fetchEnabledSessions = new Set<string | null>();
+  let heldModifiers = 0;
+  let pressedMouseButtons = 0;
+  let lastMouseX = 0;
+  let lastMouseY = 0;
+  let activeResponseWatchers = 0;
+  let nextTabSeq = 1;
+  let downloadDir: string | undefined;
+  const downloadConfiguredContexts = new Set<string>();
+  const navigationTimeoutMs = options.navigationTimeout ?? 30_000;
+  const popupWaiters: Array<{
+    resolve: (tabId: string) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  interface CompletedCdpDownload {
+    filePath: string;
+    suggestedFilename: string;
+    url: string;
+  }
+  const completedDownloads: CompletedCdpDownload[] = [];
+  const downloadWaiters: Array<{
+    resolve: (dl: CompletedCdpDownload) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  const pendingDownloadGuids = new Map<string, CompletedCdpDownload>();
 
-    type ParsedStorageState = {
-      cookies?: Array<Record<string, unknown>>;
-      origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
-    };
-    const storageStateCache = new Map<
-      string,
-      { mtimeMs: number; size: number; value: ParsedStorageState }
-    >();
-    const loadStorageStateFile = async (path?: string): Promise<ParsedStorageState | null> => {
-      if (!path) return null;
-      try {
-        const info = await stat(path);
-        const cached = storageStateCache.get(path);
-        if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
-          return cached.value;
-        }
-        const raw = await readFile(path, "utf8");
-        const parsed: ParsedStorageState = JSON.parse(raw);
-        storageStateCache.set(path, { mtimeMs: info.mtimeMs, size: info.size, value: parsed });
-        return parsed;
-      } catch {
-        storageStateCache.delete(path);
-        return null;
+  cdpChannel.onEvent("Browser.downloadWillBegin", (params) => {
+    if (params.guid && downloadDir) {
+      const guid = params.guid;
+      pendingDownloadGuids.set(guid, {
+        filePath: join(downloadDir, guid),
+        suggestedFilename: params.suggestedFilename ?? guid,
+        url: params.url ?? "",
+      });
+    }
+  });
+
+  cdpChannel.onEvent("Browser.downloadProgress", (params) => {
+    if (params.state === "completed" && params.guid) {
+      const guid = params.guid;
+      const entry: CompletedCdpDownload | undefined =
+        pendingDownloadGuids.get(guid) ??
+        (downloadDir
+          ? {
+              filePath: join(downloadDir, guid),
+              suggestedFilename: guid,
+              url: "",
+            }
+          : undefined);
+      pendingDownloadGuids.delete(guid);
+      if (!entry) return;
+      const waiter = downloadWaiters.shift();
+      if (waiter) waiter.resolve(entry);
+      else completedDownloads.push(entry);
+    }
+  });
+
+  type ParsedStorageState = {
+    cookies?: Array<Record<string, unknown>>;
+    origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
+  };
+  const storageStateCache = new Map<
+    string,
+    { mtimeMs: number; size: number; value: ParsedStorageState }
+  >();
+  const loadStorageStateFile = async (path?: string): Promise<ParsedStorageState | null> => {
+    if (!path) return null;
+    try {
+      const info = await stat(path);
+      const cached = storageStateCache.get(path);
+      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+        return cached.value;
       }
-    };
+      const raw = await readFile(path, "utf8");
+      const parsed: ParsedStorageState = JSON.parse(raw);
+      storageStateCache.set(path, { mtimeMs: info.mtimeMs, size: info.size, value: parsed });
+      return parsed;
+    } catch {
+      storageStateCache.delete(path);
+      return null;
+    }
+  };
 
-    const attachVirtualAuthenticatorForSession = async (
-      sessionId: string | null,
-      opts?: VirtualAuthenticatorOptions,
-    ): Promise<string> => {
-      await cdpChannel.sendCommand("WebAuthn.enable", { enableUI: false }, sessionId);
-      const res = await cdpChannel.sendCommand<{ authenticatorId?: string }>(
-        "WebAuthn.addVirtualAuthenticator",
+  const attachVirtualAuthenticatorForSession = async (
+    sessionId: string | null,
+    opts?: VirtualAuthenticatorOptions,
+  ): Promise<string> => {
+    await cdpChannel.sendCommand("WebAuthn.enable", { enableUI: false }, sessionId);
+    const res = await cdpChannel.sendCommand<{ authenticatorId?: string }>(
+      "WebAuthn.addVirtualAuthenticator",
+      {
+        options: {
+          protocol: opts?.protocol ?? "ctap2",
+          transport: opts?.transport ?? "internal",
+          hasResidentKey: opts?.hasResidentKey ?? true,
+          hasUserVerification: opts?.hasUserVerification ?? true,
+          isUserVerified: opts?.isUserVerified ?? true,
+          automaticPresenceSimulation: opts?.automaticPresenceSimulation ?? true,
+        },
+      },
+      sessionId,
+    );
+    return res.authenticatorId ?? "cdp-virtual-auth-1";
+  };
+
+  const useInjectedRuntime = options.useInjectedRuntime ?? !options.createWebSocket;
+  cdpChannel.enableInjectedRuntime(useInjectedRuntime);
+  // Network.enable runs on every page and frame session (attach batch below), so the channel
+  // can tell when the network is quiet without wrapping fetch/XHR in the page.
+  cdpChannel.enableHostNetworkTracking();
+
+  const buildAcceptLanguage = (locale: string | undefined): string | undefined => {
+    if (!locale) return undefined;
+    return locale.includes("-") ? `${locale},${locale.split("-")[0]};q=0.9` : locale;
+  };
+
+  const resolveEffectiveUserAgent = async (
+    sessionId: string | null,
+    explicitUserAgent?: string,
+  ): Promise<string> => {
+    if (explicitUserAgent) return explicitUserAgent;
+    if (activeUserAgent) return activeUserAgent;
+    if (options.emulation?.userAgent) return options.emulation.userAgent;
+    if (defaultCleanUserAgent) return defaultCleanUserAgent;
+    if (!cachedUserAgent) {
+      const ua = await cdpChannel
+        .evaluateOnSession<string>(sessionId, "navigator.userAgent")
+        .catch(() => "");
+      if (ua) cachedUserAgent = sanitizeHeadlessUserAgent(ua);
+    }
+    return cachedUserAgent || "Mozilla/5.0";
+  };
+
+  const applyLocaleOverride = async (
+    sessionId: string | null,
+    locale: string,
+    explicitUserAgent?: string,
+  ) => {
+    await cdpChannel
+      .sendCommand("Emulation.setLocaleOverride", { locale }, sessionId)
+      .catch(() => {});
+    const acceptLanguage = buildAcceptLanguage(locale);
+    const effectiveUa = await resolveEffectiveUserAgent(sessionId, explicitUserAgent);
+    await cdpChannel
+      .sendCommand(
+        "Emulation.setUserAgentOverride",
         {
-          options: {
-            protocol: opts?.protocol ?? "ctap2",
-            transport: opts?.transport ?? "internal",
-            hasResidentKey: opts?.hasResidentKey ?? true,
-            hasUserVerification: opts?.hasUserVerification ?? true,
-            isUserVerified: opts?.isUserVerified ?? true,
-            automaticPresenceSimulation: opts?.automaticPresenceSimulation ?? true,
-          },
+          userAgent: effectiveUa,
+          ...ifTruthy(acceptLanguage, (v) => ({ acceptLanguage: v })),
         },
         sessionId,
-      );
-      return res.authenticatorId ?? "cdp-virtual-auth-1";
-    };
+      )
+      .catch(() => {});
+  };
 
-    const useInjectedRuntime = options.useInjectedRuntime ?? !options.createWebSocket;
-    cdpChannel.enableInjectedRuntime(useInjectedRuntime);
-    // Network.enable runs on every page and frame session (attach batch below), so the channel
-    // can tell when the network is quiet without wrapping fetch/XHR in the page.
-    cdpChannel.enableHostNetworkTracking();
-
-    const buildAcceptLanguage = (locale: string | undefined): string | undefined => {
-      if (!locale) return undefined;
-      return locale.includes("-") ? `${locale},${locale.split("-")[0]};q=0.9` : locale;
-    };
-
-    const resolveEffectiveUserAgent = async (
-      sessionId: string | null,
-      explicitUserAgent?: string,
-    ): Promise<string> => {
-      if (explicitUserAgent) return explicitUserAgent;
-      if (activeUserAgent) return activeUserAgent;
-      if (options.emulation?.userAgent) return options.emulation.userAgent;
-      if (defaultCleanUserAgent) return defaultCleanUserAgent;
-      if (!cachedUserAgent) {
-        const ua = await cdpChannel
-          .evaluateOnSession<string>(sessionId, "navigator.userAgent")
-          .catch(() => "");
-        if (ua) cachedUserAgent = sanitizeHeadlessUserAgent(ua);
-      }
-      return cachedUserAgent || "Mozilla/5.0";
-    };
-
-    const applyLocaleOverride = async (
-      sessionId: string | null,
-      locale: string,
-      explicitUserAgent?: string,
-    ) => {
-      await cdpChannel
-        .sendCommand("Emulation.setLocaleOverride", { locale }, sessionId)
-        .catch(() => {});
-      const acceptLanguage = buildAcceptLanguage(locale);
-      const effectiveUa = await resolveEffectiveUserAgent(sessionId, explicitUserAgent);
-      await cdpChannel
-        .sendCommand(
-          "Emulation.setUserAgentOverride",
-          {
-            userAgent: effectiveUa,
-            ...ifTruthy(acceptLanguage, (v) => ({ acceptLanguage: v })),
-          },
-          sessionId,
-        )
-        .catch(() => {});
-    };
-
-    const buildFetchEnableParams = (): Record<string, unknown> => {
-      if (
-        !activeHttpCredentials &&
-        routeRules.length > 0 &&
-        routeRules.every((r) => typeof r.matcher === "string")
-      ) {
-        const seen = new Set<string>();
-        const patterns: Array<{ urlPattern: string }> = [];
-        for (const r of routeRules) {
-          if (typeof r.matcher !== "string") continue;
-          const urlPattern = stringMatcherToCdpUrlPattern(r.matcher);
-          if (!seen.has(urlPattern)) {
-            seen.add(urlPattern);
-            patterns.push({ urlPattern });
-          }
-        }
-        if (patterns.length > 0) {
-          return { patterns };
+  const buildFetchEnableParams = (): Record<string, unknown> => {
+    if (
+      !activeHttpCredentials &&
+      routeRules.length > 0 &&
+      routeRules.every((r) => typeof r.matcher === "string")
+    ) {
+      const seen = new Set<string>();
+      const patterns: Array<{ urlPattern: string }> = [];
+      for (const r of routeRules) {
+        if (typeof r.matcher !== "string") continue;
+        const urlPattern = stringMatcherToCdpUrlPattern(r.matcher);
+        if (!seen.has(urlPattern)) {
+          seen.add(urlPattern);
+          patterns.push({ urlPattern });
         }
       }
-      const needsAllSchemes = routeRules.some((r) =>
-        typeof r.matcher === "string"
-          ? /^(?:file|data|blob):/i.test(r.matcher)
-          : /file:|data:|blob:/i.test(r.matcher.source),
-      );
-      const patterns = needsAllSchemes
-        ? [{ urlPattern: "*" }]
-        : [{ urlPattern: "http://*" }, { urlPattern: "https://*" }];
-      return {
-        patterns,
-        ...whenObj(activeHttpCredentials, { handleAuthRequests: true }),
-      };
+      if (patterns.length > 0) {
+        return { patterns };
+      }
+    }
+    const needsAllSchemes = routeRules.some((r) =>
+      typeof r.matcher === "string"
+        ? /^(?:file|data|blob):/i.test(r.matcher)
+        : /file:|data:|blob:/i.test(r.matcher.source),
+    );
+    const patterns = needsAllSchemes
+      ? [{ urlPattern: "*" }]
+      : [{ urlPattern: "http://*" }, { urlPattern: "https://*" }];
+    return {
+      patterns,
+      ...whenObj(activeHttpCredentials, { handleAuthRequests: true }),
     };
+  };
 
-    const applyNetworkConditionsToSession = async (
-      sessionId: string | null,
-      conditions: NetworkConditions,
-    ) => {
-      const resolved = resolveNetworkConditions(conditions);
-      await ensureNetworkEnabled(sessionId);
-      await cdpChannel
-        .sendCommand(
-          "Network.emulateNetworkConditions",
-          {
-            offline: resolved.offline,
-            latency: resolved.latencyMs,
-            downloadThroughput:
-              resolved.downloadThroughputKbps < 0
-                ? -1
-                : Math.max(Math.round((resolved.downloadThroughputKbps * 1024) / 8), 0),
-            uploadThroughput:
-              resolved.uploadThroughputKbps < 0
-                ? -1
-                : Math.max(Math.round((resolved.uploadThroughputKbps * 1024) / 8), 0),
-          },
-          sessionId,
-        )
-        .catch(() => {});
-    };
+  const applyNetworkConditionsToSession = async (
+    sessionId: string | null,
+    conditions: NetworkConditions,
+  ) => {
+    const resolved = resolveNetworkConditions(conditions);
+    await ensureNetworkEnabled(sessionId);
+    await cdpChannel
+      .sendCommand(
+        "Network.emulateNetworkConditions",
+        {
+          offline: resolved.offline,
+          latency: resolved.latencyMs,
+          downloadThroughput:
+            resolved.downloadThroughputKbps < 0
+              ? -1
+              : Math.max(Math.round((resolved.downloadThroughputKbps * 1024) / 8), 0),
+          uploadThroughput:
+            resolved.uploadThroughputKbps < 0
+              ? -1
+              : Math.max(Math.round((resolved.uploadThroughputKbps * 1024) / 8), 0),
+        },
+        sessionId,
+      )
+      .catch(() => {});
+  };
 
-    const installExposeFunctionOnSession = async (sessionId: string | null, name: string) => {
-      const bindingName = `__spana_bind_${name}`;
-      await cdpChannel
-        .sendCommand("Runtime.addBinding", { name: bindingName }, sessionId)
-        .catch(() => {});
-      const boundSet = flowExposedBindingNames.get(sessionId) ?? new Set<string>();
-      boundSet.add(bindingName);
-      flowExposedBindingNames.set(sessionId, boundSet);
-      const wrapperSource = `(() => {
+  const installExposeFunctionOnSession = async (sessionId: string | null, name: string) => {
+    const bindingName = `__spana_bind_${name}`;
+    await cdpChannel
+      .sendCommand("Runtime.addBinding", { name: bindingName }, sessionId)
+      .catch(() => {});
+    const boundSet = flowExposedBindingNames.get(sessionId) ?? new Set<string>();
+    boundSet.add(bindingName);
+    flowExposedBindingNames.set(sessionId, boundSet);
+    const wrapperSource = `(() => {
         if (window[${JSON.stringify(name)}]) return;
         let seq = 0;
         const pending = (window.__spanaBindPending = window.__spanaBindPending || {});
@@ -1695,159 +1694,148 @@ export function makeLightweightCdpDriver(
           window[${JSON.stringify(bindingName)}](JSON.stringify({ id, name: ${JSON.stringify(name)}, args }));
         });
       })();`;
-      const addRes = await cdpChannel
-        .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: wrapperSource }, sessionId)
-        .catch(() => null);
-      recordScriptId(flowExposedScriptIds, sessionId, addRes);
-      await cdpChannel.evaluateOnSession(sessionId, wrapperSource).catch(() => {});
-    };
+    const addRes = await cdpChannel
+      .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: wrapperSource }, sessionId)
+      .catch(() => null);
+    recordScriptId(flowExposedScriptIds, sessionId, addRes);
+    await cdpChannel.evaluateOnSession(sessionId, wrapperSource).catch(() => {});
+  };
 
-    const configureSession = async (
-      sessionId: string | null,
-      storageStatePath?: string,
-      includeFlowState = false,
-    ) => {
-      const state = await loadStorageStateFile(storageStatePath);
-      const targetWidth = includeFlowState ? width : initialWidth;
-      const targetHeight = includeFlowState ? height : initialHeight;
-      const targetDpr = includeFlowState ? currentDeviceScaleFactor : initialDeviceScaleFactor;
-      const targetMobile = includeFlowState ? currentMobile : initialMobile;
-      const targetHasTouch = includeFlowState ? currentHasTouch : initialHasTouch;
-      await Promise.all([
-        cdpChannel.sendCommand("Page.enable", {}, sessionId).catch(() => {}),
-        cdpChannel.sendCommand("Runtime.enable", {}, sessionId).catch(() => {}),
-        // Enable Network in the initial parallel batch (0 extra RTTs) so waitForResponse / app.cdp() never race fast localhost loads.
-        ensureNetworkEnabled(sessionId),
-        // Emulate focused page on headless Linux so :focus / focus-visible / hover states match desktop Chrome.
-        cdpChannel
-          .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId)
-          .catch(() => {}),
-        ...whenItemsLazy(useInjectedRuntime, () => [
-          cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: SPANA_INJECTED_RUNTIME_SCRIPT },
-              sessionId,
-            )
-            .catch(() => {}),
-        ]),
-        ...whenItemsLazy(readyInitScript, () => [
-          cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: readyInitScript },
-              sessionId,
-            )
-            .catch(() => {}),
-        ]),
+  const configureSession = async (
+    sessionId: string | null,
+    storageStatePath?: string,
+    includeFlowState = false,
+  ) => {
+    const state = await loadStorageStateFile(storageStatePath);
+    const targetWidth = includeFlowState ? width : initialWidth;
+    const targetHeight = includeFlowState ? height : initialHeight;
+    const targetDpr = includeFlowState ? currentDeviceScaleFactor : initialDeviceScaleFactor;
+    const targetMobile = includeFlowState ? currentMobile : initialMobile;
+    const targetHasTouch = includeFlowState ? currentHasTouch : initialHasTouch;
+    await Promise.all([
+      cdpChannel.sendCommand("Page.enable", {}, sessionId).catch(() => {}),
+      cdpChannel.sendCommand("Runtime.enable", {}, sessionId).catch(() => {}),
+      // Enable Network in the initial parallel batch (0 extra RTTs) so waitForResponse / app.cdp() never race fast localhost loads.
+      ensureNetworkEnabled(sessionId),
+      // Emulate focused page on headless Linux so :focus / focus-visible / hover states match desktop Chrome.
+      cdpChannel
+        .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId)
+        .catch(() => {}),
+      ...whenItemsLazy(useInjectedRuntime, () => [
         cdpChannel
           .sendCommand(
-            "Target.setAutoAttach",
-            { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: SPANA_INJECTED_RUNTIME_SCRIPT },
             sessionId,
           )
           .catch(() => {}),
+      ]),
+      ...whenItemsLazy(readyInitScript, () => [
         cdpChannel
           .sendCommand(
-            "Emulation.setDeviceMetricsOverride",
-            {
-              width: targetWidth,
-              height: targetHeight,
-              deviceScaleFactor: targetDpr,
-              mobile: targetMobile,
-            },
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: readyInitScript },
             sessionId,
           )
           .catch(() => {}),
-        ...whenItemsLazy(targetHasTouch, () => [
+      ]),
+      cdpChannel
+        .sendCommand(
+          "Target.setAutoAttach",
+          { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+          sessionId,
+        )
+        .catch(() => {}),
+      cdpChannel
+        .sendCommand(
+          "Emulation.setDeviceMetricsOverride",
+          {
+            width: targetWidth,
+            height: targetHeight,
+            deviceScaleFactor: targetDpr,
+            mobile: targetMobile,
+          },
+          sessionId,
+        )
+        .catch(() => {}),
+      ...whenItemsLazy(targetHasTouch, () => [
+        cdpChannel
+          .sendCommand(
+            "Emulation.setTouchEmulationEnabled",
+            { enabled: true, maxTouchPoints: 5 },
+            sessionId,
+          )
+          .catch(() => {}),
+      ]),
+      ...whenItemsLazy(
+        !options.emulation?.userAgent && !options.emulation?.locale && defaultCleanUserAgent,
+        () => [
           cdpChannel
             .sendCommand(
-              "Emulation.setTouchEmulationEnabled",
-              { enabled: true, maxTouchPoints: 5 },
+              "Emulation.setUserAgentOverride",
+              { userAgent: defaultCleanUserAgent },
               sessionId,
             )
             .catch(() => {}),
-        ]),
-        ...whenItemsLazy(
-          !options.emulation?.userAgent && !options.emulation?.locale && defaultCleanUserAgent,
-          () => [
-            cdpChannel
-              .sendCommand(
-                "Emulation.setUserAgentOverride",
-                { userAgent: defaultCleanUserAgent },
-                sessionId,
-              )
-              .catch(() => {}),
-          ],
-        ),
-      ]);
+        ],
+      ),
+    ]);
 
-      // Pipeline independent CDP session setup commands over the ordered WebSocket so Chrome
-      // processes them in 1 round-trip instead of 6-12 serial awaits (preserving init-script order).
-      const setupTasks: Promise<unknown>[] = [];
-      if (options.instantAnimations) {
+    // Pipeline independent CDP session setup commands over the ordered WebSocket so Chrome
+    // processes them in 1 round-trip instead of 6-12 serial awaits (preserving init-script order).
+    const setupTasks: Promise<unknown>[] = [];
+    if (options.instantAnimations) {
+      setupTasks.push(
+        cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: INSTANT_ANIMATIONS_INIT_SCRIPT },
+            sessionId,
+          )
+          .catch(() => {}),
+      );
+    }
+    if (options.profiling) {
+      setupTasks.push(
+        cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: WEB_PERF_INIT_SCRIPT },
+            sessionId,
+          )
+          .catch(() => {}),
+      );
+    }
+
+    if (includeFlowState) {
+      for (const scriptSource of flowInitScripts) {
         setupTasks.push(
           cdpChannel
             .sendCommand(
               "Page.addScriptToEvaluateOnNewDocument",
-              { source: INSTANT_ANIMATIONS_INIT_SCRIPT },
+              { source: scriptSource },
               sessionId,
             )
+            .then((res) => recordScriptId(flowInitScriptIds, sessionId, res))
             .catch(() => {}),
         );
       }
-      if (options.profiling) {
+      if (clockInitScript) {
         setupTasks.push(
           cdpChannel
             .sendCommand(
               "Page.addScriptToEvaluateOnNewDocument",
-              { source: WEB_PERF_INIT_SCRIPT },
+              { source: clockInitScript },
               sessionId,
             )
+            .then((res) => recordScriptId(clockInitScriptIds, sessionId, res))
             .catch(() => {}),
         );
       }
-
-      if (includeFlowState) {
-        for (const scriptSource of flowInitScripts) {
-          setupTasks.push(
-            cdpChannel
-              .sendCommand(
-                "Page.addScriptToEvaluateOnNewDocument",
-                { source: scriptSource },
-                sessionId,
-              )
-              .then((res) => recordScriptId(flowInitScriptIds, sessionId, res))
-              .catch(() => {}),
-          );
-        }
-        if (clockInitScript) {
-          setupTasks.push(
-            cdpChannel
-              .sendCommand(
-                "Page.addScriptToEvaluateOnNewDocument",
-                { source: clockInitScript },
-                sessionId,
-              )
-              .then((res) => recordScriptId(clockInitScriptIds, sessionId, res))
-              .catch(() => {}),
-          );
-        }
-        for (const fnName of flowExposedFunctions.keys()) {
-          setupTasks.push(installExposeFunctionOnSession(sessionId, fnName));
-        }
-        if (routeRules.length > 0 || activeHttpCredentials) {
-          fetchEnabledSessions.add(sessionId);
-          setupTasks.push(
-            cdpChannel
-              .sendCommand("Fetch.enable", buildFetchEnableParams(), sessionId)
-              .catch(() => {}),
-          );
-        }
-        if (currentNetworkConditions) {
-          setupTasks.push(applyNetworkConditionsToSession(sessionId, currentNetworkConditions));
-        }
-      } else if (activeHttpCredentials) {
+      for (const fnName of flowExposedFunctions.keys()) {
+        setupTasks.push(installExposeFunctionOnSession(sessionId, fnName));
+      }
+      if (routeRules.length > 0 || activeHttpCredentials) {
         fetchEnabledSessions.add(sessionId);
         setupTasks.push(
           cdpChannel
@@ -1855,31 +1843,40 @@ export function makeLightweightCdpDriver(
             .catch(() => {}),
         );
       }
-
-      if (options.blockResources && options.blockResources.length > 0) {
-        const urls = resourceBlockPatterns(options.blockResources);
-        if (urls.length > 0) {
-          setupTasks.push(
-            cdpChannel.sendCommand("Network.setBlockedURLs", { urls }, sessionId).catch(() => {}),
-          );
-        }
+      if (currentNetworkConditions) {
+        setupTasks.push(applyNetworkConditionsToSession(sessionId, currentNetworkConditions));
       }
+    } else if (activeHttpCredentials) {
+      fetchEnabledSessions.add(sessionId);
+      setupTasks.push(
+        cdpChannel.sendCommand("Fetch.enable", buildFetchEnableParams(), sessionId).catch(() => {}),
+      );
+    }
 
-      if (state?.cookies && state.cookies.length > 0) {
+    if (options.blockResources && options.blockResources.length > 0) {
+      const urls = resourceBlockPatterns(options.blockResources);
+      if (urls.length > 0) {
         setupTasks.push(
-          cdpChannel
-            .sendCommand("Network.setCookies", { cookies: state.cookies }, sessionId)
-            .catch(() => {}),
+          cdpChannel.sendCommand("Network.setBlockedURLs", { urls }, sessionId).catch(() => {}),
         );
       }
-      if (state?.origins && state.origins.length > 0) {
-        const originsJson = JSON.stringify(state.origins);
-        setupTasks.push(
-          cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              {
-                source: `(() => {
+    }
+
+    if (state?.cookies && state.cookies.length > 0) {
+      setupTasks.push(
+        cdpChannel
+          .sendCommand("Network.setCookies", { cookies: state.cookies }, sessionId)
+          .catch(() => {}),
+      );
+    }
+    if (state?.origins && state.origins.length > 0) {
+      const originsJson = JSON.stringify(state.origins);
+      setupTasks.push(
+        cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {
+              source: `(() => {
                   try {
                     const seedKey = "__spana_storage_seeded__:" + window.location.origin;
                     if (window.sessionStorage.getItem(seedKey)) return;
@@ -1893,888 +1890,872 @@ export function makeLightweightCdpDriver(
                     }
                   } catch {}
                 })();`,
-              },
+            },
+            sessionId,
+          )
+          .catch(() => {}),
+      );
+    }
+
+    if (options.emulation) {
+      const emuFeatures: Array<{ name: string; value: string }> = [];
+      if (options.emulation.colorScheme !== undefined) {
+        emuFeatures.push({
+          name: "prefers-color-scheme",
+          value:
+            options.emulation.colorScheme === "no-preference" ? "" : options.emulation.colorScheme,
+        });
+      }
+      if (options.emulation.reducedMotion !== undefined) {
+        emuFeatures.push({
+          name: "prefers-reduced-motion",
+          value:
+            options.emulation.reducedMotion === "no-preference"
+              ? ""
+              : options.emulation.reducedMotion,
+        });
+      }
+      if (emuFeatures.length > 0) {
+        setupTasks.push(
+          cdpChannel
+            .sendCommand("Emulation.setEmulatedMedia", { features: emuFeatures }, sessionId)
+            .catch(() => {}),
+        );
+      }
+      if (options.emulation.locale) {
+        setupTasks.push(
+          applyLocaleOverride(sessionId, options.emulation.locale, options.emulation.userAgent),
+        );
+      } else if (options.emulation.userAgent) {
+        setupTasks.push(
+          cdpChannel
+            .sendCommand(
+              "Emulation.setUserAgentOverride",
+              { userAgent: options.emulation.userAgent },
               sessionId,
             )
             .catch(() => {}),
         );
       }
-
-      if (options.emulation) {
-        const emuFeatures: Array<{ name: string; value: string }> = [];
-        if (options.emulation.colorScheme !== undefined) {
-          emuFeatures.push({
-            name: "prefers-color-scheme",
-            value:
-              options.emulation.colorScheme === "no-preference"
-                ? ""
-                : options.emulation.colorScheme,
-          });
-        }
-        if (options.emulation.reducedMotion !== undefined) {
-          emuFeatures.push({
-            name: "prefers-reduced-motion",
-            value:
-              options.emulation.reducedMotion === "no-preference"
-                ? ""
-                : options.emulation.reducedMotion,
-          });
-        }
-        if (emuFeatures.length > 0) {
-          setupTasks.push(
-            cdpChannel
-              .sendCommand("Emulation.setEmulatedMedia", { features: emuFeatures }, sessionId)
-              .catch(() => {}),
-          );
-        }
-        if (options.emulation.locale) {
-          setupTasks.push(
-            applyLocaleOverride(sessionId, options.emulation.locale, options.emulation.userAgent),
-          );
-        } else if (options.emulation.userAgent) {
-          setupTasks.push(
-            cdpChannel
-              .sendCommand(
-                "Emulation.setUserAgentOverride",
-                { userAgent: options.emulation.userAgent },
-                sessionId,
-              )
-              .catch(() => {}),
-          );
-        }
-        if (options.emulation.timezoneId) {
-          setupTasks.push(
-            cdpChannel
-              .sendCommand(
-                "Emulation.setTimezoneOverride",
-                { timezoneId: options.emulation.timezoneId },
-                sessionId,
-              )
-              .catch(() => {}),
-          );
-        }
-      }
-      if (setupTasks.length > 0) {
-        await Promise.all(setupTasks);
-      }
-
-      let authenticatorId: string | undefined;
-      if (options.virtualAuthenticator) {
-        const authOpts =
-          typeof options.virtualAuthenticator === "object"
-            ? options.virtualAuthenticator
-            : undefined;
-        authenticatorId = await attachVirtualAuthenticatorForSession(sessionId, authOpts).catch(
-          () => undefined,
+      if (options.emulation.timezoneId) {
+        setupTasks.push(
+          cdpChannel
+            .sendCommand(
+              "Emulation.setTimezoneOverride",
+              { timezoneId: options.emulation.timezoneId },
+              sessionId,
+            )
+            .catch(() => {}),
         );
       }
-      return authenticatorId;
-    };
+    }
+    if (setupTasks.length > 0) {
+      await Promise.all(setupTasks);
+    }
 
-    const createContextSlot = async (storageStatePath?: string): Promise<CdpContextSlot> => {
-      const ctxRes = await cdpChannel.sendCommand<{ browserContextId: string }>(
-        "Target.createBrowserContext",
-        { disposeOnDetach: true },
-        null,
+    let authenticatorId: string | undefined;
+    if (options.virtualAuthenticator) {
+      const authOpts =
+        typeof options.virtualAuthenticator === "object" ? options.virtualAuthenticator : undefined;
+      authenticatorId = await attachVirtualAuthenticatorForSession(sessionId, authOpts).catch(
+        () => undefined,
       );
-      const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
-        "Target.createTarget",
-        {
-          url: "about:blank",
-          browserContextId: ctxRes.browserContextId,
-          width: initialWidth,
-          height: initialHeight,
-        },
-        null,
-      );
-      const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
-        "Target.attachToTarget",
-        { targetId: targetRes.targetId, flatten: true },
-        null,
-      );
+    }
+    return authenticatorId;
+  };
 
-      const authenticatorId = await configureSession(
-        attachRes.sessionId,
-        storageStatePath ?? options.storageState,
-      );
-      const firstTabId = `tab-${nextTabSeq++}`;
-      return {
+  const createContextSlot = async (storageStatePath?: string): Promise<CdpContextSlot> => {
+    const ctxRes = await cdpChannel.sendCommand<{ browserContextId: string }>(
+      "Target.createBrowserContext",
+      { disposeOnDetach: true },
+      null,
+    );
+    const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
+      "Target.createTarget",
+      {
+        url: "about:blank",
         browserContextId: ctxRes.browserContextId,
-        targetId: targetRes.targetId,
-        sessionId: attachRes.sessionId,
-        authenticatorId,
-        tabs: [
-          {
-            tabId: firstTabId,
-            targetId: targetRes.targetId,
-            sessionId: attachRes.sessionId,
-            authenticatorId,
-          },
-        ],
-      };
-    };
+        width: initialWidth,
+        height: initialHeight,
+      },
+      null,
+    );
+    const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
+      "Target.attachToTarget",
+      { targetId: targetRes.targetId, flatten: true },
+      null,
+    );
 
-    const disposeSlotInBackground = (slot: CdpContextSlot) => {
-      downloadConfiguredContexts.delete(slot.browserContextId);
-      const p = new Promise<void>((r) => setTimeout(r, 120))
-        .then(() =>
-          cdpChannel.sendCommand(
-            "Target.disposeBrowserContext",
-            { browserContextId: slot.browserContextId },
-            null,
-          ),
+    const authenticatorId = await configureSession(
+      attachRes.sessionId,
+      storageStatePath ?? options.storageState,
+    );
+    const firstTabId = `tab-${nextTabSeq++}`;
+    return {
+      browserContextId: ctxRes.browserContextId,
+      targetId: targetRes.targetId,
+      sessionId: attachRes.sessionId,
+      authenticatorId,
+      tabs: [
+        {
+          tabId: firstTabId,
+          targetId: targetRes.targetId,
+          sessionId: attachRes.sessionId,
+          authenticatorId,
+        },
+      ],
+    };
+  };
+
+  const disposeSlotInBackground = (slot: CdpContextSlot) => {
+    downloadConfiguredContexts.delete(slot.browserContextId);
+    const p = new Promise<void>((r) => setTimeout(r, 120))
+      .then(() =>
+        cdpChannel.sendCommand(
+          "Target.disposeBrowserContext",
+          { browserContextId: slot.browserContextId },
+          null,
+        ),
+      )
+      .catch(() => {})
+      .finally(() => {
+        const idx = backgroundDisposals.indexOf(p);
+        if (idx >= 0) void backgroundDisposals.splice(idx, 1);
+      });
+    backgroundDisposals.push(p);
+  };
+
+  // Pre-load the assets earlier flows on `currentTopOrigin` kept using into `slot`'s HTTP cache,
+  // from a throwaway background tab on that origin. The tab's fetches omit credentials, so they
+  // neither send nor store cookies; the flow does not wait for them (Chromium's cache lock makes
+  // a page request for an asset still in flight wait for that response instead of refetching).
+  // Never throws.
+  const warmSlotCache = async (slot: CdpContextSlot): Promise<void> => {
+    const origin = currentTopOrigin;
+    if (!warmList || !origin) return;
+    const assets = warmList.get(origin);
+    if (assets.length === 0) return;
+    const t0 = Date.now();
+    const phases: Array<[string, number]> = [];
+    const mark = (n: string) => phases.push([n, Date.now() - t0]);
+    let targetId: string | undefined;
+    let sid: string | undefined;
+    try {
+      targetId = (
+        await cdpChannel.sendCommand<{ targetId: string }>(
+          "Target.createTarget",
+          { url: "about:blank", background: true, browserContextId: slot.browserContextId },
+          null,
+          5_000,
         )
-        .catch(() => {})
-        .finally(() => {
-          const idx = backgroundDisposals.indexOf(p);
-          if (idx >= 0) void backgroundDisposals.splice(idx, 1);
-        });
-      backgroundDisposals.push(p);
-    };
-
-    // Pre-load the assets earlier flows on `currentTopOrigin` kept using into `slot`'s HTTP cache,
-    // from a throwaway background tab on that origin. The tab's fetches omit credentials, so they
-    // neither send nor store cookies; the flow does not wait for them (Chromium's cache lock makes
-    // a page request for an asset still in flight wait for that response instead of refetching).
-    // Never throws.
-    const warmSlotCache = async (slot: CdpContextSlot): Promise<void> => {
-      const origin = currentTopOrigin;
-      if (!warmList || !origin) return;
-      const assets = warmList.get(origin);
-      if (assets.length === 0) return;
-      const t0 = Date.now();
-      const phases: Array<[string, number]> = [];
-      const mark = (n: string) => phases.push([n, Date.now() - t0]);
-      let targetId: string | undefined;
-      let sid: string | undefined;
-      try {
-        targetId = (
-          await cdpChannel.sendCommand<{ targetId: string }>(
-            "Target.createTarget",
-            { url: "about:blank", background: true, browserContextId: slot.browserContextId },
-            null,
-            5_000,
-          )
-        ).targetId;
-        sid = (
-          await cdpChannel.sendCommand<{ sessionId: string }>(
-            "Target.attachToTarget",
-            { targetId, flatten: true },
-            null,
-            5_000,
-          )
-        ).sessionId;
-        mark("target");
-        const { html, identity } = buildWarmDocument(assets);
-        warmSessions.set(sid, html);
-        await Promise.all([
-          cdpChannel.sendCommand(
-            "Fetch.enable",
-            {
-              patterns: [
-                { urlPattern: `${origin}${WARM_DOCUMENT_PATH}*`, requestStage: "Request" },
-              ],
-            },
-            sid,
-            5_000,
-          ),
-          // Uncompressed is cheaper for the server; only when no asset varies on encoding, so the
-          // entry still answers the page's own `Accept-Encoding: br, gzip` request.
-          identity
-            ? cdpChannel
-                .sendCommand("Network.enable", {}, sid, 5_000)
-                .then(() =>
-                  cdpChannel.sendCommand(
-                    "Network.setExtraHTTPHeaders",
-                    { headers: { "Accept-Encoding": "identity" } },
-                    sid,
-                    5_000,
-                  ),
-                )
-                .catch(() => {})
-            : undefined,
-        ]);
-        await cdpChannel.sendCommand(
-          "Page.navigate",
-          { url: `${origin}${WARM_DOCUMENT_PATH}` },
+      ).targetId;
+      sid = (
+        await cdpChannel.sendCommand<{ sessionId: string }>(
+          "Target.attachToTarget",
+          { targetId, flatten: true },
+          null,
+          5_000,
+        )
+      ).sessionId;
+      mark("target");
+      const { html, identity } = buildWarmDocument(assets);
+      warmSessions.set(sid, html);
+      await Promise.all([
+        cdpChannel.sendCommand(
+          "Fetch.enable",
+          {
+            patterns: [{ urlPattern: `${origin}${WARM_DOCUMENT_PATH}*`, requestStage: "Request" }],
+          },
           sid,
           5_000,
-        );
-        mark("navigated");
-        const deadline = t0 + 15_000;
-        const warmAwaitExpr = `(async () => {
+        ),
+        // Uncompressed is cheaper for the server; only when no asset varies on encoding, so the
+        // entry still answers the page's own `Accept-Encoding: br, gzip` request.
+        identity
+          ? cdpChannel
+              .sendCommand("Network.enable", {}, sid, 5_000)
+              .then(() =>
+                cdpChannel.sendCommand(
+                  "Network.setExtraHTTPHeaders",
+                  { headers: { "Accept-Encoding": "identity" } },
+                  sid,
+                  5_000,
+                ),
+              )
+              .catch(() => {})
+          : undefined,
+      ]);
+      await cdpChannel.sendCommand(
+        "Page.navigate",
+        { url: `${origin}${WARM_DOCUMENT_PATH}` },
+        sid,
+        5_000,
+      );
+      mark("navigated");
+      const deadline = t0 + 15_000;
+      const warmAwaitExpr = `(async () => {
           if (!window.__spanaWarmDone && document.readyState === "loading") {
             await new Promise((r) => document.addEventListener("DOMContentLoaded", r, { once: true }));
           }
           return window.__spanaWarmDone ? await window.__spanaWarmDone : null;
         })()`;
-        while (Date.now() < deadline) {
-          const res = await cdpChannel
-            .sendCommand<{ result?: { value?: unknown } }>(
-              "Runtime.evaluate",
-              { expression: warmAwaitExpr, awaitPromise: true, returnByValue: true },
-              sid,
-              Math.max(100, deadline - Date.now()),
-            )
-            .catch(() => null);
-          if (typeof res?.result?.value === "number") {
-            mark("fetched");
-            warmStats.warmed++;
-            warmStats.assets += res.result.value;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 10));
+      while (Date.now() < deadline) {
+        const res = await cdpChannel
+          .sendCommand<{ result?: { value?: unknown } }>(
+            "Runtime.evaluate",
+            { expression: warmAwaitExpr, awaitPromise: true, returnByValue: true },
+            sid,
+            Math.max(100, deadline - Date.now()),
+          )
+          .catch(() => null);
+        if (typeof res?.result?.value === "number") {
+          mark("fetched");
+          warmStats.warmed++;
+          warmStats.assets += res.result.value;
+          break;
         }
-      } catch {
-        // best effort: the flow just starts with a colder cache
-      } finally {
-        if (sid) warmSessions.delete(sid);
-        if (targetId) {
-          await cdpChannel
-            .sendCommand("Target.closeTarget", { targetId }, null, 5_000)
-            .catch(() => {});
-        }
-        warmStats.totalMs += Date.now() - t0;
-        mark("done");
-        if (process.env["SPANA_DEBUG_CACHE_WARM"] === "1") {
-          console.error(`[spana] warm ${assets.length}: ${JSON.stringify(phases)}`);
-        }
+        await new Promise((r) => setTimeout(r, 10));
       }
-    };
-
-    const schedulePrefetch = () => {
-      if (
-        !useContexts ||
-        !effectiveFreshContextPerFlow ||
-        contextIsolation === "hot-cache" ||
-        prefetchedSlotPromise
-      ) {
-        return;
+    } catch {
+      // best effort: the flow just starts with a colder cache
+    } finally {
+      if (sid) warmSessions.delete(sid);
+      if (targetId) {
+        await cdpChannel
+          .sendCommand("Target.closeTarget", { targetId }, null, 5_000)
+          .catch(() => {});
       }
-      prefetchedSlotPromise = createContextSlot(options.storageState).then((slot) => {
-        const warm = warmSlotCache(slot).finally(() => warmsInFlight.delete(warm));
-        warmsInFlight.add(warm);
-        return slot;
-      });
-      prefetchedSlotPromise.catch(() => {
-        prefetchedSlotPromise = undefined;
-      });
-    };
+      warmStats.totalMs += Date.now() - t0;
+      mark("done");
+      if (process.env["SPANA_DEBUG_CACHE_WARM"] === "1") {
+        console.error(`[spana] warm ${assets.length}: ${JSON.stringify(phases)}`);
+      }
+    }
+  };
 
-    // Track Web Worker / Service Worker sessions so worker logs & WASM traps are captured cleanly
-    const workerSessions = new Map<string, string>();
+  const schedulePrefetch = () => {
+    if (
+      !useContexts ||
+      !effectiveFreshContextPerFlow ||
+      contextIsolation === "hot-cache" ||
+      prefetchedSlotPromise
+    ) {
+      return;
+    }
+    prefetchedSlotPromise = createContextSlot(options.storageState).then((slot) => {
+      const warm = warmSlotCache(slot).finally(() => warmsInFlight.delete(warm));
+      warmsInFlight.add(warm);
+      return slot;
+    });
+    prefetchedSlotPromise.catch(() => {
+      prefetchedSlotPromise = undefined;
+    });
+  };
 
-    /**
-     * The flow-scoped emulation the flow changed (permissions, geolocation, viewport/touch,
-     * locale, user agent, media, timezone, network conditions), back to the run's defaults. Used
-     * by every beginFlow path that keeps the page: hot-cache, and the default reused context
-     * (0.30.1: that path reset none of it, so a flow that ended offline left the next one offline).
-     */
-    const pushEmulationResets = (resetOps: Array<Promise<unknown>>) => {
-      if (permissionsMutated) {
-        permissionsMutated = false;
-        grantedPermissions.clear();
+  // Track Web Worker / Service Worker sessions so worker logs & WASM traps are captured cleanly
+  const workerSessions = new Map<string, string>();
+
+  /**
+   * The flow-scoped emulation the flow changed (permissions, geolocation, viewport/touch,
+   * locale, user agent, media, timezone, network conditions), back to the run's defaults. Used
+   * by every beginFlow path that keeps the page: hot-cache, and the default reused context
+   * (0.30.1: that path reset none of it, so a flow that ended offline left the next one offline).
+   */
+  const pushEmulationResets = (resetOps: Array<Promise<unknown>>) => {
+    if (permissionsMutated) {
+      permissionsMutated = false;
+      grantedPermissions.clear();
+      resetOps.push(
+        cdpChannel
+          .sendCommand(
+            "Browser.resetPermissions",
+            { browserContextId: activeSlot?.browserContextId },
+            null,
+          )
+          .catch(() => {}),
+      );
+    }
+    if (geolocationMutated) {
+      geolocationMutated = false;
+      resetOps.push(
+        cdpChannel.sendCommand("Emulation.clearGeolocationOverride", {}).catch(() => {}),
+      );
+    }
+    if (hasDeviceMetricsDirty || hasTouchEmulationDirty) {
+      const needsTouchReset = hasTouchEmulationDirty;
+      hasDeviceMetricsDirty = false;
+      hasTouchEmulationDirty = false;
+      width = initialWidth;
+      height = initialHeight;
+      currentDeviceScaleFactor = initialDeviceScaleFactor;
+      currentMobile = initialMobile;
+      currentHasTouch = initialHasTouch;
+      if (needsTouchReset) {
         resetOps.push(
-          cdpChannel
-            .sendCommand(
-              "Browser.resetPermissions",
-              { browserContextId: activeSlot?.browserContextId },
-              null,
-            )
-            .catch(() => {}),
-        );
-      }
-      if (geolocationMutated) {
-        geolocationMutated = false;
-        resetOps.push(
-          cdpChannel.sendCommand("Emulation.clearGeolocationOverride", {}).catch(() => {}),
-        );
-      }
-      if (hasDeviceMetricsDirty || hasTouchEmulationDirty) {
-        const needsTouchReset = hasTouchEmulationDirty;
-        hasDeviceMetricsDirty = false;
-        hasTouchEmulationDirty = false;
-        width = initialWidth;
-        height = initialHeight;
-        currentDeviceScaleFactor = initialDeviceScaleFactor;
-        currentMobile = initialMobile;
-        currentHasTouch = initialHasTouch;
-        if (needsTouchReset) {
-          resetOps.push(
-            (async () => {
+          (async () => {
+            await cdpChannel
+              .sendCommand("Emulation.clearDeviceMetricsOverride", {})
+              .catch(() => {});
+            await cdpChannel
+              .sendCommand("Emulation.setTouchEmulationEnabled", {
+                enabled: initialHasTouch,
+                ...whenObj(initialHasTouch, { maxTouchPoints: 5 }),
+              })
+              .catch(() => {});
+            if (!initialHasTouch && !initialMobile) {
               await cdpChannel
-                .sendCommand("Emulation.clearDeviceMetricsOverride", {})
-                .catch(() => {});
-              await cdpChannel
-                .sendCommand("Emulation.setTouchEmulationEnabled", {
-                  enabled: initialHasTouch,
-                  ...whenObj(initialHasTouch, { maxTouchPoints: 5 }),
+                .sendCommand("Emulation.setEmitTouchEventsForMouse", {
+                  enabled: false,
+                  configuration: "desktop",
                 })
                 .catch(() => {});
-              if (!initialHasTouch && !initialMobile) {
-                await cdpChannel
-                  .sendCommand("Emulation.setEmitTouchEventsForMouse", {
-                    enabled: false,
-                    configuration: "desktop",
-                  })
-                  .catch(() => {});
-              }
-              await cdpChannel
-                .sendCommand("Emulation.setDeviceMetricsOverride", {
-                  width: initialWidth,
-                  height: initialHeight,
-                  deviceScaleFactor: initialDeviceScaleFactor,
-                  mobile: initialMobile,
-                })
-                .catch(() => {});
-            })(),
-          );
-        } else {
-          resetOps.push(
-            cdpChannel
+            }
+            await cdpChannel
               .sendCommand("Emulation.setDeviceMetricsOverride", {
                 width: initialWidth,
                 height: initialHeight,
                 deviceScaleFactor: initialDeviceScaleFactor,
                 mobile: initialMobile,
               })
-              .catch(() => {}),
-          );
-        }
-      }
-      if (hasLocaleDirty) {
-        hasLocaleDirty = false;
-        activeLocale = options.emulation?.locale;
-        const defaultLocale = options.emulation?.locale ?? "";
-        resetOps.push(
-          cdpChannel
-            .sendCommand("Emulation.setLocaleOverride", { locale: defaultLocale })
-            .catch(() => {}),
+              .catch(() => {});
+          })(),
         );
-      }
-      if (hasUserAgentDirty) {
-        hasUserAgentDirty = false;
-        activeUserAgent = options.emulation?.userAgent;
-        const defaultLocale = options.emulation?.locale ?? "";
+      } else {
         resetOps.push(
           cdpChannel
-            .sendCommand("Emulation.setUserAgentOverride", {
-              userAgent:
-                options.emulation?.userAgent ||
-                defaultCleanUserAgent ||
-                cachedUserAgent ||
-                "Mozilla/5.0",
-              acceptLanguage: buildAcceptLanguage(defaultLocale) ?? "",
+            .sendCommand("Emulation.setDeviceMetricsOverride", {
+              width: initialWidth,
+              height: initialHeight,
+              deviceScaleFactor: initialDeviceScaleFactor,
+              mobile: initialMobile,
             })
             .catch(() => {}),
         );
       }
-      if (hasEmulatedMediaDirty) {
-        hasEmulatedMediaDirty = false;
-        resetOps.push(
-          cdpChannel
-            .sendCommand("Emulation.setEmulatedMedia", {
-              media: "",
-              features: [
-                {
-                  name: "prefers-color-scheme",
-                  value:
-                    options.emulation?.colorScheme &&
-                    options.emulation.colorScheme !== "no-preference"
-                      ? options.emulation.colorScheme
-                      : "",
-                },
-                {
-                  name: "prefers-reduced-motion",
-                  value:
-                    options.emulation?.reducedMotion &&
-                    options.emulation.reducedMotion !== "no-preference"
-                      ? options.emulation.reducedMotion
-                      : "",
-                },
-              ],
-            })
-            .catch(() => {}),
-        );
-      }
-      if (hasTimezoneDirty) {
-        hasTimezoneDirty = false;
-        resetOps.push(
-          cdpChannel
-            .sendCommand("Emulation.setTimezoneOverride", {
-              timezoneId: options.emulation?.timezoneId ?? "",
-            })
-            .catch(() => {}),
-        );
-      }
-      if (hasNetworkConditionsDirty) {
-        hasNetworkConditionsDirty = false;
-        // The page and any worker still attached (a service worker outlives its page).
-        for (const sid of [undefined, ...workerSessions.keys()]) {
-          resetOps.push(
-            cdpChannel
-              .sendCommand(
-                "Network.emulateNetworkConditions",
-                {
-                  offline: false,
-                  latency: 0,
-                  downloadThroughput: -1,
-                  uploadThroughput: -1,
-                },
-                sid,
-              )
-              .catch(() => {}),
-          );
-        }
-      }
-    };
-
-    const wasmTraps: WasmTrap[] = [];
-    const handlingPopupTargets = new Set<string>();
-
-    const setupPopupSession = async (
-      targetId: string,
-      childSid: string,
-      waitingForDebugger: boolean,
-    ) => {
-      if (!activeSlot) {
-        if (waitingForDebugger) {
-          await cdpChannel
-            .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
-            .catch(() => {});
-        }
-        return;
-      }
-      const newTabId = `tab-${nextTabSeq++}`;
-      if (!activeSlot.tabs.some((t) => t.targetId === targetId)) {
-        activeSlot.tabs.push({ tabId: newTabId, targetId, sessionId: childSid });
-      }
-      const popupUa = activeUserAgent || options.emulation?.userAgent || defaultCleanUserAgent;
-      const popupAcceptLang = buildAcceptLanguage(activeLocale || options.emulation?.locale);
-      const setupCalls: Array<Promise<unknown>> = [
-        // Enable Network FIRST unconditionally so fast popup fetch/XHR bodies are buffered before requestWillBeSent
+    }
+    if (hasLocaleDirty) {
+      hasLocaleDirty = false;
+      activeLocale = options.emulation?.locale;
+      const defaultLocale = options.emulation?.locale ?? "";
+      resetOps.push(
         cdpChannel
-          .sendCommand("Network.enable", {}, childSid)
-          .catch(() => {})
-          .finally(() => markPopupNetworkReady(targetId)),
-        cdpChannel.sendCommand("Page.enable", {}, childSid).catch(() => {}),
-        cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
-        cdpChannel
-          .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, childSid)
+          .sendCommand("Emulation.setLocaleOverride", { locale: defaultLocale })
           .catch(() => {}),
-        ...whenItemsLazy(popupUa, () => [
-          cdpChannel
-            .sendCommand(
-              "Emulation.setUserAgentOverride",
+      );
+    }
+    if (hasUserAgentDirty) {
+      hasUserAgentDirty = false;
+      activeUserAgent = options.emulation?.userAgent;
+      const defaultLocale = options.emulation?.locale ?? "";
+      resetOps.push(
+        cdpChannel
+          .sendCommand("Emulation.setUserAgentOverride", {
+            userAgent:
+              options.emulation?.userAgent ||
+              defaultCleanUserAgent ||
+              cachedUserAgent ||
+              "Mozilla/5.0",
+            acceptLanguage: buildAcceptLanguage(defaultLocale) ?? "",
+          })
+          .catch(() => {}),
+      );
+    }
+    if (hasEmulatedMediaDirty) {
+      hasEmulatedMediaDirty = false;
+      resetOps.push(
+        cdpChannel
+          .sendCommand("Emulation.setEmulatedMedia", {
+            media: "",
+            features: [
               {
-                userAgent: popupUa,
-                ...ifTruthy(popupAcceptLang, (v) => ({ acceptLanguage: v })),
+                name: "prefers-color-scheme",
+                value:
+                  options.emulation?.colorScheme &&
+                  options.emulation.colorScheme !== "no-preference"
+                    ? options.emulation.colorScheme
+                    : "",
               },
-              childSid,
-            )
-            .catch(() => {}),
-        ]),
-      ];
-      if (currentNetworkConditions) {
-        setupCalls.push(applyNetworkConditionsToSession(childSid, currentNetworkConditions));
-      }
-      if (routeRules.length > 0 || activeHttpCredentials) {
-        fetchEnabledSessions.add(childSid);
-        setupCalls.push(
-          cdpChannel
-            .sendCommand("Fetch.enable", buildFetchEnableParams(), childSid)
-            .catch(() => {}),
-        );
-      }
-      if (useInjectedRuntime) {
-        setupCalls.push(
-          cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: SPANA_INJECTED_RUNTIME_SCRIPT },
-              childSid,
-            )
-            .catch(() => {}),
-        );
-      }
-      if (readyInitScript) {
-        setupCalls.push(
-          cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: readyInitScript },
-              childSid,
-            )
-            .catch(() => {}),
-        );
-      }
-      for (const scriptSource of flowInitScripts) {
-        setupCalls.push(
+              {
+                name: "prefers-reduced-motion",
+                value:
+                  options.emulation?.reducedMotion &&
+                  options.emulation.reducedMotion !== "no-preference"
+                    ? options.emulation.reducedMotion
+                    : "",
+              },
+            ],
+          })
+          .catch(() => {}),
+      );
+    }
+    if (hasTimezoneDirty) {
+      hasTimezoneDirty = false;
+      resetOps.push(
+        cdpChannel
+          .sendCommand("Emulation.setTimezoneOverride", {
+            timezoneId: options.emulation?.timezoneId ?? "",
+          })
+          .catch(() => {}),
+      );
+    }
+    if (hasNetworkConditionsDirty) {
+      hasNetworkConditionsDirty = false;
+      // The page and any worker still attached (a service worker outlives its page).
+      for (const sid of [undefined, ...workerSessions.keys()]) {
+        resetOps.push(
           cdpChannel
             .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: scriptSource },
-              childSid,
+              "Network.emulateNetworkConditions",
+              {
+                offline: false,
+                latency: 0,
+                downloadThroughput: -1,
+                uploadThroughput: -1,
+              },
+              sid,
             )
-            .then((res) => recordScriptId(flowInitScriptIds, childSid, res))
             .catch(() => {}),
         );
       }
-      if (clockInitScript) {
-        setupCalls.push(
-          cdpChannel
-            .sendCommand(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: clockInitScript },
-              childSid,
-            )
-            .then((res) => recordScriptId(clockInitScriptIds, childSid, res))
-            .catch(() => {}),
-        );
-      }
-      for (const fnName of flowExposedFunctions.keys()) {
-        setupCalls.push(installExposeFunctionOnSession(childSid, fnName).catch(() => {}));
-      }
-      await Promise.all(setupCalls);
+    }
+  };
+
+  const wasmTraps: WasmTrap[] = [];
+  const handlingPopupTargets = new Set<string>();
+
+  const setupPopupSession = async (
+    targetId: string,
+    childSid: string,
+    waitingForDebugger: boolean,
+  ) => {
+    if (!activeSlot) {
       if (waitingForDebugger) {
         await cdpChannel
           .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
           .catch(() => {});
       }
-      if (popupWaiters.length > 0) {
-        const waiter = popupWaiters.shift();
-        if (waiter) waiter.resolve(newTabId);
-      }
-    };
+      return;
+    }
+    const newTabId = `tab-${nextTabSeq++}`;
+    if (!activeSlot.tabs.some((t) => t.targetId === targetId)) {
+      activeSlot.tabs.push({ tabId: newTabId, targetId, sessionId: childSid });
+    }
+    const popupUa = activeUserAgent || options.emulation?.userAgent || defaultCleanUserAgent;
+    const popupAcceptLang = buildAcceptLanguage(activeLocale || options.emulation?.locale);
+    const setupCalls: Array<Promise<unknown>> = [
+      // Enable Network FIRST unconditionally so fast popup fetch/XHR bodies are buffered before requestWillBeSent
+      cdpChannel
+        .sendCommand("Network.enable", {}, childSid)
+        .catch(() => {})
+        .finally(() => markPopupNetworkReady(targetId)),
+      cdpChannel.sendCommand("Page.enable", {}, childSid).catch(() => {}),
+      cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
+      cdpChannel
+        .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, childSid)
+        .catch(() => {}),
+      ...whenItemsLazy(popupUa, () => [
+        cdpChannel
+          .sendCommand(
+            "Emulation.setUserAgentOverride",
+            {
+              userAgent: popupUa,
+              ...ifTruthy(popupAcceptLang, (v) => ({ acceptLanguage: v })),
+            },
+            childSid,
+          )
+          .catch(() => {}),
+      ]),
+    ];
+    if (currentNetworkConditions) {
+      setupCalls.push(applyNetworkConditionsToSession(childSid, currentNetworkConditions));
+    }
+    if (routeRules.length > 0 || activeHttpCredentials) {
+      fetchEnabledSessions.add(childSid);
+      setupCalls.push(
+        cdpChannel.sendCommand("Fetch.enable", buildFetchEnableParams(), childSid).catch(() => {}),
+      );
+    }
+    if (useInjectedRuntime) {
+      setupCalls.push(
+        cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+            childSid,
+          )
+          .catch(() => {}),
+      );
+    }
+    if (readyInitScript) {
+      setupCalls.push(
+        cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: readyInitScript },
+            childSid,
+          )
+          .catch(() => {}),
+      );
+    }
+    for (const scriptSource of flowInitScripts) {
+      setupCalls.push(
+        cdpChannel
+          .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: scriptSource }, childSid)
+          .then((res) => recordScriptId(flowInitScriptIds, childSid, res))
+          .catch(() => {}),
+      );
+    }
+    if (clockInitScript) {
+      setupCalls.push(
+        cdpChannel
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: clockInitScript },
+            childSid,
+          )
+          .then((res) => recordScriptId(clockInitScriptIds, childSid, res))
+          .catch(() => {}),
+      );
+    }
+    for (const fnName of flowExposedFunctions.keys()) {
+      setupCalls.push(installExposeFunctionOnSession(childSid, fnName).catch(() => {}));
+    }
+    await Promise.all(setupCalls);
+    if (waitingForDebugger) {
+      await cdpChannel.sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid).catch(() => {});
+    }
+    if (popupWaiters.length > 0) {
+      const waiter = popupWaiters.shift();
+      if (waiter) waiter.resolve(newTabId);
+    }
+  };
 
-    // A popup reached through the targetCreated fallback below gets its Network.enable on the
-    // fallback's own (unpaused) session. The browser-level auto-attach pauses the same popup at
-    // birth; it is resumed only once that Network.enable is in, so the popup's first requests are
-    // tracked and their bodies buffered (#11e: "No resource with given identifier found").
-    const popupNetworkReady = new Map<string, { promise: Promise<void>; resolve: () => void }>();
-    const markPopupNetworkReady = (targetId: string) => {
-      popupNetworkReady.get(targetId)?.resolve();
-    };
+  // A popup reached through the targetCreated fallback below gets its Network.enable on the
+  // fallback's own (unpaused) session. The browser-level auto-attach pauses the same popup at
+  // birth; it is resumed only once that Network.enable is in, so the popup's first requests are
+  // tracked and their bodies buffered (#11e: "No resource with given identifier found").
+  const popupNetworkReady = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+  const markPopupNetworkReady = (targetId: string) => {
+    popupNetworkReady.get(targetId)?.resolve();
+  };
 
-    // Fallback popup discovery if Target.setAutoAttach did not pause/attach the popup first
-    cdpChannel.onEvent("Target.targetCreated", (params) => {
-      const targetInfo = params.targetInfo;
-      if (
-        targetInfo?.type !== "page" ||
-        !targetInfo.targetId ||
-        !targetInfo.openerId ||
-        !activeSlot ||
-        targetInfo.browserContextId !== activeSlot.browserContextId
-      ) {
-        return;
-      }
-      const targetId = targetInfo.targetId;
-      if (
-        handlingPopupTargets.has(targetId) ||
-        activeSlot.tabs.some((t) => t.targetId === targetId)
-      ) {
-        return;
-      }
-      handlingPopupTargets.add(targetId);
-      let resolveReady = () => {};
-      const ready = new Promise<void>((r) => {
-        resolveReady = r;
-      });
-      popupNetworkReady.set(targetId, { promise: ready, resolve: resolveReady });
-      // Never hold a paused popup for long, whatever happens to the fallback attach.
-      const readyTimer = setTimeout(() => resolveReady(), 2_000);
-      (readyTimer as { unref?: () => void }).unref?.();
-      void (async () => {
-        try {
-          const attachRes = await cdpChannel.sendCommand<{ sessionId?: string }>(
-            "Target.attachToTarget",
-            { targetId, flatten: true },
-            null,
-          );
-          const childSid = attachRes.sessionId;
-          if (!childSid) return;
-          await setupPopupSession(targetId, childSid, false);
-        } catch {
-          // ignore popup attach errors if popup closed immediately
-        } finally {
-          resolveReady();
-          clearTimeout(readyTimer);
-          popupNetworkReady.delete(targetId);
-        }
-      })();
+  // Fallback popup discovery if Target.setAutoAttach did not pause/attach the popup first
+  cdpChannel.onEvent("Target.targetCreated", (params) => {
+    const targetInfo = params.targetInfo;
+    if (
+      targetInfo?.type !== "page" ||
+      !targetInfo.targetId ||
+      !targetInfo.openerId ||
+      !activeSlot ||
+      targetInfo.browserContextId !== activeSlot.browserContextId
+    ) {
+      return;
+    }
+    const targetId = targetInfo.targetId;
+    if (
+      handlingPopupTargets.has(targetId) ||
+      activeSlot.tabs.some((t) => t.targetId === targetId)
+    ) {
+      return;
+    }
+    handlingPopupTargets.add(targetId);
+    let resolveReady = () => {};
+    const ready = new Promise<void>((r) => {
+      resolveReady = r;
     });
-
-    // Auto-track popup pages (paused at birth so Network.enable & init scripts never race),
-    // cross-origin iframe (OOPIF) child targets, and Web Workers.
-    // IMPORTANT: Never call Target.detachFromTarget on foreign contexts' pages — detaching
-    // triggers Chromium's WebAuthnHandler::Disable() and wipes the foreign context's passkey (2.14, 1.26).
-    cdpChannel.onEvent("Target.attachedToTarget", (params, parentSessionId) => {
-      const targetInfo = params.targetInfo;
-      const childSid = params.sessionId;
-      const waiting = Boolean(params.waitingForDebugger);
-      if (targetInfo?.type === "page" && typeof childSid === "string") {
-        const targetId = typeof targetInfo.targetId === "string" ? targetInfo.targetId : "";
-        const isOurPopup = Boolean(
-          targetId &&
-          targetInfo.openerId &&
-          activeSlot &&
-          targetInfo.browserContextId === activeSlot.browserContextId,
+    popupNetworkReady.set(targetId, { promise: ready, resolve: resolveReady });
+    // Never hold a paused popup for long, whatever happens to the fallback attach.
+    const readyTimer = setTimeout(() => resolveReady(), 2_000);
+    (readyTimer as { unref?: () => void }).unref?.();
+    void (async () => {
+      try {
+        const attachRes = await cdpChannel.sendCommand<{ sessionId?: string }>(
+          "Target.attachToTarget",
+          { targetId, flatten: true },
+          null,
         );
-        if (isOurPopup && !handlingPopupTargets.has(targetId)) {
-          handlingPopupTargets.add(targetId);
-          void setupPopupSession(targetId, childSid, waiting).catch(ignoreBestEffortFailure);
-          return;
-        }
-        const networkReady = popupNetworkReady.get(targetId);
-        if (waiting && networkReady) {
-          void networkReady.promise.then(() =>
-            cdpChannel
-              .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
-              .catch(ignoreBestEffortFailure),
-          );
-          return;
-        }
-        if (waiting) {
-          void cdpChannel
+        const childSid = attachRes.sessionId;
+        if (!childSid) return;
+        await setupPopupSession(targetId, childSid, false);
+      } catch {
+        // ignore popup attach errors if popup closed immediately
+      } finally {
+        resolveReady();
+        clearTimeout(readyTimer);
+        popupNetworkReady.delete(targetId);
+      }
+    })();
+  });
+
+  // Auto-track popup pages (paused at birth so Network.enable & init scripts never race),
+  // cross-origin iframe (OOPIF) child targets, and Web Workers.
+  // IMPORTANT: Never call Target.detachFromTarget on foreign contexts' pages — detaching
+  // triggers Chromium's WebAuthnHandler::Disable() and wipes the foreign context's passkey (2.14, 1.26).
+  cdpChannel.onEvent("Target.attachedToTarget", (params, parentSessionId) => {
+    const targetInfo = params.targetInfo;
+    const childSid = params.sessionId;
+    const waiting = Boolean(params.waitingForDebugger);
+    if (targetInfo?.type === "page" && typeof childSid === "string") {
+      const targetId = typeof targetInfo.targetId === "string" ? targetInfo.targetId : "";
+      const isOurPopup = Boolean(
+        targetId &&
+        targetInfo.openerId &&
+        activeSlot &&
+        targetInfo.browserContextId === activeSlot.browserContextId,
+      );
+      if (isOurPopup && !handlingPopupTargets.has(targetId)) {
+        handlingPopupTargets.add(targetId);
+        void setupPopupSession(targetId, childSid, waiting).catch(ignoreBestEffortFailure);
+        return;
+      }
+      const networkReady = popupNetworkReady.get(targetId);
+      if (waiting && networkReady) {
+        void networkReady.promise.then(() =>
+          cdpChannel
             .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
-            .catch(ignoreBestEffortFailure);
-        }
+            .catch(ignoreBestEffortFailure),
+        );
         return;
       }
-      if (
-        (targetInfo?.type === "worker" || targetInfo?.type === "service_worker") &&
-        typeof childSid === "string"
-      ) {
-        workerSessions.set(childSid, typeof targetInfo.url === "string" ? targetInfo.url : "");
-        void (async () => {
-          // A worker of an offline / throttled page is offline / throttled too, like Playwright's
-          // context.setOffline (0.30.1): its own fetches do not go through the page's emulation.
-          const conditions = currentNetworkConditions;
-          await Promise.all([
-            cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
-            conditions ? applyNetworkConditionsToSession(childSid, conditions) : undefined,
-          ]);
-          await cdpChannel.evaluateOnSession(childSid, SPANA_WASM_HOOK_SCRIPT).catch(() => {});
-          if (waiting) {
-            await cdpChannel
-              .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
-              .catch(() => {});
-          }
-        })();
-        return;
-      }
-      if (targetInfo?.type === "iframe" && typeof childSid === "string") {
-        const frameTargetId =
-          typeof targetInfo.targetId === "string" ? targetInfo.targetId : undefined;
-        cdpChannel.addChildSession(childSid, {
-          targetId: frameTargetId,
-          url: typeof targetInfo.url === "string" ? targetInfo.url : undefined,
-        });
-        if (typeof targetInfo.url === "string") {
-          try {
-            const parsed = new URL(targetInfo.url);
-            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-              observedOrigins.add(parsed.origin);
-            }
-          } catch {
-            // ignore
-          }
-        }
-        void (async () => {
-          const initTasks: Promise<unknown>[] = [
-            cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
-          ];
-          if (frameTargetId) {
-            initTasks.push(
-              cdpChannel
-                .sendCommand<{ storageKey?: string }>(
-                  "Storage.getStorageKeyForFrame",
-                  { frameId: frameTargetId },
-                  childSid,
-                )
-                .then((res) => {
-                  const sk = res.storageKey;
-                  if (sk) observedStorageKeys.add(sk);
-                })
-                .catch(() => {}),
-            );
-          }
-          if (useInjectedRuntime) {
-            initTasks.push(
-              cdpChannel
-                .sendCommand(
-                  "Page.addScriptToEvaluateOnNewDocument",
-                  { source: SPANA_INJECTED_RUNTIME_SCRIPT },
-                  childSid,
-                )
-                .catch(() => {}),
-            );
-          }
-          await Promise.all(initTasks);
-          const postTasks: Promise<unknown>[] = [cdpChannel.reapplyDeviceMetrics(parentSessionId)];
-          if (waiting) {
-            postTasks.unshift(
-              cdpChannel
-                .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
-                .catch(() => {}),
-            );
-          }
-          await Promise.all(postTasks);
-        })();
-      } else if (waiting && typeof childSid === "string") {
+      if (waiting) {
         void cdpChannel
           .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
           .catch(ignoreBestEffortFailure);
       }
-    });
-
-    cdpChannel.onEvent("Target.targetInfoChanged", (params) => {
-      const targetInfo = params.targetInfo;
-      if (!targetInfo?.targetId || typeof targetInfo.url !== "string") return;
-      cdpChannel.updateChildSessionByTargetId(targetInfo.targetId, {
-        url: targetInfo.url,
+      return;
+    }
+    if (
+      (targetInfo?.type === "worker" || targetInfo?.type === "service_worker") &&
+      typeof childSid === "string"
+    ) {
+      workerSessions.set(childSid, typeof targetInfo.url === "string" ? targetInfo.url : "");
+      void (async () => {
+        // A worker of an offline / throttled page is offline / throttled too, like Playwright's
+        // context.setOffline (0.30.1): its own fetches do not go through the page's emulation.
+        const conditions = currentNetworkConditions;
+        await Promise.all([
+          cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
+          conditions ? applyNetworkConditionsToSession(childSid, conditions) : undefined,
+        ]);
+        await cdpChannel.evaluateOnSession(childSid, SPANA_WASM_HOOK_SCRIPT).catch(() => {});
+        if (waiting) {
+          await cdpChannel
+            .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
+            .catch(() => {});
+        }
+      })();
+      return;
+    }
+    if (targetInfo?.type === "iframe" && typeof childSid === "string") {
+      const frameTargetId =
+        typeof targetInfo.targetId === "string" ? targetInfo.targetId : undefined;
+      cdpChannel.addChildSession(childSid, {
+        targetId: frameTargetId,
+        url: typeof targetInfo.url === "string" ? targetInfo.url : undefined,
       });
-      try {
-        const parsed = new URL(targetInfo.url);
-        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-          observedOrigins.add(parsed.origin);
-        }
-      } catch {
-        // ignore non-http(s) URLs
-      }
-    });
-
-    cdpChannel.onEvent("Target.detachedFromTarget", (params) => {
-      if (typeof params.sessionId === "string") {
-        workerSessions.delete(params.sessionId);
-        cdpChannel.removeChildSession(params.sessionId);
-        fetchEnabledSessions.delete(params.sessionId);
-        if (activeSlot) {
-          const wasActive = activeSlot.sessionId === params.sessionId;
-          activeSlot.tabs = activeSlot.tabs.filter((t) => t.sessionId !== params.sessionId);
-          if (wasActive && activeSlot.tabs.length > 0) {
-            const fallback = activeSlot.tabs[0];
-            if (!fallback) return;
-            activateSlotTab(activeSlot, fallback);
-          } else if (wasActive) {
-            slotNeedsHealthCheck = true;
+      if (typeof targetInfo.url === "string") {
+        try {
+          const parsed = new URL(targetInfo.url);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            observedOrigins.add(parsed.origin);
           }
+        } catch {
+          // ignore
         }
       }
-    });
-    cdpChannel.onEvent("Target.targetDestroyed", (params) => {
-      if (
-        activeSlot &&
-        typeof params.targetId === "string" &&
-        params.targetId === activeSlot.targetId
-      ) {
-        slotNeedsHealthCheck = true;
-      }
-    });
-    cdpChannel.onEvent("Target.targetCrashed", (params) => {
-      if (
-        activeSlot &&
-        typeof params.targetId === "string" &&
-        params.targetId === activeSlot.targetId
-      ) {
-        slotNeedsHealthCheck = true;
-      }
-    });
-
-    // Handle JS dialogs (alert/confirm/prompt/beforeunload) via registered custom handler,
-    // falling back to safe auto-handling so dialogs never freeze subsequent CDP commands.
-    const toDialogType = (value: unknown): BrowserDialogInfo["type"] => {
-      switch (value) {
-        case "confirm":
-        case "prompt":
-        case "beforeunload":
-        case "alert":
-          return value;
-        default:
-          return "alert";
-      }
-    };
-    cdpChannel.onEvent("Page.javascriptDialogOpening", (params, sid) => {
-      const targetSid = sid ?? null;
-      const dialogType = toDialogType(params.type);
-      const message = params.message ?? "";
-      const defaultValue = params.defaultPrompt ?? "";
-      const activeHandler = dialogHandler;
-      if (!activeHandler) {
-        const accept = dialogType === "beforeunload";
-        void cdpChannel
-          .sendCommand("Page.handleJavaScriptDialog", { accept }, targetSid)
-          .catch(ignoreBestEffortFailure);
-        return;
-      }
-
-      let handled = false;
-      const info: BrowserDialogInfo = {
-        type: dialogType,
-        message,
-        defaultValue,
-        accept: async (promptText?: string) => {
-          if (handled) return;
-          handled = true;
-          await cdpChannel.sendCommand(
-            "Page.handleJavaScriptDialog",
-            {
-              accept: true,
-              ...ifDefined(promptText, (v) => ({ promptText: v })),
-            },
-            targetSid,
-          );
-        },
-        dismiss: async () => {
-          if (handled) return;
-          handled = true;
-          await cdpChannel.sendCommand("Page.handleJavaScriptDialog", { accept: false }, targetSid);
-        },
-      };
-
-      void Promise.resolve(activeHandler(info))
-        .catch((err) => {
-          console.warn("[cdp-browser] dialog handler failed:", err);
-        })
-        .finally(() => {
-          if (!handled) {
-            handled = true;
-            void cdpChannel
-              .sendCommand(
-                "Page.handleJavaScriptDialog",
-                { accept: dialogType === "beforeunload" },
-                targetSid,
+      void (async () => {
+        const initTasks: Promise<unknown>[] = [
+          cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
+        ];
+        if (frameTargetId) {
+          initTasks.push(
+            cdpChannel
+              .sendCommand<{ storageKey?: string }>(
+                "Storage.getStorageKeyForFrame",
+                { frameId: frameTargetId },
+                childSid,
               )
-              .catch(ignoreBestEffortFailure);
-          }
-        });
-    });
+              .then((res) => {
+                const sk = res.storageKey;
+                if (sk) observedStorageKeys.add(sk);
+              })
+              .catch(() => {}),
+          );
+        }
+        if (useInjectedRuntime) {
+          initTasks.push(
+            cdpChannel
+              .sendCommand(
+                "Page.addScriptToEvaluateOnNewDocument",
+                { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+                childSid,
+              )
+              .catch(() => {}),
+          );
+        }
+        await Promise.all(initTasks);
+        const postTasks: Promise<unknown>[] = [cdpChannel.reapplyDeviceMetrics(parentSessionId)];
+        if (waiting) {
+          postTasks.unshift(
+            cdpChannel.sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid).catch(() => {}),
+          );
+        }
+        await Promise.all(postTasks);
+      })();
+    } else if (waiting && typeof childSid === "string") {
+      void cdpChannel
+        .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
+        .catch(ignoreBestEffortFailure);
+    }
+  });
 
-    cdpChannel.setFrameOffsetResolver(async (child) => {
-      if (!child.targetId) return { x: 0, y: 0, scaleX: 1, scaleY: 1 };
-      try {
-        await cdpChannel.sendCommand("DOM.enable");
-        const owner = await cdpChannel.sendCommand<{ backendNodeId?: number; nodeId?: number }>(
-          "DOM.getFrameOwner",
+  cdpChannel.onEvent("Target.targetInfoChanged", (params) => {
+    const targetInfo = params.targetInfo;
+    if (!targetInfo?.targetId || typeof targetInfo.url !== "string") return;
+    cdpChannel.updateChildSessionByTargetId(targetInfo.targetId, {
+      url: targetInfo.url,
+    });
+    try {
+      const parsed = new URL(targetInfo.url);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        observedOrigins.add(parsed.origin);
+      }
+    } catch {
+      // ignore non-http(s) URLs
+    }
+  });
+
+  cdpChannel.onEvent("Target.detachedFromTarget", (params) => {
+    if (typeof params.sessionId === "string") {
+      workerSessions.delete(params.sessionId);
+      cdpChannel.removeChildSession(params.sessionId);
+      fetchEnabledSessions.delete(params.sessionId);
+      if (activeSlot) {
+        const wasActive = activeSlot.sessionId === params.sessionId;
+        activeSlot.tabs = activeSlot.tabs.filter((t) => t.sessionId !== params.sessionId);
+        if (wasActive && activeSlot.tabs.length > 0) {
+          const fallback = activeSlot.tabs[0];
+          if (!fallback) return;
+          activateSlotTab(activeSlot, fallback);
+        } else if (wasActive) {
+          slotNeedsHealthCheck = true;
+        }
+      }
+    }
+  });
+  cdpChannel.onEvent("Target.targetDestroyed", (params) => {
+    if (
+      activeSlot &&
+      typeof params.targetId === "string" &&
+      params.targetId === activeSlot.targetId
+    ) {
+      slotNeedsHealthCheck = true;
+    }
+  });
+  cdpChannel.onEvent("Target.targetCrashed", (params) => {
+    if (
+      activeSlot &&
+      typeof params.targetId === "string" &&
+      params.targetId === activeSlot.targetId
+    ) {
+      slotNeedsHealthCheck = true;
+    }
+  });
+
+  // Handle JS dialogs (alert/confirm/prompt/beforeunload) via registered custom handler,
+  // falling back to safe auto-handling so dialogs never freeze subsequent CDP commands.
+  const toDialogType = (value: unknown): BrowserDialogInfo["type"] => {
+    switch (value) {
+      case "confirm":
+      case "prompt":
+      case "beforeunload":
+      case "alert":
+        return value;
+      default:
+        return "alert";
+    }
+  };
+  cdpChannel.onEvent("Page.javascriptDialogOpening", (params, sid) => {
+    const targetSid = sid ?? null;
+    const dialogType = toDialogType(params.type);
+    const message = params.message ?? "";
+    const defaultValue = params.defaultPrompt ?? "";
+    const activeHandler = dialogHandler;
+    if (!activeHandler) {
+      const accept = dialogType === "beforeunload";
+      void cdpChannel
+        .sendCommand("Page.handleJavaScriptDialog", { accept }, targetSid)
+        .catch(ignoreBestEffortFailure);
+      return;
+    }
+
+    let handled = false;
+    const info: BrowserDialogInfo = {
+      type: dialogType,
+      message,
+      defaultValue,
+      accept: async (promptText?: string) => {
+        if (handled) return;
+        handled = true;
+        await cdpChannel.sendCommand(
+          "Page.handleJavaScriptDialog",
           {
-            frameId: child.targetId,
+            accept: true,
+            ...ifDefined(promptText, (v) => ({ promptText: v })),
           },
+          targetSid,
         );
-        const boxParams = owner.backendNodeId
-          ? { backendNodeId: owner.backendNodeId }
-          : { nodeId: owner.nodeId };
-        // Prefer Runtime.callFunctionOn so CSS transform: scale(...) + border offsets are computed accurately
-        const resolved = await cdpChannel
-          .sendCommand<{ object?: { objectId?: string } }>("DOM.resolveNode", boxParams)
-          .catch(() => null);
-        if (resolved?.object?.objectId) {
-          const objectId = resolved.object.objectId;
-          try {
-            const callRes = await cdpChannel.sendCommand<{
-              result?: { value?: { x: number; y: number; scaleX: number; scaleY: number } };
-            }>("Runtime.callFunctionOn", {
-              objectId,
-              functionDeclaration: `function() {
+      },
+      dismiss: async () => {
+        if (handled) return;
+        handled = true;
+        await cdpChannel.sendCommand("Page.handleJavaScriptDialog", { accept: false }, targetSid);
+      },
+    };
+
+    void Promise.resolve(activeHandler(info))
+      .catch((err) => {
+        console.warn("[cdp-browser] dialog handler failed:", err);
+      })
+      .finally(() => {
+        if (!handled) {
+          handled = true;
+          void cdpChannel
+            .sendCommand(
+              "Page.handleJavaScriptDialog",
+              { accept: dialogType === "beforeunload" },
+              targetSid,
+            )
+            .catch(ignoreBestEffortFailure);
+        }
+      });
+  });
+
+  cdpChannel.setFrameOffsetResolver(async (child) => {
+    if (!child.targetId) return { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+    try {
+      await cdpChannel.sendCommand("DOM.enable");
+      const owner = await cdpChannel.sendCommand<{ backendNodeId?: number; nodeId?: number }>(
+        "DOM.getFrameOwner",
+        {
+          frameId: child.targetId,
+        },
+      );
+      const boxParams = owner.backendNodeId
+        ? { backendNodeId: owner.backendNodeId }
+        : { nodeId: owner.nodeId };
+      // Prefer Runtime.callFunctionOn so CSS transform: scale(...) + border offsets are computed accurately
+      const resolved = await cdpChannel
+        .sendCommand<{ object?: { objectId?: string } }>("DOM.resolveNode", boxParams)
+        .catch(() => null);
+      if (resolved?.object?.objectId) {
+        const objectId = resolved.object.objectId;
+        try {
+          const callRes = await cdpChannel.sendCommand<{
+            result?: { value?: { x: number; y: number; scaleX: number; scaleY: number } };
+          }>("Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: `function() {
                 var r = this.getBoundingClientRect();
                 var win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
                 var cs = win && win.getComputedStyle ? win.getComputedStyle(this) : null;
@@ -2790,1367 +2771,1364 @@ export function makeLightweightCdpDriver(
                 if (!isFinite(sy) || sy <= 0) sy = 1;
                 return { x: r.left + bLeft * sx, y: r.top + bTop * sy, scaleX: sx, scaleY: sy };
               }`,
-              returnByValue: true,
-            });
-            if (callRes.result?.value) {
-              return callRes.result.value;
-            }
-          } finally {
-            void cdpChannel
-              .sendCommand("Runtime.releaseObject", { objectId })
-              .catch(ignoreBestEffortFailure);
+            returnByValue: true,
+          });
+          if (callRes.result?.value) {
+            return callRes.result.value;
           }
+        } finally {
+          void cdpChannel
+            .sendCommand("Runtime.releaseObject", { objectId })
+            .catch(ignoreBestEffortFailure);
         }
-        const box = await cdpChannel.sendCommand<{
-          model?: { content?: number[]; border?: number[] };
-        }>("DOM.getBoxModel", boxParams);
-        const quad = box.model?.content ?? box.model?.border;
-        if (Array.isArray(quad) && quad.length >= 2) {
-          return { x: quad[0] ?? 0, y: quad[1] ?? 0, scaleX: 1, scaleY: 1 };
-        }
-      } catch {
-        // Cross-origin frame owner unavailable — default to (0, 0)
       }
-      return { x: 0, y: 0, scaleX: 1, scaleY: 1 };
-    });
+      const box = await cdpChannel.sendCommand<{
+        model?: { content?: number[]; border?: number[] };
+      }>("DOM.getBoxModel", boxParams);
+      const quad = box.model?.content ?? box.model?.border;
+      if (Array.isArray(quad) && quad.length >= 2) {
+        return { x: quad[0] ?? 0, y: quad[1] ?? 0, scaleX: 1, scaleY: 1 };
+      }
+    } catch {
+      // Cross-origin frame owner unavailable — default to (0, 0)
+    }
+    return { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+  });
 
-    // Capture console logs, JS errors, worker WASM traps, and Fetch interception over the single raw WS
-    cdpChannel.onEvent("Runtime.consoleAPICalled", (params, sid) => {
-      const isWorker = typeof sid === "string" && workerSessions.has(sid);
-      if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
-      const args = Array.isArray(params.args)
-        ? params.args.map((a) => String(a.value ?? a.description ?? "")).join(" ")
-        : "";
-      consoleLogs.push({
-        type: params.type ?? "log",
-        text: isWorker ? `[worker] ${args}` : args,
-      });
+  // Capture console logs, JS errors, worker WASM traps, and Fetch interception over the single raw WS
+  cdpChannel.onEvent("Runtime.consoleAPICalled", (params, sid) => {
+    const isWorker = typeof sid === "string" && workerSessions.has(sid);
+    if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
+    const args = Array.isArray(params.args)
+      ? params.args.map((a) => String(a.value ?? a.description ?? "")).join(" ")
+      : "";
+    consoleLogs.push({
+      type: params.type ?? "log",
+      text: isWorker ? `[worker] ${args}` : args,
     });
+  });
 
-    cdpChannel.onEvent("Runtime.exceptionThrown", (params, sid) => {
-      const isWorker = typeof sid === "string" && workerSessions.has(sid);
-      if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
-      const detail = params.exceptionDetails;
-      const name = detail?.exception?.className ?? "Error";
-      const message = detail?.exception?.description ?? detail?.text ?? "Uncaught exception";
-      jsErrors.push({
+  cdpChannel.onEvent("Runtime.exceptionThrown", (params, sid) => {
+    const isWorker = typeof sid === "string" && workerSessions.has(sid);
+    if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
+    const detail = params.exceptionDetails;
+    const name = detail?.exception?.className ?? "Error";
+    const message = detail?.exception?.description ?? detail?.text ?? "Uncaught exception";
+    jsErrors.push({
+      name,
+      message: isWorker ? `[worker] ${message}` : message,
+    });
+    if (isWasmTrapError({ name, message })) {
+      wasmTraps.push({
         name,
-        message: isWorker ? `[worker] ${message}` : message,
-      });
-      if (isWasmTrapError({ name, message })) {
-        wasmTraps.push({
-          name,
-          message,
-          source: isWorker ? "worker" : "main",
-          ...ifDefined(isWorker ? workerSessions.get(sid) : undefined, (workerUrl) => ({
-            workerUrl,
-          })),
-          timestamp: Date.now(),
-        });
-      }
-    });
-
-    // Track committed navigation URLs so waitForURL catches rapid redirects (2.13)
-    const recordNavUrl = (url: unknown, sid?: string) => {
-      if (activeSlot && sid && sid !== activeSlot.sessionId) return;
-      if (typeof url === "string" && url.length > 0) {
-        navigationUrls.push(url);
-        if (navigationUrls.length > 50) navigationUrls.shift();
-      }
-    };
-    cdpChannel.onEvent("Page.frameNavigated", (params, sid) => {
-      if (!params.frame?.parentId) {
-        if (warmList && activeSlot && sid === activeSlot.sessionId) {
-          try {
-            const u = new URL(params.frame?.url ?? "");
-            if (u.protocol === "http:" || u.protocol === "https:") currentTopOrigin = u.origin;
-          } catch {
-            // about:blank and friends
-          }
-        }
-        if (
-          (!activeSlot || !sid || sid === activeSlot.sessionId) &&
-          typeof params.frame?.id === "string"
-        ) {
-          mainFrameId = params.frame.id;
-        }
-        recordNavUrl(params.frame?.url, sid);
-      } else {
-        hasSubframeNavigation = true;
-        if (typeof params.frame?.url === "string") {
-          try {
-            const parsed = new URL(params.frame.url);
-            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-              observedOrigins.add(parsed.origin);
-            }
-          } catch {
-            // ignore non-http(s) subframe URLs
-          }
-        }
-      }
-    });
-    cdpChannel.onEvent("Page.navigatedWithinDocument", (params, sid) => {
-      recordNavUrl(params.url, sid);
-    });
-    // Capture main-document HTTP navigation status (200, 404, 500, etc.) for app.lastNavigationStatus()
-    if (warmList) {
-      const onActiveSlot = (sid?: string) =>
-        Boolean(
-          activeSlot &&
-          sid &&
-          (sid === activeSlot.sessionId || activeSlot.tabs.some((t) => t.sessionId === sid)),
-        );
-      cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
-        if (!onActiveSlot(sid) || !currentTopOrigin) return;
-        const req = params.request;
-        const type = params.type;
-        if (
-          !req?.url ||
-          typeof params.requestId !== "string" ||
-          (type !== "Script" && type !== "Stylesheet" && type !== "Font" && type !== "Image")
-        ) {
-          return;
-        }
-        const ok = isCacheableRequest({
-          method: req.method ?? "GET",
-          url: req.url,
-          resourceType: typeof type === "string" ? type : undefined,
-          headers: lowerHeaders(isRecord(req.headers) ? req.headers : undefined),
-        });
-        if (!ok) return;
-        if (warmCandidates.size > 2_000) warmCandidates.clear();
-        warmCandidates.set(params.requestId, { url: req.url, type });
-      });
-      // Decided at loadingFinished: Chromium reports Set-Cookie only in ...ExtraInfo, which can
-      // come after responseReceived.
-      cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
-        const reqId = params.requestId;
-        if (!reqId) return;
-        const cand = warmCandidates.get(reqId);
-        if (!cand) return;
-        if (!onActiveSlot(sid)) {
-          warmCandidates.delete(reqId);
-          return;
-        }
-        const res = params.response ?? {};
-        const headers = lowerHeaders(isRecord(res.headers) ? res.headers : undefined);
-        cand.lifetime = cacheableLifetimeMs({ status: Number(res.status), headers, url: cand.url });
-        cand.varies = Boolean(headers["vary"]);
-        cand.origin = currentTopOrigin;
-      });
-      cdpChannel.onEvent("Network.responseReceivedExtraInfo", (params) => {
-        const cand = params.requestId ? warmCandidates.get(params.requestId) : undefined;
-        if (!cand) return;
-        const headers = lowerHeaders(isRecord(params.headers) ? params.headers : undefined);
-        if (headers["set-cookie"] !== undefined) cand.setsCookie = true;
-      });
-      cdpChannel.onEvent("Network.loadingFinished", (params) => {
-        const reqId = params.requestId;
-        if (!reqId) return;
-        const cand = warmCandidates.get(reqId);
-        if (!cand) return;
-        warmCandidates.delete(reqId);
-        if (cand.setsCookie) neverWarm.add(cand.url);
-        if (neverWarm.has(cand.url) || !cand.origin || !((cand.lifetime ?? 0) >= 60_000)) {
-          warmList.remove(cand.url);
-          return;
-        }
-        warmList.add(cand.origin, cand.url, cand.type, Boolean(cand.varies));
-      });
-      cdpChannel.onEvent("Network.loadingFailed", (params) => {
-        if (params.requestId) warmCandidates.delete(params.requestId);
-      });
-      // The warm-up tab's own document never reaches the server.
-      cdpChannel.onEvent("Fetch.requestPaused", (params, sid) => {
-        const html = sid ? warmSessions.get(sid) : undefined;
-        if (html === undefined || typeof params.requestId !== "string") return;
-        void cdpChannel
-          .sendCommand(
-            "Fetch.fulfillRequest",
-            {
-              requestId: params.requestId,
-              responseCode: 200,
-              responseHeaders: [
-                { name: "Content-Type", value: "text/html; charset=utf-8" },
-                { name: "Cache-Control", value: "no-store" },
-              ],
-              body: Buffer.from(html, "utf8").toString("base64"),
-            },
-            sid,
-          )
-          .catch(ignoreBestEffortFailure);
+        message,
+        source: isWorker ? "worker" : "main",
+        ...ifDefined(isWorker ? workerSessions.get(sid) : undefined, (workerUrl) => ({
+          workerUrl,
+        })),
+        timestamp: Date.now(),
       });
     }
+  });
 
-    cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
-      if (activeSlot && sid && sid !== activeSlot.sessionId) return;
-      if (params.type !== "Document") return;
-      if (mainFrameId && params.frameId && params.frameId !== mainFrameId) return;
-      const status = params.response?.status;
-      if (typeof status === "number" && Number.isFinite(status)) {
-        lastNavigationStatus = status;
-      }
-    });
-
-    // Dispatch exposed Node bindings called from browser code (3.6)
-    cdpChannel.onEvent("Runtime.bindingCalled", (params, sid) => {
-      const payloadRaw = params.payload;
-      if (typeof payloadRaw !== "string") return;
-      let parsed: { id?: string; name?: string; args?: unknown[] };
-      try {
-        parsed = JSON.parse(payloadRaw);
-      } catch {
-        return;
-      }
-      if (!parsed.id || !parsed.name) return;
-      const fn = flowExposedFunctions.get(parsed.name);
-      if (!fn) return;
-      void (async () => {
+  // Track committed navigation URLs so waitForURL catches rapid redirects (2.13)
+  const recordNavUrl = (url: unknown, sid?: string) => {
+    if (activeSlot && sid && sid !== activeSlot.sessionId) return;
+    if (typeof url === "string" && url.length > 0) {
+      navigationUrls.push(url);
+      if (navigationUrls.length > 50) navigationUrls.shift();
+    }
+  };
+  cdpChannel.onEvent("Page.frameNavigated", (params, sid) => {
+    if (!params.frame?.parentId) {
+      if (warmList && activeSlot && sid === activeSlot.sessionId) {
         try {
-          const val = await fn(...optionalItems(parsed.args));
-          const serialized = val === undefined ? "undefined" : JSON.stringify(val);
-          await cdpChannel.evaluateOnSession(
-            sid ?? activeSlot?.sessionId ?? null,
-            `(() => { const p = window.__spanaBindPending?.[${JSON.stringify(parsed.id)}]; if (p) { delete window.__spanaBindPending[${JSON.stringify(parsed.id)}]; p.resolve(${serialized}); } })()`,
-          );
-        } catch (err) {
-          const errMsg = Predicate.isError(err) ? err.message : String(err);
-          await cdpChannel
-            .evaluateOnSession(
-              sid ?? activeSlot?.sessionId ?? null,
-              `(() => { const p = window.__spanaBindPending?.[${JSON.stringify(parsed.id)}]; if (p) { delete window.__spanaBindPending[${JSON.stringify(parsed.id)}]; p.reject(new Error(${JSON.stringify(errMsg)})); } })()`,
-            )
-            .catch(() => {});
+          const u = new URL(params.frame?.url ?? "");
+          if (u.protocol === "http:" || u.protocol === "https:") currentTopOrigin = u.origin;
+        } catch {
+          // about:blank and friends
         }
-      })();
-    });
-
-    // Broadcast outgoing requests to app.onRequest / app.waitForRequest listeners (3.8, 3.25)
-    // and track visited origins (including iframe/fetch origins) for hot-cache storage reset (1.24).
-    cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
+      }
       if (
+        (!activeSlot || !sid || sid === activeSlot.sessionId) &&
+        typeof params.frame?.id === "string"
+      ) {
+        mainFrameId = params.frame.id;
+      }
+      recordNavUrl(params.frame?.url, sid);
+    } else {
+      hasSubframeNavigation = true;
+      if (typeof params.frame?.url === "string") {
+        try {
+          const parsed = new URL(params.frame.url);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            observedOrigins.add(parsed.origin);
+          }
+        } catch {
+          // ignore non-http(s) subframe URLs
+        }
+      }
+    }
+  });
+  cdpChannel.onEvent("Page.navigatedWithinDocument", (params, sid) => {
+    recordNavUrl(params.url, sid);
+  });
+  // Capture main-document HTTP navigation status (200, 404, 500, etc.) for app.lastNavigationStatus()
+  if (warmList) {
+    const onActiveSlot = (sid?: string) =>
+      Boolean(
         activeSlot &&
         sid &&
-        !activeSlot.tabs.some((t) => t.sessionId === sid) &&
-        sid !== activeSlot.sessionId
+        (sid === activeSlot.sessionId || activeSlot.tabs.some((t) => t.sessionId === sid)),
+      );
+    cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
+      if (!onActiveSlot(sid) || !currentTopOrigin) return;
+      const req = params.request;
+      const type = params.type;
+      if (
+        !req?.url ||
+        typeof params.requestId !== "string" ||
+        (type !== "Script" && type !== "Stylesheet" && type !== "Font" && type !== "Image")
       ) {
         return;
       }
-      const req = params.request;
-      if (!req?.url) return;
-      try {
-        const parsed = new URL(req.url);
-        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-          observedOrigins.add(parsed.origin);
-        }
-      } catch {
-        // ignore non-URL requests
-      }
-      if (requestListeners.size === 0) return;
-      const rawHeaders = isRecord(req.headers) ? req.headers : {};
-      const headers: Record<string, string> = {};
-      for (const [k, v] of Object.entries(rawHeaders)) {
-        headers[k.toLowerCase()] = String(v);
-      }
-      const postDataStr = typeof req.postData === "string" ? req.postData : null;
-      const info: BrowserRequestInfo = {
-        url: req.url,
+      const ok = isCacheableRequest({
         method: req.method ?? "GET",
-        headers,
-        resourceType: typeof params.type === "string" ? params.type.toLowerCase() : undefined,
-        postData: () => postDataStr,
-        postDataJSON: () => {
-          if (!postDataStr) return null;
-          try {
-            return JSON.parse(postDataStr);
-          } catch {
-            return null;
-          }
-        },
-      };
-      for (const listener of requestListeners) {
-        try {
-          listener(info);
-        } catch {
-          // ignore listener errors
-        }
-      }
-    });
-
-    // HAR (artifacts.har / app.getHAR) from Network events; requests of this driver's tabs and frames only.
-    const har = new CdpHarRecorder();
-    if (options.recordHar) {
-      const harPage = (sid: string | undefined): string | undefined => {
-        if (!activeSlot || !sid) return activeSlot?.tabs[0]?.tabId ?? "page_1";
-        if (sid === activeSlot.sessionId) return activeSlot.tabs[0]?.tabId ?? "page_1";
-        const tab = activeSlot.tabs.find((t) => t.sessionId === sid);
-        if (tab) return tab.tabId;
-        return cdpChannel.getChildSessions().some((c) => c.sessionId === sid)
-          ? (activeSlot.tabs[0]?.tabId ?? "page_1")
-          : undefined;
-      };
-      const key = (sid: string | undefined, reqId: string) => `${sid ?? ""}:${reqId}`;
-      const on = (
-        event: string,
-        fn: (k: string, p: Record<string, unknown>, sid: string | undefined) => void,
-      ) =>
-        cdpChannel.onEvent(event, (p, sid) => {
-          const reqId = p["requestId"];
-          if (typeof reqId === "string" && reqId.length > 0) fn(key(sid, reqId), p, sid);
-        });
-      on("Network.requestWillBeSent", (k, p, sid) => {
-        const page = harPage(sid);
-        if (page) har.onRequestWillBeSent(k, page, p);
+        url: req.url,
+        resourceType: typeof type === "string" ? type : undefined,
+        headers: lowerHeaders(isRecord(req.headers) ? req.headers : undefined),
       });
-      on("Network.requestWillBeSentExtraInfo", (k, p) => har.onRequestExtraInfo(k, p));
-      on("Network.responseReceived", (k, p) => har.onResponseReceived(k, p));
-      on("Network.responseReceivedExtraInfo", (k, p) => har.onResponseExtraInfo(k, p));
-      on("Network.loadingFinished", (k, p) => har.onLoadingFinished(k, p));
-      on("Network.loadingFailed", (k, p) => har.onLoadingFailed(k, p));
-    }
-
-    cdpChannel.onEvent("Fetch.authRequired", (params, sid) => {
-      if (!activeHttpCredentials) return;
-      const sessionKey = sid ?? null;
-      if (!fetchEnabledSessions.has(sessionKey)) return;
+      if (!ok) return;
+      if (warmCandidates.size > 2_000) warmCandidates.clear();
+      warmCandidates.set(params.requestId, { url: req.url, type });
+    });
+    // Decided at loadingFinished: Chromium reports Set-Cookie only in ...ExtraInfo, which can
+    // come after responseReceived.
+    cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
       const reqId = params.requestId;
       if (!reqId) return;
-      if (authAttemptedRequestIds.has(reqId)) {
-        authAttemptedRequestIds.delete(reqId);
-        void cdpChannel
-          .sendCommand(
-            "Fetch.continueWithAuth",
-            {
-              requestId: reqId,
-              authChallengeResponse: { response: "CancelAuth" },
-            },
-            sessionKey,
-          )
-          .catch(ignoreBestEffortFailure);
+      const cand = warmCandidates.get(reqId);
+      if (!cand) return;
+      if (!onActiveSlot(sid)) {
+        warmCandidates.delete(reqId);
         return;
       }
-      authAttemptedRequestIds.add(reqId);
-      if (authAttemptedRequestIds.size > 200) {
-        const oldest = authAttemptedRequestIds.values().next().value;
-        if (oldest !== undefined) authAttemptedRequestIds.delete(oldest);
+      const res = params.response ?? {};
+      const headers = lowerHeaders(isRecord(res.headers) ? res.headers : undefined);
+      cand.lifetime = cacheableLifetimeMs({ status: Number(res.status), headers, url: cand.url });
+      cand.varies = Boolean(headers["vary"]);
+      cand.origin = currentTopOrigin;
+    });
+    cdpChannel.onEvent("Network.responseReceivedExtraInfo", (params) => {
+      const cand = params.requestId ? warmCandidates.get(params.requestId) : undefined;
+      if (!cand) return;
+      const headers = lowerHeaders(isRecord(params.headers) ? params.headers : undefined);
+      if (headers["set-cookie"] !== undefined) cand.setsCookie = true;
+    });
+    cdpChannel.onEvent("Network.loadingFinished", (params) => {
+      const reqId = params.requestId;
+      if (!reqId) return;
+      const cand = warmCandidates.get(reqId);
+      if (!cand) return;
+      warmCandidates.delete(reqId);
+      if (cand.setsCookie) neverWarm.add(cand.url);
+      if (neverWarm.has(cand.url) || !cand.origin || !((cand.lifetime ?? 0) >= 60_000)) {
+        warmList.remove(cand.url);
+        return;
       }
+      warmList.add(cand.origin, cand.url, cand.type, Boolean(cand.varies));
+    });
+    cdpChannel.onEvent("Network.loadingFailed", (params) => {
+      if (params.requestId) warmCandidates.delete(params.requestId);
+    });
+    // The warm-up tab's own document never reaches the server.
+    cdpChannel.onEvent("Fetch.requestPaused", (params, sid) => {
+      const html = sid ? warmSessions.get(sid) : undefined;
+      if (html === undefined || typeof params.requestId !== "string") return;
+      void cdpChannel
+        .sendCommand(
+          "Fetch.fulfillRequest",
+          {
+            requestId: params.requestId,
+            responseCode: 200,
+            responseHeaders: [
+              { name: "Content-Type", value: "text/html; charset=utf-8" },
+              { name: "Cache-Control", value: "no-store" },
+            ],
+            body: Buffer.from(html, "utf8").toString("base64"),
+          },
+          sid,
+        )
+        .catch(ignoreBestEffortFailure);
+    });
+  }
+
+  cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
+    if (activeSlot && sid && sid !== activeSlot.sessionId) return;
+    if (params.type !== "Document") return;
+    if (mainFrameId && params.frameId && params.frameId !== mainFrameId) return;
+    const status = params.response?.status;
+    if (typeof status === "number" && Number.isFinite(status)) {
+      lastNavigationStatus = status;
+    }
+  });
+
+  // Dispatch exposed Node bindings called from browser code (3.6)
+  cdpChannel.onEvent("Runtime.bindingCalled", (params, sid) => {
+    const payloadRaw = params.payload;
+    if (typeof payloadRaw !== "string") return;
+    let parsed: { id?: string; name?: string; args?: unknown[] };
+    try {
+      parsed = JSON.parse(payloadRaw);
+    } catch {
+      return;
+    }
+    if (!parsed.id || !parsed.name) return;
+    const fn = flowExposedFunctions.get(parsed.name);
+    if (!fn) return;
+    void (async () => {
+      try {
+        const val = await fn(...optionalItems(parsed.args));
+        const serialized = val === undefined ? "undefined" : JSON.stringify(val);
+        await cdpChannel.evaluateOnSession(
+          sid ?? activeSlot?.sessionId ?? null,
+          `(() => { const p = window.__spanaBindPending?.[${JSON.stringify(parsed.id)}]; if (p) { delete window.__spanaBindPending[${JSON.stringify(parsed.id)}]; p.resolve(${serialized}); } })()`,
+        );
+      } catch (err) {
+        const errMsg = Predicate.isError(err) ? err.message : String(err);
+        await cdpChannel
+          .evaluateOnSession(
+            sid ?? activeSlot?.sessionId ?? null,
+            `(() => { const p = window.__spanaBindPending?.[${JSON.stringify(parsed.id)}]; if (p) { delete window.__spanaBindPending[${JSON.stringify(parsed.id)}]; p.reject(new Error(${JSON.stringify(errMsg)})); } })()`,
+          )
+          .catch(() => {});
+      }
+    })();
+  });
+
+  // Broadcast outgoing requests to app.onRequest / app.waitForRequest listeners (3.8, 3.25)
+  // and track visited origins (including iframe/fetch origins) for hot-cache storage reset (1.24).
+  cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
+    if (
+      activeSlot &&
+      sid &&
+      !activeSlot.tabs.some((t) => t.sessionId === sid) &&
+      sid !== activeSlot.sessionId
+    ) {
+      return;
+    }
+    const req = params.request;
+    if (!req?.url) return;
+    try {
+      const parsed = new URL(req.url);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        observedOrigins.add(parsed.origin);
+      }
+    } catch {
+      // ignore non-URL requests
+    }
+    if (requestListeners.size === 0) return;
+    const rawHeaders = isRecord(req.headers) ? req.headers : {};
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      headers[k.toLowerCase()] = String(v);
+    }
+    const postDataStr = typeof req.postData === "string" ? req.postData : null;
+    const info: BrowserRequestInfo = {
+      url: req.url,
+      method: req.method ?? "GET",
+      headers,
+      resourceType: typeof params.type === "string" ? params.type.toLowerCase() : undefined,
+      postData: () => postDataStr,
+      postDataJSON: () => {
+        if (!postDataStr) return null;
+        try {
+          return JSON.parse(postDataStr);
+        } catch {
+          return null;
+        }
+      },
+    };
+    for (const listener of requestListeners) {
+      try {
+        listener(info);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  });
+
+  // HAR (artifacts.har / app.getHAR) from Network events; requests of this driver's tabs and frames only.
+  const har = new CdpHarRecorder();
+  if (options.recordHar) {
+    const harPage = (sid: string | undefined): string | undefined => {
+      if (!activeSlot || !sid) return activeSlot?.tabs[0]?.tabId ?? "page_1";
+      if (sid === activeSlot.sessionId) return activeSlot.tabs[0]?.tabId ?? "page_1";
+      const tab = activeSlot.tabs.find((t) => t.sessionId === sid);
+      if (tab) return tab.tabId;
+      return cdpChannel.getChildSessions().some((c) => c.sessionId === sid)
+        ? (activeSlot.tabs[0]?.tabId ?? "page_1")
+        : undefined;
+    };
+    const key = (sid: string | undefined, reqId: string) => `${sid ?? ""}:${reqId}`;
+    const on = (
+      event: string,
+      fn: (k: string, p: Record<string, unknown>, sid: string | undefined) => void,
+    ) =>
+      cdpChannel.onEvent(event, (p, sid) => {
+        const reqId = p["requestId"];
+        if (typeof reqId === "string" && reqId.length > 0) fn(key(sid, reqId), p, sid);
+      });
+    on("Network.requestWillBeSent", (k, p, sid) => {
+      const page = harPage(sid);
+      if (page) har.onRequestWillBeSent(k, page, p);
+    });
+    on("Network.requestWillBeSentExtraInfo", (k, p) => har.onRequestExtraInfo(k, p));
+    on("Network.responseReceived", (k, p) => har.onResponseReceived(k, p));
+    on("Network.responseReceivedExtraInfo", (k, p) => har.onResponseExtraInfo(k, p));
+    on("Network.loadingFinished", (k, p) => har.onLoadingFinished(k, p));
+    on("Network.loadingFailed", (k, p) => har.onLoadingFailed(k, p));
+  }
+
+  cdpChannel.onEvent("Fetch.authRequired", (params, sid) => {
+    if (!activeHttpCredentials) return;
+    const sessionKey = sid ?? null;
+    if (!fetchEnabledSessions.has(sessionKey)) return;
+    const reqId = params.requestId;
+    if (!reqId) return;
+    if (authAttemptedRequestIds.has(reqId)) {
+      authAttemptedRequestIds.delete(reqId);
       void cdpChannel
         .sendCommand(
           "Fetch.continueWithAuth",
           {
             requestId: reqId,
-            authChallengeResponse: {
-              response: "ProvideCredentials",
-              username: activeHttpCredentials.username,
-              password: activeHttpCredentials.password,
-            },
+            authChallengeResponse: { response: "CancelAuth" },
           },
           sessionKey,
         )
         .catch(ignoreBestEffortFailure);
-    });
+      return;
+    }
+    authAttemptedRequestIds.add(reqId);
+    if (authAttemptedRequestIds.size > 200) {
+      const oldest = authAttemptedRequestIds.values().next().value;
+      if (oldest !== undefined) authAttemptedRequestIds.delete(oldest);
+    }
+    void cdpChannel
+      .sendCommand(
+        "Fetch.continueWithAuth",
+        {
+          requestId: reqId,
+          authChallengeResponse: {
+            response: "ProvideCredentials",
+            username: activeHttpCredentials.username,
+            password: activeHttpCredentials.password,
+          },
+        },
+        sessionKey,
+      )
+      .catch(ignoreBestEffortFailure);
+  });
 
-    cdpChannel.onEvent("Fetch.requestPaused", (params, sid) => {
-      // Only handle Fetch.requestPaused on sessions where Spana itself enabled Fetch interception;
-      // otherwise leave pauses alone for user `app.cdp().send("Fetch.enable", ...)` handlers! (2.17)
-      const sessionKey = sid ?? null;
-      if (!fetchEnabledSessions.has(sessionKey)) return;
-      const reqId = params.requestId;
-      const reqObj = params.request ?? {};
-      const url = reqObj.url ?? "";
-      if (!reqId) return;
-      // A response-stage pause belongs to a route.fetch() that waits for it.
-      if (params.responseStatusCode !== undefined || params.responseErrorReason !== undefined) {
-        const waiter = responseWaiters.get(reqId);
-        if (waiter) {
-          responseWaiters.delete(reqId);
-          waiter(params);
-        } else {
-          void cdpChannel
-            .sendCommand("Fetch.continueResponse", { requestId: reqId }, sessionKey)
-            .catch(ignoreBestEffortFailure);
-        }
-        return;
-      }
-
-      // Match routes newest-first (LIFO, matching Playwright semantics) so `route.fallback()` can chain cleanly.
-      const matchingRules: CdpRouteRule[] = [];
-      for (let ri = routeRules.length - 1; ri >= 0; ri--) {
-        const candidate = routeRules[ri];
-        if (!candidate) continue;
-        if (matchUrl(candidate.matcher, url)) {
-          matchingRules.push(candidate);
-        }
-      }
-      if (matchingRules.length === 0) {
+  cdpChannel.onEvent("Fetch.requestPaused", (params, sid) => {
+    // Only handle Fetch.requestPaused on sessions where Spana itself enabled Fetch interception;
+    // otherwise leave pauses alone for user `app.cdp().send("Fetch.enable", ...)` handlers! (2.17)
+    const sessionKey = sid ?? null;
+    if (!fetchEnabledSessions.has(sessionKey)) return;
+    const reqId = params.requestId;
+    const reqObj = params.request ?? {};
+    const url = reqObj.url ?? "";
+    if (!reqId) return;
+    // A response-stage pause belongs to a route.fetch() that waits for it.
+    if (params.responseStatusCode !== undefined || params.responseErrorReason !== undefined) {
+      const waiter = responseWaiters.get(reqId);
+      if (waiter) {
+        responseWaiters.delete(reqId);
+        waiter(params);
+      } else {
         void cdpChannel
-          .sendCommand("Fetch.continueRequest", { requestId: reqId }, sessionKey)
+          .sendCommand("Fetch.continueResponse", { requestId: reqId }, sessionKey)
           .catch(ignoreBestEffortFailure);
-        return;
       }
+      return;
+    }
 
-      const fulfillWith = async (resp: BrowserMockResponse) => {
-        const bodyStr = resp.json !== undefined ? JSON.stringify(resp.json) : (resp.body ?? "");
-        const bodyB64 = resp.bodyBase64 ?? Buffer.from(bodyStr, "utf8").toString("base64");
-        const headersObj: Record<string, string> = { ...resp.headers };
-        if (
-          resp.contentType &&
-          !Object.keys(headersObj).some((k) => k.toLowerCase() === "content-type")
-        ) {
-          headersObj["content-type"] = resp.contentType;
-        } else if (
-          resp.json !== undefined &&
-          !Object.keys(headersObj).some((k) => k.toLowerCase() === "content-type")
-        ) {
-          headersObj["content-type"] = "application/json";
-        }
-        const responseHeaders = Object.entries(headersObj).map(([name, value]) => ({
-          name,
-          value,
-        }));
-        await cdpChannel.sendCommand(
+    // Match routes newest-first (LIFO, matching Playwright semantics) so `route.fallback()` can chain cleanly.
+    const matchingRules: CdpRouteRule[] = [];
+    for (let ri = routeRules.length - 1; ri >= 0; ri--) {
+      const candidate = routeRules[ri];
+      if (!candidate) continue;
+      if (matchUrl(candidate.matcher, url)) {
+        matchingRules.push(candidate);
+      }
+    }
+    if (matchingRules.length === 0) {
+      void cdpChannel
+        .sendCommand("Fetch.continueRequest", { requestId: reqId }, sessionKey)
+        .catch(ignoreBestEffortFailure);
+      return;
+    }
+
+    const fulfillWith = async (resp: BrowserMockResponse) => {
+      const bodyStr = resp.json !== undefined ? JSON.stringify(resp.json) : (resp.body ?? "");
+      const bodyB64 = resp.bodyBase64 ?? Buffer.from(bodyStr, "utf8").toString("base64");
+      const headersObj: Record<string, string> = { ...resp.headers };
+      if (
+        resp.contentType &&
+        !Object.keys(headersObj).some((k) => k.toLowerCase() === "content-type")
+      ) {
+        headersObj["content-type"] = resp.contentType;
+      } else if (
+        resp.json !== undefined &&
+        !Object.keys(headersObj).some((k) => k.toLowerCase() === "content-type")
+      ) {
+        headersObj["content-type"] = "application/json";
+      }
+      const responseHeaders = Object.entries(headersObj).map(([name, value]) => ({
+        name,
+        value,
+      }));
+      await cdpChannel.sendCommand(
+        "Fetch.fulfillRequest",
+        {
+          requestId: reqId,
+          responseCode: resp.status ?? 200,
+          responseHeaders,
+          body: bodyB64,
+        },
+        sessionKey,
+      );
+    };
+
+    let curUrl = url;
+    let curMethod = reqObj.method ?? "GET";
+    const rawHeaders = isRecord(reqObj.headers) ? reqObj.headers : {};
+    let curHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      curHeaders[k.toLowerCase()] = String(v);
+    }
+    let curPostData: string | null = typeof reqObj.postData === "string" ? reqObj.postData : null;
+    let hasOverrides = false;
+
+    // Transparently answer CORS preflight OPTIONS requests on mocked/routed cross-origin fetches
+    // (e.g. `file://` → `https://` POST with custom headers) so route handlers receive the real
+    // request cleanly, matching Playwright `page.route()` semantics.
+    if (
+      curMethod.toUpperCase() === "OPTIONS" &&
+      Boolean(curHeaders["access-control-request-method"]) &&
+      matchingRules[0]?.kind !== "block"
+    ) {
+      const reqOrigin = curHeaders["origin"];
+      const allowOrigin = reqOrigin && reqOrigin !== "null" ? reqOrigin : "*";
+      const reqMethod =
+        curHeaders["access-control-request-method"] || "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+      const reqHdrs = curHeaders["access-control-request-headers"] || "*";
+      const preflightHeaders = [
+        { name: "Access-Control-Allow-Origin", value: allowOrigin },
+        {
+          name: "Access-Control-Allow-Methods",
+          value: `${reqMethod}, GET, POST, PUT, PATCH, DELETE, OPTIONS`,
+        },
+        { name: "Access-Control-Allow-Headers", value: reqHdrs },
+        ...whenItems(allowOrigin !== "*", [
+          { name: "Access-Control-Allow-Credentials", value: "true" },
+        ]),
+      ];
+      void cdpChannel
+        .sendCommand(
           "Fetch.fulfillRequest",
           {
             requestId: reqId,
-            responseCode: resp.status ?? 200,
-            responseHeaders,
-            body: bodyB64,
+            responseCode: 204,
+            responsePhrase: "No Content",
+            responseHeaders: preflightHeaders,
+            body: "",
           },
           sessionKey,
-        );
-      };
-
-      let curUrl = url;
-      let curMethod = reqObj.method ?? "GET";
-      const rawHeaders = isRecord(reqObj.headers) ? reqObj.headers : {};
-      let curHeaders: Record<string, string> = {};
-      for (const [k, v] of Object.entries(rawHeaders)) {
-        curHeaders[k.toLowerCase()] = String(v);
-      }
-      let curPostData: string | null = typeof reqObj.postData === "string" ? reqObj.postData : null;
-      let hasOverrides = false;
-
-      // Transparently answer CORS preflight OPTIONS requests on mocked/routed cross-origin fetches
-      // (e.g. `file://` → `https://` POST with custom headers) so route handlers receive the real
-      // request cleanly, matching Playwright `page.route()` semantics.
-      if (
-        curMethod.toUpperCase() === "OPTIONS" &&
-        Boolean(curHeaders["access-control-request-method"]) &&
-        matchingRules[0]?.kind !== "block"
-      ) {
-        const reqOrigin = curHeaders["origin"];
-        const allowOrigin = reqOrigin && reqOrigin !== "null" ? reqOrigin : "*";
-        const reqMethod =
-          curHeaders["access-control-request-method"] || "GET, POST, PUT, PATCH, DELETE, OPTIONS";
-        const reqHdrs = curHeaders["access-control-request-headers"] || "*";
-        const preflightHeaders = [
-          { name: "Access-Control-Allow-Origin", value: allowOrigin },
-          {
-            name: "Access-Control-Allow-Methods",
-            value: `${reqMethod}, GET, POST, PUT, PATCH, DELETE, OPTIONS`,
-          },
-          { name: "Access-Control-Allow-Headers", value: reqHdrs },
-          ...whenItems(allowOrigin !== "*", [
-            { name: "Access-Control-Allow-Credentials", value: "true" },
-          ]),
-        ];
-        void cdpChannel
-          .sendCommand(
-            "Fetch.fulfillRequest",
-            {
-              requestId: reqId,
-              responseCode: 204,
-              responsePhrase: "No Content",
-              responseHeaders: preflightHeaders,
-              body: "",
-            },
-            sessionKey,
-          )
-          .catch(ignoreBestEffortFailure);
-        return;
-      }
-
-      // Set once route.fetch() got the response: continuing then passes that response on as it is.
-      let atResponseStage = false;
-      const continueRequest = async (
-        overrides?: {
-          url?: string;
-          method?: string;
-          headers?: Record<string, string>;
-          postData?: string;
-        },
-        interceptResponse = false,
-      ) => {
-        if (atResponseStage) {
-          await cdpChannel.sendCommand("Fetch.continueResponse", { requestId: reqId }, sessionKey);
-          return;
-        }
-        const finalUrl = overrides?.url ?? (hasOverrides ? curUrl : undefined);
-        const finalMethod = overrides?.method ?? (hasOverrides ? curMethod : undefined);
-        const finalHeaders = overrides?.headers ?? (hasOverrides ? curHeaders : undefined);
-        const finalPostData =
-          overrides?.postData !== undefined
-            ? overrides.postData
-            : hasOverrides && curPostData !== null
-              ? curPostData
-              : undefined;
-        await cdpChannel.sendCommand(
-          "Fetch.continueRequest",
-          {
-            requestId: reqId,
-            ...ifTruthy(finalUrl, (val) => ({ url: val })),
-            ...ifTruthy(finalMethod, (val) => ({ method: val })),
-            ...ifTruthy(finalHeaders, (val) => ({
-              headers: Object.entries(val).map(([name, value]) => ({
-                name,
-                value,
-              })),
-            })),
-            ...ifDefined(finalPostData, (val) => ({
-              postData: Buffer.from(val, "utf8").toString("base64"),
-            })),
-            ...whenObj(interceptResponse, { interceptResponse: true }),
-          },
-          sessionKey,
-        );
-      };
-
-      const dispatchRuleAt = async (idx: number): Promise<void> => {
-        if (idx >= matchingRules.length) {
-          await continueRequest().catch(() => {});
-          return;
-        }
-        const rule = matchingRules[idx];
-        if (!rule) return;
-        if (rule.kind === "block") {
-          await cdpChannel
-            .sendCommand(
-              "Fetch.failRequest",
-              { requestId: reqId, errorReason: "BlockedByClient" },
-              sessionKey,
-            )
-            .catch(() => {});
-          return;
-        }
-        if (rule.kind === "mock") {
-          await fulfillWith(rule.response ?? {}).catch(() => {});
-          return;
-        }
-        if (rule.kind === "handler" && rule.handler) {
-          const reqInfo: BrowserRequestInfo = {
-            url: curUrl,
-            method: curMethod,
-            headers: { ...curHeaders },
-            resourceType:
-              typeof params.resourceType === "string"
-                ? params.resourceType.toLowerCase()
-                : undefined,
-            postData: () => curPostData,
-            postDataJSON: () => {
-              if (!curPostData) return null;
-              try {
-                return JSON.parse(curPostData);
-              } catch {
-                return null;
-              }
-            },
-          };
-          let handled = false;
-          let fellBack = false;
-          const routeObj: BrowserRoute = {
-            request: () => reqInfo,
-            continue: async (overrides) => {
-              if (handled) return;
-              handled = true;
-              await continueRequest(overrides);
-            },
-            fallback: async (overrides) => {
-              if (handled) return;
-              handled = true;
-              fellBack = true;
-              if (overrides) {
-                hasOverrides = true;
-                if (overrides.url) curUrl = overrides.url;
-                if (overrides.method) curMethod = overrides.method;
-                if (overrides.headers) curHeaders = { ...curHeaders, ...overrides.headers };
-                if (overrides.postData !== undefined) curPostData = overrides.postData;
-              }
-              await dispatchRuleAt(idx + 1);
-            },
-            abort: async (errorCode) => {
-              if (handled) return;
-              handled = true;
-              await cdpChannel.sendCommand(
-                "Fetch.failRequest",
-                { requestId: reqId, errorReason: cdpErrorReason(errorCode) },
-                sessionKey,
-              );
-            },
-            fulfill: async (response) => {
-              if (handled) return;
-              handled = true;
-              await fulfillWith(response);
-            },
-            // Through the browser, as Playwright does: the request keeps the page's cookies, TLS
-            // trust and proxy, and the response is read at the response stage. A later
-            // route.continue() then hands that very response to the page, untouched.
-            fetch: async (overrides) => {
-              if (atResponseStage)
-                throw new Error("route.fetch() was already called for this request");
-              let timer: ReturnType<typeof setTimeout> | undefined;
-              const response = new Promise<FetchPausedResponseParams>((resolve, reject) => {
-                responseWaiters.set(reqId, resolve);
-                timer = setTimeout(() => {
-                  responseWaiters.delete(reqId);
-                  reject(new Error(`route.fetch() got no response within 60 s for ${curUrl}`));
-                }, 60_000);
-              });
-              await continueRequest(overrides, true);
-              const paused = await response.finally(() => clearTimeout(timer));
-              atResponseStage = true;
-              if (paused.responseErrorReason !== undefined) {
-                throw new Error(`route.fetch() failed: ${paused.responseErrorReason}`);
-              }
-              const got = await cdpChannel.sendCommand<{
-                body: string;
-                base64Encoded: boolean;
-              }>("Fetch.getResponseBody", { requestId: reqId }, sessionKey);
-              const bytes = Buffer.from(got.body, got.base64Encoded ? "base64" : "utf8");
-              const outHeaders: Record<string, string> = {};
-              const rawRespHeaders: unknown = paused.responseHeaders;
-              if (Array.isArray(rawRespHeaders)) {
-                for (const h of rawRespHeaders) {
-                  if (!isRecord(h)) continue;
-                  const name = asOptString(h["name"]);
-                  const value = asOptString(h["value"]);
-                  if (name === undefined || value === undefined) continue;
-                  const key = name.toLowerCase();
-                  outHeaders[key] =
-                    outHeaders[key] === undefined
-                      ? value
-                      : `${outHeaders[key]}${key === "set-cookie" ? "\n" : ", "}${value}`;
-                }
-              }
-              const text = bytes.toString("utf8");
-              return {
-                url: overrides?.url ?? curUrl,
-                status: paused.responseStatusCode ?? 0,
-                statusText: paused.responseStatusText ?? "",
-                headers: outHeaders,
-                method: overrides?.method ?? curMethod,
-                body: async () => text,
-                json: async () => JSON.parse(text),
-                bodyBytes: async () => new Uint8Array(bytes),
-              };
-            },
-          };
-          try {
-            await rule.handler(routeObj);
-          } catch {
-            // Fall through to continue if handler threw before resolving
-          } finally {
-            if (!handled && !fellBack) {
-              handled = true;
-              await continueRequest().catch(() => {});
-            }
-          }
-        }
-      };
-
-      void dispatchRuleAt(0);
-    });
-
-    // Sanitize default headless `HeadlessChrome/` → `Chrome/` UA so sites using real-browser
-    // UA detection / redirects / bot checks behave identically to regular Chrome unless the user
-    // explicitly provided `emulation.userAgent` or `--user-agent=...`.
-    if (!hasExplicitUserAgent) {
-      const browserVer = yield* Effect.tryPromise({
-        try: () =>
-          cdpChannel.sendCommand<{ userAgent?: string }>("Browser.getVersion", {}, null, 2_000),
-        catch: (error) =>
-          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
-      }).pipe(
-        Effect.tapError((error) =>
-          Effect.logDebug(`cdp Browser.getVersion fallback: ${String(error)}`),
-        ),
-        Effect.orElseSucceed(() => null),
-      );
-      const rawUa = browserVer?.userAgent;
-      if (rawUa && /HeadlessChrome\//i.test(rawUa)) {
-        defaultCleanUserAgent = rawUa.replaceAll(/HeadlessChrome\//gi, "Chrome/");
-        cachedUserAgent = defaultCleanUserAgent;
-      }
+        )
+        .catch(ignoreBestEffortFailure);
+      return;
     }
 
-    if (useContexts) {
-      yield* Effect.tryPromise({
-        try: () =>
-          Promise.all([
+    // Set once route.fetch() got the response: continuing then passes that response on as it is.
+    let atResponseStage = false;
+    const continueRequest = async (
+      overrides?: {
+        url?: string;
+        method?: string;
+        headers?: Record<string, string>;
+        postData?: string;
+      },
+      interceptResponse = false,
+    ) => {
+      if (atResponseStage) {
+        await cdpChannel.sendCommand("Fetch.continueResponse", { requestId: reqId }, sessionKey);
+        return;
+      }
+      const finalUrl = overrides?.url ?? (hasOverrides ? curUrl : undefined);
+      const finalMethod = overrides?.method ?? (hasOverrides ? curMethod : undefined);
+      const finalHeaders = overrides?.headers ?? (hasOverrides ? curHeaders : undefined);
+      const finalPostData =
+        overrides?.postData !== undefined
+          ? overrides.postData
+          : hasOverrides && curPostData !== null
+            ? curPostData
+            : undefined;
+      await cdpChannel.sendCommand(
+        "Fetch.continueRequest",
+        {
+          requestId: reqId,
+          ...ifTruthy(finalUrl, (val) => ({ url: val })),
+          ...ifTruthy(finalMethod, (val) => ({ method: val })),
+          ...ifTruthy(finalHeaders, (val) => ({
+            headers: Object.entries(val).map(([name, value]) => ({
+              name,
+              value,
+            })),
+          })),
+          ...ifDefined(finalPostData, (val) => ({
+            postData: Buffer.from(val, "utf8").toString("base64"),
+          })),
+          ...whenObj(interceptResponse, { interceptResponse: true }),
+        },
+        sessionKey,
+      );
+    };
+
+    const dispatchRuleAt = async (idx: number): Promise<void> => {
+      if (idx >= matchingRules.length) {
+        await continueRequest().catch(() => {});
+        return;
+      }
+      const rule = matchingRules[idx];
+      if (!rule) return;
+      if (rule.kind === "block") {
+        await cdpChannel
+          .sendCommand(
+            "Fetch.failRequest",
+            { requestId: reqId, errorReason: "BlockedByClient" },
+            sessionKey,
+          )
+          .catch(() => {});
+        return;
+      }
+      if (rule.kind === "mock") {
+        await fulfillWith(rule.response ?? {}).catch(() => {});
+        return;
+      }
+      if (rule.kind === "handler" && rule.handler) {
+        const reqInfo: BrowserRequestInfo = {
+          url: curUrl,
+          method: curMethod,
+          headers: { ...curHeaders },
+          resourceType:
+            typeof params.resourceType === "string" ? params.resourceType.toLowerCase() : undefined,
+          postData: () => curPostData,
+          postDataJSON: () => {
+            if (!curPostData) return null;
+            try {
+              return JSON.parse(curPostData);
+            } catch {
+              return null;
+            }
+          },
+        };
+        let handled = false;
+        let fellBack = false;
+        const routeObj: BrowserRoute = {
+          request: () => reqInfo,
+          continue: async (overrides) => {
+            if (handled) return;
+            handled = true;
+            await continueRequest(overrides);
+          },
+          fallback: async (overrides) => {
+            if (handled) return;
+            handled = true;
+            fellBack = true;
+            if (overrides) {
+              hasOverrides = true;
+              if (overrides.url) curUrl = overrides.url;
+              if (overrides.method) curMethod = overrides.method;
+              if (overrides.headers) curHeaders = { ...curHeaders, ...overrides.headers };
+              if (overrides.postData !== undefined) curPostData = overrides.postData;
+            }
+            await dispatchRuleAt(idx + 1);
+          },
+          abort: async (errorCode) => {
+            if (handled) return;
+            handled = true;
+            await cdpChannel.sendCommand(
+              "Fetch.failRequest",
+              { requestId: reqId, errorReason: cdpErrorReason(errorCode) },
+              sessionKey,
+            );
+          },
+          fulfill: async (response) => {
+            if (handled) return;
+            handled = true;
+            await fulfillWith(response);
+          },
+          // Through the browser, as Playwright does: the request keeps the page's cookies, TLS
+          // trust and proxy, and the response is read at the response stage. A later
+          // route.continue() then hands that very response to the page, untouched.
+          fetch: async (overrides) => {
+            if (atResponseStage)
+              throw new Error("route.fetch() was already called for this request");
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const response = new Promise<FetchPausedResponseParams>((resolve, reject) => {
+              responseWaiters.set(reqId, resolve);
+              timer = setTimeout(() => {
+                responseWaiters.delete(reqId);
+                reject(new Error(`route.fetch() got no response within 60 s for ${curUrl}`));
+              }, 60_000);
+            });
+            await continueRequest(overrides, true);
+            const paused = await response.finally(() => clearTimeout(timer));
+            atResponseStage = true;
+            if (paused.responseErrorReason !== undefined) {
+              throw new Error(`route.fetch() failed: ${paused.responseErrorReason}`);
+            }
+            const got = await cdpChannel.sendCommand<{
+              body: string;
+              base64Encoded: boolean;
+            }>("Fetch.getResponseBody", { requestId: reqId }, sessionKey);
+            const bytes = Buffer.from(got.body, got.base64Encoded ? "base64" : "utf8");
+            const outHeaders: Record<string, string> = {};
+            const rawRespHeaders: unknown = paused.responseHeaders;
+            if (Array.isArray(rawRespHeaders)) {
+              for (const h of rawRespHeaders) {
+                if (!isRecord(h)) continue;
+                const name = asOptString(h["name"]);
+                const value = asOptString(h["value"]);
+                if (name === undefined || value === undefined) continue;
+                const key = name.toLowerCase();
+                outHeaders[key] =
+                  outHeaders[key] === undefined
+                    ? value
+                    : `${outHeaders[key]}${key === "set-cookie" ? "\n" : ", "}${value}`;
+              }
+            }
+            const text = bytes.toString("utf8");
+            return {
+              url: overrides?.url ?? curUrl,
+              status: paused.responseStatusCode ?? 0,
+              statusText: paused.responseStatusText ?? "",
+              headers: outHeaders,
+              method: overrides?.method ?? curMethod,
+              body: async () => text,
+              json: async () => JSON.parse(text),
+              bodyBytes: async () => new Uint8Array(bytes),
+            };
+          },
+        };
+        try {
+          await rule.handler(routeObj);
+        } catch {
+          // Fall through to continue if handler threw before resolving
+        } finally {
+          if (!handled && !fellBack) {
+            handled = true;
+            await continueRequest().catch(() => {});
+          }
+        }
+      }
+    };
+
+    void dispatchRuleAt(0);
+  });
+
+  // Sanitize default headless `HeadlessChrome/` → `Chrome/` UA so sites using real-browser
+  // UA detection / redirects / bot checks behave identically to regular Chrome unless the user
+  // explicitly provided `emulation.userAgent` or `--user-agent=...`.
+  if (!hasExplicitUserAgent) {
+    const browserVer = yield* Effect.tryPromise({
+      try: () =>
+        cdpChannel.sendCommand<{ userAgent?: string }>("Browser.getVersion", {}, null, 2_000),
+      catch: (error) =>
+        new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.logDebug(`cdp Browser.getVersion fallback: ${String(error)}`),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    const rawUa = browserVer?.userAgent;
+    if (rawUa && /HeadlessChrome\//i.test(rawUa)) {
+      defaultCleanUserAgent = rawUa.replaceAll(/HeadlessChrome\//gi, "Chrome/");
+      cachedUserAgent = defaultCleanUserAgent;
+    }
+  }
+
+  if (useContexts) {
+    yield* Effect.tryPromise({
+      try: () =>
+        Promise.all([
+          cdpChannel
+            .sendCommand(
+              "Target.setDiscoverTargets",
+              {
+                discover: true,
+                filter: [{ type: "page" }, { type: "iframe" }],
+              },
+              null,
+            )
+            .catch(() => {}),
+          // Auto-attach popup pages paused at birth (`waitForDebuggerOnStart: true`) on top-level
+          // drivers so Network.enable, clean UA, routes, and init scripts install before byte 0.
+          // Skip on ephemeral child contexts (`_markClosedOnKill`) so closing a child context's
+          // WebSocket never detaches from the parent context's page (preserves WebAuthn — 2.14).
+          ...whenItemsLazy(!options._markClosedOnKill, () => [
             cdpChannel
               .sendCommand(
-                "Target.setDiscoverTargets",
+                "Target.setAutoAttach",
                 {
-                  discover: true,
-                  filter: [{ type: "page" }, { type: "iframe" }],
+                  autoAttach: true,
+                  waitForDebuggerOnStart: true,
+                  flatten: true,
+                  filter: [{ type: "page", exclude: false }],
                 },
                 null,
               )
               .catch(() => {}),
-            // Auto-attach popup pages paused at birth (`waitForDebuggerOnStart: true`) on top-level
-            // drivers so Network.enable, clean UA, routes, and init scripts install before byte 0.
-            // Skip on ephemeral child contexts (`_markClosedOnKill`) so closing a child context's
-            // WebSocket never detaches from the parent context's page (preserves WebAuthn — 2.14).
-            ...whenItemsLazy(!options._markClosedOnKill, () => [
-              cdpChannel
-                .sendCommand(
-                  "Target.setAutoAttach",
-                  {
-                    autoAttach: true,
-                    waitForDebuggerOnStart: true,
-                    flatten: true,
-                    filter: [{ type: "page", exclude: false }],
-                  },
-                  null,
-                )
-                .catch(() => {}),
-            ]),
           ]),
-        catch: () => new DriverError({ message: "Failed to enable Target.setDiscoverTargets" }),
-      }).pipe(
-        Effect.tapError((error) => Effect.logDebug(error.message)),
-        Effect.ignore,
-      );
-      activeSlot = yield* Effect.tryPromise({
-        try: () => createContextSlot(options.storageState),
-        catch: (e) =>
-          new DriverError({
-            message: `Failed to create direct CDP browser context: ${formatError(e)}`,
-          }),
-      });
-      cdpChannel.setSessionId(activeSlot.sessionId);
-      activeAuthenticatorId = activeSlot.authenticatorId;
-    } else if (defaultCleanUserAgent) {
-      yield* Effect.tryPromise({
-        try: () =>
-          cdpChannel.sendCommand(
-            "Emulation.setUserAgentOverride",
-            { userAgent: defaultCleanUserAgent },
-            null,
-          ),
-        catch: (error) =>
-          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
-      }).pipe(
-        Effect.tapError((error) =>
-          Effect.logDebug(`cdp Emulation.setUserAgentOverride fallback: ${String(error)}`),
+        ]),
+      catch: () => new DriverError({ message: "Failed to enable Target.setDiscoverTargets" }),
+    }).pipe(
+      Effect.tapError((error) => Effect.logDebug(error.message)),
+      Effect.ignore,
+    );
+    activeSlot = yield* Effect.tryPromise({
+      try: () => createContextSlot(options.storageState),
+      catch: (e) =>
+        new DriverError({
+          message: `Failed to create direct CDP browser context: ${formatError(e)}`,
+        }),
+    });
+    cdpChannel.setSessionId(activeSlot.sessionId);
+    activeAuthenticatorId = activeSlot.authenticatorId;
+  } else if (defaultCleanUserAgent) {
+    yield* Effect.tryPromise({
+      try: () =>
+        cdpChannel.sendCommand(
+          "Emulation.setUserAgentOverride",
+          { userAgent: defaultCleanUserAgent },
+          null,
         ),
-        Effect.ignore,
-      );
+      catch: (error) =>
+        new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.logDebug(`cdp Emulation.setUserAgentOverride fallback: ${String(error)}`),
+      ),
+      Effect.ignore,
+    );
+  }
+
+  const resolveUrlAsync = async (rawUrl: string): Promise<string> => {
+    if (
+      rawUrl.startsWith("http://") ||
+      rawUrl.startsWith("https://") ||
+      rawUrl === "about:blank" ||
+      rawUrl.startsWith("data:") ||
+      rawUrl.startsWith("file:")
+    ) {
+      return rawUrl;
+    }
+    if (options.baseUrl && options.baseUrl !== "about:blank") {
+      try {
+        return new URL(rawUrl, options.baseUrl).toString();
+      } catch {
+        return `${options.baseUrl.replace(/\/$/, "")}/${rawUrl.replace(/^\//, "")}`;
+      }
+    }
+    const cur = await cdpChannel
+      .evaluate<string>(
+        "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
+      )
+      .catch(() => "");
+    if (cur && (cur.startsWith("http://") || cur.startsWith("https://"))) {
+      try {
+        return new URL(rawUrl, new URL(cur).origin).toString();
+      } catch {
+        // fall through
+      }
+    }
+    return rawUrl;
+  };
+
+  /**
+   * Clicks `openerObjectId` (with a user gesture, so `input.click()` in its handler may open a
+   * picker) while file choosers are intercepted, and returns the file input of the chooser it
+   * opened. Throws when none opens within `timeoutMs`.
+   */
+  const objectIdOfFileChooserOpenedBy = async (
+    openerObjectId: string,
+    selector: Selector,
+    timeoutMs: number,
+  ): Promise<string> => {
+    await cdpChannel.sendCommand("Page.enable").catch(() => {});
+    await cdpChannel.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true });
+    let off: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const opened = new Promise<number>((resolve, reject) => {
+        off = cdpChannel.onEvent("Page.fileChooserOpened", (params) => {
+          const backendNodeId = params.backendNodeId ?? 0;
+          if (backendNodeId > 0) resolve(backendNodeId);
+        });
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `uploadFile(): ${JSON.stringify(selector)} is not a file input or the label of one, has no file input inside, and opened no file chooser when clicked within ${timeoutMs}ms`,
+              ),
+            ),
+          timeoutMs,
+        );
+      });
+      opened.catch(handledByLaterAwait);
+      await cdpChannel.sendCommand("Runtime.callFunctionOn", {
+        objectId: openerObjectId,
+        functionDeclaration: "function() { this.click(); }",
+        userGesture: true,
+        awaitPromise: false,
+      });
+      const backendNodeId = await opened;
+      const resolved = await cdpChannel.sendCommand<{
+        object?: { objectId?: string };
+      }>("DOM.resolveNode", { backendNodeId });
+      const inputObjectId = resolved?.object?.objectId;
+      if (!inputObjectId) throw new Error("uploadFile(): the opened file chooser's input is gone");
+      return inputObjectId;
+    } finally {
+      if (timer) clearTimeout(timer);
+      off?.();
+      await cdpChannel
+        .sendCommand("Page.setInterceptFileChooserDialog", { enabled: false })
+        .catch(() => {});
+    }
+  };
+
+  const ensureDownloadBehaviorForActiveContext = async (): Promise<void> => {
+    if (!downloadDir) {
+      const dlBaseDir = process.platform === "linux" && tmpdir().length > 40 ? "/tmp" : tmpdir();
+      downloadDir = mkdtempSync(join(dlBaseDir, "spana-cdp-dl-"));
+    }
+    const ctxId = activeSlot?.browserContextId;
+    const ctxKey = ctxId ?? "__default__";
+    if (downloadConfiguredContexts.has(ctxKey)) return;
+    await cdpChannel.sendCommand(
+      "Browser.setDownloadBehavior",
+      {
+        behavior: "allowAndName",
+        downloadPath: downloadDir,
+        eventsEnabled: true,
+        ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
+      },
+      null,
+    );
+    downloadConfiguredContexts.add(ctxKey);
+  };
+
+  const warnNavigation = (message: string) => console.warn(message);
+  const navigate = async (rawUrl: string) => {
+    const target = await resolveUrlAsync(rawUrl);
+    lastNavigationStatus = null;
+    if (!useContexts) {
+      await cdpChannel.sendCommand("Page.enable").catch(() => {});
+      const navRes = await navigateWithStallRecovery(cdpChannel, target, {
+        timeoutMs: navigationTimeoutMs,
+        log: warnNavigation,
+      });
+      if (navRes?.frameId) mainFrameId = navRes.frameId;
+      return;
     }
 
-    const resolveUrlAsync = async (rawUrl: string): Promise<string> => {
-      if (
-        rawUrl.startsWith("http://") ||
-        rawUrl.startsWith("https://") ||
-        rawUrl === "about:blank" ||
-        rawUrl.startsWith("data:") ||
-        rawUrl.startsWith("file:")
-      ) {
-        return rawUrl;
-      }
-      if (options.baseUrl && options.baseUrl !== "about:blank") {
-        try {
-          return new URL(rawUrl, options.baseUrl).toString();
-        } catch {
-          return `${options.baseUrl.replace(/\/$/, "")}/${rawUrl.replace(/^\//, "")}`;
-        }
-      }
-      const cur = await cdpChannel
-        .evaluate<string>(
-          "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
+    const waitUntil = options.waitUntil ?? "domcontentloaded";
+    const targetSid = activeSlot?.sessionId;
+    if (target === "about:blank") {
+      if (isAtBlank) return;
+      await cdpChannel
+        .sendCommand(
+          "Page.navigate",
+          { url: target },
+          undefined,
+          Math.min(4_000, navigationTimeoutMs),
         )
-        .catch(() => "");
-      if (cur && (cur.startsWith("http://") || cur.startsWith("https://"))) {
-        try {
-          return new URL(rawUrl, new URL(cur).origin).toString();
-        } catch {
-          // fall through
-        }
+        .catch(() => {});
+      isAtBlank = true;
+      return;
+    }
+    isAtBlank = false;
+    if (waitUntil === "commit") {
+      const commitRes = await navigateWithStallRecovery(cdpChannel, target, {
+        eventSessionId: targetSid,
+        timeoutMs: navigationTimeoutMs,
+        log: warnNavigation,
+      });
+      if (commitRes?.frameId) mainFrameId = commitRes.frameId;
+      if (commitRes?.errorText && commitRes.errorText !== "net::ERR_ABORTED") {
+        throw new Error(`Navigation to "${target}" failed: ${commitRes.errorText}`);
       }
-      return rawUrl;
-    };
+      return;
+    }
 
-    /**
-     * Clicks `openerObjectId` (with a user gesture, so `input.click()` in its handler may open a
-     * picker) while file choosers are intercepted, and returns the file input of the chooser it
-     * opened. Throws when none opens within `timeoutMs`.
-     */
-    const objectIdOfFileChooserOpenedBy = async (
-      openerObjectId: string,
-      selector: Selector,
-      timeoutMs: number,
-    ): Promise<string> => {
-      await cdpChannel.sendCommand("Page.enable").catch(() => {});
-      await cdpChannel.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true });
-      let off: (() => void) | undefined;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const opened = new Promise<number>((resolve, reject) => {
-          off = cdpChannel.onEvent("Page.fileChooserOpened", (params) => {
-            const backendNodeId = params.backendNodeId ?? 0;
-            if (backendNodeId > 0) resolve(backendNodeId);
-          });
-          timer = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `uploadFile(): ${JSON.stringify(selector)} is not a file input or the label of one, has no file input inside, and opened no file chooser when clicked within ${timeoutMs}ms`,
-                ),
-              ),
-            timeoutMs,
-          );
-        });
-        opened.catch(handledByLaterAwait);
-        await cdpChannel.sendCommand("Runtime.callFunctionOn", {
-          objectId: openerObjectId,
-          functionDeclaration: "function() { this.click(); }",
-          userGesture: true,
-          awaitPromise: false,
-        });
-        const backendNodeId = await opened;
-        const resolved = await cdpChannel.sendCommand<{
-          object?: { objectId?: string };
-        }>("DOM.resolveNode", { backendNodeId });
-        const inputObjectId = resolved?.object?.objectId;
-        if (!inputObjectId)
-          throw new Error("uploadFile(): the opened file chooser's input is gone");
-        return inputObjectId;
-      } finally {
-        if (timer) clearTimeout(timer);
-        off?.();
-        await cdpChannel
-          .sendCommand("Page.setInterceptFileChooserDialog", { enabled: false })
-          .catch(() => {});
-      }
-    };
-
-    const ensureDownloadBehaviorForActiveContext = async (): Promise<void> => {
-      if (!downloadDir) {
-        const dlBaseDir = process.platform === "linux" && tmpdir().length > 40 ? "/tmp" : tmpdir();
-        downloadDir = mkdtempSync(join(dlBaseDir, "spana-cdp-dl-"));
-      }
-      const ctxId = activeSlot?.browserContextId;
-      const ctxKey = ctxId ?? "__default__";
-      if (downloadConfiguredContexts.has(ctxKey)) return;
-      await cdpChannel.sendCommand(
-        "Browser.setDownloadBehavior",
-        {
-          behavior: "allowAndName",
-          downloadPath: downloadDir,
-          eventsEnabled: true,
-          ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
-        },
-        null,
-      );
-      downloadConfiguredContexts.add(ctxKey);
-    };
-
-    const warnNavigation = (message: string) => console.warn(message);
-    const navigate = async (rawUrl: string) => {
-      const target = await resolveUrlAsync(rawUrl);
-      lastNavigationStatus = null;
-      if (!useContexts) {
-        await cdpChannel.sendCommand("Page.enable").catch(() => {});
-        const navRes = await navigateWithStallRecovery(cdpChannel, target, {
-          timeoutMs: navigationTimeoutMs,
-          log: warnNavigation,
-        });
-        if (navRes?.frameId) mainFrameId = navRes.frameId;
-        return;
-      }
-
-      const waitUntil = options.waitUntil ?? "domcontentloaded";
-      const targetSid = activeSlot?.sessionId;
-      if (target === "about:blank") {
-        if (isAtBlank) return;
-        await cdpChannel
-          .sendCommand(
-            "Page.navigate",
-            { url: target },
-            undefined,
-            Math.min(4_000, navigationTimeoutMs),
-          )
-          .catch(() => {});
-        isAtBlank = true;
-        return;
-      }
-      isAtBlank = false;
-      if (waitUntil === "commit") {
-        const commitRes = await navigateWithStallRecovery(cdpChannel, target, {
-          eventSessionId: targetSid,
-          timeoutMs: navigationTimeoutMs,
-          log: warnNavigation,
-        });
-        if (commitRes?.frameId) mainFrameId = commitRes.frameId;
-        if (commitRes?.errorText && commitRes.errorText !== "net::ERR_ABORTED") {
-          throw new Error(`Navigation to "${target}" failed: ${commitRes.errorText}`);
-        }
-        return;
-      }
-
-      const eventName =
-        waitUntil === "domcontentloaded" ? "Page.domContentEventFired" : "Page.loadEventFired";
-      let targetFrameCommitted = false;
-      let expectedLoaderId: string | undefined;
-      const seenLoaderIds = new Set<string>();
-      const unsubNavCommit = cdpChannel.onEvent("Page.frameNavigated", (params, sid) => {
-        if (targetSid && sid && sid !== targetSid) return;
-        if (params.frame?.parentId) return;
-        const loaderId =
-          typeof params.frame?.loaderId === "string" ? params.frame.loaderId : undefined;
-        if (loaderId) seenLoaderIds.add(loaderId);
-        const frameUrl = typeof params.frame?.url === "string" ? params.frame.url : "";
-        if (expectedLoaderId) {
-          if (loaderId === expectedLoaderId || (frameUrl && frameUrl !== "about:blank")) {
-            targetFrameCommitted = true;
-          }
-        } else if (frameUrl !== "about:blank") {
+    const eventName =
+      waitUntil === "domcontentloaded" ? "Page.domContentEventFired" : "Page.loadEventFired";
+    let targetFrameCommitted = false;
+    let expectedLoaderId: string | undefined;
+    const seenLoaderIds = new Set<string>();
+    const unsubNavCommit = cdpChannel.onEvent("Page.frameNavigated", (params, sid) => {
+      if (targetSid && sid && sid !== targetSid) return;
+      if (params.frame?.parentId) return;
+      const loaderId =
+        typeof params.frame?.loaderId === "string" ? params.frame.loaderId : undefined;
+      if (loaderId) seenLoaderIds.add(loaderId);
+      const frameUrl = typeof params.frame?.url === "string" ? params.frame.url : "";
+      if (expectedLoaderId) {
+        if (loaderId === expectedLoaderId || (frameUrl && frameUrl !== "about:blank")) {
           targetFrameCommitted = true;
         }
+      } else if (frameUrl !== "about:blank") {
+        targetFrameCommitted = true;
+      }
+    });
+    const navStart = Date.now();
+    const waiter = cdpChannel.waitForEventCancellable(
+      eventName,
+      navigationTimeoutMs,
+      (_p, sid) => (!targetSid || !sid || sid === targetSid) && targetFrameCommitted,
+    );
+    waiter.promise.catch(handledByLaterAwait);
+    try {
+      const navRes = await navigateWithStallRecovery(cdpChannel, target, {
+        eventSessionId: targetSid,
+        timeoutMs: navigationTimeoutMs,
+        log: warnNavigation,
       });
-      const navStart = Date.now();
-      const waiter = cdpChannel.waitForEventCancellable(
-        eventName,
-        navigationTimeoutMs,
-        (_p, sid) => (!targetSid || !sid || sid === targetSid) && targetFrameCommitted,
-      );
-      waiter.promise.catch(handledByLaterAwait);
-      try {
-        const navRes = await navigateWithStallRecovery(cdpChannel, target, {
-          eventSessionId: targetSid,
-          timeoutMs: navigationTimeoutMs,
-          log: warnNavigation,
-        });
-        if (navRes?.frameId) mainFrameId = navRes.frameId;
-        if (navRes?.errorText && navRes.errorText !== "net::ERR_ABORTED") {
-          throw new Error(`Navigation to "${target}" failed: ${navRes.errorText}`);
+      if (navRes?.frameId) mainFrameId = navRes.frameId;
+      if (navRes?.errorText && navRes.errorText !== "net::ERR_ABORTED") {
+        throw new Error(`Navigation to "${target}" failed: ${navRes.errorText}`);
+      }
+      if (navRes?.loaderId) {
+        expectedLoaderId = navRes.loaderId;
+        if (seenLoaderIds.has(navRes.loaderId)) {
+          targetFrameCommitted = true;
         }
-        if (navRes?.loaderId) {
-          expectedLoaderId = navRes.loaderId;
-          if (seenLoaderIds.has(navRes.loaderId)) {
-            targetFrameCommitted = true;
-          }
+        try {
+          await waiter.promise;
+        } catch (waitErr) {
+          const elapsed = Date.now() - navStart;
+          throw new Error(
+            `Navigation to "${target}" timed out waiting for ${waitUntil} after ${elapsed}ms (navigationTimeout: ${navigationTimeoutMs}ms): ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+            { cause: waitErr },
+          );
+        }
+      }
+    } finally {
+      unsubNavCommit();
+      waiter.cancel();
+    }
+    // Pre-warm the next fresh context AFTER navigation settles so renderer spawn
+    // never contends with the active flow's page load!
+    schedulePrefetch();
+  };
+
+  const ensureFetchIntercept = async () => {
+    // Refresh every session where Spana enabled Fetch, not only the currently selected tab.
+    // Otherwise removing a broad route can leave an already-enabled session over-intercepted.
+    const sessions: Array<string | null> = Array.from(
+      new Set([
+        ...fetchEnabledSessions,
+        ...(activeSlot
+          ? [activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]
+          : [null]),
+      ]),
+    );
+    const enableParams = buildFetchEnableParams();
+    for (const sid of sessions) fetchEnabledSessions.add(sid);
+    await Promise.all(
+      sessions.map((sid) =>
+        cdpChannel.sendCommand("Fetch.enable", enableParams, sid).catch(() => {
+          fetchEnabledSessions.delete(sid);
+        }),
+      ),
+    );
+  };
+
+  const disableAllFetchInterception = async () => {
+    if (activeHttpCredentials) {
+      // Keep Fetch enabled when httpCredentials is configured so authRequired keeps working across flows
+      return;
+    }
+    if (fetchEnabledSessions.size === 0) return;
+    const sessions = Array.from(fetchEnabledSessions);
+    fetchEnabledSessions.clear();
+    await Promise.all(
+      sessions.map((sid) => cdpChannel.sendCommand("Fetch.disable", {}, sid).catch(() => {})),
+    );
+  };
+
+  let coverageSession: string | null | undefined;
+  const service: RawDriverService = {
+    domChannel: cdpChannel,
+
+    startJSCoverage: () =>
+      Effect.tryPromise({
+        try: async () => {
+          const session = activeSlot?.sessionId ?? null;
+          await cdpChannel.sendCommand("Profiler.enable", {}, session);
           try {
-            await waiter.promise;
-          } catch (waitErr) {
-            const elapsed = Date.now() - navStart;
-            throw new Error(
-              `Navigation to "${target}" timed out waiting for ${waitUntil} after ${elapsed}ms (navigationTimeout: ${navigationTimeoutMs}ms): ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
-              { cause: waitErr },
+            await cdpChannel.sendCommand(
+              "Profiler.startPreciseCoverage",
+              { callCount: true, detailed: true },
+              session,
             );
+            coverageSession = session;
+          } catch (error) {
+            await cdpChannel.sendCommand("Profiler.disable", {}, session).catch(() => {});
+            throw error;
           }
-        }
-      } finally {
-        unsubNavCommit();
-        waiter.cancel();
-      }
-      // Pre-warm the next fresh context AFTER navigation settles so renderer spawn
-      // never contends with the active flow's page load!
-      schedulePrefetch();
-    };
-
-    const ensureFetchIntercept = async () => {
-      // Refresh every session where Spana enabled Fetch, not only the currently selected tab.
-      // Otherwise removing a broad route can leave an already-enabled session over-intercepted.
-      const sessions: Array<string | null> = Array.from(
-        new Set([
-          ...fetchEnabledSessions,
-          ...(activeSlot
-            ? [activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]
-            : [null]),
-        ]),
-      );
-      const enableParams = buildFetchEnableParams();
-      for (const sid of sessions) fetchEnabledSessions.add(sid);
-      await Promise.all(
-        sessions.map((sid) =>
-          cdpChannel.sendCommand("Fetch.enable", enableParams, sid).catch(() => {
-            fetchEnabledSessions.delete(sid);
+        },
+        catch: (error) =>
+          new DriverError({
+            message: `CDP JavaScript coverage is unavailable: ${formatError(error)}`,
           }),
-        ),
-      );
-    };
+      }),
 
-    const disableAllFetchInterception = async () => {
-      if (activeHttpCredentials) {
-        // Keep Fetch enabled when httpCredentials is configured so authRequired keeps working across flows
-        return;
-      }
-      if (fetchEnabledSessions.size === 0) return;
-      const sessions = Array.from(fetchEnabledSessions);
-      fetchEnabledSessions.clear();
-      await Promise.all(
-        sessions.map((sid) => cdpChannel.sendCommand("Fetch.disable", {}, sid).catch(() => {})),
-      );
-    };
+    stopJSCoverage: () =>
+      Effect.tryPromise({
+        try: async () => {
+          const session = coverageSession;
+          coverageSession = undefined;
+          if (session === undefined) throw new Error("JavaScript coverage was not started");
+          try {
+            const { result } = await cdpChannel.sendCommand<{ result: Array<{ url: string }> }>(
+              "Profiler.takePreciseCoverage",
+              {},
+              session,
+            );
+            return result.filter(({ url }) => url && !url.startsWith("extensions::"));
+          } finally {
+            await cdpChannel
+              .sendCommand("Profiler.stopPreciseCoverage", {}, session)
+              .catch(() => {});
+            await cdpChannel.sendCommand("Profiler.disable", {}, session).catch(() => {});
+          }
+        },
+        catch: (error) =>
+          new DriverError({
+            message: `CDP JavaScript coverage collection failed: ${formatError(error)}`,
+          }),
+      }),
 
-    let coverageSession: string | null | undefined;
-    const service: RawDriverService = {
-      domChannel: cdpChannel,
-
-      startJSCoverage: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const session = activeSlot?.sessionId ?? null;
-            await cdpChannel.sendCommand("Profiler.enable", {}, session);
-            try {
-              await cdpChannel.sendCommand(
-                "Profiler.startPreciseCoverage",
-                { callCount: true, detailed: true },
-                session,
-              );
-              coverageSession = session;
-            } catch (error) {
-              await cdpChannel.sendCommand("Profiler.disable", {}, session).catch(() => {});
-              throw error;
+    beginFlow: (_flowName) =>
+      Effect.tryPromise({
+        try: async () => {
+          const ensureVirtualAuthenticatorForSlot = async (
+            slot: CdpContextSlot,
+            clearExisting: boolean,
+          ) => {
+            if (!options.virtualAuthenticator) {
+              activeAuthenticatorId = slot.authenticatorId;
+              return;
             }
-          },
-          catch: (error) =>
-            new DriverError({
-              message: `CDP JavaScript coverage is unavailable: ${formatError(error)}`,
-            }),
-        }),
-
-      stopJSCoverage: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const session = coverageSession;
-            coverageSession = undefined;
-            if (session === undefined) throw new Error("JavaScript coverage was not started");
-            try {
-              const { result } = await cdpChannel.sendCommand<{ result: Array<{ url: string }> }>(
-                "Profiler.takePreciseCoverage",
-                {},
-                session,
-              );
-              return result.filter(({ url }) => url && !url.startsWith("extensions::"));
-            } finally {
-              await cdpChannel
-                .sendCommand("Profiler.stopPreciseCoverage", {}, session)
-                .catch(() => {});
-              await cdpChannel.sendCommand("Profiler.disable", {}, session).catch(() => {});
-            }
-          },
-          catch: (error) =>
-            new DriverError({
-              message: `CDP JavaScript coverage collection failed: ${formatError(error)}`,
-            }),
-        }),
-
-      beginFlow: (_flowName) =>
-        Effect.tryPromise({
-          try: async () => {
-            const ensureVirtualAuthenticatorForSlot = async (
-              slot: CdpContextSlot,
-              clearExisting: boolean,
-            ) => {
-              if (!options.virtualAuthenticator) {
-                activeAuthenticatorId = slot.authenticatorId;
-                return;
-              }
-              const authOpts =
-                typeof options.virtualAuthenticator === "object"
-                  ? options.virtualAuthenticator
-                  : undefined;
-              // Always ensure WebAuthn is enabled (idempotent in CDP) — 2.16
-              await cdpChannel
-                .sendCommand("WebAuthn.enable", { enableUI: false }, slot.sessionId)
-                .catch(() => {});
-              if (slot.authenticatorId) {
-                if (clearExisting) {
-                  try {
-                    await cdpChannel.sendCommand(
-                      "WebAuthn.clearCredentials",
-                      { authenticatorId: slot.authenticatorId },
-                      slot.sessionId,
-                    );
-                  } catch {
-                    // Authenticator or WebAuthn domain was reset — disable first so no stray
-                    // virtual authenticator can survive alongside the newly attached one.
-                    await cdpChannel
-                      .sendCommand("WebAuthn.disable", {}, slot.sessionId)
-                      .catch(() => {});
-                    slot.authenticatorId = await attachVirtualAuthenticatorForSession(
-                      slot.sessionId,
-                      authOpts,
-                    ).catch(() => undefined);
-                  }
-                }
-              } else {
-                slot.authenticatorId = await attachVirtualAuthenticatorForSession(
-                  slot.sessionId,
-                  authOpts,
-                ).catch(() => undefined);
-              }
-              setSlotAuthenticatorId(slot, slot.authenticatorId);
-            };
-
-            const ensureActiveSlotHealthy = async (): Promise<boolean> => {
-              if (!activeSlot) return false;
-              const checkSessionAlive = async (sid: string): Promise<boolean> => {
+            const authOpts =
+              typeof options.virtualAuthenticator === "object"
+                ? options.virtualAuthenticator
+                : undefined;
+            // Always ensure WebAuthn is enabled (idempotent in CDP) — 2.16
+            await cdpChannel
+              .sendCommand("WebAuthn.enable", { enableUI: false }, slot.sessionId)
+              .catch(() => {});
+            if (slot.authenticatorId) {
+              if (clearExisting) {
                 try {
                   await cdpChannel.sendCommand(
-                    "Runtime.evaluate",
-                    { expression: "1", returnByValue: true },
-                    sid,
-                    2_000,
+                    "WebAuthn.clearCredentials",
+                    { authenticatorId: slot.authenticatorId },
+                    slot.sessionId,
                   );
-                  return true;
                 } catch {
-                  return false;
+                  // Authenticator or WebAuthn domain was reset — disable first so no stray
+                  // virtual authenticator can survive alongside the newly attached one.
+                  await cdpChannel
+                    .sendCommand("WebAuthn.disable", {}, slot.sessionId)
+                    .catch(() => {});
+                  slot.authenticatorId = await attachVirtualAuthenticatorForSession(
+                    slot.sessionId,
+                    authOpts,
+                  ).catch(() => undefined);
                 }
-              };
-              if (activeSlot.tabs.length > 0 && (await checkSessionAlive(activeSlot.sessionId))) {
+              }
+            } else {
+              slot.authenticatorId = await attachVirtualAuthenticatorForSession(
+                slot.sessionId,
+                authOpts,
+              ).catch(() => undefined);
+            }
+            setSlotAuthenticatorId(slot, slot.authenticatorId);
+          };
+
+          const ensureActiveSlotHealthy = async (): Promise<boolean> => {
+            if (!activeSlot) return false;
+            const checkSessionAlive = async (sid: string): Promise<boolean> => {
+              try {
+                await cdpChannel.sendCommand(
+                  "Runtime.evaluate",
+                  { expression: "1", returnByValue: true },
+                  sid,
+                  2_000,
+                );
+                return true;
+              } catch {
+                return false;
+              }
+            };
+            if (activeSlot.tabs.length > 0 && (await checkSessionAlive(activeSlot.sessionId))) {
+              return true;
+            }
+            // Try another surviving tab in the same slot first
+            const survivingTabs = activeSlot.tabs.slice();
+            for (const tab of survivingTabs) {
+              if (
+                tab.sessionId !== activeSlot.sessionId &&
+                (await checkSessionAlive(tab.sessionId))
+              ) {
+                activateSlotTab(activeSlot, tab);
                 return true;
               }
-              // Try another surviving tab in the same slot first
-              const survivingTabs = activeSlot.tabs.slice();
-              for (const tab of survivingTabs) {
-                if (
-                  tab.sessionId !== activeSlot.sessionId &&
-                  (await checkSessionAlive(tab.sessionId))
-                ) {
-                  activateSlotTab(activeSlot, tab);
-                  return true;
-                }
-              }
-              // Recreate tab-0 inside the existing browserContextId
-              try {
-                const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
-                  "Target.createTarget",
-                  {
-                    url: "about:blank",
-                    browserContextId: activeSlot.browserContextId,
-                    width: initialWidth,
-                    height: initialHeight,
-                  },
+            }
+            // Recreate tab-0 inside the existing browserContextId
+            try {
+              const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
+                "Target.createTarget",
+                {
+                  url: "about:blank",
+                  browserContextId: activeSlot.browserContextId,
+                  width: initialWidth,
+                  height: initialHeight,
+                },
+                null,
+              );
+              const existing = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
+              let sid = existing?.sessionId;
+              if (!sid) {
+                const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
+                  "Target.attachToTarget",
+                  { targetId: targetRes.targetId, flatten: true },
                   null,
                 );
-                const existing = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
-                let sid = existing?.sessionId;
-                if (!sid) {
-                  const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
-                    "Target.attachToTarget",
-                    { targetId: targetRes.targetId, flatten: true },
-                    null,
-                  );
-                  sid = attachRes.sessionId;
-                }
-                const authId = await configureSession(sid, options.storageState, false);
-                const tabId = existing?.tabId ?? `tab-${nextTabSeq++}`;
-                const recreatedTab: CdpTabEntry = {
-                  tabId,
-                  targetId: targetRes.targetId,
-                  sessionId: sid,
-                  authenticatorId: authId,
-                };
-                activeSlot.tabs = [recreatedTab];
-                activateSlotTab(activeSlot, recreatedTab);
-                isAtBlank = true;
-                return false;
-              } catch {
-                // Browser context itself is gone — recreate the full slot
-                activeSlot = await createContextSlot(options.storageState);
-                cdpChannel.setSessionId(activeSlot.sessionId);
-                activeAuthenticatorId = activeSlot.authenticatorId;
-                isAtBlank = true;
-                return false;
+                sid = attachRes.sessionId;
               }
-            };
-
-            const visitedOrigins = new Set<string>(observedOrigins);
-            observedOrigins.clear();
-            const visitedStorageKeys = new Set<string>(observedStorageKeys);
-            observedStorageKeys.clear();
-            const activeChildSessions = cdpChannel.getChildSessions();
-            for (const u of navigationUrls) {
-              try {
-                const parsed = new URL(u);
-                if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-                  visitedOrigins.add(parsed.origin);
-                }
-              } catch {
-                // ignore non-URL entries
-              }
+              const authId = await configureSession(sid, options.storageState, false);
+              const tabId = existing?.tabId ?? `tab-${nextTabSeq++}`;
+              const recreatedTab: CdpTabEntry = {
+                tabId,
+                targetId: targetRes.targetId,
+                sessionId: sid,
+                authenticatorId: authId,
+              };
+              activeSlot.tabs = [recreatedTab];
+              activateSlotTab(activeSlot, recreatedTab);
+              isAtBlank = true;
+              return false;
+            } catch {
+              // Browser context itself is gone — recreate the full slot
+              activeSlot = await createContextSlot(options.storageState);
+              cdpChannel.setSessionId(activeSlot.sessionId);
+              activeAuthenticatorId = activeSlot.authenticatorId;
+              isAtBlank = true;
+              return false;
             }
-            consoleLogs.length = 0;
-            jsErrors.length = 0;
-            wasmTraps.length = 0;
-            har.reset();
-            navigationUrls.length = 0;
-            lastNavigationStatus = null;
-            authAttemptedRequestIds.clear();
-            dialogHandler = null;
-            routeRules.length = 0;
-            currentNetworkConditions = undefined;
-            heldModifiers = 0;
-            pressedMouseButtons = 0;
-            lastMouseX = 0;
-            lastMouseY = 0;
-            width = initialWidth;
-            height = initialHeight;
-            currentDeviceScaleFactor = initialDeviceScaleFactor;
-            currentMobile = initialMobile;
-            currentHasTouch = initialHasTouch;
-            activeUserAgent = options.emulation?.userAgent;
-            activeLocale = options.emulation?.locale;
+          };
 
-            const hadSubframeNavigation = hasSubframeNavigation;
-            hasSubframeNavigation = false;
-            const clearAllDirtyFlags = () => {
-              hasDeviceMetricsDirty = false;
-              hasTouchEmulationDirty = false;
-              hasUserAgentDirty = false;
-              hasLocaleDirty = false;
-              hasEmulatedMediaDirty = false;
-              hasTimezoneDirty = false;
-              hasNetworkConditionsDirty = false;
-              permissionsMutated = false;
-              grantedPermissions.clear();
-              geolocationMutated = false;
+          const visitedOrigins = new Set<string>(observedOrigins);
+          observedOrigins.clear();
+          const visitedStorageKeys = new Set<string>(observedStorageKeys);
+          observedStorageKeys.clear();
+          const activeChildSessions = cdpChannel.getChildSessions();
+          for (const u of navigationUrls) {
+            try {
+              const parsed = new URL(u);
+              if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+                visitedOrigins.add(parsed.origin);
+              }
+            } catch {
+              // ignore non-URL entries
+            }
+          }
+          consoleLogs.length = 0;
+          jsErrors.length = 0;
+          wasmTraps.length = 0;
+          har.reset();
+          navigationUrls.length = 0;
+          lastNavigationStatus = null;
+          authAttemptedRequestIds.clear();
+          dialogHandler = null;
+          routeRules.length = 0;
+          currentNetworkConditions = undefined;
+          heldModifiers = 0;
+          pressedMouseButtons = 0;
+          lastMouseX = 0;
+          lastMouseY = 0;
+          width = initialWidth;
+          height = initialHeight;
+          currentDeviceScaleFactor = initialDeviceScaleFactor;
+          currentMobile = initialMobile;
+          currentHasTouch = initialHasTouch;
+          activeUserAgent = options.emulation?.userAgent;
+          activeLocale = options.emulation?.locale;
+
+          const hadSubframeNavigation = hasSubframeNavigation;
+          hasSubframeNavigation = false;
+          const clearAllDirtyFlags = () => {
+            hasDeviceMetricsDirty = false;
+            hasTouchEmulationDirty = false;
+            hasUserAgentDirty = false;
+            hasLocaleDirty = false;
+            hasEmulatedMediaDirty = false;
+            hasTimezoneDirty = false;
+            hasNetworkConditionsDirty = false;
+            permissionsMutated = false;
+            grantedPermissions.clear();
+            geolocationMutated = false;
+            slotNeedsHealthCheck = false;
+          };
+
+          // Remove all flow-scoped init scripts, fake clock init script, and exposed bindings (1.19)
+          await cleanupFlowScopedHooks();
+
+          if (useContexts && effectiveFreshContextPerFlow && hasRunFirstFlow) {
+            if (contextIsolation === "hot-cache" && activeSlot && !slotHasCustomStorageState) {
+              const slotWasHealthy =
+                slotNeedsHealthCheck || activeSlot.tabs.length === 0
+                  ? await ensureActiveSlotHealthy()
+                  : true;
               slotNeedsHealthCheck = false;
-            };
-
-            // Remove all flow-scoped init scripts, fake clock init script, and exposed bindings (1.19)
-            await cleanupFlowScopedHooks();
-
-            if (useContexts && effectiveFreshContextPerFlow && hasRunFirstFlow) {
-              if (contextIsolation === "hot-cache" && activeSlot && !slotHasCustomStorageState) {
-                const slotWasHealthy =
-                  slotNeedsHealthCheck || activeSlot.tabs.length === 0
-                    ? await ensureActiveSlotHealthy()
-                    : true;
-                slotNeedsHealthCheck = false;
-                if (slotWasHealthy && activeSlot) {
-                  // Only query Page.getFrameTree + Storage.getStorageKeyForFrame when subframes or
-                  // OOPIF child sessions actually existed in the prior flow (avoids 2 serial RTTs
-                  // on 99% of flows where observedOrigins already captured all top-level origins).
-                  if (hadSubframeNavigation || activeChildSessions.length > 0) {
-                    const frameIdsToQuery: Array<{ frameId: string; sid: string }> = [];
-                    interface FrameTreeEntry {
-                      readonly frame?: { readonly id?: string; readonly url?: string };
-                      readonly childFrames?: readonly FrameTreeEntry[];
+              if (slotWasHealthy && activeSlot) {
+                // Only query Page.getFrameTree + Storage.getStorageKeyForFrame when subframes or
+                // OOPIF child sessions actually existed in the prior flow (avoids 2 serial RTTs
+                // on 99% of flows where observedOrigins already captured all top-level origins).
+                if (hadSubframeNavigation || activeChildSessions.length > 0) {
+                  const frameIdsToQuery: Array<{ frameId: string; sid: string }> = [];
+                  interface FrameTreeEntry {
+                    readonly frame?: { readonly id?: string; readonly url?: string };
+                    readonly childFrames?: readonly FrameTreeEntry[];
+                  }
+                  const frameTreeRes = await cdpChannel
+                    .sendCommand<{ frameTree?: FrameTreeEntry }>(
+                      "Page.getFrameTree",
+                      {},
+                      activeSlot.sessionId,
+                      1_500,
+                    )
+                    .catch(() => null);
+                  const activeSid = activeSlot.sessionId;
+                  const collectFrameOrigins = (node: FrameTreeEntry | undefined) => {
+                    if (!node) return;
+                    const u = node.frame?.url;
+                    if (typeof node.frame?.id === "string") {
+                      frameIdsToQuery.push({
+                        frameId: node.frame.id,
+                        sid: activeSid,
+                      });
                     }
-                    const frameTreeRes = await cdpChannel
-                      .sendCommand<{ frameTree?: FrameTreeEntry }>(
-                        "Page.getFrameTree",
-                        {},
-                        activeSlot.sessionId,
-                        1_500,
-                      )
-                      .catch(() => null);
-                    const activeSid = activeSlot.sessionId;
-                    const collectFrameOrigins = (node: FrameTreeEntry | undefined) => {
-                      if (!node) return;
-                      const u = node.frame?.url;
-                      if (typeof node.frame?.id === "string") {
-                        frameIdsToQuery.push({
-                          frameId: node.frame.id,
-                          sid: activeSid,
-                        });
-                      }
-                      if (typeof u === "string") {
-                        try {
-                          const parsed = new URL(u);
-                          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-                            visitedOrigins.add(parsed.origin);
-                          }
-                        } catch {
-                          // ignore
+                    if (typeof u === "string") {
+                      try {
+                        const parsed = new URL(u);
+                        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+                          visitedOrigins.add(parsed.origin);
                         }
-                      }
-                      if (Array.isArray(node.childFrames)) {
-                        for (const child of node.childFrames) collectFrameOrigins(child);
-                      }
-                    };
-                    collectFrameOrigins(frameTreeRes?.frameTree);
-                    for (const child of activeChildSessions) {
-                      if (child.targetId) {
-                        frameIdsToQuery.push({ frameId: child.targetId, sid: child.sessionId });
-                      }
-                      if (child.url) {
-                        try {
-                          const parsed = new URL(child.url);
-                          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-                            visitedOrigins.add(parsed.origin);
-                          }
-                        } catch {
-                          // ignore
-                        }
+                      } catch {
+                        // ignore
                       }
                     }
-                    if (frameIdsToQuery.length > 0) {
-                      const skResults = await Promise.all(
-                        frameIdsToQuery.map(({ frameId, sid }) =>
-                          cdpChannel
-                            .sendCommand<{ storageKey?: string }>(
-                              "Storage.getStorageKeyForFrame",
-                              { frameId },
-                              sid,
-                              1_000,
-                            )
-                            .catch(() => null),
-                        ),
-                      );
-                      for (const res of skResults) {
-                        const sk = res?.storageKey;
-                        if (sk) visitedStorageKeys.add(sk);
+                    if (Array.isArray(node.childFrames)) {
+                      for (const child of node.childFrames) collectFrameOrigins(child);
+                    }
+                  };
+                  collectFrameOrigins(frameTreeRes?.frameTree);
+                  for (const child of activeChildSessions) {
+                    if (child.targetId) {
+                      frameIdsToQuery.push({ frameId: child.targetId, sid: child.sessionId });
+                    }
+                    if (child.url) {
+                      try {
+                        const parsed = new URL(child.url);
+                        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+                          visitedOrigins.add(parsed.origin);
+                        }
+                      } catch {
+                        // ignore
                       }
                     }
                   }
-
-                  // 1. Wipe OOPIF in-page storage BEFORE navigating the main page to about:blank
-                  // (navigating in parallel destroys the OOPIF renderer mid-evaluate and can stall for 10s).
-                  if (activeChildSessions.length > 0) {
-                    await Promise.all(
-                      activeChildSessions.map((child) =>
+                  if (frameIdsToQuery.length > 0) {
+                    const skResults = await Promise.all(
+                      frameIdsToQuery.map(({ frameId, sid }) =>
                         cdpChannel
-                          .sendCommand(
-                            "Runtime.evaluate",
-                            {
-                              expression:
-                                "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
-                              returnByValue: true,
-                            },
-                            child.sessionId,
-                            500,
+                          .sendCommand<{ storageKey?: string }>(
+                            "Storage.getStorageKeyForFrame",
+                            { frameId },
+                            sid,
+                            1_000,
                           )
-                          .catch(() => {}),
+                          .catch(() => null),
                       ),
                     );
-                  }
-                  // 2. Close any extra tabs opened by the prior flow and return to tab 0 BEFORE clearing page state.
-                  const preResetOps: Array<Promise<unknown>> = [];
-                  let blankNavFailed = false;
-                  if (activeSlot.tabs.length > 1) {
-                    const primaryTab = activeSlot.tabs[0]!;
-                    const extraTabs = activeSlot.tabs.slice(1);
-                    activeSlot.tabs = [primaryTab];
-                    activateSlotTab(activeSlot, primaryTab);
-                    for (const extra of extraTabs) {
-                      preResetOps.push(
-                        cdpChannel
-                          .sendCommand("Target.closeTarget", { targetId: extra.targetId }, null)
-                          .catch(() => {}),
-                      );
+                    for (const res of skResults) {
+                      const sk = res?.storageKey;
+                      if (sk) visitedStorageKeys.add(sk);
                     }
                   }
-                  if (!isAtBlank) {
-                    // Restore any installed fake clock and clear in-page storage/OPFS first, then navigate to about:blank
-                    // BEFORE calling Storage.clearDataForOrigin so no JS handle contends with CDP storage deletion.
+                }
+
+                // 1. Wipe OOPIF in-page storage BEFORE navigating the main page to about:blank
+                // (navigating in parallel destroys the OOPIF renderer mid-evaluate and can stall for 10s).
+                if (activeChildSessions.length > 0) {
+                  await Promise.all(
+                    activeChildSessions.map((child) =>
+                      cdpChannel
+                        .sendCommand(
+                          "Runtime.evaluate",
+                          {
+                            expression:
+                              "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
+                            returnByValue: true,
+                          },
+                          child.sessionId,
+                          500,
+                        )
+                        .catch(() => {}),
+                    ),
+                  );
+                }
+                // 2. Close any extra tabs opened by the prior flow and return to tab 0 BEFORE clearing page state.
+                const preResetOps: Array<Promise<unknown>> = [];
+                let blankNavFailed = false;
+                const primaryTab = activeSlot.tabs[0];
+                if (activeSlot.tabs.length > 1 && primaryTab) {
+                  const extraTabs = activeSlot.tabs.slice(1);
+                  activeSlot.tabs = [primaryTab];
+                  activateSlotTab(activeSlot, primaryTab);
+                  for (const extra of extraTabs) {
                     preResetOps.push(
                       cdpChannel
-                        .evaluateFast(
-                          `(async () => {
+                        .sendCommand("Target.closeTarget", { targetId: extra.targetId }, null)
+                        .catch(() => {}),
+                    );
+                  }
+                }
+                if (!isAtBlank) {
+                  // Restore any installed fake clock and clear in-page storage/OPFS first, then navigate to about:blank
+                  // BEFORE calling Storage.clearDataForOrigin so no JS handle contends with CDP storage deletion.
+                  preResetOps.push(
+                    cdpChannel
+                      .evaluateFast(
+                        `(async () => {
                             try { if (window.__spanaClock && typeof window.__spanaClock.resume === "function") window.__spanaClock.resume(); } catch {}
                             try { localStorage.clear(); sessionStorage.clear(); } catch {}
                             try {
@@ -4164,300 +4142,198 @@ export function makeLightweightCdpDriver(
                               }
                             } catch {}
                           })()`,
-                        )
-                        .catch(() => {})
-                        .then(async () => {
-                          const targetSid = activeSlot?.sessionId;
-                          const blankWaiter = cdpChannel.waitForEventCancellable(
-                            "Page.domContentEventFired",
-                            1_500,
-                            (_p, sid) => !targetSid || !sid || sid === targetSid,
+                      )
+                      .catch(() => {})
+                      .then(async () => {
+                        const targetSid = activeSlot?.sessionId;
+                        const blankWaiter = cdpChannel.waitForEventCancellable(
+                          "Page.domContentEventFired",
+                          1_500,
+                          (_p, sid) => !targetSid || !sid || sid === targetSid,
+                        );
+                        blankWaiter.promise.catch(handledByLaterAwait);
+                        try {
+                          await cdpChannel.sendCommand(
+                            "Page.navigate",
+                            { url: "about:blank" },
+                            undefined,
+                            4_000,
                           );
-                          blankWaiter.promise.catch(handledByLaterAwait);
-                          try {
-                            await cdpChannel.sendCommand(
-                              "Page.navigate",
-                              { url: "about:blank" },
-                              undefined,
-                              4_000,
-                            );
-                            await blankWaiter.promise.catch(() => {});
-                            isAtBlank = true;
-                          } catch {
-                            blankNavFailed = true;
-                          } finally {
-                            blankWaiter.cancel();
-                          }
-                        }),
-                    );
-                  }
-                  if (preResetOps.length > 0) {
-                    await Promise.all(preResetOps);
-                  }
-                  if (blankNavFailed) {
-                    const recovered = await ensureActiveSlotHealthy();
-                    if (!recovered) {
-                      cdpChannel.clearChildSessions();
-                      await disableAllFetchInterception();
-                      clearAllDirtyFlags();
-                      if (activeSlot && options.virtualAuthenticator) {
-                        await ensureVirtualAuthenticatorForSlot(activeSlot, true);
-                      } else if (activeSlot) {
-                        activeAuthenticatorId = activeSlot.authenticatorId;
-                      }
-                      hasRunFirstFlow = true;
-                      return;
-                    }
-                  }
-                  cdpChannel.clearChildSessions();
-                  // 3. Now that the page is safely on about:blank (no active document holding storage locks),
-                  // wipe cookies, per-origin & partitioned storage keys, and ONLY the dirty emulation/route/network
-                  // overrides in parallel (zero redundant CDP round-trips for untouched state!).
-                  const resetOps: Array<Promise<unknown>> = [
-                    cdpChannel
-                      .sendCommand("Network.clearBrowserCookies", {}, undefined, 2_000)
-                      .catch(() => {}),
-                  ];
-                  const storageTypes =
-                    "cookies,local_storage,session_storage,indexeddb,cache_storage,service_workers,file_systems";
-                  for (const origin of visitedOrigins) {
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand(
-                          "Storage.clearDataForOrigin",
-                          { origin, storageTypes },
-                          undefined,
-                          2_000,
-                        )
-                        .catch(() => {}),
-                    );
-                  }
-                  for (const storageKey of visitedStorageKeys) {
-                    resetOps.push(
-                      cdpChannel
-                        .sendCommand(
-                          "Storage.clearDataForStorageKey",
-                          {
-                            storageKey,
-                            storageTypes,
-                          },
-                          undefined,
-                          2_000,
-                        )
-                        .catch(() => {}),
-                    );
-                  }
-                  if (fetchEnabledSessions.size > 0 && !activeHttpCredentials) {
-                    resetOps.push(disableAllFetchInterception());
-                  }
-                  pushEmulationResets(resetOps);
-                  await Promise.all(resetOps);
-                  if (options.storageState) {
-                    const state = await loadStorageStateFile(options.storageState);
-                    if (state?.cookies && state.cookies.length > 0) {
-                      await cdpChannel
-                        .sendCommand("Network.setCookies", { cookies: state.cookies })
-                        .catch(() => {});
-                    }
-                  }
-                } else {
-                  cdpChannel.clearChildSessions();
-                  await disableAllFetchInterception();
-                  clearAllDirtyFlags();
+                          await blankWaiter.promise.catch(() => {});
+                          isAtBlank = true;
+                        } catch {
+                          blankNavFailed = true;
+                        } finally {
+                          blankWaiter.cancel();
+                        }
+                      }),
+                  );
                 }
-                if (activeSlot && options.virtualAuthenticator) {
-                  await ensureVirtualAuthenticatorForSlot(activeSlot, true);
-                } else if (activeSlot) {
-                  activeAuthenticatorId = activeSlot.authenticatorId;
+                if (preResetOps.length > 0) {
+                  await Promise.all(preResetOps);
+                }
+                if (blankNavFailed) {
+                  const recovered = await ensureActiveSlotHealthy();
+                  if (!recovered) {
+                    cdpChannel.clearChildSessions();
+                    await disableAllFetchInterception();
+                    clearAllDirtyFlags();
+                    if (activeSlot && options.virtualAuthenticator) {
+                      await ensureVirtualAuthenticatorForSlot(activeSlot, true);
+                    } else if (activeSlot) {
+                      activeAuthenticatorId = activeSlot.authenticatorId;
+                    }
+                    hasRunFirstFlow = true;
+                    return;
+                  }
+                }
+                cdpChannel.clearChildSessions();
+                // 3. Now that the page is safely on about:blank (no active document holding storage locks),
+                // wipe cookies, per-origin & partitioned storage keys, and ONLY the dirty emulation/route/network
+                // overrides in parallel (zero redundant CDP round-trips for untouched state!).
+                const resetOps: Array<Promise<unknown>> = [
+                  cdpChannel
+                    .sendCommand("Network.clearBrowserCookies", {}, undefined, 2_000)
+                    .catch(() => {}),
+                ];
+                const storageTypes =
+                  "cookies,local_storage,session_storage,indexeddb,cache_storage,service_workers,file_systems";
+                for (const origin of visitedOrigins) {
+                  resetOps.push(
+                    cdpChannel
+                      .sendCommand(
+                        "Storage.clearDataForOrigin",
+                        { origin, storageTypes },
+                        undefined,
+                        2_000,
+                      )
+                      .catch(() => {}),
+                  );
+                }
+                for (const storageKey of visitedStorageKeys) {
+                  resetOps.push(
+                    cdpChannel
+                      .sendCommand(
+                        "Storage.clearDataForStorageKey",
+                        {
+                          storageKey,
+                          storageTypes,
+                        },
+                        undefined,
+                        2_000,
+                      )
+                      .catch(() => {}),
+                  );
+                }
+                if (fetchEnabledSessions.size > 0 && !activeHttpCredentials) {
+                  resetOps.push(disableAllFetchInterception());
+                }
+                pushEmulationResets(resetOps);
+                await Promise.all(resetOps);
+                if (options.storageState) {
+                  const state = await loadStorageStateFile(options.storageState);
+                  if (state?.cookies && state.cookies.length > 0) {
+                    await cdpChannel
+                      .sendCommand("Network.setCookies", { cookies: state.cookies })
+                      .catch(() => {});
+                  }
                 }
               } else {
                 cdpChannel.clearChildSessions();
                 await disableAllFetchInterception();
                 clearAllDirtyFlags();
-                width = initialWidth;
-                height = initialHeight;
-                currentDeviceScaleFactor = initialDeviceScaleFactor;
-                currentMobile = initialMobile;
-                currentHasTouch = initialHasTouch;
-                activeUserAgent = options.emulation?.userAgent;
-                activeLocale = options.emulation?.locale;
-                slotHasCustomStorageState = false;
-                isAtBlank = true;
-                const previousSlot = activeSlot;
-                const pending = prefetchedSlotPromise;
-                prefetchedSlotPromise = undefined;
-                const waitStart = Date.now();
-                activeSlot = pending
-                  ? await pending
-                  : await createContextSlot(options.storageState);
-                warmStats.waitedMs += Date.now() - waitStart;
-                warmList?.nextFlow();
-                cdpChannel.setSessionId(activeSlot.sessionId);
-                if (options.virtualAuthenticator) {
-                  await ensureVirtualAuthenticatorForSlot(activeSlot, false);
-                } else {
-                  activeAuthenticatorId = activeSlot.authenticatorId;
-                }
-                if (previousSlot) {
-                  disposeSlotInBackground(previousSlot);
-                }
-              }
-            } else if (activeSlot) {
-              cdpChannel.clearChildSessions();
-              const resetOps: Array<Promise<unknown>> = [disableAllFetchInterception()];
-              pushEmulationResets(resetOps);
-              await Promise.all(resetOps);
-              if (slotNeedsHealthCheck || activeSlot.tabs.length === 0) {
-                await ensureActiveSlotHealthy();
-                slotNeedsHealthCheck = false;
               }
               if (activeSlot && options.virtualAuthenticator) {
-                await ensureVirtualAuthenticatorForSlot(activeSlot, false);
+                await ensureVirtualAuthenticatorForSlot(activeSlot, true);
               } else if (activeSlot) {
                 activeAuthenticatorId = activeSlot.authenticatorId;
               }
+            } else {
+              cdpChannel.clearChildSessions();
+              await disableAllFetchInterception();
+              clearAllDirtyFlags();
+              width = initialWidth;
+              height = initialHeight;
+              currentDeviceScaleFactor = initialDeviceScaleFactor;
+              currentMobile = initialMobile;
+              currentHasTouch = initialHasTouch;
+              activeUserAgent = options.emulation?.userAgent;
+              activeLocale = options.emulation?.locale;
+              slotHasCustomStorageState = false;
+              isAtBlank = true;
+              const previousSlot = activeSlot;
+              const pending = prefetchedSlotPromise;
+              prefetchedSlotPromise = undefined;
+              const waitStart = Date.now();
+              activeSlot = pending ? await pending : await createContextSlot(options.storageState);
+              warmStats.waitedMs += Date.now() - waitStart;
+              warmList?.nextFlow();
+              cdpChannel.setSessionId(activeSlot.sessionId);
+              if (options.virtualAuthenticator) {
+                await ensureVirtualAuthenticatorForSlot(activeSlot, false);
+              } else {
+                activeAuthenticatorId = activeSlot.authenticatorId;
+              }
+              if (previousSlot) {
+                disposeSlotInBackground(previousSlot);
+              }
             }
-            hasRunFirstFlow = true;
-          },
-          catch: (e) => new DriverError({ message: `CDP beginFlow failed: ${formatError(e)}` }),
-        }),
-
-      dumpHierarchy: Effect.tryPromise({
-        try: async () => {
-          const raw = await cdpChannel.evaluate<string>(CDP_DUMP_HIERARCHY_SCRIPT);
-          return raw ?? "{}";
+          } else if (activeSlot) {
+            cdpChannel.clearChildSessions();
+            const resetOps: Array<Promise<unknown>> = [disableAllFetchInterception()];
+            pushEmulationResets(resetOps);
+            await Promise.all(resetOps);
+            if (slotNeedsHealthCheck || activeSlot.tabs.length === 0) {
+              await ensureActiveSlotHealthy();
+              slotNeedsHealthCheck = false;
+            }
+            if (activeSlot && options.virtualAuthenticator) {
+              await ensureVirtualAuthenticatorForSlot(activeSlot, false);
+            } else if (activeSlot) {
+              activeAuthenticatorId = activeSlot.authenticatorId;
+            }
+          }
+          hasRunFirstFlow = true;
         },
-        catch: (e) => new DriverError({ message: `CDP dumpHierarchy failed: ${formatError(e)}` }),
+        catch: (e) => new DriverError({ message: `CDP beginFlow failed: ${formatError(e)}` }),
       }),
 
-      tapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: async () => {
-            lastMouseX = x;
-            lastMouseY = y;
-            // Pipeline move + down + up on the FIFO-ordered CDP WebSocket (1 RTT instead of 3).
-            // Always send `buttons: 1` on mousePressed & `buttons: 0` on mouseReleased with
-            // `pointerType: "mouse"` so UI libs like @base-ui/react don't misclassify it as a
-            // virtual screen-reader press (`isVirtualPointerEvent`).
-            await Promise.all([
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x,
-                y,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mousePressed",
-                x,
-                y,
-                button: "left",
-                buttons: 1,
-                clickCount: 1,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseReleased",
-                x,
-                y,
-                button: "left",
-                buttons: 0,
-                clickCount: 1,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-            ]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP tap failed at (${x}, ${y}): ${formatError(e)}` }),
-        }),
+    dumpHierarchy: Effect.tryPromise({
+      try: async () => {
+        const raw = await cdpChannel.evaluate<string>(CDP_DUMP_HIERARCHY_SCRIPT);
+        return raw ?? "{}";
+      },
+      catch: (e) => new DriverError({ message: `CDP dumpHierarchy failed: ${formatError(e)}` }),
+    }),
 
-      doubleTapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: async () => {
-            lastMouseX = x;
-            lastMouseY = y;
-            // Pipeline all 5 events on the FIFO-ordered CDP WebSocket (1 RTT instead of 5).
-            await Promise.all([
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x,
-                y,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mousePressed",
-                x,
-                y,
-                button: "left",
-                buttons: 1,
-                clickCount: 1,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseReleased",
-                x,
-                y,
-                button: "left",
-                buttons: 0,
-                clickCount: 1,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mousePressed",
-                x,
-                y,
-                button: "left",
-                buttons: 1,
-                clickCount: 2,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseReleased",
-                x,
-                y,
-                button: "left",
-                buttons: 0,
-                clickCount: 2,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-            ]);
-          },
-          catch: (e) => new DriverError({ message: `CDP doubleTap failed: ${formatError(e)}` }),
-        }),
-
-      longPressAtCoordinate: (x, y, duration) =>
-        Effect.tryPromise({
-          try: async () => {
-            lastMouseX = x;
-            lastMouseY = y;
-            await Promise.all([
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x,
-                y,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mousePressed",
-                x,
-                y,
-                button: "left",
-                buttons: 1,
-                clickCount: 1,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-            ]);
-            await new Promise((r) => setTimeout(r, duration));
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+    tapAtCoordinate: (x, y) =>
+      Effect.tryPromise({
+        try: async () => {
+          lastMouseX = x;
+          lastMouseY = y;
+          // Pipeline move + down + up on the FIFO-ordered CDP WebSocket (1 RTT instead of 3).
+          // Always send `buttons: 1` on mousePressed & `buttons: 0` on mouseReleased with
+          // `pointerType: "mouse"` so UI libs like @base-ui/react don't misclassify it as a
+          // virtual screen-reader press (`isVirtualPointerEvent`).
+          await Promise.all([
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseMoved",
+              x,
+              y,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mousePressed",
+              x,
+              y,
+              button: "left",
+              buttons: 1,
+              clickCount: 1,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
               type: "mouseReleased",
               x,
               y,
@@ -4466,178 +4342,232 @@ export function makeLightweightCdpDriver(
               clickCount: 1,
               modifiers: heldModifiers,
               pointerType: "mouse",
-            });
-          },
-          catch: (e) => new DriverError({ message: `CDP longPress failed: ${formatError(e)}` }),
-        }),
+            }),
+          ]);
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP tap failed at (${x}, ${y}): ${formatError(e)}` }),
+      }),
 
-      swipe: (startX, startY, endX, endY, duration) =>
-        Effect.tryPromise({
-          try: async () => {
-            const totalSteps = Math.max(4, Math.min(20, Math.round((duration || 300) / 20)));
-            const stepDelayMs = duration > 0 ? Math.max(0, Math.floor(duration / totalSteps)) : 0;
-            if (stepDelayMs <= 0) {
-              const events: Array<Promise<unknown>> = [
-                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                  type: "mouseMoved",
-                  x: startX,
-                  y: startY,
-                }),
-                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                  type: "mousePressed",
-                  x: startX,
-                  y: startY,
-                  button: "left",
-                  buttons: 1,
-                  clickCount: 1,
-                }),
-              ];
-              for (let i = 1; i <= totalSteps; i++) {
-                const t = i / totalSteps;
-                events.push(
-                  cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                    type: "mouseMoved",
-                    x: startX + (endX - startX) * t,
-                    y: startY + (endY - startY) * t,
-                    button: "left",
-                    buttons: 1,
-                  }),
-                );
-              }
+    doubleTapAtCoordinate: (x, y) =>
+      Effect.tryPromise({
+        try: async () => {
+          lastMouseX = x;
+          lastMouseY = y;
+          // Pipeline all 5 events on the FIFO-ordered CDP WebSocket (1 RTT instead of 5).
+          await Promise.all([
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseMoved",
+              x,
+              y,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mousePressed",
+              x,
+              y,
+              button: "left",
+              buttons: 1,
+              clickCount: 1,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseReleased",
+              x,
+              y,
+              button: "left",
+              buttons: 0,
+              clickCount: 1,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mousePressed",
+              x,
+              y,
+              button: "left",
+              buttons: 1,
+              clickCount: 2,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseReleased",
+              x,
+              y,
+              button: "left",
+              buttons: 0,
+              clickCount: 2,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+          ]);
+        },
+        catch: (e) => new DriverError({ message: `CDP doubleTap failed: ${formatError(e)}` }),
+      }),
+
+    longPressAtCoordinate: (x, y, duration) =>
+      Effect.tryPromise({
+        try: async () => {
+          lastMouseX = x;
+          lastMouseY = y;
+          await Promise.all([
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseMoved",
+              x,
+              y,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mousePressed",
+              x,
+              y,
+              button: "left",
+              buttons: 1,
+              clickCount: 1,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+          ]);
+          await new Promise((r) => setTimeout(r, duration));
+          await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+            type: "mouseReleased",
+            x,
+            y,
+            button: "left",
+            buttons: 0,
+            clickCount: 1,
+            modifiers: heldModifiers,
+            pointerType: "mouse",
+          });
+        },
+        catch: (e) => new DriverError({ message: `CDP longPress failed: ${formatError(e)}` }),
+      }),
+
+    swipe: (startX, startY, endX, endY, duration) =>
+      Effect.tryPromise({
+        try: async () => {
+          const totalSteps = Math.max(4, Math.min(20, Math.round((duration || 300) / 20)));
+          const stepDelayMs = duration > 0 ? Math.max(0, Math.floor(duration / totalSteps)) : 0;
+          if (stepDelayMs <= 0) {
+            const events: Array<Promise<unknown>> = [
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: startX,
+                y: startY,
+              }),
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mousePressed",
+                x: startX,
+                y: startY,
+                button: "left",
+                buttons: 1,
+                clickCount: 1,
+              }),
+            ];
+            for (let i = 1; i <= totalSteps; i++) {
+              const t = i / totalSteps;
               events.push(
                 cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                  type: "mouseReleased",
-                  x: endX,
-                  y: endY,
-                  button: "left",
-                  buttons: 0,
-                  clickCount: 1,
-                }),
-              );
-              await Promise.all(events);
-            } else {
-              await Promise.all([
-                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                  type: "mouseMoved",
-                  x: startX,
-                  y: startY,
-                }),
-                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                  type: "mousePressed",
-                  x: startX,
-                  y: startY,
-                  button: "left",
-                  buttons: 1,
-                  clickCount: 1,
-                }),
-              ]);
-              for (let i = 1; i <= totalSteps; i++) {
-                const t = i / totalSteps;
-                await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
                   type: "mouseMoved",
                   x: startX + (endX - startX) * t,
                   y: startY + (endY - startY) * t,
                   button: "left",
                   buttons: 1,
-                });
-                await new Promise((r) => setTimeout(r, stepDelayMs));
-              }
-              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                }),
+              );
+            }
+            events.push(
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
                 type: "mouseReleased",
                 x: endX,
                 y: endY,
                 button: "left",
                 buttons: 0,
                 clickCount: 1,
+              }),
+            );
+            await Promise.all(events);
+          } else {
+            await Promise.all([
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: startX,
+                y: startY,
+              }),
+              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mousePressed",
+                x: startX,
+                y: startY,
+                button: "left",
+                buttons: 1,
+                clickCount: 1,
+              }),
+            ]);
+            for (let i = 1; i <= totalSteps; i++) {
+              const t = i / totalSteps;
+              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: startX + (endX - startX) * t,
+                y: startY + (endY - startY) * t,
+                button: "left",
+                buttons: 1,
               });
+              await new Promise((r) => setTimeout(r, stepDelayMs));
             }
-          },
-          catch: (e) => new DriverError({ message: `CDP swipe failed: ${formatError(e)}` }),
-        }),
+            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseReleased",
+              x: endX,
+              y: endY,
+              button: "left",
+              buttons: 0,
+              clickCount: 1,
+            });
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP swipe failed: ${formatError(e)}` }),
+      }),
 
-      inputText: (text) =>
-        Effect.tryPromise({
-          try: async () => {
-            await cdpChannel.sendCommand("Input.insertText", { text });
-          },
-          catch: (e) => new DriverError({ message: `CDP inputText failed: ${formatError(e)}` }),
-        }),
+    inputText: (text) =>
+      Effect.tryPromise({
+        try: async () => {
+          await cdpChannel.sendCommand("Input.insertText", { text });
+        },
+        catch: (e) => new DriverError({ message: `CDP inputText failed: ${formatError(e)}` }),
+      }),
 
-      typeText: (text, opts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const delay = opts?.delay ?? 0;
-            const chars = Array.from(text);
-            const dispatchChar = (ch: string): Array<Promise<unknown>> => {
-              const cp = ch.codePointAt(0) ?? 0;
-              if (cp > 0x7e) {
-                // Non-ASCII characters (e.g. Swedish åäö, accented Latin, CJK, emoji) have no US
-                // virtual keyCode and can be dropped by raw Input.dispatchKeyEvent on Linux Chromium.
-                // Dispatch keyDown + Input.insertText + keyUp (matching Playwright CRKeyboard).
-                return [
-                  cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                    type: "keyDown",
-                    key: ch,
-                    modifiers: 0,
-                  }),
-                  cdpChannel.sendCommand("Input.insertText", { text: ch }),
-                  cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                    type: "keyUp",
-                    key: ch,
-                    modifiers: 0,
-                  }),
-                ];
-              }
-              const desc = parseCdpKeyDescriptor(ch);
+    typeText: (text, opts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const delay = opts?.delay ?? 0;
+          const chars = Array.from(text);
+          const dispatchChar = (ch: string): Array<Promise<unknown>> => {
+            const cp = ch.codePointAt(0) ?? 0;
+            if (cp > 0x7e) {
+              // Non-ASCII characters (e.g. Swedish åäö, accented Latin, CJK, emoji) have no US
+              // virtual keyCode and can be dropped by raw Input.dispatchKeyEvent on Linux Chromium.
+              // Dispatch keyDown + Input.insertText + keyUp (matching Playwright CRKeyboard).
               return [
                 cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                   type: "keyDown",
-                  key: desc.key,
-                  ...ifTruthy(desc.code, (v) => ({ code: v })),
-                  ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
-                    windowsVirtualKeyCode: v,
-                    nativeVirtualKeyCode: v,
-                  })),
-                  modifiers: desc.modifiers,
-                  text: ch,
-                  unmodifiedText: ch,
+                  key: ch,
+                  modifiers: 0,
                 }),
+                cdpChannel.sendCommand("Input.insertText", { text: ch }),
                 cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                   type: "keyUp",
-                  key: desc.key,
-                  ...ifTruthy(desc.code, (v) => ({ code: v })),
-                  ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
-                    windowsVirtualKeyCode: v,
-                    nativeVirtualKeyCode: v,
-                  })),
-                  modifiers: desc.modifiers,
+                  key: ch,
+                  modifiers: 0,
                 }),
               ];
-            };
-            if (delay <= 0) {
-              // Pipeline all key events in FIFO order over the CDP WebSocket (~1 RTT total).
-              const pending: Array<Promise<unknown>> = [];
-              for (const ch of chars) {
-                pending.push(...dispatchChar(ch));
-              }
-              await Promise.all(pending);
-            } else {
-              for (const ch of chars) {
-                await Promise.all(dispatchChar(ch));
-                await new Promise((r) => setTimeout(r, delay));
-              }
             }
-          },
-          catch: (e) => new DriverError({ message: `CDP typeText failed: ${formatError(e)}` }),
-        }),
-
-      pressKey: (key) =>
-        Effect.tryPromise({
-          try: async () => {
-            const desc = parseCdpKeyDescriptor(key, heldModifiers);
-            await Promise.all([
+            const desc = parseCdpKeyDescriptor(ch);
+            return [
               cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                type: desc.text ? "keyDown" : "rawKeyDown",
+                type: "keyDown",
                 key: desc.key,
                 ...ifTruthy(desc.code, (v) => ({ code: v })),
                 ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
@@ -4645,8 +4575,8 @@ export function makeLightweightCdpDriver(
                   nativeVirtualKeyCode: v,
                 })),
                 modifiers: desc.modifiers,
-                ...ifTruthy(desc.text, (v) => ({ text: v, unmodifiedText: v })),
-                ...ifTruthy(desc.commands, (v) => ({ commands: v })),
+                text: ch,
+                unmodifiedText: ch,
               }),
               cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                 type: "keyUp",
@@ -4658,18 +4588,31 @@ export function makeLightweightCdpDriver(
                 })),
                 modifiers: desc.modifiers,
               }),
-            ]);
-          },
-          catch: (e) => new DriverError({ message: `CDP pressKey failed: ${formatError(e)}` }),
-        }),
+            ];
+          };
+          if (delay <= 0) {
+            // Pipeline all key events in FIFO order over the CDP WebSocket (~1 RTT total).
+            const pending: Array<Promise<unknown>> = [];
+            for (const ch of chars) {
+              pending.push(...dispatchChar(ch));
+            }
+            await Promise.all(pending);
+          } else {
+            for (const ch of chars) {
+              await Promise.all(dispatchChar(ch));
+              await new Promise((r) => setTimeout(r, delay));
+            }
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP typeText failed: ${formatError(e)}` }),
+      }),
 
-      keyDown: (key) =>
-        Effect.tryPromise({
-          try: async () => {
-            const modBit = modifierBitForName(key);
-            if (modBit) heldModifiers |= modBit;
-            const desc = parseCdpKeyDescriptor(key, heldModifiers);
-            await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+    pressKey: (key) =>
+      Effect.tryPromise({
+        try: async () => {
+          const desc = parseCdpKeyDescriptor(key, heldModifiers);
+          await Promise.all([
+            cdpChannel.sendCommand("Input.dispatchKeyEvent", {
               type: desc.text ? "keyDown" : "rawKeyDown",
               key: desc.key,
               ...ifTruthy(desc.code, (v) => ({ code: v })),
@@ -4679,18 +4622,9 @@ export function makeLightweightCdpDriver(
               })),
               modifiers: desc.modifiers,
               ...ifTruthy(desc.text, (v) => ({ text: v, unmodifiedText: v })),
-            });
-          },
-          catch: (e) => new DriverError({ message: `CDP keyDown failed: ${formatError(e)}` }),
-        }),
-
-      keyUp: (key) =>
-        Effect.tryPromise({
-          try: async () => {
-            const modBit = modifierBitForName(key);
-            if (modBit) heldModifiers &= ~modBit;
-            const desc = parseCdpKeyDescriptor(key, heldModifiers);
-            await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+              ...ifTruthy(desc.commands, (v) => ({ commands: v })),
+            }),
+            cdpChannel.sendCommand("Input.dispatchKeyEvent", {
               type: "keyUp",
               key: desc.key,
               ...ifTruthy(desc.code, (v) => ({ code: v })),
@@ -4699,64 +4633,79 @@ export function makeLightweightCdpDriver(
                 nativeVirtualKeyCode: v,
               })),
               modifiers: desc.modifiers,
-            });
-          },
-          catch: (e) => new DriverError({ message: `CDP keyUp failed: ${formatError(e)}` }),
-        }),
+            }),
+          ]);
+        },
+        catch: (e) => new DriverError({ message: `CDP pressKey failed: ${formatError(e)}` }),
+      }),
 
-      mouseDown: (x, y, opts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
-            const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
-            const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
-            const button = resolvedOpts?.button ?? "left";
-            const mask = { left: 1, right: 2, middle: 4 }[button] ?? 4;
-            pressedMouseButtons |= mask;
-            lastMouseX = targetX;
-            lastMouseY = targetY;
-            const mouseTasks: Promise<unknown>[] = [];
-            if (typeof x === "number" && typeof y === "number") {
-              mouseTasks.push(
-                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                  type: "mouseMoved",
-                  x: targetX,
-                  y: targetY,
-                  modifiers: heldModifiers,
-                  pointerType: "mouse",
-                }),
-              );
-            }
+    keyDown: (key) =>
+      Effect.tryPromise({
+        try: async () => {
+          const modBit = modifierBitForName(key);
+          if (modBit) heldModifiers |= modBit;
+          const desc = parseCdpKeyDescriptor(key, heldModifiers);
+          await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+            type: desc.text ? "keyDown" : "rawKeyDown",
+            key: desc.key,
+            ...ifTruthy(desc.code, (v) => ({ code: v })),
+            ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+              windowsVirtualKeyCode: v,
+              nativeVirtualKeyCode: v,
+            })),
+            modifiers: desc.modifiers,
+            ...ifTruthy(desc.text, (v) => ({ text: v, unmodifiedText: v })),
+          });
+        },
+        catch: (e) => new DriverError({ message: `CDP keyDown failed: ${formatError(e)}` }),
+      }),
+
+    keyUp: (key) =>
+      Effect.tryPromise({
+        try: async () => {
+          const modBit = modifierBitForName(key);
+          if (modBit) heldModifiers &= ~modBit;
+          const desc = parseCdpKeyDescriptor(key, heldModifiers);
+          await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: desc.key,
+            ...ifTruthy(desc.code, (v) => ({ code: v })),
+            ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+              windowsVirtualKeyCode: v,
+              nativeVirtualKeyCode: v,
+            })),
+            modifiers: desc.modifiers,
+          });
+        },
+        catch: (e) => new DriverError({ message: `CDP keyUp failed: ${formatError(e)}` }),
+      }),
+
+    mouseDown: (x, y, opts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
+          const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
+          const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
+          const button = resolvedOpts?.button ?? "left";
+          const mask = { left: 1, right: 2, middle: 4 }[button] ?? 4;
+          pressedMouseButtons |= mask;
+          lastMouseX = targetX;
+          lastMouseY = targetY;
+          const mouseTasks: Promise<unknown>[] = [];
+          if (typeof x === "number" && typeof y === "number") {
             mouseTasks.push(
               cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mousePressed",
+                type: "mouseMoved",
                 x: targetX,
                 y: targetY,
-                button,
-                buttons: pressedMouseButtons,
-                clickCount: 1,
                 modifiers: heldModifiers,
                 pointerType: "mouse",
               }),
             );
-            await Promise.all(mouseTasks);
-          },
-          catch: (e) => new DriverError({ message: `CDP mouseDown failed: ${formatError(e)}` }),
-        }),
-
-      mouseUp: (x, y, opts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
-            const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
-            const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
-            const button = resolvedOpts?.button ?? "left";
-            const mask = { left: 1, right: 2, middle: 4 }[button] ?? 4;
-            pressedMouseButtons &= ~mask;
-            lastMouseX = targetX;
-            lastMouseY = targetY;
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseReleased",
+          }
+          mouseTasks.push(
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mousePressed",
               x: targetX,
               y: targetY,
               button,
@@ -4764,60 +4713,87 @@ export function makeLightweightCdpDriver(
               clickCount: 1,
               modifiers: heldModifiers,
               pointerType: "mouse",
-            });
-          },
-          catch: (e) => new DriverError({ message: `CDP mouseUp failed: ${formatError(e)}` }),
-        }),
-
-      mouseWheel: (x, y, deltaX, deltaY) =>
-        Effect.tryPromise({
-          try: async () => {
-            lastMouseX = x;
-            lastMouseY = y;
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseWheel",
-              x,
-              y,
-              deltaX,
-              deltaY,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            });
-          },
-          catch: (e) =>
-            new DriverError({
-              message: `CDP mouseWheel (${deltaX}, ${deltaY}) failed at (${x}, ${y}): ${formatError(e)}`,
             }),
-        }),
+          );
+          await Promise.all(mouseTasks);
+        },
+        catch: (e) => new DriverError({ message: `CDP mouseDown failed: ${formatError(e)}` }),
+      }),
 
-      getWasmTraps: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const pageTraps = await cdpChannel
-              .evaluate<WasmTrap[]>(
-                `(() => (globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics().traps : []))()`,
-              )
-              .catch(() => [] as WasmTrap[]);
-            const merged: WasmTrap[] = [...wasmTraps];
-            const seen = new Set(merged.map((t) => `${t.source}:${t.name}:${t.message}`));
-            for (const t of Array.isArray(pageTraps) ? pageTraps : []) {
-              const key = `${t.source}:${t.name}:${t.message}`;
-              if (!seen.has(key)) {
-                seen.add(key);
-                merged.push(t);
-              }
+    mouseUp: (x, y, opts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
+          const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
+          const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
+          const button = resolvedOpts?.button ?? "left";
+          const mask = { left: 1, right: 2, middle: 4 }[button] ?? 4;
+          pressedMouseButtons &= ~mask;
+          lastMouseX = targetX;
+          lastMouseY = targetY;
+          await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+            type: "mouseReleased",
+            x: targetX,
+            y: targetY,
+            button,
+            buttons: pressedMouseButtons,
+            clickCount: 1,
+            modifiers: heldModifiers,
+            pointerType: "mouse",
+          });
+        },
+        catch: (e) => new DriverError({ message: `CDP mouseUp failed: ${formatError(e)}` }),
+      }),
+
+    mouseWheel: (x, y, deltaX, deltaY) =>
+      Effect.tryPromise({
+        try: async () => {
+          lastMouseX = x;
+          lastMouseY = y;
+          await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+            type: "mouseWheel",
+            x,
+            y,
+            deltaX,
+            deltaY,
+            modifiers: heldModifiers,
+            pointerType: "mouse",
+          });
+        },
+        catch: (e) =>
+          new DriverError({
+            message: `CDP mouseWheel (${deltaX}, ${deltaY}) failed at (${x}, ${y}): ${formatError(e)}`,
+          }),
+      }),
+
+    getWasmTraps: () =>
+      Effect.tryPromise({
+        try: async () => {
+          const pageTraps = await cdpChannel
+            .evaluate<WasmTrap[]>(
+              `(() => (globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics().traps : []))()`,
+            )
+            .catch(() => [] as WasmTrap[]);
+          const merged: WasmTrap[] = [...wasmTraps];
+          const seen = new Set(merged.map((t) => `${t.source}:${t.name}:${t.message}`));
+          for (const t of Array.isArray(pageTraps) ? pageTraps : []) {
+            const key = `${t.source}:${t.name}:${t.message}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(t);
             }
-            return merged;
-          },
-          catch: (e) => new DriverError({ message: `CDP getWasmTraps failed: ${formatError(e)}` }),
-        }),
+          }
+          return merged;
+        },
+        catch: (e) => new DriverError({ message: `CDP getWasmTraps failed: ${formatError(e)}` }),
+      }),
 
-      getWasmMetrics: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const raw = await cdpChannel
-              .evaluate<WasmMetrics>(
-                `(() => globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics() : {
+    getWasmMetrics: () =>
+      Effect.tryPromise({
+        try: async () => {
+          const raw = await cdpChannel
+            .evaluate<WasmMetrics>(
+              `(() => globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics() : {
                   moduleCount: 0,
                   pendingCount: 0,
                   wasmMemoryBytes: 0,
@@ -4828,263 +4804,283 @@ export function makeLightweightCdpDriver(
                   traps: [],
                   modules: []
                 })()`,
-              )
-              .catch(() => ({
-                moduleCount: 0,
-                pendingCount: 0,
-                wasmMemoryBytes: 0,
-                wasmMemoryPages: 0,
-                peakWasmMemoryBytes: 0,
-                crossOriginIsolated: false,
-                sharedArrayBufferAvailable: false,
-                traps: [],
-                modules: [],
-              }));
-            const mergedTraps: WasmTrap[] = [...wasmTraps];
-            const seen = new Set(mergedTraps.map((t) => `${t.source}:${t.name}:${t.message}`));
-            for (const t of raw.traps ?? []) {
-              const key = `${t.source}:${t.name}:${t.message}`;
-              if (!seen.has(key)) {
-                seen.add(key);
-                mergedTraps.push(t);
-              }
+            )
+            .catch(() => ({
+              moduleCount: 0,
+              pendingCount: 0,
+              wasmMemoryBytes: 0,
+              wasmMemoryPages: 0,
+              peakWasmMemoryBytes: 0,
+              crossOriginIsolated: false,
+              sharedArrayBufferAvailable: false,
+              traps: [],
+              modules: [],
+            }));
+          const mergedTraps: WasmTrap[] = [...wasmTraps];
+          const seen = new Set(mergedTraps.map((t) => `${t.source}:${t.name}:${t.message}`));
+          for (const t of raw.traps ?? []) {
+            const key = `${t.source}:${t.name}:${t.message}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              mergedTraps.push(t);
             }
-            return { ...raw, traps: mergedTraps };
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP getWasmMetrics failed: ${formatError(e)}` }),
-        }),
+          }
+          return { ...raw, traps: mergedTraps };
+        },
+        catch: (e) => new DriverError({ message: `CDP getWasmMetrics failed: ${formatError(e)}` }),
+      }),
 
-      hoverAtCoordinate: (x, y, opts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const steps = Math.max(1, Math.round(opts?.steps ?? 1));
-            const startX = lastMouseX;
-            const startY = lastMouseY;
-            const activeButton =
-              pressedMouseButtons & 1
-                ? "left"
-                : pressedMouseButtons & 2
-                  ? "right"
-                  : pressedMouseButtons & 4
-                    ? "middle"
-                    : "none";
-            if (steps > 1 && !pressedMouseButtons) {
-              const moves: Array<Promise<unknown>> = [];
-              for (let i = 1; i <= steps; i++) {
-                const t = i / steps;
-                moves.push(
-                  cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                    type: "mouseMoved",
-                    x: startX + (x - startX) * t,
-                    y: startY + (y - startY) * t,
-                    modifiers: heldModifiers,
-                    pointerType: "mouse",
-                  }),
-                );
-              }
-              await Promise.all(moves);
-            } else {
-              for (let i = 1; i <= steps; i++) {
-                const t = i / steps;
-                const cx = steps === 1 ? x : startX + (x - startX) * t;
-                const cy = steps === 1 ? y : startY + (y - startY) * t;
-                await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+    hoverAtCoordinate: (x, y, opts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const steps = Math.max(1, Math.round(opts?.steps ?? 1));
+          const startX = lastMouseX;
+          const startY = lastMouseY;
+          const activeButton =
+            pressedMouseButtons & 1
+              ? "left"
+              : pressedMouseButtons & 2
+                ? "right"
+                : pressedMouseButtons & 4
+                  ? "middle"
+                  : "none";
+          if (steps > 1 && !pressedMouseButtons) {
+            const moves: Array<Promise<unknown>> = [];
+            for (let i = 1; i <= steps; i++) {
+              const t = i / steps;
+              moves.push(
+                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
                   type: "mouseMoved",
-                  x: cx,
-                  y: cy,
-                  ...whenObj(activeButton !== "none", { button: activeButton }),
-                  ...ifTruthy(pressedMouseButtons, (val) => ({ buttons: val })),
+                  x: startX + (x - startX) * t,
+                  y: startY + (y - startY) * t,
                   modifiers: heldModifiers,
                   pointerType: "mouse",
-                });
-                if (steps > 1 && pressedMouseButtons) {
-                  await new Promise((r) => setTimeout(r, 8));
-                }
-              }
+                }),
+              );
             }
-            lastMouseX = x;
-            lastMouseY = y;
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP hover failed at (${x}, ${y}): ${formatError(e)}` }),
-        }),
-
-      reload: (reloadOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const waitUntil = reloadOpts?.waitUntil ?? options.waitUntil ?? "domcontentloaded";
-            const targetSid = activeSlot?.sessionId;
-            if (waitUntil === "commit") {
-              await cdpChannel.sendCommand("Page.reload", {}, undefined, navigationTimeoutMs);
-              return;
-            }
-            const eventName =
-              waitUntil === "domcontentloaded"
-                ? "Page.domContentEventFired"
-                : "Page.loadEventFired";
-            const waiter = cdpChannel.waitForEventCancellable(
-              eventName,
-              navigationTimeoutMs,
-              (_p, sid) => !targetSid || !sid || sid === targetSid,
-            );
-            waiter.promise.catch(handledByLaterAwait);
-            try {
-              await cdpChannel.sendCommand("Page.reload", {}, undefined, navigationTimeoutMs);
-              try {
-                await waiter.promise;
-              } catch (waitErr) {
-                throw new Error(
-                  `Page reload timed out waiting for ${waitUntil} after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
-                  { cause: waitErr },
-                );
-              }
-            } finally {
-              waiter.cancel();
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP reload failed: ${formatError(e)}` }),
-        }),
-
-      getUrl: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const url = await cdpChannel.evaluate<string>(
-              "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
-            );
-            return url ?? "";
-          },
-          catch: (e) => new DriverError({ message: `CDP getUrl failed: ${formatError(e)}` }),
-        }),
-
-      getNavigationUrls: () => [...navigationUrls],
-      getLastNavigationStatus: () => lastNavigationStatus,
-
-      waitForLoadState: (state = "load", waitOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const timeoutMs = waitOpts?.timeout ?? navigationTimeoutMs;
-            const targetSid = activeSlot?.sessionId;
-            if (state === "domcontentloaded") {
-              const ready = await cdpChannel
-                .evaluate<string>("document.readyState")
-                .catch(() => "");
-              if (ready === "interactive" || ready === "complete") return;
-              await cdpChannel
-                .waitForEvent(
-                  "Page.domContentEventFired",
-                  timeoutMs,
-                  (_p, sid) => !targetSid || !sid || sid === targetSid,
-                )
-                .catch(() => {});
-              return;
-            }
-            if (state === "load") {
-              const ready = await cdpChannel
-                .evaluate<string>("document.readyState")
-                .catch(() => "");
-              if (ready === "complete") return;
-              await cdpChannel
-                .waitForEvent(
-                  "Page.loadEventFired",
-                  timeoutMs,
-                  (_p, sid) => !targetSid || !sid || sid === targetSid,
-                )
-                .catch(() => {});
-              return;
-            }
-            // networkidle: wait for 500ms with 0 inflight requests
-            await cdpChannel.sendCommand("Network.enable").catch(() => {});
-            await new Promise<void>((resolve) => {
-              let inflight = 0;
-              let settled = false;
-              let idleTimer: ReturnType<typeof setTimeout> | undefined;
-              const finish = () => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(maxTimer);
-                if (idleTimer) clearTimeout(idleTimer);
-                offStart();
-                offEnd();
-                offFail();
-                resolve();
-              };
-              const armIdle = () => {
-                if (idleTimer) clearTimeout(idleTimer);
-                if (inflight <= 0) {
-                  idleTimer = setTimeout(finish, 500);
-                }
-              };
-              const maxTimer = setTimeout(finish, timeoutMs);
-              const offStart = cdpChannel.onEvent("Network.requestWillBeSent", (_p, sid) => {
-                if (targetSid && sid && sid !== targetSid) return;
-                inflight += 1;
-                if (idleTimer) clearTimeout(idleTimer);
+            await Promise.all(moves);
+          } else {
+            for (let i = 1; i <= steps; i++) {
+              const t = i / steps;
+              const cx = steps === 1 ? x : startX + (x - startX) * t;
+              const cy = steps === 1 ? y : startY + (y - startY) * t;
+              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: cx,
+                y: cy,
+                ...whenObj(activeButton !== "none", { button: activeButton }),
+                ...ifTruthy(pressedMouseButtons, (val) => ({ buttons: val })),
+                modifiers: heldModifiers,
+                pointerType: "mouse",
               });
-              const onDone = (_p: unknown, sid?: string) => {
-                if (targetSid && sid && sid !== targetSid) return;
-                inflight = Math.max(0, inflight - 1);
-                armIdle();
-              };
-              const offEnd = cdpChannel.onEvent("Network.loadingFinished", onDone);
-              const offFail = cdpChannel.onEvent("Network.loadingFailed", onDone);
-              armIdle();
-            });
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP waitForLoadState failed: ${formatError(e)}` }),
-        }),
-
-      waitForPopup: (triggerFn, waitOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const timeoutMs = waitOpts?.timeout ?? 15_000;
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            let entry:
-              | { resolve: (tabId: string) => void; reject: (err: Error) => void }
-              | undefined;
-            const cleanup = () => {
-              if (timer !== undefined) {
-                clearTimeout(timer);
-                timer = undefined;
+              if (steps > 1 && pressedMouseButtons) {
+                await new Promise((r) => setTimeout(r, 8));
               }
-              if (entry) {
-                const idx = popupWaiters.indexOf(entry);
-                if (idx >= 0) popupWaiters.splice(idx, 1);
-                entry = undefined;
+            }
+          }
+          lastMouseX = x;
+          lastMouseY = y;
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP hover failed at (${x}, ${y}): ${formatError(e)}` }),
+      }),
+
+    reload: (reloadOpts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const waitUntil = reloadOpts?.waitUntil ?? options.waitUntil ?? "domcontentloaded";
+          const targetSid = activeSlot?.sessionId;
+          if (waitUntil === "commit") {
+            await cdpChannel.sendCommand("Page.reload", {}, undefined, navigationTimeoutMs);
+            return;
+          }
+          const eventName =
+            waitUntil === "domcontentloaded" ? "Page.domContentEventFired" : "Page.loadEventFired";
+          const waiter = cdpChannel.waitForEventCancellable(
+            eventName,
+            navigationTimeoutMs,
+            (_p, sid) => !targetSid || !sid || sid === targetSid,
+          );
+          waiter.promise.catch(handledByLaterAwait);
+          try {
+            await cdpChannel.sendCommand("Page.reload", {}, undefined, navigationTimeoutMs);
+            try {
+              await waiter.promise;
+            } catch (waitErr) {
+              throw new Error(
+                `Page reload timed out waiting for ${waitUntil} after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+                { cause: waitErr },
+              );
+            }
+          } finally {
+            waiter.cancel();
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP reload failed: ${formatError(e)}` }),
+      }),
+
+    getUrl: () =>
+      Effect.tryPromise({
+        try: async () => {
+          const url = await cdpChannel.evaluate<string>(
+            "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
+          );
+          return url ?? "";
+        },
+        catch: (e) => new DriverError({ message: `CDP getUrl failed: ${formatError(e)}` }),
+      }),
+
+    getNavigationUrls: () => [...navigationUrls],
+    getLastNavigationStatus: () => lastNavigationStatus,
+
+    waitForLoadState: (state = "load", waitOpts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const timeoutMs = waitOpts?.timeout ?? navigationTimeoutMs;
+          const targetSid = activeSlot?.sessionId;
+          if (state === "domcontentloaded") {
+            const ready = await cdpChannel.evaluate<string>("document.readyState").catch(() => "");
+            if (ready === "interactive" || ready === "complete") return;
+            await cdpChannel
+              .waitForEvent(
+                "Page.domContentEventFired",
+                timeoutMs,
+                (_p, sid) => !targetSid || !sid || sid === targetSid,
+              )
+              .catch(() => {});
+            return;
+          }
+          if (state === "load") {
+            const ready = await cdpChannel.evaluate<string>("document.readyState").catch(() => "");
+            if (ready === "complete") return;
+            await cdpChannel
+              .waitForEvent(
+                "Page.loadEventFired",
+                timeoutMs,
+                (_p, sid) => !targetSid || !sid || sid === targetSid,
+              )
+              .catch(() => {});
+            return;
+          }
+          // networkidle: wait for 500ms with 0 inflight requests
+          await cdpChannel.sendCommand("Network.enable").catch(() => {});
+          await new Promise<void>((resolve) => {
+            let inflight = 0;
+            let settled = false;
+            let idleTimer: ReturnType<typeof setTimeout> | undefined;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(maxTimer);
+              if (idleTimer) clearTimeout(idleTimer);
+              offStart();
+              offEnd();
+              offFail();
+              resolve();
+            };
+            const armIdle = () => {
+              if (idleTimer) clearTimeout(idleTimer);
+              if (inflight <= 0) {
+                idleTimer = setTimeout(finish, 500);
               }
             };
-            const popupPromise = new Promise<string>((resolve, reject) => {
-              timer = setTimeout(() => {
-                cleanup();
-                reject(new Error(`Timed out waiting for popup after ${timeoutMs}ms`));
-              }, timeoutMs);
-              entry = {
-                resolve: (tabId) => {
-                  cleanup();
-                  resolve(tabId);
-                },
-                reject: (err) => {
-                  cleanup();
-                  reject(err);
-                },
-              };
-              popupWaiters.push(entry);
+            const maxTimer = setTimeout(finish, timeoutMs);
+            const offStart = cdpChannel.onEvent("Network.requestWillBeSent", (_p, sid) => {
+              if (targetSid && sid && sid !== targetSid) return;
+              inflight += 1;
+              if (idleTimer) clearTimeout(idleTimer);
             });
-            popupPromise.catch(handledByLaterAwait);
-            try {
-              await triggerFn();
-              return await popupPromise;
-            } finally {
-              cleanup();
+            const onDone = (_p: unknown, sid?: string) => {
+              if (targetSid && sid && sid !== targetSid) return;
+              inflight = Math.max(0, inflight - 1);
+              armIdle();
+            };
+            const offEnd = cdpChannel.onEvent("Network.loadingFinished", onDone);
+            const offFail = cdpChannel.onEvent("Network.loadingFailed", onDone);
+            armIdle();
+          });
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP waitForLoadState failed: ${formatError(e)}` }),
+      }),
+
+    waitForPopup: (triggerFn, waitOpts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const timeoutMs = waitOpts?.timeout ?? 15_000;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let entry: { resolve: (tabId: string) => void; reject: (err: Error) => void } | undefined;
+          const cleanup = () => {
+            if (timer !== undefined) {
+              clearTimeout(timer);
+              timer = undefined;
             }
-          },
-          catch: (e) => new DriverError({ message: `CDP waitForPopup failed: ${formatError(e)}` }),
-        }),
+            if (entry) {
+              const idx = popupWaiters.indexOf(entry);
+              if (idx >= 0) popupWaiters.splice(idx, 1);
+              entry = undefined;
+            }
+          };
+          const popupPromise = new Promise<string>((resolve, reject) => {
+            timer = setTimeout(() => {
+              cleanup();
+              reject(new Error(`Timed out waiting for popup after ${timeoutMs}ms`));
+            }, timeoutMs);
+            entry = {
+              resolve: (tabId) => {
+                cleanup();
+                resolve(tabId);
+              },
+              reject: (err) => {
+                cleanup();
+                reject(err);
+              },
+            };
+            popupWaiters.push(entry);
+          });
+          popupPromise.catch(handledByLaterAwait);
+          try {
+            await triggerFn();
+            return await popupPromise;
+          } finally {
+            cleanup();
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP waitForPopup failed: ${formatError(e)}` }),
+      }),
 
-      hideKeyboard: Effect.void,
+    hideKeyboard: Effect.void,
 
-      takeScreenshot: Effect.tryPromise({
+    takeScreenshot: Effect.tryPromise({
+      try: async () => {
+        let lastErr: unknown;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
+              format: "png",
+            });
+            return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
+          } catch (err) {
+            lastErr = err;
+            const msg = Predicate.isError(err) ? err.message : String(err);
+            if (
+              attempt < 2 &&
+              (msg.includes("Not attached to an active page") ||
+                msg.includes("Unable to capture screenshot"))
+            ) {
+              await new Promise((r) => setTimeout(r, 60));
+              continue;
+            }
+            throw err;
+          }
+        }
+        throw lastErr;
+      },
+      catch: (e) => new DriverError({ message: `CDP screenshot failed: ${formatError(e)}` }),
+    }),
+
+    takeFullPageScreenshot: () =>
+      Effect.tryPromise({
         try: async () => {
           let lastErr: unknown;
           for (let attempt = 0; attempt < 3; attempt++) {
@@ -5093,6 +5089,8 @@ export function makeLightweightCdpDriver(
                 "Page.captureScreenshot",
                 {
                   format: "png",
+                  captureBeyondViewport: true,
+                  fromSurface: true,
                 },
               );
               return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
@@ -5112,205 +5110,239 @@ export function makeLightweightCdpDriver(
           }
           throw lastErr;
         },
-        catch: (e) => new DriverError({ message: `CDP screenshot failed: ${formatError(e)}` }),
+        catch: (e) =>
+          new DriverError({ message: `CDP fullPage screenshot failed: ${formatError(e)}` }),
       }),
 
-      takeFullPageScreenshot: () =>
-        Effect.tryPromise({
-          try: async () => {
-            let lastErr: unknown;
-            for (let attempt = 0; attempt < 3; attempt++) {
-              try {
-                const res = await cdpChannel.sendCommand<{ data?: string }>(
-                  "Page.captureScreenshot",
-                  {
-                    format: "png",
-                    captureBeyondViewport: true,
-                    fromSurface: true,
-                  },
-                );
-                return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
-              } catch (err) {
-                lastErr = err;
-                const msg = Predicate.isError(err) ? err.message : String(err);
-                if (
-                  attempt < 2 &&
-                  (msg.includes("Not attached to an active page") ||
-                    msg.includes("Unable to capture screenshot"))
-                ) {
-                  await new Promise((r) => setTimeout(r, 60));
-                  continue;
-                }
-                throw err;
-              }
-            }
-            throw lastErr;
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP fullPage screenshot failed: ${formatError(e)}` }),
-        }),
+    takeClippedScreenshot: (clip) =>
+      Effect.tryPromise({
+        try: async () => {
+          const scroll = await cdpChannel
+            .evaluate<{ x: number; y: number }>(
+              "({ x: window.scrollX || 0, y: window.scrollY || 0 })",
+            )
+            .catch(() => ({ x: 0, y: 0 }));
+          const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
+            format: "png",
+            fromSurface: true,
+            clip: {
+              x: Math.max(0, clip.x + scroll.x),
+              y: Math.max(0, clip.y + scroll.y),
+              width: Math.max(1, clip.width),
+              height: Math.max(1, clip.height),
+              scale: clip.scale ?? currentDeviceScaleFactor,
+            },
+          });
+          return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP clipped screenshot failed: ${formatError(e)}` }),
+      }),
 
-      takeClippedScreenshot: (clip) =>
-        Effect.tryPromise({
-          try: async () => {
-            const scroll = await cdpChannel
-              .evaluate<{ x: number; y: number }>(
-                "({ x: window.scrollX || 0, y: window.scrollY || 0 })",
-              )
-              .catch(() => ({ x: 0, y: 0 }));
-            const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
-              format: "png",
-              fromSurface: true,
-              clip: {
-                x: Math.max(0, clip.x + scroll.x),
-                y: Math.max(0, clip.y + scroll.y),
-                width: Math.max(1, clip.width),
-                height: Math.max(1, clip.height),
-                scale: clip.scale ?? currentDeviceScaleFactor,
+    setGeolocation: (point) =>
+      Effect.tryPromise({
+        try: async () => {
+          geolocationMutated = true;
+          await cdpChannel.sendCommand("Emulation.setGeolocationOverride", {
+            latitude: point.latitude,
+            longitude: point.longitude,
+            accuracy: point.accuracy ?? 1,
+          });
+        },
+        catch: (e) => new DriverError({ message: `CDP setGeolocation failed: ${formatError(e)}` }),
+      }),
+
+    setPermission: (_appId, permission, state, permOpts) =>
+      Effect.tryPromise({
+        try: async () => {
+          permissionsMutated = true;
+          const origin = permOpts?.origin;
+          const ctxId = activeSlot?.browserContextId;
+          if (state === "grant") {
+            await grantPermissionsMerged(mapPermissionToCdpGrantNames(permission), origin);
+          } else {
+            const key = `${ctxId ?? ""}|${origin ?? ""}`;
+            for (const n of mapPermissionToCdpGrantNames(permission)) {
+              grantedPermissions.get(key)?.delete(n);
+            }
+            const descriptor = mapPermissionToCdpDescriptor(permission);
+            await cdpChannel.sendCommand(
+              "Browser.setPermission",
+              {
+                permission: descriptor,
+                setting: "denied",
+                ...ifTruthy(origin, (v) => ({ origin: v })),
+                ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
               },
-            });
-            return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP clipped screenshot failed: ${formatError(e)}` }),
-        }),
+              null,
+            );
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP setPermission failed: ${formatError(e)}` }),
+      }),
 
-      setGeolocation: (point) =>
-        Effect.tryPromise({
-          try: async () => {
-            geolocationMutated = true;
-            await cdpChannel.sendCommand("Emulation.setGeolocationOverride", {
-              latitude: point.latitude,
-              longitude: point.longitude,
-              accuracy: point.accuracy ?? 1,
-            });
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP setGeolocation failed: ${formatError(e)}` }),
-        }),
+    getDeviceInfo: Effect.sync(() => ({
+      platform: "web" as const,
+      deviceId: `${label}:${options.cdpUrl}`,
+      name: `${label} (CDP-direct)`,
+      isEmulator: true,
+      screenWidth: width,
+      screenHeight: height,
+      driverType: "cdp" as const,
+    })),
 
-      setPermission: (_appId, permission, state, permOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            permissionsMutated = true;
-            const origin = permOpts?.origin;
-            const ctxId = activeSlot?.browserContextId;
-            if (state === "grant") {
-              await grantPermissionsMerged(mapPermissionToCdpGrantNames(permission), origin);
-            } else {
-              const key = `${ctxId ?? ""}|${origin ?? ""}`;
-              for (const n of mapPermissionToCdpGrantNames(permission)) {
-                grantedPermissions.get(key)?.delete(n);
-              }
-              const descriptor = mapPermissionToCdpDescriptor(permission);
-              await cdpChannel.sendCommand(
-                "Browser.setPermission",
-                {
-                  permission: descriptor,
-                  setting: "denied",
-                  ...ifTruthy(origin, (v) => ({ origin: v })),
-                  ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
-                },
-                null,
-              );
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP setPermission failed: ${formatError(e)}` }),
-        }),
-
-      getDeviceInfo: Effect.sync(() => ({
-        platform: "web" as const,
-        deviceId: `${label}:${options.cdpUrl}`,
-        name: `${label} (CDP-direct)`,
-        isEmulator: true,
-        screenWidth: width,
-        screenHeight: height,
-        driverType: "cdp" as const,
-      })),
-
-      launchApp: (url, opts) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (opts?.clearState) {
-              await cdpChannel.sendCommand("Network.clearBrowserCookies").catch(() => {});
-              await cdpChannel.evaluate(
-                "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
-              );
-            }
-            await navigate(opts?.deepLink || url || options.baseUrl || "about:blank");
-          },
-          catch: (e) => new DriverError({ message: `CDP launchApp failed: ${formatError(e)}` }),
-        }),
-
-      stopApp: () =>
-        Effect.tryPromise({
-          try: () => navigate("about:blank"),
-          catch: (e) => new DriverError({ message: `CDP stopApp failed: ${formatError(e)}` }),
-        }),
-
-      killApp: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (warmList && process.env["SPANA_DEBUG_CACHE_WARM"] === "1") {
-              console.error(`[spana] fresh cache warm: ${JSON.stringify(warmStats)}`);
-            }
-            prefetchedSlotPromise = undefined;
-            const slotToDispose = activeSlot;
-            activeSlot = undefined;
-            if (useContexts && slotToDispose) {
-              await Promise.race([
-                cdpChannel
-                  .sendCommand(
-                    "Target.disposeBrowserContext",
-                    { browserContextId: slotToDispose.browserContextId },
-                    null,
-                  )
-                  .catch(() => {}),
-                new Promise<void>((r) => setTimeout(r, 1500)),
-              ]);
-            }
-            if (downloadDir) {
-              try {
-                rmSync(downloadDir, { recursive: true, force: true });
-              } catch {
-                // ignore temp dir cleanup errors
-              }
-              downloadDir = undefined;
-            }
-            downloadConfiguredContexts.clear();
-            for (const dir of uploadTempDirs.splice(0)) {
-              try {
-                rmSync(dir, { recursive: true, force: true });
-              } catch {
-                // ignore temp dir cleanup errors
-              }
-            }
-            if (options._markClosedOnKill) {
-              cdpChannel.markClosed("Browser context closed");
-            }
-            await cdpChannel.disconnect();
-          },
-          catch: (e) => new DriverError({ message: `CDP disconnect failed: ${formatError(e)}` }),
-        }),
-
-      clearAppState: () =>
-        Effect.tryPromise({
-          try: async () => {
+    launchApp: (url, opts) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (opts?.clearState) {
             await cdpChannel.sendCommand("Network.clearBrowserCookies").catch(() => {});
             await cdpChannel.evaluate(
               "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
             );
-          },
-          catch: (e) => new DriverError({ message: `CDP clearAppState failed: ${formatError(e)}` }),
-        }),
+          }
+          await navigate(opts?.deepLink || url || options.baseUrl || "about:blank");
+        },
+        catch: (e) => new DriverError({ message: `CDP launchApp failed: ${formatError(e)}` }),
+      }),
 
-      openLink: (url) =>
-        Effect.tryPromise({
-          try: () => navigate(url),
-          catch: (e) => new DriverError({ message: `CDP openLink failed: ${formatError(e)}` }),
-        }),
+    stopApp: () =>
+      Effect.tryPromise({
+        try: () => navigate("about:blank"),
+        catch: (e) => new DriverError({ message: `CDP stopApp failed: ${formatError(e)}` }),
+      }),
 
-      back: Effect.tryPromise({
+    killApp: () =>
+      Effect.tryPromise({
+        try: async () => {
+          if (warmList && process.env["SPANA_DEBUG_CACHE_WARM"] === "1") {
+            console.error(`[spana] fresh cache warm: ${JSON.stringify(warmStats)}`);
+          }
+          prefetchedSlotPromise = undefined;
+          const slotToDispose = activeSlot;
+          activeSlot = undefined;
+          if (useContexts && slotToDispose) {
+            await Promise.race([
+              cdpChannel
+                .sendCommand(
+                  "Target.disposeBrowserContext",
+                  { browserContextId: slotToDispose.browserContextId },
+                  null,
+                )
+                .catch(() => {}),
+              new Promise<void>((r) => setTimeout(r, 1500)),
+            ]);
+          }
+          if (downloadDir) {
+            try {
+              rmSync(downloadDir, { recursive: true, force: true });
+            } catch {
+              // ignore temp dir cleanup errors
+            }
+            downloadDir = undefined;
+          }
+          downloadConfiguredContexts.clear();
+          for (const dir of uploadTempDirs.splice(0)) {
+            try {
+              rmSync(dir, { recursive: true, force: true });
+            } catch {
+              // ignore temp dir cleanup errors
+            }
+          }
+          if (options._markClosedOnKill) {
+            cdpChannel.markClosed("Browser context closed");
+          }
+          await cdpChannel.disconnect();
+        },
+        catch: (e) => new DriverError({ message: `CDP disconnect failed: ${formatError(e)}` }),
+      }),
+
+    clearAppState: () =>
+      Effect.tryPromise({
+        try: async () => {
+          await cdpChannel.sendCommand("Network.clearBrowserCookies").catch(() => {});
+          await cdpChannel.evaluate(
+            "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
+          );
+        },
+        catch: (e) => new DriverError({ message: `CDP clearAppState failed: ${formatError(e)}` }),
+      }),
+
+    openLink: (url) =>
+      Effect.tryPromise({
+        try: () => navigate(url),
+        catch: (e) => new DriverError({ message: `CDP openLink failed: ${formatError(e)}` }),
+      }),
+
+    back: Effect.tryPromise({
+      try: async () => {
+        const targetSid = activeSlot?.sessionId;
+        const history = await cdpChannel
+          .sendCommand<{
+            currentIndex?: number;
+            entries?: Array<{ id: number; url: string }>;
+          }>("Page.getNavigationHistory", {})
+          .catch(() => null);
+        if (history?.entries && typeof history.currentIndex === "number") {
+          const targetEntry = history.entries[history.currentIndex - 1];
+          if (!targetEntry) return;
+          const eventName =
+            (options.waitUntil ?? "domcontentloaded") === "load"
+              ? "Page.loadEventFired"
+              : "Page.domContentEventFired";
+          const w1 = cdpChannel.waitForEventCancellable(
+            eventName,
+            navigationTimeoutMs,
+            (_p, sid) => !targetSid || !sid || sid === targetSid,
+          );
+          const w2 = cdpChannel.waitForEventCancellable(
+            "Page.navigatedWithinDocument",
+            navigationTimeoutMs,
+            (_p, sid) => !targetSid || !sid || sid === targetSid,
+          );
+          const w3 = cdpChannel.waitForEventCancellable(
+            "Page.frameNavigated",
+            navigationTimeoutMs,
+            (p, sid) =>
+              (!targetSid || !sid || sid === targetSid) &&
+              !p.frame?.parentId &&
+              p.type === "BackForwardCacheRestore",
+          );
+          w1.promise.catch(handledByLaterAwait);
+          w2.promise.catch(handledByLaterAwait);
+          w3.promise.catch(handledByLaterAwait);
+          const waiter = Promise.race([w1.promise, w2.promise, w3.promise]);
+          waiter.catch(handledByLaterAwait);
+          try {
+            await cdpChannel.sendCommand(
+              "Page.navigateToHistoryEntry",
+              { entryId: targetEntry.id },
+              undefined,
+              navigationTimeoutMs,
+            );
+            try {
+              await waiter;
+            } catch (waitErr) {
+              throw new Error(
+                `History back navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+                { cause: waitErr },
+              );
+            }
+          } finally {
+            w1.cancel();
+            w2.cancel();
+            w3.cancel();
+          }
+          // Short non-fatal DOM-idle settle so back() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
+          await cdpChannel.evaluateFast(HISTORY_SETTLE_SCRIPT).catch(() => {});
+          return;
+        }
+        await cdpChannel.evaluate("window.history.back()");
+      },
+      catch: (e) => new DriverError({ message: `CDP back failed: ${formatError(e)}` }),
+    }),
+
+    forward: () =>
+      Effect.tryPromise({
         try: async () => {
           const targetSid = activeSlot?.sessionId;
           const history = await cdpChannel
@@ -5320,7 +5352,7 @@ export function makeLightweightCdpDriver(
             }>("Page.getNavigationHistory", {})
             .catch(() => null);
           if (history?.entries && typeof history.currentIndex === "number") {
-            const targetEntry = history.entries[history.currentIndex - 1];
+            const targetEntry = history.entries[history.currentIndex + 1];
             if (!targetEntry) return;
             const eventName =
               (options.waitUntil ?? "domcontentloaded") === "load"
@@ -5360,7 +5392,7 @@ export function makeLightweightCdpDriver(
                 await waiter;
               } catch (waitErr) {
                 throw new Error(
-                  `History back navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+                  `History forward navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
                   { cause: waitErr },
                 );
               }
@@ -5369,298 +5401,187 @@ export function makeLightweightCdpDriver(
               w2.cancel();
               w3.cancel();
             }
-            // Short non-fatal DOM-idle settle so back() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
+            // Short non-fatal DOM-idle settle so forward() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
             await cdpChannel.evaluateFast(HISTORY_SETTLE_SCRIPT).catch(() => {});
             return;
           }
-          await cdpChannel.evaluate("window.history.back()");
+          await cdpChannel.evaluate("window.history.forward()");
         },
-        catch: (e) => new DriverError({ message: `CDP back failed: ${formatError(e)}` }),
+        catch: (e) => new DriverError({ message: `CDP forward failed: ${formatError(e)}` }),
       }),
 
-      forward: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const targetSid = activeSlot?.sessionId;
-            const history = await cdpChannel
-              .sendCommand<{
-                currentIndex?: number;
-                entries?: Array<{ id: number; url: string }>;
-              }>("Page.getNavigationHistory", {})
-              .catch(() => null);
-            if (history?.entries && typeof history.currentIndex === "number") {
-              const targetEntry = history.entries[history.currentIndex + 1];
-              if (!targetEntry) return;
-              const eventName =
-                (options.waitUntil ?? "domcontentloaded") === "load"
-                  ? "Page.loadEventFired"
-                  : "Page.domContentEventFired";
-              const w1 = cdpChannel.waitForEventCancellable(
-                eventName,
-                navigationTimeoutMs,
-                (_p, sid) => !targetSid || !sid || sid === targetSid,
-              );
-              const w2 = cdpChannel.waitForEventCancellable(
-                "Page.navigatedWithinDocument",
-                navigationTimeoutMs,
-                (_p, sid) => !targetSid || !sid || sid === targetSid,
-              );
-              const w3 = cdpChannel.waitForEventCancellable(
-                "Page.frameNavigated",
-                navigationTimeoutMs,
-                (p, sid) =>
-                  (!targetSid || !sid || sid === targetSid) &&
-                  !p.frame?.parentId &&
-                  p.type === "BackForwardCacheRestore",
-              );
-              w1.promise.catch(handledByLaterAwait);
-              w2.promise.catch(handledByLaterAwait);
-              w3.promise.catch(handledByLaterAwait);
-              const waiter = Promise.race([w1.promise, w2.promise, w3.promise]);
-              waiter.catch(handledByLaterAwait);
-              try {
-                await cdpChannel.sendCommand(
-                  "Page.navigateToHistoryEntry",
-                  { entryId: targetEntry.id },
-                  undefined,
-                  navigationTimeoutMs,
-                );
-                try {
-                  await waiter;
-                } catch (waitErr) {
-                  throw new Error(
-                    `History forward navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
-                    { cause: waitErr },
-                  );
-                }
-              } finally {
-                w1.cancel();
-                w2.cancel();
-                w3.cancel();
-              }
-              // Short non-fatal DOM-idle settle so forward() re-rendering settles (1.16; see HISTORY_SETTLE_SCRIPT)
-              await cdpChannel.evaluateFast(HISTORY_SETTLE_SCRIPT).catch(() => {});
-              return;
-            }
-            await cdpChannel.evaluate("window.history.forward()");
-          },
-          catch: (e) => new DriverError({ message: `CDP forward failed: ${formatError(e)}` }),
-        }),
-
-      evaluate: <T = unknown>(fn: string | ((...args: any[]) => T), ...args: unknown[]) =>
-        Effect.tryPromise({
-          try: async () => {
-            const expr =
-              typeof fn === "string"
-                ? fn
-                : `(${fn.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")})`;
-            return await cdpChannel.evaluateOnce<T>(expr);
-          },
-          catch: (e) => new DriverError({ message: `CDP evaluate failed: ${formatError(e)}` }),
-        }),
-
-      addInitScript: (script, ...args) =>
-        Effect.tryPromise({
-          try: async () => {
-            const source =
-              typeof script === "string"
-                ? script
-                : `(${script.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")});`;
-            flowInitScripts.push(source);
-            const sessions: Array<string | null> = activeSlot
-              ? Array.from(
-                  new Set([activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]),
-                )
-              : [null];
-            await Promise.all(
-              sessions.map((sid) =>
-                cdpChannel
-                  .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source }, sid)
-                  .then((res) => recordScriptId(flowInitScriptIds, sid, res))
-                  .catch(() => {}),
-              ),
-            );
-          },
-          catch: (e) => new DriverError({ message: `CDP addInitScript failed: ${formatError(e)}` }),
-        }),
-
-      setClockInitScript: (script: string | null) =>
-        Effect.tryPromise({
-          try: async () => {
-            await removeTrackedScripts(clockInitScriptIds);
-            clockInitScript = script;
-            if (!script) return;
-            const sessions: Array<string | null> = activeSlot
-              ? Array.from(
-                  new Set([activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]),
-                )
-              : [null];
-            await Promise.all(
-              sessions.map((sid) =>
-                cdpChannel
-                  .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: script }, sid)
-                  .then((res) => recordScriptId(clockInitScriptIds, sid, res))
-                  .catch(() => {}),
-              ),
-            );
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP setClockInitScript failed: ${formatError(e)}` }),
-        }),
-
-      exposeFunction: (name, fn) =>
-        Effect.tryPromise({
-          try: async () => {
-            flowExposedFunctions.set(name, fn);
-            const sessions = activeSlot
-              ? activeSlot.tabs.map((t) => t.sessionId)
-              : [null as string | null];
-            await Promise.all(sessions.map((sid) => installExposeFunctionOnSession(sid, name)));
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP exposeFunction failed: ${formatError(e)}` }),
-        }),
-
-      getRawPage: () => ({
-        kind: "cdp",
-        cdpChannel,
-        sessionId: activeSlot?.sessionId ?? null,
-        browserContextId: activeSlot?.browserContextId ?? null,
-        freshCacheWarm: warmList ? { ...warmStats } : null,
-        // Resolves once the next context is created and its warm-up (if any) has finished.
-        freshCacheWarmSettled: async () => {
-          await prefetchedSlotPromise?.catch(() => {});
-          await Promise.all(warmsInFlight);
-          return { ...warmStats };
+    evaluate: <T = unknown>(fn: string | ((...args: any[]) => T), ...args: unknown[]) =>
+      Effect.tryPromise({
+        try: async () => {
+          const expr =
+            typeof fn === "string"
+              ? fn
+              : `(${fn.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")})`;
+          return await cdpChannel.evaluateOnce<T>(expr);
         },
+        catch: (e) => new DriverError({ message: `CDP evaluate failed: ${formatError(e)}` }),
       }),
 
-      getCdpSession: (): CdpSessionHandle => ({
-        send: <T = Record<string, unknown>>(method: string, params?: Record<string, unknown>) =>
-          cdpChannel.sendCommand<T>(method, params ?? {}),
-        on: (event: string, listener: (params: Record<string, unknown>) => void) =>
-          cdpChannel.onEvent(event, (params, sid) => {
-            if (activeSlot && sid && sid !== activeSlot.sessionId) return;
-            listener(isRecord(params) ? params : {});
-          }),
-        get sessionId() {
-          return activeSlot?.sessionId;
+    addInitScript: (script, ...args) =>
+      Effect.tryPromise({
+        try: async () => {
+          const source =
+            typeof script === "string"
+              ? script
+              : `(${script.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")});`;
+          flowInitScripts.push(source);
+          const sessions: Array<string | null> = activeSlot
+            ? Array.from(
+                new Set([activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]),
+              )
+            : [null];
+          await Promise.all(
+            sessions.map((sid) =>
+              cdpChannel
+                .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source }, sid)
+                .then((res) => recordScriptId(flowInitScriptIds, sid, res))
+                .catch(() => {}),
+            ),
+          );
         },
-        get browserContextId() {
-          return activeSlot?.browserContextId;
-        },
+        catch: (e) => new DriverError({ message: `CDP addInitScript failed: ${formatError(e)}` }),
       }),
 
-      route: (matcher, handler) =>
-        Effect.tryPromise({
-          try: async () => {
-            routeRules.push({ kind: "handler", matcher, handler });
-            await ensureFetchIntercept();
-          },
-          catch: (e) => new DriverError({ message: `CDP route failed: ${formatError(e)}` }),
-        }),
+    setClockInitScript: (script: string | null) =>
+      Effect.tryPromise({
+        try: async () => {
+          await removeTrackedScripts(clockInitScriptIds);
+          clockInitScript = script;
+          if (!script) return;
+          const sessions: Array<string | null> = activeSlot
+            ? Array.from(
+                new Set([activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]),
+              )
+            : [null];
+          await Promise.all(
+            sessions.map((sid) =>
+              cdpChannel
+                .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: script }, sid)
+                .then((res) => recordScriptId(clockInitScriptIds, sid, res))
+                .catch(() => {}),
+            ),
+          );
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP setClockInitScript failed: ${formatError(e)}` }),
+      }),
 
-      unroute: (matcher, handler) =>
-        Effect.tryPromise({
-          try: async () => {
-            const matchersEqual = (a: BrowserRouteMatcher, b: BrowserRouteMatcher) =>
-              Predicate.isRegExp(a) && Predicate.isRegExp(b)
-                ? a.source === b.source && a.flags === b.flags
-                : a === b;
-            const previousCount = routeRules.length;
-            for (let i = routeRules.length - 1; i >= 0; i--) {
-              const r = routeRules[i];
-              if (!r) continue;
-              if (matchersEqual(r.matcher, matcher) && (!handler || r.handler === handler)) {
-                routeRules.splice(i, 1);
-              }
+    exposeFunction: (name, fn) =>
+      Effect.tryPromise({
+        try: async () => {
+          flowExposedFunctions.set(name, fn);
+          const sessions = activeSlot
+            ? activeSlot.tabs.map((t) => t.sessionId)
+            : [null as string | null];
+          await Promise.all(sessions.map((sid) => installExposeFunctionOnSession(sid, name)));
+        },
+        catch: (e) => new DriverError({ message: `CDP exposeFunction failed: ${formatError(e)}` }),
+      }),
+
+    getRawPage: () => ({
+      kind: "cdp",
+      cdpChannel,
+      sessionId: activeSlot?.sessionId ?? null,
+      browserContextId: activeSlot?.browserContextId ?? null,
+      freshCacheWarm: warmList ? { ...warmStats } : null,
+      // Resolves once the next context is created and its warm-up (if any) has finished.
+      freshCacheWarmSettled: async () => {
+        await prefetchedSlotPromise?.catch(() => {});
+        await Promise.all(warmsInFlight);
+        return { ...warmStats };
+      },
+    }),
+
+    getCdpSession: (): CdpSessionHandle => ({
+      send: <T = Record<string, unknown>>(method: string, params?: Record<string, unknown>) =>
+        cdpChannel.sendCommand<T>(method, params ?? {}),
+      on: (event: string, listener: (params: Record<string, unknown>) => void) =>
+        cdpChannel.onEvent(event, (params, sid) => {
+          if (activeSlot && sid && sid !== activeSlot.sessionId) return;
+          listener(isRecord(params) ? params : {});
+        }),
+      get sessionId() {
+        return activeSlot?.sessionId;
+      },
+      get browserContextId() {
+        return activeSlot?.browserContextId;
+      },
+    }),
+
+    route: (matcher, handler) =>
+      Effect.tryPromise({
+        try: async () => {
+          routeRules.push({ kind: "handler", matcher, handler });
+          await ensureFetchIntercept();
+        },
+        catch: (e) => new DriverError({ message: `CDP route failed: ${formatError(e)}` }),
+      }),
+
+    unroute: (matcher, handler) =>
+      Effect.tryPromise({
+        try: async () => {
+          const matchersEqual = (a: BrowserRouteMatcher, b: BrowserRouteMatcher) =>
+            Predicate.isRegExp(a) && Predicate.isRegExp(b)
+              ? a.source === b.source && a.flags === b.flags
+              : a === b;
+          const previousCount = routeRules.length;
+          for (let i = routeRules.length - 1; i >= 0; i--) {
+            const r = routeRules[i];
+            if (!r) continue;
+            if (matchersEqual(r.matcher, matcher) && (!handler || r.handler === handler)) {
+              routeRules.splice(i, 1);
             }
-            if (routeRules.length === previousCount) return;
-            if (routeRules.length === 0) {
-              await disableAllFetchInterception();
-            } else {
-              await ensureFetchIntercept();
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP unroute failed: ${formatError(e)}` }),
-        }),
-
-      mockNetwork: (matcher, response) =>
-        Effect.tryPromise({
-          try: async () => {
-            routeRules.push({ kind: "mock", matcher, response });
-            await ensureFetchIntercept();
-          },
-          catch: (e) => new DriverError({ message: `CDP mockNetwork failed: ${formatError(e)}` }),
-        }),
-
-      blockNetwork: (matcher) =>
-        Effect.tryPromise({
-          try: async () => {
-            routeRules.push({ kind: "block", matcher });
-            await ensureFetchIntercept();
-          },
-          catch: (e) => new DriverError({ message: `CDP blockNetwork failed: ${formatError(e)}` }),
-        }),
-
-      clearNetworkMocks: () =>
-        Effect.tryPromise({
-          try: async () => {
-            routeRules.length = 0;
+          }
+          if (routeRules.length === previousCount) return;
+          if (routeRules.length === 0) {
             await disableAllFetchInterception();
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP clearNetworkMocks failed: ${formatError(e)}` }),
-        }),
+          } else {
+            await ensureFetchIntercept();
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP unroute failed: ${formatError(e)}` }),
+      }),
 
-      saveCookies: (path) =>
-        Effect.tryPromise({
-          try: async () => {
-            const cookies = await (async () => {
-              if (activeSlot?.browserContextId) {
-                const storageRes = await cdpChannel
-                  .sendCommand<{ cookies?: unknown[] }>(
-                    "Storage.getCookies",
-                    { browserContextId: activeSlot.browserContextId },
-                    null,
-                  )
-                  .catch(() => null);
-                if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
-              }
-              const res = await cdpChannel.sendCommand<{
-                cookies?: unknown[];
-              }>("Network.getCookies");
-              return res.cookies ?? [];
-            })();
-            await writeFile(path, JSON.stringify(cookies, null, 2), "utf8");
-          },
-          catch: (e) => new DriverError({ message: `CDP saveCookies failed: ${formatError(e)}` }),
-        }),
+    mockNetwork: (matcher, response) =>
+      Effect.tryPromise({
+        try: async () => {
+          routeRules.push({ kind: "mock", matcher, response });
+          await ensureFetchIntercept();
+        },
+        catch: (e) => new DriverError({ message: `CDP mockNetwork failed: ${formatError(e)}` }),
+      }),
 
-      loadCookies: (path) =>
-        Effect.tryPromise({
-          try: async () => {
-            const cookies = JSON.parse(await readFile(path, "utf8"));
-            if (Array.isArray(cookies)) {
-              await cdpChannel.sendCommand("Network.setCookies", { cookies });
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP loadCookies failed: ${formatError(e)}` }),
-        }),
+    blockNetwork: (matcher) =>
+      Effect.tryPromise({
+        try: async () => {
+          routeRules.push({ kind: "block", matcher });
+          await ensureFetchIntercept();
+        },
+        catch: (e) => new DriverError({ message: `CDP blockNetwork failed: ${formatError(e)}` }),
+      }),
 
-      getCookies: (urls) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (urls && urls.length > 0) {
-              const res = await cdpChannel.sendCommand<{
-                cookies?: BrowserCookie[];
-              }>("Network.getCookies", { urls });
-              return Array.isArray(res.cookies) ? res.cookies : [];
-            }
-            // Return ALL cookies in the browser context regardless of current page URL (2.22)
+    clearNetworkMocks: () =>
+      Effect.tryPromise({
+        try: async () => {
+          routeRules.length = 0;
+          await disableAllFetchInterception();
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP clearNetworkMocks failed: ${formatError(e)}` }),
+      }),
+
+    saveCookies: (path) =>
+      Effect.tryPromise({
+        try: async () => {
+          const cookies = await (async () => {
             if (activeSlot?.browserContextId) {
               const storageRes = await cdpChannel
-                .sendCommand<{ cookies?: BrowserCookie[] }>(
+                .sendCommand<{ cookies?: unknown[] }>(
                   "Storage.getCookies",
                   { browserContextId: activeSlot.browserContextId },
                   null,
@@ -5668,280 +5589,318 @@ export function makeLightweightCdpDriver(
                 .catch(() => null);
               if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
             }
-            const allRes = await cdpChannel
-              .sendCommand<{ cookies?: BrowserCookie[] }>("Network.getAllCookies")
-              .catch(() => null);
-            if (Array.isArray(allRes?.cookies)) return allRes.cookies;
+            const res = await cdpChannel.sendCommand<{
+              cookies?: unknown[];
+            }>("Network.getCookies");
+            return res.cookies ?? [];
+          })();
+          await writeFile(path, JSON.stringify(cookies, null, 2), "utf8");
+        },
+        catch: (e) => new DriverError({ message: `CDP saveCookies failed: ${formatError(e)}` }),
+      }),
+
+    loadCookies: (path) =>
+      Effect.tryPromise({
+        try: async () => {
+          const cookies = JSON.parse(await readFile(path, "utf8"));
+          if (Array.isArray(cookies)) {
+            await cdpChannel.sendCommand("Network.setCookies", { cookies });
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP loadCookies failed: ${formatError(e)}` }),
+      }),
+
+    getCookies: (urls) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (urls && urls.length > 0) {
             const res = await cdpChannel.sendCommand<{
               cookies?: BrowserCookie[];
-            }>("Network.getCookies", {});
+            }>("Network.getCookies", { urls });
             return Array.isArray(res.cookies) ? res.cookies : [];
-          },
-          catch: (e) => new DriverError({ message: `CDP getCookies failed: ${formatError(e)}` }),
-        }),
+          }
+          // Return ALL cookies in the browser context regardless of current page URL (2.22)
+          if (activeSlot?.browserContextId) {
+            const storageRes = await cdpChannel
+              .sendCommand<{ cookies?: BrowserCookie[] }>(
+                "Storage.getCookies",
+                { browserContextId: activeSlot.browserContextId },
+                null,
+              )
+              .catch(() => null);
+            if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
+          }
+          const allRes = await cdpChannel
+            .sendCommand<{ cookies?: BrowserCookie[] }>("Network.getAllCookies")
+            .catch(() => null);
+          if (Array.isArray(allRes?.cookies)) return allRes.cookies;
+          const res = await cdpChannel.sendCommand<{
+            cookies?: BrowserCookie[];
+          }>("Network.getCookies", {});
+          return Array.isArray(res.cookies) ? res.cookies : [];
+        },
+        catch: (e) => new DriverError({ message: `CDP getCookies failed: ${formatError(e)}` }),
+      }),
 
-      setCookies: (cookies) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (cookies.length === 0) return;
-            await cdpChannel.sendCommand("Network.setCookies", { cookies });
-          },
-          catch: (e) => new DriverError({ message: `CDP setCookies failed: ${formatError(e)}` }),
-        }),
+    setCookies: (cookies) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (cookies.length === 0) return;
+          await cdpChannel.sendCommand("Network.setCookies", { cookies });
+        },
+        catch: (e) => new DriverError({ message: `CDP setCookies failed: ${formatError(e)}` }),
+      }),
 
-      clearCookies: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await cdpChannel.sendCommand("Network.clearBrowserCookies");
-          },
-          catch: (e) => new DriverError({ message: `CDP clearCookies failed: ${formatError(e)}` }),
-        }),
+    clearCookies: () =>
+      Effect.tryPromise({
+        try: async () => {
+          await cdpChannel.sendCommand("Network.clearBrowserCookies");
+        },
+        catch: (e) => new DriverError({ message: `CDP clearCookies failed: ${formatError(e)}` }),
+      }),
 
-      waitForResponse: (matcher, waitOpts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const timeoutMs = waitOpts?.timeout ?? 15_000;
-            const slotSessions = (): Set<string> | null => {
-              if (!activeSlot) return null;
-              const set = new Set<string>([activeSlot.sessionId]);
-              for (const t of activeSlot.tabs) {
-                if (t.sessionId) set.add(t.sessionId);
-              }
-              return set;
-            };
-            const matchesActiveSlot = (sid?: string): boolean => {
-              const allowed = slotSessions();
-              if (!allowed || !sid) return true;
-              return allowed.has(sid);
-            };
-            activeResponseWatchers += 1;
-            const initialSessions = slotSessions();
-            if (initialSessions && initialSessions.size > 0) {
-              await Promise.all(
-                Array.from(initialSessions).map((sid) => ensureNetworkEnabled(sid)),
-              );
-            } else {
-              await ensureNetworkEnabled(null);
+    waitForResponse: (matcher, waitOpts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const timeoutMs = waitOpts?.timeout ?? 15_000;
+          const slotSessions = (): Set<string> | null => {
+            if (!activeSlot) return null;
+            const set = new Set<string>([activeSlot.sessionId]);
+            for (const t of activeSlot.tabs) {
+              if (t.sessionId) set.add(t.sessionId);
             }
-            const requestMethods = new Map<string, string>();
-            return await new Promise<BrowserResponseInfo>((resolve, reject) => {
-              let cleaned = false;
-              const cleanup = () => {
-                if (cleaned) return;
-                cleaned = true;
-                activeResponseWatchers = Math.max(0, activeResponseWatchers - 1);
-                clearTimeout(timer);
-                offReq();
-                offRes();
-              };
-              const timer = setTimeout(() => {
-                cleanup();
-                reject(new Error(`Timed out waiting for response after ${timeoutMs}ms`));
-              }, timeoutMs);
-              const emitResponse = (
-                resp: {
-                  readonly url?: string;
-                  readonly status?: number;
-                  readonly statusText?: string;
-                  readonly headers?: Record<string, unknown>;
-                },
-                requestId: string,
-                sid?: string,
-                explicitMethod?: string,
-              ) => {
-                const rawHeaders = isRecord(resp.headers) ? resp.headers : {};
-                const headers: Record<string, string> = {};
-                for (const [k, v] of Object.entries(rawHeaders)) {
-                  headers[k.toLowerCase()] = String(v);
-                }
-                const responseSid = sid ?? activeSlot?.sessionId ?? null;
-                const info: BrowserResponseInfo = {
-                  url: typeof resp.url === "string" ? resp.url : "",
-                  status: resp.status ?? 0,
-                  statusText: typeof resp.statusText === "string" ? resp.statusText : "",
-                  headers,
-                  method: explicitMethod ?? requestMethods.get(`${sid ?? ""}:${requestId}`),
-                  body: async () => {
-                    let lastErr: unknown;
-                    for (let attempt = 0; attempt < 60; attempt++) {
-                      try {
-                        const bodyRes = await cdpChannel.sendCommand<{
-                          body?: string;
-                          base64Encoded?: boolean;
-                        }>("Network.getResponseBody", { requestId }, responseSid);
-                        if (bodyRes?.base64Encoded && bodyRes.body) {
-                          return Buffer.from(bodyRes.body, "base64").toString("utf8");
-                        }
-                        return bodyRes?.body ?? "";
-                      } catch (err) {
-                        lastErr = err;
-                        const msg = Predicate.isError(err) ? err.message : String(err);
-                        if (
-                          !/No resource with given identifier|No data found/i.test(msg) ||
-                          attempt >= 59
-                        ) {
-                          throw err;
-                        }
-                        await new Promise((r) => setTimeout(r, 25));
+            return set;
+          };
+          const matchesActiveSlot = (sid?: string): boolean => {
+            const allowed = slotSessions();
+            if (!allowed || !sid) return true;
+            return allowed.has(sid);
+          };
+          activeResponseWatchers += 1;
+          const initialSessions = slotSessions();
+          if (initialSessions && initialSessions.size > 0) {
+            await Promise.all(Array.from(initialSessions).map((sid) => ensureNetworkEnabled(sid)));
+          } else {
+            await ensureNetworkEnabled(null);
+          }
+          const requestMethods = new Map<string, string>();
+          return await new Promise<BrowserResponseInfo>((resolve, reject) => {
+            let cleaned = false;
+            const cleanup = () => {
+              if (cleaned) return;
+              cleaned = true;
+              activeResponseWatchers = Math.max(0, activeResponseWatchers - 1);
+              clearTimeout(timer);
+              offReq();
+              offRes();
+            };
+            const timer = setTimeout(() => {
+              cleanup();
+              reject(new Error(`Timed out waiting for response after ${timeoutMs}ms`));
+            }, timeoutMs);
+            const emitResponse = (
+              resp: {
+                readonly url?: string;
+                readonly status?: number;
+                readonly statusText?: string;
+                readonly headers?: Record<string, unknown>;
+              },
+              requestId: string,
+              sid?: string,
+              explicitMethod?: string,
+            ) => {
+              const rawHeaders = isRecord(resp.headers) ? resp.headers : {};
+              const headers: Record<string, string> = {};
+              for (const [k, v] of Object.entries(rawHeaders)) {
+                headers[k.toLowerCase()] = String(v);
+              }
+              const responseSid = sid ?? activeSlot?.sessionId ?? null;
+              const info: BrowserResponseInfo = {
+                url: typeof resp.url === "string" ? resp.url : "",
+                status: resp.status ?? 0,
+                statusText: typeof resp.statusText === "string" ? resp.statusText : "",
+                headers,
+                method: explicitMethod ?? requestMethods.get(`${sid ?? ""}:${requestId}`),
+                body: async () => {
+                  let lastErr: unknown;
+                  for (let attempt = 0; attempt < 60; attempt++) {
+                    try {
+                      const bodyRes = await cdpChannel.sendCommand<{
+                        body?: string;
+                        base64Encoded?: boolean;
+                      }>("Network.getResponseBody", { requestId }, responseSid);
+                      if (bodyRes?.base64Encoded && bodyRes.body) {
+                        return Buffer.from(bodyRes.body, "base64").toString("utf8");
                       }
+                      return bodyRes?.body ?? "";
+                    } catch (err) {
+                      lastErr = err;
+                      const msg = Predicate.isError(err) ? err.message : String(err);
+                      if (
+                        !/No resource with given identifier|No data found/i.test(msg) ||
+                        attempt >= 59
+                      ) {
+                        throw err;
+                      }
+                      await new Promise((r) => setTimeout(r, 25));
                     }
-                    throw lastErr;
-                  },
-                  json: async () => {
-                    const text = info.body ? await info.body() : "";
-                    return JSON.parse(text);
-                  },
-                };
-                const matched =
-                  typeof matcher === "function" ? matcher(info) : matchUrl(matcher, info.url);
-                if (matched) {
-                  cleanup();
-                  resolve(info);
-                }
+                  }
+                  throw lastErr;
+                },
+                json: async () => {
+                  const text = info.body ? await info.body() : "";
+                  return JSON.parse(text);
+                },
               };
-              const offReq = cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
-                if (!matchesActiveSlot(sid)) return;
-                const reqId = params.requestId ?? "";
-                const key = `${sid ?? ""}:${reqId}`;
-                // CDP emits 3xx redirect responses via `redirectResponse` on the follow-up requestWillBeSent
-                // rather than `Network.responseReceived`. Match them against the original request's method.
-                if (params.redirectResponse) {
-                  const origMethod = requestMethods.get(key);
-                  emitResponse(params.redirectResponse, reqId, sid, origMethod);
-                }
-                if (params.requestId && params.request?.method) {
-                  requestMethods.set(key, params.request.method);
-                }
-              });
-              const offRes = cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
-                if (!matchesActiveSlot(sid)) return;
-                const resp = params.response;
-                if (!resp) return;
-                emitResponse(resp, params.requestId ?? "", sid);
-              });
+              const matched =
+                typeof matcher === "function" ? matcher(info) : matchUrl(matcher, info.url);
+              if (matched) {
+                cleanup();
+                resolve(info);
+              }
+            };
+            const offReq = cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
+              if (!matchesActiveSlot(sid)) return;
+              const reqId = params.requestId ?? "";
+              const key = `${sid ?? ""}:${reqId}`;
+              // CDP emits 3xx redirect responses via `redirectResponse` on the follow-up requestWillBeSent
+              // rather than `Network.responseReceived`. Match them against the original request's method.
+              if (params.redirectResponse) {
+                const origMethod = requestMethods.get(key);
+                emitResponse(params.redirectResponse, reqId, sid, origMethod);
+              }
+              if (params.requestId && params.request?.method) {
+                requestMethods.set(key, params.request.method);
+              }
             });
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP waitForResponse failed: ${formatError(e)}` }),
-        }),
+            const offRes = cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
+              if (!matchesActiveSlot(sid)) return;
+              const resp = params.response;
+              if (!resp) return;
+              emitResponse(resp, params.requestId ?? "", sid);
+            });
+          });
+        },
+        catch: (e) => new DriverError({ message: `CDP waitForResponse failed: ${formatError(e)}` }),
+      }),
 
-      onRequest: (listener) => {
-        requestListeners.add(listener);
+    onRequest: (listener) => {
+      requestListeners.add(listener);
+      const sessions = activeSlot
+        ? activeSlot.tabs.map((t) => t.sessionId)
+        : [null as string | null];
+      for (const sid of sessions) {
+        void ensureNetworkEnabled(sid).catch(ignoreBestEffortFailure);
+      }
+      return () => {
+        requestListeners.delete(listener);
+      };
+    },
+
+    waitForRequest: (matcher, waitOpts) =>
+      Effect.gen(function* () {
+        const timeoutMs = waitOpts?.timeout ?? 15_000;
         const sessions = activeSlot
           ? activeSlot.tabs.map((t) => t.sessionId)
           : [null as string | null];
-        for (const sid of sessions) {
-          void ensureNetworkEnabled(sid).catch(ignoreBestEffortFailure);
-        }
-        return () => {
-          requestListeners.delete(listener);
-        };
-      },
-
-      waitForRequest: (matcher, waitOpts) =>
-        Effect.gen(function* () {
-          const timeoutMs = waitOpts?.timeout ?? 15_000;
-          const sessions = activeSlot
-            ? activeSlot.tabs.map((t) => t.sessionId)
-            : [null as string | null];
-          yield* Effect.forEach(
-            sessions,
-            (sid) =>
-              Effect.tryPromise({
-                try: () => ensureNetworkEnabled(sid),
-                catch: (error) => new DriverError({ message: String(error) }),
-              }),
-            {
-              discard: true,
-            },
-          );
-          const request = yield* fromListener<BrowserRequestInfo>((emit) => {
-            const listener = (req: BrowserRequestInfo) => emit(req);
-            requestListeners.add(listener);
-            return () => requestListeners.delete(listener);
-          }).pipe(
-            Stream.filter((req) =>
-              typeof matcher === "function" ? matcher(req) : matchUrl(matcher, req.url),
-            ),
-            Stream.take(1),
-            Stream.runHead,
-            Effect.timeoutOption(timeoutMs),
-          );
-          if (Option.isNone(request) || Option.isNone(request.value)) {
-            return yield* new DriverError({
-              message: `Timed out waiting for request after ${timeoutMs}ms`,
-            });
-          }
-          return request.value.value;
-        }),
-
-      createIsolatedContext: (ctxOpts) =>
-        Effect.gen(function* () {
-          const runtimeContext = yield* Effect.context();
-          const childEmulation =
-            ctxOpts?.locale || ctxOpts?.userAgent
-              ? {
-                  ...options.emulation,
-                  ...ifTruthy(ctxOpts.locale, (v) => ({ locale: v })),
-                  ...ifTruthy(ctxOpts.userAgent, (v) => ({ userAgent: v })),
-                }
-              : options.emulation;
-          const childDriver = yield* makeLightweightCdpDriver({
-            ...options,
-            cdpUrl: connectWsUrl ?? options.cdpUrl,
-            useBrowserContexts: true,
-            freshContextPerFlow: false,
-            _markClosedOnKill: true,
-            ...ifTruthy(ctxOpts?.viewport, (viewport) => ({ viewport })),
-            ...ifDefined(ctxOpts?.deviceScaleFactor, (deviceScaleFactor) => ({
-              deviceScaleFactor,
-            })),
-            ...ifDefined(ctxOpts?.mobile, (mobile) => ({ mobile })),
-            ...ifDefined(ctxOpts?.isMobile, (isMobile) => ({ isMobile })),
-            ...ifDefined(ctxOpts?.hasTouch, (hasTouch) => ({ hasTouch })),
-            ...ifTruthy(ctxOpts?.httpCredentials, (httpCredentials) => ({ httpCredentials })),
-            ...ifTruthy(childEmulation, (val) => ({ emulation: val })),
-          });
-          if (ctxOpts?.url) {
-            yield* childDriver.openLink(ctxOpts.url);
-          }
-          return {
-            driver: childDriver,
-            close: async () => {
-              await Effect.runPromiseWith(runtimeContext)(
-                childDriver.killApp("isolated-context"),
-              ).catch(() => {});
-            },
-          };
+        yield* Effect.forEach(
+          sessions,
+          (sid) =>
+            Effect.tryPromise({
+              try: () => ensureNetworkEnabled(sid),
+              catch: (error) => new DriverError({ message: String(error) }),
+            }),
+          {
+            discard: true,
+          },
+        );
+        const request = yield* fromListener<BrowserRequestInfo>((emit) => {
+          const listener = (req: BrowserRequestInfo) => emit(req);
+          requestListeners.add(listener);
+          return () => requestListeners.delete(listener);
         }).pipe(
-          Effect.mapError(
-            (e) =>
-              new DriverError({ message: `CDP createIsolatedContext failed: ${formatError(e)}` }),
+          Stream.filter((req) =>
+            typeof matcher === "function" ? matcher(req) : matchUrl(matcher, req.url),
           ),
-        ),
+          Stream.take(1),
+          Stream.runHead,
+          Effect.timeoutOption(timeoutMs),
+        );
+        if (Option.isNone(request) || Option.isNone(request.value)) {
+          return yield* new DriverError({
+            message: `Timed out waiting for request after ${timeoutMs}ms`,
+          });
+        }
+        return request.value.value;
+      }),
 
-      saveAuthState: (path) =>
-        Effect.tryPromise({
-          try: async () => {
-            const cookies = await (async () => {
-              if (activeSlot?.browserContextId) {
-                const storageRes = await cdpChannel
-                  .sendCommand<{ cookies?: unknown[] }>(
-                    "Storage.getCookies",
-                    { browserContextId: activeSlot.browserContextId },
-                    null,
-                  )
-                  .catch(() => null);
-                if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
+    createIsolatedContext: (ctxOpts) =>
+      Effect.gen(function* () {
+        const runtimeContext = yield* Effect.context();
+        const childEmulation =
+          ctxOpts?.locale || ctxOpts?.userAgent
+            ? {
+                ...options.emulation,
+                ...ifTruthy(ctxOpts.locale, (v) => ({ locale: v })),
+                ...ifTruthy(ctxOpts.userAgent, (v) => ({ userAgent: v })),
               }
-              const res = await cdpChannel.sendCommand<{
-                cookies?: unknown[];
-              }>("Network.getCookies");
-              return res.cookies ?? [];
-            })();
-            const originState = await cdpChannel
-              .evaluate<{ origin: string; localStorage: Array<{ name: string; value: string }> }>(
-                `(() => {
+            : options.emulation;
+        const childDriver = yield* makeLightweightCdpDriver({
+          ...options,
+          cdpUrl: connectWsUrl ?? options.cdpUrl,
+          useBrowserContexts: true,
+          freshContextPerFlow: false,
+          _markClosedOnKill: true,
+          ...ifTruthy(ctxOpts?.viewport, (viewport) => ({ viewport })),
+          ...ifDefined(ctxOpts?.deviceScaleFactor, (deviceScaleFactor) => ({
+            deviceScaleFactor,
+          })),
+          ...ifDefined(ctxOpts?.mobile, (mobile) => ({ mobile })),
+          ...ifDefined(ctxOpts?.isMobile, (isMobile) => ({ isMobile })),
+          ...ifDefined(ctxOpts?.hasTouch, (hasTouch) => ({ hasTouch })),
+          ...ifTruthy(ctxOpts?.httpCredentials, (httpCredentials) => ({ httpCredentials })),
+          ...ifTruthy(childEmulation, (val) => ({ emulation: val })),
+        });
+        if (ctxOpts?.url) {
+          yield* childDriver.openLink(ctxOpts.url);
+        }
+        return {
+          driver: childDriver,
+          close: async () => {
+            await Effect.runPromiseWith(runtimeContext)(
+              childDriver.killApp("isolated-context"),
+            ).catch(() => {});
+          },
+        };
+      }).pipe(
+        Effect.mapError(
+          (e) =>
+            new DriverError({ message: `CDP createIsolatedContext failed: ${formatError(e)}` }),
+        ),
+      ),
+
+    saveAuthState: (path) =>
+      Effect.tryPromise({
+        try: async () => {
+          const cookies = await (async () => {
+            if (activeSlot?.browserContextId) {
+              const storageRes = await cdpChannel
+                .sendCommand<{ cookies?: unknown[] }>(
+                  "Storage.getCookies",
+                  { browserContextId: activeSlot.browserContextId },
+                  null,
+                )
+                .catch(() => null);
+              if (Array.isArray(storageRes?.cookies)) return storageRes.cookies;
+            }
+            const res = await cdpChannel.sendCommand<{
+              cookies?: unknown[];
+            }>("Network.getCookies");
+            return res.cookies ?? [];
+          })();
+          const originState = await cdpChannel
+            .evaluate<{ origin: string; localStorage: Array<{ name: string; value: string }> }>(
+              `(() => {
                   const entries = [];
                   try {
                     for (let i = 0; i < localStorage.length; i++) {
@@ -5951,265 +5910,264 @@ export function makeLightweightCdpDriver(
                   } catch {}
                   return { origin: window.location.origin, localStorage: entries };
                 })()`,
-              )
-              .catch(() => null);
-            const payload = {
-              cookies,
-              origins: originState && originState.origin !== "null" ? [originState] : [],
-            };
-            await writeFile(path, JSON.stringify(payload, null, 2), "utf8");
-          },
-          catch: (e) => new DriverError({ message: `CDP saveAuthState failed: ${formatError(e)}` }),
-        }),
+            )
+            .catch(() => null);
+          const payload = {
+            cookies,
+            origins: originState && originState.origin !== "null" ? [originState] : [],
+          };
+          await writeFile(path, JSON.stringify(payload, null, 2), "utf8");
+        },
+        catch: (e) => new DriverError({ message: `CDP saveAuthState failed: ${formatError(e)}` }),
+      }),
 
-      loadAuthState: (path) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (useContexts) {
-              const previousSlot = activeSlot;
-              activeSlot = await createContextSlot(path);
-              slotHasCustomStorageState = true;
-              cdpChannel.setSessionId(activeSlot.sessionId);
-              activeAuthenticatorId = activeSlot.authenticatorId;
-              if (previousSlot) disposeSlotInBackground(previousSlot);
-              return;
-            }
-            const state = await loadStorageStateFile(path);
-            if (state?.cookies?.length) {
-              await cdpChannel.sendCommand("Network.setCookies", { cookies: state.cookies });
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP loadAuthState failed: ${formatError(e)}` }),
-        }),
+    loadAuthState: (path) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (useContexts) {
+            const previousSlot = activeSlot;
+            activeSlot = await createContextSlot(path);
+            slotHasCustomStorageState = true;
+            cdpChannel.setSessionId(activeSlot.sessionId);
+            activeAuthenticatorId = activeSlot.authenticatorId;
+            if (previousSlot) disposeSlotInBackground(previousSlot);
+            return;
+          }
+          const state = await loadStorageStateFile(path);
+          if (state?.cookies?.length) {
+            await cdpChannel.sendCommand("Network.setCookies", { cookies: state.cookies });
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP loadAuthState failed: ${formatError(e)}` }),
+      }),
 
-      enableVirtualAuthenticator: (opts) =>
-        Effect.tryPromise({
-          try: async () => {
-            const authId = await attachVirtualAuthenticatorForSession(
-              activeSlot?.sessionId ?? null,
-              opts,
-            );
+    enableVirtualAuthenticator: (opts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const authId = await attachVirtualAuthenticatorForSession(
+            activeSlot?.sessionId ?? null,
+            opts,
+          );
+          if (activeSlot) {
+            setSlotAuthenticatorId(activeSlot, authId);
+          } else {
+            activeAuthenticatorId = authId;
+          }
+          return authId;
+        },
+        catch: (e) =>
+          new DriverError({
+            message: `CDP enableVirtualAuthenticator failed: ${formatError(e)}`,
+          }),
+      }),
+
+    removeVirtualAuthenticator: (authenticatorId) =>
+      Effect.tryPromise({
+        try: async () => {
+          const id = authenticatorId ?? activeAuthenticatorId;
+          if (!id) return;
+          await cdpChannel.sendCommand("WebAuthn.removeVirtualAuthenticator", {
+            authenticatorId: id,
+          });
+          if (id === activeAuthenticatorId) activeAuthenticatorId = undefined;
+          if (activeSlot) {
+            if (activeSlot.authenticatorId === id) {
+              activeSlot.authenticatorId = undefined;
+            }
+            for (const tab of activeSlot.tabs) {
+              if (tab.authenticatorId === id) {
+                tab.authenticatorId = undefined;
+              }
+            }
+          }
+        },
+        catch: (e) =>
+          new DriverError({
+            message: `CDP removeVirtualAuthenticator failed: ${formatError(e)}`,
+          }),
+      }),
+
+    getVirtualCredentials: (authenticatorId) =>
+      Effect.tryPromise({
+        try: async () => {
+          const id = authenticatorId ?? activeAuthenticatorId;
+          if (!id) return [];
+          const res = await cdpChannel.sendCommand<{ credentials?: VirtualCredential[] }>(
+            "WebAuthn.getCredentials",
+            {
+              authenticatorId: id,
+            },
+          );
+          return Array.isArray(res.credentials) ? res.credentials : [];
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP getVirtualCredentials failed: ${formatError(e)}` }),
+      }),
+
+    addVirtualCredential: (credential: VirtualCredentialInput, authenticatorId?: string) =>
+      Effect.tryPromise({
+        try: async () => {
+          let id = authenticatorId ?? activeAuthenticatorId;
+          if (!id) {
+            id = await attachVirtualAuthenticatorForSession(activeSlot?.sessionId ?? null);
             if (activeSlot) {
-              setSlotAuthenticatorId(activeSlot, authId);
+              setSlotAuthenticatorId(activeSlot, id);
             } else {
-              activeAuthenticatorId = authId;
+              activeAuthenticatorId = id;
             }
-            return authId;
-          },
-          catch: (e) =>
-            new DriverError({
-              message: `CDP enableVirtualAuthenticator failed: ${formatError(e)}`,
-            }),
-        }),
+          }
+          await cdpChannel.sendCommand("WebAuthn.addCredential", {
+            authenticatorId: id,
+            credential: {
+              credentialId: credential.credentialId,
+              isResidentCredential: credential.isResidentCredential,
+              privateKey: credential.privateKey,
+              signCount: credential.signCount ?? 0,
+              ...ifDefined(credential.rpId, (v) => ({ rpId: v })),
+              ...ifDefined(credential.userHandle, (v) => ({ userHandle: v })),
+              ...ifDefined(credential.userName, (v) => ({ userName: v })),
+            },
+          });
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP addVirtualCredential failed: ${formatError(e)}` }),
+      }),
 
-      removeVirtualAuthenticator: (authenticatorId) =>
-        Effect.tryPromise({
-          try: async () => {
-            const id = authenticatorId ?? activeAuthenticatorId;
-            if (!id) return;
-            await cdpChannel.sendCommand("WebAuthn.removeVirtualAuthenticator", {
-              authenticatorId: id,
-            });
-            if (id === activeAuthenticatorId) activeAuthenticatorId = undefined;
-            if (activeSlot) {
-              if (activeSlot.authenticatorId === id) {
-                activeSlot.authenticatorId = undefined;
-              }
-              for (const tab of activeSlot.tabs) {
-                if (tab.authenticatorId === id) {
-                  tab.authenticatorId = undefined;
-                }
-              }
-            }
-          },
-          catch: (e) =>
-            new DriverError({
-              message: `CDP removeVirtualAuthenticator failed: ${formatError(e)}`,
-            }),
-        }),
+    clearVirtualCredentials: (authenticatorId) =>
+      Effect.tryPromise({
+        try: async () => {
+          const id = authenticatorId ?? activeAuthenticatorId;
+          if (!id) return;
+          await cdpChannel.sendCommand("WebAuthn.clearCredentials", { authenticatorId: id });
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP clearVirtualCredentials failed: ${formatError(e)}` }),
+      }),
 
-      getVirtualCredentials: (authenticatorId) =>
-        Effect.tryPromise({
-          try: async () => {
-            const id = authenticatorId ?? activeAuthenticatorId;
-            if (!id) return [];
-            const res = await cdpChannel.sendCommand<{ credentials?: VirtualCredential[] }>(
-              "WebAuthn.getCredentials",
+    getConsoleLogs: () => Effect.succeed([...consoleLogs]),
+    getJSErrors: () => Effect.succeed([...jsErrors]),
+
+    getHAR: () => Effect.sync(() => har.toHAR()),
+
+    // Same YAML as Playwright's locator.ariaSnapshot(); waits for the element like Playwright does.
+    getAriaSnapshot: (selector, timeout) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (typeof selector === "object" && "point" in selector) {
+            throw new Error("ARIA snapshots require a locator, not a point");
+          }
+          const expr = buildDomAriaSnapshotScript(selector);
+          const deadline = Date.now() + (timeout ?? 5_000);
+          for (;;) {
+            const res = await cdpChannel.evaluate<{ ok: boolean; yaml?: string }>(expr);
+            if (res.ok) return res.yaml ?? "";
+            if (Date.now() >= deadline) throw new Error("no element matches the selector");
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP getAriaSnapshot failed: ${formatError(e)}` }),
+      }),
+
+    setNetworkConditions: (conditions: NetworkConditions) =>
+      Effect.tryPromise({
+        try: async () => {
+          hasNetworkConditionsDirty = true;
+          currentNetworkConditions = { ...conditions };
+          // Apply to ALL tabs in the active browser context (3.16), and to their dedicated and
+          // service workers (0.30.1): a worker's fetch is not covered by its page's emulation.
+          const sessions = activeSlot
+            ? Array.from(
+                new Set([
+                  activeSlot.sessionId,
+                  ...activeSlot.tabs.map((t) => t.sessionId),
+                  ...workerSessions.keys(),
+                ]),
+              )
+            : [null as string | null, ...workerSessions.keys()];
+          await Promise.all(
+            sessions.map((sid) => applyNetworkConditionsToSession(sid, conditions)),
+          );
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP setNetworkConditions failed: ${formatError(e)}` }),
+      }),
+
+    uploadFile: (selector: Selector, filePath: UploadFileInput) =>
+      Effect.tryPromise({
+        try: async () => {
+          const rawItems = Array.isArray(filePath) ? filePath : [filePath];
+          const hasInMemoryPayload = rawItems.some((item) => typeof item !== "string");
+          const expr = buildDomFindUploadTargetScript(selector);
+          await cdpChannel.sendCommand("DOM.enable");
+          await cdpChannel.sendCommand("DOM.getDocument", { depth: 0 }).catch(() => {});
+
+          const envTimeout = Number(process.env["SPANA_UPLOAD_TIMEOUT_MS"]);
+          const attachTimeout =
+            Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : UPLOAD_ATTACH_TIMEOUT_MS;
+          const deadline = Date.now() + attachTimeout;
+          let objectId: string | undefined;
+          while (Date.now() < deadline) {
+            const evalRes = await cdpChannel.sendCommand<{ result?: { objectId?: string } }>(
+              "Runtime.evaluate",
               {
-                authenticatorId: id,
+                expression: expr,
+                returnByValue: false,
               },
             );
-            return Array.isArray(res.credentials) ? res.credentials : [];
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP getVirtualCredentials failed: ${formatError(e)}` }),
-        }),
-
-      addVirtualCredential: (credential: VirtualCredentialInput, authenticatorId?: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            let id = authenticatorId ?? activeAuthenticatorId;
-            if (!id) {
-              id = await attachVirtualAuthenticatorForSession(activeSlot?.sessionId ?? null);
-              if (activeSlot) {
-                setSlotAuthenticatorId(activeSlot, id);
-              } else {
-                activeAuthenticatorId = id;
-              }
+            if (evalRes?.result?.objectId) {
+              objectId = evalRes.result.objectId;
+              break;
             }
-            await cdpChannel.sendCommand("WebAuthn.addCredential", {
-              authenticatorId: id,
-              credential: {
-                credentialId: credential.credentialId,
-                isResidentCredential: credential.isResidentCredential,
-                privateKey: credential.privateKey,
-                signCount: credential.signCount ?? 0,
-                ...ifDefined(credential.rpId, (v) => ({ rpId: v })),
-                ...ifDefined(credential.userHandle, (v) => ({ userHandle: v })),
-                ...ifDefined(credential.userName, (v) => ({ userName: v })),
-              },
-            });
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP addVirtualCredential failed: ${formatError(e)}` }),
-        }),
-
-      clearVirtualCredentials: (authenticatorId) =>
-        Effect.tryPromise({
-          try: async () => {
-            const id = authenticatorId ?? activeAuthenticatorId;
-            if (!id) return;
-            await cdpChannel.sendCommand("WebAuthn.clearCredentials", { authenticatorId: id });
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP clearVirtualCredentials failed: ${formatError(e)}` }),
-        }),
-
-      getConsoleLogs: () => Effect.succeed([...consoleLogs]),
-      getJSErrors: () => Effect.succeed([...jsErrors]),
-
-      getHAR: () => Effect.sync(() => har.toHAR()),
-
-      // Same YAML as Playwright's locator.ariaSnapshot(); waits for the element like Playwright does.
-      getAriaSnapshot: (selector, timeout) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (typeof selector === "object" && "point" in selector) {
-              throw new Error("ARIA snapshots require a locator, not a point");
-            }
-            const expr = buildDomAriaSnapshotScript(selector);
-            const deadline = Date.now() + (timeout ?? 5_000);
-            for (;;) {
-              const res = await cdpChannel.evaluate<{ ok: boolean; yaml?: string }>(expr);
-              if (res.ok) return res.yaml ?? "";
-              if (Date.now() >= deadline) throw new Error("no element matches the selector");
-              await new Promise((r) => setTimeout(r, 50));
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP getAriaSnapshot failed: ${formatError(e)}` }),
-        }),
-
-      setNetworkConditions: (conditions: NetworkConditions) =>
-        Effect.tryPromise({
-          try: async () => {
-            hasNetworkConditionsDirty = true;
-            currentNetworkConditions = { ...conditions };
-            // Apply to ALL tabs in the active browser context (3.16), and to their dedicated and
-            // service workers (0.30.1): a worker's fetch is not covered by its page's emulation.
-            const sessions = activeSlot
-              ? Array.from(
-                  new Set([
-                    activeSlot.sessionId,
-                    ...activeSlot.tabs.map((t) => t.sessionId),
-                    ...workerSessions.keys(),
-                  ]),
-                )
-              : [null as string | null, ...workerSessions.keys()];
-            await Promise.all(
-              sessions.map((sid) => applyNetworkConditionsToSession(sid, conditions)),
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          if (!objectId) {
+            throw new Error(
+              `No matching file input found within ${attachTimeout}ms for selector ${JSON.stringify(selector)}`,
             );
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP setNetworkConditions failed: ${formatError(e)}` }),
-        }),
-
-      uploadFile: (selector: Selector, filePath: UploadFileInput) =>
-        Effect.tryPromise({
-          try: async () => {
-            const rawItems = Array.isArray(filePath) ? filePath : [filePath];
-            const hasInMemoryPayload = rawItems.some((item) => typeof item !== "string");
-            const expr = buildDomFindUploadTargetScript(selector);
-            await cdpChannel.sendCommand("DOM.enable");
-            await cdpChannel.sendCommand("DOM.getDocument", { depth: 0 }).catch(() => {});
-
-            const envTimeout = Number(process.env["SPANA_UPLOAD_TIMEOUT_MS"]);
-            const attachTimeout =
-              Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : UPLOAD_ATTACH_TIMEOUT_MS;
-            const deadline = Date.now() + attachTimeout;
-            let objectId: string | undefined;
-            while (Date.now() < deadline) {
-              const evalRes = await cdpChannel.sendCommand<{ result?: { objectId?: string } }>(
-                "Runtime.evaluate",
-                {
-                  expression: expr,
-                  returnByValue: false,
-                },
-              );
-              if (evalRes?.result?.objectId) {
-                objectId = evalRes.result.objectId;
-                break;
-              }
-              await new Promise((r) => setTimeout(r, 50));
-            }
-            if (!objectId) {
-              throw new Error(
-                `No matching file input found within ${attachTimeout}ms for selector ${JSON.stringify(selector)}`,
-              );
-            }
-            const isFileInput = await cdpChannel.sendCommand<{ result?: { value?: boolean } }>(
-              "Runtime.callFunctionOn",
-              {
-                objectId,
-                functionDeclaration:
-                  "function() { return this.tagName === 'INPUT' && String(this.type).toLowerCase() === 'file'; }",
-                returnByValue: true,
-              },
+          }
+          const isFileInput = await cdpChannel.sendCommand<{ result?: { value?: boolean } }>(
+            "Runtime.callFunctionOn",
+            {
+              objectId,
+              functionDeclaration:
+                "function() { return this.tagName === 'INPUT' && String(this.type).toLowerCase() === 'file'; }",
+              returnByValue: true,
+            },
+          );
+          if (isFileInput?.result?.value !== true) {
+            // A button (or anything else) that opens a hidden file input: click it and fill the
+            // file chooser it opens, as Playwright's waitForEvent("filechooser") + setFiles does.
+            objectId = await objectIdOfFileChooserOpenedBy(
+              objectId,
+              selector,
+              Math.min(attachTimeout, FILE_CHOOSER_TIMEOUT_MS),
             );
-            if (isFileInput?.result?.value !== true) {
-              // A button (or anything else) that opens a hidden file input: click it and fill the
-              // file chooser it opens, as Playwright's waitForEvent("filechooser") + setFiles does.
-              objectId = await objectIdOfFileChooserOpenedBy(
-                objectId,
-                selector,
-                Math.min(attachTimeout, FILE_CHOOSER_TIMEOUT_MS),
-              );
-            }
+          }
 
-            if (hasInMemoryPayload) {
-              // Preserve explicit mimeType on in-memory UploadFilePayload items via DataTransfer + new File() (3.24)
-              const serializedItems: Array<{ name: string; mimeType: string; bytes: number[] }> =
-                await Promise.all(
-                  rawItems.map(async (item) => {
-                    if (typeof item === "string") {
-                      const buf = await readFile(item);
-                      const base = item.split(/[\\/]/).pop() || "upload.bin";
-                      return {
-                        name: base,
-                        mimeType: "application/octet-stream",
-                        bytes: Array.from(new Uint8Array(buf)),
-                      };
-                    }
+          if (hasInMemoryPayload) {
+            // Preserve explicit mimeType on in-memory UploadFilePayload items via DataTransfer + new File() (3.24)
+            const serializedItems: Array<{ name: string; mimeType: string; bytes: number[] }> =
+              await Promise.all(
+                rawItems.map(async (item) => {
+                  if (typeof item === "string") {
+                    const buf = await readFile(item);
+                    const base = item.split(/[\\/]/).pop() || "upload.bin";
                     return {
-                      name: item.name || "upload.bin",
-                      mimeType: item.mimeType || "application/octet-stream",
-                      bytes: Array.from(new Uint8Array(item.buffer)),
+                      name: base,
+                      mimeType: "application/octet-stream",
+                      bytes: Array.from(new Uint8Array(buf)),
                     };
-                  }),
-                );
-              await cdpChannel.sendCommand("Runtime.callFunctionOn", {
-                objectId,
-                functionDeclaration: `function(items) {
+                  }
+                  return {
+                    name: item.name || "upload.bin",
+                    mimeType: item.mimeType || "application/octet-stream",
+                    bytes: Array.from(new Uint8Array(item.buffer)),
+                  };
+                }),
+              );
+            await cdpChannel.sendCommand("Runtime.callFunctionOn", {
+              objectId,
+              functionDeclaration: `function(items) {
                   var dt = new DataTransfer();
                   for (var i = 0; i < items.length; i++) {
                     var it = items[i];
@@ -6220,72 +6178,72 @@ export function makeLightweightCdpDriver(
                   this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
                   this.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
                 }`,
-                arguments: [{ value: serializedItems }],
-                returnByValue: true,
-              });
-              return;
-            }
-
-            const files = rawItems.filter((item): item is string => typeof item === "string");
-            const nodeRes = await cdpChannel
-              .sendCommand<{ nodeId?: number }>("DOM.requestNode", { objectId })
-              .catch(() => ({ nodeId: undefined }));
-            if (nodeRes?.nodeId && nodeRes.nodeId > 0) {
-              await cdpChannel.sendCommand("DOM.setFileInputFiles", {
-                nodeId: nodeRes.nodeId,
-                files,
-              });
-            } else {
-              await cdpChannel.sendCommand("DOM.setFileInputFiles", {
-                objectId,
-                files,
-              });
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP uploadFile failed: ${formatError(e)}` }),
-        }),
-
-      downloadFile: (destPath: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            await ensureDownloadBehaviorForActiveContext();
-            const downloaded =
-              completedDownloads.shift() ??
-              (await new Promise<CompletedCdpDownload>((resolve, reject) => {
-                const timer = setTimeout(() => {
-                  reject(new Error("Timed out waiting for CDP file download"));
-                }, 15_000);
-                downloadWaiters.push({
-                  resolve: (entry) => {
-                    clearTimeout(timer);
-                    resolve(entry);
-                  },
-                  reject: (err) => {
-                    clearTimeout(timer);
-                    reject(err);
-                  },
-                });
-              }));
-            await copyFile(downloaded.filePath, destPath);
-          },
-          catch: (e) => new DriverError({ message: `CDP downloadFile failed: ${formatError(e)}` }),
-        }),
-
-      dragAndDrop: (fromX: number, fromY: number, toX: number, toY: number, steps = 10) =>
-        Effect.tryPromise({
-          try: async () => {
-            // Move real pointer to source first so hover-revealed drag handles stay mounted,
-            // then check + start HTML5 Drag and Drop (`draggable="true"`) in a single evaluate.
-            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseMoved",
-              x: fromX,
-              y: fromY,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
+              arguments: [{ value: serializedItems }],
+              returnByValue: true,
             });
-            const startedHtml5Drag = await cdpChannel
-              .evaluate<boolean>(
-                `((fx, fy) => {
+            return;
+          }
+
+          const files = rawItems.filter((item): item is string => typeof item === "string");
+          const nodeRes = await cdpChannel
+            .sendCommand<{ nodeId?: number }>("DOM.requestNode", { objectId })
+            .catch(() => ({ nodeId: undefined }));
+          if (nodeRes?.nodeId && nodeRes.nodeId > 0) {
+            await cdpChannel.sendCommand("DOM.setFileInputFiles", {
+              nodeId: nodeRes.nodeId,
+              files,
+            });
+          } else {
+            await cdpChannel.sendCommand("DOM.setFileInputFiles", {
+              objectId,
+              files,
+            });
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP uploadFile failed: ${formatError(e)}` }),
+      }),
+
+    downloadFile: (destPath: string) =>
+      Effect.tryPromise({
+        try: async () => {
+          await ensureDownloadBehaviorForActiveContext();
+          const downloaded =
+            completedDownloads.shift() ??
+            (await new Promise<CompletedCdpDownload>((resolve, reject) => {
+              const timer = setTimeout(() => {
+                reject(new Error("Timed out waiting for CDP file download"));
+              }, 15_000);
+              downloadWaiters.push({
+                resolve: (entry) => {
+                  clearTimeout(timer);
+                  resolve(entry);
+                },
+                reject: (err) => {
+                  clearTimeout(timer);
+                  reject(err);
+                },
+              });
+            }));
+          await copyFile(downloaded.filePath, destPath);
+        },
+        catch: (e) => new DriverError({ message: `CDP downloadFile failed: ${formatError(e)}` }),
+      }),
+
+    dragAndDrop: (fromX: number, fromY: number, toX: number, toY: number, steps = 10) =>
+      Effect.tryPromise({
+        try: async () => {
+          // Move real pointer to source first so hover-revealed drag handles stay mounted,
+          // then check + start HTML5 Drag and Drop (`draggable="true"`) in a single evaluate.
+          await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: fromX,
+            y: fromY,
+            modifiers: heldModifiers,
+            pointerType: "mouse",
+          });
+          const startedHtml5Drag = await cdpChannel
+            .evaluate<boolean>(
+              `((fx, fy) => {
                   const hit = document.elementFromPoint(fx, fy);
                   const src = hit && hit.closest ? hit.closest('[draggable="true"]') : null;
                   if (!src) return false;
@@ -6294,18 +6252,18 @@ export function makeLightweightCdpDriver(
                   src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, clientX: fx, clientY: fy, dataTransfer: dt }));
                   return true;
                 })(${fromX}, ${fromY})`,
-              )
-              .catch(() => false);
-            if (startedHtml5Drag) {
-              await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x: toX,
-                y: toY,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              });
-              await cdpChannel.evaluate(
-                `(async (tx, ty) => {
+            )
+            .catch(() => false);
+          if (startedHtml5Drag) {
+            await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseMoved",
+              x: toX,
+              y: toY,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            });
+            await cdpChannel.evaluate(
+              `(async (tx, ty) => {
                   await new Promise((r) => requestAnimationFrame(r));
                   const st = window.__spanaDragState;
                   delete window.__spanaDragState;
@@ -6317,479 +6275,476 @@ export function makeLightweightCdpDriver(
                   st.src.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, clientX: tx, clientY: ty, dataTransfer: st.dt }));
                   return true;
                 })(${toX}, ${toY})`,
-              );
-              lastMouseX = toX;
-              lastMouseY = toY;
-              return;
-            }
-            const totalSteps = Math.max(1, Math.round(steps));
-            // Pipeline press + intermediate moves + release in FIFO order over CDP (~1 RTT instead of ~12 frames).
-            const dragEvents: Array<Promise<unknown>> = [
-              cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mousePressed",
-                x: fromX,
-                y: fromY,
-                button: "left",
-                buttons: 1,
-                clickCount: 1,
-                modifiers: heldModifiers,
-                pointerType: "mouse",
-              }),
-            ];
-            for (let i = 1; i <= totalSteps; i++) {
-              const t = i / totalSteps;
-              dragEvents.push(
-                cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                  type: "mouseMoved",
-                  x: fromX + (toX - fromX) * t,
-                  y: fromY + (toY - fromY) * t,
-                  button: "left",
-                  buttons: 1,
-                  modifiers: heldModifiers,
-                  pointerType: "mouse",
-                }),
-              );
-            }
+            );
+            lastMouseX = toX;
+            lastMouseY = toY;
+            return;
+          }
+          const totalSteps = Math.max(1, Math.round(steps));
+          // Pipeline press + intermediate moves + release in FIFO order over CDP (~1 RTT instead of ~12 frames).
+          const dragEvents: Array<Promise<unknown>> = [
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mousePressed",
+              x: fromX,
+              y: fromY,
+              button: "left",
+              buttons: 1,
+              clickCount: 1,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+          ];
+          for (let i = 1; i <= totalSteps; i++) {
+            const t = i / totalSteps;
             dragEvents.push(
               cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseReleased",
-                x: toX,
-                y: toY,
+                type: "mouseMoved",
+                x: fromX + (toX - fromX) * t,
+                y: fromY + (toY - fromY) * t,
                 button: "left",
-                buttons: 0,
-                clickCount: 1,
+                buttons: 1,
                 modifiers: heldModifiers,
                 pointerType: "mouse",
               }),
             );
-            await Promise.all(dragEvents);
-            lastMouseX = toX;
-            lastMouseY = toY;
-          },
-          catch: (e) => new DriverError({ message: `CDP dragAndDrop failed: ${formatError(e)}` }),
-        }),
+          }
+          dragEvents.push(
+            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+              type: "mouseReleased",
+              x: toX,
+              y: toY,
+              button: "left",
+              buttons: 0,
+              clickCount: 1,
+              modifiers: heldModifiers,
+              pointerType: "mouse",
+            }),
+          );
+          await Promise.all(dragEvents);
+          lastMouseX = toX;
+          lastMouseY = toY;
+        },
+        catch: (e) => new DriverError({ message: `CDP dragAndDrop failed: ${formatError(e)}` }),
+      }),
 
-      setViewport: (viewport) =>
-        Effect.tryPromise({
-          try: async () => {
-            width = viewport.width;
-            height = viewport.height;
-            const wasMobileOrTouch = currentMobile || currentHasTouch;
-            const nextDpr = viewport.deviceScaleFactor ?? currentDeviceScaleFactor;
-            const nextMobile = viewport.isMobile ?? viewport.mobile ?? currentMobile;
-            const nextHasTouch =
-              viewport.hasTouch ??
-              (viewport.isMobile !== undefined || viewport.mobile !== undefined
-                ? nextMobile
-                : currentHasTouch);
-            currentDeviceScaleFactor = nextDpr;
-            currentMobile = nextMobile;
-            currentHasTouch = nextHasTouch;
-            hasDeviceMetricsDirty = true;
-            if (
-              nextMobile !== initialMobile ||
-              nextHasTouch !== initialHasTouch ||
-              wasMobileOrTouch !== (initialMobile || initialHasTouch) ||
-              viewport.hasTouch !== undefined ||
-              viewport.mobile !== undefined ||
-              viewport.isMobile !== undefined
-            ) {
-              hasTouchEmulationDirty = true;
-            }
-            if (wasMobileOrTouch && !nextMobile && !nextHasTouch) {
-              await cdpChannel
-                .sendCommand("Emulation.clearDeviceMetricsOverride", {})
-                .catch(() => {});
-              await cdpChannel
-                .sendCommand("Emulation.setTouchEmulationEnabled", {
-                  enabled: false,
-                })
-                .catch(() => {});
-              await cdpChannel
-                .sendCommand("Emulation.setEmitTouchEventsForMouse", {
-                  enabled: false,
-                  configuration: "desktop",
-                })
-                .catch(() => {});
-            }
+    setViewport: (viewport) =>
+      Effect.tryPromise({
+        try: async () => {
+          width = viewport.width;
+          height = viewport.height;
+          const wasMobileOrTouch = currentMobile || currentHasTouch;
+          const nextDpr = viewport.deviceScaleFactor ?? currentDeviceScaleFactor;
+          const nextMobile = viewport.isMobile ?? viewport.mobile ?? currentMobile;
+          const nextHasTouch =
+            viewport.hasTouch ??
+            (viewport.isMobile !== undefined || viewport.mobile !== undefined
+              ? nextMobile
+              : currentHasTouch);
+          currentDeviceScaleFactor = nextDpr;
+          currentMobile = nextMobile;
+          currentHasTouch = nextHasTouch;
+          hasDeviceMetricsDirty = true;
+          if (
+            nextMobile !== initialMobile ||
+            nextHasTouch !== initialHasTouch ||
+            wasMobileOrTouch !== (initialMobile || initialHasTouch) ||
+            viewport.hasTouch !== undefined ||
+            viewport.mobile !== undefined ||
+            viewport.isMobile !== undefined
+          ) {
+            hasTouchEmulationDirty = true;
+          }
+          if (wasMobileOrTouch && !nextMobile && !nextHasTouch) {
+            await cdpChannel
+              .sendCommand("Emulation.clearDeviceMetricsOverride", {})
+              .catch(() => {});
+            await cdpChannel
+              .sendCommand("Emulation.setTouchEmulationEnabled", {
+                enabled: false,
+              })
+              .catch(() => {});
+            await cdpChannel
+              .sendCommand("Emulation.setEmitTouchEventsForMouse", {
+                enabled: false,
+                configuration: "desktop",
+              })
+              .catch(() => {});
+          }
+          await cdpChannel.sendCommand("Emulation.setDeviceMetricsOverride", {
+            width: viewport.width,
+            height: viewport.height,
+            deviceScaleFactor: nextDpr,
+            mobile: nextMobile,
+          });
+          if (nextHasTouch) {
+            await cdpChannel
+              .sendCommand("Emulation.setTouchEmulationEnabled", {
+                enabled: true,
+                maxTouchPoints: 5,
+              })
+              .catch(() => {});
+          } else if (!wasMobileOrTouch && viewport.hasTouch === false) {
+            await cdpChannel
+              .sendCommand("Emulation.clearDeviceMetricsOverride", {})
+              .catch(() => {});
+            await cdpChannel
+              .sendCommand("Emulation.setTouchEmulationEnabled", {
+                enabled: false,
+              })
+              .catch(() => {});
+            await cdpChannel
+              .sendCommand("Emulation.setEmitTouchEventsForMouse", {
+                enabled: false,
+                configuration: "desktop",
+              })
+              .catch(() => {});
             await cdpChannel.sendCommand("Emulation.setDeviceMetricsOverride", {
               width: viewport.width,
               height: viewport.height,
               deviceScaleFactor: nextDpr,
               mobile: nextMobile,
             });
-            if (nextHasTouch) {
-              await cdpChannel
-                .sendCommand("Emulation.setTouchEmulationEnabled", {
-                  enabled: true,
-                  maxTouchPoints: 5,
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP setViewport failed: ${formatError(e)}` }),
+      }),
+
+    // Same rule as the Playwright driver: swap width and height when they disagree with the asked orientation.
+    setOrientation: (orientation) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (
+            (orientation === "portrait" && width > height) ||
+            (orientation === "landscape" && height > width)
+          ) {
+            [width, height] = [height, width];
+            hasDeviceMetricsDirty = true;
+            await cdpChannel.sendCommand("Emulation.setDeviceMetricsOverride", {
+              width,
+              height,
+              deviceScaleFactor: currentDeviceScaleFactor,
+              mobile: currentMobile,
+              screenOrientation:
+                orientation === "portrait"
+                  ? { type: "portraitPrimary", angle: 0 }
+                  : { type: "landscapePrimary", angle: 90 },
+            });
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP setOrientation failed: ${formatError(e)}` }),
+      }),
+
+    setEmulation: (emulationOpts: BrowserEmulationOptions) =>
+      Effect.tryPromise({
+        try: async () => {
+          const features: Array<{ name: string; value: string }> = [];
+          if (emulationOpts.colorScheme !== undefined) {
+            hasEmulatedMediaDirty = true;
+            features.push({
+              name: "prefers-color-scheme",
+              value: emulationOpts.colorScheme === "no-preference" ? "" : emulationOpts.colorScheme,
+            });
+          }
+          if (emulationOpts.reducedMotion !== undefined) {
+            hasEmulatedMediaDirty = true;
+            features.push({
+              name: "prefers-reduced-motion",
+              value:
+                emulationOpts.reducedMotion === "no-preference" ? "" : emulationOpts.reducedMotion,
+            });
+          }
+          const emuOps: Array<Promise<unknown>> = [];
+          if (features.length > 0) {
+            emuOps.push(cdpChannel.sendCommand("Emulation.setEmulatedMedia", { features }));
+          }
+          if (emulationOpts.userAgent !== undefined) {
+            hasUserAgentDirty = true;
+            activeUserAgent = emulationOpts.userAgent;
+          }
+          if (emulationOpts.locale !== undefined) {
+            hasLocaleDirty = true;
+            hasUserAgentDirty = true;
+            activeLocale = emulationOpts.locale;
+            emuOps.push(
+              cdpChannel
+                .sendCommand("Emulation.setLocaleOverride", { locale: emulationOpts.locale })
+                .catch(() => {}),
+            );
+          }
+          if (emulationOpts.timezoneId !== undefined) {
+            hasTimezoneDirty = true;
+            emuOps.push(
+              cdpChannel
+                .sendCommand("Emulation.setTimezoneOverride", {
+                  timezoneId: emulationOpts.timezoneId,
                 })
-                .catch(() => {});
-            } else if (!wasMobileOrTouch && viewport.hasTouch === false) {
-              await cdpChannel
-                .sendCommand("Emulation.clearDeviceMetricsOverride", {})
-                .catch(() => {});
-              await cdpChannel
-                .sendCommand("Emulation.setTouchEmulationEnabled", {
-                  enabled: false,
+                .catch(() => {}),
+            );
+          }
+          if (emulationOpts.locale !== undefined || emulationOpts.userAgent !== undefined) {
+            const effectiveUa = await resolveEffectiveUserAgent(
+              activeSlot?.sessionId ?? null,
+              emulationOpts.userAgent,
+            );
+            const acceptLanguage = buildAcceptLanguage(activeLocale);
+            emuOps.push(
+              cdpChannel
+                .sendCommand("Emulation.setUserAgentOverride", {
+                  userAgent: effectiveUa,
+                  ...ifTruthy(acceptLanguage, (v) => ({ acceptLanguage: v })),
                 })
-                .catch(() => {});
-              await cdpChannel
-                .sendCommand("Emulation.setEmitTouchEventsForMouse", {
-                  enabled: false,
-                  configuration: "desktop",
-                })
-                .catch(() => {});
-              await cdpChannel.sendCommand("Emulation.setDeviceMetricsOverride", {
-                width: viewport.width,
-                height: viewport.height,
-                deviceScaleFactor: nextDpr,
-                mobile: nextMobile,
-              });
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP setViewport failed: ${formatError(e)}` }),
-        }),
+                .catch(() => {}),
+            );
+          }
+          if (emuOps.length > 0) {
+            await Promise.all(emuOps);
+          }
+        },
+        catch: (e) => new DriverError({ message: `CDP setEmulation failed: ${formatError(e)}` }),
+      }),
 
-      // Same rule as the Playwright driver: swap width and height when they disagree with the asked orientation.
-      setOrientation: (orientation) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (
-              (orientation === "portrait" && width > height) ||
-              (orientation === "landscape" && height > width)
-            ) {
-              [width, height] = [height, width];
-              hasDeviceMetricsDirty = true;
-              await cdpChannel.sendCommand("Emulation.setDeviceMetricsOverride", {
-                width,
-                height,
-                deviceScaleFactor: currentDeviceScaleFactor,
-                mobile: currentMobile,
-                screenOrientation:
-                  orientation === "portrait"
-                    ? { type: "portraitPrimary", angle: 0 }
-                    : { type: "landscapePrimary", angle: 90 },
-              });
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP setOrientation failed: ${formatError(e)}` }),
-        }),
+    setDialogHandler: (handler) =>
+      Effect.sync(() => {
+        dialogHandler = handler;
+      }),
 
-      setEmulation: (emulationOpts: BrowserEmulationOptions) =>
-        Effect.tryPromise({
-          try: async () => {
-            const features: Array<{ name: string; value: string }> = [];
-            if (emulationOpts.colorScheme !== undefined) {
-              hasEmulatedMediaDirty = true;
-              features.push({
-                name: "prefers-color-scheme",
-                value:
-                  emulationOpts.colorScheme === "no-preference" ? "" : emulationOpts.colorScheme,
-              });
-            }
-            if (emulationOpts.reducedMotion !== undefined) {
-              hasEmulatedMediaDirty = true;
-              features.push({
-                name: "prefers-reduced-motion",
-                value:
-                  emulationOpts.reducedMotion === "no-preference"
-                    ? ""
-                    : emulationOpts.reducedMotion,
-              });
-            }
-            const emuOps: Array<Promise<unknown>> = [];
-            if (features.length > 0) {
-              emuOps.push(cdpChannel.sendCommand("Emulation.setEmulatedMedia", { features }));
-            }
-            if (emulationOpts.userAgent !== undefined) {
-              hasUserAgentDirty = true;
-              activeUserAgent = emulationOpts.userAgent;
-            }
-            if (emulationOpts.locale !== undefined) {
-              hasLocaleDirty = true;
-              hasUserAgentDirty = true;
-              activeLocale = emulationOpts.locale;
-              emuOps.push(
-                cdpChannel
-                  .sendCommand("Emulation.setLocaleOverride", { locale: emulationOpts.locale })
-                  .catch(() => {}),
-              );
-            }
-            if (emulationOpts.timezoneId !== undefined) {
-              hasTimezoneDirty = true;
-              emuOps.push(
-                cdpChannel
-                  .sendCommand("Emulation.setTimezoneOverride", {
-                    timezoneId: emulationOpts.timezoneId,
-                  })
-                  .catch(() => {}),
-              );
-            }
-            if (emulationOpts.locale !== undefined || emulationOpts.userAgent !== undefined) {
-              const effectiveUa = await resolveEffectiveUserAgent(
-                activeSlot?.sessionId ?? null,
-                emulationOpts.userAgent,
-              );
-              const acceptLanguage = buildAcceptLanguage(activeLocale);
-              emuOps.push(
-                cdpChannel
-                  .sendCommand("Emulation.setUserAgentOverride", {
-                    userAgent: effectiveUa,
-                    ...ifTruthy(acceptLanguage, (v) => ({ acceptLanguage: v })),
-                  })
-                  .catch(() => {}),
-              );
-            }
-            if (emuOps.length > 0) {
-              await Promise.all(emuOps);
-            }
-          },
-          catch: (e) => new DriverError({ message: `CDP setEmulation failed: ${formatError(e)}` }),
-        }),
-
-      setDialogHandler: (handler) =>
-        Effect.sync(() => {
-          dialogHandler = handler;
-        }),
-
-      getClipboard: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (activeSlot?.browserContextId) {
-              await grantPermissionsMerged(["clipboardReadWrite", "clipboardSanitizedWrite"]).catch(
-                () => {},
-              );
-            }
-            const res = await cdpChannel.sendCommand<{ result?: { value?: unknown } }>(
-              "Runtime.evaluate",
-              {
-                expression: `(async () => {
+    getClipboard: () =>
+      Effect.tryPromise({
+        try: async () => {
+          if (activeSlot?.browserContextId) {
+            await grantPermissionsMerged(["clipboardReadWrite", "clipboardSanitizedWrite"]).catch(
+              () => {},
+            );
+          }
+          const res = await cdpChannel.sendCommand<{ result?: { value?: unknown } }>(
+            "Runtime.evaluate",
+            {
+              expression: `(async () => {
                 if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
                   try { return await navigator.clipboard.readText(); } catch {}
                 }
                 return typeof window.__spanaClipboardText === "string" ? window.__spanaClipboardText : "";
               })()`,
-                awaitPromise: true,
-                returnByValue: true,
-                userGesture: true,
-              },
-            );
-            return typeof res.result?.value === "string" ? res.result.value : "";
-          },
-          catch: (e) => new DriverError({ message: `CDP getClipboard failed: ${formatError(e)}` }),
-        }),
+              awaitPromise: true,
+              returnByValue: true,
+              userGesture: true,
+            },
+          );
+          return typeof res.result?.value === "string" ? res.result.value : "";
+        },
+        catch: (e) => new DriverError({ message: `CDP getClipboard failed: ${formatError(e)}` }),
+      }),
 
-      setClipboard: (text: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (activeSlot?.browserContextId) {
-              await grantPermissionsMerged(["clipboardReadWrite", "clipboardSanitizedWrite"]).catch(
-                () => {},
-              );
-            }
-            const encoded = JSON.stringify(text);
-            await cdpChannel.sendCommand("Runtime.evaluate", {
-              expression: `(async (txt) => {
+    setClipboard: (text: string) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (activeSlot?.browserContextId) {
+            await grantPermissionsMerged(["clipboardReadWrite", "clipboardSanitizedWrite"]).catch(
+              () => {},
+            );
+          }
+          const encoded = JSON.stringify(text);
+          await cdpChannel.sendCommand("Runtime.evaluate", {
+            expression: `(async (txt) => {
                 window.__spanaClipboardText = txt;
                 if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
                   try { await navigator.clipboard.writeText(txt); return; } catch {}
                 }
               })(${encoded})`,
-              awaitPromise: true,
-              returnByValue: true,
-              userGesture: true,
-            });
-          },
-          catch: (e) => new DriverError({ message: `CDP setClipboard failed: ${formatError(e)}` }),
-        }),
+            awaitPromise: true,
+            returnByValue: true,
+            userGesture: true,
+          });
+        },
+        catch: (e) => new DriverError({ message: `CDP setClipboard failed: ${formatError(e)}` }),
+      }),
 
-      waitForDownload: (triggerFn, dlOpts) =>
-        Effect.tryPromise({
-          try: async (): Promise<BrowserDownloadInfo> => {
-            const timeoutMs = dlOpts?.timeout ?? 15_000;
-            await ensureDownloadBehaviorForActiveContext();
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            let waiterEntry:
-              | {
-                  resolve: (dl: CompletedCdpDownload) => void;
-                  reject: (err: Error) => void;
-                }
-              | undefined;
-            const cleanup = () => {
-              if (timer !== undefined) {
-                clearTimeout(timer);
-                timer = undefined;
+    waitForDownload: (triggerFn, dlOpts) =>
+      Effect.tryPromise({
+        try: async (): Promise<BrowserDownloadInfo> => {
+          const timeoutMs = dlOpts?.timeout ?? 15_000;
+          await ensureDownloadBehaviorForActiveContext();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let waiterEntry:
+            | {
+                resolve: (dl: CompletedCdpDownload) => void;
+                reject: (err: Error) => void;
               }
-              if (waiterEntry) {
-                const idx = downloadWaiters.indexOf(waiterEntry);
-                if (idx >= 0) downloadWaiters.splice(idx, 1);
-                waiterEntry = undefined;
-              }
-            };
-            const downloadPromise = new Promise<CompletedCdpDownload>((resolve, reject) => {
-              timer = setTimeout(() => {
-                cleanup();
-                reject(new Error(`Timed out waiting for download after ${timeoutMs}ms`));
-              }, timeoutMs);
-              waiterEntry = {
-                resolve: (entry) => {
-                  cleanup();
-                  resolve(entry);
-                },
-                reject: (err) => {
-                  cleanup();
-                  reject(err);
-                },
-              };
-              downloadWaiters.push(waiterEntry);
-            });
-            downloadPromise.catch(handledByLaterAwait);
-            let entry: CompletedCdpDownload;
-            try {
-              await triggerFn();
-              entry = await downloadPromise;
-            } finally {
-              cleanup();
+            | undefined;
+          const cleanup = () => {
+            if (timer !== undefined) {
+              clearTimeout(timer);
+              timer = undefined;
             }
-            return {
-              suggestedFilename: entry.suggestedFilename,
-              path: entry.filePath,
-              url: entry.url,
-              text: () => readFile(entry.filePath, "utf8"),
-              bytes: async () => new Uint8Array(await readFile(entry.filePath)),
-              saveAs: async (destPath: string) => {
-                await copyFile(entry.filePath, destPath);
+            if (waiterEntry) {
+              const idx = downloadWaiters.indexOf(waiterEntry);
+              if (idx >= 0) downloadWaiters.splice(idx, 1);
+              waiterEntry = undefined;
+            }
+          };
+          const downloadPromise = new Promise<CompletedCdpDownload>((resolve, reject) => {
+            timer = setTimeout(() => {
+              cleanup();
+              reject(new Error(`Timed out waiting for download after ${timeoutMs}ms`));
+            }, timeoutMs);
+            waiterEntry = {
+              resolve: (entry) => {
+                cleanup();
+                resolve(entry);
+              },
+              reject: (err) => {
+                cleanup();
+                reject(err);
               },
             };
-          },
-          catch: (e) =>
-            new DriverError({ message: `CDP waitForDownload failed: ${formatError(e)}` }),
-        }),
+            downloadWaiters.push(waiterEntry);
+          });
+          downloadPromise.catch(handledByLaterAwait);
+          let entry: CompletedCdpDownload;
+          try {
+            await triggerFn();
+            entry = await downloadPromise;
+          } finally {
+            cleanup();
+          }
+          return {
+            suggestedFilename: entry.suggestedFilename,
+            path: entry.filePath,
+            url: entry.url,
+            text: () => readFile(entry.filePath, "utf8"),
+            bytes: async () => new Uint8Array(await readFile(entry.filePath)),
+            saveAs: async (destPath: string) => {
+              await copyFile(entry.filePath, destPath);
+            },
+          };
+        },
+        catch: (e) => new DriverError({ message: `CDP waitForDownload failed: ${formatError(e)}` }),
+      }),
 
-      newTab: (url?: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!activeSlot) {
-              throw new Error("newTab() requires browser-context mode (engine: 'cdp')");
-            }
-            const targetUrl = url ? await resolveUrlAsync(url) : "about:blank";
+    newTab: (url?: string) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!activeSlot) {
+            throw new Error("newTab() requires browser-context mode (engine: 'cdp')");
+          }
+          const targetUrl = url ? await resolveUrlAsync(url) : "about:blank";
+          const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
+            "Target.createTarget",
+            {
+              url: targetUrl,
+              browserContextId: activeSlot.browserContextId,
+            },
+            null,
+          );
+          // Target.setAutoAttach may have already attached & pushed this targetId — reuse it instead of duplicating! (1.26)
+          const autoTracked = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
+          let sessionId = autoTracked?.sessionId;
+          if (!sessionId) {
+            const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
+              "Target.attachToTarget",
+              { targetId: targetRes.targetId, flatten: true },
+              null,
+            );
+            sessionId = attachRes.sessionId;
+          }
+          const authenticatorId = await configureSession(sessionId, options.storageState, true);
+          const existingAfter = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
+          const tabId = existingAfter?.tabId ?? `tab-${nextTabSeq++}`;
+          const tabEntry: CdpTabEntry = {
+            tabId,
+            targetId: targetRes.targetId,
+            sessionId,
+            authenticatorId,
+          };
+          // Deduplicate by targetId so closeTab() never picks a duplicate entry for the closing target
+          activeSlot.tabs = [
+            ...activeSlot.tabs.filter((t) => t.targetId !== targetRes.targetId),
+            tabEntry,
+          ];
+          activateSlotTab(activeSlot, tabEntry);
+          return tabId;
+        },
+        catch: (e) => new DriverError({ message: `CDP newTab failed: ${formatError(e)}` }),
+      }),
+
+    switchToTab: (index: number) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!activeSlot || !activeSlot.tabs[index]) {
+            throw new Error(`Tab index ${index} is out of range.`);
+          }
+          const target = activeSlot.tabs[index];
+          activateSlotTab(activeSlot, target);
+          await cdpChannel
+            .sendCommand("Target.activateTarget", { targetId: target.targetId }, null)
+            .catch(() => {});
+        },
+        catch: (e) => new DriverError({ message: `CDP switchToTab failed: ${formatError(e)}` }),
+      }),
+
+    closeTab: () =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!activeSlot) return;
+          if (activeSlot.tabs.length <= 1) {
+            await navigate("about:blank");
+            return;
+          }
+          const currentSid = activeSlot.sessionId;
+          const idx = activeSlot.tabs.findIndex((t) => t.sessionId === currentSid);
+          const closing = activeSlot.tabs[idx >= 0 ? idx : activeSlot.tabs.length - 1];
+          if (!closing) return;
+          activeSlot.tabs = activeSlot.tabs.filter(
+            (t) => t.targetId !== closing.targetId && t.sessionId !== closing.sessionId,
+          );
+          if (activeSlot.tabs.length === 0) {
+            // Ensure tab-0 always exists if all entries pointed at the same targetId
             const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
               "Target.createTarget",
               {
-                url: targetUrl,
+                url: "about:blank",
                 browserContextId: activeSlot.browserContextId,
+                width: initialWidth,
+                height: initialHeight,
               },
               null,
             );
-            // Target.setAutoAttach may have already attached & pushed this targetId — reuse it instead of duplicating! (1.26)
-            const autoTracked = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
-            let sessionId = autoTracked?.sessionId;
-            if (!sessionId) {
-              const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
-                "Target.attachToTarget",
-                { targetId: targetRes.targetId, flatten: true },
-                null,
-              );
-              sessionId = attachRes.sessionId;
-            }
-            const authenticatorId = await configureSession(sessionId, options.storageState, true);
-            const existingAfter = activeSlot.tabs.find((t) => t.targetId === targetRes.targetId);
-            const tabId = existingAfter?.tabId ?? `tab-${nextTabSeq++}`;
-            const tabEntry: CdpTabEntry = {
-              tabId,
-              targetId: targetRes.targetId,
-              sessionId,
-              authenticatorId,
-            };
-            // Deduplicate by targetId so closeTab() never picks a duplicate entry for the closing target
-            activeSlot.tabs = [
-              ...activeSlot.tabs.filter((t) => t.targetId !== targetRes.targetId),
-              tabEntry,
-            ];
-            activateSlotTab(activeSlot, tabEntry);
-            return tabId;
-          },
-          catch: (e) => new DriverError({ message: `CDP newTab failed: ${formatError(e)}` }),
-        }),
-
-      switchToTab: (index: number) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!activeSlot || !activeSlot.tabs[index]) {
-              throw new Error(`Tab index ${index} is out of range.`);
-            }
-            const target = activeSlot.tabs[index];
-            activateSlotTab(activeSlot, target);
-            await cdpChannel
-              .sendCommand("Target.activateTarget", { targetId: target.targetId }, null)
-              .catch(() => {});
-          },
-          catch: (e) => new DriverError({ message: `CDP switchToTab failed: ${formatError(e)}` }),
-        }),
-
-      closeTab: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!activeSlot) return;
-            if (activeSlot.tabs.length <= 1) {
-              await navigate("about:blank");
-              return;
-            }
-            const idx = activeSlot.tabs.findIndex((t) => t.sessionId === activeSlot!.sessionId);
-            const closing = activeSlot.tabs[idx >= 0 ? idx : activeSlot.tabs.length - 1]!;
-            activeSlot.tabs = activeSlot.tabs.filter(
-              (t) => t.targetId !== closing.targetId && t.sessionId !== closing.sessionId,
+            const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
+              "Target.attachToTarget",
+              { targetId: targetRes.targetId, flatten: true },
+              null,
             );
-            if (activeSlot.tabs.length === 0) {
-              // Ensure tab-0 always exists if all entries pointed at the same targetId
-              const targetRes = await cdpChannel.sendCommand<{ targetId: string }>(
-                "Target.createTarget",
-                {
-                  url: "about:blank",
-                  browserContextId: activeSlot.browserContextId,
-                  width: initialWidth,
-                  height: initialHeight,
-                },
-                null,
-              );
-              const attachRes = await cdpChannel.sendCommand<{ sessionId: string }>(
-                "Target.attachToTarget",
-                { targetId: targetRes.targetId, flatten: true },
-                null,
-              );
-              const authenticatorId = await configureSession(
-                attachRes.sessionId,
-                options.storageState,
-                true,
-              );
-              activeSlot.tabs = [
-                {
-                  tabId: `tab-${nextTabSeq++}`,
-                  targetId: targetRes.targetId,
-                  sessionId: attachRes.sessionId,
-                  authenticatorId,
-                },
-              ];
-            }
-            const fallback =
-              activeSlot.tabs[Math.max(0, Math.min(idx - 1, activeSlot.tabs.length - 1))]!;
-            activateSlotTab(activeSlot, fallback);
-            await cdpChannel
-              .sendCommand("Target.closeTarget", { targetId: closing.targetId }, null)
-              .catch(() => {});
-          },
-          catch: (e) => new DriverError({ message: `CDP closeTab failed: ${formatError(e)}` }),
-        }),
+            const authenticatorId = await configureSession(
+              attachRes.sessionId,
+              options.storageState,
+              true,
+            );
+            activeSlot.tabs = [
+              {
+                tabId: `tab-${nextTabSeq++}`,
+                targetId: targetRes.targetId,
+                sessionId: attachRes.sessionId,
+                authenticatorId,
+              },
+            ];
+          }
+          const fallback =
+            activeSlot.tabs[Math.max(0, Math.min(idx - 1, activeSlot.tabs.length - 1))];
+          if (!fallback) return;
+          activateSlotTab(activeSlot, fallback);
+          await cdpChannel
+            .sendCommand("Target.closeTarget", { targetId: closing.targetId }, null)
+            .catch(() => {});
+        },
+        catch: (e) => new DriverError({ message: `CDP closeTab failed: ${formatError(e)}` }),
+      }),
 
-      getTabIds: () =>
-        Effect.sync(() => (activeSlot ? activeSlot.tabs.map((t) => t.tabId) : ["tab-1"])),
-    };
+    getTabIds: () =>
+      Effect.sync(() => (activeSlot ? activeSlot.tabs.map((t) => t.tabId) : ["tab-1"])),
+  };
 
-    return service;
-  }).pipe(Effect.withSpan("Spana.makeLightweightCdpDriver"));
-}
+  return service;
+});
 
 export function createLightweightCdpDriver(
   options: LightweightCdpDriverOptions,
