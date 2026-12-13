@@ -401,17 +401,8 @@ function addSite(
 }
 
 function readObjectProperty(obj: object, prop: string | symbol, receiver: object): JsValue {
-  let cursor: object | null = obj;
-  while (cursor !== null) {
-    const desc = Object.getOwnPropertyDescriptor(cursor, prop);
-    if (desc) {
-      const raw: unknown = desc.get ? desc.get.call(receiver) : desc.value;
-      return decodeJsValue(raw);
-    }
-    const proto: unknown = Object.getPrototypeOf(cursor);
-    cursor = typeof proto === "object" ? proto : null;
-  }
-  return undefined;
+  const raw: unknown = Reflect.get(obj, prop, receiver);
+  return decodeJsValue(raw);
 }
 
 function isReadOnlyNonConfigurable(obj: object, prop: string): boolean {

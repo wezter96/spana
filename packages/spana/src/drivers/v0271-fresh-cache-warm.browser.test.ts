@@ -47,7 +47,7 @@ const UNCACHEABLE = [
 ];
 
 const PAGE = `<!doctype html><html><head><link rel="stylesheet" href="/assets/style-3f9a1c2e.css">
-${Object.keys(ASSETS)
+${[...ASSETS.keys()]
   .filter((p) => p.endsWith(".js"))
   .map((p) => `<script src="${p}"></script>`)
   .join("\n")}
