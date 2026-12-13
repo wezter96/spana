@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { Predicate } from "effect";
 import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * 1:1 Port of SökHem's `e2e/smoke.spec.ts` (all 15 @smoke tests) executed with Spana
@@ -348,7 +349,7 @@ async function runSpanaSokhem(
             name: flow.name,
             ms: Math.round(performance.now() - fStart),
             status: "failed",
-            error: err instanceof Error ? err.message : String(err),
+            error: Predicate.isError(err) ? err.message : String(err),
           });
         }
       }

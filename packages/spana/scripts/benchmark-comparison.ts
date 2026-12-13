@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { ifDefined, whenObj } from "../src/core/compact.js";
 import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * Real Head-to-Head Multi-Step E2E Performance Benchmark:
@@ -534,7 +535,7 @@ async function runWdioMultiStepSuite(
     const res = await fetch(`${wdBaseUrl}${path}`, {
       method,
       headers: { "Content-Type": "application/json" },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...ifDefined(body, (val) => ({ body: JSON.stringify(val) })),
     });
     const parsed = await res.json();
     if (!res.ok) throw new Error(`WDIO ${method} ${path} failed: ${JSON.stringify(parsed)}`);
@@ -892,7 +893,7 @@ async function runSpanaDirectCdpMultiStepSuite(
     totalMs,
     avgFlowMs: Math.round(totalMs / flows.length),
     flowCount: flows.length,
-    ...(options?.recordPlayback ? { framesCaptured: totalFrames } : {}),
+    ...whenObj(options?.recordPlayback, { framesCaptured: totalFrames }),
   };
 }
 

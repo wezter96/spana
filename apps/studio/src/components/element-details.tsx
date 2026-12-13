@@ -43,7 +43,9 @@ function CopyButton({ text }: { text: string }) {
 
   return (
     <button
-      onClick={handleCopy}
+      onClick={() => {
+        void handleCopy();
+      }}
       className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-zinc-200 transition-colors"
       title="Copy to clipboard"
       {...studioTestId(`studio-copy-button-${toStudioTestIdSegment(text)}`)}

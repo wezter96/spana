@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
@@ -129,9 +130,7 @@ export class Session {
     return this.appPromise;
   }
 
-  // ---------------------------------------------------------------------------
   // Hierarchy & selectors
-  // ---------------------------------------------------------------------------
 
   async hierarchy(): Promise<Element> {
     const raw = await runEffectPromise(this.driver.dumpHierarchy);
@@ -167,9 +166,7 @@ export class Session {
       });
   }
 
-  // ---------------------------------------------------------------------------
   // Touch actions
-  // ---------------------------------------------------------------------------
 
   async tap(selector: ExtendedSelector): Promise<void> {
     const coordinator = await this.coordinator();
@@ -196,9 +193,7 @@ export class Session {
     await runEffectPromise(coordinator.longPressXY(x, y, opts?.duration));
   }
 
-  // ---------------------------------------------------------------------------
   // Gestures
-  // ---------------------------------------------------------------------------
 
   async swipe(direction: Direction, opts?: { duration?: number }): Promise<void> {
     const coordinator = await this.coordinator();
@@ -226,9 +221,7 @@ export class Session {
     await runEffectPromise(coordinator.backUntilVisible(selector, opts));
   }
 
-  // ---------------------------------------------------------------------------
   // Text input
-  // ---------------------------------------------------------------------------
 
   async inputText(text: string): Promise<void> {
     const coordinator = await this.coordinator();
@@ -250,9 +243,7 @@ export class Session {
     await runEffectPromise(coordinator.dismissKeyboard(opts));
   }
 
-  // ---------------------------------------------------------------------------
   // App lifecycle
-  // ---------------------------------------------------------------------------
 
   async launch(opts?: LaunchOptions): Promise<void> {
     await runEffectPromise(this.driver.launchApp(this.appId, opts));
@@ -270,9 +261,7 @@ export class Session {
     await runEffectPromise(this.driver.clearAppState(this.appId));
   }
 
-  // ---------------------------------------------------------------------------
   // Navigation
-  // ---------------------------------------------------------------------------
 
   async openLink(url: string): Promise<void> {
     await runEffectPromise(this.driver.openLink(url));
@@ -294,9 +283,7 @@ export class Session {
     await runEffectPromise(this.driver.back);
   }
 
-  // ---------------------------------------------------------------------------
   // Queries
-  // ---------------------------------------------------------------------------
 
   async screenshot(): Promise<Uint8Array> {
     return runEffectPromise(this.driver.takeScreenshot);
@@ -402,9 +389,7 @@ export class Session {
     return runEffectPromise(effect);
   }
 
-  // ---------------------------------------------------------------------------
   // Delegated to the flow `app` API
-  // ---------------------------------------------------------------------------
 
   async getText(...a: Parameters<PromiseApp["getText"]>) {
     return (await this.app()).getText(...a);
@@ -464,9 +449,7 @@ export class Session {
     return (await this.app()).switchToNativeApp();
   }
 
-  // ---------------------------------------------------------------------------
   // Lifecycle
-  // ---------------------------------------------------------------------------
 
   async disconnect(): Promise<void> {
     try {
@@ -649,7 +632,7 @@ export async function connectWebForMcp(config: ProvConfig, opts: ConnectOptions)
         headless: opts.headless ?? config.execution?.web?.headless ?? true,
         // An agent session should not leave a browser running for the daemon's idle TTL; opt in with warmBrowser.
         warmBrowser: config.execution?.web?.warmBrowser ?? false,
-        ...(opts.browser ? { browser: opts.browser } : {}),
+        ...ifTruthy(opts.browser, (v) => ({ browser: v })),
       },
     },
   };

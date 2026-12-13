@@ -369,7 +369,9 @@ export function RunnerPage() {
         <div className="flex items-center gap-2 ml-auto" {...studioTestId("studio-runner-actions")}>
           {hasFailed && runCompleted && (
             <button
-              onClick={handleRerunFailed}
+              onClick={() => {
+                void handleRerunFailed();
+              }}
               disabled={isStarting || isRunning}
               {...studioTestId("studio-runner-rerun-failed")}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm bg-zinc-800 text-zinc-400 border border-zinc-700 hover:text-zinc-200 transition-colors disabled:opacity-40"
@@ -379,7 +381,9 @@ export function RunnerPage() {
             </button>
           )}
           <button
-            onClick={handleRun}
+            onClick={() => {
+              void handleRun();
+            }}
             disabled={isStarting || isRunning || selectedFlows.size === 0 || platforms.size === 0}
             {...studioTestId("studio-runner-run")}
             className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-emerald-600 text-white hover:bg-emerald-500 transition-colors disabled:opacity-40 disabled:cursor-default"

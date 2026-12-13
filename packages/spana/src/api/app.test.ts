@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
@@ -248,22 +249,22 @@ function toElement(value: unknown): Element {
   const rawChildren = Array.isArray(value["children"]) ? value["children"] : undefined;
   const children = rawChildren ? rawChildren.map(toElement) : undefined;
   return {
-    ...(id !== undefined ? { id } : {}),
-    ...(text !== undefined ? { text } : {}),
-    ...(val !== undefined ? { value: val } : {}),
-    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
-    ...(elementType !== undefined ? { elementType } : {}),
+    ...ifDefined(id, (v) => ({ id: v })),
+    ...ifDefined(text, (v) => ({ text: v })),
+    ...ifDefined(val, (v) => ({ value: v })),
+    ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+    ...ifDefined(elementType, (v) => ({ elementType: v })),
     bounds: {
       x: asOptNumber(b["x"]) ?? 0,
       y: asOptNumber(b["y"]) ?? 0,
       width: asOptNumber(b["width"]) ?? 0,
       height: asOptNumber(b["height"]) ?? 0,
     },
-    ...(enabled !== undefined ? { enabled } : {}),
-    ...(visible !== undefined ? { visible } : {}),
-    ...(clickable !== undefined ? { clickable } : {}),
-    ...(attributes !== undefined ? { attributes } : {}),
-    ...(children !== undefined ? { children } : {}),
+    ...ifDefined(enabled, (v) => ({ enabled: v })),
+    ...ifDefined(visible, (v) => ({ visible: v })),
+    ...ifDefined(clickable, (v) => ({ clickable: v })),
+    ...ifDefined(attributes, (v) => ({ attributes: v })),
+    ...ifDefined(children, (v) => ({ children: v })),
   };
 }
 

@@ -3,6 +3,101 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/**
+ * @typedef {object} DurationSummary
+ * @property {number} count
+ * @property {number} sumMs
+ * @property {number} avgMs
+ * @property {number} p50Ms
+ * @property {number} p95Ms
+ * @property {number} maxMs
+ */
+
+/**
+ * @typedef {object} CommandRunOptions
+ * @property {string} [cwd]
+ * @property {Record<string, string>} [env]
+ */
+
+/**
+ * @typedef {object} CommandRunResult
+ * @property {number} exitCode
+ * @property {number} wallMs
+ * @property {number | null} peakRssMb
+ * @property {string} stdout
+ * @property {string} stderr
+ */
+
+/**
+ * @typedef {object} MatrixEntry
+ * @property {string} id
+ * @property {string} runtime
+ * @property {string} bin
+ * @property {string} isolation
+ * @property {number} workers
+ */
+
+/**
+ * @typedef {object} FlowReportEntry
+ * @property {string} name
+ * @property {string} status
+ * @property {boolean} flaky
+ * @property {number} durationMs
+ * @property {string} errorMessage
+ */
+
+/**
+ * @typedef {object} ProfileSummary
+ * @property {number} passed
+ * @property {number} failed
+ * @property {number} count
+ * @property {number} sumMs
+ * @property {number} avgMs
+ * @property {number} p50Ms
+ * @property {number} p95Ms
+ * @property {number} maxMs
+ */
+
+/**
+ * @typedef {object} FailureDetail
+ * @property {string} name
+ * @property {string} error
+ */
+
+/**
+ * @typedef {object} MatrixResult
+ * @property {string} id
+ * @property {string} runtime
+ * @property {string} isolation
+ * @property {number} workers
+ * @property {number} exitCode
+ * @property {number} wallMs
+ * @property {number | null} peakRssMb
+ * @property {number} approxLaunchOverheadMs
+ * @property {number} orphanChromes
+ * @property {number} total
+ * @property {number} passed
+ * @property {number} failed
+ * @property {number} flaky
+ * @property {DurationSummary} overall
+ * @property {Record<string, ProfileSummary>} byProfile
+ * @property {Array<FailureDetail>} failures
+ */
+
+/**
+ * @typedef {object} ExtraCheck
+ * @property {string} name
+ * @property {boolean} ok
+ * @property {string} detail
+ * @property {string} [errorLog]
+ */
+
+/**
+ * @typedef {object} ConcurrencyStats
+ * @property {number} totalEntered
+ * @property {number} peak
+ */
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../..");
 const cliPath = resolve(repoRoot, "packages/spana/dist/cli.js");
@@ -15,6 +110,97 @@ const CROSS_ORIGIN_PORT = Number(process.env.STRESS_OOPIF_PORT || 4411);
 const runTmpDir = `/tmp/spb-${process.pid}`;
 mkdirSync(runTmpDir, { recursive: true });
 
+/**
+ * @param {object} item
+ * @returns {string}
+ */
+function extractReportErrorMessage(item) {
+  if (!("error" in item) || item.error === undefined || item.error === null) {
+    return "unknown";
+  }
+  const err = item.error;
+  if (typeof err === "string") {
+    return err || "unknown";
+  }
+  if (
+    typeof err === "object" &&
+    "message" in err &&
+    typeof err.message === "string" &&
+    err.message
+  ) {
+    return err.message;
+  }
+  if (typeof err === "number" || typeof err === "boolean") {
+    return String(err);
+  }
+  return JSON.stringify(err) || "unknown";
+}
+
+/**
+ * @param {object} item
+ * @returns {FlowReportEntry}
+ */
+function parseReportEntry(item) {
+  return {
+    name: "name" in item && typeof item.name === "string" ? item.name : "",
+    status: "status" in item && typeof item.status === "string" ? item.status : "",
+    flaky: "flaky" in item && Boolean(item.flaky),
+    durationMs: "durationMs" in item && typeof item.durationMs === "number" ? item.durationMs : 0,
+    errorMessage: extractReportErrorMessage(item),
+  };
+}
+
+/**
+ * @param {string} raw
+ * @returns {Array<FlowReportEntry>}
+ */
+function parseReportResults(raw) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || !("results" in parsed)) {
+    return [];
+  }
+  const rawResults = parsed.results;
+  if (!Array.isArray(rawResults)) {
+    return [];
+  }
+  /** @type {Array<FlowReportEntry>} */
+  const entries = [];
+  for (const rawItem of rawResults) {
+    /** @type {unknown} */
+    const item = rawItem;
+    if (typeof item === "object" && item !== null) {
+      entries.push(parseReportEntry(item));
+    }
+  }
+  return entries;
+}
+
+/**
+ * @param {string} url
+ * @returns {Promise<ConcurrencyStats>}
+ */
+async function fetchConcurrencyStats(url) {
+  const response = await fetch(url);
+  /** @type {unknown} */
+  const data = await response.json();
+  const totalEntered =
+    typeof data === "object" &&
+    data !== null &&
+    "totalEntered" in data &&
+    typeof data.totalEntered === "number"
+      ? data.totalEntered
+      : 0;
+  const peak =
+    typeof data === "object" && data !== null && "peak" in data && typeof data.peak === "number"
+      ? data.peak
+      : 0;
+  return { totalEntered, peak };
+}
+
+/**
+ * @returns {number}
+ */
 function countOrphanSpanaChromes() {
   try {
     const out = execFileSync("pgrep", ["-fa", `${runTmpDir}/spana-cdp-`], {
@@ -27,6 +213,11 @@ function countOrphanSpanaChromes() {
   }
 }
 
+/**
+ * @param {string} url
+ * @param {number} [timeoutMs]
+ * @returns {Promise<void>}
+ */
 async function waitForHealth(url, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -41,12 +232,21 @@ async function waitForHealth(url, timeoutMs = 10_000) {
   throw new Error(`Server did not become healthy at ${url} within ${timeoutMs}ms`);
 }
 
+/**
+ * @param {ReadonlyArray<number>} sorted
+ * @param {number} p
+ * @returns {number}
+ */
 function percentile(sorted, p) {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
-  return sorted[idx];
+  return sorted[idx] ?? 0;
 }
 
+/**
+ * @param {ReadonlyArray<number>} durations
+ * @returns {DurationSummary}
+ */
 function summarizeDurations(durations) {
   if (durations.length === 0) return { count: 0, sumMs: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 };
   const sorted = durations.toSorted((a, b) => a - b);
@@ -57,10 +257,16 @@ function summarizeDurations(durations) {
     avgMs: Math.round(sumMs / sorted.length),
     p50Ms: Math.round(percentile(sorted, 50)),
     p95Ms: Math.round(percentile(sorted, 95)),
-    maxMs: Math.round(sorted[sorted.length - 1]),
+    maxMs: Math.round(sorted[sorted.length - 1] ?? 0),
   };
 }
 
+/**
+ * @param {string} cmd
+ * @param {ReadonlyArray<string>} args
+ * @param {CommandRunOptions} [opts]
+ * @returns {Promise<CommandRunResult>}
+ */
 function runCommandWithRss(cmd, args, opts = {}) {
   return new Promise((resolvePromise) => {
     const startedAt = Date.now();
@@ -71,8 +277,9 @@ function runCommandWithRss(cmd, args, opts = {}) {
           `.time-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`,
         )
       : null;
-    const spawnCmd = useTime ? "/usr/bin/time" : cmd;
-    const spawnArgs = useTime ? ["-v", "-o", timeOutFile, cmd, ...args] : args;
+    const spawnCmd = timeOutFile !== null ? "/usr/bin/time" : cmd;
+    /** @type {Array<string>} */
+    const spawnArgs = timeOutFile !== null ? ["-v", "-o", timeOutFile, cmd, ...args] : [...args];
 
     const child = spawn(spawnCmd, spawnArgs, {
       cwd: opts.cwd || here,
@@ -82,15 +289,16 @@ function runCommandWithRss(cmd, args, opts = {}) {
 
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk) => {
+    child.stdout.on("data", (/** @type {Buffer} */ chunk) => {
       stdout += chunk.toString("utf8");
     });
-    child.stderr.on("data", (chunk) => {
+    child.stderr.on("data", (/** @type {Buffer} */ chunk) => {
       stderr += chunk.toString("utf8");
     });
 
     child.on("close", (code) => {
       const wallMs = Date.now() - startedAt;
+      /** @type {number | null} */
       let peakRssKb = null;
       if (timeOutFile && existsSync(timeOutFile)) {
         try {
@@ -112,6 +320,10 @@ function runCommandWithRss(cmd, args, opts = {}) {
   });
 }
 
+/**
+ * @param {MatrixEntry} entry
+ * @returns {Promise<MatrixResult>}
+ */
 async function runMatrixEntry(entry) {
   const reportFile = resolve(here, `.report-${entry.id}.json`);
   try {
@@ -149,18 +361,18 @@ async function runMatrixEntry(entry) {
     if (orphanChromes === 0) break;
   }
 
-  let report = null;
-  if (existsSync(reportFile)) {
-    report = JSON.parse(readFileSync(reportFile, "utf8"));
-  }
-  const results = report?.results || [];
+  /** @type {Array<FlowReportEntry>} */
+  const results = existsSync(reportFile)
+    ? parseReportResults(readFileSync(reportFile, "utf8"))
+    : [];
   const passed = results.filter((r) => r.status === "passed").length;
   const failed = results.filter((r) => r.status === "failed").length;
   const flaky = results.filter((r) => r.flaky).length;
   const failures = results
     .filter((r) => r.status === "failed")
-    .map((r) => ({ name: r.name, error: r.error?.message || String(r.error || "unknown") }));
+    .map((r) => ({ name: r.name, error: r.errorMessage }));
 
+  /** @type {Record<string, ProfileSummary>} */
   const byProfile = {};
   for (let p = 1; p <= 12; p++) {
     const prefix = `P${p}-`;
@@ -213,16 +425,23 @@ async function runMatrixEntry(entry) {
   };
 }
 
+/**
+ * @returns {Promise<Array<ExtraCheck>>}
+ */
 async function runExtraChecks() {
+  /** @type {Array<ExtraCheck>} */
   const checks = [];
   const projectsDir = resolve(here, "projects-test");
   const projectsCfg = resolve(projectsDir, "spana-projects.config.ts");
   const authStateFile = resolve(projectsDir, ".auth-state.json");
 
-  for (const [label, bin] of [
+  /** @type {ReadonlyArray<readonly [string, string]>} */
+  const runtimes = [
     ["node", process.execPath],
     ["bun", "bun"],
-  ]) {
+  ];
+
+  for (const [label, bin] of runtimes) {
     // 1. spana test --help
     const helpRes = await runCommandWithRss(bin, [cliPath, "test", "--help"]);
     checks.push({
@@ -354,8 +573,8 @@ export default flow("runtime-skip-check", async (ctx) => {
         env: { STRESS_PORT: String(PRIMARY_PORT) },
       },
     );
-    const concStats = await fetch(`http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`).then(
-      (r) => r.json(),
+    const concStats = await fetchConcurrencyStats(
+      `http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`,
     );
     checks.push({
       name: `${label}: 5-project wave caps concurrency to --workers 2`,
@@ -381,8 +600,8 @@ export default flow("runtime-skip-check", async (ctx) => {
         env: { STRESS_PORT: String(PRIMARY_PORT) },
       },
     );
-    const unbalStats = await fetch(`http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`).then(
-      (r) => r.json(),
+    const unbalStats = await fetchConcurrencyStats(
+      `http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`,
     );
     checks.push({
       name: `${label}: unbalanced 5-project wave dynamically saturates --workers 4`,
@@ -429,6 +648,7 @@ try {
   console.log(`Stress server ready on :${PRIMARY_PORT} and :${CROSS_ORIGIN_PORT}`);
 
   const matrixFilter = process.env.STRESS_MATRIX_FILTER || "";
+  /** @type {Array<MatrixEntry>} */
   const fullMatrix = [
     { id: "node-fresh-1w", runtime: "node", bin: process.execPath, isolation: "fresh", workers: 1 },
     {
@@ -452,6 +672,7 @@ try {
     { id: "bun-hot-4w", runtime: "bun", bin: "bun", isolation: "hot-cache", workers: 4 },
   ].filter((e) => !matrixFilter || e.id.includes(matrixFilter));
 
+  /** @type {Array<MatrixResult>} */
   const matrixResults = [];
   for (const entry of fullMatrix) {
     matrixResults.push(await runMatrixEntry(entry));

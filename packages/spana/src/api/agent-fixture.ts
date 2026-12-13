@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifDefined, whenObj } from "../core/compact.js";
 import { randomBytes } from "node:crypto";
 import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
@@ -35,7 +37,7 @@ export function secret(valueOrEnvName: string, opts?: { fromEnv?: boolean }): Se
   }
   return {
     __spanaSecret: true,
-    ...(fromEnv ? { envVar: valueOrEnvName } : {}),
+    ...whenObj(fromEnv, { envVar: valueOrEnvName }),
     reveal: () => resolved,
     toString: () => "***REDACTED***",
     toJSON: () => "***REDACTED***",
@@ -267,14 +269,14 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
           completionTokens,
           totalTokens,
           // Only some providers (e.g. OpenRouter) report cost; never estimate it.
-          ...(cost !== undefined ? { cost } : {}),
+          ...ifDefined(cost, (v) => ({ cost: v })),
         }
       : undefined;
     try {
       return { json: parseJsonObject(content), usage };
     } catch (err) {
       // The tokens were spent even when the reply is not JSON; let the caller count them.
-      const errorObj = err instanceof Error ? err : new Error(String(err));
+      const errorObj = Predicate.isError(err) ? err : new Error(String(err));
       throw Object.assign(errorObj, { usage });
     }
   };

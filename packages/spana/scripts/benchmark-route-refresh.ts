@@ -3,7 +3,7 @@ import { runEffectPromise } from "../src/effect/runtime.js";
 // Focused route-refresh microbenchmark, NOT whole-E2E performance. Competitors are not imported.
 import { writeFileSync } from "node:fs";
 import { cpus } from "node:os";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import type { RawDriverService } from "../src/drivers/raw-driver.js";
 
@@ -108,7 +108,7 @@ try {
               },
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie),
           { concurrency: 1 },

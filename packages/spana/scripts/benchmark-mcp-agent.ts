@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { Predicate } from "effect";
+import { ifTruthy } from "../src/core/compact.js";
 import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * Spana MCP Agent Performance Benchmark (Model-Agnostic!)
@@ -338,7 +340,7 @@ async function askModelNextAction(opts: {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...ifTruthy(apiKey, (val) => ({ Authorization: `Bearer ${val}` })),
     },
     body: JSON.stringify({
       model: modelName,
@@ -449,7 +451,7 @@ async function runModelAgentBench(opts: {
       }
     }
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
+    error = Predicate.isError(err) ? err.message : String(err);
   }
 
   const stop0 = performance.now();
@@ -470,7 +472,7 @@ async function runModelAgentBench(opts: {
     completionTokens,
     totalTokens: promptTokens + completionTokens,
     verifiedStepsExported: exported?.stepCount ?? 0,
-    ...(error ? { error } : {}),
+    ...ifTruthy(error, (v) => ({ error: v })),
   };
 }
 
