@@ -22,11 +22,21 @@ interface RecordedAction {
   id: string;
   type: ActionType;
   selector?: string;
-  params?: Record<string, unknown>;
   timestamp: number;
 }
 
-function isActionType(v: unknown): v is ActionType {
+type SessionActionSelector = string | object | undefined;
+
+interface SessionActionLike {
+  id: string;
+  type: string;
+  selector?: SessionActionSelector;
+  timestamp: number;
+}
+
+const WATCH_PROMPT_ACTIONS: readonly ActionType[] = ["tap", "inputText", "scroll", "swipe", "back"];
+
+function isActionType(v: string): v is ActionType {
   switch (v) {
     case "tap":
     case "doubleTap":
@@ -42,33 +52,26 @@ function isActionType(v: unknown): v is ActionType {
   }
 }
 
-function parseRecordedActions(raw: unknown[]): RecordedAction[] {
+function formatActionSelector(selector: SessionActionSelector): string | undefined {
+  if (typeof selector === "string") return selector;
+  if (selector !== undefined) return JSON.stringify(selector);
+  return undefined;
+}
+
+function parseRecordedActions(raw: readonly SessionActionLike[]): RecordedAction[] {
   const out: RecordedAction[] = [];
   for (const item of raw) {
-    if (typeof item !== "object" || item === null) continue;
-    const rec: Record<string, unknown> = Object.fromEntries(Object.entries(item));
-    if (
-      typeof rec["id"] !== "string" ||
-      !isActionType(rec["type"]) ||
-      typeof rec["timestamp"] !== "number"
-    ) {
-      continue;
+    if (!isActionType(item.type)) continue;
+    const selector = formatActionSelector(item.selector);
+    const entry: RecordedAction = {
+      id: item.id,
+      type: item.type,
+      timestamp: item.timestamp,
+    };
+    if (selector !== undefined) {
+      entry.selector = selector;
     }
-    const sel = rec["selector"];
-    const selector =
-      typeof sel === "string" ? sel : sel !== undefined ? JSON.stringify(sel) : undefined;
-    const paramsVal = rec["params"];
-    const params =
-      typeof paramsVal === "object" && paramsVal !== null && !Array.isArray(paramsVal)
-        ? Object.fromEntries(Object.entries(paramsVal))
-        : undefined;
-    out.push({
-      id: rec["id"],
-      type: rec["type"],
-      timestamp: rec["timestamp"],
-      ...(selector !== undefined ? { selector } : {}),
-      ...(params !== undefined ? { params } : {}),
-    });
+    out.push(entry);
   }
   return out;
 }
@@ -144,6 +147,308 @@ function ActionPicker({ x, y, onPick, onDismiss }: ActionPickerProps) {
   );
 }
 
+interface RecorderToolbarProps {
+  state: RecorderState;
+  platform: Platform;
+  watchMode: boolean;
+  flowName: string;
+  onPlatformChange: (p: Platform) => void;
+  onStart: () => void;
+  onWatchModeChange: (checked: boolean) => void;
+  onStop: () => void;
+  onFlowNameChange: (name: string) => void;
+  onGenerate: () => void;
+  onSave: () => void;
+  onNew: () => void;
+}
+
+function RecorderToolbar({
+  state,
+  platform,
+  watchMode,
+  flowName,
+  onPlatformChange,
+  onStart,
+  onWatchModeChange,
+  onStop,
+  onFlowNameChange,
+  onGenerate,
+  onSave,
+  onNew,
+}: RecorderToolbarProps) {
+  return (
+    <div className="flex items-center gap-3 flex-wrap" {...studioTestId("studio-recorder-toolbar")}>
+      {state === "idle" && (
+        <>
+          <label
+            className="text-xs text-zinc-400"
+            {...studioTestId("studio-recorder-platform-label")}
+          >
+            Platform:
+          </label>
+          <select
+            value={platform}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "web" || v === "android" || v === "ios") onPlatformChange(v);
+            }}
+            className="bg-zinc-800 border border-zinc-700 text-zinc-200 rounded px-2 py-1.5 text-sm"
+            {...studioTestId("studio-recorder-platform-select")}
+          >
+            <option value="web">web</option>
+            <option value="android">android</option>
+            <option value="ios">ios</option>
+          </select>
+          <button
+            onClick={onStart}
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-red-600 text-white hover:bg-red-500 transition-colors"
+            {...studioTestId("studio-recorder-start")}
+          >
+            <Circle className="w-3.5 h-3.5 fill-white" />
+            Start Recording
+          </button>
+        </>
+      )}
+
+      {state === "recording" && (
+        <>
+          <div className="flex items-center gap-2">
+            <span
+              className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"
+              {...studioTestId("studio-recorder-recording-indicator")}
+            />
+            <span
+              className="text-sm text-red-400 font-medium"
+              {...studioTestId("studio-recorder-recording-status")}
+            >
+              Recording
+            </span>
+          </div>
+          <label
+            className="flex items-center gap-1.5 text-xs text-zinc-400 cursor-pointer select-none ml-2"
+            {...studioTestId("studio-recorder-watch-mode")}
+          >
+            <input
+              type="checkbox"
+              checked={watchMode}
+              onChange={(e) => onWatchModeChange(e.target.checked)}
+              className="rounded border-zinc-600"
+              {...studioTestId("studio-recorder-watch-mode-input")}
+            />
+            Watch mode
+          </label>
+          <button
+            onClick={onStop}
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-zinc-700 text-zinc-200 hover:bg-zinc-600 transition-colors ml-auto"
+            {...studioTestId("studio-recorder-stop")}
+          >
+            <Square className="w-3.5 h-3.5 fill-zinc-200" />
+            Stop
+          </button>
+        </>
+      )}
+
+      {state === "stopped" && (
+        <>
+          <input
+            type="text"
+            value={flowName}
+            onChange={(e) => onFlowNameChange(e.target.value)}
+            placeholder="Flow name..."
+            className="bg-zinc-800 border border-zinc-700 text-zinc-200 rounded px-3 py-1.5 text-sm w-48 placeholder-zinc-500"
+            {...studioTestId("studio-recorder-flow-name")}
+          />
+          <button
+            onClick={onGenerate}
+            className="px-3 py-1.5 rounded text-sm bg-zinc-700 text-zinc-200 hover:bg-zinc-600 transition-colors"
+            {...studioTestId("studio-recorder-generate")}
+          >
+            Generate
+          </button>
+          <button
+            onClick={onSave}
+            className="px-3 py-1.5 rounded text-sm bg-emerald-600 text-white hover:bg-emerald-500 transition-colors"
+            {...studioTestId("studio-recorder-save")}
+          >
+            Save
+          </button>
+          <button
+            onClick={onNew}
+            className="px-3 py-1.5 rounded text-sm bg-zinc-800 text-zinc-400 border border-zinc-700 hover:text-zinc-200 transition-colors ml-auto"
+            {...studioTestId("studio-recorder-new")}
+          >
+            New
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function WatchPromptBar({
+  onPickAction,
+  onDismiss,
+}: {
+  onPickAction: (action: ActionType) => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      style={{
+        background: "#1a1a1a",
+        border: "1px solid #333",
+        borderRadius: 8,
+        padding: "10px 16px",
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+      }}
+      {...studioTestId("studio-recorder-watch-prompt")}
+    >
+      <span
+        style={{ color: "#e5e5e5", fontSize: 13 }}
+        {...studioTestId("studio-recorder-watch-prompt-text")}
+      >
+        Screen changed — what did you just do?
+      </span>
+      {WATCH_PROMPT_ACTIONS.map((a) => (
+        <button
+          key={a}
+          onClick={() => onPickAction(a)}
+          {...studioTestId(`studio-recorder-watch-prompt-${toStudioTestIdSegment(a)}`)}
+          style={{
+            background: "#262626",
+            border: "1px solid #333",
+            color: "#e5e5e5",
+            padding: "4px 10px",
+            borderRadius: 4,
+            fontSize: 12,
+            cursor: "pointer",
+          }}
+        >
+          {a}
+        </button>
+      ))}
+      <button
+        onClick={onDismiss}
+        {...studioTestId("studio-recorder-watch-prompt-dismiss")}
+        style={{
+          background: "transparent",
+          border: "none",
+          color: "#666",
+          fontSize: 12,
+          cursor: "pointer",
+          marginLeft: "auto",
+        }}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
+const EMPTY_CODE_MESSAGE: Record<RecorderState, string> = {
+  idle: "Start recording to generate code",
+  recording: "Code will appear here as you record actions",
+  stopped: "Click Generate or Save to produce code",
+};
+
+function CodePreviewPanel({
+  generatedCode,
+  state,
+  onCopyCode,
+}: {
+  generatedCode: string;
+  state: RecorderState;
+  onCopyCode: () => void;
+}) {
+  return (
+    <div
+      style={{
+        background: "#0a0a0a",
+        border: "1px solid #262626",
+        borderRadius: 8,
+        display: "flex",
+        flexDirection: "column",
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+      {...studioTestId("studio-recorder-code-preview")}
+    >
+      <div
+        style={{
+          padding: "8px 14px",
+          borderBottom: "1px solid #262626",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+        }}
+        {...studioTestId("studio-recorder-code-preview-header")}
+      >
+        <span
+          style={{ fontSize: 13, fontWeight: 600, color: "#a1a1aa" }}
+          {...studioTestId("studio-recorder-code-preview-title")}
+        >
+          Code Preview
+        </span>
+        {generatedCode && (
+          <button
+            onClick={onCopyCode}
+            {...studioTestId("studio-recorder-copy-code")}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#71717a",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              fontSize: 12,
+            }}
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Copy
+          </button>
+        )}
+      </div>
+      <div
+        style={{ flex: 1, overflow: "auto", padding: 16 }}
+        {...studioTestId("studio-recorder-code-preview-body")}
+      >
+        {generatedCode ? (
+          <pre
+            style={{
+              fontFamily: "monospace",
+              fontSize: 12,
+              color: "#e5e5e5",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              margin: 0,
+            }}
+            {...studioTestId("studio-recorder-code")}
+          >
+            {generatedCode}
+          </pre>
+        ) : (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              height: "100%",
+              color: "#52525b",
+              fontSize: 13,
+            }}
+            {...studioTestId("studio-recorder-code-empty")}
+          >
+            {EMPTY_CODE_MESSAGE[state]}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function RecorderPage() {
   const [platform, setPlatform] = useState<Platform>("android");
   const [state, setState] = useState<RecorderState>("idle");
@@ -156,7 +461,6 @@ export function RecorderPage() {
   const [watchPrompt, setWatchPrompt] = useState(false);
   const hierarchyHashRef = useRef<string>("");
 
-  // Action picker state
   const [pickerPos, setPickerPos] = useState<{
     screenX: number;
     screenY: number;
@@ -164,7 +468,6 @@ export function RecorderPage() {
     deviceY: number;
   } | null>(null);
 
-  // Screenshot polling during recording
   const { data: screenshotData } = useQuery(
     orpc.inspector.screenshot.queryOptions({
       input: { platform },
@@ -173,7 +476,6 @@ export function RecorderPage() {
     }),
   );
 
-  // Hierarchy for element picking
   const { data: hierarchyData } = useQuery(
     orpc.inspector.hierarchy.queryOptions({
       input: { platform },
@@ -181,7 +483,6 @@ export function RecorderPage() {
     }),
   );
 
-  // Selectors query
   useQuery(
     orpc.inspector.selectors.queryOptions({
       input: { platform },
@@ -189,7 +490,6 @@ export function RecorderPage() {
     }),
   );
 
-  // Watch mode: poll hierarchy every 1.5s
   useEffect(() => {
     if (!watchMode || state !== "recording") return undefined;
 
@@ -212,7 +512,6 @@ export function RecorderPage() {
     return () => clearInterval(interval);
   }, [watchMode, state, platform]);
 
-  // Task 7: Auto-generate code when actions change
   useEffect(() => {
     if (!sessionId || actions.length === 0) {
       setGeneratedCode("");
@@ -303,9 +602,7 @@ export function RecorderPage() {
     if (!sessionId) return;
     try {
       const session = await client.recording.getSession({ sessionId });
-      if (session && "actions" in session && Array.isArray(session.actions)) {
-        setActions(parseRecordedActions(session.actions));
-      }
+      setActions(parseRecordedActions(session.actions));
     } catch {
       // ignore
     }
@@ -388,7 +685,6 @@ export function RecorderPage() {
     }
   }, [generatedCode]);
 
-  // Wrap DeviceScreenshot click to capture screen coords
   const screenshotContainerRef = useRef<HTMLDivElement>(null);
 
   return (
@@ -396,182 +692,38 @@ export function RecorderPage() {
       className="flex flex-col gap-4 h-[calc(100vh-64px)]"
       {...studioTestId("studio-recorder-page")}
     >
-      {/* Top controls */}
-      <div
-        className="flex items-center gap-3 flex-wrap"
-        {...studioTestId("studio-recorder-toolbar")}
-      >
-        {state === "idle" && (
-          <>
-            <label
-              className="text-xs text-zinc-400"
-              {...studioTestId("studio-recorder-platform-label")}
-            >
-              Platform:
-            </label>
-            <select
-              value={platform}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v === "web" || v === "android" || v === "ios") setPlatform(v);
-              }}
-              className="bg-zinc-800 border border-zinc-700 text-zinc-200 rounded px-2 py-1.5 text-sm"
-              {...studioTestId("studio-recorder-platform-select")}
-            >
-              <option value="web">web</option>
-              <option value="android">android</option>
-              <option value="ios">ios</option>
-            </select>
-            <button
-              onClick={() => {
-                void handleStart();
-              }}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-red-600 text-white hover:bg-red-500 transition-colors"
-              {...studioTestId("studio-recorder-start")}
-            >
-              <Circle className="w-3.5 h-3.5 fill-white" />
-              Start Recording
-            </button>
-          </>
-        )}
+      <RecorderToolbar
+        state={state}
+        platform={platform}
+        watchMode={watchMode}
+        flowName={flowName}
+        onPlatformChange={setPlatform}
+        onStart={() => {
+          void handleStart();
+        }}
+        onWatchModeChange={setWatchMode}
+        onStop={() => {
+          void handleStop();
+        }}
+        onFlowNameChange={setFlowName}
+        onGenerate={() => {
+          void handleGenerate();
+        }}
+        onSave={() => {
+          void handleSave();
+        }}
+        onNew={handleNew}
+      />
 
-        {state === "recording" && (
-          <>
-            <div className="flex items-center gap-2">
-              <span
-                className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"
-                {...studioTestId("studio-recorder-recording-indicator")}
-              />
-              <span
-                className="text-sm text-red-400 font-medium"
-                {...studioTestId("studio-recorder-recording-status")}
-              >
-                Recording
-              </span>
-            </div>
-            <label
-              className="flex items-center gap-1.5 text-xs text-zinc-400 cursor-pointer select-none ml-2"
-              {...studioTestId("studio-recorder-watch-mode")}
-            >
-              <input
-                type="checkbox"
-                checked={watchMode}
-                onChange={(e) => setWatchMode(e.target.checked)}
-                className="rounded border-zinc-600"
-                {...studioTestId("studio-recorder-watch-mode-input")}
-              />
-              Watch mode
-            </label>
-            <button
-              onClick={() => {
-                void handleStop();
-              }}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-zinc-700 text-zinc-200 hover:bg-zinc-600 transition-colors ml-auto"
-              {...studioTestId("studio-recorder-stop")}
-            >
-              <Square className="w-3.5 h-3.5 fill-zinc-200" />
-              Stop
-            </button>
-          </>
-        )}
-
-        {state === "stopped" && (
-          <>
-            <input
-              type="text"
-              value={flowName}
-              onChange={(e) => setFlowName(e.target.value)}
-              placeholder="Flow name..."
-              className="bg-zinc-800 border border-zinc-700 text-zinc-200 rounded px-3 py-1.5 text-sm w-48 placeholder-zinc-500"
-              {...studioTestId("studio-recorder-flow-name")}
-            />
-            <button
-              onClick={() => {
-                void handleGenerate();
-              }}
-              className="px-3 py-1.5 rounded text-sm bg-zinc-700 text-zinc-200 hover:bg-zinc-600 transition-colors"
-              {...studioTestId("studio-recorder-generate")}
-            >
-              Generate
-            </button>
-            <button
-              onClick={() => {
-                void handleSave();
-              }}
-              className="px-3 py-1.5 rounded text-sm bg-emerald-600 text-white hover:bg-emerald-500 transition-colors"
-              {...studioTestId("studio-recorder-save")}
-            >
-              Save
-            </button>
-            <button
-              onClick={handleNew}
-              className="px-3 py-1.5 rounded text-sm bg-zinc-800 text-zinc-400 border border-zinc-700 hover:text-zinc-200 transition-colors ml-auto"
-              {...studioTestId("studio-recorder-new")}
-            >
-              New
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* Watch mode prompt bar */}
       {watchPrompt && state === "recording" && (
-        <div
-          style={{
-            background: "#1a1a1a",
-            border: "1px solid #333",
-            borderRadius: 8,
-            padding: "10px 16px",
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
+        <WatchPromptBar
+          onPickAction={(action) => {
+            void handleWatchActionPick(action);
           }}
-          {...studioTestId("studio-recorder-watch-prompt")}
-        >
-          <span
-            style={{ color: "#e5e5e5", fontSize: 13 }}
-            {...studioTestId("studio-recorder-watch-prompt-text")}
-          >
-            Screen changed — what did you just do?
-          </span>
-          {(["tap", "inputText", "scroll", "swipe", "back"] as ActionType[]).map((a) => (
-            <button
-              key={a}
-              onClick={() => {
-                void handleWatchActionPick(a);
-              }}
-              {...studioTestId(`studio-recorder-watch-prompt-${toStudioTestIdSegment(a)}`)}
-              style={{
-                background: "#262626",
-                border: "1px solid #333",
-                color: "#e5e5e5",
-                padding: "4px 10px",
-                borderRadius: 4,
-                fontSize: 12,
-                cursor: "pointer",
-              }}
-            >
-              {a}
-            </button>
-          ))}
-          <button
-            onClick={() => setWatchPrompt(false)}
-            {...studioTestId("studio-recorder-watch-prompt-dismiss")}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "#666",
-              fontSize: 12,
-              cursor: "pointer",
-              marginLeft: "auto",
-            }}
-          >
-            Dismiss
-          </button>
-        </div>
+          onDismiss={() => setWatchPrompt(false)}
+        />
       )}
 
-      {/* Save success */}
       {savedFilePath && (
         <div
           style={{
@@ -591,12 +743,10 @@ export function RecorderPage() {
         </div>
       )}
 
-      {/* Main content */}
       <div
         className="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1 min-h-0"
         {...studioTestId("studio-recorder-layout")}
       >
-        {/* Left panel: screenshot (during recording) or action timeline */}
         <div
           className="flex flex-col gap-3 min-h-0"
           {...studioTestId("studio-recorder-left-panel")}
@@ -605,7 +755,6 @@ export function RecorderPage() {
             <div
               ref={screenshotContainerRef}
               className="min-h-0 overflow-auto"
-              // We intercept clicks at the container level to capture screen coords
               onClick={() => {
                 // DeviceScreenshot handles click internally, so we use onClickPoint override
               }}
@@ -630,7 +779,6 @@ export function RecorderPage() {
             />
           )}
 
-          {/* During recording, show timeline below screenshot */}
           {state === "recording" && (
             <ActionTimeline
               actions={actions}
@@ -643,99 +791,9 @@ export function RecorderPage() {
           )}
         </div>
 
-        {/* Right panel: code preview */}
-        <div
-          style={{
-            background: "#0a0a0a",
-            border: "1px solid #262626",
-            borderRadius: 8,
-            display: "flex",
-            flexDirection: "column",
-            minHeight: 0,
-            overflow: "hidden",
-          }}
-          {...studioTestId("studio-recorder-code-preview")}
-        >
-          <div
-            style={{
-              padding: "8px 14px",
-              borderBottom: "1px solid #262626",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-            {...studioTestId("studio-recorder-code-preview-header")}
-          >
-            <span
-              style={{ fontSize: 13, fontWeight: 600, color: "#a1a1aa" }}
-              {...studioTestId("studio-recorder-code-preview-title")}
-            >
-              Code Preview
-            </span>
-            {generatedCode && (
-              <button
-                onClick={handleCopyCode}
-                {...studioTestId("studio-recorder-copy-code")}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "#71717a",
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 4,
-                  fontSize: 12,
-                }}
-              >
-                <Copy className="w-3.5 h-3.5" />
-                Copy
-              </button>
-            )}
-          </div>
-          <div
-            style={{ flex: 1, overflow: "auto", padding: 16 }}
-            {...studioTestId("studio-recorder-code-preview-body")}
-          >
-            {generatedCode ? (
-              <pre
-                style={{
-                  fontFamily: "monospace",
-                  fontSize: 12,
-                  color: "#e5e5e5",
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                  margin: 0,
-                }}
-                {...studioTestId("studio-recorder-code")}
-              >
-                {generatedCode}
-              </pre>
-            ) : (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  height: "100%",
-                  color: "#52525b",
-                  fontSize: 13,
-                }}
-                {...studioTestId("studio-recorder-code-empty")}
-              >
-                {
-                  {
-                    idle: "Start recording to generate code",
-                    recording: "Code will appear here as you record actions",
-                    stopped: "Click Generate or Save to produce code",
-                  }[state]
-                }
-              </div>
-            )}
-          </div>
-        </div>
+        <CodePreviewPanel generatedCode={generatedCode} state={state} onCopyCode={handleCopyCode} />
       </div>
 
-      {/* Action picker overlay */}
       {pickerPos && (
         <ActionPicker
           x={pickerPos.screenX}
@@ -783,14 +841,12 @@ function ScreenshotWithPicker({
     [pendingPoint, onActionPick],
   );
 
-  // We wrap DeviceScreenshot in a div that intercepts mouse clicks for screen coords
   return (
     <div
       style={{ position: "relative", display: "inline-block" }}
       onClickCapture={() => {
         if (state !== "recording") return;
-        // Will be set by DeviceScreenshot's click
-        setPendingPoint(null); // reset
+        setPendingPoint(null);
       }}
       {...studioTestId("studio-recorder-clickable-screenshot")}
     >

@@ -78,28 +78,86 @@ const indexUrl = `${base}/search-index.json`;
     excerpt: string;
     score: number;
   }
+  interface SearchIndexCache {
+    entries: SearchEntry[] | null;
+    promise: Promise<SearchEntry[]> | null;
+  }
+  interface SearchDomElements {
+    openBtn: HTMLButtonElement;
+    closeBtn: HTMLButtonElement;
+    dialog: HTMLDialogElement;
+    frame: HTMLDivElement;
+    input: HTMLInputElement;
+    clearBtn: HTMLButtonElement;
+    statusEl: HTMLDivElement;
+    resultsEl: HTMLOListElement;
+    modKbd: HTMLElement | null;
+  }
+  interface SectionMatch {
+    section: SearchSection | null;
+    score: number;
+  }
 
-  let cachedIndex: SearchEntry[] | null = null;
-  let indexPromise: Promise<SearchEntry[]> | null = null;
+  const searchIndexCache: SearchIndexCache = { entries: null, promise: null };
+
+  type JsonValue =
+    | string
+    | number
+    | boolean
+    | null
+    | readonly JsonValue[]
+    | { readonly [key: string]: JsonValue };
+
+  function isJsonObject(value: unknown): value is { readonly [key: string]: JsonValue } {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  }
+
+  function isSearchSection(value: unknown): value is SearchSection {
+    return (
+      isJsonObject(value) &&
+      typeof value["heading"] === "string" &&
+      typeof value["anchor"] === "string" &&
+      typeof value["text"] === "string"
+    );
+  }
+
+  function isSearchEntry(value: unknown): value is SearchEntry {
+    return (
+      isJsonObject(value) &&
+      typeof value["url"] === "string" &&
+      typeof value["title"] === "string" &&
+      typeof value["description"] === "string" &&
+      Array.isArray(value["sections"]) &&
+      value["sections"].every(isSearchSection)
+    );
+  }
+
+  function validate(raw: JsonValue): SearchEntry[] {
+    if (!Array.isArray(raw)) throw new Error("Invalid search index payload");
+    return raw.filter(isSearchEntry);
+  }
+
+  async function fetchSearchIndex(url: string): Promise<SearchEntry[]> {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw: JsonValue = await res.json();
+    return validate(raw);
+  }
 
   function loadIndex(url: string): Promise<SearchEntry[]> {
-    if (cachedIndex) return Promise.resolve(cachedIndex);
-    if (!indexPromise) {
-      indexPromise = fetch(url)
-        .then((res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json() as Promise<SearchEntry[]>;
-        })
+    if (searchIndexCache.entries) return Promise.resolve(searchIndexCache.entries);
+    if (!searchIndexCache.promise) {
+      searchIndexCache.promise = fetchSearchIndex(url)
         .then((data) => {
-          cachedIndex = data;
+          searchIndexCache.entries = data;
           return data;
         })
         .catch((err) => {
-          indexPromise = null;
+          searchIndexCache.promise = null;
           throw err;
         });
     }
-    return indexPromise;
+    return searchIndexCache.promise;
   }
 
   function escapeHtml(str: string): string {
@@ -136,6 +194,98 @@ const indexUrl = `${base}/search-index.json`;
     return `${prefix}${text.slice(start, end).trim()}${suffix}`;
   }
 
+  function pageMatchesAllTerms(
+    page: SearchEntry,
+    titleLower: string,
+    descLower: string,
+    terms: readonly string[],
+  ): boolean {
+    const sectionsText = page.sections
+      .map((s) => `${s.heading} ${s.text}`)
+      .join(" ")
+      .toLowerCase();
+    const fullPageLower = `${titleLower} ${descLower} ${sectionsText}`;
+    return terms.every((term) => fullPageLower.includes(term));
+  }
+
+  function scorePageMetadata(
+    titleLower: string,
+    descLower: string,
+    query: string,
+    terms: readonly string[],
+  ): number {
+    let score = 0;
+    if (titleLower === query) score += 120;
+    else if (titleLower.includes(query)) score += 80;
+    for (const term of terms) {
+      if (titleLower.includes(term)) score += 30;
+      if (descLower.includes(term)) score += 12;
+    }
+    return score;
+  }
+
+  function scoreSection(
+    sec: SearchSection,
+    pageScore: number,
+    query: string,
+    terms: readonly string[],
+  ): number {
+    const hLower = sec.heading.toLowerCase();
+    const tLower = sec.text.toLowerCase();
+    let secScore = pageScore;
+    if (hLower && hLower.includes(query)) secScore += 50;
+    if (tLower.includes(query)) secScore += 25;
+    for (const term of terms) {
+      if (hLower.includes(term)) secScore += 20;
+      if (tLower.includes(term)) secScore += 8;
+    }
+    return secScore;
+  }
+
+  function findBestSection(
+    sections: readonly SearchSection[],
+    pageScore: number,
+    query: string,
+    terms: readonly string[],
+  ): SectionMatch {
+    let bestSection: SearchSection | null = null;
+    let bestScore = 0;
+    for (const sec of sections) {
+      const secScore = scoreSection(sec, pageScore, query, terms);
+      if (secScore > bestScore) {
+        bestScore = secScore;
+        bestSection = sec;
+      }
+    }
+    return { section: bestSection, score: bestScore };
+  }
+
+  function scoreSearchEntry(
+    page: SearchEntry,
+    query: string,
+    terms: string[],
+    baseUrl: string,
+  ): SearchHit | null {
+    const titleLower = page.title.toLowerCase();
+    const descLower = page.description.toLowerCase();
+    if (!pageMatchesAllTerms(page, titleLower, descLower, terms)) return null;
+
+    const pageScore = scorePageMetadata(titleLower, descLower, query, terms);
+    const best = findBestSection(page.sections, pageScore, query, terms);
+    const finalScore = Math.max(pageScore, best.score);
+    if (finalScore <= 0) return null;
+
+    const anchor = best.section?.anchor ? `#${best.section.anchor}` : "";
+    const rawText = best.section?.text || page.description;
+    return {
+      url: `${baseUrl}${page.url}${anchor}`,
+      title: page.title,
+      heading: best.section?.heading ?? "",
+      excerpt: makeExcerpt(rawText, terms),
+      score: finalScore,
+    };
+  }
+
   function searchDocs(entries: SearchEntry[], rawQuery: string, baseUrl: string): SearchHit[] {
     const query = rawQuery.trim().toLowerCase();
     if (!query) return [];
@@ -143,78 +293,85 @@ const indexUrl = `${base}/search-index.json`;
     const hits: SearchHit[] = [];
 
     for (const page of entries) {
-      const titleLower = page.title.toLowerCase();
-      const descLower = page.description.toLowerCase();
-      let bestSection: SearchSection | null = null;
-      let bestScore = 0;
-
-      // Score page-level title + description
-      let pageScore = 0;
-      let allTermsInPage = true;
-      const fullPageLower = `${titleLower} ${descLower} ${page.sections.map((s) => `${s.heading} ${s.text}`).join(" ").toLowerCase()}`;
-      for (const term of terms) {
-        if (!fullPageLower.includes(term)) {
-          allTermsInPage = false;
-          break;
-        }
-      }
-      if (!allTermsInPage) continue;
-
-      if (titleLower === query) pageScore += 120;
-      else if (titleLower.includes(query)) pageScore += 80;
-      for (const term of terms) {
-        if (titleLower.includes(term)) pageScore += 30;
-        if (descLower.includes(term)) pageScore += 12;
-      }
-
-      for (const sec of page.sections) {
-        const hLower = sec.heading.toLowerCase();
-        const tLower = sec.text.toLowerCase();
-        let secScore = pageScore;
-        if (hLower && hLower.includes(query)) secScore += 50;
-        if (tLower.includes(query)) secScore += 25;
-        for (const term of terms) {
-          if (hLower.includes(term)) secScore += 20;
-          if (tLower.includes(term)) secScore += 8;
-        }
-        if (secScore > bestScore) {
-          bestScore = secScore;
-          bestSection = sec;
-        }
-      }
-
-      const finalScore = Math.max(pageScore, bestScore);
-      if (finalScore <= 0) continue;
-
-      const anchor = bestSection?.anchor ? `#${bestSection.anchor}` : "";
-      const rawText = bestSection?.text || page.description;
-      hits.push({
-        url: `${baseUrl}${page.url}${anchor}`,
-        title: page.title,
-        heading: bestSection?.heading ?? "",
-        excerpt: makeExcerpt(rawText, terms),
-        score: finalScore,
-      });
+      const hit = scoreSearchEntry(page, query, terms, baseUrl);
+      if (hit) hits.push(hit);
     }
 
     hits.sort((a, b) => b.score - a.score);
     return hits.slice(0, 15);
   }
 
+  function querySearchElements(root: HTMLElement): SearchDomElements | null {
+    const openBtn = root.querySelector<HTMLButtonElement>("button[data-open-modal]");
+    const closeBtn = root.querySelector<HTMLButtonElement>("button[data-close-modal]");
+    const dialog = root.querySelector<HTMLDialogElement>("dialog");
+    const frame = root.querySelector<HTMLDivElement>(".dialog-frame");
+    const input = root.querySelector<HTMLInputElement>(".search-input");
+    const clearBtn = root.querySelector<HTMLButtonElement>(".search-clear");
+    const statusEl = root.querySelector<HTMLDivElement>(".search-status");
+    const resultsEl = root.querySelector<HTMLOListElement>(".search-results");
+    const modKbd = root.querySelector<HTMLElement>("[data-shortcut-mod]");
+    if (openBtn && closeBtn && dialog && frame && input && clearBtn && statusEl && resultsEl) {
+      return { openBtn, closeBtn, dialog, frame, input, clearBtn, statusEl, resultsEl, modKbd };
+    }
+    return null;
+  }
+
+  function isHtmlTarget(target: EventTarget | null): target is HTMLElement {
+    return (
+      typeof target === "object" &&
+      target !== null &&
+      "closest" in target &&
+      "nodeType" in target
+    );
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!isHtmlTarget(target)) return false;
+    const tag = target.tagName.toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+  }
+
+  function isSlashShortcut(event: KeyboardEvent, dialogOpen: boolean): boolean {
+    return (
+      event.key === "/" &&
+      !dialogOpen &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !isEditableTarget(event.target)
+    );
+  }
+
+  function renderHitHtml(hit: SearchHit, terms: string[], idx: number): string {
+    const titleHtml = highlight(hit.title, terms);
+    const headingHtml = hit.heading
+      ? `<span class="search-result-sep">›</span><span class="search-result-heading">${highlight(hit.heading, terms)}</span>`
+      : "";
+    const excerptHtml = hit.excerpt
+      ? `<p class="search-result-excerpt">${highlight(hit.excerpt, terms)}</p>`
+      : "";
+    return `<li role="option"><a class="search-result-link${idx === 0 ? " is-active" : ""}" aria-selected="${idx === 0}" href="${escapeHtml(hit.url)}"><div class="search-result-title"><strong>${titleHtml}</strong>${headingHtml}</div>${excerptHtml}</a></li>`;
+  }
+
+  function updateActiveResult(resultsEl: HTMLOListElement, idx: number): number {
+    const items = Array.from(resultsEl.querySelectorAll<HTMLAnchorElement>("a.search-result-link"));
+    if (items.length === 0) return -1;
+    const nextIndex = ((idx % items.length) + items.length) % items.length;
+    items.forEach((a, i) => {
+      const isCurrent = i === nextIndex;
+      a.setAttribute("aria-selected", String(isCurrent));
+      a.classList.toggle("is-active", isCurrent);
+      if (isCurrent) a.scrollIntoView({ block: "nearest" });
+    });
+    return nextIndex;
+  }
+
   class SiteSearch extends HTMLElement {
     connectedCallback() {
-      const openBtn = this.querySelector<HTMLButtonElement>("button[data-open-modal]");
-      const closeBtn = this.querySelector<HTMLButtonElement>("button[data-close-modal]");
-      const dialog = this.querySelector<HTMLDialogElement>("dialog");
-      const frame = this.querySelector<HTMLDivElement>(".dialog-frame");
-      const input = this.querySelector<HTMLInputElement>(".search-input");
-      const clearBtn = this.querySelector<HTMLButtonElement>(".search-clear");
-      const statusEl = this.querySelector<HTMLDivElement>(".search-status");
-      const resultsEl = this.querySelector<HTMLOListElement>(".search-results");
-      const modKbd = this.querySelector<HTMLElement>("[data-shortcut-mod]");
-      if (!openBtn || !closeBtn || !dialog || !frame || !input || !clearBtn || !statusEl || !resultsEl) {
-        return;
-      }
+      const els = querySearchElements(this);
+      if (!els) return;
+      const { openBtn, closeBtn, dialog, frame, input, clearBtn, statusEl, resultsEl, modKbd } = els;
 
       const isMac = /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform || navigator.userAgent);
       if (modKbd && !isMac) modKbd.textContent = "Ctrl";
@@ -222,21 +379,6 @@ const indexUrl = `${base}/search-index.json`;
       const indexUrl = this.dataset.indexUrl ?? "/search-index.json";
       const baseUrl = this.dataset.baseUrl ?? "";
       let activeIndex = -1;
-
-      const setActive = (idx: number) => {
-        const items = Array.from(resultsEl.querySelectorAll<HTMLAnchorElement>("a.search-result-link"));
-        if (items.length === 0) {
-          activeIndex = -1;
-          return;
-        }
-        activeIndex = ((idx % items.length) + items.length) % items.length;
-        items.forEach((a, i) => {
-          const isCurrent = i === activeIndex;
-          a.setAttribute("aria-selected", String(isCurrent));
-          a.classList.toggle("is-active", isCurrent);
-          if (isCurrent) a.scrollIntoView({ block: "nearest" });
-        });
-      };
 
       const render = async () => {
         const q = input.value;
@@ -249,7 +391,7 @@ const indexUrl = `${base}/search-index.json`;
           return;
         }
         try {
-          if (!cachedIndex) {
+          if (!searchIndexCache.entries) {
             statusEl.textContent = `Searching for "${trimmed}"…`;
           }
           const entries = await loadIndex(indexUrl);
@@ -263,14 +405,7 @@ const indexUrl = `${base}/search-index.json`;
             return;
           }
           statusEl.textContent = `${hits.length} result${hits.length === 1 ? "" : "s"} for "${trimmed}"`;
-          resultsEl.innerHTML = hits
-            .map((hit, idx) => {
-              const titleHtml = highlight(hit.title, terms);
-              const headingHtml = hit.heading ? `<span class="search-result-sep">›</span><span class="search-result-heading">${highlight(hit.heading, terms)}</span>` : "";
-              const excerptHtml = hit.excerpt ? `<p class="search-result-excerpt">${highlight(hit.excerpt, terms)}</p>` : "";
-              return `<li role="option"><a class="search-result-link${idx === 0 ? " is-active" : ""}" aria-selected="${idx === 0}" href="${escapeHtml(hit.url)}"><div class="search-result-title"><strong>${titleHtml}</strong>${headingHtml}</div>${excerptHtml}</a></li>`;
-            })
-            .join("");
+          resultsEl.innerHTML = hits.map((hit, idx) => renderHitHtml(hit, terms, idx)).join("");
           activeIndex = 0;
         } catch {
           statusEl.textContent = "Search index failed to load. Please try again.";
@@ -302,7 +437,7 @@ const indexUrl = `${base}/search-index.json`;
       });
 
       dialog.addEventListener("click", (event) => {
-        const target = event.target as HTMLElement | null;
+        const target = isHtmlTarget(event.target) ? event.target : null;
         if (target?.closest("a.search-result-link")) {
           closeModal();
           return;
@@ -327,10 +462,10 @@ const indexUrl = `${base}/search-index.json`;
       input.addEventListener("keydown", (event) => {
         if (event.key === "ArrowDown") {
           event.preventDefault();
-          setActive(activeIndex + 1);
+          activeIndex = updateActiveResult(resultsEl, activeIndex + 1);
         } else if (event.key === "ArrowUp") {
           event.preventDefault();
-          setActive(activeIndex - 1);
+          activeIndex = updateActiveResult(resultsEl, activeIndex - 1);
         } else if (event.key === "Enter" && activeIndex >= 0) {
           const items = resultsEl.querySelectorAll<HTMLAnchorElement>("a.search-result-link");
           const target = items[activeIndex];
@@ -347,14 +482,7 @@ const indexUrl = `${base}/search-index.json`;
           event.preventDefault();
           if (dialog.open) closeModal();
           else openModal();
-        } else if (
-          event.key === "/" &&
-          !dialog.open &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.altKey &&
-          !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target as HTMLElement)?.isContentEditable)
-        ) {
+        } else if (isSlashShortcut(event, dialog.open)) {
           event.preventDefault();
           openModal();
         }

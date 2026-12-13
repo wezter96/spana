@@ -6,6 +6,12 @@ const CROSS_ORIGIN_PORT = Number(process.env.STRESS_OOPIF_PORT || 4411);
 const PRIMARY_ORIGIN = `http://127.0.0.1:${PRIMARY_PORT}`;
 const CROSS_ORIGIN = `http://127.0.0.1:${CROSS_ORIGIN_PORT}`;
 
+/**
+ * @param {http.ServerResponse} res
+ * @param {string} html
+ * @param {number} [status]
+ * @param {Record<string, string>} [extraHeaders]
+ */
 function sendHtml(res, html, status = 200, extraHeaders = {}) {
   res.writeHead(status, {
     "content-type": "text/html; charset=utf-8",
@@ -15,6 +21,12 @@ function sendHtml(res, html, status = 200, extraHeaders = {}) {
   res.end(html);
 }
 
+/**
+ * @param {http.ServerResponse} res
+ * @param {object} data
+ * @param {number} [status]
+ * @param {Record<string, string>} [extraHeaders]
+ */
 function sendJson(res, data, status = 200, extraHeaders = {}) {
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -543,6 +555,9 @@ function renderP6AuthLogin() {
   );
 }
 
+/**
+ * @param {string | undefined} cookieHeader
+ */
 function renderP6Dashboard(cookieHeader) {
   const authed = (cookieHeader || "").includes("stress_session=valid");
   return pageShell(
@@ -787,177 +802,68 @@ function renderP10Resilience() {
   );
 }
 
-const primaryServer = http.createServer((req, res) => {
-  const u = new URL(req.url || "/", PRIMARY_ORIGIN);
-  const path = u.pathname;
+const concurrencyState = { active: 0, peak: 0, totalEntered: 0 };
 
-  if (path === "/health") {
-    res.writeHead(200, { "content-type": "text/plain" });
-    res.end("ok");
-    return;
-  }
-  if (path === "/p1-spa") return sendHtml(res, renderP1Spa());
-  if (path === "/p2-forms") return sendHtml(res, renderP2Forms());
-  if (path === "/p3-hover-visibility") return sendHtml(res, renderP3HoverVisibility());
-  if (path === "/p4-iframes") return sendHtml(res, renderP4Iframes());
-  if (path === "/p4-child-same") {
-    return sendHtml(
-      res,
-      pageShell(
-        "Same-Origin Child",
-        `<button id="same-child-btn" data-testid="same-child-btn" style="margin-top:40px; margin-left:40px;" onclick="document.getElementById('same-child-out').textContent='same-clicked'">Click Scaled Child</button>
+/**
+ * @param {string | undefined} raw
+ * @returns {string}
+ */
+function escapeHtmlHeader(raw) {
+  return (raw || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+}
+
+function renderP4ChildSame() {
+  return pageShell(
+    "Same-Origin Child",
+    `<button id="same-child-btn" data-testid="same-child-btn" style="margin-top:40px; margin-left:40px;" onclick="document.getElementById('same-child-out').textContent='same-clicked'">Click Scaled Child</button>
          <div id="same-child-out" data-testid="same-child-out">idle</div>`,
-      ),
-    );
-  }
-  if (path === "/p4-nested-outer") {
-    return sendHtml(
-      res,
-      pageShell(
-        "Nested Outer",
-        `<iframe id="nested-inner" data-testid="nested-inner" src="/p4-nested-inner" style="width:260px; height:160px; transform:scale(0.8); transform-origin:0 0; border:2px solid #059669;"></iframe>`,
-      ),
-    );
-  }
-  if (path === "/p4-nested-inner") {
-    return sendHtml(
-      res,
-      pageShell(
-        "Nested Inner",
-        `<button id="nested-btn" data-testid="nested-btn" onclick="document.getElementById('nested-out').textContent='nested-clicked'">Nested Scaled Button</button>
-         <div id="nested-out" data-testid="nested-out">idle</div>`,
-      ),
-    );
-  }
-  if (path === "/p4-sandbox-no-scripts") {
-    return sendHtml(
-      res,
-      pageShell(
-        "Sandbox Same Origin No Scripts",
-        `<div data-testid="sb-same-origin-text">Same-Origin Sandboxed Content</div>`,
-      ),
-    );
-  }
-  if (path === "/p5-multitab-network") return sendHtml(res, renderP5MultitabNetwork());
-  if (path === "/p5-popup") {
-    return sendHtml(
-      res,
-      pageShell(
-        "Secondary Tab",
-        `<h2 data-testid="popup-heading">Secondary Tab Loaded</h2><button id="popup-action" data-testid="popup-action" onclick="document.getElementById('popup-out').textContent='popup-ok'">Confirm Popup</button><div id="popup-out" data-testid="popup-out">idle</div>`,
-      ),
-    );
-  }
-  if (path === "/p6-login") return sendHtml(res, renderP6AuthLogin());
-  if (path === "/p6-dashboard") return sendHtml(res, renderP6Dashboard(req.headers.cookie));
-  if (path === "/p7-large-dom") return sendHtml(res, renderP7LargeDom());
-  if (path === "/p8-a11y-clean") return sendHtml(res, renderP8A11yClean());
-  if (path === "/p8-a11y-broken") return sendHtml(res, renderP8A11yBroken());
-  if (path === "/p8-visual")
-    return sendHtml(res, renderP8Visual(u.searchParams.get("variant") || "base"));
-  if (path === "/p9-mobile") return sendHtml(res, renderP9Mobile());
-  if (path === "/p9-mobile-sub") {
-    return sendHtml(
-      res,
-      pageShell(
-        "Mobile Subpage",
-        `<main><h1 data-testid="subpage-title">Mobile Subpage</h1></main>`,
-      ),
-    );
-  }
-  if (path === "/p10-resilience") return sendHtml(res, renderP10Resilience());
+  );
+}
 
-  // API endpoints
-  if (path === "/api/items") {
-    return sendJson(res, { source: "server", items: ["alpha", "beta", "gamma"] });
-  }
-  if (path === "/api/echo") {
-    let body = "";
-    req.on("data", (chunk) => (body += chunk));
-    req.on("end", () => {
-      sendJson(res, {
-        source: "server",
-        method: req.method,
-        xClient: req.headers["x-client"] || null,
-        xExtra: req.headers["x-extra"] || null,
-        body,
-      });
-    });
-    return;
-  }
-  if (path === "/api/blocked-resource") {
-    return sendJson(res, { secret: "should-be-blocked" });
-  }
-  if (path === "/api/auth/login" && req.method === "POST") {
-    res.writeHead(200, {
-      "content-type": "application/json",
-      "set-cookie": "stress_session=valid; Path=/; SameSite=Lax",
-    });
-    res.end(JSON.stringify({ ok: true }));
-    return;
-  }
-  if (path === "/api/events") {
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache",
-      connection: "keep-alive",
-    });
-    let tick = 1;
-    const iv = setInterval(() => {
-      res.write(`event: tick\ndata: ${tick}\n\n`);
-      if (tick >= 4) {
-        clearInterval(iv);
-        res.end();
-      }
-      tick += 1;
-    }, 35);
-    req.on("close", () => clearInterval(iv));
-    return;
-  }
-  if (path === "/api/download") {
-    res.writeHead(200, {
-      "content-type": "text/plain; charset=utf-8",
-      "content-disposition": 'attachment; filename="stress-report.txt"',
-    });
-    res.end("Spana Stress Download Payload v1\n");
-    return;
-  }
-  if (path === "/api/slow") {
-    const ms = Math.min(Number(u.searchParams.get("ms") || 5000), 15000);
-    const t = setTimeout(() => sendHtml(res, pageShell("Slow", "<p>done</p>")), ms);
-    req.on("close", () => clearTimeout(t));
-    return;
-  }
-  if (path === "/api/concurrency/reset") {
-    concurrencyState.active = 0;
-    concurrencyState.peak = 0;
-    concurrencyState.totalEntered = 0;
-    return sendJson(res, concurrencyState);
-  }
-  if (path === "/api/concurrency/enter") {
-    concurrencyState.active += 1;
-    concurrencyState.totalEntered += 1;
-    if (concurrencyState.active > concurrencyState.peak) {
-      concurrencyState.peak = concurrencyState.active;
-    }
-    return sendJson(res, concurrencyState);
-  }
-  if (path === "/api/concurrency/leave") {
-    concurrencyState.active = Math.max(0, concurrencyState.active - 1);
-    return sendJson(res, concurrencyState);
-  }
-  if (path === "/api/concurrency/stats") {
-    return sendJson(res, concurrencyState);
-  }
-  if (path === "/wave2") {
-    const srvUa = (req.headers["user-agent"] || "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;");
-    return sendHtml(
-      res,
-      pageShell(
-        "Wave 2 Regressions",
-        `<style>
+function renderP4NestedOuter() {
+  return pageShell(
+    "Nested Outer",
+    `<iframe id="nested-inner" data-testid="nested-inner" src="/p4-nested-inner" style="width:260px; height:160px; transform:scale(0.8); transform-origin:0 0; border:2px solid #059669;"></iframe>`,
+  );
+}
+
+function renderP4NestedInner() {
+  return pageShell(
+    "Nested Inner",
+    `<button id="nested-btn" data-testid="nested-btn" onclick="document.getElementById('nested-out').textContent='nested-clicked'">Nested Scaled Button</button>
+         <div id="nested-out" data-testid="nested-out">idle</div>`,
+  );
+}
+
+function renderP4SandboxNoScripts() {
+  return pageShell(
+    "Sandbox Same Origin No Scripts",
+    `<div data-testid="sb-same-origin-text">Same-Origin Sandboxed Content</div>`,
+  );
+}
+
+function renderP5Popup() {
+  return pageShell(
+    "Secondary Tab",
+    `<h2 data-testid="popup-heading">Secondary Tab Loaded</h2><button id="popup-action" data-testid="popup-action" onclick="document.getElementById('popup-out').textContent='popup-ok'">Confirm Popup</button><div id="popup-out" data-testid="popup-out">idle</div>`,
+  );
+}
+
+function renderP9MobileSub() {
+  return pageShell(
+    "Mobile Subpage",
+    `<main><h1 data-testid="subpage-title">Mobile Subpage</h1></main>`,
+  );
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ */
+function renderWave2(req) {
+  const srvUa = escapeHtmlHeader(req.headers["user-agent"]);
+  return pageShell(
+    "Wave 2 Regressions",
+    `<style>
           .w2-spacer { height: 2200px; background: #f8fafc; }
           .w2-hidden { display: none; }
         </style>
@@ -967,8 +873,8 @@ const primaryServer = http.createServer((req, res) => {
         <fieldset disabled><button id="w2-fs-btn" data-testid="w2-fs-btn">FS Disabled</button></fieldset>
         <label>Upload <input id="w2-hidden-file" data-testid="w2-hidden-file" type="file" disabled class="w2-hidden" /></label>
         <canvas id="w2-canvas" width="32" height="32"></canvas>
-        <div id="w2-nbsp" data-testid="w2-nbsp">4\u00a0200\u00a0000\u00a0kr</div>
-        <div id="w2-nnbsp" data-testid="w2-nnbsp">9\u202f500\u202fkr</div>
+        <div id="w2-nbsp" data-testid="w2-nbsp">4 200 000 kr</div>
+        <div id="w2-nnbsp" data-testid="w2-nnbsp">9 500 kr</div>
         <iframe id="w2-sb-noscript" data-testid="w2-sb-noscript" sandbox="allow-same-origin" width="300" height="120"
           srcdoc="<!doctype html><html><body><h3 data-testid='w2-sb-h'>Sandboxed No-Scripts</h3><input id='w2-sb-input' data-testid='w2-sb-input' value='' /><div id='w2-sb-badge' data-testid='w2-sb-badge'>visible</div></body></html>"></iframe>
         <div>
@@ -986,70 +892,29 @@ const primaryServer = http.createServer((req, res) => {
             document.getElementById('w2-async-dis').disabled = true;
           }, 80);
         </script>`,
-      ),
-    );
-  }
+  );
+}
 
-  if (path === "/wave3-headers") {
-    const srvUa = (req.headers["user-agent"] || "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;");
-    const srvAl = (req.headers["accept-language"] || "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;");
-    return sendHtml(
-      res,
-      pageShell(
-        "Wave 3 Headers",
-        `<main>
+/**
+ * @param {http.IncomingMessage} req
+ */
+function renderWave3Headers(req) {
+  const srvUa = escapeHtmlHeader(req.headers["user-agent"]);
+  const srvAl = escapeHtmlHeader(req.headers["accept-language"]);
+  return pageShell(
+    "Wave 3 Headers",
+    `<main>
           <h1>Wave 3 Headers</h1>
           <div id="w3-ua" data-testid="w3-ua">${srvUa}</div>
           <div id="w3-al" data-testid="w3-al">${srvAl}</div>
         </main>`,
-      ),
-    );
-  }
+  );
+}
 
-  if (path === "/wave3-basic-auth") {
-    const expected = `Basic ${Buffer.from("stress:wave3").toString("base64")}`;
-    if (req.headers.authorization !== expected) {
-      return sendHtml(
-        res,
-        pageShell(
-          "Auth Required",
-          `<main><h1 data-testid="w3-auth-denied">Unauthorized</h1></main>`,
-        ),
-        401,
-        { "www-authenticate": 'Basic realm="StressWave3"' },
-      );
-    }
-    return sendHtml(
-      res,
-      pageShell("Auth Granted", `<main><h1 data-testid="w3-auth-ok">Wave 3 Authed</h1></main>`),
-      200,
-    );
-  }
-
-  if (path === "/wave3-status-404") {
-    return sendHtml(
-      res,
-      pageShell("Wave 3 404", `<main><h1 data-testid="w3-404">Not Found 404</h1></main>`),
-      404,
-    );
-  }
-
-  if (path === "/wave3-redirect") {
-    res.writeHead(302, { location: "/wave3" });
-    res.end();
-    return;
-  }
-
-  if (path === "/wave3") {
-    return sendHtml(
-      res,
-      pageShell(
-        "Wave 3 Polish & Bolagy Regressions",
-        `<style>
+function renderWave3() {
+  return pageShell(
+    "Wave 3 Polish & Bolagy Regressions",
+    `<style>
           .w3-opacity-parent { opacity: 0; padding: 6px; }
           .w3-opacity-parent:hover, .w3-opacity-parent:focus-within { opacity: 1; }
           .w3-clip-shell { position: relative; width: 140px; height: 48px; overflow: hidden; border: 1px solid #9ca3af; }
@@ -1106,62 +971,254 @@ const primaryServer = http.createServer((req, res) => {
             onclick="(async()=>{const r=await fetch('https://w3-cors.spana.test/api/ping',{method:'POST',headers:{'Content-Type':'application/json','X-Stress':'1'},body:'{}'});const j=await r.json();document.getElementById('w3-cors-out').textContent='cors:'+j.pong;})()">Run CORS Fetch</button>
           <div id="w3-cors-out" data-testid="w3-cors-out">idle</div>
         </main>`,
-      ),
+  );
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function handleEcho(req, res) {
+  let body = "";
+  req.on("data", (chunk) => (body += chunk));
+  req.on("end", () => {
+    sendJson(res, {
+      source: "server",
+      method: req.method,
+      xClient: req.headers["x-client"] || null,
+      xExtra: req.headers["x-extra"] || null,
+      body,
+    });
+  });
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function handleSseEvents(req, res) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+  });
+  let tick = 1;
+  const iv = setInterval(() => {
+    res.write(`event: tick\ndata: ${tick}\n\n`);
+    if (tick >= 4) {
+      clearInterval(iv);
+      res.end();
+    }
+    tick += 1;
+  }, 35);
+  req.on("close", () => clearInterval(iv));
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} u
+ */
+function handleSlow(req, res, u) {
+  const ms = Math.min(Number(u.searchParams.get("ms") || 5000), 15000);
+  const t = setTimeout(() => sendHtml(res, pageShell("Slow", "<p>done</p>")), ms);
+  req.on("close", () => clearTimeout(t));
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function handleWave3BasicAuth(req, res) {
+  const expected = `Basic ${Buffer.from("stress:wave3").toString("base64")}`;
+  if (req.headers.authorization !== expected) {
+    sendHtml(
+      res,
+      pageShell("Auth Required", `<main><h1 data-testid="w3-auth-denied">Unauthorized</h1></main>`),
+      401,
+      { "www-authenticate": 'Basic realm="StressWave3"' },
     );
+    return;
+  }
+  sendHtml(
+    res,
+    pageShell("Auth Granted", `<main><h1 data-testid="w3-auth-ok">Wave 3 Authed</h1></main>`),
+    200,
+  );
+}
+
+/**
+ * @typedef {(req: http.IncomingMessage, res: http.ServerResponse, u: URL) => void} RouteHandler
+ */
+
+/** @type {Map<string, RouteHandler>} */
+const PRIMARY_ROUTES = new Map([
+  [
+    "/health",
+    (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ok");
+    },
+  ],
+  ["/p1-spa", (_req, res) => sendHtml(res, renderP1Spa())],
+  ["/p2-forms", (_req, res) => sendHtml(res, renderP2Forms())],
+  ["/p3-hover-visibility", (_req, res) => sendHtml(res, renderP3HoverVisibility())],
+  ["/p4-iframes", (_req, res) => sendHtml(res, renderP4Iframes())],
+  ["/p4-child-same", (_req, res) => sendHtml(res, renderP4ChildSame())],
+  ["/p4-nested-outer", (_req, res) => sendHtml(res, renderP4NestedOuter())],
+  ["/p4-nested-inner", (_req, res) => sendHtml(res, renderP4NestedInner())],
+  ["/p4-sandbox-no-scripts", (_req, res) => sendHtml(res, renderP4SandboxNoScripts())],
+  ["/p5-multitab-network", (_req, res) => sendHtml(res, renderP5MultitabNetwork())],
+  ["/p5-popup", (_req, res) => sendHtml(res, renderP5Popup())],
+  ["/p6-login", (_req, res) => sendHtml(res, renderP6AuthLogin())],
+  ["/p6-dashboard", (req, res) => sendHtml(res, renderP6Dashboard(req.headers.cookie))],
+  ["/p7-large-dom", (_req, res) => sendHtml(res, renderP7LargeDom())],
+  ["/p8-a11y-clean", (_req, res) => sendHtml(res, renderP8A11yClean())],
+  ["/p8-a11y-broken", (_req, res) => sendHtml(res, renderP8A11yBroken())],
+  [
+    "/p8-visual",
+    (_req, res, u) => sendHtml(res, renderP8Visual(u.searchParams.get("variant") || "base")),
+  ],
+  ["/p9-mobile", (_req, res) => sendHtml(res, renderP9Mobile())],
+  ["/p9-mobile-sub", (_req, res) => sendHtml(res, renderP9MobileSub())],
+  ["/p10-resilience", (_req, res) => sendHtml(res, renderP10Resilience())],
+  [
+    "/api/items",
+    (_req, res) => sendJson(res, { source: "server", items: ["alpha", "beta", "gamma"] }),
+  ],
+  ["/api/echo", (req, res) => handleEcho(req, res)],
+  ["/api/blocked-resource", (_req, res) => sendJson(res, { secret: "should-be-blocked" })],
+  ["/api/events", (req, res) => handleSseEvents(req, res)],
+  [
+    "/api/download",
+    (_req, res) => {
+      res.writeHead(200, {
+        "content-type": "text/plain; charset=utf-8",
+        "content-disposition": 'attachment; filename="stress-report.txt"',
+      });
+      res.end("Spana Stress Download Payload v1\n");
+    },
+  ],
+  ["/api/slow", (req, res, u) => handleSlow(req, res, u)],
+  [
+    "/api/concurrency/reset",
+    (_req, res) => {
+      concurrencyState.active = 0;
+      concurrencyState.peak = 0;
+      concurrencyState.totalEntered = 0;
+      sendJson(res, concurrencyState);
+    },
+  ],
+  [
+    "/api/concurrency/enter",
+    (_req, res) => {
+      concurrencyState.active += 1;
+      concurrencyState.totalEntered += 1;
+      if (concurrencyState.active > concurrencyState.peak) {
+        concurrencyState.peak = concurrencyState.active;
+      }
+      sendJson(res, concurrencyState);
+    },
+  ],
+  [
+    "/api/concurrency/leave",
+    (_req, res) => {
+      concurrencyState.active = Math.max(0, concurrencyState.active - 1);
+      sendJson(res, concurrencyState);
+    },
+  ],
+  ["/api/concurrency/stats", (_req, res) => sendJson(res, concurrencyState)],
+  ["/wave2", (req, res) => sendHtml(res, renderWave2(req))],
+  ["/wave3-headers", (req, res) => sendHtml(res, renderWave3Headers(req))],
+  ["/wave3-basic-auth", (req, res) => handleWave3BasicAuth(req, res)],
+  [
+    "/wave3-status-404",
+    (_req, res) =>
+      sendHtml(
+        res,
+        pageShell("Wave 3 404", `<main><h1 data-testid="w3-404">Not Found 404</h1></main>`),
+        404,
+      ),
+  ],
+  [
+    "/wave3-redirect",
+    (_req, res) => {
+      res.writeHead(302, { location: "/wave3" });
+      res.end();
+    },
+  ],
+  ["/wave3", (_req, res) => sendHtml(res, renderWave3())],
+]);
+
+const primaryServer = http.createServer((req, res) => {
+  const u = new URL(req.url || "/", PRIMARY_ORIGIN);
+  const path = u.pathname;
+
+  if (path === "/api/auth/login" && req.method === "POST") {
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "set-cookie": "stress_session=valid; Path=/; SameSite=Lax",
+    });
+    res.end(JSON.stringify({ ok: true }));
+    return;
   }
 
-  return sendHtml(
+  const handler = PRIMARY_ROUTES.get(path);
+  if (handler) {
+    handler(req, res, u);
+    return;
+  }
+
+  sendHtml(
     res,
     pageShell("Spana Stress App", `<h1 data-testid="home-title">Stress Test Server Ready</h1>`),
   );
 });
 
-const concurrencyState = { active: 0, peak: 0, totalEntered: 0 };
-
-const crossOriginServer = http.createServer((req, res) => {
-  const u = new URL(req.url || "/", CROSS_ORIGIN);
-  const path = u.pathname;
-  if (path === "/oopif-child") {
-    return sendHtml(
-      res,
+/** @type {Map<string, () => string>} */
+const CROSS_ORIGIN_ROUTES = new Map([
+  [
+    "/oopif-child",
+    () =>
       pageShell(
         "OOPIF Static",
         `<button id="oopif-btn" data-testid="oopif-btn" onclick="document.getElementById('oopif-out').textContent='oopif-clicked'">OOPIF Button</button>
          <div id="oopif-out" data-testid="oopif-out">idle</div>`,
       ),
-    );
-  }
-  if (path === "/oopif-dynamic") {
-    return sendHtml(
-      res,
+  ],
+  [
+    "/oopif-dynamic",
+    () =>
       pageShell(
         "OOPIF Dynamic",
         `<button id="oopif-dyn-btn" data-testid="oopif-dyn-btn" onclick="document.getElementById('oopif-dyn-out').textContent='oopif-dyn-clicked'">Dynamic OOPIF Ready</button>
          <div id="oopif-dyn-out" data-testid="oopif-dyn-out">idle</div>`,
       ),
-    );
-  }
-  if (path === "/oopif-scaled") {
-    return sendHtml(
-      res,
+  ],
+  [
+    "/oopif-scaled",
+    () =>
       pageShell(
         "OOPIF Scaled",
         `<button id="oopif-scaled-btn" data-testid="oopif-scaled-btn" style="margin-top:30px; margin-left:30px;" onclick="document.getElementById('oopif-scaled-out').textContent='oopif-scaled-clicked'">Scaled OOPIF Button</button>
          <div id="oopif-scaled-out" data-testid="oopif-scaled-out">idle</div>`,
       ),
-    );
-  }
-  if (path === "/oopif-late") {
-    return sendHtml(
-      res,
+  ],
+  [
+    "/oopif-late",
+    () =>
       pageShell(
         "OOPIF Late",
         `<button id="oopif-late-btn" data-testid="oopif-late-btn" onclick="document.getElementById('oopif-late-out').textContent='oopif-late-clicked'">Late OOPIF Ready</button>
          <div id="oopif-late-out" data-testid="oopif-late-out">idle</div>`,
       ),
-    );
-  }
-  return sendHtml(res, pageShell("OOPIF Root", "<p>Cross-Origin OK</p>"));
+  ],
+]);
+
+const crossOriginServer = http.createServer((req, res) => {
+  const u = new URL(req.url || "/", CROSS_ORIGIN);
+  const render = CROSS_ORIGIN_ROUTES.get(u.pathname);
+  sendHtml(res, render ? render() : pageShell("OOPIF Root", "<p>Cross-Origin OK</p>"));
 });
 
 primaryServer.listen(PRIMARY_PORT, "127.0.0.1", () => {

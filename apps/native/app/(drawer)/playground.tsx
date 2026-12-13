@@ -5,16 +5,50 @@ import { Container } from "@/components/container";
 import { NAV_THEME } from "@/lib/constants";
 import { useColorScheme } from "@/lib/use-color-scheme";
 
-export default function Playground() {
-  const { colorScheme } = useColorScheme();
-  const theme = colorScheme === "dark" ? NAV_THEME.dark : NAV_THEME.light;
+type PlaygroundTheme = (typeof NAV_THEME)["light"];
 
+interface ThemeProp {
+  theme: PlaygroundTheme;
+}
+
+function TextInputCard({ theme }: ThemeProp) {
   const [inputValue, setInputValue] = useState("");
+  return (
+    <View
+      testID="playground-input-card"
+      style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
+    >
+      <Text style={[styles.cardTitle, { color: theme.text }]}>Text Input</Text>
+      <TextInput
+        testID="playground-input"
+        accessibilityLabel="Playground text input"
+        style={[
+          styles.textInput,
+          { color: theme.text, borderColor: theme.border, backgroundColor: theme.background },
+        ]}
+        placeholder="Type something..."
+        placeholderTextColor={theme.border}
+        value={inputValue}
+        onChangeText={setInputValue}
+      />
+      <Text testID="playground-input-mirror" style={[styles.mirrorText, { color: theme.text }]}>
+        {inputValue || "(empty)"}
+      </Text>
+      <Pressable
+        testID="playground-dismiss-keyboard"
+        accessibilityLabel="Dismiss keyboard"
+        accessibilityRole="button"
+        onPress={() => Keyboard.dismiss()}
+        style={[styles.button, { backgroundColor: theme.primary }]}
+      >
+        <Text style={styles.buttonText}>Dismiss Keyboard</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function DoubleTapCard({ theme }: ThemeProp) {
   const [doubleTapStatus, setDoubleTapStatus] = useState("Ready");
-  const [longPressActive, setLongPressActive] = useState(false);
-  const [nestedTapCount, setNestedTapCount] = useState(0);
-  const [sectionExpanded, setSectionExpanded] = useState(false);
-  const [relativeActionCount, setRelativeActionCount] = useState(0);
   const lastTapAtRef = useRef(0);
 
   const handleDoubleTap = useCallback(() => {
@@ -29,9 +63,142 @@ export default function Playground() {
     lastTapAtRef.current = now;
   }, []);
 
+  return (
+    <Pressable
+      testID="playground-double-tap"
+      accessibilityLabel="Double tap target"
+      accessibilityRole="button"
+      onPress={handleDoubleTap}
+      style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
+    >
+      <Text style={[styles.cardTitle, { color: theme.text }]}>Double Tap Target</Text>
+      <Text
+        testID="playground-double-tap-status"
+        style={[styles.countText, { color: theme.primary }]}
+      >
+        {doubleTapStatus}
+      </Text>
+    </Pressable>
+  );
+}
+
+function LongPressCard({ theme }: ThemeProp) {
+  const [longPressActive, setLongPressActive] = useState(false);
+
   const handleLongPress = useCallback(() => {
     setLongPressActive((prev) => !prev);
   }, []);
+
+  const foregroundColor = longPressActive ? "#ffffff" : theme.text;
+  const backgroundColor = longPressActive ? theme.primary : theme.card;
+
+  return (
+    <Pressable
+      testID="playground-long-press"
+      accessibilityLabel="Long press target"
+      accessibilityRole="button"
+      onLongPress={handleLongPress}
+      delayLongPress={800}
+      style={[styles.card, { backgroundColor, borderColor: theme.border }]}
+    >
+      <Text style={[styles.cardTitle, { color: foregroundColor }]}>Long Press Target</Text>
+      <Text testID="playground-long-press-status" style={{ color: foregroundColor }}>
+        {longPressActive ? "Activated" : "Inactive"}
+      </Text>
+    </Pressable>
+  );
+}
+
+function NestedClickCard({ theme }: ThemeProp) {
+  const [nestedTapCount, setNestedTapCount] = useState(0);
+  return (
+    <Pressable
+      testID="playground-nested-card"
+      accessibilityLabel="Nested clickable card"
+      accessibilityRole="button"
+      onPress={() => setNestedTapCount((count) => count + 1)}
+      style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
+    >
+      <Text style={[styles.cardTitle, { color: theme.text }]}>Nested Click Target</Text>
+      <View
+        testID="playground-nested-content"
+        style={[styles.nestedContent, { backgroundColor: theme.background }]}
+      >
+        <Text testID="playground-nested-label" style={{ color: theme.text }}>
+          Tap this label to hit the parent card
+        </Text>
+      </View>
+      <Text testID="playground-nested-status" style={[styles.mirrorText, { color: theme.primary }]}>
+        {nestedTapCount === 0 ? "Idle" : `Activated ${nestedTapCount}x`}
+      </Text>
+    </Pressable>
+  );
+}
+
+function ExpandableDetailsCard({ theme }: ThemeProp) {
+  const [sectionExpanded, setSectionExpanded] = useState(false);
+  return (
+    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+      <Pressable
+        testID="playground-toggle"
+        accessibilityLabel="Toggle details section"
+        accessibilityRole="button"
+        onPress={() => setSectionExpanded((prev) => !prev)}
+      >
+        <Text style={[styles.cardTitle, { color: theme.text }]}>
+          {sectionExpanded ? "Hide Details" : "Show Details"}
+        </Text>
+      </Pressable>
+      {sectionExpanded ? (
+        <View testID="playground-details">
+          <Text testID="playground-details-text" style={{ color: theme.text }}>
+            These are the hidden details that only appear when the section is expanded.
+          </Text>
+        </View>
+      ) : (
+        <Text testID="playground-details-hidden" style={{ color: theme.text, fontSize: 12 }}>
+          Tap above to reveal content
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function RelativeSelectorsCard({ theme }: ThemeProp) {
+  const [relativeActionCount, setRelativeActionCount] = useState(0);
+  return (
+    <View
+      testID="playground-relative-card"
+      style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
+    >
+      <Text style={[styles.cardTitle, { color: theme.text }]}>Relative Selectors</Text>
+      <View style={styles.actionRow}>
+        <Text testID="playground-relative-label" style={[styles.rowLabel, { color: theme.text }]}>
+          Row Action
+        </Text>
+        <Pressable
+          testID="playground-relative-button"
+          accessibilityLabel="Trigger row action"
+          accessibilityRole="button"
+          onPress={() => setRelativeActionCount((count) => count + 1)}
+          style={[styles.inlineButton, { backgroundColor: theme.primary }]}
+        >
+          <Text style={styles.buttonText}>Trigger</Text>
+        </Pressable>
+      </View>
+      <Text
+        testID="playground-relative-status"
+        style={[styles.mirrorText, { color: theme.primary }]}
+      >
+        {relativeActionCount === 0 ? "Idle" : `Triggered ${relativeActionCount}x`}
+      </Text>
+    </View>
+  );
+}
+
+export default function Playground() {
+  const { colorScheme } = useColorScheme();
+  const theme = colorScheme === "dark" ? NAV_THEME.dark : NAV_THEME.light;
 
   return (
     <Container>
@@ -40,166 +207,12 @@ export default function Playground() {
           <Text testID="playground-title" style={[styles.title, { color: theme.text }]}>
             Interaction Playground
           </Text>
-
-          {/* Text input section */}
-          <View
-            testID="playground-input-card"
-            style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <Text style={[styles.cardTitle, { color: theme.text }]}>Text Input</Text>
-            <TextInput
-              testID="playground-input"
-              accessibilityLabel="Playground text input"
-              style={[
-                styles.textInput,
-                { color: theme.text, borderColor: theme.border, backgroundColor: theme.background },
-              ]}
-              placeholder="Type something..."
-              placeholderTextColor={theme.border}
-              value={inputValue}
-              onChangeText={setInputValue}
-            />
-            <Text
-              testID="playground-input-mirror"
-              style={[styles.mirrorText, { color: theme.text }]}
-            >
-              {inputValue || "(empty)"}
-            </Text>
-            <Pressable
-              testID="playground-dismiss-keyboard"
-              accessibilityLabel="Dismiss keyboard"
-              accessibilityRole="button"
-              onPress={() => Keyboard.dismiss()}
-              style={[styles.button, { backgroundColor: theme.primary }]}
-            >
-              <Text style={styles.buttonText}>Dismiss Keyboard</Text>
-            </Pressable>
-          </View>
-
-          {/* Double tap target */}
-          <Pressable
-            testID="playground-double-tap"
-            accessibilityLabel="Double tap target"
-            accessibilityRole="button"
-            onPress={handleDoubleTap}
-            style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <Text style={[styles.cardTitle, { color: theme.text }]}>Double Tap Target</Text>
-            <Text
-              testID="playground-double-tap-status"
-              style={[styles.countText, { color: theme.primary }]}
-            >
-              {doubleTapStatus}
-            </Text>
-          </Pressable>
-
-          {/* Long press target */}
-          <Pressable
-            testID="playground-long-press"
-            accessibilityLabel="Long press target"
-            accessibilityRole="button"
-            onLongPress={handleLongPress}
-            delayLongPress={800}
-            style={[
-              styles.card,
-              {
-                backgroundColor: longPressActive ? theme.primary : theme.card,
-                borderColor: theme.border,
-              },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: longPressActive ? "#ffffff" : theme.text }]}>
-              Long Press Target
-            </Text>
-            <Text
-              testID="playground-long-press-status"
-              style={{ color: longPressActive ? "#ffffff" : theme.text }}
-            >
-              {longPressActive ? "Activated" : "Inactive"}
-            </Text>
-          </Pressable>
-
-          {/* Nested clickable container */}
-          <Pressable
-            testID="playground-nested-card"
-            accessibilityLabel="Nested clickable card"
-            accessibilityRole="button"
-            onPress={() => setNestedTapCount((count) => count + 1)}
-            style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <Text style={[styles.cardTitle, { color: theme.text }]}>Nested Click Target</Text>
-            <View
-              testID="playground-nested-content"
-              style={[styles.nestedContent, { backgroundColor: theme.background }]}
-            >
-              <Text testID="playground-nested-label" style={{ color: theme.text }}>
-                Tap this label to hit the parent card
-              </Text>
-            </View>
-            <Text
-              testID="playground-nested-status"
-              style={[styles.mirrorText, { color: theme.primary }]}
-            >
-              {nestedTapCount === 0 ? "Idle" : `Activated ${nestedTapCount}x`}
-            </Text>
-          </Pressable>
-
-          {/* Expandable section */}
-          <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Pressable
-              testID="playground-toggle"
-              accessibilityLabel="Toggle details section"
-              accessibilityRole="button"
-              onPress={() => setSectionExpanded((prev) => !prev)}
-            >
-              <Text style={[styles.cardTitle, { color: theme.text }]}>
-                {sectionExpanded ? "Hide Details" : "Show Details"}
-              </Text>
-            </Pressable>
-            {sectionExpanded && (
-              <View testID="playground-details">
-                <Text testID="playground-details-text" style={{ color: theme.text }}>
-                  These are the hidden details that only appear when the section is expanded.
-                </Text>
-              </View>
-            )}
-            {!sectionExpanded && (
-              <Text testID="playground-details-hidden" style={{ color: theme.text, fontSize: 12 }}>
-                Tap above to reveal content
-              </Text>
-            )}
-          </View>
-
-          {/* Horizontal row for relative-selector examples */}
-          <View
-            testID="playground-relative-card"
-            style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <Text style={[styles.cardTitle, { color: theme.text }]}>Relative Selectors</Text>
-            <View style={styles.actionRow}>
-              <Text
-                testID="playground-relative-label"
-                style={[styles.rowLabel, { color: theme.text }]}
-              >
-                Row Action
-              </Text>
-              <Pressable
-                testID="playground-relative-button"
-                accessibilityLabel="Trigger row action"
-                accessibilityRole="button"
-                onPress={() => setRelativeActionCount((count) => count + 1)}
-                style={[styles.inlineButton, { backgroundColor: theme.primary }]}
-              >
-                <Text style={styles.buttonText}>Trigger</Text>
-              </Pressable>
-            </View>
-            <Text
-              testID="playground-relative-status"
-              style={[styles.mirrorText, { color: theme.primary }]}
-            >
-              {relativeActionCount === 0 ? "Idle" : `Triggered ${relativeActionCount}x`}
-            </Text>
-          </View>
+          <TextInputCard theme={theme} />
+          <DoubleTapCard theme={theme} />
+          <LongPressCard theme={theme} />
+          <NestedClickCard theme={theme} />
+          <ExpandableDetailsCard theme={theme} />
+          <RelativeSelectorsCard theme={theme} />
 
           {/* Spacer content for scroll testing */}
           <View style={styles.spacer}>

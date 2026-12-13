@@ -120,32 +120,53 @@ function isKurogoIndexModule(mod) {
 }
 
 /**
+ * @param {object} obj
+ * @param {string} key
+ * @returns {string}
+ */
+function readStringField(obj, key) {
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  if (!desc || typeof desc.value !== "string") {
+    throw new Error("Invalid kurogo worker input payload");
+  }
+  return desc.value;
+}
+
+/**
+ * @param {object} obj
+ * @param {string} key
+ * @returns {number}
+ */
+function readNumberField(obj, key) {
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  if (!desc || typeof desc.value !== "number") {
+    throw new Error("Invalid kurogo worker input payload");
+  }
+  return desc.value;
+}
+
+/**
+ * @param {unknown} parsed
+ * @returns {KurogoWorkerInput}
+ */
+function validate(parsed) {
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("Invalid kurogo worker input payload");
+  }
+  return {
+    url: readStringField(parsed, "url"),
+    html: readStringField(parsed, "html"),
+    iterations: readNumberField(parsed, "iterations"),
+    scenario: readStringField(parsed, "scenario"),
+  };
+}
+
+/**
  * @param {string} raw
  * @returns {KurogoWorkerInput}
  */
 function parseWorkerInput(raw) {
-  /** @type {unknown} */
-  const parsed = JSON.parse(raw);
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !("url" in parsed) ||
-    !("html" in parsed) ||
-    !("iterations" in parsed) ||
-    !("scenario" in parsed) ||
-    typeof parsed.url !== "string" ||
-    typeof parsed.html !== "string" ||
-    typeof parsed.iterations !== "number" ||
-    typeof parsed.scenario !== "string"
-  ) {
-    throw new Error("Invalid kurogo worker input payload");
-  }
-  return {
-    url: parsed.url,
-    html: parsed.html,
-    iterations: parsed.iterations,
-    scenario: parsed.scenario,
-  };
+  return validate(JSON.parse(raw));
 }
 
 const directory = process.env.KUROGO_DIR;

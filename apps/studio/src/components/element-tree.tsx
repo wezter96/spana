@@ -69,6 +69,46 @@ function getNodeTestId(path: number[], element: ElementData): string {
   return `studio-element-tree-node-${toStudioTestIdSegment(base)}`;
 }
 
+function getNodeRowClassName(isSelected: boolean, isSearchMatch: boolean): string {
+  const selectedClass = isSelected ? "bg-zinc-700 text-blue-400" : "text-zinc-300";
+  const matchClass = isSearchMatch ? "ring-1 ring-amber-500/50" : "";
+  return `flex items-center gap-1 py-0.5 px-1 rounded cursor-pointer text-xs font-mono hover:bg-zinc-800 ${selectedClass} ${matchClass}`;
+}
+
+function TreeNodeChevron({
+  hasChildren,
+  isExpanded,
+  onToggle,
+}: {
+  hasChildren: boolean;
+  isExpanded: boolean;
+  onToggle: (e: React.MouseEvent) => void;
+}) {
+  if (!hasChildren) {
+    return <span className="w-4" />;
+  }
+  return (
+    <button onClick={onToggle} className="p-0.5 hover:bg-zinc-700 rounded shrink-0">
+      {isExpanded ? (
+        <ChevronDown className="w-3 h-3 text-zinc-500" />
+      ) : (
+        <ChevronRight className="w-3 h-3 text-zinc-500" />
+      )}
+    </button>
+  );
+}
+
+interface TreeNodeProps {
+  element: ElementData;
+  path: number[];
+  depth: number;
+  selectedPath: number[] | undefined;
+  expandedPaths: Set<string>;
+  toggleExpand: (key: string) => void;
+  onSelect: (path: number[]) => void;
+  searchQuery: string;
+}
+
 function TreeNode({
   element,
   path,
@@ -78,21 +118,13 @@ function TreeNode({
   toggleExpand,
   onSelect,
   searchQuery,
-}: {
-  element: ElementData;
-  path: number[];
-  depth: number;
-  selectedPath: number[] | undefined;
-  expandedPaths: Set<string>;
-  toggleExpand: (key: string) => void;
-  onSelect: (path: number[]) => void;
-  searchQuery: string;
-}) {
+}: TreeNodeProps) {
   const key = pathToKey(path);
   const isExpanded = expandedPaths.has(key);
-  const hasChildren = !!element.children?.length;
-  const isSelected = selectedPath && pathToKey(selectedPath) === key;
-  const isSearchMatch = searchQuery && matchesSearch(element, searchQuery);
+  const children = element.children ?? [];
+  const hasChildren = children.length > 0;
+  const isSelected = Boolean(selectedPath && pathToKey(selectedPath) === key);
+  const isSearchMatch = Boolean(searchQuery && matchesSearch(element, searchQuery));
 
   const handleToggle = useCallback(
     (e: React.MouseEvent) => {
@@ -116,27 +148,18 @@ function TreeNode({
       <div
         onClick={handleSelect}
         {...studioTestId(getNodeTestId(path, element))}
-        className={`flex items-center gap-1 py-0.5 px-1 rounded cursor-pointer text-xs font-mono hover:bg-zinc-800 ${
-          isSelected ? "bg-zinc-700 text-blue-400" : "text-zinc-300"
-        } ${isSearchMatch ? "ring-1 ring-amber-500/50" : ""}`}
+        className={getNodeRowClassName(isSelected, isSearchMatch)}
         style={{ paddingLeft: depth * 16 + 4 }}
       >
-        {hasChildren ? (
-          <button onClick={handleToggle} className="p-0.5 hover:bg-zinc-700 rounded shrink-0">
-            {isExpanded ? (
-              <ChevronDown className="w-3 h-3 text-zinc-500" />
-            ) : (
-              <ChevronRight className="w-3 h-3 text-zinc-500" />
-            )}
-          </button>
-        ) : (
-          <span className="w-4" />
-        )}
+        <TreeNodeChevron
+          hasChildren={hasChildren}
+          isExpanded={isExpanded}
+          onToggle={handleToggle}
+        />
         <span className="truncate">{getNodeLabel(element)}</span>
       </div>
       {isExpanded &&
-        hasChildren &&
-        element.children?.map((child, i) => (
+        children.map((child, i) => (
           <TreeNode
             key={i}
             element={child}

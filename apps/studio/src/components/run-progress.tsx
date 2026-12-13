@@ -36,11 +36,24 @@ export interface FlowResult {
 }
 
 type Platform = "web" | "android" | "ios";
+type StatusFilter = "passed" | "failed" | "skipped";
+
+const STATUS_COLOR_BY_STATUS = {
+  passed: "text-emerald-400",
+  failed: "text-red-400",
+  skipped: "text-zinc-500",
+} satisfies Record<FlowResult["status"], string>;
 
 function isPlatform(value: string): value is Platform {
   return value === "web" || value === "android" || value === "ios";
 }
-type StatusFilter = "passed" | "failed" | "skipped";
+
+function toggleSetItem<T>(prev: Set<T>, item: T): Set<T> {
+  const next = new Set(prev);
+  if (next.has(item)) next.delete(item);
+  else next.add(item);
+  return next;
+}
 
 function ProgressBar({ platform, done, total }: { platform: string; done: number; total: number }) {
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -187,11 +200,7 @@ function ScreenshotList({
 }
 
 function ResultDetails({ result, resultKey }: { result: FlowResult; resultKey: string }) {
-  const statusColorByStatus: Record<string, string> = {
-    passed: "text-emerald-400",
-    failed: "text-red-400",
-  };
-  const statusColor = statusColorByStatus[result.status] ?? "text-zinc-500";
+  const statusColor = STATUS_COLOR_BY_STATUS[result.status];
 
   return (
     <div
@@ -304,6 +313,232 @@ function ResultDetails({ result, resultKey }: { result: FlowResult; resultKey: s
   );
 }
 
+interface RunProgressHeaderProps {
+  totalResults: number;
+  isRunning: boolean;
+  passed: number;
+  failed: number;
+  skipped: number;
+  onClearResults?: () => void;
+}
+
+function RunProgressHeader({
+  totalResults,
+  isRunning,
+  passed,
+  failed,
+  skipped,
+  onClearResults,
+}: RunProgressHeaderProps) {
+  return (
+    <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-800 shrink-0">
+      <h2
+        className="text-sm font-semibold text-zinc-300"
+        {...studioTestId("studio-runner-results-title")}
+      >
+        Results
+      </h2>
+      {(totalResults > 0 || isRunning) && (
+        <div
+          className="flex items-center gap-3 text-xs"
+          {...studioTestId("studio-runner-results-summary")}
+        >
+          {isRunning && (
+            <Loader2
+              className="w-3.5 h-3.5 text-blue-400 animate-spin"
+              {...studioTestId("studio-runner-results-running")}
+            />
+          )}
+          {passed > 0 && (
+            <span className="text-emerald-400" {...studioTestId("studio-runner-results-passed")}>
+              {passed} passed
+            </span>
+          )}
+          {failed > 0 && (
+            <span className="text-red-400" {...studioTestId("studio-runner-results-failed")}>
+              {failed} failed
+            </span>
+          )}
+          {skipped > 0 && (
+            <span className="text-zinc-500" {...studioTestId("studio-runner-results-skipped")}>
+              {skipped} skipped
+            </span>
+          )}
+          {totalResults > 0 && !isRunning && onClearResults && (
+            <button
+              onClick={onClearResults}
+              className="text-zinc-500 hover:text-zinc-300 transition-colors ml-1"
+              title="Clear all results"
+              {...studioTestId("studio-runner-clear-results")}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface RunProgressFiltersProps {
+  resultPlatforms: Platform[];
+  platformFilter: Set<Platform>;
+  statusFilter: Set<StatusFilter>;
+  passed: number;
+  failed: number;
+  skipped: number;
+  onTogglePlatform: (p: Platform) => void;
+  onToggleStatus: (s: StatusFilter) => void;
+  onClearFilters: () => void;
+}
+
+function RunProgressFilters({
+  resultPlatforms,
+  platformFilter,
+  statusFilter,
+  passed,
+  failed,
+  skipped,
+  onTogglePlatform,
+  onToggleStatus,
+  onClearFilters,
+}: RunProgressFiltersProps) {
+  return (
+    <div
+      className="flex items-center gap-2 px-4 py-1.5 border-b border-zinc-800"
+      {...studioTestId("studio-runner-filters")}
+    >
+      <Filter className="w-3 h-3 text-zinc-500" {...studioTestId("studio-runner-filters-icon")} />
+      {resultPlatforms.map((p) => (
+        <FilterToggle
+          key={p}
+          label={p}
+          active={platformFilter.has(p)}
+          onClick={() => onTogglePlatform(p)}
+          color="text-blue-400"
+        />
+      ))}
+      {resultPlatforms.length > 0 && <span className="text-zinc-800">|</span>}
+      {passed > 0 && (
+        <FilterToggle
+          label="passed"
+          active={statusFilter.has("passed")}
+          onClick={() => onToggleStatus("passed")}
+          color="text-emerald-400"
+        />
+      )}
+      {failed > 0 && (
+        <FilterToggle
+          label="failed"
+          active={statusFilter.has("failed")}
+          onClick={() => onToggleStatus("failed")}
+          color="text-red-400"
+        />
+      )}
+      {skipped > 0 && (
+        <FilterToggle
+          label="skipped"
+          active={statusFilter.has("skipped")}
+          onClick={() => onToggleStatus("skipped")}
+          color="text-zinc-400"
+        />
+      )}
+      {(platformFilter.size > 0 || statusFilter.size > 0) && (
+        <button
+          onClick={onClearFilters}
+          className="text-xs text-zinc-600 hover:text-zinc-400 ml-1"
+          {...studioTestId("studio-runner-filters-clear")}
+        >
+          clear
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface RunResultRowProps {
+  result: FlowResult;
+  originalIndex: number;
+  isExpanded: boolean;
+  isSelected: boolean;
+  isRunning: boolean;
+  onToggle: () => void;
+  onRemove?: (index: number) => void;
+}
+
+function RunResultRow({
+  result,
+  originalIndex,
+  isExpanded,
+  isSelected,
+  isRunning,
+  onToggle,
+  onRemove,
+}: RunResultRowProps) {
+  const resultTestId = `studio-runner-result-${toStudioTestIdSegment(
+    `${result.name}-${result.platform}-${originalIndex}`,
+  )}`;
+  return (
+    <div {...studioTestId(resultTestId)}>
+      <div
+        className={`group flex items-center gap-0.5 transition-colors ${
+          isSelected ? "bg-zinc-800" : "hover:bg-zinc-800/50"
+        }`}
+        {...studioTestId(`${resultTestId}-row`)}
+      >
+        <button
+          onClick={onToggle}
+          className="flex-1 flex items-center gap-2.5 px-2 py-2 text-left min-w-0"
+          {...studioTestId(`${resultTestId}-toggle`)}
+        >
+          {isExpanded ? (
+            <ChevronDown className="w-4 h-4 text-zinc-500 shrink-0" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+          )}
+          <StatusIcon status={result.status} />
+          <span
+            className="text-sm text-zinc-200 truncate flex-1"
+            {...studioTestId(`${resultTestId}-name`)}
+          >
+            {result.name}
+          </span>
+          <span className="text-xs text-zinc-500" {...studioTestId(`${resultTestId}-platform`)}>
+            {result.platform}
+          </span>
+          <span
+            className="text-xs text-zinc-500 tabular-nums"
+            {...studioTestId(`${resultTestId}-duration`)}
+          >
+            {formatDuration(result.durationMs)}
+          </span>
+        </button>
+        {onRemove && !isRunning && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemove(originalIndex);
+            }}
+            className="opacity-0 group-hover:opacity-100 p-2 mr-1 text-zinc-600 hover:text-zinc-300 transition-all shrink-0"
+            title="Remove result"
+            {...studioTestId(`${resultTestId}-remove`)}
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+      <div
+        className={`overflow-hidden transition-all duration-300 ease-in-out ${
+          isExpanded ? "max-h-[1000px] opacity-100" : "max-h-0 opacity-0"
+        }`}
+        {...studioTestId(`${resultTestId}-details-container`)}
+      >
+        <ResultDetails result={result} resultKey={resultTestId} />
+      </div>
+    </div>
+  );
+}
+
 export function RunProgress({
   results,
   isRunning,
@@ -317,35 +552,9 @@ export function RunProgress({
   const [platformFilter, setPlatformFilter] = useState<Set<Platform>>(new Set());
   const [statusFilter, setStatusFilter] = useState<Set<StatusFilter>>(new Set());
 
-  const togglePlatformFilter = (p: Platform) => {
-    setPlatformFilter((prev) => {
-      const next = new Set(prev);
-      if (next.has(p)) next.delete(p);
-      else next.add(p);
-      return next;
-    });
-  };
-
-  const toggleStatusFilter = (s: StatusFilter) => {
-    setStatusFilter((prev) => {
-      const next = new Set(prev);
-      if (next.has(s)) next.delete(s);
-      else next.add(s);
-      return next;
-    });
-  };
-
-  const toggleExpand = (key: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
-  };
+  const togglePlatformFilter = (p: Platform) => setPlatformFilter((prev) => toggleSetItem(prev, p));
+  const toggleStatusFilter = (s: StatusFilter) => setStatusFilter((prev) => toggleSetItem(prev, s));
+  const toggleExpand = (key: string) => setExpanded((prev) => toggleSetItem(prev, key));
 
   const passed = results.filter((r) => r.status === "passed").length;
   const failed = results.filter((r) => r.status === "failed").length;
@@ -355,63 +564,24 @@ export function RunProgress({
     if (platformFilter.size > 0 && (!isPlatform(r.platform) || !platformFilter.has(r.platform))) {
       return false;
     }
-    if (statusFilter.size > 0 && !statusFilter.has(r.status)) return false;
-    return true;
+    return statusFilter.size === 0 || statusFilter.has(r.status);
   });
 
   const resultPlatforms = [...new Set(results.map((r) => r.platform))].filter(isPlatform);
+  const showProgressBars = Boolean(progress && Object.keys(progress).length > 0 && isRunning);
 
   return (
     <div className="flex flex-col h-full" {...studioTestId("studio-runner-results")}>
-      <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-800 shrink-0">
-        <h2
-          className="text-sm font-semibold text-zinc-300"
-          {...studioTestId("studio-runner-results-title")}
-        >
-          Results
-        </h2>
-        {(results.length > 0 || isRunning) && (
-          <div
-            className="flex items-center gap-3 text-xs"
-            {...studioTestId("studio-runner-results-summary")}
-          >
-            {isRunning && (
-              <Loader2
-                className="w-3.5 h-3.5 text-blue-400 animate-spin"
-                {...studioTestId("studio-runner-results-running")}
-              />
-            )}
-            {passed > 0 && (
-              <span className="text-emerald-400" {...studioTestId("studio-runner-results-passed")}>
-                {passed} passed
-              </span>
-            )}
-            {failed > 0 && (
-              <span className="text-red-400" {...studioTestId("studio-runner-results-failed")}>
-                {failed} failed
-              </span>
-            )}
-            {skipped > 0 && (
-              <span className="text-zinc-500" {...studioTestId("studio-runner-results-skipped")}>
-                {skipped} skipped
-              </span>
-            )}
-            {results.length > 0 && !isRunning && onClearResults && (
-              <button
-                onClick={onClearResults}
-                className="text-zinc-500 hover:text-zinc-300 transition-colors ml-1"
-                title="Clear all results"
-                {...studioTestId("studio-runner-clear-results")}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      <RunProgressHeader
+        totalResults={results.length}
+        isRunning={isRunning}
+        passed={passed}
+        failed={failed}
+        skipped={skipped}
+        onClearResults={onClearResults}
+      />
 
-      {/* Per-platform progress bars */}
-      {progress && Object.keys(progress).length > 0 && isRunning && (
+      {showProgressBars && progress && (
         <div
           className="px-4 py-2 space-y-1.5 border-b border-zinc-800"
           {...studioTestId("studio-runner-progress")}
@@ -422,63 +592,21 @@ export function RunProgress({
         </div>
       )}
 
-      {/* Filter controls */}
       {results.length > 0 && (
-        <div
-          className="flex items-center gap-2 px-4 py-1.5 border-b border-zinc-800"
-          {...studioTestId("studio-runner-filters")}
-        >
-          <Filter
-            className="w-3 h-3 text-zinc-500"
-            {...studioTestId("studio-runner-filters-icon")}
-          />
-          {resultPlatforms.map((p) => (
-            <FilterToggle
-              key={p}
-              label={p}
-              active={platformFilter.has(p)}
-              onClick={() => togglePlatformFilter(p)}
-              color="text-blue-400"
-            />
-          ))}
-          {resultPlatforms.length > 0 && <span className="text-zinc-800">|</span>}
-          {passed > 0 && (
-            <FilterToggle
-              label="passed"
-              active={statusFilter.has("passed")}
-              onClick={() => toggleStatusFilter("passed")}
-              color="text-emerald-400"
-            />
-          )}
-          {failed > 0 && (
-            <FilterToggle
-              label="failed"
-              active={statusFilter.has("failed")}
-              onClick={() => toggleStatusFilter("failed")}
-              color="text-red-400"
-            />
-          )}
-          {skipped > 0 && (
-            <FilterToggle
-              label="skipped"
-              active={statusFilter.has("skipped")}
-              onClick={() => toggleStatusFilter("skipped")}
-              color="text-zinc-400"
-            />
-          )}
-          {(platformFilter.size > 0 || statusFilter.size > 0) && (
-            <button
-              onClick={() => {
-                setPlatformFilter(new Set());
-                setStatusFilter(new Set());
-              }}
-              className="text-xs text-zinc-600 hover:text-zinc-400 ml-1"
-              {...studioTestId("studio-runner-filters-clear")}
-            >
-              clear
-            </button>
-          )}
-        </div>
+        <RunProgressFilters
+          resultPlatforms={resultPlatforms}
+          platformFilter={platformFilter}
+          statusFilter={statusFilter}
+          passed={passed}
+          failed={failed}
+          skipped={skipped}
+          onTogglePlatform={togglePlatformFilter}
+          onToggleStatus={toggleStatusFilter}
+          onClearFilters={() => {
+            setPlatformFilter(new Set());
+            setStatusFilter(new Set());
+          }}
+        />
       )}
 
       <div className="flex-1 overflow-y-auto" {...studioTestId("studio-runner-results-scroll")}>
@@ -506,76 +634,24 @@ export function RunProgress({
           {filteredResults.map((result) => {
             const originalIndex = results.indexOf(result);
             const key = `${result.name}-${result.platform}-${originalIndex}`;
-            const resultTestId = `studio-runner-result-${toStudioTestIdSegment(
-              `${result.name}-${result.platform}-${originalIndex}`,
-            )}`;
-            const isExpanded = expanded.has(key);
             const isSelected =
-              selectedResult?.name === result.name && selectedResult?.platform === result.platform;
+              selectedResult !== undefined &&
+              selectedResult.name === result.name &&
+              selectedResult.platform === result.platform;
             return (
-              <div key={key} {...studioTestId(resultTestId)}>
-                <div
-                  className={`group flex items-center gap-0.5 transition-colors ${
-                    isSelected ? "bg-zinc-800" : "hover:bg-zinc-800/50"
-                  }`}
-                  {...studioTestId(`${resultTestId}-row`)}
-                >
-                  <button
-                    onClick={() => {
-                      onSelectResult?.(result);
-                      toggleExpand(key);
-                    }}
-                    className="flex-1 flex items-center gap-2.5 px-2 py-2 text-left min-w-0"
-                    {...studioTestId(`${resultTestId}-toggle`)}
-                  >
-                    {isExpanded ? (
-                      <ChevronDown className="w-4 h-4 text-zinc-500 shrink-0" />
-                    ) : (
-                      <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
-                    )}
-                    <StatusIcon status={result.status} />
-                    <span
-                      className="text-sm text-zinc-200 truncate flex-1"
-                      {...studioTestId(`${resultTestId}-name`)}
-                    >
-                      {result.name}
-                    </span>
-                    <span
-                      className="text-xs text-zinc-500"
-                      {...studioTestId(`${resultTestId}-platform`)}
-                    >
-                      {result.platform}
-                    </span>
-                    <span
-                      className="text-xs text-zinc-500 tabular-nums"
-                      {...studioTestId(`${resultTestId}-duration`)}
-                    >
-                      {formatDuration(result.durationMs)}
-                    </span>
-                  </button>
-                  {onRemoveResult && !isRunning && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveResult(originalIndex);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-2 mr-1 text-zinc-600 hover:text-zinc-300 transition-all shrink-0"
-                      title="Remove result"
-                      {...studioTestId(`${resultTestId}-remove`)}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-                <div
-                  className={`overflow-hidden transition-all duration-300 ease-in-out ${
-                    isExpanded ? "max-h-[1000px] opacity-100" : "max-h-0 opacity-0"
-                  }`}
-                  {...studioTestId(`${resultTestId}-details-container`)}
-                >
-                  <ResultDetails result={result} resultKey={resultTestId} />
-                </div>
-              </div>
+              <RunResultRow
+                key={key}
+                result={result}
+                originalIndex={originalIndex}
+                isExpanded={expanded.has(key)}
+                isSelected={isSelected}
+                isRunning={isRunning}
+                onToggle={() => {
+                  onSelectResult?.(result);
+                  toggleExpand(key);
+                }}
+                onRemove={onRemoveResult}
+              />
             );
           })}
         </div>

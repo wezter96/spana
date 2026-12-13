@@ -11,6 +11,53 @@ import { studioTestId } from "@/lib/test-ids";
 
 type Platform = "web" | "android" | "ios";
 
+interface SelectorItem {
+  strategy: string;
+  value: string;
+}
+
+interface SelectableElement {
+  resourceId?: string;
+  accessibilityLabel?: string;
+  text?: string;
+}
+
+function appendServerSelectors(
+  selectorsData: readonly object[] | undefined,
+  out: SelectorItem[],
+): void {
+  if (!selectorsData) return;
+  for (const entry of selectorsData) {
+    if (
+      "strategy" in entry &&
+      "value" in entry &&
+      typeof entry.strategy === "string" &&
+      typeof entry.value === "string"
+    ) {
+      out.push({ strategy: entry.strategy, value: entry.value });
+    }
+  }
+}
+
+function buildElementSelectors(
+  selectedElement: SelectableElement | undefined,
+  selectorsData: readonly object[] | undefined,
+): SelectorItem[] {
+  if (!selectedElement) return [];
+  const selectors: SelectorItem[] = [];
+  if (selectedElement.resourceId) {
+    selectors.push({ strategy: "resourceId", value: selectedElement.resourceId });
+  }
+  if (selectedElement.accessibilityLabel) {
+    selectors.push({ strategy: "accessibility", value: selectedElement.accessibilityLabel });
+  }
+  if (selectedElement.text) {
+    selectors.push({ strategy: "text", value: selectedElement.text });
+  }
+  appendServerSelectors(selectorsData, selectors);
+  return selectors;
+}
+
 export function InspectorPage() {
   const [platform, setPlatform] = useState<Platform>("web");
   const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
@@ -42,41 +89,9 @@ export function InspectorPage() {
   );
 
   const root = hierarchyData;
-
   const selectedElement = root && selectedPath ? getElementByPath(root, selectedPath) : undefined;
-
   const hoveredElement = root && hoveredPath ? getElementByPath(root, hoveredPath) : undefined;
-
-  // Build selectors for the selected element
-  const elementSelectors = (() => {
-    if (!selectedElement) return [];
-    const selectors: { strategy: string; value: string }[] = [];
-    if (selectedElement.resourceId) {
-      selectors.push({ strategy: "resourceId", value: selectedElement.resourceId });
-    }
-    if (selectedElement.accessibilityLabel) {
-      selectors.push({ strategy: "accessibility", value: selectedElement.accessibilityLabel });
-    }
-    if (selectedElement.text) {
-      selectors.push({ strategy: "text", value: selectedElement.text });
-    }
-    // Include server-provided selectors if available
-    if (selectorsData && Array.isArray(selectorsData)) {
-      for (const s of selectorsData) {
-        if (
-          s &&
-          typeof s === "object" &&
-          "strategy" in s &&
-          "value" in s &&
-          typeof s.strategy === "string" &&
-          typeof s.value === "string"
-        ) {
-          selectors.push({ strategy: s.strategy, value: s.value });
-        }
-      }
-    }
-    return selectors;
-  })();
+  const elementSelectors = buildElementSelectors(selectedElement, selectorsData);
 
   const handleDeviceSelect = useCallback((p: Platform, id: string | undefined) => {
     setPlatform(p);
