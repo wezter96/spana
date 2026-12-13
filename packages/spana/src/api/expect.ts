@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { runInRetryScope } from "./retry-scope.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve as resolvePath } from "node:path";
-import { Effect } from "effect";
+import { type Effect, Predicate } from "effect";
 import { isRecord } from "../core/type-guards.js";
 import { assertDataSnapshot, type DataSnapshotOptions } from "./snapshots.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -224,9 +224,9 @@ function selectorToCss<T extends string = string>(sel: ExtendedSelector<T>): str
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (a instanceof RegExp && b instanceof RegExp)
+  if (Predicate.isRegExp(a) && Predicate.isRegExp(b))
     return a.source === b.source && a.flags === b.flags;
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  if (Predicate.isDate(a) && Predicate.isDate(b)) return a.getTime() === b.getTime();
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
@@ -279,7 +279,7 @@ async function retryAssertion(
   const deadline = new Promise<never>((_, reject) => {
     timeoutTimer = setTimeout(() => {
       expired = true;
-      const detail = lastFailure instanceof Error ? lastFailure.message : String(lastFailure);
+      const detail = Predicate.isError(lastFailure) ? lastFailure.message : String(lastFailure);
       reject(
         new Error(
           `Assertion timed out after ${timeout}ms${lastFailure === undefined ? "" : `: ${detail}`}`,
@@ -550,7 +550,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
           `toMatch(${pattern instanceof RegExp ? String(pattern) : JSON.stringify(pattern)})`,
           (v) => {
             const str = String(v ?? "");
-            return pattern instanceof RegExp ? pattern.test(str) : str.includes(pattern);
+            return Predicate.isRegExp(pattern) ? pattern.test(str) : str.includes(pattern);
           },
           (v) =>
             negate

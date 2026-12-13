@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { createPromiseApp, type PromiseApp } from "./app.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { AgentChatFn } from "./agent-fixture.js";
@@ -68,7 +68,7 @@ function scripted(
   return async (_system, user) => {
     prompts.push(user);
     const r = replies[Math.min(i++, replies.length - 1)]!;
-    if (r instanceof Error) throw r;
+    if (Predicate.isError(r)) throw r;
     return {
       json: r,
       usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15, cost: 0.001 },

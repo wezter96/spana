@@ -215,7 +215,7 @@ export class AndroidWebViewCdpChannel implements DomChannel {
         const requestId = params?.requestId;
         if (typeof requestId !== "string") return;
         const route = this.routes.findLast((candidate) =>
-          candidate.matches(String(params?.request?.url ?? "")),
+          candidate.matches(params?.request?.url ?? ""),
         );
         const resume = () => cdp.sendCommand("Fetch.continueRequest", { requestId }, sessionId);
         const operation = route

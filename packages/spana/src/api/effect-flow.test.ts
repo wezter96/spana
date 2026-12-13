@@ -492,7 +492,7 @@ describe("spana-test/effect operations", () => {
   test("assertions fail with the precise tagged errors of the coordinator", async () => {
     const { driver } = fakeDriver();
     const missing = await run(Effect.flip(Spana.expectVisible({ testID: "nope" }, quick)), driver);
-    expect(missing instanceof ElementNotFoundError || missing instanceof WaitTimeoutError).toBe(
+    expect(Schema.is(ElementNotFoundError)(missing) || missing instanceof WaitTimeoutError).toBe(
       true,
     );
     const mismatch = await run(Effect.flip(Spana.expectText({ testID: "title" }, "Bye")), driver);
@@ -720,7 +720,7 @@ describe("spana-test/effect scoped sessions", () => {
       setup.driver,
     );
     expect(
-      setupError instanceof ElementNotFoundError || setupError instanceof WaitTimeoutError,
+      Schema.is(ElementNotFoundError)(setupError) || setupError instanceof WaitTimeoutError,
     ).toBe(true);
     expect(setup.closed).toEqual([1]);
   });
@@ -1119,7 +1119,7 @@ describe("shared waitForFunction polling", () => {
       ]),
     );
     expect(calls).toBe(0);
-    expect(errors.every((error) => error instanceof DriverError)).toBe(true);
+    expect(errors.every((error) => Schema.is(DriverError)(error))).toBe(true);
   });
 
   test("Promise and native APIs share truthy-value, argument and report semantics", async () => {

@@ -1,5 +1,5 @@
 import { runEffectPromise } from "../effect/runtime.js";
-import { Effect } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import { DriverError } from "../errors.js";
 import type {
   BrowserMouse,
@@ -220,10 +220,10 @@ function wrap(target: object, contract: Contract): object {
             Effect.tryPromise({
               try: () => Promise.resolve(Reflect.apply(value, target, args)),
               catch: (error) =>
-                error instanceof DriverError
+                Schema.is(DriverError)(error)
                   ? error
                   : new DriverError({
-                      message: error instanceof Error ? error.message : String(error),
+                      message: Predicate.isError(error) ? error.message : String(error),
                       cause: error,
                     }),
             });

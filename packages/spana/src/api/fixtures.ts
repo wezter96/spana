@@ -1,3 +1,5 @@
+import { ifDefined, ifTruthy, optionalItems, whenObj } from "../core/compact.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { DomClearStorageOptions, DomStorageEntries } from "../channels/dom-channel.js";
 import type {
   VirtualAuthenticatorOptions,
@@ -142,14 +144,14 @@ export interface ExtendedFlowConfig<
  * Extract top-level destructured parameter names from the first argument of a function:
  *   `async ({ app, project, task: t }) => ...` -> `["app", "project", "task"]`
  */
-export function extractDestructuredParamNames(fn: (...args: any[]) => unknown): string[] {
+export function extractDestructuredParamNames(fn: (...args: never[]) => unknown): string[] {
   const src = fn.toString().trim();
   const openParen = src.indexOf("(");
   if (openParen < 0) return [];
 
   // Find first parameter token
   let i = openParen + 1;
-  while (i < src.length && /\s/.test(src[i]!)) i++;
+  while (i < src.length && /\s/.test(src.charAt(i))) i++;
   if (src[i] !== "{") return [];
 
   // Extract balanced `{ ... }`
@@ -174,8 +176,7 @@ export function extractDestructuredParamNames(fn: (...args: any[]) => unknown): 
   // Split top-level commas only (ignore nested destructuring/defaults)
   let token = "";
   let nested = 0;
-  for (let j = 0; j < inner.length; j++) {
-    const ch = inner[j]!;
+  for (const ch of inner) {
     if (ch === "{" || ch === "[" || ch === "(") nested++;
     else if (ch === "}" || ch === "]" || ch === ")") nested--;
     else if (ch === "," && nested === 0) {
@@ -199,9 +200,16 @@ function parseDestructuredKey(raw: string): string | null {
   return keyMatch?.[1] ?? null;
 }
 
-interface NormalizedFixture<T extends string, R extends string> {
+interface NormalizedFixture<
+  Fixtures extends Record<string, unknown>,
+  T extends string,
+  R extends string,
+> {
   name: string;
-  setup: FixtureFn<unknown, Record<string, unknown>, T, R>;
+  setup: (
+    ctx: FlowContext<T, R> & Fixtures,
+    use: (value: Fixtures[keyof Fixtures]) => Promise<void>,
+  ) => Promise<void>;
   auto: boolean;
   deps: string[];
 }
@@ -230,21 +238,35 @@ export function createFlowWithFixtures<
   T extends string = string,
   R extends string = string,
 >(options: CreateFixturesOptions<Fixtures, SessionName, T, R>) {
-  const fixtureMap = new Map<string, NormalizedFixture<T, R>>();
+  const fixtureMap = new Map<string, NormalizedFixture<Fixtures, T, R>>();
   const setups = (options.setups ?? {}) as Record<string, NamedSetupDefinition<T, R>>;
 
+  function registerFixture<K extends keyof Fixtures & string>(
+    name: K,
+    def: FixtureDefinition<Fixtures[K], Omit<Fixtures, K>, T, R>,
+  ): void {
+    const fn = typeof def === "function" ? def : def.setup;
+    const auto = typeof def === "function" ? false : Boolean(def.auto);
+    const explicitDeps = typeof def === "function" ? undefined : def.deps;
+    const inferredDeps = explicitDeps ?? extractDestructuredParamNames(fn);
+    fixtureMap.set(name, {
+      name,
+      setup: (ctx, use) => fn(ctx, (val) => use(val)),
+      auto,
+      deps: inferredDeps,
+    });
+  }
+
   if (options.fixtures) {
-    for (const [name, def] of Object.entries(options.fixtures)) {
-      const fn = typeof def === "function" ? def : def.setup;
-      const auto = typeof def === "function" ? false : Boolean(def.auto);
-      const explicitDeps = typeof def === "function" ? undefined : def.deps;
-      const inferredDeps = explicitDeps ?? extractDestructuredParamNames(fn);
-      fixtureMap.set(name, { name, setup: fn, auto, deps: inferredDeps });
+    const fixtures = options.fixtures;
+    for (const name in fixtures) {
+      if (!Object.prototype.hasOwnProperty.call(fixtures, name)) continue;
+      registerFixture(name, fixtures[name]);
     }
   }
 
-  function resolveFixtureOrder(requested: string[]): NormalizedFixture<T, R>[] {
-    const ordered: NormalizedFixture<T, R>[] = [];
+  function resolveFixtureOrder(requested: string[]): NormalizedFixture<Fixtures, T, R>[] {
+    const ordered: NormalizedFixture<Fixtures, T, R>[] = [];
     const visiting = new Set<string>();
     const visited = new Set<string>();
 
@@ -294,10 +316,13 @@ export function createFlowWithFixtures<
   ): FlowDefinition<T, R> {
     const isFnOnly = typeof configOrFn === "function";
     const extConfig: ExtendedFlowConfig<R, SessionName> = isFnOnly ? {} : configOrFn;
-    const userFn = isFnOnly ? configOrFn : maybeFn!;
+    const userFn = isFnOnly ? configOrFn : maybeFn;
+    if (!userFn) {
+      throw new Error(`Flow "${name}" requires a flow function.`);
+    }
 
     const requestedNames = [
-      ...(extConfig.uses ?? []),
+      ...optionalItems(extConfig.uses),
       ...extractDestructuredParamNames(userFn).filter((n) => fixtureMap.has(n)),
     ];
 
@@ -317,43 +342,55 @@ export function createFlowWithFixtures<
 
       // 2. Resolve lazy fixture graph & run nested setup -> use -> LIFO teardown
       const orderedFixtures = resolveFixtureOrder(requestedNames);
-      const extras: Record<string, unknown> = {};
-      const mergedCtx: FlowContext<T, R> & Record<string, unknown> = Object.assign(extras, baseCtx);
+      const extras: Partial<Fixtures> = {};
+      const mergedCtx: FlowContext<T, R> & Partial<Fixtures> = Object.assign(extras, baseCtx);
 
-      const isPopulatedContext = (
-        ctx: FlowContext<T, R> & Record<string, unknown>,
+      const hasResolvedFixtures = (
+        ctx: FlowContext<T, R> & Partial<Fixtures>,
+        requiredNames: readonly string[],
       ): ctx is FlowContext<T, R> & Fixtures =>
-        orderedFixtures.every((fix) => Object.prototype.hasOwnProperty.call(ctx, fix.name));
+        requiredNames.every((reqName) => Object.prototype.hasOwnProperty.call(ctx, reqName));
 
       const runChain = async (idx: number): Promise<void> => {
-        if (idx >= orderedFixtures.length) {
-          if (!isPopulatedContext(mergedCtx)) {
+        const fix = orderedFixtures[idx];
+        if (!fix) {
+          if (
+            !hasResolvedFixtures(
+              mergedCtx,
+              orderedFixtures.map((f) => f.name),
+            )
+          ) {
             throw new Error("Fixture context is missing one or more resolved fixtures.");
           }
           await userFn(mergedCtx);
           return;
         }
-        const fix = orderedFixtures[idx]!;
-        let useCalled = false;
-        let flowError: unknown;
-        let hasFlowError = false;
+        const requiredDeps = fix.deps.filter((dep) => fixtureMap.has(dep));
+        if (!hasResolvedFixtures(mergedCtx, requiredDeps)) {
+          throw new Error(`Fixture "${fix.name}" is missing one or more resolved dependencies.`);
+        }
+        const state: { useCalled: boolean; hasFlowError: boolean; flowError: unknown } = {
+          useCalled: false,
+          hasFlowError: false,
+          flowError: undefined,
+        };
 
         await fix.setup(mergedCtx, async (val) => {
-          useCalled = true;
-          mergedCtx[fix.name] = val;
+          state.useCalled = true;
+          Object.assign(mergedCtx, { [fix.name]: val });
           try {
             await runChain(idx + 1);
           } catch (err) {
-            flowError = err;
-            hasFlowError = true;
+            state.flowError = err;
+            state.hasFlowError = true;
           }
         });
 
-        if (!useCalled) {
+        if (!state.useCalled) {
           throw new Error(`Fixture "${fix.name}" finished without calling use(value).`);
         }
-        if (hasFlowError) {
-          throw flowError;
+        if (state.hasFlowError) {
+          throw state.flowError;
         }
       };
 
@@ -444,27 +481,26 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
     const headers: Record<string, string> = {
       ...defaultHeaders,
-      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      ...whenObj(body !== undefined, { "content-type": "application/json" }),
       ...opts?.headers,
     };
 
     const res = await fetchFn(url.toString(), {
       method,
       headers,
-      ...(body !== undefined
-        ? { body: typeof body === "string" ? body : JSON.stringify(body) }
-        : {}),
-      ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...ifDefined(body, (val) => ({ body: typeof val === "string" ? val : JSON.stringify(val) })),
+      ...ifTruthy(opts?.signal, (signal) => ({ signal })),
     });
 
     const contentType = res.headers.get("content-type") ?? "";
-    let data: any;
+    let data: unknown;
     if (contentType.includes("application/json")) {
       data = await res.json().catch(() => null);
     } else {
       const text = await res.text().catch(() => "");
       try {
-        data = text ? JSON.parse(text) : text;
+        const parsed: unknown = text ? JSON.parse(text) : text;
+        data = parsed;
       } catch {
         data = text;
       }
@@ -474,7 +510,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       status: res.status,
       ok: res.ok,
       headers: res.headers,
-      data,
+      data: uncheckedCast<T>(data),
     };
   };
 
@@ -602,7 +638,7 @@ export class VirtualCredentialStore {
   }
 
   get(persona: string): VirtualCredentialInput[] {
-    return [...(this.store.get(persona) ?? [])];
+    return [...optionalItems(this.store.get(persona))];
   }
 
   has(persona: string): boolean {
@@ -640,7 +676,7 @@ export class PersonaAuthCache {
   private readonly inflight = new Map<string, Promise<CachedPersonaState>>();
   readonly credentials = new VirtualCredentialStore();
 
-  private keyFor(persona: PersonaDefinition<any, any>): string {
+  private keyFor(persona: Pick<PersonaDefinition, "name" | "cacheKey">): string {
     return `${persona.name}::${persona.cacheKey ?? "default"}`;
   }
 

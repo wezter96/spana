@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { execFileSync, execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
@@ -5,6 +6,7 @@ import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 
 /**
  * Zero-dependency Apple WebInspector RPC framing over Unix domain sockets
@@ -37,9 +39,39 @@ export interface WebInspectorConnectedApp {
   isProxy?: boolean;
 }
 
+export type PlistValue =
+  | string
+  | number
+  | boolean
+  | Buffer
+  | Uint8Array
+  | readonly PlistValue[]
+  | PlistDict
+  | null
+  | undefined;
+
+export interface PlistDict {
+  readonly [key: string]: PlistValue;
+}
+
+export interface WebInspectorJsonRpcMessage {
+  id?: number;
+  method?: string;
+  params?: {
+    targetId?: string;
+    message?: string;
+    targetInfo?: {
+      targetId?: string;
+      type?: string;
+    };
+  };
+  result?: unknown;
+  error?: unknown;
+}
+
 export interface WebInspectorRpcMessage {
   selector: string;
-  args: Record<string, unknown>;
+  args: PlistDict;
 }
 
 export interface ParsedWebInspectorFrame {
@@ -47,8 +79,41 @@ export interface ParsedWebInspectorFrame {
   appId?: string;
   bundleId?: string;
   connectedApps?: WebInspectorConnectedApp[];
-  messageDataJson?: Record<string, any>;
+  messageDataJson?: WebInspectorJsonRpcMessage;
   pages?: WebInspectorListingPage[];
+}
+
+function parseJsonRpcMessage(value: unknown): WebInspectorJsonRpcMessage | undefined {
+  if (!isRecord(value)) return undefined;
+  const msg: WebInspectorJsonRpcMessage = {};
+  if (typeof value["id"] === "number") msg.id = value["id"];
+  if (typeof value["method"] === "string") msg.method = value["method"];
+  const rawParams = value["params"];
+  if (isRecord(rawParams)) {
+    const params: NonNullable<WebInspectorJsonRpcMessage["params"]> = {};
+    const targetId = asOptString(rawParams["targetId"]);
+    if (targetId !== undefined) params.targetId = targetId;
+    const message = asOptString(rawParams["message"]);
+    if (message !== undefined) params.message = message;
+    const rawInfo = rawParams["targetInfo"];
+    if (isRecord(rawInfo)) {
+      params.targetInfo = {
+        targetId: asOptString(rawInfo["targetId"]),
+        type: asOptString(rawInfo["type"]),
+      };
+    }
+    msg.params = params;
+  }
+  if ("result" in value) msg.result = value["result"];
+  if ("error" in value) msg.error = value["error"];
+  return msg;
+}
+
+function formatRpcError(err: unknown): string {
+  if (isRecord(err) && typeof err["message"] === "string") {
+    return err["message"];
+  }
+  return JSON.stringify(err);
 }
 
 function escapeXml(value: string): string {
@@ -69,7 +134,7 @@ function encodePlistValue(value: unknown): string {
   if (typeof value === "boolean") {
     return value ? "<true/>" : "<false/>";
   }
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+  if (Buffer.isBuffer(value) || Predicate.isUint8Array(value)) {
     return `<data>${Buffer.from(value).toString("base64")}</data>`;
   }
   if (Array.isArray(value)) {
@@ -85,7 +150,7 @@ function encodePlistValue(value: unknown): string {
 }
 
 /** Encode an Apple WebInspector RPC message into a 4-byte length-prefixed XML plist frame. */
-export function encodeWebInspectorPacket(selector: string, args: Record<string, unknown>): Buffer {
+export function encodeWebInspectorPacket(selector: string, args: PlistDict): Buffer {
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -204,19 +269,19 @@ export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWe
     if (entry) connectedApps = [entry];
   }
 
-  let messageDataJson: Record<string, any> | undefined;
+  let messageDataJson: WebInspectorJsonRpcMessage | undefined;
   const msgData = arg["WIRMessageDataKey"];
-  if (Buffer.isBuffer(msgData) || msgData instanceof Uint8Array) {
+  if (Buffer.isBuffer(msgData) || Predicate.isUint8Array(msgData)) {
     try {
       const parsedMsg: unknown = JSON.parse(Buffer.from(msgData).toString("utf-8"));
-      if (isRecord(parsedMsg)) messageDataJson = parsedMsg;
+      messageDataJson = parseJsonRpcMessage(parsedMsg);
     } catch {
       // malformed JSON inside data block
     }
   } else if (typeof msgData === "string") {
     try {
       const parsedMsg: unknown = JSON.parse(msgData);
-      if (isRecord(parsedMsg)) messageDataJson = parsedMsg;
+      messageDataJson = parseJsonRpcMessage(parsedMsg);
     } catch {
       // malformed JSON
     }
@@ -275,8 +340,10 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
       ...xml.matchAll(/<key>WIRApplicationBundleIdentifierKey<\/key>\s*<string>([^<]*)<\/string>/g),
     ];
     for (let i = 0; i < appIds.length; i++) {
+      const matchedAppId = appIds[i]?.[1];
+      if (!matchedAppId) continue;
       connectedApps.push({
-        appId: appIds[i]![1]!,
+        appId: matchedAppId,
         bundleId: bundleIds[i]?.[1] || undefined,
       });
     }
@@ -287,13 +354,13 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
     connectedApps = [{ appId, bundleId }];
   }
 
-  let messageDataJson: Record<string, any> | undefined;
+  let messageDataJson: WebInspectorJsonRpcMessage | undefined;
   const dataMatch = xml.match(/<key>WIRMessageDataKey<\/key>\s*<data>([\s\S]*?)<\/data>/);
   if (dataMatch?.[1]) {
     try {
       const decoded = Buffer.from(dataMatch[1].replaceAll(/\s+/g, ""), "base64").toString("utf-8");
       const parsedMsg: unknown = JSON.parse(decoded);
-      if (isRecord(parsedMsg)) messageDataJson = parsedMsg;
+      messageDataJson = parseJsonRpcMessage(parsedMsg);
     } catch {
       // malformed JSON inside data block
     }
@@ -308,9 +375,11 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
     const urlMatches = [...xml.matchAll(/<key>WIRURLKey<\/key>\s*<string>([^<]*)<\/string>/g)];
     const titleMatches = [...xml.matchAll(/<key>WIRTitleKey<\/key>\s*<string>([^<]*)<\/string>/g)];
     for (let i = 0; i < pageIdMatches.length; i++) {
+      const rawPageId = pageIdMatches[i]?.[1];
+      if (!rawPageId) continue;
       pages.push({
         appId,
-        pageId: Number.parseInt(pageIdMatches[i]![1]!, 10),
+        pageId: Number.parseInt(rawPageId, 10),
         url: urlMatches[i]?.[1],
         title: titleMatches[i]?.[1],
         type: "WIRTypeWebPage",
@@ -340,9 +409,10 @@ export function parseLaunchdSimPid(psOutput: string, udid?: string): number | nu
     const line = rawLine.trim();
     if (!line || !line.includes("launchd_sim")) continue;
     const match = line.match(/^(\d+)\s+(.+)$/);
-    if (!match) continue;
-    const pid = Number.parseInt(match[1]!, 10);
-    const args = match[2]!;
+    const rawPid = match?.[1];
+    const args = match?.[2];
+    if (!rawPid || !args) continue;
+    const pid = Number.parseInt(rawPid, 10);
     if (!Number.isFinite(pid)) continue;
     if (udid && args.includes(udid)) {
       return pid;
@@ -478,7 +548,7 @@ export class AppleWebInspectorClient {
   private pendingRpc = new Map<
     number,
     {
-      resolve: (val: any) => void;
+      resolve: (val: unknown) => void;
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
     }
@@ -496,6 +566,17 @@ export class AppleWebInspectorClient {
 
   isConnected(): boolean {
     return this.connected && this.socket !== null && !this.socket.destroyed;
+  }
+
+  private hasActiveTarget(): boolean {
+    return this.activeTargetId !== null;
+  }
+
+  private requireSocket(): Socket {
+    if (!this.socket || this.socket.destroyed) {
+      throw new Error(`Apple webinspectord socket is not connected (${this.socketPath})`);
+    }
+    return this.socket;
   }
 
   /** Diagnostics snapshot for actionable error messages on simulators. */
@@ -599,8 +680,8 @@ export class AppleWebInspectorClient {
     this.outerToInnerRpc.clear();
   }
 
-  private resolvePendingRpc(msg: Record<string, any>): void {
-    const id = msg["id"];
+  private resolvePendingRpc(msg: WebInspectorJsonRpcMessage): void {
+    const id = msg.id;
     if (typeof id !== "number") return;
     const entry = this.pendingRpc.get(id);
     if (!entry) {
@@ -608,12 +689,12 @@ export class AppleWebInspectorClient {
       const innerId = this.outerToInnerRpc.get(id);
       if (innerId !== undefined) {
         this.outerToInnerRpc.delete(id);
-        if (msg["error"]) {
+        if (msg.error) {
           const innerEntry = this.pendingRpc.get(innerId);
           if (innerEntry) {
             this.pendingRpc.delete(innerId);
             clearTimeout(innerEntry.timer);
-            innerEntry.reject(new Error(msg["error"].message ?? JSON.stringify(msg["error"])));
+            innerEntry.reject(new Error(formatRpcError(msg.error)));
           }
         }
       }
@@ -621,10 +702,10 @@ export class AppleWebInspectorClient {
     }
     this.pendingRpc.delete(id);
     clearTimeout(entry.timer);
-    if (msg["error"]) {
-      entry.reject(new Error(msg["error"].message ?? JSON.stringify(msg["error"])));
+    if (msg.error) {
+      entry.reject(new Error(formatRpcError(msg.error)));
     } else {
-      entry.resolve(msg["result"]);
+      entry.resolve(msg.result);
     }
   }
 
@@ -647,9 +728,10 @@ export class AppleWebInspectorClient {
             this.bundleId &&
             app.bundleId === this.bundleId &&
             this.listingWaiters.length > 0 &&
-            this.isConnected()
+            this.isConnected() &&
+            this.socket
           ) {
-            this.socket!.write(
+            this.socket.write(
               encodeWebInspectorPacket("_rpc_forwardGetListing:", {
                 WIRConnectionIdentifierKey: this.connectionId,
                 WIRApplicationIdentifierKey: app.appId,
@@ -699,7 +781,7 @@ export class AppleWebInspectorClient {
         const matching = this.getMatchingPages();
         if (matching.length > 0) {
           while (this.listingWaiters.length > 0) {
-            this.listingWaiters.shift()!(matching);
+            this.listingWaiters.shift()?.(matching);
           }
         }
       }
@@ -710,18 +792,17 @@ export class AppleWebInspectorClient {
     if (!msg) return;
 
     // Modern WebKit Target model events
-    if (msg["method"] === "Target.targetCreated") {
-      const rawParams: unknown = msg["params"];
-      const info = isRecord(rawParams) ? rawParams["targetInfo"] : undefined;
-      if (isRecord(info)) {
-        const targetId = asOptString(info["targetId"]);
-        const targetType = asOptString(info["type"]);
+    if (msg.method === "Target.targetCreated") {
+      const info = msg.params?.targetInfo;
+      if (info) {
+        const targetId = info.targetId;
+        const targetType = info.type;
         if (targetId) {
           const isPage = targetType === "page" || targetType === "web-page" || !targetType;
           if (!this.activeTargetId || isPage) {
             this.activeTargetId = targetId;
             while (this.targetWaiters.length > 0) {
-              this.targetWaiters.shift()!(targetId);
+              this.targetWaiters.shift()?.(targetId);
             }
           }
         }
@@ -729,20 +810,20 @@ export class AppleWebInspectorClient {
       return;
     }
 
-    if (msg["method"] === "Target.targetDestroyed") {
-      const destroyedId = msg["params"]?.["targetId"];
+    if (msg.method === "Target.targetDestroyed") {
+      const destroyedId = msg.params?.targetId;
       if (typeof destroyedId === "string" && destroyedId === this.activeTargetId) {
         this.activeTargetId = null;
       }
       return;
     }
 
-    if (msg["method"] === "Target.dispatchMessageFromTarget") {
-      const rawInner = msg["params"]?.["message"];
+    if (msg.method === "Target.dispatchMessageFromTarget") {
+      const rawInner = msg.params?.message;
       if (typeof rawInner === "string") {
         try {
-          const inner: unknown = JSON.parse(rawInner);
-          if (isRecord(inner)) {
+          const inner = parseJsonRpcMessage(JSON.parse(rawInner));
+          if (inner) {
             this.resolvePendingRpc(inner);
           }
         } catch {
@@ -762,7 +843,7 @@ export class AppleWebInspectorClient {
 
     const targetAppId = this.resolveTargetAppId();
     if (targetAppId) {
-      this.socket!.write(
+      this.requireSocket().write(
         encodeWebInspectorPacket("_rpc_forwardGetListing:", {
           WIRConnectionIdentifierKey: this.connectionId,
           WIRApplicationIdentifierKey: targetAppId,
@@ -795,7 +876,7 @@ export class AppleWebInspectorClient {
     }
     this.activePage = chosen;
     this.activeTargetId = null;
-    this.socket!.write(
+    this.requireSocket().write(
       encodeWebInspectorPacket("_rpc_forwardSocketSetup:", {
         WIRConnectionIdentifierKey: this.connectionId,
         WIRApplicationIdentifierKey: chosen.appId,
@@ -808,7 +889,7 @@ export class AppleWebInspectorClient {
     // Give modern WebKit a brief window to deliver `Target.targetCreated` after
     // socket setup. Resolves immediately once received; legacy WebKit / mocks
     // that never send `Target.targetCreated` fall through after `targetAttachWaitMs`.
-    if (!this.activeTargetId && this.targetAttachWaitMs > 0) {
+    if (!this.hasActiveTarget() && this.targetAttachWaitMs > 0) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
           const idx = this.targetWaiters.indexOf(onTarget);
@@ -826,27 +907,23 @@ export class AppleWebInspectorClient {
     return chosen;
   }
 
-  async sendInspectorCommand<T = any>(
-    method: string,
-    params: Record<string, unknown> = {},
-  ): Promise<T> {
+  async sendInspectorCommand<T = unknown>(method: string, params: object = {}): Promise<T> {
     const page = await this.ensurePageAttached();
     const innerId = this.nextRpcId++;
-    let wirePayload: Record<string, unknown>;
-    if (this.activeTargetId) {
-      const outerId = this.nextRpcId++;
-      this.outerToInnerRpc.set(outerId, innerId);
-      wirePayload = {
-        id: outerId,
-        method: "Target.sendMessageToTarget",
-        params: {
-          targetId: this.activeTargetId,
-          message: JSON.stringify({ id: innerId, method, params }),
-        },
-      };
-    } else {
-      wirePayload = { id: innerId, method, params };
-    }
+    const wirePayload = this.activeTargetId
+      ? (() => {
+          const outerId = this.nextRpcId++;
+          this.outerToInnerRpc.set(outerId, innerId);
+          return {
+            id: outerId,
+            method: "Target.sendMessageToTarget",
+            params: {
+              targetId: this.activeTargetId,
+              message: JSON.stringify({ id: innerId, method, params }),
+            },
+          };
+        })()
+      : { id: innerId, method, params };
     const payload = Buffer.from(JSON.stringify(wirePayload), "utf-8");
 
     return new Promise<T>((resolve, reject) => {
@@ -855,8 +932,12 @@ export class AppleWebInspectorClient {
         reject(new Error(`webinspectord command "${method}" timed out after ${this.timeoutMs}ms`));
       }, this.timeoutMs);
 
-      this.pendingRpc.set(innerId, { resolve, reject, timer });
-      this.socket!.write(
+      this.pendingRpc.set(innerId, {
+        resolve: (val) => resolve(uncheckedCast<T>(val)),
+        reject,
+        timer,
+      });
+      this.requireSocket().write(
         encodeWebInspectorPacket("_rpc_forwardSocketData:", {
           WIRConnectionIdentifierKey: this.connectionId,
           WIRApplicationIdentifierKey: page.appId,

@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import {
@@ -211,7 +212,7 @@ export class WebDriverBidiClient {
   async subscribe(events: string[], contexts?: string[]): Promise<void> {
     await this.send("session.subscribe", {
       events,
-      ...(contexts ? { contexts } : {}),
+      ...ifTruthy(contexts, (v) => ({ contexts: v })),
     });
   }
 
