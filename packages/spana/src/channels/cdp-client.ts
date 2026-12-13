@@ -1,4 +1,5 @@
-import { Predicate } from "effect";
+import { Option, Predicate, Schema } from "effect";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { ifTruthy } from "../core/compact.js";
 import { appendFileSync } from "node:fs";
 import type { Selector } from "../schemas/selector.js";
@@ -38,7 +39,10 @@ import { asOptString, isRecord } from "../core/type-guards.js";
  * cut at 2,000 characters), one JSON line each with a millisecond timestamp. For debugging hangs.
  */
 const CDP_LOG_FILE = process.env["SPANA_CDP_LOG"];
-function logCdp(direction: "send" | "recv", message: unknown): void {
+function logCdp(
+  direction: "send" | "recv",
+  message: string | CdpJsonObject | CdpCommandPayload,
+): void {
   if (!CDP_LOG_FILE) return;
   let text = typeof message === "string" ? message : JSON.stringify(message);
   if (text.length > 2_000) text = `${text.slice(0, 2_000)}…(${text.length})`;
@@ -62,8 +66,8 @@ interface CdpTargetInfo {
 type EvalCallback<T> = { bivariance(...args: readonly unknown[]): T }["bivariance"];
 
 type CdpJsonPrimitive = string | number | boolean | null | undefined;
-type CdpJsonValue = CdpJsonPrimitive | readonly CdpJsonValue[] | CdpJsonObject;
-interface CdpJsonObject {
+export type CdpJsonValue = CdpJsonPrimitive | readonly CdpJsonValue[] | CdpJsonObject;
+export interface CdpJsonObject {
   [key: string]: CdpJsonValue;
 }
 
@@ -81,7 +85,7 @@ interface CdpRuntimeEvaluateParams {
   contextId?: number;
 }
 
-function isCdpJsonObject(value: unknown): value is CdpJsonObject {
+export function isCdpJsonObject(value: unknown): value is CdpJsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -256,14 +260,20 @@ interface CdpFrameTreeNode {
   readonly childFrames?: readonly CdpFrameTreeNode[];
 }
 
+export interface MinimalWebSocketEvent {
+  readonly data?: unknown;
+  readonly message?: unknown;
+  readonly parsed?: CdpJsonObject;
+}
+
 export interface MinimalWebSocket {
   readonly readyState: number;
   send(data: string): void;
   /** Optional zero-copy fast path used by `CdpWebSocketMultiplexer` to avoid double JSON parse/stringify. */
   sendParsed?(payload: object): void;
   close(): void;
-  addEventListener(type: string, listener: (event: unknown) => void): void;
-  removeEventListener?(type: string, listener: (event: unknown) => void): void;
+  addEventListener(type: string, listener: (event: MinimalWebSocketEvent) => void): void;
+  removeEventListener?(type: string, listener: (event: MinimalWebSocketEvent) => void): void;
 }
 
 export type WebSocketFactory = (url: string) => MinimalWebSocket;
@@ -291,8 +301,18 @@ export interface CdpDomChannelOptions {
   createWebSocket?: WebSocketFactory;
 }
 
+interface CancellableEventWait<T> {
+  readonly promise: Promise<T>;
+  readonly cancel: () => void;
+}
+
+interface ContextDestroyedRace {
+  readonly promise: Promise<never>;
+  readonly cleanup: () => void;
+}
+
 interface PendingRequest {
-  resolve: { bivariance(value: unknown): void }["bivariance"];
+  resolve: (value: CdpJsonValue) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   method: string;
@@ -323,12 +343,22 @@ function isLoopbackWsUrl(url: string): boolean {
   return /^wss?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url);
 }
 
+function isMinimalWebSocket(value: unknown): value is MinimalWebSocket {
+  return (
+    isRecord(value) &&
+    typeof value["readyState"] === "number" &&
+    typeof value["send"] === "function" &&
+    typeof value["close"] === "function" &&
+    typeof value["addEventListener"] === "function"
+  );
+}
+
 function defaultWebSocketFactory(url: string): MinimalWebSocket {
   if (isLoopbackWsUrl(url)) {
     try {
       // Loopback CDP traffic has effectively infinite bandwidth; permessage-deflate only burns CPU.
       const ws: unknown = Reflect.construct(WebSocket, [url, { perMessageDeflate: false }]);
-      if (ws instanceof WebSocket) return ws;
+      if (isMinimalWebSocket(ws)) return ws;
     } catch {
       // Fallback for strict WHATWG WebSocket implementations that reject an options object.
     }
@@ -336,29 +366,27 @@ function defaultWebSocketFactory(url: string): MinimalWebSocket {
   return new WebSocket(url);
 }
 
-function decodeWsEventData(event: unknown): string {
-  const evData = isRecord(event) ? event["data"] : undefined;
+function decodeWsEventData(event: MinimalWebSocketEvent): string {
+  const evData = event.data;
   if (typeof evData === "string") return evData;
   return Buffer.isBuffer(evData) ? evData.toString("utf8") : "";
 }
 
+const CdpJsonObjectFromString = Schema.fromJsonString(Schema.JsonObject);
+const CdpJsonFromString = Schema.fromJsonString(Schema.Json);
+
 function parseJsonRecord(raw: string): CdpJsonObject | null {
-  try {
-    const rawParsed: unknown = JSON.parse(raw);
-    return isCdpJsonObject(rawParsed) ? rawParsed : null;
-  } catch {
-    return null;
-  }
+  return Option.getOrNull(Schema.decodeOption(CdpJsonObjectFromString)(raw));
 }
 
-function extractParsedWsMessage(event: unknown): CdpJsonObject | null {
-  if (isRecord(event) && isCdpJsonObject(event["parsed"])) {
-    return event["parsed"];
+function extractParsedWsMessage(event: MinimalWebSocketEvent): CdpJsonObject | null {
+  if (isCdpJsonObject(event.parsed)) {
+    return event.parsed;
   }
   return parseJsonRecord(decodeWsEventData(event));
 }
 
-function parseCdpTargetList(data: unknown): CdpTargetDescriptor[] | null {
+function parseCdpTargetList(data: Schema.Json): CdpTargetDescriptor[] | null {
   if (!Array.isArray(data)) return null;
   const targets: CdpTargetDescriptor[] = [];
   for (const item of data) {
@@ -386,7 +414,7 @@ interface MultiplexerInFlight {
 
 class VirtualCdpWebSocket implements MinimalWebSocket {
   readyState: number;
-  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+  private readonly listeners = new Map<string, Set<(event: MinimalWebSocketEvent) => void>>();
 
   constructor(
     private readonly mux: CdpWebSocketMultiplexer,
@@ -410,7 +438,7 @@ class VirtualCdpWebSocket implements MinimalWebSocket {
     this.emit("close", {});
   }
 
-  addEventListener(type: string, listener: (event: unknown) => void): void {
+  addEventListener(type: string, listener: (event: MinimalWebSocketEvent) => void): void {
     let set = this.listeners.get(type);
     if (!set) {
       set = new Set();
@@ -419,11 +447,11 @@ class VirtualCdpWebSocket implements MinimalWebSocket {
     set.add(listener);
   }
 
-  removeEventListener(type: string, listener: (event: unknown) => void): void {
+  removeEventListener(type: string, listener: (event: MinimalWebSocketEvent) => void): void {
     this.listeners.get(type)?.delete(listener);
   }
 
-  emit(type: string, event: unknown): void {
+  emit(type: string, event: MinimalWebSocketEvent): void {
     const set = this.listeners.get(type);
     if (!set) return;
     for (const fn of set) {
@@ -503,7 +531,7 @@ export class CdpWebSocketMultiplexer {
       }
     };
 
-    const onError = (err: unknown) => {
+    const onError = (err: MinimalWebSocketEvent) => {
       if (this.realWs !== ws) return;
       for (const client of this.clients) {
         if (client.readyState !== WS_CLOSED) {
@@ -529,7 +557,7 @@ export class CdpWebSocketMultiplexer {
       this.clients.clear();
     };
 
-    const onMessage = (event: unknown) => {
+    const onMessage = (event: MinimalWebSocketEvent) => {
       this.handleMultiplexerMessage(event);
     };
 
@@ -543,7 +571,7 @@ export class CdpWebSocketMultiplexer {
     }
   }
 
-  private handleMultiplexerMessage(event: unknown): void {
+  private handleMultiplexerMessage(event: MinimalWebSocketEvent): void {
     const raw = decodeWsEventData(event);
     const parsed = parseJsonRecord(raw);
     if (!parsed) return;
@@ -767,13 +795,14 @@ function flattenCdpFrameTree(
 ): FlatCdpFrame[] {
   if (!nodes) return out;
   for (const n of nodes) {
-    const frameId = n.frame?.id;
-    if (frameId) {
+    const frame = n.frame;
+    const frameId = frame?.id;
+    if (frame && frameId) {
       out.push({
         id: frameId,
-        parentId: n.frame?.parentId ?? parentId,
-        url: n.frame?.url ?? "",
-        name: n.frame?.name ?? "",
+        parentId: frame.parentId ?? parentId,
+        url: frame.url ?? "",
+        name: frame.name ?? "",
       });
     }
     if (n.childFrames) {
@@ -794,11 +823,9 @@ function urlsShareOriginAndPath(src: string, targetUrl: string): boolean {
 }
 
 function urlsShareOrigin(src: string, targetUrl: string): boolean {
-  try {
-    return new URL(src).origin === new URL(targetUrl).origin;
-  } catch {
-    return false;
-  }
+  const a = URL.parse(src);
+  const b = URL.parse(targetUrl);
+  return a !== null && b !== null && a.origin === b.origin;
 }
 
 function childUrlMatchesSrc(childUrl: string, src: string): boolean {
@@ -858,7 +885,7 @@ function pushUniqueResolvedFrame(
   }
 }
 
-function pushIfNonEmptyString(out: string[], value: unknown): void {
+function pushIfNonEmptyString(out: string[], value: string | RegExp | undefined): void {
   if (typeof value === "string" && value.length > 0) out.push(value);
 }
 
@@ -916,22 +943,24 @@ function raceFirstNonEmptyMatches(
   return new Promise<DomElementMatch[]>((resolve) => {
     let remaining = racers.length;
     let resolved = false;
+    const consumeRacer = async (p: Promise<DomElementMatch[]>): Promise<void> => {
+      const matches = await p;
+      if (resolved) return;
+      if (Array.isArray(matches) && matches.length > 0) {
+        resolved = true;
+        raceState.done = true;
+        resolve(matches);
+        return;
+      }
+      remaining -= 1;
+      if (remaining <= 0) {
+        resolved = true;
+        raceState.done = true;
+        resolve([]);
+      }
+    };
     for (const p of racers) {
-      void p.then((matches) => {
-        if (resolved) return;
-        if (Array.isArray(matches) && matches.length > 0) {
-          resolved = true;
-          raceState.done = true;
-          resolve(matches);
-          return;
-        }
-        remaining -= 1;
-        if (remaining <= 0) {
-          resolved = true;
-          raceState.done = true;
-          resolve([]);
-        }
-      });
+      void consumeRacer(p);
     }
   });
 }
@@ -1033,13 +1062,18 @@ export class PageCrashedError extends Error {
 }
 
 const DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS: readonly number[] = [5_000, 10_000, 15_000];
-let livenessProbeTimeoutsMs: readonly number[] = DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS;
+interface LivenessProbeConfig {
+  timeoutsMs: readonly number[];
+}
+const livenessProbeConfig: LivenessProbeConfig = {
+  timeoutsMs: DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS,
+};
 
 /** Tests only (not exported from the package): shorten the liveness probe; `undefined` resets. */
 export function setLivenessProbeTimeoutsForTesting(
   timeoutsMs: readonly number[] | undefined,
 ): void {
-  livenessProbeTimeoutsMs = timeoutsMs ?? DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS;
+  livenessProbeConfig.timeoutsMs = timeoutsMs ?? DEFAULT_LIVENESS_PROBE_TIMEOUTS_MS;
 }
 
 /** Message prefix of every error caused by a lost browser connection (matched by wait loops). */
@@ -1160,7 +1194,7 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private async runLivenessProbe(): Promise<void> {
-    for (const attemptMs of livenessProbeTimeoutsMs) {
+    for (const attemptMs of livenessProbeConfig.timeoutsMs) {
       if (this.permanentlyClosed) return;
       const startedAt = Date.now();
       try {
@@ -1186,14 +1220,12 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private async fetchTargetsFromPath(path: string): Promise<CdpTargetDescriptor[] | null> {
-    try {
-      const res = await this.fetchFn(`${this.endpointUrl}${path}`);
-      if (!res.ok) return null;
-      const data: unknown = await res.json();
-      return parseCdpTargetList(data);
-    } catch {
-      return null;
-    }
+    const res = await this.fetchFn(`${this.endpointUrl}${path}`).catch(() => null);
+    if (!res || !res.ok) return null;
+    const text = await res.text().catch(() => null);
+    if (text === null) return null;
+    const data = Option.getOrNull(Schema.decodeOption(CdpJsonFromString)(text));
+    return data !== null ? parseCdpTargetList(data) : null;
   }
 
   private async fetchTargets(): Promise<CdpTargetDescriptor[]> {
@@ -1259,10 +1291,12 @@ export class CdpDomChannel implements DomChannel {
         resolve();
       };
 
-      const onError = (err: unknown) => {
+      const onError = (err: MinimalWebSocketEvent) => {
         // A WebSocket ErrorEvent stringifies as "[object ErrorEvent]"; its message says what failed.
-        const errMessage = isRecord(err) ? asOptString(err["message"]) : undefined;
-        const detail = Predicate.isError(err) ? err.message : errMessage || String(err);
+        const errMessage = asOptString(err.message);
+        const detail = Predicate.isError(err)
+          ? err.message
+          : errMessage || Object.prototype.toString.call(err);
         const error = new Error(`CDP WebSocket error: ${detail}`);
         if (!settled) {
           settled = true;
@@ -1282,7 +1316,7 @@ export class CdpDomChannel implements DomChannel {
         this.rejectAllPending(new Error("CDP WebSocket closed"));
       };
 
-      const onMessage = (event: unknown) => {
+      const onMessage = (event: MinimalWebSocketEvent) => {
         this.handleSocketMessage(event);
       };
 
@@ -1298,7 +1332,7 @@ export class CdpDomChannel implements DomChannel {
     });
   }
 
-  private handleSocketMessage(event: unknown): void {
+  private handleSocketMessage(event: MinimalWebSocketEvent): void {
     const parsed = extractParsedWsMessage(event);
     if (!parsed) return;
     this.lastInboundAt = Date.now();
@@ -1535,10 +1569,8 @@ export class CdpDomChannel implements DomChannel {
   /** Update cached URL metadata for an OOPIF child session when `Target.targetInfoChanged` fires. */
   updateChildSessionByTargetId(targetId: string, meta: { url?: string }): void {
     for (const entry of this.childSessions.values()) {
-      if (entry.targetId === targetId) {
-        if (meta.url !== undefined) {
-          entry.url = meta.url;
-        }
+      if (entry.targetId === targetId && meta.url !== undefined) {
+        entry.url = meta.url;
       }
     }
   }
@@ -1749,7 +1781,7 @@ export class CdpDomChannel implements DomChannel {
   private addRawEventListener(
     method: string,
     listener: {
-      bivariance(params: unknown, sessionId?: string): void;
+      bivariance(params: CdpJsonObject, sessionId?: string): void;
     }["bivariance"],
   ): () => void {
     let set = this.eventListeners.get(method);
@@ -1767,17 +1799,17 @@ export class CdpDomChannel implements DomChannel {
     method: K,
     timeoutMs?: number,
     predicate?: (params: CdpEventMap[K], sessionId?: string) => boolean,
-  ): { promise: Promise<CdpEventMap[K]>; cancel: () => void };
+  ): CancellableEventWait<CdpEventMap[K]>;
   waitForEventCancellable<T = CdpJsonObject>(
     method: string,
     timeoutMs?: number,
     predicate?: (params: T, sessionId?: string) => boolean,
-  ): { promise: Promise<T>; cancel: () => void };
+  ): CancellableEventWait<T>;
   waitForEventCancellable<T = CdpJsonObject>(
     method: string,
     timeoutMs: number = this.timeoutMs,
     predicate?: (params: T, sessionId?: string) => boolean,
-  ): { promise: Promise<T>; cancel: () => void } {
+  ): CancellableEventWait<T> {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let off: (() => void) | undefined;
@@ -1814,11 +1846,9 @@ export class CdpDomChannel implements DomChannel {
         reject(err);
       };
       this.pendingEventCancels.add(abortOnClose);
-      const onMatch: { bivariance(params: T, sessionId?: string): void }["bivariance"] = (
-        params,
-        sessionId,
-      ) => {
+      const onMatch = (rawParams: CdpJsonObject, sessionId?: string) => {
         if (settled) return;
+        const params = uncheckedCast<T>(rawParams);
         if (predicate && !predicate(params, sessionId)) return;
         settled = true;
         cleanup();
@@ -1916,7 +1946,7 @@ export class CdpDomChannel implements DomChannel {
       }, effectiveTimeout);
 
       this.pending.set(id, {
-        resolve,
+        resolve: (value) => resolve(uncheckedCast<T>(value)),
         reject,
         timer,
         method,
@@ -1934,7 +1964,7 @@ export class CdpDomChannel implements DomChannel {
     targetSid: string | null,
     contextId: number | undefined,
     startToken: string | undefined,
-  ): { promise: Promise<never>; cleanup: () => void } {
+  ): ContextDestroyedRace {
     let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribers: Array<() => void> = [];
     const promise = new Promise<never>((_resolve, reject) => {
@@ -1952,23 +1982,19 @@ export class CdpDomChannel implements DomChannel {
           if (matchesCdpSession(sid, targetSid)) triggerAbort("executionContextsCleared");
         }),
       );
-      if (contextId !== undefined) {
-        unsubscribers.push(
-          this.onEvent("Runtime.executionContextDestroyed", (p, sid) => {
-            if (matchesCdpSession(sid, targetSid) && p?.executionContextId === contextId) {
-              triggerAbort("executionContextDestroyed");
-            }
-          }),
-        );
-      } else {
-        unsubscribers.push(
-          this.onEvent("Page.frameNavigated", (p, sid) => {
-            if (matchesCdpSession(sid, targetSid) && p?.frame && !p.frame.parentId) {
-              triggerAbort("mainFrameNavigated");
-            }
-          }),
-        );
-      }
+      unsubscribers.push(
+        contextId !== undefined
+          ? this.onEvent("Runtime.executionContextDestroyed", (p, sid) => {
+              if (matchesCdpSession(sid, targetSid) && p.executionContextId === contextId) {
+                triggerAbort("executionContextDestroyed");
+              }
+            })
+          : this.onEvent("Page.frameNavigated", (p, sid) => {
+              if (matchesCdpSession(sid, targetSid) && p.frame && !p.frame.parentId) {
+                triggerAbort("mainFrameNavigated");
+              }
+            }),
+      );
     });
     // Prevent unhandled rejection if evalPromise settles first
     promise.catch(handledByLaterAwait);
@@ -2033,6 +2059,45 @@ export class CdpDomChannel implements DomChannel {
     );
   }
 
+  private async runEvaluateWithRetries<T>(
+    expression: string,
+    sessionId: string | null | undefined,
+    targetSid: string | null,
+    deadline: number,
+    contextId: number | undefined,
+    maxAttempts: number,
+    startToken: string | undefined,
+    attempt: number,
+  ): Promise<T> {
+    const remaining = Math.max(250, deadline - Date.now());
+    try {
+      return await this.evaluateSingleAttempt<T>(
+        expression,
+        sessionId,
+        targetSid,
+        remaining,
+        contextId,
+        startToken,
+      );
+    } catch (err) {
+      const msg = Predicate.isError(err) ? err.message : String(err);
+      if (!isContextDestroyedMessage(msg) || attempt >= maxAttempts - 1 || Date.now() >= deadline) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      return this.runEvaluateWithRetries<T>(
+        expression,
+        sessionId,
+        targetSid,
+        deadline,
+        contextId,
+        maxAttempts,
+        startToken,
+        attempt + 1,
+      );
+    }
+  }
+
   private async evaluateOnSessionWithTimeout<T = unknown>(
     sessionId: string | null | undefined,
     script: string | EvalCallback<T>,
@@ -2045,36 +2110,19 @@ export class CdpDomChannel implements DomChannel {
     const expression = this.buildProbedEvalExpression(script, args, contextId, startToken);
     const deadline = Date.now() + (timeoutMs ?? this.timeoutMs);
     const targetSid = sessionId === undefined ? this.activeSessionId : sessionId;
-    let lastError: Error | undefined;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const remaining = Math.max(250, deadline - Date.now());
-      try {
-        return await this.evaluateSingleAttempt<T>(
-          expression,
-          sessionId,
-          targetSid,
-          remaining,
-          contextId,
-          startToken,
-        );
-      } catch (err) {
-        const msg = Predicate.isError(err) ? err.message : String(err);
-        if (
-          !isContextDestroyedMessage(msg) ||
-          attempt >= maxAttempts - 1 ||
-          Date.now() >= deadline
-        ) {
-          throw err;
-        }
-        lastError = new Error(
-          `CDP evaluate failed because navigation destroyed the execution context: ${msg}`,
-        );
-        await new Promise((r) => setTimeout(r, 80));
-      }
+    if (maxAttempts <= 0) {
+      throw new Error("CDP evaluate failed: execution context was destroyed");
     }
-
-    throw lastError ?? new Error("CDP evaluate failed: execution context was destroyed");
+    return this.runEvaluateWithRetries<T>(
+      expression,
+      sessionId,
+      targetSid,
+      deadline,
+      contextId,
+      maxAttempts,
+      startToken,
+      0,
+    );
   }
 
   /** Single-attempt evaluate that fails immediately on navigation instead of sleeping/retrying. */
@@ -2091,22 +2139,62 @@ export class CdpDomChannel implements DomChannel {
    * fails with `EvalInterruptedError` and is not re-run (it may have side effects).
    */
   private async handleEvaluateOnceError(
-    err: unknown,
+    error: Error,
     bound: Promise<boolean>,
     token: string,
     sidKey: string,
     scopedCtxId: number | undefined,
     attempt: number,
   ): Promise<void> {
-    const msg = Predicate.isError(err) ? err.message : String(err);
+    const msg = error.message;
     const started = (await bound) ? this.evalStarts.has(token) : !/Cannot find context/i.test(msg);
-    if (!isContextDestroyedMessage(msg)) throw err;
+    if (!isContextDestroyedMessage(msg)) throw error;
     if (started) throw new EvalInterruptedError(msg);
     if (scopedCtxId !== undefined && this.mainContextIds.get(sidKey) === scopedCtxId) {
       this.mainContextIds.delete(sidKey);
     }
-    if (attempt >= 1) throw err;
+    if (attempt >= 1) throw error;
     await new Promise((r) => setTimeout(r, 60));
+  }
+
+  private async runEvaluateOnceAttempt<T>(
+    sid: string | null,
+    sidKey: string,
+    script: string | EvalCallback<T>,
+    args: unknown[],
+    attempt: number,
+  ): Promise<T> {
+    // Scope addBinding to the tracked main context when known (avoiding iframe broadcast and
+    // removeBinding). One name per call so concurrent calls do not collide (3.35).
+    const token = `e${++this.evalSeq}`;
+    const name = `${EVAL_START_BINDING}_${token}`;
+    const scopedCtxId = this.mainContextIds.get(sidKey);
+    const addBindingParams =
+      scopedCtxId !== undefined ? { name, executionContextId: scopedCtxId } : { name };
+    const bound = this.sendCommand("Runtime.addBinding", addBindingParams, sid).then(
+      () => true,
+      () => false,
+    );
+    try {
+      return await this.evaluateOnSessionWithTimeout<T>(
+        sid,
+        script,
+        undefined,
+        args,
+        scopedCtxId,
+        1,
+        token,
+      );
+    } catch (err) {
+      const error = Predicate.isError(err) ? err : new Error(String(err));
+      await this.handleEvaluateOnceError(error, bound, token, sidKey, scopedCtxId, attempt);
+      return this.runEvaluateOnceAttempt<T>(sid, sidKey, script, args, attempt + 1);
+    } finally {
+      this.evalStarts.delete(token);
+      if (scopedCtxId === undefined) {
+        this.sendCommand("Runtime.removeBinding", { name }, sid).catch(ignoreBestEffortFailure);
+      }
+    }
   }
 
   async evaluateOnce<T = unknown>(
@@ -2114,38 +2202,7 @@ export class CdpDomChannel implements DomChannel {
     ...args: unknown[]
   ): Promise<T> {
     const sid = this.activeSessionId;
-    const sidKey = sid ?? "";
-    for (let attempt = 0; ; attempt++) {
-      // Scope addBinding to the tracked main context when known (avoiding iframe broadcast and
-      // removeBinding). One name per call so concurrent calls do not collide (3.35).
-      const token = `e${++this.evalSeq}`;
-      const name = `${EVAL_START_BINDING}_${token}`;
-      const scopedCtxId = this.mainContextIds.get(sidKey);
-      const addBindingParams =
-        scopedCtxId !== undefined ? { name, executionContextId: scopedCtxId } : { name };
-      const bound = this.sendCommand("Runtime.addBinding", addBindingParams, sid).then(
-        () => true,
-        () => false,
-      );
-      try {
-        return await this.evaluateOnSessionWithTimeout<T>(
-          sid,
-          script,
-          undefined,
-          args,
-          scopedCtxId,
-          1,
-          token,
-        );
-      } catch (err) {
-        await this.handleEvaluateOnceError(err, bound, token, sidKey, scopedCtxId, attempt);
-      } finally {
-        this.evalStarts.delete(token);
-        if (scopedCtxId === undefined) {
-          this.sendCommand("Runtime.removeBinding", { name }, sid).catch(ignoreBestEffortFailure);
-        }
-      }
-    }
+    return this.runEvaluateOnceAttempt<T>(sid, sid ?? "", script, args, 0);
   }
 
   private evalSeq = 0;
@@ -2201,28 +2258,18 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private hasExplicitFrame(selector: Selector): boolean {
-    return (
-      typeof selector === "object" &&
-      selector !== null &&
-      "frame" in selector &&
-      Boolean(selector.frame)
-    );
+    return typeof selector === "object" && "frame" in selector && Boolean(selector.frame);
   }
 
   private getExplicitFrame(selector: Selector): Selector | undefined {
-    if (typeof selector === "object" && selector !== null && "frame" in selector) {
+    if (typeof selector === "object" && "frame" in selector) {
       return selector.frame;
     }
     return undefined;
   }
 
   private stripFrameFromSelector(selector: Selector): Selector {
-    if (
-      typeof selector === "object" &&
-      selector !== null &&
-      "frame" in selector &&
-      selector.frame
-    ) {
+    if (typeof selector === "object" && "frame" in selector && selector.frame) {
       const copy = { ...selector };
       delete copy.frame;
       return copy;
@@ -2258,7 +2305,7 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private async inspectMatchingIframes(
-    frameSel: unknown,
+    frameSel: Selector | undefined,
     contextId?: number,
     sessionId?: string | null,
   ): Promise<
@@ -2383,7 +2430,7 @@ export class CdpDomChannel implements DomChannel {
             sessionId,
             2_000,
           );
-          const objectId = evalRes?.result?.objectId;
+          const objectId = evalRes.result?.objectId;
           if (objectId) {
             const desc = await this.sendCommand<{
               node?: { frameId?: string; contentDocument?: { frameId?: string } };
@@ -2426,12 +2473,9 @@ export class CdpDomChannel implements DomChannel {
     if (parentFrameId === topFrameId) {
       return this.inspectMatchingIframes("iframe");
     }
-    try {
-      const ctxId = await this.getOrCreateFrameWorld(parentFrameId);
-      return await this.inspectMatchingIframes("iframe", ctxId);
-    } catch {
-      return [];
-    }
+    const ctxId = await this.getOrCreateFrameWorld(parentFrameId).catch(() => undefined);
+    if (ctxId === undefined) return [];
+    return this.inspectMatchingIframes("iframe", ctxId);
   }
 
   private async collectNestedMatchesInFrame(
@@ -2660,7 +2704,7 @@ export class CdpDomChannel implements DomChannel {
     const res = await this.evaluateOnSession<
       { __spanaFrameEvalOk: true; value: T } | { __spanaFrameEvalOk?: false } | null | undefined
     >(undefined, parentExpr);
-    return res?.__spanaFrameEvalOk ? { ok: true, value: res.value } : { ok: false };
+    return res?.["__spanaFrameEvalOk"] ? { ok: true, value: res.value } : { ok: false };
   }
 
   async evaluateInFrame<T = unknown>(
@@ -3005,10 +3049,10 @@ export class CdpDomChannel implements DomChannel {
     const res = await this.evaluateOnSession<
       boolean | { scrolled?: boolean; viewport?: [number, number] | null }
     >(undefined, buildDomRevealScript(frameSel)).catch(() => false);
-    const scrolled = typeof res === "boolean" ? res : Boolean(res?.scrolled);
+    const scrolled = typeof res === "boolean" ? res : Boolean(res.scrolled);
     if (scrolled) this.frameLayoutChangedAt = Date.now();
-    const vp = typeof res === "object" && res !== null ? res.viewport : null;
-    return Array.isArray(vp) && vp.length === 2 ? vp : null;
+    const vp = typeof res === "object" ? res.viewport : null;
+    return Array.isArray(vp) ? vp : null;
   }
 
   /** When spana last scrolled a frame into view or an out-of-process frame attached. */
@@ -3029,13 +3073,12 @@ export class CdpDomChannel implements DomChannel {
     matches: DomElementMatch[],
     knownViewport?: [number, number] | null,
   ): Promise<boolean> {
-    const vp =
-      Array.isArray(knownViewport) && knownViewport.length === 2
-        ? knownViewport
-        : await this.evaluateOnSession<[number, number]>(
-            undefined,
-            "[window.innerWidth, window.innerHeight]",
-          ).catch(() => null);
+    const vp = Array.isArray(knownViewport)
+      ? knownViewport
+      : await this.evaluateOnSession<[number, number]>(
+          undefined,
+          "[window.innerWidth, window.innerHeight]",
+        ).catch(() => null);
     if (!Array.isArray(vp)) return true;
     return matches.every((m) => {
       const p = m.clickPoint ?? { x: m.rect.x + m.rect.width / 2, y: m.rect.y + m.rect.height / 2 };
@@ -3138,19 +3181,18 @@ export class CdpDomChannel implements DomChannel {
     for (const child of appearedOopif) {
       if (triedSessionIds.has(child.sessionId)) continue;
       triedSessionIds.add(child.sessionId);
-      void this.invokeDom<DomElementMatch[]>(
-        child.sessionId,
-        "waitForSelector",
-        [innerSel, remOpts],
-        () => buildDomWaitForSelectorScript(innerSel, remOpts),
-        remaining + 2000,
-      )
-        .then(async (res) => {
-          if (Array.isArray(res) && res.length > 0) {
-            finishPoller(await this.applyChildOffset(res, child, this.compositorSyncNeeded(opts)));
-          }
-        })
-        .catch(ignoreBestEffortFailure);
+      void (async () => {
+        const res = await this.invokeDom<DomElementMatch[]>(
+          child.sessionId,
+          "waitForSelector",
+          [innerSel, remOpts],
+          () => buildDomWaitForSelectorScript(innerSel, remOpts),
+          remaining + 2000,
+        );
+        if (Array.isArray(res) && res.length > 0) {
+          finishPoller(await this.applyChildOffset(res, child, this.compositorSyncNeeded(opts)));
+        }
+      })().catch(ignoreBestEffortFailure);
     }
   }
 
@@ -3167,19 +3209,18 @@ export class CdpDomChannel implements DomChannel {
     for (const frame of appearedFrames) {
       if (triedFrameIds.has(frame.frameId)) continue;
       triedFrameIds.add(frame.frameId);
-      void this.invokeInProcessFrame<DomElementMatch[]>(
-        frame.frameId,
-        "waitForSelector",
-        [innerSel, remOpts],
-        () => buildDomWaitForSelectorScript(innerSel, remOpts),
-        remaining + 2000,
-      )
-        .then((res) => {
-          if (Array.isArray(res) && res.length > 0) {
-            finishPoller(this.applyFrameOffset(res, frame.offset));
-          }
-        })
-        .catch(ignoreBestEffortFailure);
+      void (async () => {
+        const res = await this.invokeInProcessFrame<DomElementMatch[]>(
+          frame.frameId,
+          "waitForSelector",
+          [innerSel, remOpts],
+          () => buildDomWaitForSelectorScript(innerSel, remOpts),
+          remaining + 2000,
+        );
+        if (Array.isArray(res) && res.length > 0) {
+          finishPoller(this.applyFrameOffset(res, frame.offset));
+        }
+      })().catch(ignoreBestEffortFailure);
     }
   }
 
@@ -3226,9 +3267,10 @@ export class CdpDomChannel implements DomChannel {
     opts: DomWaitForSelectorOptions | undefined,
     finishPoller: (hits: DomElementMatch[]) => void,
   ): Promise<void> {
-    while (!raceState.done && !pollerState.done && Date.now() < deadline) {
+    const isDone = () => raceState.done || pollerState.done;
+    while (!isDone() && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
-      if (raceState.done || pollerState.done) break;
+      if (isDone()) break;
       const remaining = Math.max(200, deadline - Date.now());
       await this.launchNewOopifWaiters(
         selector,
@@ -3238,7 +3280,7 @@ export class CdpDomChannel implements DomChannel {
         opts,
         finishPoller,
       );
-      if (raceState.done || pollerState.done) break;
+      if (isDone()) break;
       await this.launchNewInProcessFrameWaiters(
         selector,
         innerSel,
