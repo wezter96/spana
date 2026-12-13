@@ -113,8 +113,9 @@ describe("IosHidClient", () => {
     expect(src).not.toBeNull();
     expect(src?.endsWith("ios-hid/SpanaIosHid.swift")).toBe(true);
 
+    if (!src) throw new Error("expected ios-hid source path");
     // Simulate a bundled npm install running from <package>/dist/chunk-abc.js
-    const pkgRoot = src!.replace(/\/ios-hid\/SpanaIosHid\.swift$/, "");
+    const pkgRoot = src.replace(/\/ios-hid\/SpanaIosHid\.swift$/, "");
     const bundledUrl = pathToFileURL(join(pkgRoot, "dist", "chunk-abc.js")).href;
     const fromBundle = resolveIosHidSourcePath(bundledUrl);
     expect(fromBundle).toBe(src);
@@ -131,7 +132,8 @@ describe("IosHidClient", () => {
 
     const before = wdaCalls.length;
     await runEffectPromise(driver.tapAtCoordinate(200, 300));
-    await runEffectPromise(driver.replaceFocusedText!("219733"));
+    if (!driver.replaceFocusedText) throw new Error("expected driver.replaceFocusedText");
+    await runEffectPromise(driver.replaceFocusedText("219733"));
 
     const afterCalls = wdaCalls.slice(before).map((c) => `${c.method} ${c.path}`);
     expect(afterCalls).toEqual([

@@ -14,8 +14,8 @@ describe("step matcher", () => {
 
     const result = matcher.match("a user exists");
     expect(result).toBeDefined();
-    expect(result!.handler.keyword).toBe("Given");
-    expect(result!.args).toEqual([]);
+    expect(result?.handler.keyword).toBe("Given");
+    expect(result?.args).toEqual([]);
   });
 
   test("extracts {string} parameters", () => {
@@ -24,7 +24,7 @@ describe("step matcher", () => {
 
     const result = matcher.match('I tap the "Login" button');
     expect(result).toBeDefined();
-    expect(result!.args).toEqual(["Login"]);
+    expect(result?.args).toEqual(["Login"]);
   });
 
   test("extracts {int} parameters", () => {
@@ -33,7 +33,7 @@ describe("step matcher", () => {
 
     const result = matcher.match("I have 5 items in my cart");
     expect(result).toBeDefined();
-    expect(result!.args).toEqual([5]);
+    expect(result?.args).toEqual([5]);
   });
 
   test("extracts {float} parameters", () => {
@@ -42,7 +42,7 @@ describe("step matcher", () => {
 
     const result = matcher.match("the price should be 9.99");
     expect(result).toBeDefined();
-    expect(result!.args).toEqual([9.99]);
+    expect(result?.args).toEqual([9.99]);
   });
 
   test("extracts {word} parameters", () => {
@@ -51,7 +51,7 @@ describe("step matcher", () => {
 
     const result = matcher.match("I navigate to settings");
     expect(result).toBeDefined();
-    expect(result!.args).toEqual(["settings"]);
+    expect(result?.args).toEqual(["settings"]);
   });
 
   test("matches regex patterns with capture groups", () => {
@@ -60,7 +60,7 @@ describe("step matcher", () => {
 
     const result = matcher.match("I have 1 item");
     expect(result).toBeDefined();
-    expect(result!.args).toEqual([1]);
+    expect(result?.args).toEqual([1]);
   });
 
   test("returns undefined for no match", () => {
@@ -84,6 +84,6 @@ describe("step matcher", () => {
 
     const result = matcher.match('I type "hello" into "search"');
     expect(result).toBeDefined();
-    expect(result!.args).toEqual(["hello", "search"]);
+    expect(result?.args).toEqual(["hello", "search"]);
   });
 });

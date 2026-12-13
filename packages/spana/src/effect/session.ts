@@ -65,11 +65,7 @@ export interface AppSessionOptions {
   /** Operations allowed to run at once against this session: a positive integer, default 1. */
   readonly maxConcurrentActions?: number;
   readonly onActiveDriver?: (driver: RawDriverService) => void;
-  /**
-   * How long closing a scoped session may take before it is abandoned (logged): a positive finite
-   * number of milliseconds, default 5000. Abandoning stops waiting; a Promise-backed close that
-   * is already running is not cancelled.
-   */
+  /** How long closing a scoped session may take before it is abandoned (logged). Default 5000. */
   readonly releaseTimeoutMs?: number;
 }
 
@@ -82,22 +78,13 @@ export function validateMaxConcurrentActions(value: number | undefined): number 
   return permits;
 }
 
-const RELEASE_TIMEOUT_MS = 5_000;
-
-/** Validate a release timeout: a positive finite number (programmer error otherwise). */
-function validateReleaseTimeoutMs(value: number | undefined): number {
-  const ms = value ?? RELEASE_TIMEOUT_MS;
-  if (!Number.isFinite(ms) || ms <= 0) {
-    throw new RangeError(`releaseTimeoutMs must be a positive finite number, got ${String(value)}`);
-  }
-  return ms;
-}
-
 /** A driver plus how to close it, for scoped acquisition. */
 export interface DriverResource {
   readonly driver: RawDriverService;
   readonly close: Effect.Effect<void, DriverError>;
 }
+
+const RELEASE_TIMEOUT_MS = 5_000;
 
 function build(
   driver: RawDriverService,
@@ -137,39 +124,30 @@ export function makeAppSession(
  * Acquire a driver for the current scope and wrap it in a session. Once `acquire` succeeds, the
  * driver is closed when the scope closes (success, failure, interruption, or a later setup step
  * failing); `acquire` itself runs uninterruptibly, so an interruption cannot strand a driver it
- * returns. The flip side: an interruption (a flow timeout, say) waits for a hanging `acquire` to
- * finish, and an `Effect.timeout` inside `acquire` does not help (it cannot interrupt an
- * uninterruptible region). Bound slow acquisitions with a deadline the transport itself enforces
- * (a connect or launch timeout), or make the slow part explicitly interruptible and clean up
- * your own partial result. `acquire` must clean up after its own partial failures: a driver it half-creates
+ * returns. `acquire` must clean up after its own partial failures: a driver it half-creates
  * before failing is not known here. Closing is interruptible, bounded by `releaseTimeoutMs` and
  * logged on failure, never replacing the scope's own result. After release the session rejects
  * further operations, including ones already queued for a permit.
  */
-export function scopedAppSession<E, R>(
+export const scopedAppSession = Effect.fn("Spana.scopedAppSession")(function* <E, R>(
   acquire: Effect.Effect<DriverResource, E, R>,
   options: AppSessionOptions,
-): Effect.Effect<AppSessionShape, E, R | Scope.Scope> {
-  return Effect.gen(function* () {
-    const releaseTimeoutMs = yield* Effect.sync(() =>
-      validateReleaseTimeoutMs(options.releaseTimeoutMs),
-    );
-    const state = { open: true };
-    const resource = yield* Effect.acquireRelease(acquire, (res) =>
-      Effect.suspend(() => {
-        state.open = false;
-        // Finalizers run uninterruptibly; the close must be interruptible for the timeout to bite.
-        return Effect.interruptible(res.close).pipe(
-          Effect.timeout(releaseTimeoutMs),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("spana-test/effect: closing a session failed", cause),
-          ),
-        );
-      }),
-    );
-    return yield* build(resource.driver, options, state);
-  }).pipe(Effect.withSpan("Spana.scopedAppSession"));
-}
+): Effect.fn.Return<AppSessionShape, E, R | Scope.Scope> {
+  const state = { open: true };
+  const resource = yield* Effect.acquireRelease(acquire, (res) =>
+    Effect.suspend(() => {
+      state.open = false;
+      // Finalizers run uninterruptibly; the close must be interruptible for the timeout to bite.
+      return Effect.interruptible(res.close).pipe(
+        Effect.timeout(options.releaseTimeoutMs ?? RELEASE_TIMEOUT_MS),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("spana-test/effect: closing a session failed", cause),
+        ),
+      );
+    }),
+  );
+  return yield* build(resource.driver, options, state);
+});
 
 /** Layer providing `AppSession` over a driver whose lifecycle someone else owns (the flow runner). */
 export function driverSessionLayer(
@@ -207,40 +185,38 @@ export interface IsolatedContextOptions {
  * scope closes. Web drivers with isolated-context support only; elsewhere it fails with a
  * `DriverError` naming the platform.
  */
-export function isolatedContext(
+export const isolatedContext = Effect.fn("Spana.isolatedContext")(function* (
   opts: IsolatedContextOptions = {},
-): Effect.Effect<AppSessionShape, DriverError, AppSession | Scope.Scope> {
-  return Effect.gen(function* () {
-    const parent = yield* AppSession;
-    if (!parent.isOpen()) {
-      return yield* new DriverError({ message: "Session closed", command: "isolatedContext" });
-    }
-    const create = parent.driver.createIsolatedContext;
-    if (!create) {
-      return yield* new DriverError({
-        message: `isolatedContext() is not supported on ${parent.platform} with the current driver (web only)`,
-        command: "isolatedContext",
-      });
-    }
-    const { maxConcurrentActions, ...contextOpts } = opts;
-    return yield* scopedAppSession(
-      Effect.map(create(contextOpts), (created) => ({
-        driver: created.driver,
-        close: Effect.tryPromise({
-          try: () => created.close(),
-          catch: (cause) =>
-            new DriverError({ message: "Closing the isolated context failed", cause }),
-        }),
-      })),
-      {
-        appId: parent.appId,
-        platform: parent.platform,
-        coordinator: parent.coordinatorConfig,
-        recorder: parent.recorder,
-        baseUrl: parent.baseUrl,
-        maxConcurrentActions,
-        onActiveDriver: parent.onActiveDriver,
-      },
-    );
-  }).pipe(Effect.withSpan("Spana.isolatedContext"));
-}
+): Effect.fn.Return<AppSessionShape, DriverError, AppSession | Scope.Scope> {
+  const parent = yield* AppSession;
+  if (!parent.isOpen()) {
+    return yield* new DriverError({ message: "Session closed", command: "isolatedContext" });
+  }
+  const create = parent.driver.createIsolatedContext;
+  if (!create) {
+    return yield* new DriverError({
+      message: `isolatedContext() is not supported on ${parent.platform} with the current driver (web only)`,
+      command: "isolatedContext",
+    });
+  }
+  const { maxConcurrentActions, ...contextOpts } = opts;
+  return yield* scopedAppSession(
+    Effect.map(create(contextOpts), (created) => ({
+      driver: created.driver,
+      close: Effect.tryPromise({
+        try: () => created.close(),
+        catch: (cause) =>
+          new DriverError({ message: "Closing the isolated context failed", cause }),
+      }),
+    })),
+    {
+      appId: parent.appId,
+      platform: parent.platform,
+      coordinator: parent.coordinatorConfig,
+      recorder: parent.recorder,
+      baseUrl: parent.baseUrl,
+      maxConcurrentActions,
+      onActiveDriver: parent.onActiveDriver,
+    },
+  );
+});

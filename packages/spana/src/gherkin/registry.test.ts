@@ -14,9 +14,9 @@ describe("step registration", () => {
 
     const steps = globalRegistry.getSteps();
     expect(steps).toHaveLength(3);
-    expect(steps[0]!.keyword).toBe("Given");
-    expect(steps[1]!.keyword).toBe("When");
-    expect(steps[2]!.keyword).toBe("Then");
+    expect(steps[0]?.keyword).toBe("Given");
+    expect(steps[1]?.keyword).toBe("When");
+    expect(steps[2]?.keyword).toBe("Then");
   });
 
   test("registers And/But steps", () => {
@@ -25,8 +25,8 @@ describe("step registration", () => {
 
     const steps = globalRegistry.getSteps();
     expect(steps).toHaveLength(2);
-    expect(steps[0]!.keyword).toBe("And");
-    expect(steps[1]!.keyword).toBe("But");
+    expect(steps[0]?.keyword).toBe("And");
+    expect(steps[1]?.keyword).toBe("But");
   });
 
   test("throws on duplicate patterns", () => {
@@ -46,7 +46,7 @@ describe("step registration", () => {
   test("supports regex patterns", () => {
     Given(/^I have (\d+) items$/, async () => {});
     const steps = globalRegistry.getSteps();
-    expect(steps[0]!.pattern).toBeInstanceOf(RegExp);
+    expect(steps[0]?.pattern).toBeInstanceOf(RegExp);
   });
 });
 
@@ -67,11 +67,11 @@ describe("hook registration", () => {
 
     const beforeHooks = globalRegistry.getHooks("Before");
     expect(beforeHooks).toHaveLength(1);
-    expect(beforeHooks[0]!.tagExpression).toBe("@smoke");
+    expect(beforeHooks[0]?.tagExpression).toBe("@smoke");
 
     const afterHooks = globalRegistry.getHooks("After");
     expect(afterHooks).toHaveLength(1);
-    expect(afterHooks[0]!.tagExpression).toBe("@e2e and not @slow");
+    expect(afterHooks[0]?.tagExpression).toBe("@e2e and not @slow");
   });
 
   test("clear resets all registrations", () => {

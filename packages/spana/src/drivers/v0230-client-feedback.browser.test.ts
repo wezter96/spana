@@ -122,7 +122,8 @@ describe("0.23 client feedback", () => {
     bunExpect(recorded.error?.message ?? "").toBe("");
 
     // On disk: no credentials, and the binary body as base64.
-    const file = readdirSync(join(dir, "c"))[0]!;
+    const file = readdirSync(join(dir, "c"))[0];
+    if (!file) throw new Error("expected recorded cassette file");
     const text = readFileSync(join(dir, "c", file), "utf8");
     bunExpect(text).not.toContain("s3cret");
     bunExpect(text).toContain(Buffer.from([0xff, 0x00, 0x80]).toString("base64"));
@@ -137,7 +138,8 @@ describe("0.23 client feedback", () => {
     const edited = flow("route fetch edit", async ({ app, expect }) => {
       await app.route("**/api/me", async (route) => {
         const res = await route.fetch();
-        await route.fulfill({ status: res.status, body: `${await res.body!()}!` });
+        if (!res.body) throw new Error("expected res.body");
+        await route.fulfill({ status: res.status, body: `${await res.body()}!` });
       });
       await app.reload();
       await expect({ testID: "me" }).toHaveText("200 ada!");

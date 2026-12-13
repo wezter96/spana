@@ -196,7 +196,8 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   };
 
   test("FIX A1: app.check() & app.tap() scroll checkbox clipped 28px below position:fixed dialog bottom (inside 720px viewport)", async () => {
-    await runEffectPromise(driver.beginFlow!("wave4-fix-a1"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave4-fix-a1"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-modal-inner-scroll`);
 
@@ -241,7 +242,8 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   });
 
   test("FIX A2: position:fixed element that is ITSELF scrollable scrolls target checkbox & button into view", async () => {
-    await runEffectPromise(driver.beginFlow!("wave4-fix-a2"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave4-fix-a2"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-self-scrollable`);
 
@@ -254,7 +256,8 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   });
 
   test("FIX A3: scrollable position:fixed dialog scrolls target clear of internal sticky footer", async () => {
-    await runEffectPromise(driver.beginFlow!("wave4-fix-a3"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave4-fix-a3"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-modal-sticky-footer`);
 
@@ -263,7 +266,8 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
   });
 
   test("FIX A4: non-scrollable position:fixed dialog covered by full-viewport overlay remains blocked", async () => {
-    await runEffectPromise(driver.beginFlow!("wave4-fix-a4"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave4-fix-a4"));
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/fixed-blocked-overlay`);
 
@@ -287,14 +291,15 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
     const recordedMethods = () => sendSpy.mock.calls.map((c) => c[0]);
 
     try {
+      if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
       // Flow 1: untouched desktop navigation (no viewport/touch/emulation/network/routes/initScripts)
-      await runEffectPromise(driver.beginFlow!("wave4-fix-c-1"));
+      await runEffectPromise(driver.beginFlow("wave4-fix-c-1"));
       const { app, expect } = makeAppAndExpect();
       await app.openLink(`${server.url}/simple`);
 
       // Flow 2 beginFlow: MUST emit ZERO redundant health-check, frameTree, storageKey, emulation, network, fetch, or script-removal commands!
       sendSpy.mockClear();
-      await runEffectPromise(driver.beginFlow!("wave4-fix-c-2"));
+      await runEffectPromise(driver.beginFlow("wave4-fix-c-2"));
       const cleanResetMethods = recordedMethods();
       bunExpect(cleanResetMethods).not.toContain("Page.getFrameTree");
       bunExpect(cleanResetMethods).not.toContain("Storage.getStorageKeyForFrame");
@@ -320,7 +325,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
 
       // Flow 3 beginFlow: MUST emit Emulation.setDeviceMetricsOverride ONLY (ZERO touch/clearDeviceMetricsOverride!)
       sendSpy.mockClear();
-      await runEffectPromise(driver.beginFlow!("wave4-fix-c-3"));
+      await runEffectPromise(driver.beginFlow("wave4-fix-c-3"));
       const resizeResetMethods = recordedMethods();
       bunExpect(resizeResetMethods).toContain("Emulation.setDeviceMetricsOverride");
       bunExpect(resizeResetMethods).not.toContain("Emulation.clearDeviceMetricsOverride");
@@ -344,7 +349,7 @@ describe("Wave 4 Fixes — Scrollable Fixed Dialogs & Zero-Overhead Hot-Cache Di
 
       // Flow 4 beginFlow: MUST restore mobile/touch hover media, colorScheme, locale, AND network cleanly!
       sendSpy.mockClear();
-      await runEffectPromise(driver.beginFlow!("wave4-fix-c-4"));
+      await runEffectPromise(driver.beginFlow("wave4-fix-c-4"));
       const mutatedResetMethods = recordedMethods();
       bunExpect(mutatedResetMethods).toContain("Emulation.clearDeviceMetricsOverride");
       bunExpect(mutatedResetMethods).toContain("Emulation.setTouchEmulationEnabled");

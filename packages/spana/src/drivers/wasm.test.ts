@@ -200,7 +200,7 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
       expect(threw).toBe(true);
       const traps = await app.getWasmTraps();
       expect(traps.length).toBeGreaterThanOrEqual(1);
-      expect(traps[0]!.source).toBe("wasm");
+      expect(traps[0]?.source).toBe("wasm");
     });
 
     const result = await executeFlow(f, driver, {
@@ -222,7 +222,8 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
     try {
       const resolved = resolveDriverAdapter("wasm", "wasm");
       expect(resolved?.name).toBe("wasm");
-      const handle = await resolved!.create({
+      if (!resolved) throw new Error("expected wasm driver adapter");
+      const handle = await resolved.create({
         platform: "wasm",
         engine: "wasm",
         appId: "inline.wasm",

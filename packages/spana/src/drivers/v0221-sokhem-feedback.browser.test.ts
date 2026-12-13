@@ -65,9 +65,10 @@ describe("0.22.1 feedback: screenshot diffs and failure capture", () => {
   });
 
   test("a missing baseline writes its actual under artifacts.outputDir (cdp + playwright)", async () => {
+    if (!pw || !cdp) throw new Error("expected pw and cdp drivers");
     for (const [name, driver] of [
-      ["pw", pw!],
-      ["cdp", cdp!],
+      ["pw", pw],
+      ["cdp", cdp],
     ] as const) {
       const outputDir = join(dir, `out-${name}`);
       const f = flow(`missing ${name}`, { autoLaunch: false }, async ({ app, expect }) => {
@@ -87,14 +88,15 @@ describe("0.22.1 feedback: screenshot diffs and failure capture", () => {
       await app.openLink(`${base}/heavy`);
       await expect(byCss("h1")).toMatchScreenshot("heavy");
     });
+    if (!pw) throw new Error("expected pw driver");
     // Warm-up: the first run pays page and compositor start-up.
-    await executeFlow(f, pw!, engineConfig(join(dir, "out-heavy"), false));
+    await executeFlow(f, pw, engineConfig(join(dir, "out-heavy"), false));
     const startedNoCapture = performance.now();
-    await executeFlow(f, pw!, engineConfig(join(dir, "out-heavy"), false));
+    await executeFlow(f, pw, engineConfig(join(dir, "out-heavy"), false));
     const noCapture = performance.now() - startedNoCapture;
 
     const started = performance.now();
-    const res = await executeFlow(f, pw!, engineConfig(join(dir, "out-heavy"), true));
+    const res = await executeFlow(f, pw, engineConfig(join(dir, "out-heavy"), true));
     const withCapture = performance.now() - started;
     bunExpect(res.error?.message).toContain('baseline for "heavy" does not exist');
     bunExpect(res.attachments?.some((a) => a.name === "failed-hierarchy")).toBe(true);

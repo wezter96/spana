@@ -84,7 +84,7 @@ describe("0.22 warm browser by default (item 2)", () => {
     const other = await launchDirectCdpBrowser({ ...warm, args: ["--lang=sv"] });
     opened.push(other);
     bunExpect(again.pid).toBe(a.pid);
-    bunExpect(other.pid).not.toBe(a.pid!);
+    bunExpect(other.pid).not.toBe(a.pid);
     await Promise.all([a.close(), again.close(), other.close()]);
   });
 
@@ -174,9 +174,8 @@ describe("0.22 Direct CDP by default (item 3)", () => {
     const size = () =>
       app.evaluate<string>("`${innerWidth}x${innerHeight} ${screen.orientation.type}`");
     const before = await size();
-    const dims = before.split(" ")[0]!.split("x").map(Number);
-    const w = dims[0]!;
-    const h = dims[1]!;
+    const [w, h] = (before.split(" ")[0] ?? "").split("x").map(Number);
+    if (w === undefined || h === undefined) throw new Error(`unexpected viewport size: ${before}`);
     await app.setOrientation(w > h ? "portrait" : "landscape");
     const after = await size();
     bunExpect(after.split(" ")[0]).toBe(`${h}x${w}`);
@@ -284,8 +283,9 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
 
   let flowNo = 0;
   const startFlow = async () => {
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
     // What the engine does at a flow boundary: begin the flow (hot-cache reset), then launch.
-    await runEffectPromise(driver.beginFlow!(`snapshot-flow-${++flowNo}`));
+    await runEffectPromise(driver.beginFlow(`snapshot-flow-${++flowNo}`));
     await runEffectPromise(driver.launchApp(base));
     const cfg = {
       parse: parseWebHierarchy,
@@ -412,7 +412,8 @@ describe("0.22 coverage impact map (item 8)", () => {
       });
       bunExpect(res.status).toBe("passed");
       const att = res.attachments?.find((a) => a.name === "impact-sources");
-      recorded[`flows/${name}.flow.ts`] = JSON.parse(readFileSync(att!.path, "utf8")).files;
+      if (!att) throw new Error("expected impact-sources attachment");
+      recorded[`flows/${name}.flow.ts`] = JSON.parse(readFileSync(att.path, "utf8")).files;
     }
     // main.ts is top-level code only: every load runs it, so it is in no flow's map.
     bunExpect(recorded["flows/login.flow.ts"]).toEqual(["src/Login.ts"]);
@@ -451,7 +452,8 @@ describe("0.22 coverage impact map (item 8)", () => {
         },
       });
       const att = res.attachments?.find((a) => a.name === "impact-sources");
-      files[name] = JSON.parse(readFileSync(att!.path, "utf8")).files;
+      if (!att) throw new Error("expected impact-sources attachment");
+      files[name] = JSON.parse(readFileSync(att.path, "utf8")).files;
     }
     bunExpect(files).toEqual({ login: ["src/login.ts"], cart: ["src/cart.ts"] });
   });

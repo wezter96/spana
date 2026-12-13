@@ -105,7 +105,8 @@ describe("0.30.1: setOffline reaches workers and service workers (Playwright par
   ] as const) {
     test(`${label}: offline blocks the page and the worker, online restores both`, async () => {
       const { app, driver } = await newApp();
-      await runEffectPromise(driver.beginFlow!(`offline-${label}`));
+      if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+      await runEffectPromise(driver.beginFlow(`offline-${label}`));
       await app.openLink(`${base}${path}`);
       await app.evaluate("__ready");
       await app.setOffline(true);
@@ -119,7 +120,8 @@ describe("0.30.1: setOffline reaches workers and service workers (Playwright par
 
   test("a worker started while offline starts offline", async () => {
     const { app, driver } = await newApp();
-    await runEffectPromise(driver.beginFlow!("offline-late-worker"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("offline-late-worker"));
     await app.openLink(`${base}/`);
     await app.setOffline(true);
     const got = await app.evaluate<string>(`new Promise((r) => {
@@ -136,7 +138,8 @@ describe("0.30.1: setOffline reaches workers and service workers (Playwright par
       const { app, driver } = await newApp();
       const failures: string[] = [];
       for (let round = 0; round < 2; round++) {
-        await runEffectPromise(driver.beginFlow!(`two-contexts-${i}-${round}`));
+        if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+        await runEffectPromise(driver.beginFlow(`two-contexts-${i}-${round}`));
         await app.openLink(`${base}/sw`);
         await app.evaluate("__ready");
         const other = await app.newContext({ url: `${base}/sw` });
@@ -153,7 +156,8 @@ describe("0.30.1: setOffline reaches workers and service workers (Playwright par
         await app.setOffline(true); // left offline: the next flow must start online
         await other.close();
       }
-      await runEffectPromise(driver.beginFlow!(`two-contexts-${i}-final`));
+      if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+      await runEffectPromise(driver.beginFlow(`two-contexts-${i}-final`));
       await app.openLink(`${base}/sw`);
       await app.evaluate("__ready");
       const after = await app.evaluate<string>(PAGE_PROBE);
@@ -169,15 +173,16 @@ describe("0.30.1: setOffline reaches workers and service workers (Playwright par
   // while offline) failed the next flow on that worker with net::ERR_INTERNET_DISCONNECTED.
   test("default reused context: the next flow starts online, with the run's emulation", async () => {
     const { app, driver } = await newApp("default");
-    await runEffectPromise(driver.beginFlow!("leaves-offline"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("leaves-offline"));
     await app.openLink(`${base}/plain`);
     await app.setOffline(true);
-    await runEffectPromise(driver.beginFlow!("expects-online"));
+    await runEffectPromise(driver.beginFlow("expects-online"));
     await app.openLink(`${base}/plain`);
     expect(await app.evaluate<string>(PLAIN_PROBE)).toBe("true:ok");
     const tz = await app.evaluate<string>("Intl.DateTimeFormat().resolvedOptions().timeZone");
     await app.setEmulation({ timezoneId: tz === "Asia/Tokyo" ? "Europe/Oslo" : "Asia/Tokyo" });
-    await runEffectPromise(driver.beginFlow!("expects-run-timezone"));
+    await runEffectPromise(driver.beginFlow("expects-run-timezone"));
     await app.openLink(`${base}/plain`);
     expect(await app.evaluate<string>("Intl.DateTimeFormat().resolvedOptions().timeZone")).toBe(tz);
   });

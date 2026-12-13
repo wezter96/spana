@@ -1,3 +1,4 @@
+import { startIproxy } from "../../device/ios.js";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -305,7 +306,6 @@ export async function setupWDAForDevice(
 
     wdaProcess = startWDAOnDevice(deviceUDID, 8100, derivedDataPath);
 
-    const { startIproxy } = await import("../../device/ios.js");
     tunnel = startIproxy(deviceUDID, port, 8100);
 
     const maxRetries = 45;

@@ -133,7 +133,8 @@ describe("time sinks with a real driver", () => {
         await new Promise((r) => setTimeout(r, 120));
       }),
     );
-    const sinks = timer.snapshot().sinks!;
+    const sinks = timer.snapshot().sinks;
+    if (!sinks) throw new Error("expected timer sinks");
     expect(sinks.timedOutMs).toBeGreaterThanOrEqual(600);
     expect(sinks.sleepMs).toBeGreaterThanOrEqual(110);
     expect(sinks.navigationMs).toBeGreaterThan(0);

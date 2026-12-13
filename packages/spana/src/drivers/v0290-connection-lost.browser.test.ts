@@ -68,7 +68,8 @@ describe("0.29: a lost browser connection fails the step at once", () => {
     const inFlight = rejectionOf(
       spanaExpect(byRole("button", "Never")).toBeVisible({ timeout: 20_000 }),
     );
-    process.kill(browser.pid!, "SIGKILL");
+    if (browser.pid === undefined) throw new Error("expected browser.pid");
+    process.kill(browser.pid, "SIGKILL");
     const waitError = await inFlight;
     // Before: "Element not found within 20000ms … CDP WebSocket error: … Failed to connect".
     expect(waitError).toContain("Browser connection lost");
