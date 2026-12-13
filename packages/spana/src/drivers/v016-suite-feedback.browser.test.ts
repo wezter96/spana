@@ -379,8 +379,9 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
     try {
       const { app, spanaExpect } = makeDriverHarness(driver);
 
+      if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
       // Flow 1: open tabs + closeTab, spawn newContext + close it, use WebAuthn, add initScript/exposeFunction/permissions/geo/multi-origin storage
-      await runEffectPromise(driver.beginFlow!("flow-1"));
+      await runEffectPromise(driver.beginFlow("flow-1"));
       await app.openLink(`${baseUrl}/home`);
 
       // Test newTab + closeTab (1.26)
@@ -436,7 +437,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       );
 
       // Flow 2 (hot-cache): everything from Flow 1 must be wiped, activeSlot alive, WebAuthn clean & working!
-      await runEffectPromise(driver.beginFlow!("flow-2"));
+      await runEffectPromise(driver.beginFlow("flow-2"));
       await app.openLink(`${baseUrl}/home`);
       // 1.19: initScript and exposedFunction did NOT leak
       await spanaExpect({ testID: "init-val" }).toHaveText("none");
@@ -470,7 +471,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
             .catch(() => {});
         }
       }
-      await runEffectPromise(driver.beginFlow!("flow-3-recovered"));
+      await runEffectPromise(driver.beginFlow("flow-3-recovered"));
       await app.openLink(`${baseUrl}/home`);
       await spanaExpect({ testID: "heading" }).toHaveText("Welcome Home");
     } finally {

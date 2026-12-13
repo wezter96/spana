@@ -80,13 +80,13 @@ describe("UiAutomator2 client", () => {
 
     expect(sessionId).toBe("session-1");
     expect(calls[0]?.path).toBe("/session");
-    expect(JSON.parse(calls[0]!.body)).toEqual({
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({
       capabilities: {
         platformName: "Android",
         "appium:appPackage": "com.example.app",
       },
     });
-    expect(JSON.parse(calls[1]!.body)).toEqual({
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
       actions: [
         {
           type: "key",
@@ -100,7 +100,7 @@ describe("UiAutomator2 client", () => {
         },
       ],
     });
-    expect(JSON.parse(calls[2]!.body)).toEqual({
+    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       keycode: 66,
     });
     expect(calls[3]?.path).toBe("/session/session-1");
@@ -118,7 +118,7 @@ describe("UiAutomator2 client", () => {
     await client.createSession("com.example.app");
     await client.sendKeys("A👨‍👩‍👧‍👦e\u0301");
 
-    expect(JSON.parse(calls[1]!.body)).toEqual({
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
       actions: [
         {
           type: "key",
@@ -130,7 +130,7 @@ describe("UiAutomator2 client", () => {
         },
       ],
     });
-    expect(JSON.parse(calls[2]!.body)).toEqual({
+    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       actions: [
         {
           type: "key",

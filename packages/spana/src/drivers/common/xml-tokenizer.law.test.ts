@@ -25,8 +25,8 @@ function escape(value: string, style: number[]): string {
   let i = 0;
   let out = "";
   for (const ch of value) {
-    const mode = style[i++ % style.length]!;
-    const cp = ch.codePointAt(0)!;
+    const mode = style[i++ % style.length] ?? 0;
+    const cp = ch.codePointAt(0) ?? 0;
     if (mode === 1) out += `&#${cp};`;
     else if (mode === 2) out += `&#x${cp.toString(16)};`;
     else if (ch === "&") out += "&amp;";
@@ -85,7 +85,7 @@ test("text inside a tag does not hang the tokenizer (found by the law above)", (
 
 describe("tokenizeXML edge cases", () => {
   const one = (inner: string) => tokenizeXML(`<hierarchy>${inner}</hierarchy>`, "hierarchy");
-  const attrsOf = (inner: string) => ({ ...one(inner)[0]!.attrs });
+  const attrsOf = (inner: string) => ({ ...one(inner)[0]?.attrs });
 
   test("decodes every named and numeric entity", () => {
     expect(attrsOf(`<a v="&amp;&lt;&gt;&quot;&apos;&#65;&#x42;&#x1F600;"/>`)).toEqual({

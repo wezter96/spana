@@ -87,7 +87,8 @@ describe("Electron target driver", () => {
 
     await runEffectPromise(driver.tapAtCoordinate(100, 200));
     await runEffectPromise(driver.inputText("hello"));
-    await runEffectPromise(driver.resetFast!());
+    if (!driver.resetFast) throw new Error("expected driver.resetFast");
+    await runEffectPromise(driver.resetFast());
     await runEffectPromise(driver.killApp(""));
 
     expect(events).toContainEqual(["click", 100, 200]);
@@ -198,7 +199,8 @@ describe("Electrobun target driver & engine flag verification", () => {
     const res = await runEffectPromise(driver.evaluate("1 + 1"));
     expect(res).toBe("electrobun-ok");
 
-    await runEffectPromise(driver.resetFast!());
+    if (!driver.resetFast) throw new Error("expected driver.resetFast");
+    await runEffectPromise(driver.resetFast());
     expect(cleared).toBe(true);
     expect(reloaded).toBe(true);
   });

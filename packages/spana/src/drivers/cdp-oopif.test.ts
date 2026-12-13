@@ -109,9 +109,9 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
 
     const matches = await channel.query({ testID: "stripe-pay" });
     expect(matches).toHaveLength(1);
-    expect(matches[0]!.text).toBe("Pay Now");
+    expect(matches[0]?.text).toBe("Pay Now");
     // Viewport coordinates are translated by the iframe offset!
-    expect(matches[0]!.rect).toEqual({ x: 120, y: 230, width: 120, height: 40 });
+    expect(matches[0]?.rect).toEqual({ x: 120, y: 230, width: 120, height: 40 });
 
     // Remove child session and verify it's no longer probed
     channel.removeChildSession("child-oopif-1");
@@ -207,7 +207,7 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
     // Query falls back into OOPIF child session and translates rect by (150, 250) from DOM.getBoxModel
     const matches = await cdp.query({ testID: "card-number" });
     expect(matches).toHaveLength(1);
-    expect(matches[0]!.rect).toEqual({ x: 160, y: 265, width: 200, height: 32 });
+    expect(matches[0]?.rect).toEqual({ x: 160, y: 265, width: 200, height: 32 });
 
     // fillDom falls back into OOPIF child session seamlessly
     const filled = await cdp.fillDom({ testID: "card-number" }, "4242");

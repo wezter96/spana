@@ -320,7 +320,8 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   }
 
   test("1. setEmulation({ locale }) preserves sanitized Chrome UA and custom userAgent", async () => {
-    await runEffectPromise(driver.beginFlow!("wave3-ua-locale"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave3-ua-locale"));
     const { app } = makeAppAndExpect();
 
     // Locale-only call must NEVER revert UA to HeadlessChrome
@@ -353,7 +354,8 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   });
 
   test("2. toPassAccessibilityAudit caches axe-core and skips redundant ~560KB re-injection", async () => {
-    await runEffectPromise(driver.beginFlow!("wave3-axe-cache"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave3-axe-cache"));
     const { app, expect } = makeAppAndExpect();
 
     const src1 = await loadCachedAxeSource();
@@ -523,7 +525,8 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
     bunExpect(validated.execution?.web?.viewport?.deviceScaleFactor).toBe(3);
     bunExpect(validated.execution?.web?.httpCredentials?.username).toBe("u");
 
-    await runEffectPromise(driver.beginFlow!("wave3-mobile-hidden"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave3-mobile-hidden"));
     const { app } = makeAppAndExpect();
     await app.setViewport({
       width: 390,
@@ -564,7 +567,8 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   });
 
   test("6. Direct CDP httpCredentials, lastNavigationStatus(), and file:// -> https:// route() with CORS OPTIONS", async () => {
-    await runEffectPromise(driver.beginFlow!("wave3-network-auth-cors"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave3-network-auth-cors"));
     const { app } = makeAppAndExpect();
 
     // lastNavigationStatus on Direct CDP: 200, 404, 500, 302->200
@@ -642,7 +646,8 @@ describe("Wave-3 Zero-Bug Polish & Monotirith Regression Suite", () => {
   });
 
   test("7. Monotirith fixes: opacity:0/inert, closed select option, evaluate across nav, return keyword, regex upload, half-clipped click, ARIA roles, Set-Cookie domain, child-context screenshot", async () => {
-    await runEffectPromise(driver.beginFlow!("wave3-bolagy-fixes"));
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("wave3-bolagy-fixes"));
     const { app, expect } = makeAppAndExpect();
 
     // parseSetCookieHeader leading dot for Domain=

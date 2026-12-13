@@ -150,66 +150,65 @@ const DOM_HIERARCHY_WALK_SCRIPT = `
   })()
 `;
 
-export function makeElectrobunDriver(
+export const makeElectrobunDriver = Effect.fn("Spana.makeElectrobunDriver")(function* (
   options: ElectrobunDriverOptions,
-): Effect.Effect<RawDriverService, DriverError> {
-  return Effect.gen(function* () {
-    const plan = resolveElectrobunLaunchPlan(options, options.hostOs);
-    let childProcess: ChildProcess | null = null;
+): Effect.fn.Return<RawDriverService, DriverError> {
+  const plan = resolveElectrobunLaunchPlan(options, options.hostOs);
+  let childProcess: ChildProcess | null = null;
 
-    if (options.executablePath && !options.attachOnly && !options.cdpUrl) {
-      const spawner = options.spawnProcess ?? spawn;
-      childProcess = spawner(options.executablePath, plan.args, {
-        cwd: options.cwd ?? options.appDir,
-        env: { ...process.env, ...plan.env },
-        stdio: "ignore",
-        detached: true,
+  if (options.executablePath && !options.attachOnly && !options.cdpUrl) {
+    const spawner = options.spawnProcess ?? spawn;
+    childProcess = spawner(options.executablePath, plan.args, {
+      cwd: options.cwd ?? options.appDir,
+      env: { ...process.env, ...plan.env },
+      stdio: "ignore",
+      detached: true,
+    });
+    childProcess.unref();
+  }
+
+  const channels: DomChannel[] = [];
+  if (options.domChannel) {
+    channels.push(options.domChannel);
+  }
+
+  let cdpChannel: CdpDomChannel | undefined;
+  if (plan.cdpUrl) {
+    cdpChannel = createCdpDomChannel({ endpointUrl: plan.cdpUrl });
+    channels.push(cdpChannel);
+  } else if (plan.webkitInspectorUrl) {
+    channels.push(createWebKitInspectorChannel({ endpointUrl: plan.webkitInspectorUrl }));
+  }
+
+  if (channels.length === 0) {
+    return yield* new DriverError({
+      message:
+        "Electrobun target requires spana-bridge, a CDP port/URL (CEF/WebView2), or WebKit Inspector configuration.",
+    });
+  }
+
+  const domChannel: DomChannel =
+    channels.length === 1 ? channels[0]! : createCompositeDomChannel(channels);
+
+  const clickViaDomPoint = async (x: number, y: number, doubleClick = false) => {
+    if (cdpChannel?.isConnected()) {
+      await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x,
+        y,
+        button: "left",
+        clickCount: doubleClick ? 2 : 1,
       });
-      childProcess.unref();
-    }
-
-    const channels: DomChannel[] = [];
-    if (options.domChannel) {
-      channels.push(options.domChannel);
-    }
-
-    let cdpChannel: CdpDomChannel | undefined;
-    if (plan.cdpUrl) {
-      cdpChannel = createCdpDomChannel({ endpointUrl: plan.cdpUrl });
-      channels.push(cdpChannel);
-    } else if (plan.webkitInspectorUrl) {
-      channels.push(createWebKitInspectorChannel({ endpointUrl: plan.webkitInspectorUrl }));
-    }
-
-    if (channels.length === 0) {
-      return yield* new DriverError({
-        message:
-          "Electrobun target requires spana-bridge, a CDP port/URL (CEF/WebView2), or WebKit Inspector configuration.",
+      await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x,
+        y,
+        button: "left",
+        clickCount: doubleClick ? 2 : 1,
       });
+      return;
     }
-
-    const domChannel: DomChannel =
-      channels.length === 1 ? channels[0]! : createCompositeDomChannel(channels);
-
-    const clickViaDomPoint = async (x: number, y: number, doubleClick = false) => {
-      if (cdpChannel?.isConnected()) {
-        await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-          type: "mousePressed",
-          x,
-          y,
-          button: "left",
-          clickCount: doubleClick ? 2 : 1,
-        });
-        await cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-          type: "mouseReleased",
-          x,
-          y,
-          button: "left",
-          clickCount: doubleClick ? 2 : 1,
-        });
-        return;
-      }
-      await domChannel.evaluate(`((px, py, isDouble) => {
+    await domChannel.evaluate(`((px, py, isDouble) => {
         var el = document.elementFromPoint(px, py);
         if (!el) return;
         var init = { bubbles: true, cancelable: true, clientX: px, clientY: py };
@@ -219,74 +218,74 @@ export function makeElectrobunDriver(
         if (typeof el.click === "function") el.click();
         if (isDouble) el.dispatchEvent(new MouseEvent("dblclick", init));
       })(${JSON.stringify(x)}, ${JSON.stringify(y)}, ${JSON.stringify(doubleClick)})`);
-    };
+  };
 
-    const service: RawDriverService = {
-      domChannel,
+  const service: RawDriverService = {
+    domChannel,
 
-      dumpHierarchy: Effect.tryPromise({
-        try: async (): Promise<RawHierarchy> => {
-          const tree = await domChannel.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
-          return JSON.stringify(tree);
-        },
+    dumpHierarchy: Effect.tryPromise({
+      try: async (): Promise<RawHierarchy> => {
+        const tree = await domChannel.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
+        return JSON.stringify(tree);
+      },
+      catch: (e) =>
+        new DriverError({ message: `Electrobun dumpHierarchy failed: ${formatError(e)}` }),
+    }),
+
+    tapAtCoordinate: (x, y) =>
+      Effect.tryPromise({
+        try: () => clickViaDomPoint(x, y, false),
         catch: (e) =>
-          new DriverError({ message: `Electrobun dumpHierarchy failed: ${formatError(e)}` }),
+          new DriverError({
+            message: `Electrobun tap failed at (${x}, ${y}): ${formatError(e)}`,
+          }),
       }),
 
-      tapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: () => clickViaDomPoint(x, y, false),
-          catch: (e) =>
-            new DriverError({
-              message: `Electrobun tap failed at (${x}, ${y}): ${formatError(e)}`,
-            }),
-        }),
+    doubleTapAtCoordinate: (x, y) =>
+      Effect.tryPromise({
+        try: () => clickViaDomPoint(x, y, true),
+        catch: (e) =>
+          new DriverError({
+            message: `Electrobun doubleTap failed at (${x}, ${y}): ${formatError(e)}`,
+          }),
+      }),
 
-      doubleTapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: () => clickViaDomPoint(x, y, true),
-          catch: (e) =>
-            new DriverError({
-              message: `Electrobun doubleTap failed at (${x}, ${y}): ${formatError(e)}`,
-            }),
-        }),
-
-      longPressAtCoordinate: (x, y, duration) =>
-        Effect.tryPromise({
-          try: async () => {
-            await domChannel.evaluate(`((px, py) => {
+    longPressAtCoordinate: (x, y, duration) =>
+      Effect.tryPromise({
+        try: async () => {
+          await domChannel.evaluate(`((px, py) => {
               var el = document.elementFromPoint(px, py);
               if (el) el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: px, clientY: py }));
             })(${JSON.stringify(x)}, ${JSON.stringify(y)})`);
-            await new Promise((r) => setTimeout(r, duration));
-            await domChannel.evaluate(`((px, py) => {
+          await new Promise((r) => setTimeout(r, duration));
+          await domChannel.evaluate(`((px, py) => {
               var el = document.elementFromPoint(px, py);
               if (el) el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: px, clientY: py }));
             })(${JSON.stringify(x)}, ${JSON.stringify(y)})`);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun longPress failed: ${formatError(e)}` }),
-        }),
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun longPress failed: ${formatError(e)}` }),
+      }),
 
-      swipe: (startX, startY, endX, endY, duration) =>
-        Effect.tryPromise({
-          try: async () => {
-            await domChannel.evaluate(
-              `window.scrollBy(${JSON.stringify(startX - endX)}, ${JSON.stringify(startY - endY)})`,
-            );
-            await new Promise((r) => setTimeout(r, duration));
-          },
-          catch: (e) => new DriverError({ message: `Electrobun swipe failed: ${formatError(e)}` }),
-        }),
+    swipe: (startX, startY, endX, endY, duration) =>
+      Effect.tryPromise({
+        try: async () => {
+          await domChannel.evaluate(
+            `window.scrollBy(${JSON.stringify(startX - endX)}, ${JSON.stringify(startY - endY)})`,
+          );
+          await new Promise((r) => setTimeout(r, duration));
+        },
+        catch: (e) => new DriverError({ message: `Electrobun swipe failed: ${formatError(e)}` }),
+      }),
 
-      inputText: (text) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (cdpChannel?.isConnected()) {
-              await cdpChannel.sendCommand("Input.insertText", { text });
-              return;
-            }
-            await domChannel.evaluate(`((value) => {
+    inputText: (text) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (cdpChannel?.isConnected()) {
+            await cdpChannel.sendCommand("Input.insertText", { text });
+            return;
+          }
+          await domChannel.evaluate(`((value) => {
               var active = document.activeElement;
               if (active && "value" in active) {
                 active.value = String(active.value || "") + value;
@@ -294,124 +293,78 @@ export function makeElectrobunDriver(
                 active.dispatchEvent(new Event("change", { bubbles: true }));
               }
             })(${JSON.stringify(text)})`);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun inputText failed: ${formatError(e)}` }),
-        }),
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun inputText failed: ${formatError(e)}` }),
+      }),
 
-      pressKey: (key) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (cdpChannel?.isConnected()) {
-              await cdpChannel.sendCommand("Input.dispatchKeyEvent", { type: "keyDown", key });
-              await cdpChannel.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", key });
-              return;
-            }
-            await domChannel.evaluate(`((k) => {
+    pressKey: (key) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (cdpChannel?.isConnected()) {
+            await cdpChannel.sendCommand("Input.dispatchKeyEvent", { type: "keyDown", key });
+            await cdpChannel.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", key });
+            return;
+          }
+          await domChannel.evaluate(`((k) => {
               var target = document.activeElement || document.body;
               target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
               target.dispatchEvent(new KeyboardEvent("keyup", { key: k, bubbles: true }));
             })(${JSON.stringify(key)})`);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun pressKey failed: ${formatError(e)}` }),
-        }),
+        },
+        catch: (e) => new DriverError({ message: `Electrobun pressKey failed: ${formatError(e)}` }),
+      }),
 
-      hideKeyboard: Effect.void,
+    hideKeyboard: Effect.void,
 
-      takeScreenshot: Effect.tryPromise({
-        try: async () => {
-          if (cdpChannel?.isConnected()) {
-            const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
-              format: "png",
-            });
-            if (res?.data) {
-              return Uint8Array.from(Buffer.from(res.data, "base64"));
-            }
+    takeScreenshot: Effect.tryPromise({
+      try: async () => {
+        if (cdpChannel?.isConnected()) {
+          const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
+            format: "png",
+          });
+          if (res?.data) {
+            return Uint8Array.from(Buffer.from(res.data, "base64"));
           }
-          throw new Error(
-            "Screenshots on Electrobun require a CDP-capable engine (CEF or WebView2).",
+        }
+        throw new Error(
+          "Screenshots on Electrobun require a CDP-capable engine (CEF or WebView2).",
+        );
+      },
+      catch: (e) =>
+        new DriverError({ message: `Electrobun takeScreenshot failed: ${formatError(e)}` }),
+    }),
+
+    getDeviceInfo: Effect.tryPromise({
+      try: async () => {
+        let dims = { width: 1280, height: 800 };
+        try {
+          const measured = await domChannel.evaluate<{ width: number; height: number }>(
+            "({ width: window.innerWidth || 1280, height: window.innerHeight || 800 })",
           );
-        },
-        catch: (e) =>
-          new DriverError({ message: `Electrobun takeScreenshot failed: ${formatError(e)}` }),
-      }),
+          if (measured?.width && measured?.height) dims = measured;
+        } catch {
+          // fallback to defaults before DOM attaches
+        }
+        return {
+          platform: "electrobun" as const,
+          deviceId: plan.cdpUrl ?? plan.webkitInspectorUrl ?? `electrobun-${plan.engine}`,
+          name: `Electrobun (${plan.engine})`,
+          isEmulator: false,
+          screenWidth: dims.width,
+          screenHeight: dims.height,
+          driverType: "electrobun" as const,
+        };
+      },
+      catch: (e) =>
+        new DriverError({ message: `Electrobun getDeviceInfo failed: ${formatError(e)}` }),
+    }),
 
-      getDeviceInfo: Effect.tryPromise({
+    launchApp: (appRef, opts?: LaunchOptions) =>
+      Effect.tryPromise({
         try: async () => {
-          let dims = { width: 1280, height: 800 };
-          try {
-            const measured = await domChannel.evaluate<{ width: number; height: number }>(
-              "({ width: window.innerWidth || 1280, height: window.innerHeight || 800 })",
-            );
-            if (measured?.width && measured?.height) dims = measured;
-          } catch {
-            // fallback to defaults before DOM attaches
-          }
-          return {
-            platform: "electrobun" as const,
-            deviceId: plan.cdpUrl ?? plan.webkitInspectorUrl ?? `electrobun-${plan.engine}`,
-            name: `Electrobun (${plan.engine})`,
-            isEmulator: false,
-            screenWidth: dims.width,
-            screenHeight: dims.height,
-            driverType: "electrobun" as const,
-          };
-        },
-        catch: (e) =>
-          new DriverError({ message: `Electrobun getDeviceInfo failed: ${formatError(e)}` }),
-      }),
-
-      launchApp: (appRef, opts?: LaunchOptions) =>
-        Effect.tryPromise({
-          try: async () => {
-            await domChannel.connect();
-            if (opts?.clearState) {
-              if (domChannel.clearStorage) {
-                await domChannel.clearStorage({
-                  localStorage: true,
-                  sessionStorage: true,
-                  cookies: true,
-                  indexedDB: true,
-                });
-              }
-            }
-            const targetUrl =
-              opts?.deepLink ??
-              options.url ??
-              (appRef && (appRef.startsWith("http://") || appRef.startsWith("https://"))
-                ? appRef
-                : undefined);
-            if (targetUrl) {
-              await domChannel.evaluate(`window.location.href = ${JSON.stringify(targetUrl)}`);
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun launchApp failed: ${formatError(e)}` }),
-        }),
-
-      stopApp: () => Effect.void,
-
-      killApp: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await domChannel.disconnect().catch(() => {});
-            if (childProcess) {
-              try {
-                childProcess.kill();
-              } catch {
-                // already exited
-              }
-              childProcess = null;
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun killApp failed: ${formatError(e)}` }),
-        }),
-
-      clearAppState: () =>
-        Effect.tryPromise({
-          try: async () => {
+          await domChannel.connect();
+          if (opts?.clearState) {
             if (domChannel.clearStorage) {
               await domChannel.clearStorage({
                 localStorage: true,
@@ -419,112 +372,153 @@ export function makeElectrobunDriver(
                 cookies: true,
                 indexedDB: true,
               });
-            } else {
-              await domChannel.evaluate(`(() => {
+            }
+          }
+          const targetUrl =
+            opts?.deepLink ??
+            options.url ??
+            (appRef && (appRef.startsWith("http://") || appRef.startsWith("https://"))
+              ? appRef
+              : undefined);
+          if (targetUrl) {
+            await domChannel.evaluate(`window.location.href = ${JSON.stringify(targetUrl)}`);
+          }
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun launchApp failed: ${formatError(e)}` }),
+      }),
+
+    stopApp: () => Effect.void,
+
+    killApp: () =>
+      Effect.tryPromise({
+        try: async () => {
+          await domChannel.disconnect().catch(() => {});
+          if (childProcess) {
+            try {
+              childProcess.kill();
+            } catch {
+              // already exited
+            }
+            childProcess = null;
+          }
+        },
+        catch: (e) => new DriverError({ message: `Electrobun killApp failed: ${formatError(e)}` }),
+      }),
+
+    clearAppState: () =>
+      Effect.tryPromise({
+        try: async () => {
+          if (domChannel.clearStorage) {
+            await domChannel.clearStorage({
+              localStorage: true,
+              sessionStorage: true,
+              cookies: true,
+              indexedDB: true,
+            });
+          } else {
+            await domChannel.evaluate(`(() => {
                 try { localStorage.clear(); } catch {}
                 try { sessionStorage.clear(); } catch {}
               })()`);
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun clearAppState failed: ${formatError(e)}` }),
-        }),
-
-      resetFast: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (domChannel.clearStorage) {
-              await domChannel.clearStorage({
-                localStorage: true,
-                sessionStorage: true,
-                cookies: true,
-                indexedDB: true,
-              });
-            }
-            if (domChannel.reload) {
-              await domChannel.reload();
-            } else {
-              await domChannel.evaluate("window.location.reload()");
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun resetFast failed: ${formatError(e)}` }),
-        }),
-
-      openLink: (url) =>
-        Effect.tryPromise({
-          try: async () => {
-            await domChannel.evaluate(`window.location.href = ${JSON.stringify(url)}`);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun openLink failed: ${formatError(e)}` }),
-        }),
-
-      back: Effect.tryPromise({
-        try: async () => {
-          await domChannel.evaluate("window.history.back()");
+          }
         },
-        catch: (e) => new DriverError({ message: `Electrobun back failed: ${formatError(e)}` }),
+        catch: (e) =>
+          new DriverError({ message: `Electrobun clearAppState failed: ${formatError(e)}` }),
       }),
 
-      evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
-        Effect.tryPromise({
-          try: () => domChannel.evaluate<T>(script, ...args),
-          catch: (e) =>
-            new DriverError({ message: `Electrobun evaluate failed: ${formatError(e)}` }),
-        }),
+    resetFast: () =>
+      Effect.tryPromise({
+        try: async () => {
+          if (domChannel.clearStorage) {
+            await domChannel.clearStorage({
+              localStorage: true,
+              sessionStorage: true,
+              cookies: true,
+              indexedDB: true,
+            });
+          }
+          if (domChannel.reload) {
+            await domChannel.reload();
+          } else {
+            await domChannel.evaluate("window.location.reload()");
+          }
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun resetFast failed: ${formatError(e)}` }),
+      }),
 
-      mockNetwork: (matcher, response) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!domChannel.mockNetwork) {
-              throw new Error("mockNetwork() on Electrobun requires spana-bridge");
-            }
-            await domChannel.mockNetwork(matcher, response);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun mockNetwork failed: ${formatError(e)}` }),
-        }),
+    openLink: (url) =>
+      Effect.tryPromise({
+        try: async () => {
+          await domChannel.evaluate(`window.location.href = ${JSON.stringify(url)}`);
+        },
+        catch: (e) => new DriverError({ message: `Electrobun openLink failed: ${formatError(e)}` }),
+      }),
 
-      blockNetwork: (matcher) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!domChannel.blockNetwork) {
-              throw new Error("blockNetwork() on Electrobun requires spana-bridge");
-            }
-            await domChannel.blockNetwork(matcher);
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun blockNetwork failed: ${formatError(e)}` }),
-        }),
+    back: Effect.tryPromise({
+      try: async () => {
+        await domChannel.evaluate("window.history.back()");
+      },
+      catch: (e) => new DriverError({ message: `Electrobun back failed: ${formatError(e)}` }),
+    }),
 
-      clearNetworkMocks: () =>
-        Effect.tryPromise({
-          try: async () => {
-            if (domChannel.clearNetworkMocks) await domChannel.clearNetworkMocks();
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electrobun clearNetworkMocks failed: ${formatError(e)}` }),
-        }),
+    evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
+      Effect.tryPromise({
+        try: () => domChannel.evaluate<T>(script, ...args),
+        catch: (e) => new DriverError({ message: `Electrobun evaluate failed: ${formatError(e)}` }),
+      }),
 
-      getConsoleLogs: () =>
-        Effect.tryPromise({
-          try: async () => (domChannel.getConsoleLogs ? domChannel.getConsoleLogs() : []),
-          catch: (e) =>
-            new DriverError({ message: `Electrobun getConsoleLogs failed: ${formatError(e)}` }),
-        }),
+    mockNetwork: (matcher, response) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!domChannel.mockNetwork) {
+            throw new Error("mockNetwork() on Electrobun requires spana-bridge");
+          }
+          await domChannel.mockNetwork(matcher, response);
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun mockNetwork failed: ${formatError(e)}` }),
+      }),
 
-      getJSErrors: () =>
-        Effect.tryPromise({
-          try: async () => (domChannel.getJSErrors ? domChannel.getJSErrors() : []),
-          catch: (e) =>
-            new DriverError({ message: `Electrobun getJSErrors failed: ${formatError(e)}` }),
-        }),
-    };
+    blockNetwork: (matcher) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!domChannel.blockNetwork) {
+            throw new Error("blockNetwork() on Electrobun requires spana-bridge");
+          }
+          await domChannel.blockNetwork(matcher);
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun blockNetwork failed: ${formatError(e)}` }),
+      }),
 
-    return service;
-  }).pipe(Effect.withSpan("Spana.makeElectrobunDriver"));
-}
+    clearNetworkMocks: () =>
+      Effect.tryPromise({
+        try: async () => {
+          if (domChannel.clearNetworkMocks) await domChannel.clearNetworkMocks();
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electrobun clearNetworkMocks failed: ${formatError(e)}` }),
+      }),
+
+    getConsoleLogs: () =>
+      Effect.tryPromise({
+        try: async () => (domChannel.getConsoleLogs ? domChannel.getConsoleLogs() : []),
+        catch: (e) =>
+          new DriverError({ message: `Electrobun getConsoleLogs failed: ${formatError(e)}` }),
+      }),
+
+    getJSErrors: () =>
+      Effect.tryPromise({
+        try: async () => (domChannel.getJSErrors ? domChannel.getJSErrors() : []),
+        catch: (e) =>
+          new DriverError({ message: `Electrobun getJSErrors failed: ${formatError(e)}` }),
+      }),
+  };
+
+  return service;
+});
 
 export function createElectrobunDriver(
   options: ElectrobunDriverOptions,

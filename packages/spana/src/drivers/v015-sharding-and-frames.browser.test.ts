@@ -179,7 +179,8 @@ describe("v0.15 portable CI timings, cached inFrame isolated worlds & configurab
         { current: 2, total: 2 },
         { durationHintsMs: merged, getName: (x) => x.name },
       );
-      const sum = (xs: Array<{ name: string }>) => xs.reduce((acc, x) => acc + merged[x.name]!, 0);
+      const sum = (xs: Array<{ name: string }>) =>
+        xs.reduce((acc, x) => acc + (merged[x.name] ?? 0), 0);
 
       // Slowest two flows must land on different shards; total difference <= 2s out of 50s!
       expect(new Set([...s1.map((x) => x.name), ...s2.map((x) => x.name)]).size).toBe(5);
