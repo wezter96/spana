@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Context, Effect, Exit, Fiber, Schema, Scope, Tracer } from "effect";
+import { Context, Effect, Exit, Fiber, References, Schema, Scope, Tracer } from "effect";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { FlowSkippedError, type FlowContext } from "../api/flow.js";
@@ -693,6 +693,39 @@ describe("spana-test/effect dialog handlers", () => {
     );
     expect(outcome.after).toBe(true);
     expect(fake.dialogSets).toEqual(["handler", "null", "handler", "null"]);
+  });
+
+  test("interrupting a registration at any point never strands the slot", async () => {
+    const fake = handlerDriver();
+    let current: BrowserDialogHandler | null = null;
+    const tracking: RawDriverService = {
+      ...fake.driver,
+      setDialogHandler: (handler) => Effect.sync(() => void (current = handler)),
+    };
+    const outcomes = await run(
+      Effect.forEach(
+        Array.from({ length: 60 }, (_, i) => i),
+        (yields) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(
+              Effect.scoped(
+                Effect.andThen(
+                  Spana.onDialog(() => Effect.void),
+                  Effect.never,
+                ),
+              ),
+            );
+            yield* Effect.forEach(Array.from({ length: yields }), () => Effect.yieldNow);
+            yield* Fiber.interrupt(fiber);
+            const stranded = current !== null;
+            const reusable = yield* Effect.exit(Effect.scoped(Spana.onDialog(() => Effect.void)));
+            return !stranded && Exit.isSuccess(reusable) && current === null;
+          }),
+        { concurrency: 1 },
+      ).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1)),
+      tracking,
+    );
+    expect(outcomes.every(Boolean)).toBe(true);
   });
 
   test("a failed reset leaves the slot stuck instead of racing a late null", async () => {

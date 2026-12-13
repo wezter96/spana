@@ -138,7 +138,10 @@ export function makeAppSession(
  * driver is closed when the scope closes (success, failure, interruption, or a later setup step
  * failing); `acquire` itself runs uninterruptibly, so an interruption cannot strand a driver it
  * returns. The flip side: an interruption (a flow timeout, say) waits for a hanging `acquire` to
- * finish; bound slow acquisitions inside `acquire` itself. `acquire` must clean up after its own partial failures: a driver it half-creates
+ * finish, and an `Effect.timeout` inside `acquire` does not help (it cannot interrupt an
+ * uninterruptible region). Bound slow acquisitions with a deadline the transport itself enforces
+ * (a connect or launch timeout), or make the slow part explicitly interruptible and clean up
+ * your own partial result. `acquire` must clean up after its own partial failures: a driver it half-creates
  * before failing is not known here. Closing is interruptible, bounded by `releaseTimeoutMs` and
  * logged on failure, never replacing the scope's own result. After release the session rejects
  * further operations, including ones already queued for a permit.

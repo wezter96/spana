@@ -434,14 +434,13 @@ export function onDialog<E, R>(
       options,
       DIALOG_TIMEOUT_MS,
     );
-    // Re-checked after the yields above: another fiber may have claimed the slot meanwhile.
-    if (dialogSlots.has(driver)) return yield* taken();
-    dialogSlots.set(driver, "held");
     let released = false;
+    let dispatched = false;
     const reset = Effect.suspend(() => {
       if (released) return Effect.void;
       released = true;
-      if (!session.isOpen()) {
+      // Never set (interrupted while waiting for the permit): nothing to reset on the driver.
+      if (!dispatched || !session.isOpen()) {
         dialogSlots.delete(driver);
         return Effect.void;
       }
@@ -452,10 +451,25 @@ export function onDialog<E, R>(
         }),
       );
     });
-    yield* Effect.addFinalizer(() => reset);
-    yield* operation("onDialog", () => Effect.uninterruptible(setHandler(runtime.raw))).pipe(
-      Effect.onError(() => reset),
+    // Claiming the slot and installing its reset are one uninterruptible step, so an
+    // interruption cannot leave a claimed slot without a reset. Re-checked here: another fiber
+    // may have claimed the slot during the yields above.
+    yield* Effect.acquireRelease(
+      Effect.suspend(() => {
+        if (dialogSlots.has(driver)) return Effect.fail(taken());
+        dialogSlots.set(driver, "held");
+        return Effect.void;
+      }),
+      () => reset,
     );
+    yield* operation("onDialog", () =>
+      Effect.uninterruptible(
+        Effect.suspend(() => {
+          dispatched = true;
+          return setHandler(runtime.raw);
+        }),
+      ),
+    ).pipe(Effect.onError(() => reset));
     const registration: HandlerRegistration<DialogHandlerError> = { failures: runtime.failures };
     return registration;
   });
