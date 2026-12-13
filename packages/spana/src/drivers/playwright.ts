@@ -1318,6 +1318,18 @@ export function makePlaywrightDriver(
       });
     };
 
+    /** Register and apply a route; a definition that fails to apply is not kept. */
+    const addRouteDefinition = async (definition: RouteDefinition) => {
+      routeDefinitions.push(definition);
+      try {
+        await applyRouteDefinition(definition);
+      } catch (error) {
+        const index = routeDefinitions.lastIndexOf(definition);
+        if (index !== -1) routeDefinitions.splice(index, 1);
+        throw error;
+      }
+    };
+
     const reapplyRoutes = async () => {
       appliedRoutes = [];
       for (const definition of routeDefinitions) {
@@ -2669,8 +2681,7 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const definition: RouteDefinition = { kind: "handler", matcher, handler };
-            routeDefinitions.push(definition);
-            await applyRouteDefinition(definition);
+            await addRouteDefinition(definition);
             debugLog("route", typeof matcher === "string" ? matcher : matcher.toString());
           },
           catch: (e) => new DriverError({ message: `Failed to register route: ${formatError(e)}` }),
@@ -2720,8 +2731,7 @@ export function makePlaywrightDriver(
           try: async () => {
             buildMockResponse(response);
             const definition: RouteDefinition = { kind: "mock", matcher, response };
-            routeDefinitions.push(definition);
-            await applyRouteDefinition(definition);
+            await addRouteDefinition(definition);
             debugLog("mockNetwork", typeof matcher === "string" ? matcher : matcher.toString());
           },
           catch: (e) =>
@@ -2732,8 +2742,7 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const definition: RouteDefinition = { kind: "block", matcher };
-            routeDefinitions.push(definition);
-            await applyRouteDefinition(definition);
+            await addRouteDefinition(definition);
             debugLog("blockNetwork", typeof matcher === "string" ? matcher : matcher.toString());
           },
           catch: (e) =>

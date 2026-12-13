@@ -12,8 +12,11 @@ interface StepRecordOptions {
 }
 
 interface EffectStepRecordOptions extends StepRecordOptions {
-  /** Call-site stack captured when the user built the step (Effect steps run later). */
-  callSiteStack?: string;
+  /**
+   * Call site captured when the user built the step (Effect steps run later). Its `stack` is read
+   * only when the step fails, so passing steps do not pay for formatting it.
+   */
+  callSite?: { readonly stack?: string | undefined };
 }
 
 interface ScreenshotStepOptions {
@@ -182,7 +185,7 @@ export function createStepRecorder(
         const timings: Record<string, number> = {};
         const failed = (error: string) =>
           Effect.sync(() => {
-            lastFailureStack = opts?.callSiteStack;
+            lastFailureStack = opts?.callSite?.stack;
             steps.push(
               createStepResult(
                 command,

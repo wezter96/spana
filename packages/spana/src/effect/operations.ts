@@ -10,6 +10,7 @@ import {
 import type { ExtendedSelector } from "../schemas/selector.js";
 import { waitForTruthy, type FunctionWaitOptions } from "../smart/wait-for-function.js";
 import type { WaitOptions } from "../smart/auto-wait.js";
+import { InHandler } from "./handler-context.js";
 import { AppSession, type AppSessionShape } from "./session.js";
 
 /** Errors of an operation that locates an element. */
@@ -24,21 +25,28 @@ interface StepOptions {
 /**
  * One native operation: resolved against the current `AppSession`, bounded by its action
  * semaphore, traced like the Promise app (`Spana.<method>` span) and recorded as a report step.
- * The call-site stack is taken when the operation is built, so failures point at user code.
+ * The call site is captured when the operation is built, so failures point at user code; its
+ * stack text is only formatted when a recorded step fails.
  */
-function operation<A, E>(
+export function operation<A, E, R = never>(
   command: string,
-  run: (session: AppSessionShape) => Effect.Effect<A, E>,
+  run: (session: AppSessionShape) => Effect.Effect<A, E, R>,
   opts: StepOptions = {},
-): Effect.Effect<A, E | DriverError, AppSession> {
-  const callSiteStack = new Error().stack;
+): Effect.Effect<A, E | DriverError, AppSession | R> {
+  const callSite = new Error("call site");
   return Effect.gen(function* () {
+    if (yield* InHandler) {
+      return yield* new DriverError({
+        message: `${command} cannot run inside a route or dialog handler: the paused page action holds the session's action permit. Use the RouteRequest/DialogRequest methods instead`,
+        command,
+      });
+    }
     const session = yield* AppSession;
     if (!session.isOpen()) {
       return yield* new DriverError({ message: "Session closed", command });
     }
     const traced = withDriverSpan(
-      Effect.suspend((): Effect.Effect<A, E | DriverError> => {
+      Effect.suspend((): Effect.Effect<A, E | DriverError, R> => {
         // Re-checked under the permit: an operation queued behind others may find it closed.
         if (!session.isOpen()) {
           return Effect.fail(new DriverError({ message: "Session closed", command }));
@@ -52,7 +60,7 @@ function operation<A, E>(
       ? session.recorder.recordEffect(command, traced, {
           selector: opts.selector,
           captureScreenshot: opts.captureScreenshot,
-          callSiteStack,
+          callSite,
         })
       : traced;
     return yield* session.actions.withPermits(1)(recorded);
@@ -170,14 +178,19 @@ export const waitForFunction = (
     ),
   );
 
-/** Evaluate a script and decode its result with `schema` (fails with `Schema.SchemaError`). */
+/**
+ * Evaluate a script and decode its result with `schema` (fails with `Schema.SchemaError`). The
+ * decode runs inside the recorded step, so a mismatch is reported as that step's failure.
+ */
 export const evaluateSchema = <S extends Schema.Top>(
   schema: S,
   script: ((...args: any[]) => unknown) | string,
   ...args: unknown[]
 ): Effect.Effect<S["Type"], DriverError | Schema.SchemaError, S["DecodingServices"] | AppSession> =>
-  Effect.flatMap(evaluate(script, ...args), (value) =>
-    Schema.decodeUnknownEffect(schema)(value),
+  operation(formatEvaluateCommand(script), (s) =>
+    Effect.flatMap(s.driver.evaluate(script, ...args), (value) =>
+      Schema.decodeUnknownEffect(schema)(value),
+    ),
   ).pipe(Effect.withSpan("Spana.evaluateSchema"));
 
 export const takeScreenshot: Effect.Effect<Uint8Array, DriverError, AppSession> = operation(

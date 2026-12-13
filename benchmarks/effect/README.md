@@ -105,3 +105,47 @@ bun packages/spana/scripts/benchmark-predicate-wait.ts
 Use the pinned Bun/browser environment from the previous section. `BENCH_ROUNDS` defaults to 7.
 The native `waitForFunction` returns `unknown`; decode with an Effect Schema if a typed page
 result is needed. The legacy Promise API keeps its existing generic signature.
+
+## Native vs Promise per-operation overhead
+
+`packages/spana/scripts/benchmark-native-overhead.ts` taps one element `BENCH_OPS` times per
+variant: the Promise app and native `Spana.tap`, each with a report recorder (as in flows) and
+without one. `fixture` mode uses an in-memory driver whose actions do no I/O, so it isolates the
+cost of the API layers; `browser` mode taps a real button in pinned headless Chromium over Direct
+CDP (the page counts the clicks, and the script fails unless every tap landed). Each process
+warms every variant once, then times one sample per variant in a rotating order. Seven rounds
+alternate the before process (`17c791d`, a worktree of the pre-change source) and the after
+process. Raw samples: [native-overhead-2026-12-13.json](./native-overhead-2026-12-13.json).
+
+The change measured: the native call site is still captured when an operation is built, but its
+stack text is only formatted when a recorded step fails (before, `new Error().stack` was read
+eagerly for every operation, recorder or not).
+
+| Median µs per tap, fixture (2000 taps) | Before | After |
+| -------------------------------------- | -----: | ----: |
+| Native, recorded                       |   74.1 |  64.3 |
+| Promise, recorded (control)            |   62.2 |  63.2 |
+| Native, no recorder                    |   64.2 |  52.2 |
+| Promise, no recorder (control)         |   51.4 |  50.2 |
+
+In the fixture the native path went from about 12–13 µs slower than the Promise path per tap to
+within about 1–2 µs of it; the unchanged Promise controls moved by about 1 µs, which is the noise
+level here. With a real browser (100 taps per sample) every variant, before and after, had a
+median of 16.66–16.67 ms per tap (range 16.64–16.70 ms): each tap waits for the page to settle,
+which dwarfs the API layers, so **no browser-level speedup is claimed**. Neither number is a
+whole-E2E result.
+
+```sh
+git worktree add /tmp/spana-before 17c791d3b3e76975f3ebd9f931887abcf29f3502
+ln -s "$PWD/node_modules" /tmp/spana-before/node_modules
+ln -s "$PWD/packages/spana/node_modules" /tmp/spana-before/packages/spana/node_modules
+cp packages/spana/scripts/benchmark-native-overhead.ts /tmp/spana-before/packages/spana/scripts/
+for round in 0 1 2 3 4 5 6; do
+  for dir in /tmp/spana-before "$PWD"; do # alternate the order on odd rounds
+    (cd "$dir" && BENCH_MODE=fixture BENCH_ROUND=$round BENCH_LABEL="$dir" \
+      bun packages/spana/scripts/benchmark-native-overhead.ts)
+  done
+done
+```
+
+Use `BENCH_MODE=browser` (with `SPANA_HEADLESS_SHELL_PATH` set as above) for the browser samples.
