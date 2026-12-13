@@ -261,12 +261,12 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
       defaults: { timeout: 500, pollInterval: 20, initialPollInterval: 10 },
     });
 
-    // Step 1: tap({ testID: "sign-in" }) — found via DOM, tapped natively at center (24+171=195, 59+300+24=383)
+    // tap({ testID: "sign-in" }) — found via DOM, tapped natively at center (24+171=195, 59+300+24=383)
     await runEffectPromise(coord.tap({ testID: "sign-in" }));
     expect(fake.taps[0]).toEqual({ x: 195, y: 383 });
     expect(domChannel.tapDomCount).toBe(0);
 
-    // Step 2: SFSafariViewController opens — tap(systemUI({ text: "Continue" }))
+    // SFSafariViewController opens — tap(systemUI({ text: "Continue" }))
     screen.xml = IOS_SF_SAFARI_OAUTH_SHEET_XML;
     const domQueriesBeforeSystemTap = domChannel.queryCount;
     await runEffectPromise(coord.tap(systemUI({ text: "Continue" })));
@@ -274,7 +274,7 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
     expect(domChannel.queryCount).toBe(domQueriesBeforeSystemTap);
     expect(fake.taps[1]).toEqual({ x: 195, y: 544 });
 
-    // Step 3: Back in WKWebView — assertVisible({ testID: "profile-id" }) hits DOM only (0 native dumps!)
+    // Back in WKWebView — assertVisible({ testID: "profile-id" }) hits DOM only (0 native dumps!)
     screen.xml = IOS_WKWEBVIEW_LOGIN_XML;
     const dumpsBeforeAssert = fake.dumps;
     const profileEl = await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));

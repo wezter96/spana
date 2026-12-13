@@ -10,31 +10,45 @@ import {
   discoverStepFiles,
   loadStepFiles,
 } from "../../core/runner.js";
-import type { FlowResult, RunSummary } from "../../report/types.js";
+import type { Attachment, FlowResult, RunSummary, StepResult } from "../../report/types.js";
 import type { Platform } from "../../schemas/selector.js";
 import type { FlowDefinition } from "../../api/flow.js";
 import type { ChildProcess } from "node:child_process";
 
 // Convert attachment paths to serve via /artifacts/ endpoint
 // Paths can be relative (spana-output/X/file.png) or absolute (/tmp/.../spana-output/X/file.png)
-const mapAttachments = (atts?: any[]) =>
-  atts
-    ?.filter((a: any) => a.contentType === "image/png")
-    .map((a: any) => {
-      // Extract the part after the output directory name
-      const match = a.path.match(/spana-output\/(.+)$/);
-      const relativePath = match ? match[1] : a.path;
-      return {
+const mapAttachments = (atts?: readonly Attachment[]) =>
+  atts?.flatMap((a) => {
+    if (a.contentType !== "image/png") return [];
+    const match = /spana-output\/(.+)$/.exec(a.path);
+    const relativePath = match?.[1] ?? a.path;
+    return [
+      {
         name: a.name,
         contentType: a.contentType,
         path: a.path,
         url: `/artifacts/${relativePath}`,
-      };
-    }) ?? [];
+      },
+    ];
+  }) ?? [];
 
-// ---------------------------------------------------------------------------
+interface StreamedFlowEvent {
+  readonly event?: string;
+  readonly name?: string;
+  readonly platform?: Platform;
+  readonly status?: FlowResult["status"];
+  readonly durationMs?: number;
+  readonly error?: FlowResult["error"];
+  readonly steps?: readonly StepResult[];
+  readonly attachments?: readonly Attachment[];
+  readonly total?: number;
+  readonly passed?: number;
+  readonly failed?: number;
+  readonly skipped?: number;
+  readonly flaky?: number;
+}
+
 // Active child process tracking (for cleanup on shutdown)
-// ---------------------------------------------------------------------------
 
 const activeChildren = new Set<ChildProcess>();
 
@@ -45,9 +59,7 @@ export function killActiveChildren() {
   activeChildren.clear();
 }
 
-// ---------------------------------------------------------------------------
 // In-memory run tracking
-// ---------------------------------------------------------------------------
 
 interface ActiveRun {
   id: string;
@@ -65,9 +77,7 @@ function nextRunId(): string {
   return `run-${Date.now()}-${runCounter}`;
 }
 
-// ---------------------------------------------------------------------------
 // Shared helpers
-// ---------------------------------------------------------------------------
 
 const platformEnum = z.enum(["web", "android", "ios"]);
 
@@ -171,9 +181,7 @@ async function discoverAndLoad(flowDir: string): Promise<FlowDefinition[]> {
   }
 }
 
-// ---------------------------------------------------------------------------
 // Router
-// ---------------------------------------------------------------------------
 
 export const testsRouter = {
   /** Discover flows and return metadata */
@@ -324,29 +332,31 @@ export const testsRouter = {
             for (const line of lines) {
               if (!line.trim()) continue;
               try {
-                const event = JSON.parse(line);
+                const rawParsed: unknown = JSON.parse(line);
+                if (!isRecord(rawParsed)) continue;
+                const event = rawParsed as StreamedFlowEvent;
                 if (event.event === "flowPass" || event.event === "flowFail") {
                   run.results.push({
-                    name: event.name,
-                    platform: event.platform,
-                    status: event.status,
-                    durationMs: event.durationMs,
+                    name: event.name ?? "Unnamed flow",
+                    platform: event.platform ?? "web",
+                    status: event.status ?? (event.event === "flowPass" ? "passed" : "failed"),
+                    durationMs: event.durationMs ?? 0,
                     error: event.error,
-                    steps: event.steps?.map((s: any) => ({
-                      ...s,
-                      attachments: mapAttachments(s.attachments),
+                    steps: event.steps?.map((step) => ({
+                      ...step,
+                      attachments: mapAttachments(step.attachments),
                     })),
                     attachments: mapAttachments(event.attachments),
                   });
                 }
                 if (event.event === "runComplete") {
                   run.summary = {
-                    total: event.total,
-                    passed: event.passed,
-                    failed: event.failed,
-                    skipped: event.skipped,
+                    total: event.total ?? run.results.length,
+                    passed: event.passed ?? 0,
+                    failed: event.failed ?? 0,
+                    skipped: event.skipped ?? 0,
                     flaky: event.flaky ?? 0,
-                    durationMs: event.durationMs,
+                    durationMs: event.durationMs ?? 0,
                     results: run.results,
                     platforms,
                   };
@@ -381,8 +391,12 @@ export const testsRouter = {
               };
             }
           });
-        } catch (err: any) {
-          console.error("[studio] Failed to start test run:", err?.message ?? err, err?.stack);
+        } catch (err: unknown) {
+          console.error(
+            "[studio] Failed to start test run:",
+            err instanceof Error ? err.message : err,
+            err instanceof Error ? err.stack : undefined,
+          );
           run.status = "completed";
           run.summary = {
             total: 0,

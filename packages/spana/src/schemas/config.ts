@@ -1,4 +1,5 @@
 import type { Platform, TapMode } from "./selector.js";
+import type { NetworkCassetteConfig } from "../core/network-cassette.js";
 import type {
   DeviceStateConfig,
   LaunchOptions,
@@ -285,7 +286,7 @@ export interface WebExecutionConfig {
    * match: "**\/api/**", dir?: ".spana/network-cassettes" }`. Opt-in: a replayed flow no
    * longer tests the backend. Re-record when the API changes.
    */
-  networkCassette?: import("../core/network-cassette.js").NetworkCassetteConfig;
+  networkCassette?: NetworkCassetteConfig;
   /**
    * Context isolation strategy when `freshContextPerFlow` is enabled (Direct CDP):
    * - `"hot-cache"` (default in v0.14+): keeps Chromium's HTTP & V8 bytecode cache hot while wiping

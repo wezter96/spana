@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 export type Platform = "android" | "ios" | "harmonyos" | "web" | "electron" | "electrobun";
 
 export type TapMode = "native" | "dom";
@@ -170,7 +171,7 @@ export function byRole<T extends string = string>(
     includeHidden?: boolean;
   } & SelectorModifiers<T>,
 ): ObjectSelector<T> {
-  if (typeof nameOrOpts === "string" || nameOrOpts instanceof RegExp) {
+  if (typeof nameOrOpts === "string" || Predicate.isRegExp(nameOrOpts)) {
     return { role, name: nameOrOpts, ...opts };
   }
   return { role, ...nameOrOpts };

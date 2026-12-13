@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import type { Element } from "../schemas/element.js";
 import type {
   Selector,
@@ -68,7 +69,7 @@ interface CompiledTextSpec {
 }
 
 function compileTextSpec(spec: string | RegExp, exact?: boolean): CompiledTextSpec {
-  if (spec instanceof RegExp) {
+  if (Predicate.isRegExp(spec)) {
     return { regex: spec, exact: Boolean(exact) };
   }
   const norm = normalizeWs(spec);

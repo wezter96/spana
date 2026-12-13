@@ -1,5 +1,6 @@
+import { whenObj } from "../core/compact.js";
 import { timedPhase } from "../core/step-timing.js";
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Predicate, Schema } from "effect";
 import { DriverError, ElementNotFoundError, WaitTimeoutError } from "../errors.js";
 import type { Element } from "../schemas/element.js";
 import type { ExtendedSelector, Platform, Selector, TapMode } from "../schemas/selector.js";
@@ -126,7 +127,7 @@ function maybeWaitForBridgeIdle<T extends string = string, R extends string = st
   return Effect.tryPromise({
     try: () => domChannel.waitForIdle!({ timeout: Math.min(timeout, 2500) }),
     catch: (error) =>
-      new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+      new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
   }).pipe(
     Effect.tapError((error) => Effect.logDebug(`auto-wait waitForIdle fallback: ${String(error)}`)),
     Effect.ignore,
@@ -206,7 +207,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
             initialDomChannel.waitForSelector!(reactiveDomSelector, {
               timeoutMs: remaining,
               forAction,
-              ...(opts?.force ? { force: true } : {}),
+              ...whenObj(opts?.force, { force: true }),
               checkHitTest: opts?.force ? false : opts?.checkHitTest,
               failFastWhenIdle: opts?.failFastWhenIdle,
               idleQuietMs: opts?.idleQuietMs,
@@ -214,10 +215,10 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               ...(opts?.force
                 ? { stableFrames: 0 }
                 : { stableFrames: opts?.actionStableFrames ?? defaultActionStableFrames() }),
-              ...(opts?.armTapGuard && !opts?.force ? { armTapGuard: true } : {}),
+              ...whenObj(opts?.armTapGuard && !opts?.force, { armTapGuard: true }),
             }),
           catch: (err) => {
-            const msg = err instanceof Error ? err.message : String(err);
+            const msg = Predicate.isError(err) ? err.message : String(err);
             lastReactiveErrorMsg = msg;
             if (isNonRetryableDomError(err) || /context closed/i.test(msg)) {
               return new DriverError({ message: msg });
@@ -226,7 +227,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
           },
         }).pipe(
           Effect.catchIf(
-            (err): err is null => !(err instanceof DriverError),
+            (err): err is null => !(Schema.is(DriverError)(err)),
             () => Effect.succeed(null),
           ),
         );
@@ -292,7 +293,7 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
               lastReactiveErrorMsg = `DOM actionability diagnostic failed: ${diagErr instanceof Error ? diagErr.message : String(diagErr)}`;
             }
             return new DriverError({
-              message: diagErr instanceof Error ? diagErr.message : String(diagErr),
+              message: Predicate.isError(diagErr) ? diagErr.message : String(diagErr),
             });
           },
         }).pipe(
@@ -411,11 +412,11 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
                 idleStreams: opts?.idleStreams,
                 // Always sent: the in-page runtime has no env, so it would otherwise use its own 2.
                 stableFrames: opts?.actionStableFrames ?? defaultActionStableFrames(),
-                ...(opts?.armTapGuard && !opts?.force ? { armTapGuard: true } : {}),
+                ...whenObj(opts?.armTapGuard && !opts?.force, { armTapGuard: true }),
               }),
             catch: (err) => {
               channelDiag.lastDomError = `DOM waitForSelector failed: ${err instanceof Error ? err.message : String(err)}`;
-              return new DriverError({ message: err instanceof Error ? err.message : String(err) });
+              return new DriverError({ message: Predicate.isError(err) ? err.message : String(err) });
             },
           }).pipe(
             Effect.tapError((error) =>
@@ -553,14 +554,14 @@ export function waitForNotVisible<T extends string = string, R extends string = 
         const hidden = yield* Effect.tryPromise({
           try: () => domChannel.waitForHidden!(hiddenDomSelector, { timeoutMs: remaining }),
           catch: (err) => {
-            const msg = err instanceof Error ? err.message : String(err);
+            const msg = Predicate.isError(err) ? err.message : String(err);
             return isNonRetryableDomError(err) || /context closed/i.test(msg)
               ? new DriverError({ message: msg })
               : null;
           },
         }).pipe(
           Effect.catchIf(
-            (err): err is null => !(err instanceof DriverError),
+            (err): err is null => !(Schema.is(DriverError)(err)),
             () => Effect.succeed(null),
           ),
         );

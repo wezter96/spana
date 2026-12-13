@@ -1,5 +1,6 @@
+import { optionalItems } from "../core/compact.js";
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { Element } from "../schemas/element.js";
 import { findElement, findElements, matchesSelector } from "./element-matcher.js";
 import { safeLink } from "../api/explore.js";
@@ -33,7 +34,7 @@ const element: fc.Arbitrary<Element> = fc.letrec<{ el: Element }>((tie) => ({
   ),
 })).el;
 
-const flatten = (e: Element): Element[] => [e, ...(e.children ?? []).flatMap(flatten)];
+const flatten = (e: Element): Element[] => [e, ...optionalItems(e.children).flatMap(flatten)];
 
 const selector = fc.oneof(
   fc.record({ testID: fc.constantFrom("a", "b", "c") }),
