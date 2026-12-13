@@ -138,23 +138,23 @@ export interface EffectPromiseApp<
     arg: Arg,
   ): Effect.Effect<Awaited<Result>, DriverError>;
   evaluate<Result = unknown>(
-    fn: ((...args: any[]) => Result | Promise<Result>) | string,
-    ...args: any[]
+    fn: ((...args: never[]) => Result | Promise<Result>) | string,
+    ...args: unknown[]
   ): Effect.Effect<Awaited<Result>, DriverError>;
   waitForFunction<Result = unknown>(
-    fn: ((...args: any[]) => Result | Promise<Result>) | string,
+    fn: ((...args: never[]) => Result | Promise<Result>) | string,
     arg?: unknown,
     opts?: { timeout?: number; pollInterval?: number },
   ): Effect.Effect<Awaited<Result>, DriverError>;
   $eval<Result = unknown, Arg = unknown>(
     selector: Parameters<PromiseApp<T, R>["$eval"]>[0],
-    fn: (element: any, arg: Arg) => Result | Promise<Result>,
+    fn: (element: never, arg: Arg) => Result | Promise<Result>,
     arg?: Arg,
     opts?: { timeout?: number },
   ): Effect.Effect<Awaited<Result>, DriverError>;
   $$eval<Result = unknown, Arg = unknown>(
     selector: Parameters<PromiseApp<T, R>["$$eval"]>[0],
-    fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+    fn: (elements: never[], arg: Arg) => Result | Promise<Result>,
     arg?: Arg,
   ): Effect.Effect<Awaited<Result>, DriverError>;
   readonly request: EffectRequestClient;
@@ -281,7 +281,10 @@ export function effectFlow<T extends string = string, R extends string = string,
   maybeFn?: EffectFlowFn<T, R, E>,
 ): FlowDefinition<T, R> {
   const config = typeof configOrFn === "function" ? {} : configOrFn;
-  const body = typeof configOrFn === "function" ? configOrFn : maybeFn!;
+  const body = typeof configOrFn === "function" ? configOrFn : maybeFn;
+  if (!body) {
+    throw new TypeError(`effectFlow("${name}") requires a flow body.`);
+  }
   const definition = flow<T, R>(name, config, async (ctx) => {
     // A runner timeout aborts the signal, interrupting the body (its finalizers run).
     await runEffectPromise(body({ ...ctx, app: effectify(ctx.app) }), { signal: ctx.signal });

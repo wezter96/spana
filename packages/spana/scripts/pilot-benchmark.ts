@@ -154,7 +154,9 @@ function median(values: number[]): number {
   if (values.length === 0) return 0;
   const sorted = values.toSorted((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
+  const midVal = sorted[mid] ?? 0;
+  const prevVal = sorted[mid - 1] ?? midVal;
+  return sorted.length % 2 === 0 ? (prevVal + midVal) / 2 : midVal;
 }
 
 interface BenchResult {
@@ -184,7 +186,8 @@ async function runPlaywrightSuite(
 
   let nextIdx = 0;
   const runWorker = async (workerIdx: number) => {
-    const browser = browsers[workerIdx]!;
+    const browser = browsers[workerIdx];
+    if (!browser) return;
     while (true) {
       const id = nextIdx++;
       if (id >= FLOW_COUNT) break;
@@ -279,7 +282,8 @@ async function runSpanaSuite(
   let results;
   try {
     if (workers <= 1) {
-      const rt = pool[0]!;
+      const rt = pool[0];
+      if (!rt) throw new Error("Empty web runtime pool");
       const serialResults = [];
       for (const f of flows) {
         const r = await executeFlow(f, rt.runtime.driver, {

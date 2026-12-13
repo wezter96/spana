@@ -45,7 +45,9 @@ const samples: Array<{
 const names = ["before-fixed100", "after-adaptive", "native-adaptive", "after-fixed100"];
 try {
   await runEffectPromise(driver.launchApp("about:blank"));
-  const version = await driver.getCdpSession!().send("Browser.getVersion");
+  const cdpSession = driver.getCdpSession?.();
+  if (!cdpSession) throw new Error("CDP session unavailable");
+  const version = await cdpSession.send("Browser.getVersion");
   await runEffectPromise(
     Effect.forEach(
       Array.from({ length: rounds }, (_, i) => i),
@@ -108,7 +110,7 @@ try {
       { concurrency: 1 },
     ),
   );
-  const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+  const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
   const medians = delays.map((delay) => ({
     delay,
     paths: Object.fromEntries(

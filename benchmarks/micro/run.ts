@@ -75,11 +75,12 @@ const versions: Array<[string, string]> =
   process.argv.length > 2
     ? process.argv.slice(2).map((a) => {
         const [name, dir] = a.split("=");
-        return [name!, resolve(dir!)];
+        if (!name || !dir) throw new Error(`Expected name=dir argument, got: ${a}`);
+        return [name, resolve(dir)];
       })
     : [["main", mainDir()]];
 
-const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
 
 function runCli(cwd: string, args: string[], env: Record<string, string>) {
   return new Promise<{ status: number | null; out: string; ms: number }>((done) => {

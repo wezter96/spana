@@ -156,7 +156,7 @@ export function RunnerPage() {
   // Poll run status when we have an active run
   const { data: statusData } = useQuery(
     orpc.tests.status.queryOptions({
-      input: { runId: runId! },
+      input: { runId: runId ?? "" },
       enabled: !!runId,
       refetchInterval: runId ? 1000 : false,
     }),

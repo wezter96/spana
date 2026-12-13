@@ -3,10 +3,8 @@
 // effect is bundled into dist/*.js, but the emitted .d.ts files still `import ... from "effect"`,
 // so a TypeScript consumer without effect installed fails to type-check. This copies the effect
 // declarations the public types reach (Effect, Schema, Cause, ...) into dist/vendor/effect and
-// points the imports there. The vendored copy is a separate type identity: declarations with
-// their own `unique symbol`s (such as NodeInspectSymbol) are not assignable from a caller's own
-// effect copy, so programs written with the caller's effect should use `spana-test/effect`,
-// which keeps importing "effect". Safe to rerun without a fresh declaration emit.
+// points the imports there. Effect's type ids are string literals ("~effect/Effect"), so the
+// vendored types stay assignable to a consumer's own effect copy.
 import {
   cpSync,
   existsSync,
@@ -50,12 +48,13 @@ if (readFileSync(join(callerEffectDir, "index.d.ts"), "utf8") !== callerEntryStu
   const pending = [...entryDts];
   const closure = new Set<string>();
   while (pending.length > 0) {
-    const file = pending.pop()!;
-    if (closure.has(file)) continue;
+    const file = pending.pop();
+    if (!file || closure.has(file)) continue;
     closure.add(file);
     const text = readFileSync(file, "utf8");
     for (const [, spec] of text.matchAll(/(?:from\s+|import\(\s*)["'](\.[^"']+)["']/g)) {
-      const base = resolve(dirname(file), spec!).replace(/\.js$/, "");
+      if (!spec) continue;
+      const base = resolve(dirname(file), spec).replace(/\.js$/, "");
       const target = existsSync(`${base}.d.ts`) ? `${base}.d.ts` : join(base, "index.d.ts");
       if (!existsSync(target))
         throw new Error(`${relative(distDir, file)}: cannot resolve ${spec}`);
@@ -105,10 +104,6 @@ for (const file of ownDts) {
     roots.add(module);
     return `import("${specFor(file, module)}")`;
   });
-  // A rerun finds imports already pointing at the vendored copy: keep vendoring their modules.
-  for (const [, module] of out.matchAll(/["'][^"']*\/vendor\/effect\/([A-Za-z]+)\.js["']/g)) {
-    roots.add(module!);
-  }
   if (/["']effect(\/[^"']*)?["']/.test(out)) {
     throw new Error(`${relative(distDir, file)}: unhandled reference to "effect"`);
   }
@@ -116,12 +111,13 @@ for (const file of ownDts) {
 }
 
 // Copy the transitive closure of the reached effect modules (relative imports only).
-if (roots.size === 0) throw new Error("no effect declarations referenced: nothing to vendor");
 rmSync(vendorDir, { recursive: true, force: true });
 const queue = [...roots].map((m) => `${m}.d.ts`);
 const copied = new Set<string>();
 while (queue.length > 0) {
-  const rel = normalize(queue.pop()!);
+  const nextRel = queue.pop();
+  if (!nextRel) continue;
+  const rel = normalize(nextRel);
   if (copied.has(rel)) continue;
   const src = join(effectDist, rel);
   if (!existsSync(src)) throw new Error(`effect declaration not found: ${rel}`);
@@ -131,10 +127,11 @@ while (queue.length > 0) {
     .replaceAll(/\/\*\*[\s\S]*?\*\//g, "")
     .replaceAll(/^\/\/# sourceMappingURL=.*$/gm, "");
   for (const [, spec] of text.matchAll(/(?:from\s+|import\(\s*)["']([^"']+)["']/g)) {
-    if (!spec!.startsWith(".")) {
+    if (!spec) continue;
+    if (!spec.startsWith(".")) {
       throw new Error(`effect/${rel} imports "${spec}", which is not vendored`);
     }
-    const target = join(dirname(rel), spec!).replace(/\.(js|ts)$/, "");
+    const target = join(dirname(rel), spec).replace(/\.(js|ts)$/, "");
     queue.push(`${target}.d.ts`);
   }
   mkdirSync(dirname(join(vendorDir, rel)), { recursive: true });

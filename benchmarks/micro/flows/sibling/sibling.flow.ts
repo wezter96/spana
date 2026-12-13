@@ -3,9 +3,9 @@ import { flow } from "spana-test";
 export default flow(
   "micro sibling: editor with a sibling-origin iframe",
   async ({ app, expect }) => {
-    await app.openLink(
-      `${process.env["MICRO_URL"]!.replace("127.0.0.1", "host.app.localhost")}/sibling`,
-    );
+    const microUrl = process.env["MICRO_URL"];
+    if (!microUrl) throw new Error("MICRO_URL is required");
+    await app.openLink(`${microUrl.replace("127.0.0.1", "host.app.localhost")}/sibling`);
     const frame = app.frame({ css: "#ed" });
     for (let i = 1; i <= 15; i++) {
       await frame.fill({ css: "#name" }, `n${i}`);

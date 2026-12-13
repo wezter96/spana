@@ -762,48 +762,427 @@ export function formatEvaluateCommand(fn: ((...args: never[]) => unknown) | stri
   return `evaluate(${snippet})`;
 }
 
+const SAME_SITE_MAP: Record<string, BrowserCookie["sameSite"]> = {
+  strict: "Strict",
+  lax: "Lax",
+  none: "None",
+};
+
+function applyCookieDomain(cookie: BrowserCookie, value: string): void {
+  // RFC 6265: any explicit Domain= attribute creates a domain-matching cookie across subdomains.
+  // Chrome CDP Network.setCookie requires a leading dot to match subdomains (without it, CDP treats
+  // it as host-only). Preserve subdomain matching by normalizing to a leading dot.
+  const bare = value.replace(/^\.+/, "");
+  cookie.domain = bare ? `.${bare}` : value;
+  delete cookie.url;
+}
+
+const SET_COOKIE_ATTR_HANDLERS: Record<string, (cookie: BrowserCookie, value: string) => void> = {
+  path: (cookie, v) => {
+    if (v) cookie.path = v;
+  },
+  domain: (cookie, v) => {
+    if (v) applyCookieDomain(cookie, v);
+  },
+  httponly: (cookie) => {
+    cookie.httpOnly = true;
+  },
+  secure: (cookie) => {
+    cookie.secure = true;
+  },
+  samesite: (cookie, v) => {
+    const sameSite = SAME_SITE_MAP[v.toLowerCase()];
+    if (sameSite) cookie.sameSite = sameSite;
+  },
+  "max-age": (cookie, v) => {
+    const sec = Number.parseInt(v, 10);
+    if (Number.isFinite(sec)) cookie.expires = Math.floor(Date.now() / 1000) + sec;
+  },
+  expires: (cookie, v) => {
+    const ts = Date.parse(v);
+    if (Number.isFinite(ts)) cookie.expires = Math.floor(ts / 1000);
+  },
+};
+
+function applySetCookieAttribute(cookie: BrowserCookie, attr: string): void {
+  const [rawK, ...rest] = attr.split("=");
+  const k = (rawK ?? "").trim().toLowerCase();
+  const handler = Object.hasOwn(SET_COOKIE_ATTR_HANDLERS, k)
+    ? SET_COOKIE_ATTR_HANDLERS[k]
+    : undefined;
+  if (handler) handler(cookie, rest.join("=").trim());
+}
+
 export function parseSetCookieHeader(headerValue: string, originUrl: URL): BrowserCookie | null {
   const parts = headerValue.split(";").map((p) => p.trim());
   const first = parts[0];
   if (!first) return null;
   const eqIdx = first.indexOf("=");
   if (eqIdx <= 0) return null;
-  const name = first.slice(0, eqIdx).trim();
-  const value = first.slice(eqIdx + 1).trim();
   const cookie: BrowserCookie = {
-    name,
-    value,
+    name: first.slice(0, eqIdx).trim(),
+    value: first.slice(eqIdx + 1).trim(),
     url: `${originUrl.origin}/`,
     path: "/",
   };
   for (const attr of parts.slice(1)) {
-    const [rawK, ...rest] = attr.split("=");
-    const k = (rawK ?? "").trim().toLowerCase();
-    const v = rest.join("=").trim();
-    if (k === "path" && v) cookie.path = v;
-    else if (k === "domain" && v) {
-      // RFC 6265: any explicit Domain= attribute creates a domain-matching cookie across subdomains.
-      // Chrome CDP Network.setCookie requires a leading dot to match subdomains (without it, CDP treats
-      // it as host-only). Preserve subdomain matching by normalizing to a leading dot.
-      const bare = v.replace(/^\.+/, "");
-      cookie.domain = bare ? `.${bare}` : v;
-      delete cookie.url;
-    } else if (k === "httponly") cookie.httpOnly = true;
-    else if (k === "secure") cookie.secure = true;
-    else if (k === "samesite") {
-      const norm = v.toLowerCase();
-      if (norm === "strict") cookie.sameSite = "Strict";
-      else if (norm === "lax") cookie.sameSite = "Lax";
-      else if (norm === "none") cookie.sameSite = "None";
-    } else if (k === "max-age") {
-      const sec = Number.parseInt(v, 10);
-      if (Number.isFinite(sec)) cookie.expires = Math.floor(Date.now() / 1000) + sec;
-    } else if (k === "expires") {
-      const ts = Date.parse(v);
-      if (Number.isFinite(ts)) cookie.expires = Math.floor(ts / 1000);
-    }
+    applySetCookieAttribute(cookie, attr);
   }
   return cookie;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+type MultipartFieldValue = NonNullable<BrowserRequestOptions["multipart"]>[string];
+type MultipartFilePart = { name: string; mimeType?: string; buffer: Buffer | Uint8Array };
+
+function isMultipartFilePart(val: MultipartFieldValue): val is MultipartFilePart {
+  return typeof val === "object" && val !== null && "buffer" in val && "name" in val;
+}
+
+function hasHeaderIgnoreCase(headers: Record<string, string>, lowerName: string): boolean {
+  return Object.keys(headers).some((k) => k.toLowerCase() === lowerName);
+}
+
+function stripHeaderIgnoreCase(headers: Record<string, string>, lowerName: string): void {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lowerName) delete headers[key];
+  }
+}
+
+function applyQueryParams(url: URL, query: BrowserRequestOptions["query"]): void {
+  if (!query) return;
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined) url.searchParams.set(k, String(v));
+  }
+}
+
+function buildMultipartFormData(
+  multipart: NonNullable<BrowserRequestOptions["multipart"]>,
+): FormData {
+  const form = new FormData();
+  for (const [fieldName, fieldVal] of Object.entries(multipart)) {
+    if (fieldVal instanceof Blob) {
+      form.append(fieldName, fieldVal);
+    } else if (isMultipartFilePart(fieldVal)) {
+      const blob = new Blob([new Uint8Array(fieldVal.buffer)], {
+        type: fieldVal.mimeType ?? "application/octet-stream",
+      });
+      form.append(fieldName, blob, fieldVal.name);
+    } else {
+      form.append(fieldName, String(fieldVal));
+    }
+  }
+  return form;
+}
+
+function prepareBrowserRequestBody(
+  init: BrowserRequestOptions | undefined,
+  baseHeaders: Record<string, string>,
+): RequestInit["body"] {
+  if (init?.multipart) {
+    // Remove any explicit content-type so fetch generates the multipart boundary
+    stripHeaderIgnoreCase(baseHeaders, "content-type");
+    return buildMultipartFormData(init.multipart);
+  }
+  const body = init?.body;
+  if (body === undefined) return undefined;
+  if (typeof body === "string" || body instanceof FormData || body instanceof Blob) {
+    return body;
+  }
+  if (Predicate.isUint8Array(body)) {
+    return new Uint8Array(body);
+  }
+  if (!hasHeaderIgnoreCase(baseHeaders, "content-type")) {
+    baseHeaders["content-type"] = "application/json";
+  }
+  return JSON.stringify(body);
+}
+
+function extractRawSetCookies(headers: Headers): string[] {
+  if (typeof headers.getSetCookie === "function") {
+    return headers.getSetCookie();
+  }
+  const single = headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
+async function syncBrowserResponseCookies<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  headers: Headers,
+  currentUrl: URL,
+): Promise<void> {
+  if (!driver.setCookies) return;
+  const parsedCookies = extractRawSetCookies(headers)
+    .map((line) => parseSetCookieHeader(line, currentUrl))
+    .filter((c): c is BrowserCookie => c !== null);
+  if (parsedCookies.length > 0) {
+    await runEffectPromise(driver.setCookies(parsedCookies)).catch(() => {});
+  }
+}
+
+async function buildRequestHopHeaders<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  baseHeaders: Record<string, string>,
+  hasExplicitCookie: boolean,
+  currentUrl: URL,
+): Promise<Record<string, string>> {
+  const hopHeaders: Record<string, string> = { ...baseHeaders };
+  if (hasExplicitCookie || !driver.getCookies) return hopHeaders;
+  const cookies = await runEffectPromise(driver.getCookies([currentUrl.toString()])).catch(
+    () => [],
+  );
+  if (cookies.length > 0) {
+    hopHeaders["cookie"] = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+  }
+  return hopHeaders;
+}
+
+function shouldSwitchRedirectToGet(status: number, method: string): boolean {
+  return status === 303 || ((status === 301 || status === 302) && method === "POST");
+}
+
+function tryParseJsonOrFallback(rawText: string): unknown {
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return rawText;
+  }
+}
+
+function parseBrowserResponseData(rawText: string, contentType: string): unknown {
+  if (contentType.includes("application/json")) {
+    return tryParseJsonOrFallback(rawText);
+  }
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return tryParseJsonOrFallback(rawText);
+  }
+  return rawText;
+}
+
+async function executeBrowserRequestHops<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  startUrl: URL,
+  startMethod: string,
+  baseHeaders: Record<string, string>,
+  initialBody: RequestInit["body"],
+  init: BrowserRequestOptions | undefined,
+): Promise<{ res: Response; finalUrl: URL }> {
+  const hasExplicitCookie = hasHeaderIgnoreCase(baseHeaders, "cookie");
+  const maxRedirects = Math.max(0, init?.maxRedirects ?? 10);
+  let currentUrl = startUrl;
+  let currentMethod = startMethod;
+  let requestBody = initialBody;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const hopHeaders = await buildRequestHopHeaders(
+      driver,
+      baseHeaders,
+      hasExplicitCookie,
+      currentUrl,
+    );
+    const res = await fetch(currentUrl.toString(), {
+      method: currentMethod,
+      headers: hopHeaders,
+      redirect: "manual",
+      ...ifDefined(requestBody, (v) => ({ body: v })),
+      ...ifTruthy(init?.signal, (signal) => ({ signal })),
+    });
+
+    // Sync any Set-Cookie headers on EVERY hop (including 3xx redirects!) back into the browser context (2.12)
+    await syncBrowserResponseCookies(driver, res.headers, currentUrl);
+
+    const location = res.headers.get("location");
+    if (!REDIRECT_STATUSES.has(res.status) || !location || hop === maxRedirects) {
+      return { res, finalUrl: currentUrl };
+    }
+
+    currentUrl = new URL(location, currentUrl);
+    if (shouldSwitchRedirectToGet(res.status, currentMethod)) {
+      currentMethod = "GET";
+      requestBody = undefined;
+      stripHeaderIgnoreCase(baseHeaders, "content-type");
+    }
+  }
+  throw new DriverError({ message: "Browser request redirect loop exited without a response" });
+}
+
+async function openSnapshotBlankPage<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  openResolvedLink: (url: string) => Promise<void>,
+  origin: string,
+  fallback: string,
+): Promise<void> {
+  // An empty page on `origin`, answered by spana (the app does not boot there), so storage
+  // can be written or cleared without the app reading it first (2.42).
+  const blank = `${origin}/__spana_snapshot__`;
+  if (!driver.mockNetwork || !driver.unroute) {
+    await openResolvedLink(fallback);
+    return;
+  }
+  await runEffectPromise(
+    driver.mockNetwork(blank, {
+      status: 200,
+      contentType: "text/html",
+      body: "<!doctype html><title>spana snapshot</title>",
+    }),
+  );
+  try {
+    await openResolvedLink(blank);
+  } finally {
+    await runEffectPromise(driver.unroute(blank));
+  }
+}
+
+async function captureStateSnapshot<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  setup: () => Promise<void>,
+): Promise<StateSnapshot> {
+  await setup();
+  const href = await runEffectPromise(driver.evaluate<string>("location.href"));
+  const cookies = driver.getCookies ? await runEffectPromise(driver.getCookies()) : [];
+  const page = await runEffectPromise(
+    driver.evaluate<Omit<StateSnapshot, "cookies" | "href" | "credentials">>(CAPTURE_STATE_SCRIPT),
+  );
+  // Passkeys of the virtual authenticator, for a later step-up or re-authentication.
+  const credentials = driver.getVirtualCredentials
+    ? await runEffectPromise(driver.getVirtualCredentials()).catch(() => [])
+    : [];
+  return { ...page, cookies, href, credentials };
+}
+
+async function createStateSnapshot<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  key: string,
+  setup: () => Promise<void>,
+): Promise<"created"> {
+  // Other flows of this process that ask meanwhile wait for this setup instead of
+  // running it; if it fails they get undefined and run their own.
+  let settle: ((snap: StateSnapshot | undefined) => void) | undefined;
+  const pending = new Promise<StateSnapshot | undefined>((r) => {
+    settle = r;
+  });
+  stateSnapshots.set(key, pending);
+  try {
+    const snap = await captureStateSnapshot(driver, setup);
+    settle?.(snap);
+    return "created";
+  } catch (e) {
+    stateSnapshots.delete(key);
+    settle?.(undefined);
+    throw e;
+  }
+}
+
+async function restoreStateSnapshot<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  openResolvedLink: (url: string) => Promise<void>,
+  saved: StateSnapshot,
+): Promise<void> {
+  if (saved.cookies.length > 0 && driver.setCookies) {
+    await runEffectPromise(driver.setCookies(saved.cookies));
+  }
+  for (const c of saved.credentials) {
+    if (!c.privateKey || !driver.addVirtualCredential) continue;
+    await runEffectPromise(driver.addVirtualCredential({ ...c, privateKey: c.privateKey }));
+  }
+  // Storage can only be written on its own origin: write it on an empty page there, then
+  // open the page setup ended on once, so the app boots with its state.
+  await openSnapshotBlankPage(driver, openResolvedLink, saved.origin, saved.href);
+  await runEffectPromise(driver.evaluate(buildRestoreStateScript(saved)));
+  await openResolvedLink(saved.href);
+}
+
+async function clearInvalidatedSnapshot<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  openResolvedLink: (url: string) => Promise<void>,
+  key: string,
+  origin: string,
+): Promise<void> {
+  // The saved session is gone (signed out, expired): clear what the restore put in place
+  // (cookies, storage, passkeys), then set up again and replace the snapshot.
+  stateSnapshots.delete(key);
+  await openSnapshotBlankPage(driver, openResolvedLink, origin, "about:blank");
+  await runEffectPromise(driver.evaluate(CLEAR_ORIGIN_STATE_SCRIPT)).catch(() => {});
+  if (driver.clearCookies) await runEffectPromise(driver.clearCookies()).catch(() => {});
+  if (driver.clearVirtualCredentials) {
+    await runEffectPromise(driver.clearVirtualCredentials()).catch(() => {});
+  }
+}
+
+interface ElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface CanvasStableConfig {
+  quietMs: number;
+  timeout: number;
+  intervalMs: number;
+  maxDiffPixelRatio: number;
+  threshold: number;
+}
+
+function resolveCanvasStableConfig(opts?: {
+  quietMs?: number;
+  timeout?: number;
+  intervalMs?: number;
+  maxDiffPixelRatio?: number;
+  threshold?: number;
+}): CanvasStableConfig {
+  return {
+    quietMs: opts?.quietMs ?? 200,
+    timeout: opts?.timeout ?? 5000,
+    intervalMs: opts?.intervalMs ?? 50,
+    maxDiffPixelRatio: opts?.maxDiffPixelRatio ?? 0.001,
+    threshold: opts?.threshold ?? 0.05,
+  };
+}
+
+function hasPositiveBounds(bounds: ElementRect | undefined): bounds is ElementRect {
+  return bounds !== undefined && bounds.width > 0 && bounds.height > 0;
+}
+
+async function captureCanvasFrame<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  bounds: ElementRect | undefined,
+): Promise<Uint8Array> {
+  const usableBounds = hasPositiveBounds(bounds) ? bounds : undefined;
+  if (usableBounds && typeof driver.takeClippedScreenshot === "function") {
+    return await runEffectPromise(driver.takeClippedScreenshot(usableBounds));
+  }
+  const full = await runEffectPromise(driver.takeScreenshot);
+  if (usableBounds && full.byteLength > 0) {
+    return await cropToElement(full, usableBounds);
+  }
+  return full;
+}
+
+async function pollCanvasUntilStable(
+  capture: () => Promise<Uint8Array>,
+  cfg: CanvasStableConfig,
+): Promise<void> {
+  const deadline = Date.now() + cfg.timeout;
+  let prev = await capture();
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, cfg.intervalMs));
+    const next = await capture();
+    if (prev.byteLength === 0 || next.byteLength === 0) return;
+    const diff = compareScreenshots(prev, next, {
+      threshold: cfg.threshold,
+      maxDiffPixelRatio: cfg.maxDiffPixelRatio,
+    });
+    if (diff.match && Date.now() - stableSince >= cfg.quietMs) return;
+    if (!diff.match) stableSince = Date.now();
+    prev = next;
+  }
+  throw new Error(
+    `Canvas did not stabilize within ${cfg.timeout}ms (quietMs=${cfg.quietMs}, maxDiffPixelRatio=${cfg.maxDiffPixelRatio})`,
+  );
 }
 
 const RECORDED_RAW_PAGE_METHODS = new Set([
@@ -1004,143 +1383,28 @@ export function createPromiseApp<T extends string = string, R extends string = s
     rawUrl: string,
     init?: BrowserRequestOptions,
   ): Promise<BrowserRequestResponse<Res>> => {
-    let currentUrl = await resolveRequestUrl(rawUrl);
-    if (init?.query) {
-      for (const [k, v] of Object.entries(init.query)) {
-        if (v !== undefined) currentUrl.searchParams.set(k, String(v));
-      }
-    }
+    const startUrl = await resolveRequestUrl(rawUrl);
+    applyQueryParams(startUrl, init?.query);
 
     const baseHeaders: Record<string, string> = { ...init?.headers };
-    const hasExplicitCookie = Object.keys(baseHeaders).some((k) => k.toLowerCase() === "cookie");
-
-    let currentMethod = method.toUpperCase();
-    let requestBody: RequestInit["body"];
-    if (init?.multipart) {
-      const form = new FormData();
-      for (const [fieldName, fieldVal] of Object.entries(init.multipart)) {
-        if (fieldVal instanceof Blob) {
-          form.append(fieldName, fieldVal);
-        } else if (
-          fieldVal &&
-          typeof fieldVal === "object" &&
-          "buffer" in fieldVal &&
-          "name" in fieldVal
-        ) {
-          const blob = new Blob([new Uint8Array(fieldVal.buffer)], {
-            type: fieldVal.mimeType ?? "application/octet-stream",
-          });
-          form.append(fieldName, blob, fieldVal.name);
-        } else {
-          form.append(fieldName, String(fieldVal));
-        }
-      }
-      requestBody = form;
-      // Remove any explicit content-type so fetch generates the multipart boundary
-      for (const key of Object.keys(baseHeaders)) {
-        if (key.toLowerCase() === "content-type") delete baseHeaders[key];
-      }
-    } else if (init?.body !== undefined) {
-      if (
-        typeof init.body === "string" ||
-        init.body instanceof FormData ||
-        init.body instanceof Blob
-      ) {
-        requestBody = init.body;
-      } else if (Predicate.isUint8Array(init.body)) {
-        requestBody = new Uint8Array(init.body);
-      } else {
-        requestBody = JSON.stringify(init.body);
-        if (!Object.keys(baseHeaders).some((k) => k.toLowerCase() === "content-type")) {
-          baseHeaders["content-type"] = "application/json";
-        }
-      }
-    }
-
-    const maxRedirects = init?.maxRedirects ?? 10;
-    let res!: Response;
-
-    for (let hop = 0; hop <= maxRedirects; hop++) {
-      const hopHeaders: Record<string, string> = { ...baseHeaders };
-      if (!hasExplicitCookie && driver.getCookies) {
-        const cookies = await run(driver.getCookies([currentUrl.toString()])).catch(() => []);
-        if (cookies.length > 0) {
-          hopHeaders["cookie"] = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-        }
-      }
-
-      res = await fetch(currentUrl.toString(), {
-        method: currentMethod,
-        headers: hopHeaders,
-        redirect: "manual",
-        ...ifDefined(requestBody, (v) => ({ body: v })),
-        ...ifTruthy(init?.signal, (signal) => ({ signal })),
-      });
-
-      // Sync any Set-Cookie headers on EVERY hop (including 3xx redirects!) back into the browser context (2.12)
-      if (driver.setCookies) {
-        const setCookieHeader = res.headers.get("set-cookie");
-        const rawSetCookies: string[] =
-          typeof (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie ===
-          "function"
-            ? (res.headers as Headers & { getSetCookie: () => string[] }).getSetCookie()
-            : setCookieHeader
-              ? [setCookieHeader]
-              : [];
-        const parsedCookies = rawSetCookies
-          .map((line) => parseSetCookieHeader(line, currentUrl))
-          .filter((c): c is BrowserCookie => c !== null);
-        if (parsedCookies.length > 0) {
-          await run(driver.setCookies(parsedCookies)).catch(() => {});
-        }
-      }
-
-      const isRedirect =
-        res.status === 301 ||
-        res.status === 302 ||
-        res.status === 303 ||
-        res.status === 307 ||
-        res.status === 308;
-      const location = res.headers.get("location");
-      if (!isRedirect || !location || hop === maxRedirects) {
-        break;
-      }
-
-      currentUrl = new URL(location, currentUrl);
-      if (
-        res.status === 303 ||
-        ((res.status === 301 || res.status === 302) && currentMethod === "POST")
-      ) {
-        currentMethod = "GET";
-        requestBody = undefined;
-        for (const key of Object.keys(baseHeaders)) {
-          if (key.toLowerCase() === "content-type") delete baseHeaders[key];
-        }
-      }
-    }
+    const requestBody = prepareBrowserRequestBody(init, baseHeaders);
+    const { res, finalUrl } = await executeBrowserRequestHops(
+      driver,
+      startUrl,
+      method.toUpperCase(),
+      baseHeaders,
+      requestBody,
+      init,
+    );
 
     const rawText = await res.text();
-    const contentType = res.headers.get("content-type") ?? "";
-    let data: unknown = rawText;
-    if (contentType.includes("application/json")) {
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        data = rawText;
-      }
-    } else if (rawText.trim().startsWith("{") || rawText.trim().startsWith("[")) {
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        data = rawText;
-      }
-    }
+    const data = parseBrowserResponseData(rawText, res.headers.get("content-type") ?? "");
 
     return {
       status: res.status,
       statusText: res.statusText,
       ok: res.ok,
-      url: res.url || currentUrl.toString(),
+      url: res.url || finalUrl.toString(),
       headers: res.headers,
       data: uncheckedCast<Res>(data),
       text: async () => rawText,
@@ -2018,21 +2282,25 @@ export function createPromiseApp<T extends string = string, R extends string = s
     addInitScript: (script, ...args) =>
       runStep("addInitScript", () =>
         run(
-          optionalMethod("addInitScript", driver.addInitScript)(
-            typeof script === "string"
-              ? script
-              : uncheckedCast<Parameters<NonNullable<typeof driver.addInitScript>>[0]>(script),
-            ...args,
-          ),
+          driver.addInitScript
+            ? driver.addInitScript(
+                typeof script === "string"
+                  ? script
+                  : uncheckedCast<Parameters<NonNullable<typeof driver.addInitScript>>[0]>(script),
+                ...args,
+              )
+            : unsupportedWebFeature("addInitScript"),
         ),
       ),
     exposeFunction: (name, fn) =>
       runStep(`exposeFunction(${name})`, () =>
         run(
-          optionalMethod("exposeFunction", driver.exposeFunction)(
-            name,
-            uncheckedCast<Parameters<NonNullable<typeof driver.exposeFunction>>[1]>(fn),
-          ),
+          driver.exposeFunction
+            ? driver.exposeFunction(
+                name,
+                uncheckedCast<Parameters<NonNullable<typeof driver.exposeFunction>>[1]>(fn),
+              )
+            : unsupportedWebFeature("exposeFunction"),
         ),
       ),
     takeScreenshot: (name, opts) =>
@@ -2152,83 +2420,17 @@ export function createPromiseApp<T extends string = string, R extends string = s
         // restore each other's session (2.42).
         const baseOrigin = /^https?:\/\//.test(appId) ? new URL(appId).origin : "";
         const key = opts?.scope === "global" ? name : `${name}\u0000${baseOrigin}`;
-        // An empty page on `origin`, answered by spana (the app does not boot there), so storage
-        // can be written or cleared without the app reading it first (2.42).
-        const openBlank = async (origin: string, fallback: string) => {
-          const blank = `${origin}/__spana_snapshot__`;
-          if (!driver.mockNetwork || !driver.unroute) return openResolvedLink(fallback);
-          await run(
-            driver.mockNetwork(blank, {
-              status: 200,
-              contentType: "text/html",
-              body: "<!doctype html><title>spana snapshot</title>",
-            }),
-          );
-          try {
-            await openResolvedLink(blank);
-          } finally {
-            await run(driver.unroute(blank));
-          }
-        };
-        const create = async (): Promise<"created"> => {
-          // Other flows of this process that ask meanwhile wait for this setup instead of
-          // running it; if it fails they get undefined and run their own.
-          let settle!: (snap: StateSnapshot | undefined) => void;
-          const pending = new Promise<StateSnapshot | undefined>((r) => (settle = r));
-          stateSnapshots.set(key, pending);
-          try {
-            await setup();
-            const href = await run(driver.evaluate<string>("location.href"));
-            const cookies = driver.getCookies ? await run(driver.getCookies()) : [];
-            const page = await run(
-              driver.evaluate<Omit<StateSnapshot, "cookies" | "href" | "credentials">>(
-                CAPTURE_STATE_SCRIPT,
-              ),
-            );
-            // Passkeys of the virtual authenticator, for a later step-up or re-authentication.
-            const credentials = driver.getVirtualCredentials
-              ? await run(driver.getVirtualCredentials()).catch(() => [])
-              : [];
-            settle({ ...page, cookies, href, credentials });
-            return "created";
-          } catch (e) {
-            stateSnapshots.delete(key);
-            settle(undefined);
-            throw e;
-          }
-        };
-
         const saved = await stateSnapshots.get(key);
-        if (!saved) return create();
-        if (saved.cookies.length > 0 && driver.setCookies) {
-          await run(driver.setCookies(saved.cookies));
+        if (!saved) return createStateSnapshot(driver, key, setup);
+        await restoreStateSnapshot(driver, openResolvedLink, saved);
+        if (!opts?.validate) return "restored" as const;
+        try {
+          await opts.validate();
+          return "restored" as const;
+        } catch {
+          await clearInvalidatedSnapshot(driver, openResolvedLink, key, saved.origin);
+          return createStateSnapshot(driver, key, setup);
         }
-        for (const c of saved.credentials) {
-          if (!c.privateKey || !driver.addVirtualCredential) continue;
-          await run(driver.addVirtualCredential({ ...c, privateKey: c.privateKey }));
-        }
-        // Storage can only be written on its own origin: write it on an empty page there, then
-        // open the page setup ended on once, so the app boots with its state.
-        await openBlank(saved.origin, saved.href);
-        await run(driver.evaluate(buildRestoreStateScript(saved)));
-        await openResolvedLink(saved.href);
-        if (opts?.validate) {
-          try {
-            await opts.validate();
-          } catch {
-            // The saved session is gone (signed out, expired): clear what the restore put in place
-            // (cookies, storage, passkeys), then set up again and replace the snapshot.
-            stateSnapshots.delete(key);
-            await openBlank(saved.origin, "about:blank");
-            await run(driver.evaluate(CLEAR_ORIGIN_STATE_SCRIPT)).catch(() => {});
-            if (driver.clearCookies) await run(driver.clearCookies()).catch(() => {});
-            if (driver.clearVirtualCredentials) {
-              await run(driver.clearVirtualCredentials()).catch(() => {});
-            }
-            return create();
-          }
-        }
-        return "restored" as const;
       }),
     saveAuthState: (path) =>
       runStep(
@@ -2745,53 +2947,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
     waitForCanvasStable: (selector, opts) =>
       runStep("waitForCanvasStable", async () => {
-        const quietMs = opts?.quietMs ?? 200;
-        const timeout = opts?.timeout ?? 5000;
-        const intervalMs = opts?.intervalMs ?? 50;
-        const maxDiffPixelRatio = opts?.maxDiffPixelRatio ?? 0.001;
-        const threshold = opts?.threshold ?? 0.05;
-        const deadline = Date.now() + timeout;
-        let bounds: { x: number; y: number; width: number; height: number } | undefined;
-        if (selector) {
-          const el = await run(coord.assertVisible(selector, { timeout }));
-          bounds = el.bounds;
-        }
-        const capture = async (): Promise<Uint8Array> => {
-          if (
-            bounds &&
-            bounds.width > 0 &&
-            bounds.height > 0 &&
-            typeof driver.takeClippedScreenshot === "function"
-          ) {
-            return await run(driver.takeClippedScreenshot(bounds));
-          }
-          const full = await run(driver.takeScreenshot);
-          if (bounds && bounds.width > 0 && bounds.height > 0 && full.byteLength > 0) {
-            return await cropToElement(full, bounds);
-          }
-          return full;
-        };
-        let prev = await capture();
-        let stableSince = Date.now();
-        while (Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, intervalMs));
-          const next = await capture();
-          if (prev.byteLength === 0 || next.byteLength === 0) {
-            return;
-          }
-          const diff = compareScreenshots(prev, next, { threshold, maxDiffPixelRatio });
-          if (diff.match) {
-            if (Date.now() - stableSince >= quietMs) {
-              return;
-            }
-          } else {
-            stableSince = Date.now();
-          }
-          prev = next;
-        }
-        throw new Error(
-          `Canvas did not stabilize within ${timeout}ms (quietMs=${quietMs}, maxDiffPixelRatio=${maxDiffPixelRatio})`,
-        );
+        const cfg = resolveCanvasStableConfig(opts);
+        const bounds = selector
+          ? (await run(coord.assertVisible(selector, { timeout: cfg.timeout }))).bounds
+          : undefined;
+        await pollCanvasUntilStable(() => captureCanvasFrame(driver, bounds), cfg);
       }),
 
     waitForImages: (opts) =>
