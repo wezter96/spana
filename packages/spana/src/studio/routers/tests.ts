@@ -104,8 +104,9 @@ export function buildDeviceSelectionArgs(
     explicitPlatforms.size === 1 &&
     selectedPlatforms.size === explicitPlatforms.size;
 
-  return canUseSingleDeviceFlag
-    ? ["--device", explicitDeviceIds[0]!]
+  const singleDeviceId = canUseSingleDeviceFlag ? explicitDeviceIds[0] : undefined;
+  return singleDeviceId !== undefined
+    ? ["--device", singleDeviceId]
     : ["--devices", explicitDeviceIds.join(",")];
 }
 
@@ -270,7 +271,9 @@ export const testsRouter = {
           const { spawn } = await import("node:child_process");
 
           // Use the same CLI entry point that's currently running
-          const cliPath = resolve(process.argv[1]!);
+          const argv1 = process.argv[1];
+          if (!argv1) throw new Error("Unable to resolve CLI entry point from process.argv[1]");
+          const cliPath = resolve(argv1);
 
           const args = [
             cliPath,
