@@ -125,10 +125,11 @@ describe("Spana lean Android agent", () => {
   test("compiled spana-android-agent.jar DEX is present and compact", () => {
     const jar = findAndroidAgentJar();
     expect(jar).not.toBeNull();
-    expect(existsSync(jar!)).toBe(true);
+    if (!jar) throw new Error("expected android agent jar");
+    expect(existsSync(jar)).toBe(true);
     // Lean DEX jar should stay tiny (well under 100 KB)
-    expect(statSync(jar!).size).toBeGreaterThan(1024);
-    expect(statSync(jar!).size).toBeLessThan(100 * 1024);
+    expect(statSync(jar).size).toBeGreaterThan(1024);
+    expect(statSync(jar).size).toBeLessThan(100 * 1024);
   });
 
   test("config schema accepts apps.android.engine auto | agent | uiautomator2", () => {
@@ -205,8 +206,9 @@ describe("Spana lean Android agent", () => {
     expect(buildAndroidAgentQuery(systemUI({ type: "textField", nth: 1 }))).toEqual({
       classNames: ["android.widget.EditText", "android.widget.AutoCompleteTextView"],
     });
+    if (!driver.findNativeElement) throw new Error("expected driver.findNativeElement");
     const matched = await runEffectPromise(
-      driver.findNativeElement!(systemUI({ type: "textField", nth: 1 })),
+      driver.findNativeElement(systemUI({ type: "textField", nth: 1 })),
     );
     expect(matched?.bounds.y).toBe(360);
 
@@ -216,7 +218,8 @@ describe("Spana lean Android agent", () => {
     expect(root.children?.[0]?.id).toBe("com.acme:id/email");
 
     // Unified pressKey + atomic replaceFocusedText
-    await runEffectPromise(driver.replaceFocusedText!("test@example.com"));
+    if (!driver.replaceFocusedText) throw new Error("expected driver.replaceFocusedText");
+    await runEffectPromise(driver.replaceFocusedText("test@example.com"));
     await runEffectPromise(driver.pressKey("Enter"));
     expect(receivedCalls.find((c) => c.method === "pressKeyCode")?.params).toEqual({ keyCode: 66 });
 

@@ -164,7 +164,8 @@ describe("CDP browser driver 0.9.0 fixes", () => {
     const res = await waitPromise;
     expect(res.status).toBe(200);
     expect(res.url).toContain("/api/popup-data");
-    const json = await res.json!<{ ok: boolean; from: string }>();
+    if (!res.json) throw new Error("expected res.json");
+    const json = await res.json<{ ok: boolean; from: string }>();
     expect(json).toEqual({ ok: true, from: "popup-tab" });
   });
 });

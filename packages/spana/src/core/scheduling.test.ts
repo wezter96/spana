@@ -123,12 +123,10 @@ describe("locks: flows sharing a lock never overlap", () => {
       timedFlow("b1", 60, spans, { locks: ["b"] }),
     ];
     await runParallel({ workers: workers(2), flows });
-    expect(
-      overlaps(
-        spans.find((s) => s.name === "a1")!,
-        spans.find((s) => s.name === "b1")!,
-      ),
-    ).toBe(true);
+    const a1 = spans.find((s) => s.name === "a1");
+    const b1 = spans.find((s) => s.name === "b1");
+    if (!a1 || !b1) throw new Error("expected a1 and b1 spans");
+    expect(overlaps(a1, b1)).toBe(true);
   });
 });
 
@@ -204,7 +202,13 @@ describe("locks across worker processes (shared queue)", () => {
     const byName = new Map(flows.map((f) => [f.name, f]));
     const queue = await startSharedFlowQueueServer(
       flows.map((f) => [f.name]),
-      { claimOf: (names) => ({ ...byName.get(names[0]!)!.config }) },
+      {
+        claimOf: (names) => {
+          const first = names[0];
+          const flow = first !== undefined ? byName.get(first) : undefined;
+          return { ...flow?.config };
+        },
+      },
     );
     try {
       const process = (offset: number) => {
@@ -216,7 +220,11 @@ describe("locks across worker processes (shared queue)", () => {
           claimNextWorkUnit: async (finished) => {
             const names = await claim(finished ? unitOf.get(finished) : undefined);
             if (!names) return null;
-            const unit = names.map((n) => byName.get(n)!);
+            const unit = names.map((n) => {
+              const flow = byName.get(n);
+              if (!flow) throw new Error(`missing flow ${n}`);
+              return flow;
+            });
             unitOf.set(unit, names);
             return unit;
           },
@@ -310,8 +318,8 @@ describe("hooks.beforeWorker / afterWorker", () => {
     expect(result.results).toHaveLength(4);
     const failed = result.results.filter((r) => r.status === "failed");
     expect(failed).toHaveLength(1);
-    expect(failed[0]!.error?.message).toContain("beforeWorker");
-    expect(failed[0]!.error?.message).toContain("no tenant for worker 0");
+    expect(failed[0]?.error?.message).toContain("beforeWorker");
+    expect(failed[0]?.error?.message).toContain("no tenant for worker 0");
     expect(spans.every((s) => s.workerIndex === 1)).toBe(true);
   });
 });
@@ -352,8 +360,8 @@ describe("exclusive window: measured", () => {
   ) {
     const units = durations.map((_, i) => [i]);
     const sched = createWorkScheduler(units, {
-      claimOf: ([i]) => (exclusive.has(i!) ? { exclusive: true } : {}),
-      weightOf: ([i]) => durations[i!]!,
+      claimOf: ([i]) => (i !== undefined && exclusive.has(i) ? { exclusive: true } : {}),
+      weightOf: ([i]) => (i !== undefined ? (durations[i] ?? 0) : 0),
       exclusiveWindow: window,
     });
     let t = 0;
@@ -363,12 +371,15 @@ describe("exclusive window: measured", () => {
       while (idle > 0) {
         const r = sched.tryNext();
         if (r === null || r === "wait") break;
-        running.push({ end: t + durations[r.unit[0]!]!, release: () => r.release() });
+        const unitIdx = r.unit[0];
+        const dur = unitIdx !== undefined ? (durations[unitIdx] ?? 0) : 0;
+        running.push({ end: t + dur, release: () => r.release() });
         idle--;
       }
       if (running.length === 0) break;
       running.sort((a, b) => a.end - b.end);
-      const done = running.shift()!;
+      const done = running.shift();
+      if (!done) break;
       t = done.end;
       done.release();
       idle++;
@@ -392,7 +403,7 @@ describe("exclusive window: measured", () => {
       for (const w of ["start", "end", "inline"] as const) {
         totals[w] += simulate(durations, exclusive, 4, w);
       }
-      const exclSum = [...exclusive].reduce((s, i) => s + durations[i]!, 0);
+      const exclSum = [...exclusive].reduce((s, i) => s + (durations[i] ?? 0), 0);
       const freeSum = durations.reduce((s, d) => s + d, 0) - exclSum;
       ideal += exclSum + freeSum / 4;
     }

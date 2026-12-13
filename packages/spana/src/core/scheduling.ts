@@ -198,15 +198,18 @@ export function createWorkScheduler<T>(
 
   const lease = (pos: number): WorkLease<T> => {
     const [entry] = pending.splice(pos, 1);
-    locks.acquire(entry!.claim);
+    if (!entry) {
+      throw new Error(`No pending work unit at index ${pos}`);
+    }
+    locks.acquire(entry.claim);
     if (!pending.some((p) => p.claim.exclusive)) locks.setDemand(owner, false);
     let released = false;
     return {
-      unit: entry!.unit,
+      unit: entry.unit,
       release: () => {
         if (released) return;
         released = true;
-        locks.release(entry!.claim);
+        locks.release(entry.claim);
       },
     };
   };
@@ -225,7 +228,8 @@ export function createWorkScheduler<T>(
     let best: number | undefined;
     let bestPriority = -Infinity;
     for (const pos of candidates) {
-      const p = pending[pos]!;
+      const p = pending[pos];
+      if (!p) continue;
       if (!locks.canAcquire(p.claim)) continue;
       let priority = p.weight;
       for (const [key] of keysOf(p.claim)) priority = Math.max(priority, chain.get(key) ?? 0);
@@ -252,13 +256,16 @@ export function createWorkScheduler<T>(
     if (exclusivePositions.length === 0) exclusiveTurn = false;
     else if (window === "start") exclusiveTurn = true;
     else if (window === "end") exclusiveTurn = otherPositions.length === 0;
-    else exclusiveTurn = pending[0]!.claim.exclusive === true;
+    else exclusiveTurn = pending[0]?.claim.exclusive === true;
 
     if (exclusiveTurn) {
-      const pos = exclusivePositions[0]!;
-      if (locks.canAcquire(pending[pos]!.claim)) return lease(pos);
-      locks.setDemand(owner, true);
-      return "wait";
+      const pos = exclusivePositions[0];
+      const entry = pos !== undefined ? pending[pos] : undefined;
+      if (pos !== undefined && entry) {
+        if (locks.canAcquire(entry.claim)) return lease(pos);
+        locks.setDemand(owner, true);
+        return "wait";
+      }
     }
     // Not an exclusive unit's turn: this scheduler is not waiting for the pool to drain.
     locks.setDemand(owner, false);

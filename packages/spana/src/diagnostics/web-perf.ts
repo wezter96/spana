@@ -352,6 +352,339 @@ function fmtKb(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
+function verifyProfileCommand(flowFile?: string): string {
+  return flowFile ? `npx spana test ${flowFile} --profile` : "npx spana test --profile";
+}
+
+function groupSnapshotsByRoute(snapshots: WebPerfSnapshot[]): Map<string, WebPerfSnapshot[]> {
+  const byRoute = new Map<string, WebPerfSnapshot[]>();
+  for (const snap of snapshots) {
+    if (!snap.url || snap.url === "about:blank") continue;
+    const route = snap.pathname || "/";
+    const list = byRoute.get(route) ?? [];
+    list.push(snap);
+    byRoute.set(route, list);
+  }
+  return byRoute;
+}
+
+function findWorstMetricSnapshot(
+  snapshots: WebPerfSnapshot[],
+  getMetric: (snap: WebPerfSnapshot) => number | undefined,
+): { snap: WebPerfSnapshot; value: number } | undefined {
+  let worst: { snap: WebPerfSnapshot; value: number } | undefined;
+  for (const snap of snapshots) {
+    const value = getMetric(snap);
+    if (typeof value === "number" && (!worst || value > worst.value)) {
+      worst = { snap, value };
+    }
+  }
+  return worst;
+}
+
+interface RouteAnalysisContext {
+  route: string;
+  routeSnaps: WebPerfSnapshot[];
+  budgets: Required<WebPerfBudgets>;
+  nextId: (prefix: string) => string;
+}
+
+function analyzeLcpIssue(ctx: RouteAnalysisContext): WebPerfIssue | undefined {
+  const worst = findWorstMetricSnapshot(ctx.routeSnaps, (s) => s.vitals.lcpMs);
+  if (!worst || worst.value <= ctx.budgets.lcpMs) return undefined;
+  const { snap, value: actual } = worst;
+  const el = snap.vitals.lcpElement;
+  const resUrl = snap.vitals.lcpUrl;
+  return {
+    id: ctx.nextId("lcp"),
+    category: "lcp",
+    severity: actual > ctx.budgets.lcpMs * 1.6 ? "error" : "warning",
+    route: ctx.route,
+    flowName: snap.flowName,
+    flowFile: snap.flowFile,
+    metric: "LCP",
+    actual,
+    budget: ctx.budgets.lcpMs,
+    unit: "ms",
+    summary: `Slow LCP on ${ctx.route}: ${actual} ms (budget ${ctx.budgets.lcpMs} ms)${el ? ` on ${el}` : ""}`,
+    evidence: { url: snap.url, element: el, resourceUrl: resUrl },
+    likelyCause: resUrl
+      ? `Hero media (${resUrl}) loaded late, lacked preload/fetchpriority="high", or was blocked by render-blocking JS/CSS.`
+      : "Render-blocking scripts/stylesheets or slow server TTFB delayed first main-content paint.",
+    fixSuggestion: resUrl
+      ? `Preload ${resUrl}, add fetchpriority="high" (and remove loading="lazy") on ${el || "the LCP image"}, and serve WebP/AVIF at display dimensions.`
+      : `Inline critical CSS, defer non-critical scripts, and reduce TTFB/hydration work blocking ${el || "the LCP element"}.`,
+    verifyCommand: verifyProfileCommand(snap.flowFile),
+  };
+}
+
+function analyzeInpIssue(ctx: RouteAnalysisContext): WebPerfIssue | undefined {
+  const worst = findWorstMetricSnapshot(ctx.routeSnaps, (s) => s.vitals.inpMs);
+  if (!worst || worst.value <= ctx.budgets.inpMs) return undefined;
+  const { snap, value: actual } = worst;
+  const topScript = snap.blockingScripts[0];
+  const targetSuffix = snap.vitals.inpTarget ? ` on ${snap.vitals.inpTarget}` : "";
+  return {
+    id: ctx.nextId("inp"),
+    category: "inp",
+    severity: actual > ctx.budgets.inpMs * 2 ? "error" : "warning",
+    route: ctx.route,
+    flowName: snap.flowName,
+    flowFile: snap.flowFile,
+    metric: "INP",
+    actual,
+    budget: ctx.budgets.inpMs,
+    unit: "ms",
+    summary: `Slow interaction (INP) on ${ctx.route}: ${actual} ms (budget ${ctx.budgets.inpMs} ms)${targetSuffix}`,
+    evidence: {
+      url: snap.url,
+      element: snap.vitals.inpTarget,
+      scriptUrl: topScript?.sourceURL,
+      functionName: topScript?.sourceFunctionName,
+    },
+    likelyCause: topScript
+      ? `Main thread blocked for ${topScript.durationMs} ms in ${topScript.sourceFunctionName || topScript.invoker || "script"} (${topScript.sourceURL || "inline"}).`
+      : `Heavy synchronous JS or layout thrash inside the ${snap.vitals.inpEvent || "interaction"} handler.`,
+    fixSuggestion:
+      "Yield to the main thread (`scheduler.yield()` / `startTransition`), memoize expensive re-renders, and avoid forced synchronous layout reads after DOM writes.",
+    verifyCommand: verifyProfileCommand(snap.flowFile),
+  };
+}
+
+function analyzeClsIssue(ctx: RouteAnalysisContext): WebPerfIssue | undefined {
+  const worst = findWorstMetricSnapshot(ctx.routeSnaps, (s) => s.vitals.cls);
+  if (!worst || worst.value <= ctx.budgets.cls) return undefined;
+  const { snap, value: actual } = worst;
+  const el = snap.vitals.clsElements?.[0];
+  return {
+    id: ctx.nextId("cls"),
+    category: "cls",
+    severity: actual > ctx.budgets.cls * 2.5 ? "error" : "warning",
+    route: ctx.route,
+    flowName: snap.flowName,
+    flowFile: snap.flowFile,
+    metric: "CLS",
+    actual,
+    budget: ctx.budgets.cls,
+    unit: "",
+    summary: `Layout shift (CLS) on ${ctx.route}: ${actual} (budget ${ctx.budgets.cls})${el ? ` shifting ${el}` : ""}`,
+    evidence: { url: snap.url, element: el },
+    likelyCause:
+      "Images, embeds, async banners, or web fonts changed size after initial paint without reserved space.",
+    fixSuggestion: `Set explicit width/height or CSS aspect-ratio on ${el || "shifting elements"}, reserve skeleton height for async content, and use font-display: optional/swap with size-adjust.`,
+    verifyCommand: verifyProfileCommand(snap.flowFile),
+  };
+}
+
+function analyzeTtfbIssue(ctx: RouteAnalysisContext): WebPerfIssue | undefined {
+  const worst = findWorstMetricSnapshot(ctx.routeSnaps, (s) => s.navigation?.ttfbMs);
+  if (!worst || worst.value <= ctx.budgets.ttfbMs) return undefined;
+  const { snap, value: actual } = worst;
+  return {
+    id: ctx.nextId("ttfb"),
+    category: "ttfb",
+    severity: actual > ctx.budgets.ttfbMs * 2 ? "error" : "warning",
+    route: ctx.route,
+    flowName: snap.flowName,
+    flowFile: snap.flowFile,
+    metric: "TTFB",
+    actual,
+    budget: ctx.budgets.ttfbMs,
+    unit: "ms",
+    summary: `Slow server TTFB on ${ctx.route}: ${actual} ms (budget ${ctx.budgets.ttfbMs} ms)`,
+    evidence: { url: snap.url },
+    likelyCause:
+      "Slow SSR rendering, uncached database queries, or serial server waterfalls before sending the first HTML byte.",
+    fixSuggestion:
+      "Parallelize server data fetches, cache hot queries/SSR fragments, or stream HTML shell early.",
+    verifyCommand: verifyProfileCommand(snap.flowFile),
+  };
+}
+
+function analyzeLongTaskIssue(ctx: RouteAnalysisContext): WebPerfIssue | undefined {
+  const worst = findWorstMetricSnapshot(ctx.routeSnaps, (s) => s.longTaskTotalMs);
+  if (!worst || worst.value <= ctx.budgets.longTaskTotalMs) return undefined;
+  const { snap, value: actual } = worst;
+  const topScript = snap.blockingScripts[0];
+  return {
+    id: ctx.nextId("longtask"),
+    category: topScript ? "blocking-script" : "long-task",
+    severity: actual > ctx.budgets.longTaskTotalMs * 2 ? "error" : "warning",
+    route: ctx.route,
+    flowName: snap.flowName,
+    flowFile: snap.flowFile,
+    metric: "LongTasks",
+    actual,
+    budget: ctx.budgets.longTaskTotalMs,
+    unit: "ms",
+    summary: `Main-thread blocking on ${ctx.route}: ${actual} ms across ${snap.longTaskCount} long tasks (budget ${ctx.budgets.longTaskTotalMs} ms)`,
+    evidence: {
+      url: snap.url,
+      scriptUrl: topScript?.sourceURL,
+      functionName: topScript?.sourceFunctionName,
+    },
+    likelyCause: topScript
+      ? `Long Animation Frame attributed to ${topScript.sourceFunctionName || topScript.invoker || "script"} in ${topScript.sourceURL || "inline"} (${topScript.durationMs} ms).`
+      : "Large JS parse/hydration or synchronous computation blocking the main thread.",
+    fixSuggestion:
+      "Code-split non-critical routes/components, defer third-party scripts, and break up >50 ms synchronous work.",
+    verifyCommand: verifyProfileCommand(snap.flowFile),
+  };
+}
+
+function analyzeDomSizeIssue(ctx: RouteAnalysisContext): WebPerfIssue | undefined {
+  const worst = findWorstMetricSnapshot(ctx.routeSnaps, (s) => s.domNodeCount);
+  if (!worst || worst.value <= ctx.budgets.domNodeCount) return undefined;
+  const { snap, value: actual } = worst;
+  return {
+    id: ctx.nextId("dom"),
+    category: "dom-size",
+    severity: actual > ctx.budgets.domNodeCount * 2 ? "error" : "warning",
+    route: ctx.route,
+    flowName: snap.flowName,
+    flowFile: snap.flowFile,
+    metric: "DOMNodes",
+    actual,
+    budget: ctx.budgets.domNodeCount,
+    unit: "nodes",
+    summary: `Large DOM on ${ctx.route}: ${actual} nodes (budget ${ctx.budgets.domNodeCount})`,
+    evidence: { url: snap.url },
+    likelyCause:
+      "Unvirtualized long lists/tables or deeply nested hidden panels mounted in the DOM.",
+    fixSuggestion:
+      "Virtualize long lists/tables, paginate large collections, and lazy-mount offscreen tabs/drawers.",
+    verifyCommand: verifyProfileCommand(snap.flowFile),
+  };
+}
+
+function appendOversizedAssetIssues(
+  ctx: RouteAnalysisContext,
+  snap: WebPerfSnapshot,
+  seenAssets: Set<string>,
+  issues: WebPerfIssue[],
+): void {
+  for (const res of snap.largestResources) {
+    if (res.transferSize <= ctx.budgets.maxAssetBytes || seenAssets.has(res.name)) continue;
+    seenAssets.add(res.name);
+    issues.push({
+      id: ctx.nextId("asset"),
+      category: "large-asset",
+      severity: res.transferSize > ctx.budgets.maxAssetBytes * 2 ? "error" : "warning",
+      route: ctx.route,
+      flowName: snap.flowName,
+      flowFile: snap.flowFile,
+      metric: "AssetSize",
+      actual: res.transferSize,
+      budget: ctx.budgets.maxAssetBytes,
+      unit: "bytes",
+      summary: `Oversized ${res.initiatorType} asset on ${ctx.route}: ${fmtKb(res.transferSize)} (budget ${fmtKb(ctx.budgets.maxAssetBytes)}) — ${res.name}`,
+      evidence: { url: snap.url, resourceUrl: res.name, transferSizeBytes: res.transferSize },
+      likelyCause: "Uncompressed or unsplit bundle / unoptimized image shipped on initial load.",
+      fixSuggestion:
+        res.initiatorType === "img"
+          ? `Resize and re-encode ${res.name} as WebP/AVIF with responsive srcset.`
+          : `Enable Brotli/gzip compression, tree-shake unused exports, and lazy-load chunks for ${res.name}.`,
+      verifyCommand: verifyProfileCommand(snap.flowFile),
+    });
+  }
+}
+
+function appendSlowApiIssues(
+  ctx: RouteAnalysisContext,
+  snap: WebPerfSnapshot,
+  seenAssets: Set<string>,
+  issues: WebPerfIssue[],
+): void {
+  for (const api of snap.slowApiCalls) {
+    const key = `api:${api.name}`;
+    if (api.durationMs <= ctx.budgets.slowApiMs || seenAssets.has(key)) continue;
+    seenAssets.add(key);
+    issues.push({
+      id: ctx.nextId("api"),
+      category: "slow-api",
+      severity: api.durationMs > ctx.budgets.slowApiMs * 2 ? "error" : "warning",
+      route: ctx.route,
+      flowName: snap.flowName,
+      flowFile: snap.flowFile,
+      metric: "ApiLatency",
+      actual: api.durationMs,
+      budget: ctx.budgets.slowApiMs,
+      unit: "ms",
+      summary: `Slow API call on ${ctx.route}: ${api.durationMs} ms (budget ${ctx.budgets.slowApiMs} ms) — ${api.name}`,
+      evidence: { url: snap.url, resourceUrl: api.name },
+      likelyCause: "Slow backend query, N+1 DB calls, or missing cache headers on API response.",
+      fixSuggestion: `Profile the endpoint backing ${api.name}, add indexes/caching, or avoid over-fetching fields.`,
+      verifyCommand: verifyProfileCommand(snap.flowFile),
+    });
+  }
+}
+
+const ROUTE_VITAL_ANALYZERS = [
+  analyzeLcpIssue,
+  analyzeInpIssue,
+  analyzeClsIssue,
+  analyzeTtfbIssue,
+  analyzeLongTaskIssue,
+  analyzeDomSizeIssue,
+] as const;
+
+function collectRouteIssues(ctx: RouteAnalysisContext, issues: WebPerfIssue[]): void {
+  for (const analyze of ROUTE_VITAL_ANALYZERS) {
+    const issue = analyze(ctx);
+    if (issue) issues.push(issue);
+  }
+  const seenAssets = new Set<string>();
+  for (const snap of ctx.routeSnaps) {
+    appendOversizedAssetIssues(ctx, snap, seenAssets, issues);
+    appendSlowApiIssues(ctx, snap, seenAssets, issues);
+  }
+}
+
+function compareWebPerfIssues(a: WebPerfIssue, b: WebPerfIssue): number {
+  if (a.severity !== b.severity) return a.severity === "error" ? -1 : 1;
+  const ratioA = a.budget > 0 ? a.actual / a.budget : a.actual;
+  const ratioB = b.budget > 0 ? b.actual / b.budget : b.actual;
+  return ratioB - ratioA;
+}
+
+function collectDefinedNumbers(
+  list: WebPerfSnapshot[],
+  pick: (snap: WebPerfSnapshot) => number | undefined,
+): number[] {
+  const out: number[] = [];
+  for (const snap of list) {
+    const val = pick(snap);
+    if (typeof val === "number") out.push(val);
+  }
+  return out;
+}
+
+function summarizeRouteSnapshots(
+  route: string,
+  list: WebPerfSnapshot[],
+  issues: WebPerfIssue[],
+): WebPerfRouteSummary {
+  const flowSet = new Set<string>();
+  for (const snap of list) {
+    if (snap.flowName) flowSet.add(snap.flowName);
+  }
+  const lcps = collectDefinedNumbers(list, (s) => s.vitals.lcpMs);
+  const inps = collectDefinedNumbers(list, (s) => s.vitals.inpMs);
+  const ttfbs = collectDefinedNumbers(list, (s) => s.navigation?.ttfbMs);
+  return {
+    route,
+    samples: list.length,
+    flows: Array.from(flowSet),
+    p95LcpMs: percentile95(lcps),
+    p95InpMs: percentile95(inps),
+    maxCls: Math.max(0, ...list.map((s) => s.vitals.cls)),
+    p95TtfbMs: percentile95(ttfbs),
+    maxLongTaskTotalMs: Math.max(0, ...list.map((s) => s.longTaskTotalMs)),
+    maxDomNodes: Math.max(0, ...list.map((s) => s.domNodeCount)),
+    issueCount: issues.filter((i) => i.route === route).length,
+  };
+}
+
 export function analyzeWebPerfSnapshots(
   snapshots: WebPerfSnapshot[],
   customBudgets?: WebPerfBudgets,
@@ -361,288 +694,19 @@ export function analyzeWebPerfSnapshots(
     ...customBudgets,
   };
 
-  const issues: WebPerfIssue[] = [];
+  const collectedIssues: WebPerfIssue[] = [];
   let issueSeq = 0;
   const nextId = (prefix: string) => `${prefix}-${++issueSeq}`;
-
-  const byRoute = new Map<string, WebPerfSnapshot[]>();
-  for (const snap of snapshots) {
-    if (!snap.url || snap.url === "about:blank") continue;
-    const route = snap.pathname || "/";
-    const list = byRoute.get(route) ?? [];
-    list.push(snap);
-    byRoute.set(route, list);
-  }
+  const byRoute = groupSnapshotsByRoute(snapshots);
 
   for (const [route, routeSnaps] of byRoute) {
-    // Pick worst offending snapshot per metric on this route to keep reports crisp & deduplicated
-    const worstLcp = routeSnaps
-      .filter((s) => typeof s.vitals.lcpMs === "number")
-      .toSorted((a, b) => (b.vitals.lcpMs ?? 0) - (a.vitals.lcpMs ?? 0))[0];
-    if (worstLcp && (worstLcp.vitals.lcpMs ?? 0) > budgets.lcpMs) {
-      const actual = worstLcp.vitals.lcpMs!;
-      const el = worstLcp.vitals.lcpElement;
-      const resUrl = worstLcp.vitals.lcpUrl;
-      issues.push({
-        id: nextId("lcp"),
-        category: "lcp",
-        severity: actual > budgets.lcpMs * 1.6 ? "error" : "warning",
-        route,
-        flowName: worstLcp.flowName,
-        flowFile: worstLcp.flowFile,
-        metric: "LCP",
-        actual,
-        budget: budgets.lcpMs,
-        unit: "ms",
-        summary: `Slow LCP on ${route}: ${actual} ms (budget ${budgets.lcpMs} ms)${el ? ` on ${el}` : ""}`,
-        evidence: { url: worstLcp.url, element: el, resourceUrl: resUrl },
-        likelyCause: resUrl
-          ? `Hero media (${resUrl}) loaded late, lacked preload/fetchpriority="high", or was blocked by render-blocking JS/CSS.`
-          : "Render-blocking scripts/stylesheets or slow server TTFB delayed first main-content paint.",
-        fixSuggestion: resUrl
-          ? `Preload ${resUrl}, add fetchpriority="high" (and remove loading="lazy") on ${el || "the LCP image"}, and serve WebP/AVIF at display dimensions.`
-          : `Inline critical CSS, defer non-critical scripts, and reduce TTFB/hydration work blocking ${el || "the LCP element"}.`,
-        verifyCommand: worstLcp.flowFile
-          ? `npx spana test ${worstLcp.flowFile} --profile`
-          : "npx spana test --profile",
-      });
-    }
-
-    const worstInp = routeSnaps
-      .filter((s) => typeof s.vitals.inpMs === "number")
-      .toSorted((a, b) => (b.vitals.inpMs ?? 0) - (a.vitals.inpMs ?? 0))[0];
-    if (worstInp && (worstInp.vitals.inpMs ?? 0) > budgets.inpMs) {
-      const actual = worstInp.vitals.inpMs!;
-      const topScript = worstInp.blockingScripts[0];
-      issues.push({
-        id: nextId("inp"),
-        category: "inp",
-        severity: actual > budgets.inpMs * 2 ? "error" : "warning",
-        route,
-        flowName: worstInp.flowName,
-        flowFile: worstInp.flowFile,
-        metric: "INP",
-        actual,
-        budget: budgets.inpMs,
-        unit: "ms",
-        summary: `Slow interaction (INP) on ${route}: ${actual} ms (budget ${budgets.inpMs} ms)${worstInp.vitals.inpTarget ? ` on ${worstInp.vitals.inpTarget}` : ""}`,
-        evidence: {
-          url: worstInp.url,
-          element: worstInp.vitals.inpTarget,
-          scriptUrl: topScript?.sourceURL,
-          functionName: topScript?.sourceFunctionName,
-        },
-        likelyCause: topScript
-          ? `Main thread blocked for ${topScript.durationMs} ms in ${topScript.sourceFunctionName || topScript.invoker || "script"} (${topScript.sourceURL || "inline"}).`
-          : `Heavy synchronous JS or layout thrash inside the ${worstInp.vitals.inpEvent || "interaction"} handler.`,
-        fixSuggestion:
-          "Yield to the main thread (`scheduler.yield()` / `startTransition`), memoize expensive re-renders, and avoid forced synchronous layout reads after DOM writes.",
-        verifyCommand: worstInp.flowFile
-          ? `npx spana test ${worstInp.flowFile} --profile`
-          : "npx spana test --profile",
-      });
-    }
-
-    const worstCls = routeSnaps.toSorted((a, b) => b.vitals.cls - a.vitals.cls)[0];
-    if (worstCls && worstCls.vitals.cls > budgets.cls) {
-      const actual = worstCls.vitals.cls;
-      const el = worstCls.vitals.clsElements?.[0];
-      issues.push({
-        id: nextId("cls"),
-        category: "cls",
-        severity: actual > budgets.cls * 2.5 ? "error" : "warning",
-        route,
-        flowName: worstCls.flowName,
-        flowFile: worstCls.flowFile,
-        metric: "CLS",
-        actual,
-        budget: budgets.cls,
-        unit: "",
-        summary: `Layout shift (CLS) on ${route}: ${actual} (budget ${budgets.cls})${el ? ` shifting ${el}` : ""}`,
-        evidence: { url: worstCls.url, element: el },
-        likelyCause:
-          "Images, embeds, async banners, or web fonts changed size after initial paint without reserved space.",
-        fixSuggestion: `Set explicit width/height or CSS aspect-ratio on ${el || "shifting elements"}, reserve skeleton height for async content, and use font-display: optional/swap with size-adjust.`,
-        verifyCommand: worstCls.flowFile
-          ? `npx spana test ${worstCls.flowFile} --profile`
-          : "npx spana test --profile",
-      });
-    }
-
-    const worstTtfb = routeSnaps
-      .filter((s) => typeof s.navigation?.ttfbMs === "number")
-      .toSorted((a, b) => (b.navigation?.ttfbMs ?? 0) - (a.navigation?.ttfbMs ?? 0))[0];
-    if (worstTtfb && (worstTtfb.navigation?.ttfbMs ?? 0) > budgets.ttfbMs) {
-      const actual = worstTtfb.navigation!.ttfbMs;
-      issues.push({
-        id: nextId("ttfb"),
-        category: "ttfb",
-        severity: actual > budgets.ttfbMs * 2 ? "error" : "warning",
-        route,
-        flowName: worstTtfb.flowName,
-        flowFile: worstTtfb.flowFile,
-        metric: "TTFB",
-        actual,
-        budget: budgets.ttfbMs,
-        unit: "ms",
-        summary: `Slow server TTFB on ${route}: ${actual} ms (budget ${budgets.ttfbMs} ms)`,
-        evidence: { url: worstTtfb.url },
-        likelyCause:
-          "Slow SSR rendering, uncached database queries, or serial server waterfalls before sending the first HTML byte.",
-        fixSuggestion:
-          "Parallelize server data fetches, cache hot queries/SSR fragments, or stream HTML shell early.",
-        verifyCommand: worstTtfb.flowFile
-          ? `npx spana test ${worstTtfb.flowFile} --profile`
-          : "npx spana test --profile",
-      });
-    }
-
-    const worstLt = routeSnaps.toSorted((a, b) => b.longTaskTotalMs - a.longTaskTotalMs)[0];
-    if (worstLt && worstLt.longTaskTotalMs > budgets.longTaskTotalMs) {
-      const topScript = worstLt.blockingScripts[0];
-      issues.push({
-        id: nextId("longtask"),
-        category: topScript ? "blocking-script" : "long-task",
-        severity: worstLt.longTaskTotalMs > budgets.longTaskTotalMs * 2 ? "error" : "warning",
-        route,
-        flowName: worstLt.flowName,
-        flowFile: worstLt.flowFile,
-        metric: "LongTasks",
-        actual: worstLt.longTaskTotalMs,
-        budget: budgets.longTaskTotalMs,
-        unit: "ms",
-        summary: `Main-thread blocking on ${route}: ${worstLt.longTaskTotalMs} ms across ${worstLt.longTaskCount} long tasks (budget ${budgets.longTaskTotalMs} ms)`,
-        evidence: {
-          url: worstLt.url,
-          scriptUrl: topScript?.sourceURL,
-          functionName: topScript?.sourceFunctionName,
-        },
-        likelyCause: topScript
-          ? `Long Animation Frame attributed to ${topScript.sourceFunctionName || topScript.invoker || "script"} in ${topScript.sourceURL || "inline"} (${topScript.durationMs} ms).`
-          : "Large JS parse/hydration or synchronous computation blocking the main thread.",
-        fixSuggestion:
-          "Code-split non-critical routes/components, defer third-party scripts, and break up >50 ms synchronous work.",
-        verifyCommand: worstLt.flowFile
-          ? `npx spana test ${worstLt.flowFile} --profile`
-          : "npx spana test --profile",
-      });
-    }
-
-    const worstDom = routeSnaps.toSorted((a, b) => b.domNodeCount - a.domNodeCount)[0];
-    if (worstDom && worstDom.domNodeCount > budgets.domNodeCount) {
-      issues.push({
-        id: nextId("dom"),
-        category: "dom-size",
-        severity: worstDom.domNodeCount > budgets.domNodeCount * 2 ? "error" : "warning",
-        route,
-        flowName: worstDom.flowName,
-        flowFile: worstDom.flowFile,
-        metric: "DOMNodes",
-        actual: worstDom.domNodeCount,
-        budget: budgets.domNodeCount,
-        unit: "nodes",
-        summary: `Large DOM on ${route}: ${worstDom.domNodeCount} nodes (budget ${budgets.domNodeCount})`,
-        evidence: { url: worstDom.url },
-        likelyCause:
-          "Unvirtualized long lists/tables or deeply nested hidden panels mounted in the DOM.",
-        fixSuggestion:
-          "Virtualize long lists/tables, paginate large collections, and lazy-mount offscreen tabs/drawers.",
-        verifyCommand: worstDom.flowFile
-          ? `npx spana test ${worstDom.flowFile} --profile`
-          : "npx spana test --profile",
-      });
-    }
-
-    // Oversized assets (deduplicated per route by URL)
-    const seenAssets = new Set<string>();
-    for (const snap of routeSnaps) {
-      for (const res of snap.largestResources) {
-        if (res.transferSize > budgets.maxAssetBytes && !seenAssets.has(res.name)) {
-          seenAssets.add(res.name);
-          issues.push({
-            id: nextId("asset"),
-            category: "large-asset",
-            severity: res.transferSize > budgets.maxAssetBytes * 2 ? "error" : "warning",
-            route,
-            flowName: snap.flowName,
-            flowFile: snap.flowFile,
-            metric: "AssetSize",
-            actual: res.transferSize,
-            budget: budgets.maxAssetBytes,
-            unit: "bytes",
-            summary: `Oversized ${res.initiatorType} asset on ${route}: ${fmtKb(res.transferSize)} (budget ${fmtKb(budgets.maxAssetBytes)}) — ${res.name}`,
-            evidence: { url: snap.url, resourceUrl: res.name, transferSizeBytes: res.transferSize },
-            likelyCause:
-              "Uncompressed or unsplit bundle / unoptimized image shipped on initial load.",
-            fixSuggestion:
-              res.initiatorType === "img"
-                ? `Resize and re-encode ${res.name} as WebP/AVIF with responsive srcset.`
-                : `Enable Brotli/gzip compression, tree-shake unused exports, and lazy-load chunks for ${res.name}.`,
-            verifyCommand: snap.flowFile
-              ? `npx spana test ${snap.flowFile} --profile`
-              : "npx spana test --profile",
-          });
-        }
-      }
-      for (const api of snap.slowApiCalls) {
-        if (api.durationMs > budgets.slowApiMs && !seenAssets.has(`api:${api.name}`)) {
-          seenAssets.add(`api:${api.name}`);
-          issues.push({
-            id: nextId("api"),
-            category: "slow-api",
-            severity: api.durationMs > budgets.slowApiMs * 2 ? "error" : "warning",
-            route,
-            flowName: snap.flowName,
-            flowFile: snap.flowFile,
-            metric: "ApiLatency",
-            actual: api.durationMs,
-            budget: budgets.slowApiMs,
-            unit: "ms",
-            summary: `Slow API call on ${route}: ${api.durationMs} ms (budget ${budgets.slowApiMs} ms) — ${api.name}`,
-            evidence: { url: snap.url, resourceUrl: api.name },
-            likelyCause:
-              "Slow backend query, N+1 DB calls, or missing cache headers on API response.",
-            fixSuggestion: `Profile the endpoint backing ${api.name}, add indexes/caching, or avoid over-fetching fields.`,
-            verifyCommand: snap.flowFile
-              ? `npx spana test ${snap.flowFile} --profile`
-              : "npx spana test --profile",
-          });
-        }
-      }
-    }
+    collectRouteIssues({ route, routeSnaps, budgets, nextId }, collectedIssues);
   }
 
-  // Sort errors first, then largest budget overrun ratio
-  issues.sort((a, b) => {
-    if (a.severity !== b.severity) return a.severity === "error" ? -1 : 1;
-    const ratioA = a.budget > 0 ? a.actual / a.budget : a.actual;
-    const ratioB = b.budget > 0 ? b.actual / b.budget : b.actual;
-    return ratioB - ratioA;
-  });
-
-  const routes: WebPerfRouteSummary[] = Array.from(byRoute.entries()).map(([route, list]) => {
-    const flows = Array.from(
-      new Set(list.map((s) => s.flowName).filter((x): x is string => Boolean(x))),
-    );
-    const lcps = list.map((s) => s.vitals.lcpMs).filter((n): n is number => typeof n === "number");
-    const inps = list.map((s) => s.vitals.inpMs).filter((n): n is number => typeof n === "number");
-    const ttfbs = list
-      .map((s) => s.navigation?.ttfbMs)
-      .filter((n): n is number => typeof n === "number");
-    return {
-      route,
-      samples: list.length,
-      flows,
-      p95LcpMs: percentile95(lcps),
-      p95InpMs: percentile95(inps),
-      maxCls: Math.max(0, ...list.map((s) => s.vitals.cls)),
-      p95TtfbMs: percentile95(ttfbs),
-      maxLongTaskTotalMs: Math.max(0, ...list.map((s) => s.longTaskTotalMs)),
-      maxDomNodes: Math.max(0, ...list.map((s) => s.domNodeCount)),
-      issueCount: issues.filter((i) => i.route === route).length,
-    };
-  });
-
+  const issues = collectedIssues.toSorted(compareWebPerfIssues);
+  const routes: WebPerfRouteSummary[] = Array.from(byRoute.entries()).map(([route, list]) =>
+    summarizeRouteSnapshots(route, list, issues),
+  );
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.filter((i) => i.severity === "warning").length;
 
@@ -662,35 +726,46 @@ export function analyzeWebPerfSnapshots(
   };
 }
 
+function formatMsColumn(value: number | undefined, width: number): string {
+  return (value !== undefined ? `${value}ms` : "-").padEnd(width);
+}
+
+function formatRouteTableRow(r: WebPerfRouteSummary): string {
+  const routeCol = r.route.length > 22 ? `…${r.route.slice(-21)}` : r.route.padEnd(22);
+  const lcp = formatMsColumn(r.p95LcpMs, 9);
+  const inp = formatMsColumn(r.p95InpMs, 9);
+  const cls = String(r.maxCls).padEnd(6);
+  const ttfb = formatMsColumn(r.p95TtfbMs, 10);
+  const lt = `${r.maxLongTaskTotalMs}ms`.padEnd(10);
+  const dom = String(r.maxDomNodes).padEnd(6);
+  return `  ${routeCol} ${lcp} ${inp} ${cls} ${ttfb} ${lt} ${dom} ${r.issueCount}`;
+}
+
+function formatTopIssuesLines(issues: WebPerfIssue[]): string[] {
+  const lines = ["", "  Top issues:"];
+  for (const issue of issues.slice(0, 8)) {
+    const badge = issue.severity === "error" ? "[ERR]" : "[WARN]";
+    lines.push(`    ${badge} ${issue.summary}`);
+    lines.push(`          Fix: ${issue.fixSuggestion}`);
+  }
+  return lines;
+}
+
 export function formatWebPerfConsoleSummary(report: WebPerfReport, reportPath?: string): string {
-  const lines: string[] = [];
-  lines.push("");
-  lines.push(
+  const lines: string[] = [
+    "",
     `Web App Performance Profile (${report.totals.snapshots} snapshots across ${report.totals.routes} routes — ${report.totals.errors} errors, ${report.totals.warnings} warnings)`,
-  );
+  ];
   if (report.routes.length > 0) {
     lines.push(
       "  Route                  LCP(p95)  INP(p95)  CLS    TTFB(p95)  LongTasks  DOM    Issues",
     );
     for (const r of report.routes.slice(0, 15)) {
-      const routeCol = r.route.length > 22 ? `…${r.route.slice(-21)}` : r.route.padEnd(22);
-      const lcp = r.p95LcpMs !== undefined ? `${r.p95LcpMs}ms`.padEnd(9) : "-".padEnd(9);
-      const inp = r.p95InpMs !== undefined ? `${r.p95InpMs}ms`.padEnd(9) : "-".padEnd(9);
-      const cls = String(r.maxCls).padEnd(6);
-      const ttfb = r.p95TtfbMs !== undefined ? `${r.p95TtfbMs}ms`.padEnd(10) : "-".padEnd(10);
-      const lt = `${r.maxLongTaskTotalMs}ms`.padEnd(10);
-      const dom = String(r.maxDomNodes).padEnd(6);
-      lines.push(`  ${routeCol} ${lcp} ${inp} ${cls} ${ttfb} ${lt} ${dom} ${r.issueCount}`);
+      lines.push(formatRouteTableRow(r));
     }
   }
   if (report.issues.length > 0) {
-    lines.push("");
-    lines.push("  Top issues:");
-    for (const issue of report.issues.slice(0, 8)) {
-      const badge = issue.severity === "error" ? "[ERR]" : "[WARN]";
-      lines.push(`    ${badge} ${issue.summary}`);
-      lines.push(`          Fix: ${issue.fixSuggestion}`);
-    }
+    lines.push(...formatTopIssuesLines(report.issues));
   }
   if (reportPath) {
     lines.push("");
@@ -700,41 +775,42 @@ export function formatWebPerfConsoleSummary(report: WebPerfReport, reportPath?: 
   return lines.join("\n");
 }
 
+function formatFixBriefIssueLines(issue: WebPerfIssue, index: number): string[] {
+  const lines = [`### ${index + 1}. [${issue.severity.toUpperCase()}] ${issue.summary}`];
+  if (issue.flowName || issue.flowFile) {
+    lines.push(
+      `- **Flow:** ${issue.flowName ?? ""}${issue.flowFile ? ` (${issue.flowFile})` : ""}`,
+    );
+  }
+  if (issue.evidence.element) lines.push(`- **Element:** \`${issue.evidence.element}\``);
+  if (issue.evidence.resourceUrl) lines.push(`- **Resource:** \`${issue.evidence.resourceUrl}\``);
+  if (issue.evidence.scriptUrl) {
+    const fnSuffix = issue.evidence.functionName ? ` (\`${issue.evidence.functionName}\`)` : "";
+    lines.push(`- **Script:** \`${issue.evidence.scriptUrl}\`${fnSuffix}`);
+  }
+  lines.push(`- **Likely cause:** ${issue.likelyCause}`);
+  lines.push(`- **Recommended fix:** ${issue.fixSuggestion}`);
+  if (issue.verifyCommand) {
+    lines.push(`- **Verify:** \`${issue.verifyCommand}\``);
+  }
+  lines.push("");
+  return lines;
+}
+
 export function formatWebPerfFixBrief(report: WebPerfReport): string {
-  const lines: string[] = [];
-  lines.push("# Spana Web App Performance Fix Brief");
-  lines.push("");
-  lines.push(
+  const lines: string[] = [
+    "# Spana Web App Performance Fix Brief",
+    "",
     `Generated: ${report.generatedAt} | Snapshots: ${report.totals.snapshots} | Routes: ${report.totals.routes} | Errors: ${report.totals.errors} | Warnings: ${report.totals.warnings}`,
-  );
-  lines.push("");
+    "",
+  ];
   if (report.issues.length === 0) {
     lines.push("All profiled routes passed every performance budget. No fixes needed.");
     return lines.join("\n");
   }
-  lines.push("## Prioritized Fixes");
-  lines.push("");
-  for (let i = 0; i < report.issues.length; i++) {
-    const issue = report.issues[i]!;
-    lines.push(`### ${i + 1}. [${issue.severity.toUpperCase()}] ${issue.summary}`);
-    if (issue.flowName || issue.flowFile) {
-      lines.push(
-        `- **Flow:** ${issue.flowName ?? ""}${issue.flowFile ? ` (${issue.flowFile})` : ""}`,
-      );
-    }
-    if (issue.evidence.element) lines.push(`- **Element:** \`${issue.evidence.element}\``);
-    if (issue.evidence.resourceUrl) lines.push(`- **Resource:** \`${issue.evidence.resourceUrl}\``);
-    if (issue.evidence.scriptUrl) {
-      lines.push(
-        `- **Script:** \`${issue.evidence.scriptUrl}\`${issue.evidence.functionName ? ` (\`${issue.evidence.functionName}\`)` : ""}`,
-      );
-    }
-    lines.push(`- **Likely cause:** ${issue.likelyCause}`);
-    lines.push(`- **Recommended fix:** ${issue.fixSuggestion}`);
-    if (issue.verifyCommand) {
-      lines.push(`- **Verify:** \`${issue.verifyCommand}\``);
-    }
-    lines.push("");
+  lines.push("## Prioritized Fixes", "");
+  for (const [index, issue] of report.issues.entries()) {
+    lines.push(...formatFixBriefIssueLines(issue, index));
   }
   return lines.join("\n");
 }

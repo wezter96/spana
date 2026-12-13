@@ -3,12 +3,25 @@ import type { DomChannel } from "../channels/dom-channel.js";
 import type { Element } from "../schemas/element.js";
 import type { ProvConfig } from "../schemas/config.js";
 
+type AdapterOptionValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | readonly AdapterOptionValue[]
+  | AdapterOptions;
+
+export interface AdapterOptions {
+  [key: string]: AdapterOptionValue;
+}
+
 /**
  * Context passed to a `DriverAdapter.create()` factory when instantiating a target driver.
  * Custom browser engines and target platforms receive the user's config, resolved app target,
  * and optional pre-connected DOM transport channel.
  */
-export interface DriverAdapterContext<TOptions = Record<string, unknown>> {
+export interface DriverAdapterContext<TOptions = AdapterOptions> {
   platform: string;
   engine?: string;
   appId: string;
@@ -28,7 +41,7 @@ export interface DriverAdapterHandle {
   driver: RawDriverService;
   parseHierarchy?: (raw: string) => Element;
   cleanup: () => Promise<void>;
-  metadata?: Record<string, unknown>;
+  metadata?: AdapterOptions;
 }
 
 /**
@@ -37,7 +50,7 @@ export interface DriverAdapterHandle {
  * or a new target platform (e.g. macOS, Windows, tvOS, Roku, embedded device) without
  * modifying Spana core.
  */
-export interface DriverAdapter<TOptions = Record<string, unknown>> {
+export interface DriverAdapter<TOptions = AdapterOptions> {
   /** Unique adapter identifier (e.g. `"bidi"`, `"servo"`, `"macos-ax"`, `"roku"`). */
   readonly name: string;
   /** Target platforms this adapter handles (e.g. `["web"]`, `["macos"]`, `["android", "ios"]`). */
@@ -55,14 +68,14 @@ export interface DriverAdapter<TOptions = Record<string, unknown>> {
  * Swap or add low-level DOM transports (CDP, WebKit Remote Inspector, WebDriver BiDi,
  * Spana Bridge WebSocket, custom IPC) independently of the outer `RawDriverService`.
  */
-export interface DomTransportContext<TOptions = Record<string, unknown>> {
+export interface DomTransportContext<TOptions = AdapterOptions> {
   endpointUrl?: string;
   platform: string;
   config: ProvConfig;
   options?: TOptions;
 }
 
-export interface DomTransportAdapter<TOptions = Record<string, unknown>> {
+export interface DomTransportAdapter<TOptions = AdapterOptions> {
   /** Unique transport identifier (e.g. `"cdp"`, `"webkit-inspector"`, `"bidi"`, `"spana-bridge"`). */
   readonly name: string;
   /** Transport kind tag exposed on `DomChannel.kind`. */
@@ -73,18 +86,21 @@ export interface DomTransportAdapter<TOptions = Record<string, unknown>> {
   create(ctx: DomTransportContext<TOptions>): Promise<DomChannel>;
 }
 
-const driverAdapters = new Map<string, DriverAdapter<any>>();
-const domTransports = new Map<string, DomTransportAdapter<any>>();
+export type RegisteredDriverAdapter = DriverAdapter<never>;
+export type RegisteredDomTransportAdapter = DomTransportAdapter<never>;
+
+const driverAdapters = new Map<string, RegisteredDriverAdapter>();
+const domTransports = new Map<string, RegisteredDomTransportAdapter>();
 
 /** Type-safe identity helper for authoring a custom `DriverAdapter`. */
-export function defineDriverAdapter<TOptions = Record<string, unknown>>(
+export function defineDriverAdapter<TOptions = AdapterOptions>(
   adapter: DriverAdapter<TOptions>,
 ): DriverAdapter<TOptions> {
   return adapter;
 }
 
 /** Type-safe identity helper for authoring a custom `DomTransportAdapter`. */
-export function defineDomTransport<TOptions = Record<string, unknown>>(
+export function defineDomTransport<TOptions = AdapterOptions>(
   adapter: DomTransportAdapter<TOptions>,
 ): DomTransportAdapter<TOptions> {
   return adapter;
@@ -94,7 +110,7 @@ export function defineDomTransport<TOptions = Record<string, unknown>>(
  * Register a pluggable `DriverAdapter` (overwrites any existing adapter with the same `name`).
  * Custom adapters registered for a `(platform, engine)` pair take precedence over built-in defaults.
  */
-export function registerDriverAdapter<TOptions = Record<string, unknown>>(
+export function registerDriverAdapter<TOptions = AdapterOptions>(
   adapter: DriverAdapter<TOptions>,
 ): () => void {
   driverAdapters.set(adapter.name, adapter);
@@ -111,7 +127,7 @@ export function unregisterDriverAdapter(name: string): boolean {
 }
 
 /** List all currently registered `DriverAdapter`s. */
-export function listDriverAdapters(): DriverAdapter[] {
+export function listDriverAdapters(): RegisteredDriverAdapter[] {
   return Array.from(driverAdapters.values());
 }
 
@@ -119,10 +135,13 @@ export function listDriverAdapters(): DriverAdapter[] {
  * Resolve a registered `DriverAdapter` by exact name, `(platform, engine)` match,
  * or platform-level match (last-registered wins so user overrides cleanly replace defaults).
  */
-export function resolveDriverAdapter(platform: string, engine?: string): DriverAdapter | undefined {
-  if (engine && driverAdapters.has(engine)) {
-    const byName = driverAdapters.get(engine)!;
-    if (byName.platforms.includes(platform) || byName.platforms.includes("*")) {
+export function resolveDriverAdapter(
+  platform: string,
+  engine?: string,
+): RegisteredDriverAdapter | undefined {
+  if (engine) {
+    const byName = driverAdapters.get(engine);
+    if (byName && (byName.platforms.includes(platform) || byName.platforms.includes("*"))) {
       return byName;
     }
   }
@@ -145,7 +164,7 @@ export function resolveDriverAdapter(platform: string, engine?: string): DriverA
 }
 
 /** Register a pluggable `DomTransportAdapter`. Returns an unregister function. */
-export function registerDomTransport<TOptions = Record<string, unknown>>(
+export function registerDomTransport<TOptions = AdapterOptions>(
   adapter: DomTransportAdapter<TOptions>,
 ): () => void {
   domTransports.set(adapter.name, adapter);
@@ -162,12 +181,12 @@ export function unregisterDomTransport(name: string): boolean {
 }
 
 /** List all currently registered `DomTransportAdapter`s. */
-export function listDomTransports(): DomTransportAdapter[] {
+export function listDomTransports(): RegisteredDomTransportAdapter[] {
   return Array.from(domTransports.values());
 }
 
 /** Resolve a registered `DomTransportAdapter` by name or transport `kind`. */
-export function resolveDomTransport(nameOrKind: string): DomTransportAdapter | undefined {
+export function resolveDomTransport(nameOrKind: string): RegisteredDomTransportAdapter | undefined {
   const direct = domTransports.get(nameOrKind);
   if (direct) return direct;
   return Array.from(domTransports.values())

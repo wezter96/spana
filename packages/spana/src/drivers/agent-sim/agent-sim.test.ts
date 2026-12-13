@@ -102,8 +102,9 @@ describe("createAgentSimDriver", () => {
       if (args[0] === "clipboard" && args.length === 1) return "copied-text\n";
       if (args[0] === "screenshot") {
         const outIdx = args.indexOf("--out");
-        if (outIdx !== -1 && args[outIdx + 1]) {
-          writeFileSync(args[outIdx + 1]!, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        const outPath = outIdx !== -1 ? args[outIdx + 1] : undefined;
+        if (outPath) {
+          writeFileSync(outPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
         }
       }
       return "";
@@ -127,7 +128,8 @@ describe("createAgentSimDriver", () => {
     await runEffectPromise(driver.tapAtCoordinate(100.4, 200.6));
     await runEffectPromise(driver.longPressAtCoordinate(50, 60, 750));
     await runEffectPromise(driver.swipe(200, 650, 200, 200, 300));
-    await runEffectPromise(driver.pinch!(200, 400, 0.5, 400));
+    if (!driver.pinch) throw new Error("expected driver.pinch");
+    await runEffectPromise(driver.pinch(200, 400, 0.5, 400));
     await runEffectPromise(driver.inputText("hello"));
     await runEffectPromise(driver.pressKey("enter"));
     await runEffectPromise(driver.pressKey("home"));
@@ -139,11 +141,20 @@ describe("createAgentSimDriver", () => {
       }),
     );
     await runEffectPromise(driver.openLink("myapp://login"));
-    await runEffectPromise(driver.setOrientation!("landscape"));
-    await runEffectPromise(driver.setGeolocation!({ latitude: 59.33, longitude: 18.06 }));
-    await runEffectPromise(driver.setPermission!("com.example.app", "photos", "grant"));
-    await runEffectPromise(driver.setClipboard!("hello-clip"));
-    const clip = await runEffectPromise(driver.getClipboard!());
+    if (
+      !driver.setOrientation ||
+      !driver.setGeolocation ||
+      !driver.setPermission ||
+      !driver.setClipboard ||
+      !driver.getClipboard
+    ) {
+      throw new Error("expected optional driver device controls");
+    }
+    await runEffectPromise(driver.setOrientation("landscape"));
+    await runEffectPromise(driver.setGeolocation({ latitude: 59.33, longitude: 18.06 }));
+    await runEffectPromise(driver.setPermission("com.example.app", "photos", "grant"));
+    await runEffectPromise(driver.setClipboard("hello-clip"));
+    const clip = await runEffectPromise(driver.getClipboard());
     expect(clip).toBe("copied-text");
 
     const shot = await runEffectPromise(driver.takeScreenshot);

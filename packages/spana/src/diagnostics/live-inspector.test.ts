@@ -206,12 +206,12 @@ describe("Argent-inspired live diagnostics & profiling", () => {
 
     await server.callTool("spana_session_start", { platform: "web" });
     const netRes = await server.callTool("spana_network_logs", { failedOnly: true });
-    expect(JSON.parse(netRes.content[0]!.text!).count).toBe(1);
+    expect(JSON.parse(netRes.content[0]?.text ?? "{}").count).toBe(1);
 
     const treeRes = await server.callTool("spana_component_tree", {});
-    expect(JSON.parse(treeRes.content[0]!.text!).detectedFrameworks).toEqual(["react"]);
+    expect(JSON.parse(treeRes.content[0]?.text ?? "{}").detectedFrameworks).toEqual(["react"]);
 
     const perfRes = await server.callTool("spana_performance_profile", {});
-    expect(JSON.parse(perfRes.content[0]!.text!).vitals.fcpMs).toBe(120);
+    expect(JSON.parse(perfRes.content[0]?.text ?? "{}").vitals.fcpMs).toBe(120);
   });
 });

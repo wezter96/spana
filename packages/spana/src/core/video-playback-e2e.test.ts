@@ -98,9 +98,10 @@ describeWithChrome("E2E: Video Playback, Cross-Origin Iframe (OOPIF) & engine: a
       expect(res.status).toBe("passed");
       const pbAtt = res.attachments?.find((a) => a.name === "playback");
       expect(pbAtt).toBeDefined();
-      expect(existsSync(pbAtt!.path)).toBe(true);
+      if (!pbAtt) throw new Error("expected playback attachment");
+      expect(existsSync(pbAtt.path)).toBe(true);
 
-      const rawTrace: unknown = JSON.parse(readFileSync(pbAtt!.path, "utf8"));
+      const rawTrace: unknown = JSON.parse(readFileSync(pbAtt.path, "utf8"));
       expect(isRecord(rawTrace)).toBe(true);
       if (!isRecord(rawTrace)) throw new Error("Expected playback trace object");
       expect(rawTrace["version"]).toBe(1);
@@ -200,7 +201,8 @@ describeWithChrome("E2E: Video Playback, Cross-Origin Iframe (OOPIF) & engine: a
       expect(failRes.status).toBe("failed");
       const failPb = failRes.attachments?.find((a) => a.name === "playback");
       expect(failPb).toBeDefined();
-      expect(existsSync(failPb!.path)).toBe(true);
+      if (!failPb) throw new Error("expected failure playback attachment");
+      expect(existsSync(failPb.path)).toBe(true);
     } finally {
       await driver.domChannel?.disconnect();
       await browser.close();

@@ -57,11 +57,13 @@ function computeBlockLuminanceDiffRatio(
         for (let x = startX; x < endX; x++) {
           const idx = (y * width + x) * 4;
           sumExp +=
-            0.299 * expectedData[idx]! +
-            0.587 * expectedData[idx + 1]! +
-            0.114 * expectedData[idx + 2]!;
+            0.299 * (expectedData[idx] ?? 0) +
+            0.587 * (expectedData[idx + 1] ?? 0) +
+            0.114 * (expectedData[idx + 2] ?? 0);
           sumAct +=
-            0.299 * actualData[idx]! + 0.587 * actualData[idx + 1]! + 0.114 * actualData[idx + 2]!;
+            0.299 * (actualData[idx] ?? 0) +
+            0.587 * (actualData[idx + 1] ?? 0) +
+            0.114 * (actualData[idx + 2] ?? 0);
           count++;
         }
       }
@@ -184,18 +186,21 @@ export function parseMaskColor(color?: string): [number, number, number, number]
   if (!color || typeof color !== "string") return [128, 128, 128, 255];
   const trimmed = color.trim();
   const hex3 = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
-  if (hex3) {
-    const h = hex3[1]!;
+  const h = hex3?.[1];
+  if (h !== undefined && h.length === 3) {
+    const c0 = h.charAt(0);
+    const c1 = h.charAt(1);
+    const c2 = h.charAt(2);
     return [
-      Number.parseInt(h[0]! + h[0]!, 16),
-      Number.parseInt(h[1]! + h[1]!, 16),
-      Number.parseInt(h[2]! + h[2]!, 16),
+      Number.parseInt(c0 + c0, 16),
+      Number.parseInt(c1 + c1, 16),
+      Number.parseInt(c2 + c2, 16),
       255,
     ];
   }
   const hex6 = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(trimmed);
-  if (hex6) {
-    const rgb = hex6[1]!;
+  const rgb = hex6?.[1];
+  if (hex6 && rgb !== undefined) {
     const alpha = hex6[2] ? Number.parseInt(hex6[2], 16) : 255;
     return [
       Number.parseInt(rgb.slice(0, 2), 16),
@@ -207,14 +212,19 @@ export function parseMaskColor(color?: string): [number, number, number, number]
   const rgbMatch =
     /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
   if (rgbMatch) {
-    const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
-    const a = rgbMatch[4] !== undefined ? clamp(Number.parseFloat(rgbMatch[4]) * 255) : 255;
-    return [
-      clamp(Number.parseInt(rgbMatch[1]!, 10)),
-      clamp(Number.parseInt(rgbMatch[2]!, 10)),
-      clamp(Number.parseInt(rgbMatch[3]!, 10)),
-      a,
-    ];
+    const rStr = rgbMatch[1];
+    const gStr = rgbMatch[2];
+    const bStr = rgbMatch[3];
+    if (rStr !== undefined && gStr !== undefined && bStr !== undefined) {
+      const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+      const a = rgbMatch[4] !== undefined ? clamp(Number.parseFloat(rgbMatch[4]) * 255) : 255;
+      return [
+        clamp(Number.parseInt(rStr, 10)),
+        clamp(Number.parseInt(gStr, 10)),
+        clamp(Number.parseInt(bStr, 10)),
+        a,
+      ];
+    }
   }
   return [128, 128, 128, 255];
 }

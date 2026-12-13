@@ -39,9 +39,10 @@ beforeAll(async () => {
         if (!line) continue;
         receivedLines.push(line);
         for (let i = lineWaiters.length - 1; i >= 0; i--) {
-          if (lineWaiters[i]!.predicate(line)) {
-            const waiter = lineWaiters.splice(i, 1)[0]!;
-            waiter.resolve();
+          const candidate = lineWaiters[i];
+          if (candidate?.predicate(line)) {
+            lineWaiters.splice(i, 1);
+            candidate.resolve();
           }
         }
       }

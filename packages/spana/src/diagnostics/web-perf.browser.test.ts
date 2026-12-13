@@ -102,8 +102,8 @@ describe("spana test --profile end-to-end in real Chromium", () => {
     const report = rawReport;
     expect(report.totals.snapshots).toBe(1);
     expect(report.routes).toHaveLength(1);
-    expect(report.routes[0]!.route).toBe("/");
-    expect(report.snapshots[0]!.domNodeCount).toBeGreaterThan(5);
+    expect(report.routes[0]?.route).toBe("/");
+    expect(report.snapshots[0]?.domNodeCount).toBeGreaterThan(5);
     expect(report.issues.some((i) => i.category === "dom-size")).toBe(true);
     expect(report.issues.some((i) => i.category === "slow-api")).toBe(true);
 

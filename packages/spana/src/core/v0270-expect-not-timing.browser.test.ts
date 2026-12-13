@@ -47,7 +47,8 @@ describe("0.27.0: expect.not inside a timed flow", () => {
       platform: "web",
       coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
     };
-    const res = await executeFlow(f, driver!, config);
+    if (!driver) throw new Error("expected driver");
+    const res = await executeFlow(f, driver, config);
     bunExpect(res.error?.message).toBeUndefined();
     bunExpect(res.status).toBe("passed");
     bunExpect(res.timings?.calls["expect.not.toHaveURL"]?.count).toBe(1);

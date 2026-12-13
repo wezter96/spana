@@ -56,7 +56,7 @@ describe("web-perf collector, analyzer & fix brief", () => {
     expect(report.totals.errors).toBe(0);
     expect(report.totals.warnings).toBe(0);
     expect(report.routes).toHaveLength(1);
-    expect(report.routes[0]!.route).toBe("/dashboard");
+    expect(report.routes[0]?.route).toBe("/dashboard");
     expect(formatWebPerfFixBrief(report)).toContain("passed every performance budget");
   });
 
