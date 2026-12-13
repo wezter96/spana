@@ -1,5 +1,5 @@
 import type { Element } from "../schemas/element.js";
-import type { ExtendedSelector } from "../schemas/selector.js";
+import type { ExtendedSelector, Selector } from "../schemas/selector.js";
 import { flattenElements, matchesSelector } from "./element-matcher.js";
 import { isRelativeSelector } from "../schemas/selector.js";
 
@@ -12,6 +12,73 @@ export interface DiagnosticResult {
   totalElements: number;
 }
 
+const REASON_MESSAGES: Record<DiagnosticResult["reason"], string | undefined> = {
+  "not-found": undefined,
+  "not-visible": "Element exists but is not visible.",
+  "off-screen": "Element exists but is off-screen or has zero size. Try scrolling to it.",
+  "not-interactive": "Element exists but is disabled (not interactive).",
+};
+
+function isOffScreenOrEmpty(el: Element): boolean {
+  return (
+    el.bounds.width <= 0 ||
+    el.bounds.height <= 0 ||
+    el.bounds.x + el.bounds.width / 2 < 0 ||
+    el.bounds.y + el.bounds.height / 2 < 0
+  );
+}
+
+function diagnoseMatchedElementIssue(
+  allElements: Element[],
+  simpleSelector: Selector,
+  totalElements: number,
+): DiagnosticResult | null {
+  const matching = allElements.filter((el) => matchesSelector(el, simpleSelector));
+  const hiddenCount = matching.filter((el) => el.visible === false).length;
+  if (hiddenCount > 0) {
+    return {
+      reason: "not-visible",
+      suggestions: [`Element matches selector but has visible=false (${hiddenCount} match(es))`],
+      totalElements,
+    };
+  }
+
+  const visibleMatches = matching.filter((el) => el.visible !== false);
+  const offScreenCount = visibleMatches.filter(isOffScreenOrEmpty).length;
+  if (offScreenCount > 0) {
+    return {
+      reason: "off-screen",
+      suggestions: [
+        `Element matches selector but is off-screen or has zero size (${offScreenCount} match(es))`,
+      ],
+      totalElements,
+    };
+  }
+
+  if (visibleMatches.some((el) => el.enabled === false)) {
+    return {
+      reason: "not-interactive",
+      suggestions: ["Element matches selector but is disabled (enabled=false)"],
+      totalElements,
+    };
+  }
+
+  return null;
+}
+
+function collectSimilarSuggestions(allElements: Element[], simpleSelector: Selector): string[] {
+  if (typeof simpleSelector === "string") {
+    return findSimilarByText(allElements, simpleSelector);
+  }
+  if ("testID" in simpleSelector && simpleSelector.testID) {
+    return findSimilarByTestID(allElements, simpleSelector.testID);
+  }
+  if ("text" in simpleSelector && typeof simpleSelector.text === "string" && simpleSelector.text) {
+    return findSimilarByText(allElements, simpleSelector.text);
+  }
+  return [];
+}
+
 /** Analyze why an element wasn't found and suggest alternatives */
 export function diagnoseElementNotFound(
   root: Element,
@@ -19,75 +86,18 @@ export function diagnoseElementNotFound(
 ): DiagnosticResult {
   const allElements = flattenElements(root);
   const totalElements = allElements.length;
-  const suggestions: string[] = [];
-
-  // Extract the simple selector for matching
   const simpleSelector = isRelativeSelector(selector) ? selector.selector : selector;
 
-  // 1. Check if element matches but is not visible
-  const matchingButHidden = allElements.filter(
-    (el) => matchesSelector(el, simpleSelector) && el.visible === false,
-  );
-  if (matchingButHidden.length > 0) {
-    return {
-      reason: "not-visible",
-      suggestions: [
-        `Element matches selector but has visible=false (${matchingButHidden.length} match(es))`,
-      ],
-      totalElements,
-    };
+  const matchedIssue = diagnoseMatchedElementIssue(allElements, simpleSelector, totalElements);
+  if (matchedIssue) {
+    return matchedIssue;
   }
 
-  // 2. Check if element matches but is off-screen
-  const matchingButOffScreen = allElements.filter(
-    (el) =>
-      matchesSelector(el, simpleSelector) &&
-      el.visible !== false &&
-      (el.bounds.width <= 0 ||
-        el.bounds.height <= 0 ||
-        el.bounds.x + el.bounds.width / 2 < 0 ||
-        el.bounds.y + el.bounds.height / 2 < 0),
-  );
-  if (matchingButOffScreen.length > 0) {
-    return {
-      reason: "off-screen",
-      suggestions: [
-        `Element matches selector but is off-screen or has zero size (${matchingButOffScreen.length} match(es))`,
-      ],
-      totalElements,
-    };
-  }
-
-  // 3. Check if element matches but is not interactive (enabled=false)
-  const matchingButDisabled = allElements.filter(
-    (el) => matchesSelector(el, simpleSelector) && el.visible !== false && el.enabled === false,
-  );
-  if (matchingButDisabled.length > 0) {
-    return {
-      reason: "not-interactive",
-      suggestions: [`Element matches selector but is disabled (enabled=false)`],
-      totalElements,
-    };
-  }
-
-  // 4. Suggest similar selectors (fuzzy matching for testID and text)
-  if (typeof simpleSelector === "string") {
-    // Text selector — find elements with similar text
-    const similar = findSimilarByText(allElements, simpleSelector);
-    suggestions.push(...similar);
-  } else if ("testID" in simpleSelector && simpleSelector.testID) {
-    const similar = findSimilarByTestID(allElements, simpleSelector.testID);
-    suggestions.push(...similar);
-  } else if (
-    "text" in simpleSelector &&
-    typeof simpleSelector.text === "string" &&
-    simpleSelector.text
-  ) {
-    const similar = findSimilarByText(allElements, simpleSelector.text);
-    suggestions.push(...similar);
-  }
-
-  return { reason: "not-found", suggestions, totalElements };
+  return {
+    reason: "not-found",
+    suggestions: collectSimilarSuggestions(allElements, simpleSelector),
+    totalElements,
+  };
 }
 
 function findSimilarByTestID(elements: Element[], targetId: string): string[] {
@@ -117,13 +127,9 @@ function findSimilarByText(elements: Element[], targetText: string): string[] {
 /** Format diagnostic result into a human-readable suggestion string */
 export function formatDiagnostic(diag: DiagnosticResult): string {
   const parts: string[] = [];
-
-  if (diag.reason === "not-visible") {
-    parts.push("Element exists but is not visible.");
-  } else if (diag.reason === "off-screen") {
-    parts.push("Element exists but is off-screen or has zero size. Try scrolling to it.");
-  } else if (diag.reason === "not-interactive") {
-    parts.push("Element exists but is disabled (not interactive).");
+  const reasonMessage = REASON_MESSAGES[diag.reason];
+  if (reasonMessage !== undefined) {
+    parts.push(reasonMessage);
   }
 
   if (diag.suggestions.length > 0) {

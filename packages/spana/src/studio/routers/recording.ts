@@ -32,11 +32,59 @@ const actionTypeEnum = z.enum([
   "expect.toHaveText",
 ]);
 
-function parseDirection(value: unknown, fallback: Direction): Direction {
-  return value === "up" || value === "down" || value === "left" || value === "right"
-    ? value
-    : fallback;
+const directionSchema = z.enum(["up", "down", "left", "right"]);
+
+const executeParamsSchema = z.object({
+  text: z.string().optional(),
+  key: z.string().optional(),
+  direction: directionSchema.optional(),
+});
+
+type RecordedActionType = z.infer<typeof actionTypeEnum>;
+type RecordedSelector = z.infer<typeof selectorSchema>;
+type ExecuteParams = z.infer<typeof executeParamsSchema>;
+type InspectorAgentSession = Awaited<ReturnType<typeof getOrCreateSession>>;
+
+interface ActionExecutionInput {
+  agentSession: InspectorAgentSession;
+  selector: RecordedSelector | undefined;
+  params: ExecuteParams;
 }
+
+type ActionExecutor = (ctx: ActionExecutionInput) => Promise<void>;
+
+const noopAction: ActionExecutor = async () => undefined;
+
+const ACTION_EXECUTORS: Record<RecordedActionType, ActionExecutor> = {
+  tap: async ({ agentSession, selector }) => {
+    if (selector) await agentSession.tap(selector);
+  },
+  doubleTap: async ({ agentSession, selector }) => {
+    if (selector) await agentSession.doubleTap(selector);
+  },
+  longPress: async ({ agentSession, selector }) => {
+    if (selector) await agentSession.longPress(selector);
+  },
+  inputText: async ({ agentSession, params }) => {
+    await agentSession.inputText(params.text ?? "");
+  },
+  scroll: async ({ agentSession, params }) => {
+    const dir: Direction = params.direction ?? "down";
+    await agentSession.scroll(dir);
+  },
+  swipe: async ({ agentSession, params }) => {
+    const dir: Direction = params.direction ?? "left";
+    await agentSession.swipe(dir);
+  },
+  pressKey: async ({ agentSession, params }) => {
+    await agentSession.pressKey(params.key ?? "");
+  },
+  back: async ({ agentSession }) => {
+    await agentSession.back();
+  },
+  "expect.toBeVisible": noopAction,
+  "expect.toHaveText": noopAction,
+};
 
 export const recordingRouter = {
   start: publicProcedure
@@ -149,38 +197,14 @@ export const recordingRouter = {
     )
     .handler(async ({ input, context }) => {
       const agentSession = await getOrCreateSession(input.platform, context.config, input.deviceId);
+      const parsedParams = executeParamsSchema.safeParse(input.params ?? {});
+      const params: ExecuteParams = parsedParams.success ? parsedParams.data : {};
 
-      const sel = input.selector;
-      const params = input.params ?? {};
-
-      switch (input.actionType) {
-        case "tap":
-          if (sel) await agentSession.tap(sel);
-          break;
-        case "doubleTap":
-          if (sel) await agentSession.doubleTap(sel);
-          break;
-        case "longPress":
-          if (sel) await agentSession.longPress(sel);
-          break;
-        case "inputText":
-          await agentSession.inputText(typeof params.text === "string" ? params.text : "");
-          break;
-        case "scroll":
-          await agentSession.scroll(parseDirection(params.direction, "down"));
-          break;
-        case "swipe":
-          await agentSession.swipe(parseDirection(params.direction, "left"));
-          break;
-        case "pressKey":
-          await agentSession.pressKey(typeof params.key === "string" ? params.key : "");
-          break;
-        case "back":
-          await agentSession.back();
-          break;
-        default:
-          break;
-      }
+      await ACTION_EXECUTORS[input.actionType]({
+        agentSession,
+        selector: input.selector,
+        params,
+      });
 
       const selectorAlternatives = await agentSession.selectors();
       return { selectorAlternatives };
