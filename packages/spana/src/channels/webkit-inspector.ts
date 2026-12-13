@@ -319,13 +319,10 @@ export class WebKitInspectorChannel implements DomChannel {
         this.rejectAllPending(new Error("WebKit Inspector WebSocket closed"));
       };
 
-      const onMessage = (event: { data?: unknown }) => {
+      const onMessage = (event: unknown) => {
+        const data = isRecord(event) ? event["data"] : undefined;
         const raw =
-          typeof event.data === "string"
-            ? event.data
-            : Buffer.isBuffer(event.data)
-              ? event.data.toString("utf8")
-              : "";
+          typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
         let parsedRaw: unknown;
         try {
           parsedRaw = JSON.parse(raw);

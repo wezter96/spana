@@ -1,5 +1,6 @@
+import { Predicate } from "effect";
 export function normalizeErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
+  if (Predicate.isError(error)) return error.message;
   return String(error);
 }
 

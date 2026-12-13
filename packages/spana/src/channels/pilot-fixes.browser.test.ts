@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
@@ -148,7 +149,7 @@ describe("0.9.0 pilot fixes in real Chromium", () => {
     try {
       await app.tap({ testID: "covered-btn" }, { timeout: 500 });
     } catch (err) {
-      errMsg = err instanceof Error ? err.message : String(err);
+      errMsg = Predicate.isError(err) ? err.message : String(err);
     }
     expect(errMsg).toContain("covered by");
     expect(errMsg).toContain("modal-blocker");
@@ -171,7 +172,7 @@ describe("0.9.0 pilot fixes in real Chromium", () => {
     try {
       await app.tap({ testID: "inner-btn" }, { timeout: 400 });
     } catch (err) {
-      errMsg = err instanceof Error ? err.message : String(err);
+      errMsg = Predicate.isError(err) ? err.message : String(err);
     }
     expect(errMsg).toContain("covered by");
     expect(await app.evaluate<number>("window.__innerClicks || 0")).toBe(0);
@@ -273,7 +274,7 @@ describe("0.9.0 pilot fixes in real Chromium", () => {
       fillErr = e;
     }
     expect(fillErr).toBeInstanceOf(Error);
-    if (!(fillErr instanceof Error)) throw new Error("Expected Error");
+    if (!(Predicate.isError(fillErr))) throw new Error("Expected Error");
     expect(classifyError(fillErr).category).toBe("element-not-found");
     expect(String(fillErr)).toContain("not fillable");
     expect(String(fillErr)).not.toContain("Runtime.evaluate");

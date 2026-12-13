@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { CdpDomChannel, type MinimalWebSocket } from "./cdp-client.js";
 import * as cdpClient from "./cdp-client.js";
@@ -50,7 +51,7 @@ function fakeBrowserSocket(
       const req: Request = {
         id: parsed["id"],
         method: parsed["method"],
-        ...(isRecord(parsed["params"]) ? { params: parsed["params"] } : {}),
+        ...ifDefined(isRecord(parsed["params"]) ? parsed["params"] : undefined, (params) => ({ params })),
       };
       const result = respond(req, socket);
       if (result) queueMicrotask(() => socket.reply(req.id, result));

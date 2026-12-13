@@ -1,3 +1,4 @@
+import { ifTruthy, whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -178,14 +179,14 @@ export async function runExploreCommand(args: string[]): Promise<number> {
         ...config,
         apps: {
           ...config.apps,
-          web: { ...config.apps?.web, ...(opts.url ? { url: opts.url } : {}) },
+          web: { ...config.apps?.web, ...ifTruthy(opts.url, (v) => ({ url: v })) },
         },
         execution: {
           ...config.execution,
           web: {
             ...config.execution?.web,
-            ...(opts.headed ? { headless: false } : {}),
-            ...(opts.session ? { storageState: resolve(opts.session) } : {}),
+            ...whenObj(opts.headed, { headless: false }),
+            ...ifTruthy(opts.session, (v) => ({ storageState: resolve(v) })),
           },
         },
       });

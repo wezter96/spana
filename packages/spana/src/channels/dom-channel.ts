@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifDefined, whenObj } from "../core/compact.js";
 import type { Element, Bounds } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
@@ -263,18 +265,14 @@ export interface DomChannel {
 /** Convert a DomElementMatch + resolved screen bounds into Spana's unified Element shape. */
 export function domMatchToElement(match: DomElementMatch, screenBounds?: Bounds): Element {
   return {
-    ...(match.id !== undefined ? { id: match.id } : {}),
-    ...(match.text !== undefined ? { text: match.text } : {}),
-    ...(match.textContent !== undefined ? { textContent: match.textContent } : {}),
-    ...(match.value !== undefined ? { value: match.value } : {}),
-    ...(match.accessibilityLabel !== undefined
-      ? { accessibilityLabel: match.accessibilityLabel }
-      : {}),
-    ...(match.accessibleDescription !== undefined
-      ? { accessibleDescription: match.accessibleDescription }
-      : {}),
-    ...(match.tag !== undefined ? { elementType: match.tag } : {}),
-    ...(match.role !== undefined ? { role: match.role } : {}),
+    ...ifDefined(match.id, (v) => ({ id: v })),
+    ...ifDefined(match.text, (v) => ({ text: v })),
+    ...ifDefined(match.textContent, (v) => ({ textContent: v })),
+    ...ifDefined(match.value, (v) => ({ value: v })),
+    ...ifDefined(match.accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+    ...ifDefined(match.accessibleDescription, (v) => ({ accessibleDescription: v })),
+    ...ifDefined(match.tag, (v) => ({ elementType: v })),
+    ...ifDefined(match.role, (v) => ({ role: v })),
     bounds: screenBounds ?? {
       x: Math.round(match.rect.x),
       y: Math.round(match.rect.y),
@@ -284,14 +282,12 @@ export function domMatchToElement(match: DomElementMatch, screenBounds?: Bounds)
     enabled: match.enabled,
     visible: match.visible,
     clickable: match.clickable,
-    ...(match.focused !== undefined ? { focused: match.focused } : {}),
-    ...(match.checked !== undefined ? { checked: match.checked } : {}),
-    ...(match.editable !== undefined ? { editable: match.editable } : {}),
-    ...(match.empty !== undefined ? { empty: match.empty } : {}),
-    ...(match.className !== undefined ? { className: match.className } : {}),
-    ...(match.attributes && Object.keys(match.attributes).length > 0
-      ? { attributes: match.attributes }
-      : {}),
+    ...ifDefined(match.focused, (v) => ({ focused: v })),
+    ...ifDefined(match.checked, (v) => ({ checked: v })),
+    ...ifDefined(match.editable, (v) => ({ editable: v })),
+    ...ifDefined(match.empty, (v) => ({ empty: v })),
+    ...ifDefined(match.className, (v) => ({ className: v })),
+    ...whenObj(match.attributes && Object.keys(match.attributes).length > 0, { attributes: match.attributes }),
   };
 }
 
@@ -316,11 +312,11 @@ export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new W
   if (typeof val === "string") {
     return JSON.stringify(val).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
   }
-  if (val instanceof Date) {
+  if (Predicate.isDate(val)) {
     const t = val.getTime();
     return `new Date(${Number.isNaN(t) ? "NaN" : t})`;
   }
-  if (val instanceof RegExp) {
+  if (Predicate.isRegExp(val)) {
     return `new RegExp(${JSON.stringify(val.source)}, ${JSON.stringify(val.flags)})`;
   }
   if (typeof val === "object") {
@@ -463,7 +459,7 @@ export function buildDomFrameEvaluateScript(
  * and nested `within` / `frame` selectors) into a JSON-safe payload for remote DOM evaluation.
  */
 export function serializeSelectorForDom(sel: unknown): unknown {
-  if (sel instanceof RegExp) {
+  if (Predicate.isRegExp(sel)) {
     return { __spanaRegex: sel.source, flags: sel.flags };
   }
   if (Array.isArray(sel)) {
