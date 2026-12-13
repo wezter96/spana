@@ -1,3 +1,4 @@
+import { ifDefined, whenObj } from "../../core/compact.js";
 import type { Element } from "../../schemas/element.js";
 import { tokenizeXML, type RawNode } from "../common/xml-tokenizer.js";
 
@@ -82,18 +83,18 @@ function rawNodeToElement(node: RawNode): Element {
   const children = node.children.length > 0 ? node.children.map(rawNodeToElement) : undefined;
 
   return {
-    ...(id !== undefined ? { id } : {}),
-    ...(text !== undefined ? { text } : {}),
-    ...(value !== undefined ? { value } : {}),
-    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
-    ...(elementType !== undefined ? { elementType } : {}),
+    ...ifDefined(id, (v) => ({ id: v })),
+    ...ifDefined(text, (v) => ({ text: v })),
+    ...ifDefined(value, (v) => ({ value: v })),
+    ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+    ...ifDefined(elementType, (v) => ({ elementType: v })),
     bounds,
-    ...(enabled !== undefined ? { enabled } : {}),
-    ...(visible !== undefined ? { visible } : {}),
-    ...(focused !== undefined ? { focused } : {}),
-    ...(clickable !== undefined ? { clickable } : {}),
-    ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
-    ...(children !== undefined ? { children } : {}),
+    ...ifDefined(enabled, (v) => ({ enabled: v })),
+    ...ifDefined(visible, (v) => ({ visible: v })),
+    ...ifDefined(focused, (v) => ({ focused: v })),
+    ...ifDefined(clickable, (v) => ({ clickable: v })),
+    ...whenObj(Object.keys(attributes).length > 0, { attributes }),
+    ...ifDefined(children, (v) => ({ children: v })),
   };
 }
 

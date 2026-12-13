@@ -1,3 +1,4 @@
+import { ifTruthy, optionalItems, whenItems, whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { createRequire } from "node:module";
 import { cleanupOnce } from "./cleanup.js";
@@ -60,7 +61,7 @@ export function buildEngineConfig(
   return {
     appId,
     platform,
-    ...(driverType ? { driverType } : {}),
+    ...ifTruthy(driverType, (v) => ({ driverType: v })),
     coordinatorConfig: {
       parse: parseFn,
       defaults: {
@@ -269,14 +270,12 @@ export function speculativelyPrelaunchWebBrowser(
                 chromiumBinary: webExecution?.chromiumBinary,
                 channel: webExecution?.channel,
                 args: [
-                  ...(webExecution?.gpu || webExecution?.webgpu
-                    ? resolveChromiumGpuArgs({
+                  ...whenItems(webExecution?.gpu || webExecution?.webgpu, resolveChromiumGpuArgs({
                         headless: webExecution?.headless ?? true,
                         gpu: webExecution?.gpu,
                         webgpu: webExecution?.webgpu,
-                      })
-                    : []),
-                  ...(webExecution?.args ?? []),
+                      })),
+                  ...optionalItems(webExecution?.args),
                 ],
               }),
   );
@@ -765,9 +764,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
             navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
             useBrowserContexts: true,
             useInjectedRuntime: true,
-            ...(shared && bucket.mux
-              ? { createWebSocket: () => bucket.mux!.createVirtualSocket() }
-              : {}),
+            ...whenObj(shared && bucket.mux, { createWebSocket: () => bucket.mux!.createVirtualSocket() }),
             freshContextPerFlow: webExecution?.freshContextPerFlow,
             contextIsolation: webExecution?.contextIsolation,
             waitUntil: webExecution?.waitUntil,
@@ -952,9 +949,7 @@ export async function buildWebRuntimePool(
               navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
               useBrowserContexts: true,
               useInjectedRuntime: true,
-              ...(shared && bucket.mux
-                ? { createWebSocket: () => bucket.mux!.createVirtualSocket() }
-                : {}),
+              ...whenObj(shared && bucket.mux, { createWebSocket: () => bucket.mux!.createVirtualSocket() }),
               freshContextPerFlow: webExecution?.freshContextPerFlow,
               contextIsolation: webExecution?.contextIsolation,
               waitUntil: webExecution?.waitUntil,
@@ -1213,7 +1208,7 @@ export async function buildElectronRuntime(
       cwd: electronCfg.cwd ? resolveFromConfig(electronCfg.cwd) : undefined,
       env: {
         ...electronCfg.env,
-        ...(bridge?.url ? { SPANA_BRIDGE: "1", SPANA_BRIDGE_URL: bridge.url } : {}),
+        ...ifTruthy(bridge?.url, (url) => ({ SPANA_BRIDGE: "1", SPANA_BRIDGE_URL: url })),
       },
       cdpUrl: electronCfg.cdpUrl,
       cdpPort: electronCfg.cdpPort,
@@ -1309,7 +1304,7 @@ export async function buildElectrobunRuntime(
       cwd: electrobunCfg.cwd ? resolveFromConfig(electrobunCfg.cwd) : undefined,
       env: {
         ...electrobunCfg.env,
-        ...(bridge?.url ? { SPANA_BRIDGE: "1", SPANA_BRIDGE_URL: bridge.url } : {}),
+        ...ifTruthy(bridge?.url, (url) => ({ SPANA_BRIDGE: "1", SPANA_BRIDGE_URL: url })),
       },
       renderer: electrobunCfg.renderer,
       cdpUrl: electrobunCfg.cdpUrl,

@@ -1,3 +1,4 @@
+import { ifTruthyItems } from "../core/compact.js";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { FlowResult, Reporter, RunSummary } from "./types.js";
@@ -74,7 +75,7 @@ export function formatGitHubPrMarkdown(
         "```text",
         f.error?.message ?? "Unknown failure",
         "```",
-        ...(f.error?.suggestion ? ["", `**Suggestion:** ${f.error.suggestion}`] : []),
+        ...ifTruthyItems(f.error?.suggestion, (suggestion) => ["", `**Suggestion:** ${suggestion}`]),
         `</details>`,
       );
     }

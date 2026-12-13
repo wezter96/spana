@@ -67,12 +67,14 @@ beforeEach(() => {
 
 describe("defineWorld", () => {
   test("creates world with typed state", () => {
-    defineWorld({
-      create: () => ({ currentUser: "", cart: [] as string[] }),
+    const factory = defineWorld({
+      create: () => {
+        const cart: string[] = [];
+        return { currentUser: "", cart };
+      },
     });
 
-    const factory = getWorldFactory()!;
-    expect(factory).toBeDefined();
+    expect(getWorldFactory()).toBe(factory);
 
     const world = factory.instantiate(mockFlowCtx, new Map());
     expect(world.currentUser).toBe("");
@@ -80,22 +82,25 @@ describe("defineWorld", () => {
   });
 
   test("state is mutable within a scenario", () => {
-    defineWorld({
+    const factory = defineWorld({
       create: () => ({ count: 0 }),
     });
 
-    const factory = getWorldFactory()!;
+    expect(getWorldFactory()).toBe(factory);
     const world = factory.instantiate(mockFlowCtx, new Map());
     world.count = 5;
     expect(world.count).toBe(5);
   });
 
   test("each instantiation gets fresh state", () => {
-    defineWorld({
-      create: () => ({ items: [] as string[] }),
+    const factory = defineWorld({
+      create: () => {
+        const items: string[] = [];
+        return { items };
+      },
     });
 
-    const factory = getWorldFactory()!;
+    expect(getWorldFactory()).toBe(factory);
     const world1 = factory.instantiate(mockFlowCtx, new Map());
     world1.items.push("a");
 
@@ -104,7 +109,7 @@ describe("defineWorld", () => {
   });
 
   test("creates world with methods", () => {
-    defineWorld({
+    const factory = defineWorld({
       create: () => ({ loggedIn: false }),
       methods: (ctx) => ({
         login() {
@@ -113,7 +118,7 @@ describe("defineWorld", () => {
       }),
     });
 
-    const factory = getWorldFactory()!;
+    expect(getWorldFactory()).toBe(factory);
     const world = factory.instantiate(mockFlowCtx, new Map());
     expect(world.loggedIn).toBe(false);
     world.login();
@@ -123,7 +128,7 @@ describe("defineWorld", () => {
   test("methods have access to flow context", () => {
     let capturedPlatform: string | undefined;
 
-    defineWorld({
+    const factory = defineWorld({
       create: () => ({}),
       methods: (ctx) => ({
         getPlatform() {
@@ -132,7 +137,7 @@ describe("defineWorld", () => {
       }),
     });
 
-    const factory = getWorldFactory()!;
+    expect(getWorldFactory()).toBe(factory);
     const world = factory.instantiate(mockFlowCtx, new Map());
     world.getPlatform();
     expect(capturedPlatform).toBe("web");
@@ -141,7 +146,7 @@ describe("defineWorld", () => {
   test("methods have access to state map", () => {
     let capturedState: Map<string, unknown> | undefined;
 
-    defineWorld({
+    const factory = defineWorld({
       create: () => ({}),
       methods: (ctx) => ({
         getState() {
@@ -150,12 +155,12 @@ describe("defineWorld", () => {
       }),
     });
 
-    const factory = getWorldFactory()!;
+    expect(getWorldFactory()).toBe(factory);
     const state = new Map<string, unknown>([["key", "value"]]);
     const world = factory.instantiate(mockFlowCtx, state);
     world.getState();
     expect(capturedState).toBe(state);
-    expect(capturedState!.get("key")).toBe("value");
+    expect(capturedState?.get("key")).toBe("value");
   });
 
   test("clearWorldFactory removes the factory", () => {
@@ -167,9 +172,9 @@ describe("defineWorld", () => {
 
   test("latest defineWorld wins", () => {
     defineWorld({ create: () => ({ version: 1 }) });
-    defineWorld({ create: () => ({ version: 2 }) });
+    const factory = defineWorld({ create: () => ({ version: 2 }) });
 
-    const factory = getWorldFactory()!;
+    expect(getWorldFactory()).toBe(factory);
     const world = factory.instantiate(mockFlowCtx, new Map());
     expect(world.version).toBe(2);
   });

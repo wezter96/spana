@@ -1,3 +1,4 @@
+import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, basename, relative } from "node:path";
 import type { Reporter, FlowResult, RunSummary, StepResult, ScenarioStepResult } from "./types.js";
@@ -278,9 +279,9 @@ function parseFlowPlaybackTrace(raw: unknown): FlowPlaybackTrace | null {
         startedAtMs: s["startedAtMs"],
         durationMs: s["durationMs"],
         status: s["status"],
-        ...("selector" in s ? { selector: s["selector"] } : {}),
-        ...(typeof s["error"] === "string" ? { error: s["error"] } : {}),
-        ...(tapPoint ? { tapPoint } : {}),
+        ...whenObj("selector" in s, { selector: s["selector"] }),
+        ...ifDefined(typeof s["error"] === "string" ? s["error"] : undefined, (error) => ({ error })),
+        ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
       });
     }
   }
@@ -297,8 +298,8 @@ function parseFlowPlaybackTrace(raw: unknown): FlowPlaybackTrace | null {
     durationMs: raw["durationMs"],
     frames,
     steps,
-    ...(viewport ? { viewport } : {}),
-    ...(typeof raw["videoPath"] === "string" ? { videoPath: raw["videoPath"] } : {}),
+    ...ifTruthy(viewport, (v) => ({ viewport: v })),
+    ...ifDefined(typeof raw["videoPath"] === "string" ? raw["videoPath"] : undefined, (videoPath) => ({ videoPath })),
   };
 }
 

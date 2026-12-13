@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { ifDefined } from "../../core/compact.js";
+import { Effect, Predicate, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import type { Element } from "../../schemas/element.js";
 import type { Selector, SystemUIElementType } from "../../schemas/selector.js";
@@ -169,15 +170,15 @@ export function wdaInlineElementToElement(raw: WdaInlineElement): Element {
   const clickable = elementType !== undefined ? WDA_CLICKABLE_TYPES.has(elementType) : undefined;
 
   return {
-    ...(id !== undefined ? { id } : {}),
-    ...(text !== undefined ? { text } : {}),
-    ...(value !== undefined ? { value } : {}),
-    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
-    ...(elementType !== undefined ? { elementType } : {}),
+    ...ifDefined(id, (v) => ({ id: v })),
+    ...ifDefined(text, (v) => ({ text: v })),
+    ...ifDefined(value, (v) => ({ value: v })),
+    ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+    ...ifDefined(elementType, (v) => ({ elementType: v })),
     bounds,
-    ...(raw.enabled !== undefined ? { enabled: raw.enabled } : {}),
+    ...ifDefined(raw.enabled, (v) => ({ enabled: v })),
     visible: raw.visible !== false,
-    ...(clickable !== undefined ? { clickable } : {}),
+    ...ifDefined(clickable, (v) => ({ clickable: v })),
   };
 }
 
@@ -551,7 +552,7 @@ export function createWDADriver(
       const alive = yield* Effect.tryPromise({
         try: () => client.isSessionAlive(),
         catch: (error) =>
-          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
       }).pipe(
         Effect.tapError((error) =>
           Effect.logDebug(`wda isSessionAlive fallback: ${String(error)}`),
@@ -594,9 +595,7 @@ export function createWDADriver(
         }),
       domChannel,
 
-      // -----------------------------------------------------------------------
       // Hierarchy
-      // -----------------------------------------------------------------------
       dumpHierarchy: Effect.tryPromise({
         try: () => withSessionRecovery(() => client.getSource()),
         catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
@@ -643,9 +642,7 @@ export function createWDADriver(
         });
       },
 
-      // -----------------------------------------------------------------------
       // Coordinate-level actions (direct Simulator HID when active, WDA fallback)
-      // -----------------------------------------------------------------------
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () =>
@@ -735,9 +732,7 @@ export function createWDADriver(
           catch: (e) => new DriverError({ message: `Multi-touch failed: ${formatError(e)}` }),
         }),
 
-      // -----------------------------------------------------------------------
       // Text input
-      // -----------------------------------------------------------------------
       inputText: (text) =>
         Effect.tryPromise({
           try: () =>
@@ -799,9 +794,7 @@ export function createWDADriver(
         catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
       }),
 
-      // -----------------------------------------------------------------------
       // Queries
-      // -----------------------------------------------------------------------
       takeScreenshot: Effect.tryPromise({
         try: async () => {
           if (
@@ -855,9 +848,7 @@ export function createWDADriver(
         catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
       }),
 
-      // -----------------------------------------------------------------------
       // App lifecycle
-      // -----------------------------------------------------------------------
       launchApp: (appBundleId, opts?: LaunchOptions) =>
         Effect.tryPromise({
           try: async () => {
@@ -1149,9 +1140,7 @@ export function createWDADriver(
           catch: (e) => new DriverError({ message: `Fast reset failed: ${formatError(e)}` }),
         }),
 
-      // -----------------------------------------------------------------------
       // Navigation
-      // -----------------------------------------------------------------------
       openLink: (url) =>
         Effect.tryPromise({
           try: async () => {
@@ -1172,15 +1161,13 @@ export function createWDADriver(
         catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
       }),
 
-      // -----------------------------------------------------------------------
       // Direct DOM evaluation via spana-bridge or WebKit Remote Inspector
       // (no Appium required)
-      // -----------------------------------------------------------------------
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: () => domChannel.evaluate<T>(script, ...args),
           catch: (e) => {
-            const cause = e instanceof Error ? e.message : String(e);
+            const cause = Predicate.isError(e) ? e.message : String(e);
             if (simulatorUdid) {
               const diag = inspectorChannel.getSimulatorDiagnostics();
               const sockNote = diag.socketPath ? `socket: ${diag.socketPath}` : "socket: not found";
@@ -1300,9 +1287,7 @@ export function createWDADriver(
           catch: (e) => new DriverError({ message: `getJSErrors failed: ${formatError(e)}` }),
         }),
 
-      // -----------------------------------------------------------------------
       // Network simulation
-      // -----------------------------------------------------------------------
       setNetworkConditions: (conditions: NetworkConditions) =>
         Effect.tryPromise({
           try: async () => {
@@ -1349,7 +1334,7 @@ export function createWDADriver(
             pfctlSetOffline(false);
           },
           catch: (e) => {
-            if (e instanceof DriverError) return e;
+            if (Schema.is(DriverError)(e)) return e;
             return new DriverError({ message: `Set network conditions failed: ${formatError(e)}` });
           },
         }),

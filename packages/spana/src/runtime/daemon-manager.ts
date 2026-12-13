@@ -1,3 +1,4 @@
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -59,14 +60,14 @@ function parseWarmDaemonRecord(value: unknown): WarmDaemonRecord | undefined {
     deviceId,
     host,
     port,
-    ...(pid !== undefined ? { pid } : {}),
-    ...(tunnelPid !== undefined ? { tunnelPid } : {}),
-    ...(xctestrunPath !== undefined ? { xctestrunPath } : {}),
-    ...(userDataDir !== undefined ? { userDataDir } : {}),
-    ...(sessionId !== undefined ? { sessionId } : {}),
-    ...(bundleId !== undefined ? { bundleId } : {}),
+    ...ifDefined(pid, (v) => ({ pid: v })),
+    ...ifDefined(tunnelPid, (v) => ({ tunnelPid: v })),
+    ...ifDefined(xctestrunPath, (v) => ({ xctestrunPath: v })),
+    ...ifDefined(userDataDir, (v) => ({ userDataDir: v })),
+    ...ifDefined(sessionId, (v) => ({ sessionId: v })),
+    ...ifDefined(bundleId, (v) => ({ bundleId: v })),
     startedAt,
-    ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+    ...ifDefined(lastUsedAt, (v) => ({ lastUsedAt: v })),
   };
 }
 
@@ -130,7 +131,7 @@ function isSpanaProfileDir(dir: string | undefined): dir is string {
 
 /** A Chromium daemon record may only point at this machine. */
 function isLoopbackHost(host: string): boolean {
-  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  return new Set(["127.0.0.1", "localhost", "::1", "[::1]"]).has(host);
 }
 
 function daemonKey(kind: WarmDaemonKind, deviceId: string): string {
@@ -379,7 +380,7 @@ export function updateWarmDaemonSession(
       atomicWriteJson(scopeRecordPath(kind, deviceId), {
         ...scopeRec,
         sessionId,
-        ...(bundleId ? { bundleId } : {}),
+        ...ifTruthy(bundleId, (v) => ({ bundleId: v })),
       });
       return;
     }
@@ -388,7 +389,7 @@ export function updateWarmDaemonSession(
   const key = daemonKey(kind, deviceId);
   const existing = registry.daemons[key];
   if (!existing) return;
-  registry.daemons[key] = { ...existing, sessionId, ...(bundleId ? { bundleId } : {}) };
+  registry.daemons[key] = { ...existing, sessionId, ...ifTruthy(bundleId, (v) => ({ bundleId: v })) };
   saveDaemonRegistry(registry, stateFile);
 }
 

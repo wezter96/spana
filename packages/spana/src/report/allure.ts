@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import { randomUUID, createHash } from "node:crypto";
 import { writeFileSync, mkdirSync, copyFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ function mapSteps(steps: StepResult[], startTime: number): unknown[] {
       start: stepStart,
       stop: stepStop,
       steps: [],
-      ...(step.error ? { statusDetails: { message: step.error } } : {}),
+      ...ifTruthy(step.error, (v) => ({ statusDetails: { message: v } })),
     };
   });
 }

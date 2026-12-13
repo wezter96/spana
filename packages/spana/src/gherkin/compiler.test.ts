@@ -1,8 +1,82 @@
 import { describe, test, expect, beforeEach } from "bun:test";
+import { Effect } from "effect";
 import { compileFeature } from "./compiler.js";
 import { globalRegistry } from "./registry.js";
 import { Given, When, Then, Before, After } from "./steps.js";
+import { createPromiseApp } from "../api/app.js";
+import { createPromiseExpect } from "../api/expect.js";
+import type { FlowContext } from "../api/flow.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import type { ScenarioStepResult } from "../report/types.js";
+import { DriverError } from "../errors.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+
+type TestFlowContext = FlowContext & { __scenarioSteps?: ScenarioStepResult[] };
+
+const stubDriver: RawDriverService = {
+  dumpHierarchy: Effect.succeed("{}"),
+  tapAtCoordinate: () => Effect.void,
+  doubleTapAtCoordinate: () => Effect.void,
+  longPressAtCoordinate: () => Effect.void,
+  swipe: () => Effect.void,
+  inputText: () => Effect.void,
+  pressKey: () => Effect.void,
+  hideKeyboard: Effect.void,
+  takeScreenshot: Effect.succeed(new Uint8Array()),
+  getDeviceInfo: Effect.succeed({
+    platform: "web",
+    deviceId: "test",
+    name: "Test",
+    isEmulator: false,
+    screenWidth: 1280,
+    screenHeight: 720,
+    driverType: "playwright",
+  }),
+  launchApp: () => Effect.void,
+  stopApp: () => Effect.void,
+  killApp: () => Effect.void,
+  clearAppState: () => Effect.void,
+  openLink: () => Effect.void,
+  back: Effect.void,
+  evaluate: () => Effect.fail(new DriverError({ message: "not implemented" })),
+};
+
+const stubParse = () => ({
+  id: "root",
+  bounds: { x: 0, y: 0, width: 1280, height: 720 },
+  visible: true,
+  enabled: true,
+  children: [],
+});
+
+function skipImpl(reason?: string): never;
+function skipImpl(condition: boolean, reason?: string): void;
+function skipImpl(conditionOrReason?: boolean | string): void {
+  if (typeof conditionOrReason === "boolean") return;
+  throw new Error(conditionOrReason ?? "skip");
+}
+
+function createMockCtx(): TestFlowContext {
+  return {
+    app: createPromiseApp(stubDriver, "http://localhost", { parse: stubParse }),
+    expect: createPromiseExpect(stubDriver, { parse: stubParse }),
+    platform: "web",
+    workerIndex: 0,
+    parallelIndex: 0,
+    sessions: {
+      open: async () => {
+        throw new Error("not implemented");
+      },
+    },
+    skip: skipImpl,
+  };
+}
+
+function expectDefined<T>(value: T | undefined, label = "value"): T {
+  expect(value).toBeDefined();
+  if (value === undefined) throw new Error(`Expected ${label} to be defined`);
+  return value;
+}
 
 beforeEach(() => {
   globalRegistry.clear();
@@ -19,9 +93,9 @@ Feature: Login
 `;
     const flows = compileFeature(feature);
     expect(flows).toHaveLength(1);
-    expect(flows[0]!.name).toBe("Login — Valid login");
-    expect(flows[0]!.config.tags).toBeUndefined();
-    expect(flows[0]!.config.platforms).toBeUndefined();
+    expect(flows[0]?.name).toBe("Login — Valid login");
+    expect(flows[0]?.config.tags).toBeUndefined();
+    expect(flows[0]?.config.platforms).toBeUndefined();
   });
 
   test("compiles multiple scenarios", () => {
@@ -39,8 +113,8 @@ Feature: Auth
 `;
     const flows = compileFeature(feature);
     expect(flows).toHaveLength(2);
-    expect(flows[0]!.name).toBe("Auth — Login");
-    expect(flows[1]!.name).toBe("Auth — Logout");
+    expect(flows[0]?.name).toBe("Auth — Login");
+    expect(flows[1]?.name).toBe("Auth — Logout");
   });
 
   test("extracts tags from scenarios", () => {
@@ -51,7 +125,7 @@ Feature: Auth
     Given a user exists
 `;
     const flows = compileFeature(feature);
-    expect(flows[0]!.config.tags).toEqual(["@smoke", "@regression"]);
+    expect(flows[0]?.config.tags).toEqual(["@smoke", "@regression"]);
   });
 
   test("inherits feature-level tags", () => {
@@ -63,7 +137,7 @@ Feature: Auth
     Given a user exists
 `;
     const flows = compileFeature(feature);
-    expect(flows[0]!.config.tags).toEqual(["@e2e", "@smoke"]);
+    expect(flows[0]?.config.tags).toEqual(["@e2e", "@smoke"]);
   });
 
   test("extracts platform tags into config.platforms", () => {
@@ -74,8 +148,8 @@ Feature: Auth
     Given biometrics are enabled
 `;
     const flows = compileFeature(feature);
-    expect(flows[0]!.config.platforms).toEqual(["ios", "android"]);
-    expect(flows[0]!.config.tags).toBeUndefined();
+    expect(flows[0]?.config.platforms).toEqual(["ios", "android"]);
+    expect(flows[0]?.config.tags).toBeUndefined();
   });
 
   test("separates platform tags from regular tags", () => {
@@ -86,8 +160,8 @@ Feature: Auth
     Given a user exists
 `;
     const flows = compileFeature(feature);
-    expect(flows[0]!.config.platforms).toEqual(["web"]);
-    expect(flows[0]!.config.tags).toEqual(["@smoke"]);
+    expect(flows[0]?.config.platforms).toEqual(["web"]);
+    expect(flows[0]?.config.tags).toEqual(["@smoke"]);
   });
 
   test("expands Scenario Outline with Examples", () => {
@@ -104,8 +178,8 @@ Feature: Auth
 `;
     const flows = compileFeature(feature);
     expect(flows).toHaveLength(2);
-    expect(flows[0]!.name).toBe("Auth — Login as admin");
-    expect(flows[1]!.name).toBe("Auth — Login as user");
+    expect(flows[0]?.name).toBe("Auth — Login as admin");
+    expect(flows[1]?.name).toBe("Auth — Login as user");
   });
 
   test("prepends Background steps to each scenario", async () => {
@@ -134,12 +208,8 @@ Feature: Auth
     expect(flows).toHaveLength(1);
 
     // Execute the flow to verify Background runs first
-    const mockCtx: any = {
-      app: {},
-      expect: () => {},
-      platform: "web",
-    };
-    await flows[0]!.fn(mockCtx);
+    const mockCtx = createMockCtx();
+    await expectDefined(flows[0], "flow").fn(mockCtx);
 
     expect(executedSteps).toEqual(["background", "user-exists", "login"]);
   });
@@ -157,8 +227,8 @@ Feature: Users
     Given a user named "Alice"
 `;
     const flows = compileFeature(feature);
-    const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
-    await flows[0]!.fn(mockCtx);
+    const mockCtx = createMockCtx();
+    await expectDefined(flows[0], "flow").fn(mockCtx);
 
     expect(capturedName).toBe("Alice");
   });
@@ -185,17 +255,19 @@ Feature: Fail fast
     Then step three
 `;
     const flows = compileFeature(feature);
-    const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
+    const mockCtx = createMockCtx();
 
-    expect(await rejectionOf(flows[0]!.fn(mockCtx))).toContain("step two failed");
+    expect(await rejectionOf(expectDefined(flows[0], "flow").fn(mockCtx))).toContain(
+      "step two failed",
+    );
     expect(executed).toEqual(["one", "two"]);
 
     // Check scenarioSteps were attached
-    const scenarioSteps = mockCtx.__scenarioSteps;
+    const scenarioSteps = expectDefined(mockCtx.__scenarioSteps, "scenarioSteps");
     expect(scenarioSteps).toHaveLength(3);
-    expect(scenarioSteps[0]!.status).toBe("passed");
-    expect(scenarioSteps[1]!.status).toBe("failed");
-    expect(scenarioSteps[2]!.status).toBe("skipped");
+    expect(scenarioSteps[0]?.status).toBe("passed");
+    expect(scenarioSteps[1]?.status).toBe("failed");
+    expect(scenarioSteps[2]?.status).toBe("skipped");
   });
 
   test("always runs After hooks even on failure", async () => {
@@ -214,9 +286,9 @@ Feature: Hooks
     Given a step that fails
 `;
     const flows = compileFeature(feature);
-    const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
+    const mockCtx = createMockCtx();
 
-    expect(await rejectionOf(flows[0]!.fn(mockCtx))).toContain("boom");
+    expect(await rejectionOf(expectDefined(flows[0], "flow").fn(mockCtx))).toContain("boom");
     expect(executed).toContain("after");
   });
 
@@ -236,8 +308,8 @@ Feature: Hooks
     Given a step
 `;
     const flows = compileFeature(feature);
-    const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
-    await flows[0]!.fn(mockCtx);
+    const mockCtx = createMockCtx();
+    await expectDefined(flows[0], "flow").fn(mockCtx);
 
     expect(order).toEqual(["before", "step"]);
   });
@@ -249,9 +321,11 @@ Feature: Missing
     Given a step that does not exist
 `;
     const flows = compileFeature(feature);
-    const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
+    const mockCtx = createMockCtx();
 
-    expect(await rejectionOf(flows[0]!.fn(mockCtx))).toContain("Undefined step");
+    expect(await rejectionOf(expectDefined(flows[0], "flow").fn(mockCtx))).toContain(
+      "Undefined step",
+    );
   });
 
   test("passes DataTable as last argument", async () => {
@@ -270,8 +344,8 @@ Feature: Tables
       | Bob   | user  |
 `;
     const flows = compileFeature(feature);
-    const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
-    await flows[0]!.fn(mockCtx);
+    const mockCtx = createMockCtx();
+    await expectDefined(flows[0], "flow").fn(mockCtx);
 
     expect(capturedTable).toEqual([
       ["name", "role"],
@@ -296,8 +370,8 @@ Feature: DocStrings
       """
 `;
     const flows = compileFeature(feature);
-    const mockCtx: any = { app: {}, expect: () => {}, platform: "web" };
-    await flows[0]!.fn(mockCtx);
+    const mockCtx = createMockCtx();
+    await expectDefined(flows[0], "flow").fn(mockCtx);
 
     expect(capturedDoc).toBe('{"key": "value"}');
   });

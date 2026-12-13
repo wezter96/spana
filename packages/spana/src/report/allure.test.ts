@@ -2,8 +2,48 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { createAllureReporter } from "./allure.js";
 import type { FlowResult, RunSummary } from "./types.js";
+
+const AllureResultSchema = z.object({
+  uuid: z.string(),
+  historyId: z.string(),
+  name: z.string(),
+  fullName: z.string(),
+  status: z.string(),
+  stage: z.string(),
+  start: z.number(),
+  stop: z.number(),
+  labels: z.array(z.object({ name: z.string(), value: z.string() })),
+  steps: z.array(z.object({ name: z.string(), status: z.string() })),
+  statusDetails: z
+    .object({
+      message: z.string().optional(),
+      trace: z.string().optional(),
+    })
+    .optional(),
+  attachments: z
+    .array(
+      z.object({
+        name: z.string(),
+        type: z.string(),
+        source: z.string(),
+      }),
+    )
+    .optional(),
+});
+
+function readAllureResult(filePath: string) {
+  const raw: unknown = JSON.parse(readFileSync(filePath, "utf-8"));
+  return AllureResultSchema.parse(raw);
+}
+
+function expectDefined<T>(value: T | undefined, label = "value"): T {
+  expect(value).toBeDefined();
+  if (value === undefined) throw new Error(`Expected ${label} to be defined`);
+  return value;
+}
 
 function makeFlowResult(overrides: Partial<FlowResult> = {}): FlowResult {
   return {
@@ -58,12 +98,13 @@ describe("Allure reporter", () => {
   it("writes a result file on onFlowPass with correct structure", () => {
     const reporter = createAllureReporter(outputDir);
     const result = makeFlowResult();
-    reporter.onFlowPass!(result);
+    reporter.onFlowPass?.(result);
 
     const files = readdirSync(outputDir).filter((f) => f.endsWith("-result.json"));
     expect(files).toHaveLength(1);
 
-    const content = JSON.parse(readFileSync(join(outputDir, files[0]!), "utf-8"));
+    const resultFile = expectDefined(files[0], "result file");
+    const content = readAllureResult(join(outputDir, resultFile));
     expect(content.uuid).toBeDefined();
     expect(content.historyId).toBeDefined();
     expect(content.name).toBe("Login flow");
@@ -78,9 +119,9 @@ describe("Allure reporter", () => {
       ]),
     );
     expect(content.steps).toHaveLength(2);
-    expect(content.steps[0].name).toBe('tap {"testID":"login"}');
-    expect(content.steps[0].status).toBe("passed");
-    expect(content.steps[1].name).toBe('assertVisible {"text":"Welcome"}');
+    expect(content.steps[0]?.name).toBe('tap {"testID":"login"}');
+    expect(content.steps[0]?.status).toBe("passed");
+    expect(content.steps[1]?.name).toBe('assertVisible {"text":"Welcome"}');
   });
 
   it("includes error details on onFlowFail", () => {
@@ -93,16 +134,17 @@ describe("Allure reporter", () => {
         category: "element-not-found",
       },
     });
-    reporter.onFlowFail!(result);
+    reporter.onFlowFail?.(result);
 
     const files = readdirSync(outputDir).filter((f) => f.endsWith("-result.json"));
     expect(files).toHaveLength(1);
 
-    const content = JSON.parse(readFileSync(join(outputDir, files[0]!), "utf-8"));
+    const resultFile = expectDefined(files[0], "result file");
+    const content = readAllureResult(join(outputDir, resultFile));
     expect(content.status).toBe("failed");
     expect(content.statusDetails).toBeDefined();
-    expect(content.statusDetails.message).toBe("Element not found");
-    expect(content.statusDetails.trace).toContain("test.ts:10");
+    expect(content.statusDetails?.message).toBe("Element not found");
+    expect(content.statusDetails?.trace).toContain("test.ts:10");
   });
 
   it("marks flaky tests as passed with flaky tag", () => {
@@ -112,12 +154,15 @@ describe("Allure reporter", () => {
       flaky: true,
       attempts: 3,
     });
-    reporter.onFlowPass!(result);
+    reporter.onFlowPass?.(result);
 
-    const resultFile = readdirSync(outputDir).find((f) => f.endsWith("-result.json"));
-    const content = JSON.parse(readFileSync(join(outputDir, resultFile!), "utf-8"));
+    const resultFile = expectDefined(
+      readdirSync(outputDir).find((f) => f.endsWith("-result.json")),
+      "result file",
+    );
+    const content = readAllureResult(join(outputDir, resultFile));
     expect(content.status).toBe("passed");
-    expect(content.statusDetails.message).toContain("Flaky");
+    expect(content.statusDetails?.message).toContain("Flaky");
     expect(content.labels).toEqual(expect.arrayContaining([{ name: "tag", value: "flaky" }]));
   });
 
@@ -130,17 +175,20 @@ describe("Allure reporter", () => {
     const result = makeFlowResult({
       attachments: [{ name: "screenshot", contentType: "image/png", path: fakePng }],
     });
-    reporter.onFlowPass!(result);
+    reporter.onFlowPass?.(result);
 
     const attachmentFiles = readdirSync(outputDir).filter((f) => f.endsWith("-attachment.png"));
     expect(attachmentFiles).toHaveLength(1);
 
-    const resultFile = readdirSync(outputDir).find((f) => f.endsWith("-result.json"));
-    const content = JSON.parse(readFileSync(join(outputDir, resultFile!), "utf-8"));
+    const resultFile = expectDefined(
+      readdirSync(outputDir).find((f) => f.endsWith("-result.json")),
+      "result file",
+    );
+    const content = readAllureResult(join(outputDir, resultFile));
     expect(content.attachments).toHaveLength(1);
-    expect(content.attachments[0].name).toBe("screenshot");
-    expect(content.attachments[0].type).toBe("image/png");
-    expect(content.attachments[0].source).toMatch(/-attachment\.png$/);
+    expect(content.attachments?.[0]?.name).toBe("screenshot");
+    expect(content.attachments?.[0]?.type).toBe("image/png");
+    expect(content.attachments?.[0]?.source).toMatch(/-attachment\.png$/);
   });
 
   it("writes environment.properties on onRunComplete", () => {
