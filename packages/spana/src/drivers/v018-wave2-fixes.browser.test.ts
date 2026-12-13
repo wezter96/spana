@@ -5,14 +5,16 @@ import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { byCss, byLabel, inFrame } from "../schemas/selector.js";
 import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "./cdp-browser.js";
+import { parseWebHierarchy } from "./playwright-parser.js";
 
-const parseJson = (raw: string) => {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-};
+interface MinimalFrameElement {
+  style: { display: string };
+  value?: string;
+}
+
+interface MinimalFrameDoc {
+  getElementById(id: string): MinimalFrameElement | null;
+}
 
 const HTML_PAGE = `<!doctype html>
 <html lang="sv">
@@ -124,7 +126,7 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
           }),
         );
         const coordCfg = {
-          parse: parseJson,
+          parse: parseWebHierarchy,
           platform: "web" as const,
           defaults: { timeout: 5_000, platform: "web" as const },
         };
@@ -134,16 +136,9 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
         // --- Flow 1: addInitScript overrides canvas getContext + verify all Wave-2 features ---
         await runEffectPromise(driver.beginFlow("wave2-flow-1"));
-        await app.addInitScript(() => {
-          const ctor: unknown = Reflect.get(globalThis, "HTMLCanvasElement");
-          if (
-            typeof ctor === "function" &&
-            typeof ctor.prototype === "object" &&
-            ctor.prototype !== null
-          ) {
-            Reflect.set(ctor.prototype, "getContext", () => null);
-          }
-        });
+        await app.addInitScript(
+          "if (typeof HTMLCanvasElement === 'function' && HTMLCanvasElement.prototype) { HTMLCanvasElement.prototype.getContext = () => null; }",
+        );
         await app.openLink("/");
 
         // 8. Default HeadlessChrome UA sanitized to Chrome/ in both HTTP header & navigator.userAgent
@@ -180,13 +175,16 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         // 6. Sandboxed same-origin iframe WITHOUT allow-scripts: DOM query, fill, waitForHidden, frame.evaluate
         const sbFrame = app.frame({ testID: "sb-noscript" });
         await sbFrame.expect({ testID: "sb-heading" }).toHaveText("Sandboxed Portal");
-        await sbFrame.fill({ testID: "sb-in" }, "portal-ok");
+        await sbFrame.fill(byCss('[data-testid="sb-in"]'), "portal-ok");
         await sbFrame.expect({ testID: "sb-in" }).toHaveValue("portal-ok");
-        const evalRes = await sbFrame.evaluate((doc: any, _win: any, tag: string) => {
-          const badge = doc.getElementById("sb-badge");
-          if (badge) badge.style.display = "none";
-          return `${doc.getElementById("sb-in")?.value}:${tag}`;
-        }, "parent-realm");
+        const evalRes = await sbFrame.evaluate(
+          (doc: MinimalFrameDoc, _win: object, tag: string) => {
+            const badge = doc.getElementById("sb-badge");
+            if (badge) badge.style.display = "none";
+            return `${doc.getElementById("sb-in")?.value}:${tag}`;
+          },
+          "parent-realm",
+        );
         expect(evalRes).toBe("portal-ok:parent-realm");
         await exp(inFrame({ testID: "sb-noscript" }, { testID: "sb-badge" })).not.toBeVisible({
           timeout: 2_000,
@@ -207,8 +205,13 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
             isNaN: Number.isNaN(special.nan),
             isInf: special.inf === Infinity,
             isNegZero: Object.is(special.negZero, -0),
-            dateMs: special.date instanceof Date ? special.date.getTime() : -1,
-            reMatch: special.re instanceof RegExp && special.re.test("Wave2"),
+            dateMs:
+              Object.prototype.toString.call(special.date) === "[object Date]"
+                ? special.date.getTime()
+                : -1,
+            reMatch:
+              Object.prototype.toString.call(special.re) === "[object RegExp]" &&
+              special.re.test("Wave2"),
           }),
           ["GET", "/api/items", undefined],
           { a: 1, b: undefined, nested: [10, undefined, 30] },
