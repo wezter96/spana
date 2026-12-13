@@ -39,7 +39,10 @@ class StepRegistry {
 
   registerHook(keyword: "Before" | "After", fnOrTag: StepFn | string, maybeFn?: StepFn): void {
     if (typeof fnOrTag === "string") {
-      this.hooks.push({ keyword, tagExpression: fnOrTag, fn: maybeFn! });
+      if (!maybeFn) {
+        throw new Error(`${keyword}("${fnOrTag}") requires a hook function`);
+      }
+      this.hooks.push({ keyword, tagExpression: fnOrTag, fn: maybeFn });
     } else {
       this.hooks.push({ keyword, fn: fnOrTag });
     }

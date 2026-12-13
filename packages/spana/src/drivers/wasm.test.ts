@@ -1,4 +1,19 @@
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { runEffectPromise } from "../effect/runtime.js";
+import type { Element } from "../schemas/element.js";
+
+interface TestWasmEvalContext {
+  readonly exports: {
+    readonly add: (a: number, b: number) => number;
+    readonly trap: () => unknown;
+  };
+}
+
+interface CanvasTestState {
+  readonly wheelDelta: number;
+  readonly lastClick: { readonly lx: number; readonly ly: number };
+  readonly flutterEnabled: boolean;
+}
 import { describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { flow } from "../api/flow.js";
@@ -177,7 +192,7 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
     const f = flow("headless wasm module flow", async ({ app, expect: ex }) => {
       await app.launch();
       await app.waitForWasmReady({ minModules: 1 });
-      const sum = await app.evaluate<number>((ctx: any) => Number(ctx.exports.add(20, 22)));
+      const sum = await app.evaluate<number>((ctx: TestWasmEvalContext) => ctx.exports.add(20, 22));
       lastSum = sum;
       expect(sum).toBe(42);
       await ex({ testID: "wasm-sum" }).toHaveText("Sum=42");
@@ -193,7 +208,7 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
       // Trigger a real WebAssembly unreachable trap and verify it is captured
       let threw = false;
       try {
-        await app.evaluate((ctx: any) => ctx.exports.trap());
+        await app.evaluate((ctx: TestWasmEvalContext) => ctx.exports.trap());
       } catch {
         threw = true;
       }
@@ -207,7 +222,7 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
       appId: "inline.wasm",
       platform: "web",
       coordinatorConfig: {
-        parse: (raw) => JSON.parse(raw),
+        parse: (raw) => uncheckedCast<Element>(JSON.parse(raw)),
         platform: "web",
       },
       autoLaunch: false,
@@ -231,7 +246,7 @@ describe("Headless WASM driver & DriverAdapter (Pillar 4 & 5)", () => {
         resolvePath: (p) => p,
       });
       const sum = await runEffectPromise(
-        handle.driver.evaluate((ctx: any) => ctx.exports.add(10, 5)),
+        handle.driver.evaluate<number>((ctx: TestWasmEvalContext) => ctx.exports.add(10, 5)),
       );
       expect(sum).toBe(15);
       await handle.cleanup();
@@ -383,7 +398,7 @@ describe("Live Chromium Direct CDP WASM, Canvas Semantic Tree, Worker Traps & CO
           await app.waitForCanvasStable({ css: "#app-canvas" }, { quietMs: 100, timeout: 4000 });
           expect(await app.enableFlutterSemantics()).toBe(true);
 
-          const st = await app.evaluate<any>("window.__state");
+          const st = await app.evaluate<CanvasTestState>("window.__state");
           expect(st.wheelDelta).toBe(120);
           expect(st.lastClick).toEqual({ lx: 10, ly: 10 });
           expect(st.flutterEnabled).toBe(true);

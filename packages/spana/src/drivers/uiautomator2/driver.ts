@@ -222,13 +222,13 @@ export const createUiAutomator2Driver = Effect.fn("Spana.createUiAutomator2Drive
             !opts?.clearKeychain &&
             !hasLaunchDeviceState(opts?.deviceState) &&
             !(opts?.launchArguments && Object.keys(opts.launchArguments).length > 0);
-          if (canFastReset) {
+          if (canFastReset && domChannel) {
             if (!opts?.clearState) {
               return;
             }
             try {
-              if (domChannel!.clearStorage) {
-                await domChannel!.clearStorage({
+              if (domChannel.clearStorage) {
+                await domChannel.clearStorage({
                   localStorage: true,
                   sessionStorage: true,
                   cookies: true,
@@ -236,10 +236,10 @@ export const createUiAutomator2Driver = Effect.fn("Spana.createUiAutomator2Drive
                   capacitorPreferences: true,
                 });
               }
-              if (domChannel!.reload) {
-                await domChannel!.reload();
+              if (domChannel.reload) {
+                await domChannel.reload();
               } else {
-                await domChannel!.evaluate("window.location.reload()");
+                await domChannel.evaluate("window.location.reload()");
               }
               return;
             } catch {

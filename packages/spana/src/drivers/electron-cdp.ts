@@ -65,18 +65,20 @@ export async function launchElectronForCdp(
   };
 
   try {
+    const stderrStream = child.stderr;
+    if (!stderrStream) throw new Error("Electron process did not attach stderr pipe");
     const wsUrl = await new Promise<string>((resolve, reject) => {
       let stderr = "";
       const timer = setTimeout(
         () => reject(new Error(`Electron did not open a DevTools port in ${LAUNCH_TIMEOUT_MS} ms`)),
         LAUNCH_TIMEOUT_MS,
       );
-      child.stderr!.on("data", (chunk: Buffer) => {
+      stderrStream.on("data", (chunk: Buffer) => {
         stderr += chunk.toString();
         const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
-        if (m) {
+        if (m?.[1]) {
           clearTimeout(timer);
-          resolve(m[1]!);
+          resolve(m[1]);
         }
       });
       child.once("error", (e) => {
@@ -110,7 +112,7 @@ export async function launchElectronForCdp(
         throw new Error(`Electron opened no window in ${LAUNCH_TIMEOUT_MS} ms`);
       await new Promise((r) => setTimeout(r, 50));
     }
-    child.stderr!.resume();
+    stderrStream.resume();
     return { endpoint, pid: child.pid, close };
   } catch (e) {
     await close();
@@ -146,10 +148,13 @@ export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(fu
       });
   // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
   // own window is wanted, so use the HTTP endpoint of that host instead.
-  const endpoint =
-    attachUrl && /^wss?:\/\/[^/]+\/devtools\/browser\//.test(attachUrl)
-      ? attachUrl.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
-      : (attachUrl ?? proc!.endpoint);
+  const rawEndpoint = attachUrl ?? proc?.endpoint;
+  if (!rawEndpoint) {
+    return yield* new DriverError({ message: "Failed to resolve Electron CDP endpoint." });
+  }
+  const endpoint = /^wss?:\/\/[^/]+\/devtools\/browser\//.test(rawEndpoint)
+    ? rawEndpoint.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
+    : rawEndpoint;
   const base = yield* createLightweightCdpDriver({
     cdpUrl: endpoint,
     engineLabel: "electron",

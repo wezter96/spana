@@ -1,7 +1,7 @@
 import type { Platform } from "../schemas/selector.js";
 import { analyzeStepQuality } from "./selector-guardrails.js";
 import { buildTimeSinkReport, formatTimeSinkReport, shouldPrintTimeSinks } from "./time-sinks.js";
-import type { FlowResult, Reporter, ScenarioStepResult } from "./types.js";
+import type { FlowError, FlowResult, Reporter, RunSummary, ScenarioStepResult } from "./types.js";
 
 export interface ConsoleReporterOptions {
   /** Only show failures and the final summary. */
@@ -81,6 +81,158 @@ function printA11yViolations(result: FlowResult, write: (line: string) => void):
       }
     }
   }
+}
+
+function groupResultsByPlatform(results: FlowResult[]): Map<Platform, FlowResult[]> {
+  const byPlatform = new Map<Platform, FlowResult[]>();
+  for (const r of results) {
+    const list = byPlatform.get(r.platform) ?? [];
+    list.push(r);
+    byPlatform.set(r.platform, list);
+  }
+  return byPlatform;
+}
+
+function formatFlowSymbol(result: FlowResult): string {
+  if (result.flaky) return "~";
+  if (result.status === "passed") return "✓";
+  if (result.status === "skipped") return "–";
+  return "✗";
+}
+
+function getTrackedElapsed(
+  platform: Platform,
+  firstStart: Map<Platform, number>,
+  lastEnd: Map<Platform, number>,
+): number | undefined {
+  const start = firstStart.get(platform);
+  const end = lastEnd.get(platform);
+  return start !== undefined && end !== undefined ? Math.max(0, end - start) : undefined;
+}
+
+function resolvePlatformDuration(
+  platform: Platform,
+  results: FlowResult[],
+  platformCount: number,
+  summary: RunSummary,
+  firstStart: Map<Platform, number>,
+  lastEnd: Map<Platform, number>,
+): number {
+  if (platformCount === 1 && summary.durationMs > 0) {
+    return summary.durationMs;
+  }
+  return (
+    summary.platformDurations?.[platform] ??
+    getTrackedElapsed(platform, firstStart, lastEnd) ??
+    results.reduce((sum, r) => sum + r.durationMs, 0)
+  );
+}
+
+function printPlatformSummaries(
+  summary: RunSummary,
+  webEngine: ConsoleReporterOptions["webEngine"],
+  firstStart: Map<Platform, number>,
+  lastEnd: Map<Platform, number>,
+  write: (line: string) => void,
+): void {
+  const byPlatform = groupResultsByPlatform(summary.results);
+  for (const [platform, results] of byPlatform) {
+    const passed = results.filter((r) => r.status === "passed").length;
+    const symbols = results.map(formatFlowSymbol).join("");
+    const label = `${platform} (${getDriverLabel(platform, webEngine)})`;
+    // Report true elapsed platform wall time (never just max single-flow duration)
+    const duration = resolvePlatformDuration(
+      platform,
+      results,
+      byPlatform.size,
+      summary,
+      firstStart,
+      lastEnd,
+    );
+    write(
+      `${label.padEnd(25)} ${symbols}  ${passed}/${results.length} passed (${(duration / 1000).toFixed(1)}s)`,
+    );
+  }
+}
+
+function printSkippedModifiers(results: FlowResult[], write: (line: string) => void): void {
+  for (const result of results) {
+    if (result.status !== "skipped" || !result.modifier) continue;
+    const reason = result.skipReason ? `: ${result.skipReason}` : "";
+    write(`  – [${result.platform}] ${result.name} (${result.modifier}${reason})`);
+  }
+}
+
+function printIndentedLines(text: string, prefix: string, write: (line: string) => void): void {
+  for (const line of text.split("\n")) {
+    write(`${prefix}${line}`);
+  }
+}
+
+function printFailureError(error: FlowError, write: (line: string) => void): void {
+  write(`  Category: ${error.category}`);
+  write(`  ${error.message}`);
+  if (error.location) {
+    write(`  At: ${error.location.file}:${error.location.line}:${error.location.column}`);
+  }
+  if (error.codeFrame) {
+    printIndentedLines(error.codeFrame, "  ", write);
+  }
+  if (error.suggestion) {
+    printIndentedLines(error.suggestion, "  💡 ", write);
+  }
+}
+
+function printFailuresDetail(results: FlowResult[], write: (line: string) => void): void {
+  const failures = results.filter((r) => r.status === "failed");
+  if (failures.length === 0) return;
+  write("\n--- Failures ---");
+  for (const f of failures) {
+    const deviceLabel = f.workerName ? `${f.platform} on ${f.workerName}` : f.platform;
+    write(`✗ [${deviceLabel}] ${f.name}`);
+    if (f.error) printFailureError(f.error, write);
+  }
+}
+
+function printFlakyDetail(results: FlowResult[], write: (line: string) => void): void {
+  const flakyResults = results.filter((r) => r.flaky);
+  if (flakyResults.length === 0) return;
+  write("\n--- Flaky ---");
+  for (const f of flakyResults) {
+    write(`~ [${f.platform}] ${f.name} (passed on attempt ${f.attempts})`);
+  }
+}
+
+function printWorkerStats(
+  workerStats: RunSummary["workerStats"],
+  write: (line: string) => void,
+): void {
+  if (!workerStats || workerStats.size === 0) return;
+  write("\nWorker Stats:");
+  for (const [id, stats] of workerStats) {
+    write(`  [${id}]  ${stats.flowCount} flows  ${(stats.totalMs / 1000).toFixed(1)}s`);
+  }
+}
+
+function printTimeSinks(summary: RunSummary, quiet: boolean, write: (line: string) => void): void {
+  if (quiet || process.env.SPANA_TIME_SINKS === "0") return;
+  const sinks = summary.timeSinks ?? buildTimeSinkReport(summary.results);
+  if (!sinks || !shouldPrintTimeSinks(sinks)) return;
+  write("");
+  for (const line of formatTimeSinkReport(sinks)) write(line);
+}
+
+function printRunFooter(summary: RunSummary, write: (line: string) => void): void {
+  if (summary.bailedOut) {
+    const limitSuffix = summary.bailLimit ? ` (limit: ${summary.bailLimit})` : "";
+    write(`\nBailed out after ${summary.failed} failure(s)${limitSuffix}.`);
+  }
+
+  const skippedStr = summary.skipped > 0 ? `, ${summary.skipped} skipped` : "";
+  const flakyStr = summary.flaky > 0 ? `, ${summary.flaky} flaky` : "";
+  write(
+    `\n${summary.passed}/${summary.total} passed, ${summary.failed} failed${skippedStr}${flakyStr} (${(summary.durationMs / 1000).toFixed(1)}s)`,
+  );
 }
 
 export function createConsoleReporter(options?: ConsoleReporterOptions): Reporter {
@@ -187,115 +339,14 @@ export function createConsoleReporter(options?: ConsoleReporterOptions): Reporte
 
     onRunComplete(summary) {
       write("");
-
-      // Group results by platform
-      const byPlatform = new Map<Platform, FlowResult[]>();
-      for (const r of summary.results) {
-        const list = byPlatform.get(r.platform) ?? [];
-        list.push(r);
-        byPlatform.set(r.platform, list);
-      }
-
-      for (const [platform, results] of byPlatform) {
-        const passed = results.filter((r) => r.status === "passed").length;
-        const totalCount = results.length;
-        const symbols = results
-          .map((r) =>
-            r.flaky ? "~" : r.status === "passed" ? "✓" : r.status === "skipped" ? "–" : "✗",
-          )
-          .join("");
-        const label = `${platform} (${getDriverLabel(platform, webEngine)})`;
-        // Report true elapsed platform wall time (never just max single-flow duration)
-        const trackedElapsed =
-          platformFirstStart.has(platform) && platformLastEnd.has(platform)
-            ? Math.max(0, platformLastEnd.get(platform)! - platformFirstStart.get(platform)!)
-            : undefined;
-        const duration =
-          byPlatform.size === 1 && summary.durationMs > 0
-            ? summary.durationMs
-            : (summary.platformDurations?.[platform] ??
-              trackedElapsed ??
-              results.reduce((sum, r) => sum + r.durationMs, 0));
-        write(
-          `${label.padEnd(25)} ${symbols}  ${passed}/${totalCount} passed (${(duration / 1000).toFixed(1)}s)`,
-        );
-      }
-
-      for (const result of summary.results.filter((r) => r.status === "skipped" && r.modifier)) {
-        write(
-          `  – [${result.platform}] ${result.name} (${result.modifier}${result.skipReason ? `: ${result.skipReason}` : ""})`,
-        );
-      }
-
-      // Failures detail with suggestions
-      const failures = summary.results.filter((r) => r.status === "failed");
-      if (failures.length > 0) {
-        write("\n--- Failures ---");
-        for (const f of failures) {
-          const deviceLabel = f.workerName ? `${f.platform} on ${f.workerName}` : f.platform;
-          write(`✗ [${deviceLabel}] ${f.name}`);
-          if (f.error) {
-            write(`  Category: ${f.error.category}`);
-            write(`  ${f.error.message}`);
-            if (f.error.location) {
-              write(
-                `  At: ${f.error.location.file}:${f.error.location.line}:${f.error.location.column}`,
-              );
-            }
-            if (f.error.codeFrame) {
-              for (const line of f.error.codeFrame.split("\n")) {
-                write(`  ${line}`);
-              }
-            }
-            if (f.error.suggestion) {
-              for (const line of f.error.suggestion.split("\n")) {
-                write(`  💡 ${line}`);
-              }
-            }
-          }
-        }
-      }
-
-      // Flaky detail
-      const flakyResults = summary.results.filter((r) => r.flaky);
-      if (flakyResults.length > 0) {
-        write("\n--- Flaky ---");
-        for (const f of flakyResults) {
-          write(`~ [${f.platform}] ${f.name} (passed on attempt ${f.attempts})`);
-        }
-      }
-
-      // Worker stats
-      if (summary.workerStats && summary.workerStats.size > 0) {
-        write("\nWorker Stats:");
-        for (const [id, stats] of summary.workerStats) {
-          write(`  [${id}]  ${stats.flowCount} flows  ${(stats.totalMs / 1000).toFixed(1)}s`);
-        }
-      }
-
+      printPlatformSummaries(summary, webEngine, platformFirstStart, platformLastEnd, write);
+      printSkippedModifiers(summary.results, write);
+      printFailuresDetail(summary.results, write);
+      printFlakyDetail(summary.results, write);
+      printWorkerStats(summary.workerStats, write);
       // Where flow time went (0.29): fixed sleeps, waits that ran to their timeout, slow evaluates.
-      if (!quiet && process.env.SPANA_TIME_SINKS !== "0") {
-        const sinks = summary.timeSinks ?? buildTimeSinkReport(summary.results);
-        if (sinks && shouldPrintTimeSinks(sinks)) {
-          write("");
-          for (const line of formatTimeSinkReport(sinks)) write(line);
-        }
-      }
-
-      if (summary.bailedOut) {
-        write(
-          `\nBailed out after ${summary.failed} failure(s)${
-            summary.bailLimit ? ` (limit: ${summary.bailLimit})` : ""
-          }.`,
-        );
-      }
-
-      // Final summary
-      const skippedStr = summary.skipped > 0 ? `, ${summary.skipped} skipped` : "";
-      const flakyStr = summary.flaky > 0 ? `, ${summary.flaky} flaky` : "";
-      write(
-        `\n${summary.passed}/${summary.total} passed, ${summary.failed} failed${skippedStr}${flakyStr} (${(summary.durationMs / 1000).toFixed(1)}s)`,
-      );
+      printTimeSinks(summary, quiet, write);
+      printRunFooter(summary, write);
     },
 
     // Allow callers to set total for progress tracking
