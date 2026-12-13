@@ -1,3 +1,4 @@
+import { Option, Schema } from "effect";
 import { ifDefined, ifTruthy, optionalItems, whenObj } from "../core/compact.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { DomClearStorageOptions, DomStorageEntries } from "../channels/dom-channel.js";
@@ -38,59 +39,76 @@ export function defineSetup<T extends string = string, R extends string = string
   return { name, ...config };
 }
 
+async function clearSetupStorage<T extends string, R extends string>(
+  setup: NamedSetupDefinition<T, R>,
+  ctx: FlowContext<T, R>,
+): Promise<void> {
+  const clearOpts = typeof setup.clearBefore === "object" ? setup.clearBefore : undefined;
+  try {
+    await ctx.app.clearStorage(clearOpts);
+  } catch {
+    // Fallback for plain web without spana-bridge
+    if (ctx.platform === "web") {
+      await ctx.app.evaluate("localStorage.clear(); sessionStorage.clear();");
+    }
+  }
+}
+
+async function injectSetupStorage<T extends string, R extends string>(
+  setup: NamedSetupDefinition<T, R>,
+  storage: DomStorageEntries,
+  ctx: FlowContext<T, R>,
+): Promise<void> {
+  try {
+    await ctx.app.setStorage(storage);
+  } catch {
+    // Fallback for web without spana-bridge
+    if (ctx.platform === "web") {
+      const serialized = JSON.stringify(storage);
+      await ctx.app.evaluate(
+        `(() => { const entries = ${serialized}; if (entries.localStorage) { for (const [k, v] of Object.entries(entries.localStorage)) localStorage.setItem(k, v); } if (entries.sessionStorage) { for (const [k, v] of Object.entries(entries.sessionStorage)) sessionStorage.setItem(k, v); } })()`,
+      );
+      return;
+    }
+    throw new Error(
+      `Named setup "${setup.name}" requires spana-bridge or a DOM channel to inject storage on ${ctx.platform}.`,
+    );
+  }
+}
+
+async function reloadAfterSetupStorage<T extends string, R extends string>(
+  ctx: FlowContext<T, R>,
+): Promise<void> {
+  try {
+    await ctx.app.resetFast();
+  } catch {
+    if (ctx.platform === "web") {
+      await ctx.app.evaluate("window.location.reload();");
+    }
+  }
+}
+
 /** Apply a named setup state to the active `FlowContext`. */
 export async function applyNamedSetup<T extends string = string, R extends string = string>(
   setup: NamedSetupDefinition<T, R>,
   ctx: FlowContext<T, R>,
 ): Promise<void> {
-  const app = ctx.app;
-
   if (setup.storageStatePath && ctx.platform === "web") {
-    await app.loadAuthState(setup.storageStatePath);
-  }
-
-  if (setup.clearBefore !== false && setup.storage) {
-    const clearOpts = typeof setup.clearBefore === "object" ? setup.clearBefore : undefined;
-    try {
-      await app.clearStorage(clearOpts);
-    } catch {
-      // Fallback for plain web without spana-bridge
-      if (ctx.platform === "web") {
-        await app.evaluate("localStorage.clear(); sessionStorage.clear();");
-      }
-    }
+    await ctx.app.loadAuthState(setup.storageStatePath);
   }
 
   if (setup.storage) {
-    try {
-      await app.setStorage(setup.storage);
-    } catch {
-      // Fallback for web without spana-bridge
-      if (ctx.platform === "web") {
-        const serialized = JSON.stringify(setup.storage);
-        await app.evaluate(
-          `(() => { const entries = ${serialized}; if (entries.localStorage) { for (const [k, v] of Object.entries(entries.localStorage)) localStorage.setItem(k, v); } if (entries.sessionStorage) { for (const [k, v] of Object.entries(entries.sessionStorage)) sessionStorage.setItem(k, v); } })()`,
-        );
-      } else {
-        throw new Error(
-          `Named setup "${setup.name}" requires spana-bridge or a DOM channel to inject storage on ${ctx.platform}.`,
-        );
-      }
+    if (setup.clearBefore !== false) {
+      await clearSetupStorage(setup, ctx);
     }
-
+    await injectSetupStorage(setup, setup.storage, ctx);
     if (setup.navigateTo) {
-      await app.openLink(setup.navigateTo);
+      await ctx.app.openLink(setup.navigateTo);
     } else if (setup.reloadAfterStorage !== false) {
-      try {
-        await app.resetFast();
-      } catch {
-        if (ctx.platform === "web") {
-          await app.evaluate("window.location.reload();");
-        }
-      }
+      await reloadAfterSetupStorage(ctx);
     }
   } else if (setup.navigateTo) {
-    await app.openLink(setup.navigateTo);
+    await ctx.app.openLink(setup.navigateTo);
   }
 
   if (setup.run) {
@@ -140,55 +158,57 @@ export interface ExtendedFlowConfig<
   uses?: string[];
 }
 
-/**
- * Extract top-level destructured parameter names from the first argument of a function:
- *   `async ({ app, project, task: t }) => ...` -> `["app", "project", "task"]`
- */
-export function extractDestructuredParamNames(fn: (...args: never[]) => unknown): string[] {
-  const src = fn.toString().trim();
+function extractFirstDestructuredBlock(src: string): string | null {
   const openParen = src.indexOf("(");
-  if (openParen < 0) return [];
+  if (openParen < 0) return null;
 
-  // Find first parameter token
   let i = openParen + 1;
   while (i < src.length && /\s/.test(src.charAt(i))) i++;
-  if (src[i] !== "{") return [];
+  if (src[i] !== "{") return null;
 
-  // Extract balanced `{ ... }`
   let depth = 0;
   const start = i + 1;
-  let end = -1;
   for (; i < src.length; i++) {
     const ch = src[i];
     if (ch === "{") depth++;
     else if (ch === "}") {
       depth--;
-      if (depth === 0) {
-        end = i;
-        break;
-      }
+      if (depth === 0) return src.slice(start, i);
     }
   }
-  if (end < 0) return [];
+  return null;
+}
 
-  const inner = src.slice(start, end);
-  const names: string[] = [];
-  // Split top-level commas only (ignore nested destructuring/defaults)
+function splitTopLevelCommas(inner: string): string[] {
+  const tokens: string[] = [];
   let token = "";
   let nested = 0;
   for (const ch of inner) {
     if (ch === "{" || ch === "[" || ch === "(") nested++;
     else if (ch === "}" || ch === "]" || ch === ")") nested--;
     else if (ch === "," && nested === 0) {
-      const parsed = parseDestructuredKey(token);
-      if (parsed) names.push(parsed);
+      tokens.push(token);
       token = "";
       continue;
     }
     token += ch;
   }
-  const last = parseDestructuredKey(token);
-  if (last) names.push(last);
+  tokens.push(token);
+  return tokens;
+}
+
+/**
+ * Extract top-level destructured parameter names from the first argument of a function:
+ *   `async ({ app, project, task: t }) => ...` -> `["app", "project", "task"]`
+ */
+export function extractDestructuredParamNames(fn: (...args: never[]) => unknown): string[] {
+  const inner = extractFirstDestructuredBlock(fn.toString().trim());
+  if (inner === null) return [];
+  const names: string[] = [];
+  for (const token of splitTopLevelCommas(inner)) {
+    const parsed = parseDestructuredKey(token);
+    if (parsed) names.push(parsed);
+  }
   return names;
 }
 
@@ -212,6 +232,12 @@ interface NormalizedFixture<
   ) => Promise<void>;
   auto: boolean;
   deps: string[];
+}
+
+interface FixtureExecutionState {
+  useCalled: boolean;
+  hasFlowError: boolean;
+  flowError: unknown;
 }
 
 export interface CreateFixturesOptions<
@@ -239,7 +265,7 @@ export function createFlowWithFixtures<
   R extends string = string,
 >(options: CreateFixturesOptions<Fixtures, SessionName, T, R>) {
   const fixtureMap = new Map<string, NormalizedFixture<Fixtures, T, R>>();
-  const setups = (options.setups ?? {}) as Record<string, NamedSetupDefinition<T, R>>;
+  const setups = new Map<string, NamedSetupDefinition<T, R>>(Object.entries(options.setups ?? {}));
 
   function registerFixture<K extends keyof Fixtures & string>(
     name: K,
@@ -329,11 +355,11 @@ export function createFlowWithFixtures<
     const wrappedFn = async (baseCtx: FlowContext<T, R>): Promise<void> => {
       // 1. Restore named session setup before fixtures run
       if (extConfig.session) {
-        const setup = setups[extConfig.session];
+        const setup = setups.get(extConfig.session);
         if (!setup) {
           throw new Error(
             `Unknown setup session "${extConfig.session}". Registered setups: ${
-              Object.keys(setups).join(", ") || "(none)"
+              [...setups.keys()].join(", ") || "(none)"
             }`,
           );
         }
@@ -369,7 +395,7 @@ export function createFlowWithFixtures<
         if (!hasResolvedFixtures(mergedCtx, requiredDeps)) {
           throw new Error(`Fixture "${fix.name}" is missing one or more resolved dependencies.`);
         }
-        const state: { useCalled: boolean; hasFlowError: boolean; flowError: unknown } = {
+        const state: FixtureExecutionState = {
           useCalled: false,
           hasFlowError: false,
           flowError: undefined,
@@ -452,6 +478,18 @@ export interface ApiClient {
   cleanup(): Promise<void>;
 }
 
+const JsonPayloadSchema = Schema.fromJsonString(Schema.Json);
+
+async function parseApiResponseBody(res: Response): Promise<Schema.Json> {
+  const contentType = res.headers.get("content-type") ?? "";
+  const text = await res.text().catch(() => "");
+  if (contentType.includes("application/json")) {
+    return Option.getOrNull(Schema.decodeOption(JsonPayloadSchema)(text));
+  }
+  if (!text) return text;
+  return Option.getOrElse(Schema.decodeOption(JsonPayloadSchema)(text), () => text);
+}
+
 /**
  * First-class HTTP client for seeding and tearing down test data via API/test-control
  * endpoints inside Spana flows and lazy fixtures (far faster than UI setup).
@@ -479,7 +517,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }
     }
 
-    const headers: Record<string, string> = {
+    const headers = {
       ...defaultHeaders,
       ...whenObj(body !== undefined, { "content-type": "application/json" }),
       ...opts?.headers,
@@ -492,19 +530,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       ...ifTruthy(opts?.signal, (signal) => ({ signal })),
     });
 
-    const contentType = res.headers.get("content-type") ?? "";
-    let data: unknown;
-    if (contentType.includes("application/json")) {
-      data = await res.json().catch(() => null);
-    } else {
-      const text = await res.text().catch(() => "");
-      try {
-        const parsed: unknown = text ? JSON.parse(text) : text;
-        data = parsed;
-      } catch {
-        data = text;
-      }
-    }
+    const data = await parseApiResponseBody(res);
 
     return {
       status: res.status,
@@ -531,13 +557,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     cleanup: async () => {
       const pending = cleanups.splice(0, cleanups.length).toReversed();
       const errors: unknown[] = [];
-      for (const fn of pending) {
+      await pending.reduce<Promise<void>>(async (chain, fn) => {
+        await chain;
         try {
           await fn();
         } catch (err) {
           errors.push(err);
         }
-      }
+      }, Promise.resolve());
       if (errors.length > 0) {
         throw errors[0];
       }
@@ -603,23 +630,19 @@ export interface CachedPersonaState {
 
 function toImportableCredentials(creds: VirtualCredential[] | undefined): VirtualCredentialInput[] {
   if (!creds) return [];
-  return creds
-    .filter(
-      (c): c is VirtualCredential & { privateKey: string } =>
-        typeof c.privateKey === "string" && c.privateKey.length > 0,
-    )
-    .map((c) => {
-      const input: VirtualCredentialInput = {
-        credentialId: c.credentialId,
-        isResidentCredential: c.isResidentCredential,
-        privateKey: c.privateKey,
-        signCount: c.signCount,
-      };
-      if (c.rpId !== undefined) input.rpId = c.rpId;
-      if (c.userHandle !== undefined) input.userHandle = c.userHandle;
-      if (c.userName !== undefined) input.userName = c.userName;
-      return input;
-    });
+  return creds.flatMap((c) => {
+    if (typeof c.privateKey !== "string" || c.privateKey.length === 0) return [];
+    const input: VirtualCredentialInput = {
+      credentialId: c.credentialId,
+      isResidentCredential: c.isResidentCredential,
+      privateKey: c.privateKey,
+      signCount: c.signCount,
+    };
+    if (c.rpId !== undefined) input.rpId = c.rpId;
+    if (c.userHandle !== undefined) input.userHandle = c.userHandle;
+    if (c.userName !== undefined) input.userName = c.userName;
+    return [input];
+  });
 }
 
 /**

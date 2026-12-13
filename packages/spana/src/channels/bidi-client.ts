@@ -1,6 +1,8 @@
+import { Option, Predicate, Schema } from "effect";
 import { ifTruthy } from "../core/compact.js";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
+import type { Selector } from "../schemas/selector.js";
 import {
   buildDomFillScript,
   buildDomQueryScript,
@@ -21,7 +23,6 @@ import {
   type DomWaitForMatchResult,
   type DomWaitForSelectorOptions,
 } from "./dom-channel.js";
-import type { Selector } from "../schemas/selector.js";
 
 interface BidiWebSocketEvent {
   readonly data?: unknown;
@@ -52,46 +53,50 @@ interface BidiRemotePlainObject {
   [key: string]: BidiRemotePlainValue;
 }
 
-function toBidiJsonValue(value: unknown): BidiJsonValue {
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => toBidiJsonValue(item));
-  }
-  if (isRecord(value)) {
-    return toBidiJsonObject(value);
-  }
-  return undefined;
+const BidiMessageFromJson = Schema.fromJsonString(Schema.JsonObject);
+
+function isJsonArray(value: Schema.Json | undefined): value is readonly Schema.Json[] {
+  return Array.isArray(value);
 }
 
-function stringifyEventValue(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
-    return String(value);
-  }
-  if (value instanceof Error) return value.message;
-  if (value === null || value === undefined) return "";
-  try {
-    return JSON.stringify(value) ?? "";
-  } catch {
-    return "";
-  }
+function isJsonObject(value: Schema.Json | undefined): value is Schema.JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function toBidiJsonObject(value: unknown): BidiJsonObject {
+function toBidiJsonValue(value: Schema.Json | undefined): BidiJsonValue {
+  if (isJsonArray(value)) return value.map(toBidiJsonValue);
+  if (isJsonObject(value)) return toBidiJsonObject(value);
+  return value;
+}
+
+function toBidiJsonObject(value: Schema.Json | undefined): BidiJsonObject {
   const out: BidiJsonObject = {};
-  if (!isRecord(value)) return out;
+  if (!isJsonObject(value)) return out;
   for (const [k, v] of Object.entries(value)) {
     out[k] = toBidiJsonValue(v);
   }
   return out;
+}
+
+function stringifyObjectValue(value: object): string {
+  if (Predicate.isError(value)) return value.message;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
+function stringifyEventField(event: BidiWebSocketEvent, field: "data" | "message"): string {
+  const value = field === "message" ? (event.message ?? event) : event.data;
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (typeof value === "object" && value !== null) {
+    return stringifyObjectValue(value);
+  }
+  return "";
 }
 
 export type BidiWebSocketFactory = (url: string) => BidiWebSocketLike;
@@ -113,28 +118,82 @@ interface PendingCommand {
   timer: ReturnType<typeof setTimeout>;
 }
 
-function toBidiRemotePlainValue(value: unknown): BidiRemotePlainValue {
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean" ||
-    typeof value === "bigint"
-  ) {
-    return value;
+function jsonToPlainValue(value: Schema.Json | undefined): BidiRemotePlainValue {
+  if (isJsonArray(value)) return value.map(jsonToPlainValue);
+  if (!isJsonObject(value)) return value;
+  const out: BidiRemotePlainObject = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = jsonToPlainValue(v);
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => toBidiRemotePlainValue(item));
+  return out;
+}
+
+function deserializeBidiBigInt(raw: Schema.Json | undefined): bigint {
+  return BigInt(typeof raw === "string" || typeof raw === "number" ? raw : "0");
+}
+
+function formatBidiKey(value: BidiRemotePlainValue): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
   }
-  if (isRecord(value)) {
-    const out: BidiRemotePlainObject = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = toBidiRemotePlainValue(v);
-    }
-    return out;
+  if (value === null || value === undefined) return String(value);
+  return JSON.stringify(value);
+}
+
+function deserializeBidiObjectPairs(entries: readonly Schema.Json[]): BidiRemotePlainObject {
+  const out: BidiRemotePlainObject = {};
+  for (const pair of entries) {
+    if (!isJsonArray(pair) || pair.length < 2) continue;
+    const rawKey = pair[0];
+    const key = typeof rawKey === "string" ? rawKey : formatBidiKey(deserializeBidiJson(rawKey));
+    out[key] = deserializeBidiJson(pair[1]);
   }
-  return undefined;
+  return out;
+}
+
+function deserializeBidiPrimitive(
+  type: string,
+  value: Schema.Json | undefined,
+): BidiRemotePlainValue {
+  switch (type) {
+    case "undefined":
+      return undefined;
+    case "null":
+      return null;
+    case "bigint":
+      return deserializeBidiBigInt(value);
+    default:
+      return jsonToPlainValue(value);
+  }
+}
+
+const PRIMITIVE_BIDI_TYPES = new Set([
+  "undefined",
+  "null",
+  "string",
+  "boolean",
+  "number",
+  "bigint",
+]);
+
+function deserializeBidiJsonObject(obj: Schema.JsonObject): BidiRemotePlainValue {
+  const type = obj["type"];
+  if (typeof type === "string" && PRIMITIVE_BIDI_TYPES.has(type)) {
+    return deserializeBidiPrimitive(type, obj["value"]);
+  }
+  if (type === "array" || type === "set") {
+    return isJsonArray(obj["value"]) ? obj["value"].map(deserializeBidiJson) : [];
+  }
+  if (type === "object") {
+    return isJsonArray(obj["value"]) ? deserializeBidiObjectPairs(obj["value"]) : {};
+  }
+  return "value" in obj ? jsonToPlainValue(obj["value"]) : jsonToPlainValue(obj);
+}
+
+function deserializeBidiJson(remote: Schema.Json | undefined): BidiRemotePlainValue {
+  if (!isJsonObject(remote)) return jsonToPlainValue(remote);
+  return deserializeBidiJsonObject(remote);
 }
 
 /**
@@ -142,39 +201,11 @@ function toBidiRemotePlainValue(value: unknown): BidiRemotePlainValue {
  */
 export function deserializeBidiRemoteValue(remote: unknown): unknown {
   if (!isRecord(remote)) return remote;
-  const obj = remote;
-  const type = obj["type"];
-  switch (type) {
-    case "undefined":
-      return undefined;
-    case "null":
-      return null;
-    case "string":
-    case "boolean":
-    case "number":
-      return obj["value"];
-    case "bigint":
-      return BigInt(
-        typeof obj["value"] === "string" || typeof obj["value"] === "number" ? obj["value"] : "0",
-      );
-    case "array":
-    case "set":
-      return Array.isArray(obj["value"]) ? obj["value"].map(deserializeBidiRemoteValue) : [];
-    case "object": {
-      const out: BidiRemotePlainObject = {};
-      if (Array.isArray(obj["value"])) {
-        for (const pair of obj["value"]) {
-          if (!Array.isArray(pair) || pair.length < 2) continue;
-          const k =
-            typeof pair[0] === "string" ? pair[0] : String(deserializeBidiRemoteValue(pair[0]));
-          out[k] = toBidiRemotePlainValue(deserializeBidiRemoteValue(pair[1]));
-        }
-      }
-      return out;
-    }
-    default:
-      return "value" in obj ? obj["value"] : obj;
+  const decoded = Schema.decodeUnknownOption(Schema.JsonObject)(remote);
+  if (Option.isSome(decoded)) {
+    return deserializeBidiJsonObject(decoded.value);
   }
+  return "value" in remote ? remote["value"] : remote;
 }
 
 /**
@@ -220,7 +251,7 @@ export class WebDriverBidiClient {
       };
       ws.addEventListener("open", () => done());
       ws.addEventListener("error", (ev) =>
-        done(new Error(`BiDi WebSocket error: ${stringifyEventValue(ev.message ?? ev)}`)),
+        done(new Error(`BiDi WebSocket error: ${stringifyEventField(ev, "message")}`)),
       );
       ws.addEventListener("close", () => {
         for (const [, p] of this.pending) {
@@ -231,7 +262,7 @@ export class WebDriverBidiClient {
         this.ws = null;
       });
       ws.addEventListener("message", (ev) => {
-        this.handleMessage(typeof ev.data === "string" ? ev.data : stringifyEventValue(ev.data));
+        this.handleMessage(typeof ev.data === "string" ? ev.data : stringifyEventField(ev, "data"));
       });
       if (ws.readyState === 1) done();
     });
@@ -285,14 +316,15 @@ export class WebDriverBidiClient {
   }
 
   onEvent(method: string, listener: (params: BidiJsonObject) => void): () => void {
-    let set = this.eventListeners.get(method);
-    if (!set) {
-      set = new Set();
-      this.eventListeners.set(method, set);
+    let existing = this.eventListeners.get(method);
+    if (!existing) {
+      existing = new Set();
+      this.eventListeners.set(method, existing);
     }
-    set.add(listener);
+    const listeners = existing;
+    listeners.add(listener);
     return () => {
-      set?.delete(listener);
+      listeners.delete(listener);
     };
   }
 
@@ -350,45 +382,44 @@ export class WebDriverBidiClient {
     return this.activeContextId;
   }
 
-  private handleMessage(raw: string): void {
-    let parsedRaw: unknown;
-    try {
-      parsedRaw = JSON.parse(raw);
-    } catch {
+  private handleCommandResponse(id: number, msg: Schema.JsonObject): void {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    clearTimeout(pending.timer);
+    if (msg["type"] === "error") {
+      const errorCode = typeof msg["error"] === "string" ? msg["error"] : "unknown";
+      const errorMessage = typeof msg["message"] === "string" ? msg["message"] : "";
+      pending.reject(new Error(`WebDriver BiDi error (${errorCode}): ${errorMessage}`));
       return;
     }
-    if (!isRecord(parsedRaw)) return;
-    const msg = parsedRaw;
+    pending.resolve(toBidiJsonObject(msg["result"]));
+  }
+
+  private handleEventMessage(method: string, rawParams: Schema.Json | undefined): void {
+    const listeners = this.eventListeners.get(method);
+    if (!listeners) return;
+    const params = toBidiJsonObject(rawParams);
+    for (const fn of listeners) {
+      try {
+        fn(params);
+      } catch {
+        // isolate event listener errors
+      }
+    }
+  }
+
+  private handleMessage(raw: string): void {
+    const parsed = Schema.decodeOption(BidiMessageFromJson)(raw);
+    if (Option.isNone(parsed)) return;
+    const msg = parsed.value;
 
     if (typeof msg["id"] === "number") {
-      const pending = this.pending.get(msg["id"]);
-      if (!pending) return;
-      this.pending.delete(msg["id"]);
-      clearTimeout(pending.timer);
-      if (msg["type"] === "error") {
-        pending.reject(
-          new Error(
-            `WebDriver BiDi error (${typeof msg["error"] === "string" ? msg["error"] : "unknown"}): ${typeof msg["message"] === "string" ? msg["message"] : ""}`,
-          ),
-        );
-      } else {
-        pending.resolve(toBidiJsonObject(msg["result"]));
-      }
+      this.handleCommandResponse(msg["id"], msg);
       return;
     }
-
     if (msg["type"] === "event" && typeof msg["method"] === "string") {
-      const listeners = this.eventListeners.get(msg["method"]);
-      if (listeners) {
-        const params = toBidiJsonObject(msg["params"]);
-        for (const fn of listeners) {
-          try {
-            fn(params);
-          } catch {
-            // isolate event listener errors
-          }
-        }
-      }
+      this.handleEventMessage(msg["method"], msg["params"]);
     }
   }
 }
@@ -419,7 +450,7 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async getTargetInfo(): Promise<DomTargetInfo> {
-    const info = await this.client.evaluate<{ url?: string; title?: string }>(
+    const info = await this.client.evaluate<{ url?: string; title?: string } | undefined>(
       "({ url: window.location.href, title: document.title })",
       false,
     );

@@ -85,6 +85,17 @@ function mergeFlowConfigs<R extends string>(
   };
 }
 
+async function runHooksSequentially<T extends string, R extends string>(
+  hooks: readonly ((ctx: FlowContext<T, R>) => Promise<void>)[],
+  ctx: FlowContext<T, R>,
+): Promise<void> {
+  let chain = Promise.resolve();
+  for (const hook of hooks) {
+    chain = chain.then(() => hook(ctx));
+  }
+  await chain;
+}
+
 /**
  * Group multiple related flows into a named suite with shared config, tags, nested suites,
  * and `beforeAll` / `beforeEach` / `afterEach` / `afterAll` lifecycle hooks.
@@ -130,7 +141,11 @@ export function reconcileSuiteAfterAllCounts(flows: readonly ReconcilableSuiteFl
   }
 }
 
-let serialGroupCounter = 0;
+interface SerialGroupCounter {
+  value: number;
+}
+
+const serialGroupCounter: SerialGroupCounter = { value: 0 };
 
 export function suite<T extends string = string, R extends string = string>(
   name: string,
@@ -162,7 +177,7 @@ export function suite<T extends string = string, R extends string = string>(
   } = suiteConfig;
   const serialGroup =
     mode === "serial"
-      ? (restFlowConfig.serialGroup ?? `serial:${++serialGroupCounter}:${name}`)
+      ? (restFlowConfig.serialGroup ?? `serial:${++serialGroupCounter.value}:${name}`)
       : restFlowConfig.serialGroup;
   const baseFlowConfig: FlowConfig<R> = {
     ...restFlowConfig,
@@ -274,13 +289,9 @@ export function suite<T extends string = string, R extends string = string>(
     const wrappedFn: FlowFn<T, R> = async (ctx) => {
       if (!ranBeforeAll && beforeAllHooks.length > 0) {
         ranBeforeAll = true;
-        for (const hook of beforeAllHooks) {
-          await hook(ctx);
-        }
+        await runHooksSequentially(beforeAllHooks, ctx);
       }
-      for (const hook of beforeEachHooks) {
-        await hook(ctx);
-      }
+      await runHooksSequentially(beforeEachHooks, ctx);
       let flowError: unknown;
       let threw = false;
       try {
@@ -289,14 +300,10 @@ export function suite<T extends string = string, R extends string = string>(
         threw = true;
         flowError = err;
       } finally {
-        for (const hook of afterEachHooks) {
-          await hook(ctx);
-        }
+        await runHooksSequentially(afterEachHooks, ctx);
         completedCount += 1;
         if (completedCount >= Math.max(1, expectedRunCount) && afterAllHooks.length > 0) {
-          for (const hook of afterAllHooks) {
-            await hook(ctx);
-          }
+          await runHooksSequentially(afterAllHooks, ctx);
         }
       }
       if (threw) throw flowError;

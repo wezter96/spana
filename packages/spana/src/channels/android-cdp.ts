@@ -86,18 +86,20 @@ export function resolveAndroidPackagePids(
   runAdb?: (args: string) => string,
 ): number[] {
   if (!packageName) return [];
+  let output = "";
   try {
-    const output = runAdb
+    output = runAdb
       ? runAdb(`-s ${serial} shell pidof ${packageName}`)
       : adbShell(serial, `pidof ${packageName}`);
-    return output
-      .trim()
-      .split(/\s+/)
-      .map((token) => Number.parseInt(token, 10))
-      .filter((pid) => Number.isFinite(pid));
   } catch {
-    return [];
+    output = "";
   }
+  const trimmed = output.trim();
+  if (!trimmed) return [];
+  return trimmed
+    .split(/\s+/)
+    .map((token) => Number.parseInt(token, 10))
+    .filter((pid) => Number.isFinite(pid));
 }
 
 /**
@@ -153,44 +155,68 @@ export class AndroidWebViewCdpChannel implements DomChannel {
     return this.forwardedPort;
   }
 
+  private async pollForWebViewSocket(
+    deadline: number,
+    hasPackage: boolean,
+  ): Promise<AndroidWebViewSocket | undefined> {
+    const sockets = discoverAndroidWebViewSockets(this.options.serial, this.options.runAdb);
+    const pids = this.options.packageName
+      ? resolveAndroidPackagePids(
+          this.options.serial,
+          this.options.packageName,
+          this.options.runAdb,
+        )
+      : [];
+    const chosen = selectAndroidWebViewSocket(sockets, pids, hasPackage);
+    if (chosen || Date.now() >= deadline) return chosen;
+    await new Promise((r) => setTimeout(r, 150));
+    return this.pollForWebViewSocket(deadline, hasPackage);
+  }
+
+  private async resolveTargetSocketName(): Promise<string> {
+    if (this.options.socketName) return this.options.socketName;
+    const hasPackage = Boolean(this.options.packageName);
+    // When a packageName is known, poll up to 5s for the app's own
+    // `webview_devtools_remote_<pid>` socket (it typically appears ~0.9s after
+    // launch) rather than falling back to Chrome's socket.
+    const pollBudgetMs = hasPackage ? Math.min(this.options.timeoutMs ?? 5000, 5000) : 0;
+    const chosen = await this.pollForWebViewSocket(Date.now() + pollBudgetMs, hasPackage);
+    if (!chosen) {
+      const pkgNote = this.options.packageName ? ` for package ${this.options.packageName}` : "";
+      throw new Error(
+        `No debuggable Android WebView socket found${pkgNote} on ${this.options.serial}. ` +
+          `Enable WebView.setWebContentsDebuggingEnabled(true) (Capacitor: webContentsDebuggingEnabled: true) ` +
+          `or use spana-bridge.`,
+      );
+    }
+    return chosen.socketName;
+  }
+
+  private attachFetchInterceptor(cdp: CdpDomChannel): void {
+    cdp.onEvent("Fetch.requestPaused", (params, sessionId) => {
+      const requestId = params.requestId;
+      if (typeof requestId !== "string") return;
+      const route = this.routes.findLast((candidate) =>
+        candidate.matches(params.request?.url ?? ""),
+      );
+      const resume = () => cdp.sendCommand("Fetch.continueRequest", { requestId }, sessionId);
+      const operation = route
+        ? route.response
+          ? cdp.sendCommand("Fetch.fulfillRequest", { requestId, ...route.response }, sessionId)
+          : cdp.sendCommand(
+              "Fetch.failRequest",
+              { requestId, errorReason: "BlockedByClient" },
+              sessionId,
+            )
+        : resume();
+      void operation.catch(() => (route ? resume().catch(() => {}) : undefined));
+    });
+  }
+
   async connect(): Promise<void> {
     if (this.isConnected()) return;
 
-    let socketName = this.options.socketName;
-    if (!socketName) {
-      const hasPackage = Boolean(this.options.packageName);
-      // When a packageName is known, poll up to 5s for the app's own
-      // `webview_devtools_remote_<pid>` socket (it typically appears ~0.9s after
-      // launch) rather than falling back to Chrome's socket.
-      const pollBudgetMs = hasPackage ? Math.min(this.options.timeoutMs ?? 5000, 5000) : 0;
-      const deadline = Date.now() + pollBudgetMs;
-      let chosen: AndroidWebViewSocket | undefined;
-
-      while (true) {
-        const sockets = discoverAndroidWebViewSockets(this.options.serial, this.options.runAdb);
-        const pids = this.options.packageName
-          ? resolveAndroidPackagePids(
-              this.options.serial,
-              this.options.packageName,
-              this.options.runAdb,
-            )
-          : [];
-        chosen = selectAndroidWebViewSocket(sockets, pids, hasPackage);
-        if (chosen || Date.now() >= deadline) break;
-        await new Promise((r) => setTimeout(r, 150));
-      }
-
-      if (!chosen) {
-        const pkgNote = this.options.packageName ? ` for package ${this.options.packageName}` : "";
-        throw new Error(
-          `No debuggable Android WebView socket found${pkgNote} on ${this.options.serial}. ` +
-            `Enable WebView.setWebContentsDebuggingEnabled(true) (Capacitor: webContentsDebuggingEnabled: true) ` +
-            `or use spana-bridge.`,
-        );
-      }
-      socketName = chosen.socketName;
-    }
-
+    const socketName = await this.resolveTargetSocketName();
     const port = this.options.localPort ?? allocatePort(9222);
     this.allocatedByUs = this.options.localPort === undefined;
     this.forwardedPort = port;
@@ -204,32 +230,15 @@ export class AndroidWebViewCdpChannel implements DomChannel {
         `tcp:${port}`,
         `localabstract:${socketName}`,
       ]);
-      this.cdp = new CdpDomChannel({
+      const cdp = new CdpDomChannel({
         endpointUrl: `http://127.0.0.1:${port}`,
         timeoutMs: this.options.timeoutMs,
         fetchFn: this.options.fetchFn,
         createWebSocket: this.options.createWebSocket,
       });
-      const cdp = this.cdp;
-      cdp.onEvent("Fetch.requestPaused", (params, sessionId) => {
-        const requestId = params?.requestId;
-        if (typeof requestId !== "string") return;
-        const route = this.routes.findLast((candidate) =>
-          candidate.matches(params?.request?.url ?? ""),
-        );
-        const resume = () => cdp.sendCommand("Fetch.continueRequest", { requestId }, sessionId);
-        const operation = route
-          ? route.response
-            ? cdp.sendCommand("Fetch.fulfillRequest", { requestId, ...route.response }, sessionId)
-            : cdp.sendCommand(
-                "Fetch.failRequest",
-                { requestId, errorReason: "BlockedByClient" },
-                sessionId,
-              )
-          : resume();
-        void operation.catch(() => (route ? resume().catch(() => {}) : undefined));
-      });
-      await this.cdp.connect();
+      this.cdp = cdp;
+      this.attachFetchInterceptor(cdp);
+      await cdp.connect();
       if (this.routes.length) await this.ensureInterception();
     } catch (error) {
       await this.disconnect();

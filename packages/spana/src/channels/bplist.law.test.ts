@@ -1,23 +1,35 @@
-import { Predicate } from "effect";
+import { Match, Predicate } from "effect";
 import { describe, expect, test } from "bun:test";
 import { isRecord } from "../core/type-guards.js";
 import * as fc from "fast-check";
 import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
 
 /** Encodings the decoder reads but plain JS values do not pick: each decodes to `.v`. */
-class Uid {
-  constructor(readonly v: number) {}
+const SPECIAL_TAG = Symbol("bplist-special");
+
+interface Uid {
+  readonly [SPECIAL_TAG]: "uid";
+  readonly v: number;
 }
-class Utf8 {
-  constructor(readonly v: string) {}
+interface Utf8 {
+  readonly [SPECIAL_TAG]: "utf8";
+  readonly v: string;
 }
-class Float32 {
-  constructor(readonly v: number) {}
+interface Float32 {
+  readonly [SPECIAL_TAG]: "float32";
+  readonly v: number;
 }
-class Int128 {
-  constructor(readonly v: number) {}
+interface Int128 {
+  readonly [SPECIAL_TAG]: "int128";
+  readonly v: number;
 }
 type Special = Uid | Utf8 | Float32 | Int128;
+
+const makeUid = (v: number): Uid => ({ [SPECIAL_TAG]: "uid", v });
+const makeUtf8 = (v: string): Utf8 => ({ [SPECIAL_TAG]: "utf8", v });
+const makeFloat32 = (v: number): Float32 => ({ [SPECIAL_TAG]: "float32", v });
+const makeInt128 = (v: number): Int128 => ({ [SPECIAL_TAG]: "int128", v });
+
 type Plist =
   | null
   | boolean
@@ -29,15 +41,25 @@ type Plist =
   | Plist[]
   | { [k: string]: Plist };
 
-const isSpecial = (v: unknown): v is Special =>
-  v instanceof Uid || v instanceof Utf8 || v instanceof Float32 || v instanceof Int128;
+type DecodedPlist =
+  | null
+  | boolean
+  | number
+  | string
+  | Buffer
+  | Date
+  | DecodedPlist[]
+  | { [k: string]: DecodedPlist };
+
+const isSpecial = (v: Plist): v is Special =>
+  v !== null && typeof v === "object" && SPECIAL_TAG in v;
 
 /** What the decoder should return for `v`. */
-function decoded(v: Plist): unknown {
+function decoded(v: Plist): DecodedPlist {
   if (isSpecial(v)) return v.v;
   if (Array.isArray(v)) return v.map(decoded);
   if (v && typeof v === "object" && !Buffer.isBuffer(v) && !Predicate.isDate(v)) {
-    const out: Record<string, unknown> = {};
+    const out: { [k: string]: DecodedPlist } = {};
     for (const [k, x] of Object.entries(v)) {
       Object.defineProperty(out, k, {
         value: decoded(x),
@@ -60,6 +82,30 @@ const uintBE = (n: number, size: number): Buffer => {
   return b;
 };
 
+const intBytes = (n: number): Buffer => {
+  if (n >= 0 && n < 0x100) return Buffer.from([0x10, n]);
+  if (n >= 0 && n < 0x10000) return Buffer.concat([Buffer.from([0x11]), uintBE(n, 2)]);
+  if (n >= 0 && n < 0x100000000) return Buffer.concat([Buffer.from([0x12]), uintBE(n, 4)]);
+  const b = Buffer.alloc(9);
+  b[0] = 0x13;
+  b.writeBigInt64BE(BigInt(n), 1);
+  return b;
+};
+
+const head = (type: number, len: number): Buffer =>
+  len < 15 ? Buffer.from([type | len]) : Buffer.concat([Buffer.from([type | 0x0f]), intBytes(len)]);
+
+/** A one-object plist whose object bytes are `obj`. */
+function single(obj: number[]): Buffer {
+  const b = Buffer.concat([Buffer.from("bplist00", "latin1"), Buffer.from(obj)]);
+  const trailer = Buffer.alloc(32);
+  trailer[6] = 1;
+  trailer[7] = 1;
+  trailer.writeBigUInt64BE(1n, 8);
+  trailer.writeBigUInt64BE(BigInt(b.length), 24);
+  return Buffer.concat([b, Buffer.from([8]), trailer]);
+}
+
 interface Layout {
   refSize: number;
   offsetSize: number;
@@ -67,6 +113,59 @@ interface Layout {
   rootLast: boolean;
   /** Write equal strings once and share the ref (as Apple's writer does). */
   share: boolean;
+}
+
+function specialLeafBytes(v: Special): Buffer {
+  return Match.value(v).pipe(
+    Match.when({ [SPECIAL_TAG]: "uid" }, ({ v: n }) => {
+      const size = n < 0x100 ? 1 : n < 0x10000 ? 2 : 4;
+      return Buffer.concat([Buffer.from([0x80 | (size - 1)]), uintBE(n, size)]);
+    }),
+    Match.when({ [SPECIAL_TAG]: "utf8" }, ({ v: str }) => {
+      const bytes = Buffer.from(str, "utf-8");
+      return Buffer.concat([head(0x70, bytes.length), bytes]);
+    }),
+    Match.when({ [SPECIAL_TAG]: "float32" }, ({ v: f }) => {
+      const out = Buffer.alloc(5);
+      out[0] = 0x22;
+      out.writeFloatBE(f, 1);
+      return out;
+    }),
+    Match.when({ [SPECIAL_TAG]: "int128" }, ({ v: n }) => {
+      const out = Buffer.alloc(17);
+      out[0] = 0x14;
+      out.writeBigInt64BE(BigInt(n) >> 64n, 1);
+      out.writeBigUInt64BE(BigInt.asUintN(64, BigInt(n)), 9);
+      return out;
+    }),
+    Match.exhaustive,
+  );
+}
+
+function leafBytes(v: Exclude<Plist, Plist[] | { [k: string]: Plist }>): Buffer {
+  if (v === null) return Buffer.from([0x00]);
+  if (v === false) return Buffer.from([0x08]);
+  if (v === true) return Buffer.from([0x09]);
+  if (typeof v === "number" && Number.isInteger(v)) return intBytes(v);
+  if (typeof v === "number") {
+    const out = Buffer.alloc(9);
+    out[0] = 0x23;
+    out.writeDoubleBE(v, 1);
+    return out;
+  }
+  if (typeof v === "string") {
+    return Array.from(v).every((c) => c.charCodeAt(0) < 0x80)
+      ? Buffer.concat([head(0x50, v.length), Buffer.from(v, "latin1")])
+      : Buffer.concat([head(0x60, v.length), Buffer.from(v, "utf16le").swap16()]);
+  }
+  if (Buffer.isBuffer(v)) return Buffer.concat([head(0x40, v.length), v]);
+  if (Predicate.isDate(v)) {
+    const out = Buffer.alloc(9);
+    out[0] = 0x33;
+    out.writeDoubleBE((v.getTime() - Date.UTC(2001, 0, 1)) / 1000, 1);
+    return out;
+  }
+  return specialLeafBytes(v);
 }
 
 /** Minimal bplist00 writer, enough to round-trip the decoder across layouts. */
@@ -81,63 +180,6 @@ function encode(
 ): Buffer {
   const objects: Buffer[] = [];
   const shared = new Map<string, number>();
-  const intBytes = (n: number): Buffer => {
-    if (n >= 0 && n < 0x100) return Buffer.from([0x10, n]);
-    if (n >= 0 && n < 0x10000) return Buffer.concat([Buffer.from([0x11]), uintBE(n, 2)]);
-    if (n >= 0 && n < 0x100000000) return Buffer.concat([Buffer.from([0x12]), uintBE(n, 4)]);
-    const b = Buffer.alloc(9);
-    b[0] = 0x13;
-    b.writeBigInt64BE(BigInt(n), 1);
-    return b;
-  };
-  const head = (type: number, len: number) =>
-    len < 15
-      ? Buffer.from([type | len])
-      : Buffer.concat([Buffer.from([type | 0x0f]), intBytes(len)]);
-
-  function leafBytes(v: Exclude<Plist, Plist[] | { [k: string]: Plist }>): Buffer {
-    if (v === null) return Buffer.from([0x00]);
-    if (v === false) return Buffer.from([0x08]);
-    if (v === true) return Buffer.from([0x09]);
-    if (typeof v === "number" && Number.isInteger(v)) return intBytes(v);
-    if (typeof v === "number") {
-      const out = Buffer.alloc(9);
-      out[0] = 0x23;
-      out.writeDoubleBE(v, 1);
-      return out;
-    }
-    if (typeof v === "string") {
-      return Array.from(v).every((c) => c.charCodeAt(0) < 0x80)
-        ? Buffer.concat([head(0x50, v.length), Buffer.from(v, "latin1")])
-        : Buffer.concat([head(0x60, v.length), Buffer.from(v, "utf16le").swap16()]);
-    }
-    if (Buffer.isBuffer(v)) return Buffer.concat([head(0x40, v.length), v]);
-    if (Predicate.isDate(v)) {
-      const out = Buffer.alloc(9);
-      out[0] = 0x33;
-      out.writeDoubleBE((v.getTime() - Date.UTC(2001, 0, 1)) / 1000, 1);
-      return out;
-    }
-    if (v instanceof Uid) {
-      const size = v.v < 0x100 ? 1 : v.v < 0x10000 ? 2 : 4;
-      return Buffer.concat([Buffer.from([0x80 | (size - 1)]), uintBE(v.v, size)]);
-    }
-    if (v instanceof Utf8) {
-      const bytes = Buffer.from(v.v, "utf-8");
-      return Buffer.concat([head(0x70, bytes.length), bytes]);
-    }
-    if (v instanceof Float32) {
-      const out = Buffer.alloc(5);
-      out[0] = 0x22;
-      out.writeFloatBE(v.v, 1);
-      return out;
-    }
-    const out = Buffer.alloc(17);
-    out[0] = 0x14;
-    out.writeBigInt64BE(BigInt(v.v) >> 64n, 1);
-    out.writeBigUInt64BE(BigInt.asUintN(64, BigInt(v.v)), 9);
-    return out;
-  }
 
   function add(v: Plist): number {
     if (share && typeof v === "string") {
@@ -203,10 +245,10 @@ const leaf: fc.Arbitrary<Plist> = fc.oneof(
   fc.string({ unit: "grapheme", maxLength: 40 }),
   fc.uint8Array({ maxLength: 40 }).map((a) => Buffer.from(a)),
   fc.date({ noInvalidDate: true, min: new Date(0), max: new Date(4e12) }),
-  fc.integer({ min: 0, max: 2 ** 32 - 1 }).map((n) => new Uid(n)),
-  fc.string({ unit: "grapheme", maxLength: 40 }).map((s) => new Utf8(s)),
-  fc.float({ noNaN: true }).map((f) => new Float32(f)),
-  fc.integer({ min: -(2 ** 40), max: 2 ** 40 }).map((n) => new Int128(n)),
+  fc.integer({ min: 0, max: 2 ** 32 - 1 }).map((n) => makeUid(n)),
+  fc.string({ unit: "grapheme", maxLength: 40 }).map((s) => makeUtf8(s)),
+  fc.float({ noNaN: true }).map((f) => makeFloat32(f)),
+  fc.integer({ min: -(2 ** 40), max: 2 ** 40 }).map((n) => makeInt128(n)),
 );
 
 const layout = fc.record({
@@ -265,17 +307,6 @@ describe("parseBinaryPlist laws", () => {
 });
 
 describe("parseBinaryPlist edge cases", () => {
-  /** A one-object plist whose object bytes are `obj`. */
-  const single = (obj: number[]) => {
-    const b = Buffer.concat([Buffer.from("bplist00", "latin1"), Buffer.from(obj)]);
-    const trailer = Buffer.alloc(32);
-    trailer[6] = 1;
-    trailer[7] = 1;
-    trailer.writeBigUInt64BE(1n, 8);
-    trailer.writeBigUInt64BE(BigInt(b.length), 24);
-    return Buffer.concat([b, Buffer.from([8]), trailer]);
-  };
-
   test("isBinaryPlist checks all 8 magic bytes and the 40-byte minimum", () => {
     const ok = encode(null);
     expect(isBinaryPlist(ok)).toBe(true);
@@ -305,7 +336,7 @@ describe("parseBinaryPlist edge cases", () => {
     expect(() => parseBinaryPlist(single([0x21, 0, 0]))).toThrow(
       "bplist: unsupported real byte length 2",
     );
-    expect(() => parseBinaryPlist(single([0x15, ...Array(32).fill(0)]))).toThrow(
+    expect(() => parseBinaryPlist(single([0x15, ...Array.from({ length: 32 }, () => 0)]))).toThrow(
       "bplist: unsupported integer byte length 32",
     );
     expect(() => parseBinaryPlist(single([0x90]))).toThrow(
