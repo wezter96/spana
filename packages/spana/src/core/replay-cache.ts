@@ -1,10 +1,12 @@
-import { Predicate } from "effect";
+import { Option, Predicate, Result, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import type { ExtendedSelector } from "../schemas/selector.js";
 import type { PromiseApp } from "../api/app.js";
 import { asOptString, isRecord } from "./type-guards.js";
+
+const ReplayCacheJsonSchema = Schema.fromJsonString(Schema.JsonObject);
 
 function isReplayCacheEntry(value: unknown): value is ReplayCacheEntry {
   return (
@@ -105,13 +107,10 @@ export class ReplayCacheStore {
   get(key: string): ReplayCacheEntry | null {
     const p = this.filePath(key);
     if (!existsSync(p)) return null;
-    try {
-      const raw = readFileSync(p, "utf-8");
-      const parsed: unknown = JSON.parse(raw);
-      return isReplayCacheEntry(parsed) ? parsed : null;
-    } catch {
-      return null;
-    }
+    const raw = Result.getOrUndefined(Result.try(() => readFileSync(p, "utf-8")));
+    if (raw === undefined) return null;
+    const decoded = Schema.decodeOption(ReplayCacheJsonSchema)(raw);
+    return Option.isSome(decoded) && isReplayCacheEntry(decoded.value) ? decoded.value : null;
   }
 
   set(entry: ReplayCacheEntry): void {
@@ -158,6 +157,17 @@ export async function replayRecordedAction(app: PromiseApp, action: RecordedActi
   }
 }
 
+async function replayActionsSequentially(
+  app: PromiseApp,
+  actions: readonly RecordedAction[],
+): Promise<void> {
+  let chain = Promise.resolve();
+  for (const action of actions) {
+    chain = chain.then(() => replayRecordedAction(app, action));
+  }
+  await chain;
+}
+
 export interface ReplaySessionOptions {
   flowName: string;
   platform: string;
@@ -175,6 +185,24 @@ export interface ReplaySessionOptions {
  * - In `read-write` mode: hands off to `executor` on miss or mismatch (self-healing), and ONLY commits
  *   new/healed recordings to `.spana/cache/` after `markVerified(verifierName)` is called by a real assertion!
  */
+const OUTCOME_STATUS_SUMMARY_FIELD: Record<
+  ReplayStepOutcome["status"],
+  keyof ReplayCacheSummary | undefined
+> = {
+  replayed: "replayed",
+  "handed-off": "handedOff",
+  missed: "missed",
+  live: undefined,
+};
+
+const WRITE_STATUS_SUMMARY_FIELD: Record<CacheWriteStatus, keyof ReplayCacheSummary | undefined> = {
+  saved: "saved",
+  evicted: "evicted",
+  unconfirmed: "unconfirmed",
+  kept: undefined,
+  skipped: undefined,
+};
+
 export class ReplaySession {
   private readonly flowName: string;
   private readonly platform: string;
@@ -208,9 +236,7 @@ export class ReplaySession {
     // 1. Try deterministic replay first (zero LLM calls)
     if (cached && cached.actions.length > 0) {
       try {
-        for (const action of cached.actions) {
-          await replayRecordedAction(this.app, action);
-        }
+        await replayActionsSequentially(this.app, cached.actions);
         const outcome: ReplayStepOutcome = {
           goal,
           key,
@@ -309,6 +335,13 @@ export class ReplaySession {
     return saved;
   }
 
+  private evictEntry(key: string, outcomeIndex: number): boolean {
+    if (!this.store.delete(key)) return false;
+    const outcome = this.outcomes[outcomeIndex];
+    if (outcome) outcome.writeStatus = "evicted";
+    return true;
+  }
+
   /**
    * Call when the flow attempt fails: evicts any replayed recordings involved in the
    * failure (in `read-write` mode) and discards unconfirmed recordings so broken paths
@@ -318,16 +351,10 @@ export class ReplaySession {
     let evicted = 0;
     if (this.mode === "read-write") {
       for (const replayed of this.replayedKeys) {
-        if (this.store.delete(replayed.key)) {
-          const outcome = this.outcomes[replayed.outcomeIndex];
-          if (outcome) outcome.writeStatus = "evicted";
-          evicted += 1;
-        }
+        if (this.evictEntry(replayed.key, replayed.outcomeIndex)) evicted += 1;
       }
       for (const pending of this.pendingWrites) {
-        if (pending.wasExisting && this.store.delete(pending.entry.key)) {
-          const outcome = this.outcomes[pending.outcomeIndex];
-          if (outcome) outcome.writeStatus = "evicted";
+        if (pending.wasExisting && this.evictEntry(pending.entry.key, pending.outcomeIndex)) {
           evicted += 1;
         }
       }
@@ -351,13 +378,10 @@ export class ReplaySession {
       unconfirmed: 0,
     };
     for (const o of this.outcomes) {
-      if (o.status === "replayed") summary.replayed++;
-      else if (o.status === "handed-off") summary.handedOff++;
-      else if (o.status === "missed") summary.missed++;
-
-      if (o.writeStatus === "saved") summary.saved++;
-      else if (o.writeStatus === "evicted") summary.evicted++;
-      else if (o.writeStatus === "unconfirmed") summary.unconfirmed++;
+      const statusField = OUTCOME_STATUS_SUMMARY_FIELD[o.status];
+      if (statusField) summary[statusField]++;
+      const writeField = o.writeStatus ? WRITE_STATUS_SUMMARY_FIELD[o.writeStatus] : undefined;
+      if (writeField) summary[writeField]++;
     }
     return summary;
   }

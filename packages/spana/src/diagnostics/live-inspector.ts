@@ -36,6 +36,28 @@ export interface NetworkEventFilter {
  * Bounded in-memory ring buffer capturing live network requests from CDP (`Network.*`)
  * or Playwright (`request` / `response` / `requestfailed`) events.
  */
+function isFailedNetworkEvent(event: LiveNetworkEvent): boolean {
+  return Boolean(event.failed) || (event.status !== undefined && event.status >= 400);
+}
+
+function matchesNetworkFilter(
+  event: LiveNetworkEvent,
+  filter: NetworkEventFilter,
+  urlNeedle: string | undefined,
+  methodUpper: string | undefined,
+): boolean {
+  if (urlNeedle && !event.url.toLowerCase().includes(urlNeedle)) return false;
+  if (methodUpper && event.method !== methodUpper) return false;
+  if (filter.failedOnly && !isFailedNetworkEvent(event)) return false;
+  if (
+    filter.minStatus !== undefined &&
+    (event.status === undefined || event.status < filter.minStatus)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export class NetworkEventBuffer {
   private readonly maxEntries: number;
   private readonly events: LiveNetworkEvent[] = [];
@@ -122,24 +144,9 @@ export class NetworkEventBuffer {
   }
 
   query(filter: NetworkEventFilter = {}): LiveNetworkEvent[] {
-    let result = this.events.filter((e) => {
-      if (filter.urlIncludes && !e.url.toLowerCase().includes(filter.urlIncludes.toLowerCase())) {
-        return false;
-      }
-      if (filter.method && e.method !== filter.method.toUpperCase()) {
-        return false;
-      }
-      if (filter.failedOnly && !e.failed && (e.status === undefined || e.status < 400)) {
-        return false;
-      }
-      if (
-        filter.minStatus !== undefined &&
-        (e.status === undefined || e.status < filter.minStatus)
-      ) {
-        return false;
-      }
-      return true;
-    });
+    const urlNeedle = filter.urlIncludes?.toLowerCase();
+    const methodUpper = filter.method?.toUpperCase();
+    let result = this.events.filter((e) => matchesNetworkFilter(e, filter, urlNeedle, methodUpper));
     if (filter.limit && filter.limit > 0 && result.length > filter.limit) {
       result = result.slice(-filter.limit);
     }
@@ -160,7 +167,7 @@ export interface ComponentTreeNode {
   framework: "react" | "vue" | "web-component";
   name: string;
   testID?: string;
-  props?: Record<string, unknown>;
+  props?: Record<string, string | number | boolean | null>;
   children: ComponentTreeNode[];
 }
 

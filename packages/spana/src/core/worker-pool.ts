@@ -1,14 +1,14 @@
-import { Predicate } from "effect";
-import { ifTruthy, optionalItems } from "./compact.js";
+import { Option, Predicate, Schema } from "effect";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
-import type { TestResult } from "./engine.js";
-import { asOptBoolean, asOptString, isRecord } from "./type-guards.js";
 import type { Platform } from "../schemas/selector.js";
+import { ifTruthy, optionalItems } from "./compact.js";
+import type { TestResult } from "./engine.js";
 import { missingResults, warnMissing } from "./result-invariant.js";
 import { createWorkScheduler, ScheduleLocks, type UnitClaim } from "./scheduling.js";
+import { isRecord } from "./type-guards.js";
 
 export const DEFAULT_MAX_WORKERS_PER_PROCESS = 8;
 
@@ -41,6 +41,38 @@ export interface SharedFlowQueueOptions {
   longPollMs?: number;
 }
 
+interface ClaimResponseBody {
+  flowName: string | null;
+  flowNames: string[] | null;
+  wait?: true;
+  leaseId?: string;
+}
+
+const ClaimPayloadFromJson = Schema.fromJsonString(
+  Schema.Struct({
+    wait: Schema.optional(Schema.Boolean),
+    flowNames: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    flowName: Schema.optional(Schema.NullOr(Schema.String)),
+    leaseId: Schema.optional(Schema.String),
+  }),
+);
+
+const JsonFromString = Schema.fromJsonString(Schema.Json);
+
+function normalizeQueueUnits(orderedItems: ReadonlyArray<string | string[]>): string[][] {
+  const queue: string[][] = [];
+  for (const item of orderedItems) {
+    const unit = Array.isArray(item) ? [...item] : [item];
+    if (unit.length > 0) queue.push(unit);
+  }
+  return queue;
+}
+
+function readRequestHeader(req: IncomingMessage, name: string): string | undefined {
+  const v = req.headers[name];
+  return typeof v === "string" ? v : undefined;
+}
+
 /**
  * Start a lightweight local HTTP work-stealing queue serving an already-ordered
  * (longest-first) list of flow names or indivisible serial-group work units to
@@ -55,9 +87,7 @@ export async function startSharedFlowQueueServer(
   orderedItems: Array<string | string[]>,
   options: SharedFlowQueueOptions = {},
 ): Promise<SharedFlowQueueServer> {
-  const queue: string[][] = orderedItems
-    .map((item) => (Array.isArray(item) ? [...item] : [item]))
-    .filter((unit) => unit.length > 0);
+  const queue = normalizeQueueUnits(orderedItems);
   const locks = options.locks ?? new ScheduleLocks();
   const scheduler = createWorkScheduler(queue, {
     claimOf: options.claimOf ?? (() => ({})),
@@ -78,58 +108,58 @@ export async function startSharedFlowQueueServer(
     lease.release();
   };
 
-  const claimWithin = async (deadline: number) => {
-    while (true) {
-      if (closed) return null;
-      const r = scheduler.tryNext();
-      if (r !== "wait") return r;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return "wait" as const;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        locks.changed(),
-        new Promise((wake) => (timer = setTimeout(wake, remaining))),
-      ]);
-      if (timer) clearTimeout(timer);
+  const claimWithin = async (deadline: number): Promise<ReturnType<typeof scheduler.tryNext>> => {
+    if (closed) return null;
+    const r = scheduler.tryNext();
+    if (r !== "wait") return r;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return "wait";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      locks.changed(),
+      new Promise((wake) => {
+        timer = setTimeout(wake, remaining);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    return claimWithin(deadline);
+  };
+
+  const handleClaim = async (claimant: string | undefined, res: ServerResponse): Promise<void> => {
+    const r = await claimWithin(Date.now() + longPollMs);
+    let body: ClaimResponseBody;
+    if (r === "wait") {
+      body = { flowName: null, flowNames: null, wait: true };
+    } else if (r === null) {
+      body = { flowName: null, flowNames: null };
+    } else {
+      const leaseId = String(nextLease++);
+      leases.set(leaseId, {
+        release: () => r.release(),
+        ...ifTruthy(claimant, (v) => ({ claimant: v })),
+      });
+      if (claimant) {
+        const list = claimsByClaimant.get(claimant) ?? [];
+        list.push(...r.unit);
+        claimsByClaimant.set(claimant, list);
+      }
+      body = { flowName: r.unit[0] ?? null, flowNames: r.unit, leaseId };
     }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
   };
 
   const server = createServer((req, res) => {
-    const header = (name: string) => {
-      const v = req.headers[name];
-      return typeof v === "string" ? v : undefined;
-    };
     if (req.url === "/release" && req.method === "POST") {
-      releaseLease(header("x-spana-done"));
+      releaseLease(readRequestHeader(req, "x-spana-done"));
       res.writeHead(204);
       res.end();
       return;
     }
     if (req.url === "/claim" && (req.method === "POST" || req.method === "GET")) {
-      releaseLease(header("x-spana-done"));
-      const claimant = header("x-spana-claimant");
-      void claimWithin(Date.now() + longPollMs).then((r) => {
-        let body: Record<string, unknown>;
-        if (r === "wait") {
-          body = { flowName: null, flowNames: null, wait: true };
-        } else if (r === null) {
-          body = { flowName: null, flowNames: null };
-        } else {
-          const leaseId = String(nextLease++);
-          leases.set(leaseId, {
-            release: () => r.release(),
-            ...ifTruthy(claimant, (v) => ({ claimant: v })),
-          });
-          if (claimant) {
-            const list = claimsByClaimant.get(claimant) ?? [];
-            list.push(...r.unit);
-            claimsByClaimant.set(claimant, list);
-          }
-          body = { flowName: r.unit[0] ?? null, flowNames: r.unit, leaseId };
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
-      });
+      releaseLease(readRequestHeader(req, "x-spana-done"));
+      const claimant = readRequestHeader(req, "x-spana-claimant");
+      void handleClaim(claimant, res);
       return;
     }
     res.writeHead(404);
@@ -193,6 +223,23 @@ export interface RemoteWorkUnitClaimer {
   release(unit: string[]): Promise<void>;
 }
 
+interface DecodedClaimUnit {
+  readonly wait: boolean;
+  readonly unit: string[] | null;
+  readonly leaseId?: string;
+}
+
+function decodeClaimResponse(text: string): DecodedClaimUnit {
+  const decoded = Schema.decodeOption(ClaimPayloadFromJson)(text);
+  if (Option.isNone(decoded)) return { wait: false, unit: null };
+  const data = decoded.value;
+  if (data.wait === true) return { wait: true, unit: null };
+  let unit: string[] | null = null;
+  if (data.flowNames && data.flowNames.length > 0) unit = [...data.flowNames];
+  else if (typeof data.flowName === "string") unit = [data.flowName];
+  return { wait: false, unit, leaseId: data.leaseId };
+}
+
 /** Client helper for a worker process to claim the next indivisible work unit (single flow or serial group) from `SPANA_QUEUE_URL`. */
 export function createRemoteWorkUnitClaimer(queueUrl: string): RemoteWorkUnitClaimer {
   const base = queueUrl.replace(/\/+$/, "");
@@ -201,30 +248,21 @@ export function createRemoteWorkUnitClaimer(queueUrl: string): RemoteWorkUnitCla
     const id = unit ? leaseOf.get(unit) : undefined;
     return id ? { "x-spana-done": id } : {};
   };
-  const claim = async (finished?: string[]): Promise<string[] | null> => {
-    let done = doneHeader(finished);
-    while (true) {
-      const res = await fetch(`${base}/claim`, {
-        method: "POST",
-        headers: { ...claimHeaders(), ...done },
-      });
-      done = {};
-      if (!res.ok) return null;
-      const rawData: unknown = await res.json();
-      const data = isRecord(rawData) ? rawData : {};
-      if (asOptBoolean(data["wait"])) continue;
-      const rawFlowNames = Array.isArray(data["flowNames"])
-        ? data["flowNames"].filter((n): n is string => typeof n === "string")
-        : undefined;
-      const flowName = asOptString(data["flowName"]);
-      let unit: string[] | null = null;
-      if (rawFlowNames && rawFlowNames.length > 0) unit = rawFlowNames;
-      else if (flowName !== undefined) unit = [flowName];
-      const leaseId = asOptString(data["leaseId"]);
-      if (unit && leaseId) leaseOf.set(unit, leaseId);
-      return unit;
-    }
+
+  const pollClaim = async (done: Record<string, string>): Promise<string[] | null> => {
+    const res = await fetch(`${base}/claim`, {
+      method: "POST",
+      headers: { ...claimHeaders(), ...done },
+    });
+    if (!res.ok) return null;
+    const payload = decodeClaimResponse(await res.text());
+    if (payload.wait) return pollClaim({});
+    if (payload.unit && payload.leaseId) leaseOf.set(payload.unit, payload.leaseId);
+    return payload.unit;
   };
+
+  const claim = (finished?: string[]): Promise<string[] | null> => pollClaim(doneHeader(finished));
+
   return Object.assign(claim, {
     release: async (unit: string[]) => {
       const headers = doneHeader(unit);
@@ -280,6 +318,42 @@ export function planProcessPool(
   };
 }
 
+interface WeightedPartitionItem<T> {
+  readonly item: T;
+  readonly idx: number;
+  readonly weight: number;
+}
+
+function computeDefaultPartitionWeight(hints: Record<string, number> | undefined): number {
+  if (!hints) return 1000;
+  const known = Object.values(hints).filter((v) => typeof v === "number" && v > 0);
+  if (known.length === 0) return 1000;
+  return known.reduce((a, b) => a + b, 0) / known.length;
+}
+
+function orderPartitionItems<T>(
+  items: readonly T[],
+  hints: Record<string, number> | undefined,
+  getName: ((item: T) => string) | undefined,
+): WeightedPartitionItem<T>[] {
+  const defaultWeight = computeDefaultPartitionWeight(hints);
+  const indexed = items.map((item, idx) => ({
+    item,
+    idx,
+    weight: hints && getName ? (hints[getName(item)] ?? defaultWeight) : 1000,
+  }));
+  const hasHints = hints !== undefined && getName !== undefined && Object.keys(hints).length > 0;
+  return hasHints ? indexed.toSorted((a, b) => b.weight - a.weight || a.idx - b.idx) : indexed;
+}
+
+function findLightestBucket(loads: readonly number[]): number {
+  let best = 0;
+  for (let i = 1; i < loads.length; i++) {
+    if ((loads[i] ?? 0) < (loads[best] ?? 0)) best = i;
+  }
+  return best;
+}
+
 /**
  * Partition flows across `processCount` buckets using Longest-Processing-Time-First (LPT)
  * bin packing when `durationHintsMs` are available so every child process finishes together.
@@ -297,37 +371,22 @@ export function partitionFlowsAcrossProcesses<T>(
     return items.length === 0 ? [] : [items];
   }
 
-  const hints = options?.durationHintsMs;
-  const getName = options?.getName;
-  const known = hints ? Object.values(hints).filter((v) => typeof v === "number" && v > 0) : [];
-  const defaultWeight = known.length > 0 ? known.reduce((a, b) => a + b, 0) / known.length : 1000;
-
-  const indexed = items.map((item, idx) => ({
-    item,
-    idx,
-    weight: hints && getName ? (hints[getName(item)] ?? defaultWeight) : 1000,
-  }));
-
-  const ordered =
-    hints && getName && Object.keys(hints).length > 0
-      ? indexed.toSorted((a, b) => b.weight - a.weight || a.idx - b.idx)
-      : indexed;
-
+  const ordered = orderPartitionItems(items, options?.durationHintsMs, options?.getName);
   const loads = Array.from({ length: count }, () => 0);
   const buckets: Array<Array<{ item: T; idx: number }>> = Array.from({ length: count }, () => []);
 
   for (const entry of ordered) {
-    let best = 0;
-    for (let i = 1; i < count; i++) {
-      if ((loads[i] ?? 0) < (loads[best] ?? 0)) best = i;
-    }
+    const best = findLightestBucket(loads);
     loads[best] = (loads[best] ?? 0) + entry.weight;
     buckets[best]?.push({ item: entry.item, idx: entry.idx });
   }
 
-  return buckets
-    .map((bucket) => bucket.toSorted((a, b) => a.idx - b.idx).map((e) => e.item))
-    .filter((b) => b.length > 0);
+  const result: T[][] = [];
+  for (const bucket of buckets) {
+    if (bucket.length === 0) continue;
+    result.push(bucket.toSorted((a, b) => a.idx - b.idx).map((e) => e.item));
+  }
+  return result;
 }
 
 export interface ProcessShardCommand {
@@ -396,13 +455,22 @@ export async function writeWorkerProcessReport(
 }
 
 export async function defaultReadJsonReport(reportJsonPath: string): Promise<TestResult[]> {
-  let content: string;
+  let content: string | undefined;
   try {
     content = await readFile(reportJsonPath, "utf8");
-  } catch {
-    return [];
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(
+        `[spana] Failed to read worker report ${reportJsonPath}: ${String(err)}\n`,
+      );
+    }
   }
-  const raw: unknown = JSON.parse(content);
+  if (content === undefined) return [];
+  const decoded = Schema.decodeOption(JsonFromString)(content);
+  if (Option.isNone(decoded)) {
+    throw new SyntaxError(`Invalid JSON in worker report ${reportJsonPath}`);
+  }
+  const raw = decoded.value;
   if (!isRecord(raw) || !Array.isArray(raw["results"])) return [];
   return raw["results"].filter(
     (entry): entry is TestResult =>
@@ -412,6 +480,113 @@ export async function defaultReadJsonReport(reportJsonPath: string): Promise<Tes
       typeof entry["status"] === "string" &&
       typeof entry["durationMs"] === "number",
   );
+}
+
+interface ShardSpawnResult {
+  readonly exitCode: number | null;
+  readonly spawnError?: string;
+}
+
+async function spawnShardProcess(
+  spawnFn: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess,
+  spec: ProcessShardCommand,
+  shardNumber: number,
+  queue: SharedFlowQueueServer | undefined,
+): Promise<ShardSpawnResult> {
+  try {
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const child = spawnFn(spec.command, spec.args, {
+        env: { ...process.env, ...spec.env, SPANA_QUEUE_CLAIMANT: String(shardNumber) },
+        stdio: "inherit",
+        ...ifTruthy(spec.cwd, (v) => ({ cwd: v })),
+      });
+      child.on("error", reject);
+      child.on("close", (code) => resolve(code));
+    }).finally(() => {
+      // The process is gone: give back any unit (and its locks) it still held.
+      queue?.releaseClaimant(shardNumber);
+    });
+    return { exitCode };
+  } catch (err) {
+    return { exitCode: null, spawnError: Predicate.isError(err) ? err.message : String(err) };
+  }
+}
+
+interface ShardReportReadResult {
+  readonly results: TestResult[];
+  readonly error?: string;
+}
+
+async function readShardReportSafe(
+  readReport: (reportJsonPath: string) => TestResult[] | Promise<TestResult[]>,
+  reportJsonPath: string,
+  shardNumber: number,
+): Promise<ShardReportReadResult> {
+  try {
+    return { results: await readReport(reportJsonPath) };
+  } catch (err) {
+    const msg = Predicate.isError(err) ? err.message : String(err);
+    return { results: [], error: `Failed to parse shard ${shardNumber} report: ${msg}` };
+  }
+}
+
+async function cleanupShardReport(reportJsonPath: string): Promise<void> {
+  try {
+    await unlink(reportJsonPath);
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+async function executeShardOutcome(
+  options: MultiProcessPoolOptions,
+  planProcessCount: number,
+  workerCount: number,
+  shardIdx: number,
+  spawnFn: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess,
+  readReport: (reportJsonPath: string) => TestResult[] | Promise<TestResult[]>,
+  shouldCleanup: boolean,
+): Promise<ProcessShardOutcome> {
+  const shardNumber = shardIdx + 1;
+  const shardStart = Date.now();
+  const spec = options.buildShardCommand(shardNumber, planProcessCount, workerCount);
+
+  const { exitCode, spawnError: initialSpawnError } = await spawnShardProcess(
+    spawnFn,
+    spec,
+    shardNumber,
+    options.queue,
+  );
+  const reportOutcome = await readShardReportSafe(readReport, spec.reportJsonPath, shardNumber);
+  const shardResults = reportOutcome.results;
+  const spawnError = initialSpawnError ?? reportOutcome.error;
+
+  if (shouldCleanup) {
+    await cleanupShardReport(spec.reportJsonPath);
+  }
+
+  if (exitCode !== 0 && shardResults.length === 0 && !options.expectedFlowNames) {
+    shardResults.push({
+      name: `worker-process-${shardNumber}`,
+      platform: "web",
+      status: "failed",
+      durationMs: Date.now() - shardStart,
+      error: {
+        category: "driver-error",
+        message:
+          spawnError ?? `Worker process ${shardNumber} exited with code ${exitCode ?? "unknown"}`,
+      },
+    });
+  }
+
+  return {
+    shardIndex: shardNumber,
+    workerCount,
+    exitCode,
+    durationMs: Date.now() - shardStart,
+    results: shardResults,
+    ...ifTruthy(spawnError, (val) => ({ error: val })),
+  };
 }
 
 /**
@@ -432,71 +607,17 @@ export async function runMultiProcessPool(
   const startedAt = Date.now();
 
   const processResults = await Promise.all(
-    plan.workersPerProcess.map(async (workerCount, shardIdx): Promise<ProcessShardOutcome> => {
-      const shardStart = Date.now();
-      const spec = options.buildShardCommand(shardIdx + 1, plan.processCount, workerCount);
-
-      let exitCode: number | null = null;
-      let spawnError: string | undefined;
-
-      try {
-        exitCode = await new Promise<number | null>((resolve, reject) => {
-          const child = spawnFn(spec.command, spec.args, {
-            env: { ...process.env, ...spec.env, SPANA_QUEUE_CLAIMANT: String(shardIdx + 1) },
-            stdio: "inherit",
-            ...ifTruthy(spec.cwd, (v) => ({ cwd: v })),
-          });
-          child.on("error", reject);
-          child.on("close", (code) => resolve(code));
-        }).finally(() => {
-          // The process is gone: give back any unit (and its locks) it still held.
-          options.queue?.releaseClaimant(shardIdx + 1);
-        });
-      } catch (err) {
-        spawnError = Predicate.isError(err) ? err.message : String(err);
-      }
-
-      let shardResults: TestResult[] = [];
-      try {
-        shardResults = await readReport(spec.reportJsonPath);
-      } catch (err) {
-        if (!spawnError) {
-          spawnError = `Failed to parse shard ${shardIdx + 1} report: ${err instanceof Error ? err.message : String(err)}`;
-        }
-      }
-
-      if (shouldCleanup) {
-        try {
-          await unlink(spec.reportJsonPath);
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-
-      if (exitCode !== 0 && shardResults.length === 0 && !options.expectedFlowNames) {
-        shardResults.push({
-          name: `worker-process-${shardIdx + 1}`,
-          platform: "web",
-          status: "failed",
-          durationMs: Date.now() - shardStart,
-          error: {
-            category: "driver-error",
-            message:
-              spawnError ??
-              `Worker process ${shardIdx + 1} exited with code ${exitCode ?? "unknown"}`,
-          },
-        });
-      }
-
-      return {
-        shardIndex: shardIdx + 1,
+    plan.workersPerProcess.map((workerCount, shardIdx) =>
+      executeShardOutcome(
+        options,
+        plan.processCount,
         workerCount,
-        exitCode,
-        durationMs: Date.now() - shardStart,
-        results: shardResults,
-        ...ifTruthy(spawnError, (val) => ({ error: val })),
-      };
-    }),
+        shardIdx,
+        spawnFn,
+        readReport,
+        shouldCleanup,
+      ),
+    ),
   );
 
   const results = processResults.flatMap((p) => p.results);

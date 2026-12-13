@@ -116,55 +116,51 @@ export interface ParallelResult {
   workerStats: Map<string, { flowCount: number; totalMs: number }>;
 }
 
-export async function runParallel(config: ParallelRunnerConfig): Promise<ParallelResult> {
-  const {
-    workers,
-    flows: rawFlows,
-    onFlowComplete,
-    onFlowStart,
-    retries = 0,
-    retryDelay = 0,
-    bail,
-    durationHintsMs,
-    claimNextFlow,
-    claimNextWorkUnit,
-  } = config;
-  const focusedFlows = focusFlows(rawFlows);
-  const hasRemoteQueue = Boolean(claimNextWorkUnit || claimNextFlow);
-  // Group serial suites into indivisible work units BEFORE sorting by duration hints (2.5)
-  const workUnits: FlowDefinition[][] = hasRemoteQueue
-    ? []
-    : buildOrderedWorkUnits(focusedFlows, durationHintsMs);
+interface HeldWorkUnitRef {
+  current: FlowDefinition[] | undefined;
+}
+
+interface WorkerStatsEntry {
+  flowCount: number;
+  totalMs: number;
+}
+
+interface ParallelRunState {
+  config: ParallelRunnerConfig;
+  retries: number;
+  retryDelay: number;
+  workerCount: number;
+  workerOffset: number;
+  scheduler: ReturnType<typeof createWorkScheduler<FlowDefinition>>;
+  results: TestResult[];
+  expected: Array<{ flow: FlowDefinition; workerName: string }>;
+  workerErrors: Map<string, string>;
+  failureCount: number;
+}
+
+function tryAsDriverEffect<A>(fn: () => Promise<A>): Effect.Effect<A> {
+  return Effect.tryPromise({
+    try: fn,
+    catch: (error) =>
+      new DriverError({
+        message: Predicate.isError(error) ? error.message : String(error),
+      }),
+  }).pipe(Effect.orDie);
+}
+
+function buildUnitWeightFn(
+  durationHintsMs?: Record<string, number>,
+): (unit: FlowDefinition[]) => number {
   const knownHints = durationHintsMs ? Object.values(durationHintsMs).filter((v) => v > 0) : [];
-  const defaultHint =
-    knownHints.length > 0 ? knownHints.reduce((a, b) => a + b, 0) / knownHints.length : 1;
-  const scheduler = createWorkScheduler(workUnits, {
-    claimOf: (unit) => unitClaim(unit, config.scheduling, config.extraClaim?.slots),
-    locks: config.scheduleLocks,
-    weightOf: (unit) =>
-      unit.reduce(
-        (sum, f) =>
-          sum +
-          (knownHints.length > 0 && durationHintsMs ? (durationHintsMs[f.name] ?? defaultHint) : 1),
-        0,
-      ),
-  });
-  const workerCount = runWorkerCount(workers.length);
-  const start = Date.now();
-  const results: TestResult[] = [];
-  let failureCount = 0;
-  let bailedOut = false;
-  const workerOffset = Number.parseInt(process.env.SPANA_WORKER_INDEX_OFFSET ?? "0", 10) || 0;
-  // Every flow a worker takes on (from the local queue or a remote claim) is recorded here, so
-  // the run can prove each one produced a result.
-  const expected: Array<{ flow: FlowDefinition; workerName: string }> = [];
-  const workerErrors = new Map<string, string>();
-  const complete = (result: TestResult, workerName: string) => {
-    results.push(result);
-    notifySafely("onFlowComplete", () => onFlowComplete?.(result, workerName));
-  };
-  const bailed = () => bail !== undefined && failureCount >= bail;
-  const bailSkip = (flow: FlowDefinition, platform: EngineConfig["platform"]): TestResult =>
+  if (knownHints.length === 0 || !durationHintsMs) {
+    return (unit) => unit.length;
+  }
+  const defaultHint = knownHints.reduce((a, b) => a + b, 0) / knownHints.length;
+  return (unit) => unit.reduce((sum, f) => sum + (durationHintsMs[f.name] ?? defaultHint), 0);
+}
+
+function buildBailSkipResult(flow: FlowDefinition, platform: EngineConfig["platform"]): TestResult {
+  return (
     getFlowSkip(flow, platform) ?? {
       name: flow.name,
       platform,
@@ -173,254 +169,254 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       durationMs: 0,
       attempts: 0,
       ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
-    };
-
-  // Each worker pulls from the shared queue (local or cross-process HTTP work-stealing)
-  const runWorker = (
-    worker: DeviceWorkerConfig,
-    localIdx: number,
-  ): Effect.Effect<{ workerId: string; stats: { flowCount: number; totalMs: number } }> =>
-    Effect.gen(function* () {
-      const stats = { flowCount: 0, totalMs: 0 };
-      const workerIndex = worker.engineConfig.workerIndex ?? workerOffset + localIdx;
-      const parallelIndex = worker.engineConfig.parallelIndex ?? workerOffset + localIdx;
-      const workerEngineConfig: EngineConfig = {
-        ...worker.engineConfig,
-        workerIndex,
-        parallelIndex,
-      };
-
-      const runOne = (flow: FlowDefinition): Effect.Effect<TestResult> =>
-        Effect.gen(function* () {
-          const skip = getFlowSkip(flow, workerEngineConfig.platform);
-          if (skip) {
-            complete(skip, worker.name);
-            return skip;
-          }
-          const flowRetries = flow.config.retries ?? retries;
-          notifySafely("onFlowStart", () => onFlowStart?.(flow.name, worker.name));
-
-          let result = yield* Effect.tryPromise({
-            try: () => executeFlowSafely(flow, worker.driver, workerEngineConfig),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          let attempts = 1;
-          while (result.status === "failed" && attempts <= flowRetries) {
-            if (retryDelay > 0) {
-              yield* Effect.sleep(Duration.millis(retryDelay));
-            }
-
-            result = yield* Effect.tryPromise({
-              try: () => executeFlowSafely(flow, worker.driver, workerEngineConfig),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-            attempts++;
-          }
-
-          if (result.status === "passed" && attempts > 1) {
-            result.flaky = true;
-          }
-          result.attempts = attempts;
-
-          stats.flowCount++;
-          stats.totalMs += result.durationMs;
-
-          if (result.status === "failed") {
-            failureCount++;
-          }
-
-          complete(result, worker.name);
-          return result;
-        });
-
-      const workerHooks = createWorkerHooks(workerEngineConfig.hooks, {
-        workerIndex,
-        parallelIndex,
-        workerCount,
-        platform: workerEngineConfig.platform,
-        ...ifTruthy(config.project, (v) => ({ project: v })),
-      });
-
-      const runWorkUnit = (unit: FlowDefinition[]): Effect.Effect<void> =>
-        Effect.gen(function* () {
-          for (const flow of unit) expected.push({ flow, workerName: worker.name });
-          if (
-            !workerHooks.started &&
-            unit.some((f) => !getFlowSkip(f, workerEngineConfig.platform))
-          ) {
-            yield* Effect.tryPromise({
-              try: () => workerHooks.start(),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-          }
-          let serialFailed = false;
-          yield* Effect.forEach(
-            unit,
-            (flow) =>
-              Effect.gen(function* () {
-                if (serialFailed) {
-                  const skipped: TestResult = {
-                    name: flow.name,
-                    platform: workerEngineConfig.platform,
-                    status: "skipped",
-                    skipReason: "Skipped because an earlier flow in this serial suite failed",
-                    durationMs: 0,
-                    ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
-                    ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
-                  };
-                  complete(skipped, worker.name);
-                  return;
-                }
-                if (bailed()) {
-                  complete(bailSkip(flow, workerEngineConfig.platform), worker.name);
-                  return;
-                }
-                const res = yield* runOne(flow);
-                if (res.status === "failed" && unit.length > 1) {
-                  serialFailed = true;
-                }
-              }),
-            { concurrency: 1, discard: true },
-          );
-        });
-
-      // A remote unit this worker holds (its locks are given back with the next claim).
-      let held: FlowDefinition[] | undefined;
-      yield* Effect.gen(function* () {
-        while (true) {
-          // Check bail before picking up a new unit
-          if (bailed()) break;
-
-          if (claimNextWorkUnit) {
-            const finished = held;
-            held = undefined;
-            const claimedUnit = yield* Effect.tryPromise({
-              try: () => claimNextWorkUnit(finished),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-            if (!claimedUnit || claimedUnit.length === 0) break;
-            held = claimedUnit;
-            yield* runWorkUnit(claimedUnit);
-            continue;
-          }
-
-          if (claimNextFlow) {
-            const claimed = yield* Effect.tryPromise({
-              try: () => claimNextFlow(),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-            if (!claimed) break;
-            yield* runWorkUnit([claimed]);
-            continue;
-          }
-
-          const lease = yield* Effect.tryPromise({
-            try: () => scheduler.next(),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          if (!lease) break;
-          yield* runWorkUnit(lease.unit).pipe(Effect.ensuring(Effect.sync(() => lease.release())));
-        }
-      }).pipe(
-        Effect.tapCause((cause) =>
-          Effect.logDebug(`parallel worker ${worker.name} stopped: ${Cause.pretty(cause)}`),
-        ),
-        Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            // The worker stopped; the flows it had taken on are accounted for below.
-            workerErrors.set(worker.name, Cause.pretty(cause));
-          }),
-        ),
-        Effect.ensuring(
-          Effect.tryPromise({
-            try: async () => {
-              if (held && config.releaseWorkUnit) {
-                await config.releaseWorkUnit(held).catch(() => {});
-              }
-            },
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie),
-        ),
-      );
-      yield* Effect.tryPromise({
-        try: () => workerHooks.finish(),
-        catch: (error) =>
-          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
-      }).pipe(Effect.orDie);
-
-      return { workerId: worker.id, stats };
-    });
-
-  const workerResults = await runEffectPromise(
-    Effect.forEach(workers, (worker, localIdx) => runWorker(worker, localIdx), {
-      concurrency: Math.max(1, workers.length),
-    }).pipe(Effect.ensuring(Effect.sync(() => scheduler.close()))),
+    }
   );
+}
 
-  const primaryWorker = workers[0];
+function buildSerialSkipResult(
+  flow: FlowDefinition,
+  platform: EngineConfig["platform"],
+): TestResult {
+  return {
+    name: flow.name,
+    platform,
+    status: "skipped",
+    skipReason: "Skipped because an earlier flow in this serial suite failed",
+    durationMs: 0,
+    ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+    ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
+  };
+}
 
-  // Mark remaining un-processed flows as skipped if bailed out (local queue only)
-  if (!hasRemoteQueue && bail !== undefined && failureCount >= bail) {
-    bailedOut = true;
-    for (const unit of scheduler.takeRemaining()) {
-      if (!primaryWorker) break;
-      for (const flow of unit) {
-        const skipped: TestResult = getFlowSkip(flow, primaryWorker.engineConfig.platform) ?? {
-          name: flow.name,
-          platform: primaryWorker.engineConfig.platform,
-          status: "skipped",
-          skipReason: "Skipped due to bail limit",
-          durationMs: 0,
-          attempts: 0,
-          ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
-        };
-        complete(skipped, primaryWorker.name);
+function recordCompletedFlow(
+  state: ParallelRunState,
+  result: TestResult,
+  workerName: string,
+): void {
+  state.results.push(result);
+  notifySafely("onFlowComplete", () => state.config.onFlowComplete?.(result, workerName));
+}
+
+function isBailed(state: ParallelRunState): boolean {
+  return state.config.bail !== undefined && state.failureCount >= state.config.bail;
+}
+
+function executeFlowWithRetries(
+  flow: FlowDefinition,
+  worker: DeviceWorkerConfig,
+  workerEngineConfig: EngineConfig,
+  state: ParallelRunState,
+  stats: WorkerStatsEntry,
+): Effect.Effect<TestResult> {
+  return Effect.gen(function* () {
+    const skip = getFlowSkip(flow, workerEngineConfig.platform);
+    if (skip) {
+      recordCompletedFlow(state, skip, worker.name);
+      return skip;
+    }
+    const flowRetries = flow.config.retries ?? state.retries;
+    notifySafely("onFlowStart", () => state.config.onFlowStart?.(flow.name, worker.name));
+
+    let result = yield* tryAsDriverEffect(() =>
+      executeFlowSafely(flow, worker.driver, workerEngineConfig),
+    );
+    let attempts = 1;
+    while (result.status === "failed" && attempts <= flowRetries) {
+      if (state.retryDelay > 0) {
+        yield* Effect.sleep(Duration.millis(state.retryDelay));
       }
+      result = yield* tryAsDriverEffect(() =>
+        executeFlowSafely(flow, worker.driver, workerEngineConfig),
+      );
+      attempts++;
+    }
+
+    if (result.status === "passed" && attempts > 1) {
+      result.flaky = true;
+    }
+    result.attempts = attempts;
+    stats.flowCount++;
+    stats.totalMs += result.durationMs;
+    if (result.status === "failed") {
+      state.failureCount++;
+    }
+    recordCompletedFlow(state, result, worker.name);
+    return result;
+  });
+}
+
+function executeWorkUnit(
+  unit: FlowDefinition[],
+  worker: DeviceWorkerConfig,
+  workerEngineConfig: EngineConfig,
+  workerHooks: ReturnType<typeof createWorkerHooks>,
+  state: ParallelRunState,
+  stats: WorkerStatsEntry,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    for (const flow of unit) state.expected.push({ flow, workerName: worker.name });
+    if (!workerHooks.started && unit.some((f) => !getFlowSkip(f, workerEngineConfig.platform))) {
+      yield* tryAsDriverEffect(() => workerHooks.start());
+    }
+    let serialFailed = false;
+    yield* Effect.forEach(
+      unit,
+      (flow) =>
+        Effect.gen(function* () {
+          if (serialFailed) {
+            recordCompletedFlow(
+              state,
+              buildSerialSkipResult(flow, workerEngineConfig.platform),
+              worker.name,
+            );
+            return;
+          }
+          if (isBailed(state)) {
+            recordCompletedFlow(
+              state,
+              buildBailSkipResult(flow, workerEngineConfig.platform),
+              worker.name,
+            );
+            return;
+          }
+          const res = yield* executeFlowWithRetries(flow, worker, workerEngineConfig, state, stats);
+          if (res.status === "failed" && unit.length > 1) {
+            serialFailed = true;
+          }
+        }),
+      { concurrency: 1, discard: true },
+    );
+  });
+}
+
+function processNextWorkerUnit(
+  state: ParallelRunState,
+  heldRef: HeldWorkUnitRef,
+  runUnit: (unit: FlowDefinition[]) => Effect.Effect<void>,
+): Effect.Effect<boolean> {
+  return Effect.gen(function* () {
+    const { claimNextWorkUnit, claimNextFlow } = state.config;
+    if (claimNextWorkUnit) {
+      const finished = heldRef.current;
+      heldRef.current = undefined;
+      const claimedUnit = yield* tryAsDriverEffect(() => claimNextWorkUnit(finished));
+      if (!claimedUnit || claimedUnit.length === 0) return false;
+      heldRef.current = claimedUnit;
+      yield* runUnit(claimedUnit);
+      return true;
+    }
+
+    if (claimNextFlow) {
+      const claimed = yield* tryAsDriverEffect(() => claimNextFlow());
+      if (!claimed) return false;
+      yield* runUnit([claimed]);
+      return true;
+    }
+
+    const lease = yield* tryAsDriverEffect(() => state.scheduler.next());
+    if (!lease) return false;
+    yield* runUnit(lease.unit).pipe(Effect.ensuring(Effect.sync(() => lease.release())));
+    return true;
+  });
+}
+
+function runSingleWorker(
+  worker: DeviceWorkerConfig,
+  localIdx: number,
+  state: ParallelRunState,
+): Effect.Effect<{ workerId: string; stats: WorkerStatsEntry }> {
+  return Effect.gen(function* () {
+    const stats: WorkerStatsEntry = { flowCount: 0, totalMs: 0 };
+    const workerIndex = worker.engineConfig.workerIndex ?? state.workerOffset + localIdx;
+    const parallelIndex = worker.engineConfig.parallelIndex ?? state.workerOffset + localIdx;
+    const workerEngineConfig: EngineConfig = {
+      ...worker.engineConfig,
+      workerIndex,
+      parallelIndex,
+    };
+    const workerHooks = createWorkerHooks(workerEngineConfig.hooks, {
+      workerIndex,
+      parallelIndex,
+      workerCount: state.workerCount,
+      platform: workerEngineConfig.platform,
+      ...ifTruthy(state.config.project, (v) => ({ project: v })),
+    });
+    const runUnit = (unit: FlowDefinition[]) =>
+      executeWorkUnit(unit, worker, workerEngineConfig, workerHooks, state, stats);
+
+    // A remote unit this worker holds (its locks are given back with the next claim).
+    const heldRef: HeldWorkUnitRef = { current: undefined };
+
+    yield* Effect.gen(function* () {
+      let keepRunning = !isBailed(state);
+      while (keepRunning) {
+        const processed = yield* processNextWorkerUnit(state, heldRef, runUnit);
+        keepRunning = processed && !isBailed(state);
+      }
+    }).pipe(
+      Effect.tapCause((cause) =>
+        Effect.logDebug(`parallel worker ${worker.name} stopped: ${Cause.pretty(cause)}`),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          // The worker stopped; the flows it had taken on are accounted for below.
+          state.workerErrors.set(worker.name, Cause.pretty(cause));
+        }),
+      ),
+      Effect.ensuring(
+        tryAsDriverEffect(async () => {
+          if (heldRef.current && state.config.releaseWorkUnit) {
+            await state.config.releaseWorkUnit(heldRef.current).catch(() => {});
+          }
+        }),
+      ),
+    );
+    yield* tryAsDriverEffect(() => workerHooks.finish());
+
+    return { workerId: worker.id, stats };
+  });
+}
+
+function markRemainingBailedUnits(
+  state: ParallelRunState,
+  primaryWorker: DeviceWorkerConfig | undefined,
+): void {
+  if (!primaryWorker) return;
+  for (const unit of state.scheduler.takeRemaining()) {
+    for (const flow of unit) {
+      recordCompletedFlow(
+        state,
+        buildBailSkipResult(flow, primaryWorker.engineConfig.platform),
+        primaryWorker.name,
+      );
     }
   }
+}
 
-  // Invariant: every flow a worker took on has a result. One without is a failure with a reason.
-  const workerOf = new Map<object, string>(expected.map((e) => [e.flow, e.workerName]));
-  const missing = primaryWorker
-    ? missingResults(
-        expected.map((e) => ({
-          flow: e.flow,
-          platform: primaryWorker.engineConfig.platform,
-        })),
-        results,
-        (flow) => {
-          const name = workerOf.get(flow);
-          const err = name ? workerErrors.get(name) : undefined;
-          return err
-            ? `worker "${name}" stopped: ${err}`
-            : `worker "${name ?? "?"}" finished without a result for it`;
-        },
-      )
-    : [];
-  if (!hasRemoteQueue && primaryWorker) {
-    // Local queue: every unit must have been taken, or skipped above on bail.
-    const taken = new Set(expected.map((e) => e.flow));
+function reconcileMissingResults(
+  state: ParallelRunState,
+  primaryWorker: DeviceWorkerConfig | undefined,
+  hasRemoteQueue: boolean,
+  workUnits: FlowDefinition[][],
+): void {
+  if (!primaryWorker) return;
+  const workerOf = new Map<object, string>(state.expected.map((e) => [e.flow, e.workerName]));
+  const missing = missingResults(
+    state.expected.map((e) => ({
+      flow: e.flow,
+      platform: primaryWorker.engineConfig.platform,
+    })),
+    state.results,
+    (flow) => {
+      const name = workerOf.get(flow);
+      const err = name ? state.workerErrors.get(name) : undefined;
+      return err
+        ? `worker "${name}" stopped: ${err}`
+        : `worker "${name ?? "?"}" finished without a result for it`;
+    },
+  );
+  if (!hasRemoteQueue) {
+    const taken = new Set(state.expected.map((e) => e.flow));
     const untaken = workUnits.flat().filter((f) => !taken.has(f));
     missing.push(
       ...missingResults(
@@ -428,24 +424,28 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           flow,
           platform: primaryWorker.engineConfig.platform,
         })),
-        results,
+        state.results,
         () => "no worker picked it up (every worker stopped)",
       ),
     );
   }
   warnMissing("parallel run", missing);
-  if (primaryWorker) {
-    for (const m of missing) {
-      failureCount++;
-      complete(m, primaryWorker.name);
-    }
+  for (const m of missing) {
+    state.failureCount++;
+    recordCompletedFlow(state, m, primaryWorker.name);
   }
+}
 
-  const workerStats = new Map<string, { flowCount: number; totalMs: number }>();
+function summarizeParallelResult(
+  results: TestResult[],
+  start: number,
+  bailedOut: boolean,
+  workerResults: Array<{ workerId: string; stats: WorkerStatsEntry }>,
+): ParallelResult {
+  const workerStats = new Map<string, WorkerStatsEntry>();
   for (const wr of workerResults) {
     workerStats.set(wr.workerId, wr.stats);
   }
-
   return {
     results,
     totalDurationMs: Date.now() - start,
@@ -456,4 +456,47 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
     bailedOut: bailedOut || undefined,
     workerStats,
   };
+}
+
+export async function runParallel(config: ParallelRunnerConfig): Promise<ParallelResult> {
+  const focusedFlows = focusFlows(config.flows);
+  const hasRemoteQueue = Boolean(config.claimNextWorkUnit || config.claimNextFlow);
+  // Group serial suites into indivisible work units BEFORE sorting by duration hints (2.5)
+  const workUnits: FlowDefinition[][] = hasRemoteQueue
+    ? []
+    : buildOrderedWorkUnits(focusedFlows, config.durationHintsMs);
+  const scheduler = createWorkScheduler(workUnits, {
+    claimOf: (unit) => unitClaim(unit, config.scheduling, config.extraClaim?.slots),
+    locks: config.scheduleLocks,
+    weightOf: buildUnitWeightFn(config.durationHintsMs),
+  });
+  const start = Date.now();
+  const state: ParallelRunState = {
+    config,
+    retries: config.retries ?? 0,
+    retryDelay: config.retryDelay ?? 0,
+    workerCount: runWorkerCount(config.workers.length),
+    workerOffset: Number.parseInt(process.env.SPANA_WORKER_INDEX_OFFSET ?? "0", 10) || 0,
+    scheduler,
+    results: [],
+    expected: [],
+    workerErrors: new Map(),
+    failureCount: 0,
+  };
+
+  const workerResults = await runEffectPromise(
+    Effect.forEach(config.workers, (worker, localIdx) => runSingleWorker(worker, localIdx, state), {
+      concurrency: Math.max(1, config.workers.length),
+    }).pipe(Effect.ensuring(Effect.sync(() => scheduler.close()))),
+  );
+
+  const primaryWorker = config.workers[0];
+  let bailedOut = false;
+  if (!hasRemoteQueue && isBailed(state)) {
+    bailedOut = true;
+    markRemainingBailedUnits(state, primaryWorker);
+  }
+
+  reconcileMissingResults(state, primaryWorker, hasRemoteQueue, workUnits);
+  return summarizeParallelResult(state.results, start, bailedOut, workerResults);
 }

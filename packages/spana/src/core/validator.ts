@@ -1,6 +1,9 @@
+import { Predicate } from "effect";
 import { stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import type { FlowDefinition } from "../api/flow.js";
 import { discoverFlows, discoverStepFiles, loadStepFiles, loadTestSource } from "./runner.js";
+import { isRecord } from "./type-guards.js";
 
 export interface ValidationError {
   file: string;
@@ -18,10 +21,7 @@ export function isValidationIssue(result: ValidationResult): result is Validatio
   return "error" in result;
 }
 
-export function summarizeValidationResults(results: ValidationResult[]): {
-  errorCount: number;
-  warningCount: number;
-} {
+export function summarizeValidationResults(results: ValidationResult[]) {
   let errorCount = 0;
   let warningCount = 0;
   for (const r of results) {
@@ -34,19 +34,23 @@ export function summarizeValidationResults(results: ValidationResult[]): {
 export async function validateFlowFile(filePath: string): Promise<ValidationError | null> {
   try {
     const absolutePath = resolve(filePath);
-    const mod = await import(absolutePath);
-    if (!mod.default) {
+    const mod: unknown = await import(absolutePath);
+    const defaultExport = isRecord(mod) ? mod["default"] : undefined;
+    if (!defaultExport) {
       return { file: filePath, error: "No default export found" };
     }
-    const def = mod.default;
-    if (!def.name || typeof def.fn !== "function") {
+    if (
+      !isRecord(defaultExport) ||
+      !defaultExport["name"] ||
+      typeof defaultExport["fn"] !== "function"
+    ) {
       return { file: filePath, error: "Invalid flow definition: missing name or fn" };
     }
     return null;
   } catch (e) {
     return {
       file: filePath,
-      error: `Failed to import: ${e instanceof Error ? e.message : String(e)}`,
+      error: `Failed to import: ${Predicate.isError(e) ? e.message : String(e)}`,
     };
   }
 }
@@ -58,90 +62,111 @@ export async function validateFlows(paths: string[]): Promise<ValidationError[]>
 
 const VALID_PLATFORMS = new Set(["web", "android", "ios"]);
 
-export async function validateProject(flowDir: string): Promise<ValidationResult[]> {
-  const errors: ValidationError[] = [];
+type LoadedFlowSource =
+  | { p: string; ok: true; defs: FlowDefinition[] }
+  | { p: string; ok: false; error: string };
 
-  // Check flow directory exists and has flows
-  let paths: string[];
+async function loadFeatureStepsIfNeeded(
+  flowDir: string,
+  paths: string[],
+): Promise<ValidationError | null> {
+  if (!paths.some((path) => path.endsWith(".feature"))) return null;
+  const flowDirStats = await stat(resolve(flowDir)).catch(() => null);
+  const stepSearchDir = flowDirStats?.isDirectory() ? flowDir : dirname(flowDir);
+  const stepPaths = await discoverStepFiles(stepSearchDir);
+  if (stepPaths.length === 0) return null;
   try {
-    paths = await discoverFlows(flowDir);
-  } catch {
-    errors.push({ file: flowDir, error: "Flow directory does not exist" });
-    return errors;
+    await loadStepFiles(stepPaths);
+    return null;
+  } catch (e) {
+    return {
+      file: flowDir,
+      error: `Failed to load step definitions: ${Predicate.isError(e) ? e.message : String(e)}`,
+    };
   }
+}
 
-  if (paths.length === 0) {
-    errors.push({ file: flowDir, error: "No flow files found" });
-    return errors;
-  }
-
-  const hasFeatureFiles = paths.some((path) => path.endsWith(".feature"));
-  if (hasFeatureFiles) {
-    const flowDirStats = await stat(resolve(flowDir)).catch(() => null);
-    const stepSearchDir = flowDirStats?.isDirectory() ? flowDir : dirname(flowDir);
-    const stepPaths = await discoverStepFiles(stepSearchDir);
-    if (stepPaths.length > 0) {
+async function loadAllFlowSources(paths: string[]): Promise<LoadedFlowSource[]> {
+  return Promise.all(
+    paths.map(async (p): Promise<LoadedFlowSource> => {
       try {
-        await loadStepFiles(stepPaths);
-      } catch (e) {
-        errors.push({
-          file: flowDir,
-          error: `Failed to load step definitions: ${e instanceof Error ? e.message : String(e)}`,
-        });
-        return errors;
-      }
-    }
-  }
-
-  // Load flows and check for duplicates + invalid platforms
-  const flowNames = new Map<string, string>(); // name -> file
-
-  const loaded = await Promise.all(
-    paths.map(async (p) => {
-      try {
-        return { p, ok: true as const, defs: await loadTestSource(p) };
+        return { p, ok: true, defs: await loadTestSource(p) };
       } catch (e) {
         return {
           p,
-          ok: false as const,
-          error: `Failed to load: ${e instanceof Error ? e.message : String(e)}`,
+          ok: false,
+          error: `Failed to load: ${Predicate.isError(e) ? e.message : String(e)}`,
         };
       }
     }),
   );
+}
+
+function validateFlowPlatforms(
+  filePath: string,
+  platforms: readonly string[] | undefined,
+  errors: ValidationError[],
+): void {
+  if (!platforms) return;
+  for (const plat of platforms) {
+    if (!VALID_PLATFORMS.has(plat)) {
+      errors.push({
+        file: filePath,
+        error: `Invalid platform "${plat}" - must be web, android, or ios`,
+      });
+    }
+  }
+}
+
+function validateLoadedFlowDef(
+  filePath: string,
+  def: FlowDefinition,
+  flowNames: Map<string, string>,
+  errors: ValidationError[],
+): void {
+  if (!def.name || typeof def.fn !== "function") {
+    errors.push({ file: filePath, error: "Invalid flow definition: missing name or fn" });
+    return;
+  }
+  const existing = flowNames.get(def.name);
+  if (existing) {
+    errors.push({
+      file: filePath,
+      error: `Duplicate flow name "${def.name}" (also in ${existing})`,
+    });
+  } else {
+    flowNames.set(def.name, filePath);
+  }
+  validateFlowPlatforms(filePath, def.config.platforms, errors);
+}
+
+export async function validateProject(flowDir: string): Promise<ValidationResult[]> {
+  const errors: ValidationError[] = [];
+
+  let paths: string[];
+  try {
+    paths = await discoverFlows(flowDir);
+  } catch {
+    return [{ file: flowDir, error: "Flow directory does not exist" }];
+  }
+
+  if (paths.length === 0) {
+    return [{ file: flowDir, error: "No flow files found" }];
+  }
+
+  const stepError = await loadFeatureStepsIfNeeded(flowDir, paths);
+  if (stepError) return [stepError];
+
+  const flowNames = new Map<string, string>();
+  const loaded = await loadAllFlowSources(paths);
 
   for (const item of loaded) {
     if (!item.ok) {
       errors.push({ file: item.p, error: item.error });
       continue;
     }
-    const { p, defs } = item;
-    for (const def of defs) {
-      if (!def?.name || typeof def.fn !== "function") {
-        errors.push({ file: p, error: "Invalid flow definition: missing name or fn" });
-        continue;
-      }
-
-      const existing = flowNames.get(def.name);
-      if (existing) {
-        errors.push({
-          file: p,
-          error: `Duplicate flow name "${def.name}" (also in ${existing})`,
-        });
-      } else {
-        flowNames.set(def.name, p);
-      }
-
-      if (def.config?.platforms) {
-        for (const plat of def.config.platforms) {
-          if (!VALID_PLATFORMS.has(plat)) {
-            errors.push({
-              file: p,
-              error: `Invalid platform "${plat}" - must be web, android, or ios`,
-            });
-          }
-        }
-      }
+    for (const def of item.defs) {
+      validateLoadedFlowDef(item.p, def, flowNames, errors);
     }
   }
 

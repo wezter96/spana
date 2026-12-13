@@ -1,8 +1,8 @@
-import { optionalItems } from "../core/compact.js";
-import { execFileSync, spawn } from "node:child_process";
+import { Option, Schema } from "effect";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, unlinkSync } from "node:fs";
+import { optionalItems } from "../core/compact.js";
 import { allocatePort, releasePort } from "../core/port-allocator.js";
-import { asOptBoolean, asOptString, isRecord } from "../core/type-guards.js";
 
 export interface IOSSimulator {
   udid: string;
@@ -20,39 +20,55 @@ export interface IOSDevice {
   runtime?: string;
 }
 
+const SimctlDeviceEntrySchema = Schema.Struct({
+  udid: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  state: Schema.optional(Schema.String),
+  isAvailable: Schema.optional(Schema.Boolean),
+});
+
+const SimctlListJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    devices: Schema.optional(Schema.Record(Schema.String, Schema.Array(SimctlDeviceEntrySchema))),
+  }),
+);
+
+type SimctlDeviceEntry = Schema.Schema.Type<typeof SimctlDeviceEntrySchema>;
+
+function formatSimctlRuntime(runtime: string): string {
+  return runtime.replace("com.apple.CoreSimulator.SimRuntime.", "").replaceAll("-", ".");
+}
+
+function mapSimctlRuntimeDevices(
+  runtime: string,
+  devices: readonly SimctlDeviceEntry[],
+): IOSSimulator[] {
+  const runtimeName = formatSimctlRuntime(runtime);
+  return devices.map((device) => ({
+    udid: device.udid ?? "",
+    name: device.name ?? "",
+    state: device.state ?? "",
+    runtime: runtimeName,
+    isAvailable: device.isAvailable ?? true,
+  }));
+}
+
 /** List iOS simulators */
 export function listIOSSimulators(): IOSSimulator[] {
-  try {
-    const output = execFileSync("xcrun", ["simctl", "list", "devices", "-j"], {
-      encoding: "utf-8",
-    });
-    const data: unknown = JSON.parse(output);
-    const simulators: IOSSimulator[] = [];
-    const deviceMap = isRecord(data) && isRecord(data["devices"]) ? data["devices"] : {};
+  const res = spawnSync("xcrun", ["simctl", "list", "devices", "-j"], {
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.error || res.status !== 0 || !res.stdout) return [];
 
-    for (const [runtime, devices] of Object.entries(deviceMap)) {
-      // runtime looks like "com.apple.CoreSimulator.SimRuntime.iOS-17-5"
-      const runtimeName = runtime
-        .replace("com.apple.CoreSimulator.SimRuntime.", "")
-        .replaceAll("-", ".");
+  const decoded = Schema.decodeOption(SimctlListJsonSchema)(res.stdout);
+  if (Option.isNone(decoded) || !decoded.value.devices) return [];
 
-      if (!Array.isArray(devices)) continue;
-      for (const device of devices) {
-        if (!isRecord(device)) continue;
-        simulators.push({
-          udid: asOptString(device["udid"]) ?? "",
-          name: asOptString(device["name"]) ?? "",
-          state: asOptString(device["state"]) ?? "",
-          runtime: runtimeName,
-          isAvailable: asOptBoolean(device["isAvailable"]) ?? true,
-        });
-      }
-    }
-
-    return simulators;
-  } catch {
-    return [];
+  const simulators: IOSSimulator[] = [];
+  for (const [runtime, devices] of Object.entries(decoded.value.devices)) {
+    simulators.push(...mapSimctlRuntimeDevices(runtime, devices));
   }
+  return simulators;
 }
 
 /** List booted iOS simulators */
@@ -71,15 +87,10 @@ export function firstIOSSimulator(): IOSSimulator | null {
 /** Check whether an app is installed on a simulator */
 export function hasAppInstalledOnSimulator(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
-
-  try {
-    execFileSync("xcrun", ["simctl", "get_app_container", udid, bundleId, "app"], {
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    return false;
-  }
+  const res = spawnSync("xcrun", ["simctl", "get_app_container", udid, bundleId, "app"], {
+    stdio: "ignore",
+  });
+  return !res.error && res.status === 0;
 }
 
 /** Prefer a simulator that already has the requested app installed (single `simctl list` call). */
@@ -166,33 +177,38 @@ export function launchWithUrlOnSimulator(udid: string, bundleId: string, url: st
   execFileSync("xcrun", ["simctl", "launch", udid, bundleId, "--open-url", url]);
 }
 
+const UrlTypesJsonSchema = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      CFBundleURLSchemes: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
+);
+
 /** List URL schemes registered by the installed app on simulator */
 export function installedUrlSchemesOnSimulator(udid: string, bundleId: string): string[] {
   if (!bundleId) return [];
 
-  try {
-    const appPath = execFileSync("xcrun", ["simctl", "get_app_container", udid, bundleId, "app"], {
+  const containerRes = spawnSync("xcrun", ["simctl", "get_app_container", udid, bundleId, "app"], {
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (containerRes.error || containerRes.status !== 0) return [];
+
+  const appPath = containerRes.stdout.trim();
+  const plistRes = spawnSync(
+    "plutil",
+    ["-extract", "CFBundleURLTypes", "json", "-o", "-", `${appPath}/Info.plist`],
+    {
       encoding: "utf-8",
-    }).trim();
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+  if (plistRes.error || plistRes.status !== 0 || !plistRes.stdout) return [];
 
-    const raw = execFileSync(
-      "plutil",
-      ["-extract", "CFBundleURLTypes", "json", "-o", "-", `${appPath}/Info.plist`],
-      {
-        encoding: "utf-8",
-      },
-    );
-
-    const urlTypes: unknown = JSON.parse(raw);
-    if (!Array.isArray(urlTypes)) return [];
-
-    return urlTypes.flatMap((entry) => {
-      if (!isRecord(entry) || !Array.isArray(entry["CFBundleURLSchemes"])) return [];
-      return entry["CFBundleURLSchemes"].filter((s): s is string => typeof s === "string");
-    });
-  } catch {
-    return [];
-  }
+  const decoded = Schema.decodeOption(UrlTypesJsonSchema)(plistRes.stdout);
+  if (Option.isNone(decoded)) return [];
+  return decoded.value.flatMap((entry) => entry.CFBundleURLSchemes ?? []);
 }
 
 /** Terminate app on simulator */
@@ -237,48 +253,173 @@ export interface IOSPhysicalDevice {
   connectionType: "USB" | "Wi-Fi" | (string & {});
 }
 
+const DevicectlDeviceSchema = Schema.Struct({
+  identifier: Schema.optional(Schema.String),
+  hardwareProperties: Schema.optional(
+    Schema.Struct({
+      deviceType: Schema.optional(Schema.String),
+      reality: Schema.optional(Schema.String),
+      udid: Schema.optional(Schema.String),
+    }),
+  ),
+  connectionProperties: Schema.optional(
+    Schema.Struct({
+      transportType: Schema.optional(Schema.String),
+      tunnelState: Schema.optional(Schema.String),
+    }),
+  ),
+  deviceProperties: Schema.optional(
+    Schema.Struct({
+      name: Schema.optional(Schema.String),
+    }),
+  ),
+});
+
+const DevicectlListSchema = Schema.Struct({
+  result: Schema.optional(
+    Schema.Struct({
+      devices: Schema.optional(Schema.Array(DevicectlDeviceSchema)),
+    }),
+  ),
+});
+
+const DevicectlListJsonSchema = Schema.fromJsonString(DevicectlListSchema);
+
+type DevicectlDeviceEntry = Schema.Schema.Type<typeof DevicectlDeviceSchema>;
+
+function isPhysicalAppleDevice(device: DevicectlDeviceEntry): boolean {
+  const hw = device.hardwareProperties;
+  const conn = device.connectionProperties;
+  // Xcode 26+/27+ devicectl also lists booted simulators with
+  // reality: "simulated" and transportType: "sameMachine". Never treat them
+  // as physical devices.
+  if (hw?.reality === "simulated" || conn?.transportType === "sameMachine") {
+    return false;
+  }
+  const deviceType = hw?.deviceType ?? "";
+  return deviceType === "iPhone" || deviceType === "iPad";
+}
+
+function toPhysicalDevice(device: DevicectlDeviceEntry): IOSPhysicalDevice | null {
+  if (!isPhysicalAppleDevice(device)) return null;
+  const transport = device.connectionProperties?.transportType;
+  const state = device.connectionProperties?.tunnelState;
+
+  // Only treat iPhones/iPads with an active tunnel as available physical
+  // devices. devicectl can report remembered Wi-Fi devices with a transport
+  // but tunnelState "disconnected", which should not trigger a device-first
+  // test run attempt.
+  if (!transport || state !== "connected") {
+    return null;
+  }
+
+  return {
+    udid: device.hardwareProperties?.udid ?? device.identifier ?? "",
+    name: device.deviceProperties?.name ?? "Unknown",
+    connectionType: transport === "wired" ? "USB" : transport,
+  };
+}
+
 /**
  * Parse `xcrun devicectl list devices --json-output` JSON and return only
  * connected physical iOS devices (excluding booted simulators that Xcode 26+/27+
  * also reports with `reality: "simulated"` or `transportType: "sameMachine"`).
  */
-export function parseDevicectlPhysicalDevices(data: unknown): IOSPhysicalDevice[] {
+export function parseDevicectlPhysicalDevices(
+  data: Schema.Schema.Type<typeof DevicectlListSchema>,
+): IOSPhysicalDevice[] {
+  const rawDevices = data.result?.devices ?? [];
   const devices: IOSPhysicalDevice[] = [];
-  const result = isRecord(data) && isRecord(data["result"]) ? data["result"] : undefined;
-  const rawDevices = Array.isArray(result?.["devices"]) ? result["devices"] : [];
-
   for (const device of rawDevices) {
-    if (!isRecord(device)) continue;
-    const hw = isRecord(device["hardwareProperties"]) ? device["hardwareProperties"] : undefined;
-    const conn = isRecord(device["connectionProperties"])
-      ? device["connectionProperties"]
-      : undefined;
-    const props = isRecord(device["deviceProperties"]) ? device["deviceProperties"] : undefined;
-    const deviceType = asOptString(hw?.["deviceType"]) ?? "";
-    const reality = asOptString(hw?.["reality"]);
-    const transport = asOptString(conn?.["transportType"]);
-    const state = asOptString(conn?.["tunnelState"]);
+    const physical = toPhysicalDevice(device);
+    if (physical) devices.push(physical);
+  }
+  return devices;
+}
 
-    // Xcode 26+/27+ devicectl also lists booted simulators with
-    // reality: "simulated" and transportType: "sameMachine". Never treat them
-    // as physical devices.
-    if (reality === "simulated" || transport === "sameMachine") {
-      continue;
-    }
+interface UsbDeviceNode {
+  readonly serial_num?: string;
+  readonly ["_name"]?: string;
+  readonly ["_items"]?: readonly UsbDeviceNode[];
+}
 
-    // Only treat iPhones/iPads with an active tunnel as available physical
-    // devices. devicectl can report remembered Wi-Fi devices with a transport
-    // but tunnelState "disconnected", which should not trigger a device-first
-    // test run attempt.
-    if ((deviceType === "iPhone" || deviceType === "iPad") && transport && state === "connected") {
-      devices.push({
-        udid: asOptString(hw?.["udid"]) ?? asOptString(device["identifier"]) ?? "",
-        name: asOptString(props?.["name"]) ?? "Unknown",
-        connectionType: transport === "wired" ? "USB" : transport,
-      });
+const UsbDeviceNodeSchema: Schema.Codec<UsbDeviceNode> = Schema.Struct({
+  serial_num: Schema.optional(Schema.String),
+  ["_name"]: Schema.optional(Schema.String),
+  ["_items"]: Schema.optional(Schema.Array(Schema.suspend(() => UsbDeviceNodeSchema))),
+});
+
+const SystemProfilerUsbJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    SPUSBDataType: Schema.optional(Schema.Array(UsbDeviceNodeSchema)),
+  }),
+);
+
+function readAndRemoveTempFile(tmpFile: string): string | null {
+  let content: string | null = null;
+  try {
+    content = readFileSync(tmpFile, "utf-8");
+  } catch {
+    // devicectl did not produce an output file
+  } finally {
+    try {
+      unlinkSync(tmpFile);
+    } catch {
+      /* cleanup */
     }
   }
+  return content;
+}
 
+function listPhysicalDevicesViaDevicectl(): IOSPhysicalDevice[] | null {
+  const tmpFile = `/tmp/spana-devicectl-${Date.now()}.json`;
+  const res = spawnSync("xcrun", ["devicectl", "list", "devices", "--json-output", tmpFile], {
+    timeout: 10_000,
+    stdio: "ignore",
+  });
+  if (res.error || res.status !== 0) {
+    try {
+      unlinkSync(tmpFile);
+    } catch {
+      /* cleanup */
+    }
+    return null;
+  }
+  const output = readAndRemoveTempFile(tmpFile);
+  if (output === null) return null;
+  const decoded = Schema.decodeOption(DevicectlListJsonSchema)(output);
+  if (Option.isNone(decoded)) return null;
+  return parseDevicectlPhysicalDevices(decoded.value);
+}
+
+function collectUsbIOSDevices(items: readonly UsbDeviceNode[], devices: IOSPhysicalDevice[]): void {
+  for (const item of items) {
+    const itemName = item["_name"];
+    if (item.serial_num && /iPhone|iPad|iPod/i.test(itemName ?? "")) {
+      devices.push({
+        udid: item.serial_num.replaceAll("-", ""),
+        name: itemName ?? "iOS Device",
+        connectionType: "USB",
+      });
+    }
+    const children = item["_items"];
+    if (children) collectUsbIOSDevices(children, devices);
+  }
+}
+
+function listPhysicalDevicesViaSystemProfiler(): IOSPhysicalDevice[] {
+  const res = spawnSync("system_profiler", ["SPUSBDataType", "-json"], {
+    encoding: "utf-8",
+    timeout: 10_000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.error || res.status !== 0 || !res.stdout) return [];
+
+  const decoded = Schema.decodeOption(SystemProfilerUsbJsonSchema)(res.stdout);
+  if (Option.isNone(decoded)) return [];
+
+  const devices: IOSPhysicalDevice[] = [];
+  collectUsbIOSDevices(decoded.value.SPUSBDataType ?? [], devices);
   return devices;
 }
 
@@ -287,54 +428,9 @@ export function parseDevicectlPhysicalDevices(data: unknown): IOSPhysicalDevice[
  * Falls back to system_profiler if devicectl is unavailable.
  */
 export function listIOSPhysicalDevices(): IOSPhysicalDevice[] {
-  // Try xcrun devicectl first (Xcode 15+)
-  try {
-    const tmpFile = `/tmp/spana-devicectl-${Date.now()}.json`;
-    execFileSync("xcrun", ["devicectl", "list", "devices", "--json-output", tmpFile], {
-      timeout: 10_000,
-      stdio: "ignore",
-    });
-    const output = readFileSync(tmpFile, "utf-8");
-    try {
-      unlinkSync(tmpFile);
-    } catch {
-      /* cleanup */
-    }
-
-    const data = JSON.parse(output);
-    return parseDevicectlPhysicalDevices(data);
-  } catch {
-    // Fall back to system_profiler for older Xcode
-  }
-
-  try {
-    const output = execFileSync("system_profiler", ["SPUSBDataType", "-json"], {
-      encoding: "utf-8",
-      timeout: 10_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const data = JSON.parse(output);
-    const devices: IOSPhysicalDevice[] = [];
-
-    function walkUSB(items: any[]): void {
-      for (const item of items) {
-        // iOS devices have serial_num and contain "iPhone" or "iPad" in name
-        if (item.serial_num && /iPhone|iPad|iPod/i.test(item._name ?? "")) {
-          devices.push({
-            udid: item.serial_num.replaceAll("-", ""),
-            name: item._name ?? "iOS Device",
-            connectionType: "USB",
-          });
-        }
-        if (item._items) walkUSB(item._items);
-      }
-    }
-
-    walkUSB(data.SPUSBDataType ?? []);
-    return devices;
-  } catch {
-    return [];
-  }
+  const fromDevicectl = listPhysicalDevicesViaDevicectl();
+  if (fromDevicectl !== null) return fromDevicectl;
+  return listPhysicalDevicesViaSystemProfiler();
 }
 
 /** Get first connected physical iOS device */
@@ -349,11 +445,7 @@ export function firstIOSPhysicalDevice(): IOSPhysicalDevice | null {
  *
  * @returns A cleanup function to kill the iproxy process.
  */
-export function startIproxy(
-  udid: string,
-  localPort: number,
-  devicePort: number,
-): { host: string; port: number; cleanup: () => void } {
+export function startIproxy(udid: string, localPort: number, devicePort: number) {
   // Check iproxy is available
   try {
     execFileSync("which", ["iproxy"], { stdio: "ignore" });
@@ -394,10 +486,7 @@ export function startIproxy(
  * Install with: xcodebuild -project WebDriverAgent.xcodeproj -scheme WebDriverAgentRunner
  *               -destination "id=<UDID>" test
  */
-export function connectPhysicalDevice(
-  udid: string,
-  wdaPort = 8100,
-): { host: string; port: number; cleanup: () => void } {
+export function connectPhysicalDevice(udid: string, wdaPort = 8100) {
   const localPort = allocatePort(8100);
 
   try {
@@ -437,23 +526,22 @@ function installOnPhysicalDevice(udid: string, appPath: string): void {
  */
 function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
-  try {
-    const tmpFile = `/tmp/spana-applist-${Date.now()}.json`;
-    execFileSync(
-      "xcrun",
-      ["devicectl", "device", "info", "apps", "--device", udid, "--json-output", tmpFile],
-      { timeout: 15_000, stdio: "ignore" },
-    );
-    const output = readFileSync(tmpFile, "utf-8");
+  const tmpFile = `/tmp/spana-applist-${Date.now()}.json`;
+  const res = spawnSync(
+    "xcrun",
+    ["devicectl", "device", "info", "apps", "--device", udid, "--json-output", tmpFile],
+    { timeout: 15_000, stdio: "ignore" },
+  );
+  if (res.error || res.status !== 0) {
     try {
       unlinkSync(tmpFile);
     } catch {
       /* cleanup */
     }
-    return output.includes(bundleId);
-  } catch {
     return false;
   }
+  const output = readAndRemoveTempFile(tmpFile);
+  return output !== null && output.includes(bundleId);
 }
 
 // Network control helpers (pfctl / dnctl)

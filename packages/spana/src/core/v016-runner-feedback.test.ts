@@ -12,6 +12,7 @@ import { createRemoteWorkUnitClaimer, startSharedFlowQueueServer } from "./worke
 import { createJsonReporter } from "../report/json.js";
 import { resolveSpanaCliEntrypoint, runTestCommandWithResult } from "../cli/test-command.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { parseAndroidAgentHierarchy } from "../drivers/android-agent/driver.js";
 import type { Element } from "../schemas/element.js";
 
 function makeStubDriver(overrides: Partial<RawDriverService> = {}): RawDriverService {
@@ -130,10 +131,7 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
         appId: "http://localhost:3000",
         platform: "web" as const,
         coordinatorConfig: {
-          parse: (r: string): Element => {
-            const el: Element = JSON.parse(r);
-            return el;
-          },
+          parse: parseAndroidAgentHierarchy,
           platform: "web" as const,
         },
         autoLaunch: false,
@@ -213,9 +211,9 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
     let beforeEvaluated = false;
 
     const driver = makeStubDriver({
-      evaluate: <T = unknown>(fn: string | ((...args: any[]) => T), ...args: unknown[]) => {
+      evaluate: (fn) => {
         beforeEvaluated = true;
-        if (typeof fn === "function") return Effect.succeed(fn(...args));
+        if (typeof fn === "function") return Effect.succeed(fn());
         return Effect.fail(new DriverError({ message: "stub string evaluate" }));
       },
     });
@@ -230,23 +228,20 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
             appId: "http://localhost:3000",
             platform: "web",
             coordinatorConfig: {
-              parse: (r): Element => {
-                const el: Element = JSON.parse(r);
-                return el;
-              },
+              parse: parseAndroidAgentHierarchy,
               platform: "web",
             },
             autoLaunch: false,
             hooks: {
-              beforeAll: async (ctx: any) => {
+              beforeAll: async (ctx) => {
                 beforeHasApp = Boolean(
                   ctx.app &&
                   typeof ctx.app.evaluate === "function" &&
                   typeof ctx.expect === "function",
                 );
-                await ctx.app.evaluate(() => "ok");
+                await ctx.app?.evaluate(() => "ok");
               },
-              afterAll: async (ctx: any) => {
+              afterAll: async (ctx) => {
                 afterHasApp = Boolean(ctx.app && typeof ctx.app.openLink === "function");
               },
             },

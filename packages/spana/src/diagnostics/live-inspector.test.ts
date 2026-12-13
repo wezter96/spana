@@ -8,7 +8,8 @@ import {
   NetworkEventBuffer,
 } from "./live-inspector.js";
 import { captureAndroidLogcat, captureIosSimulatorCrashLogs } from "./native-logs.js";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { Session } from "../agent/session.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
@@ -177,7 +178,7 @@ describe("Argent-inspired live diagnostics & profiling", () => {
             ],
           },
         }),
-        evaluate: async <T = unknown>(script: string | ((...args: any[]) => T)): Promise<T> => {
+        evaluate: async <T = unknown>(script: string | ((...args: never[]) => T)): Promise<T> => {
           const payload =
             typeof script === "string" && script.includes("__reactFiber$")
               ? {
@@ -195,8 +196,7 @@ describe("Argent-inspired live diagnostics & profiling", () => {
                   slowestResources: [],
                   domNodeCount: 40,
                 };
-          const result: T = JSON.parse(JSON.stringify(payload));
-          return result;
+          return uncheckedCast<T>(structuredClone(payload));
         },
       },
     );
@@ -206,12 +206,21 @@ describe("Argent-inspired live diagnostics & profiling", () => {
 
     await server.callTool("spana_session_start", { platform: "web" });
     const netRes = await server.callTool("spana_network_logs", { failedOnly: true });
-    expect(JSON.parse(netRes.content[0]?.text ?? "{}").count).toBe(1);
+    const netPayload = Schema.decodeSync(
+      Schema.fromJsonString(Schema.Struct({ count: Schema.Finite })),
+    )(netRes.content[0]?.text ?? "{}");
+    expect(netPayload.count).toBe(1);
 
     const treeRes = await server.callTool("spana_component_tree", {});
-    expect(JSON.parse(treeRes.content[0]?.text ?? "{}").detectedFrameworks).toEqual(["react"]);
+    const treePayload = Schema.decodeSync(
+      Schema.fromJsonString(Schema.Struct({ detectedFrameworks: Schema.Array(Schema.String) })),
+    )(treeRes.content[0]?.text ?? "{}");
+    expect(treePayload.detectedFrameworks).toEqual(["react"]);
 
     const perfRes = await server.callTool("spana_performance_profile", {});
-    expect(JSON.parse(perfRes.content[0]?.text ?? "{}").vitals.fcpMs).toBe(120);
+    const perfPayload = Schema.decodeSync(
+      Schema.fromJsonString(Schema.Struct({ vitals: Schema.Struct({ fcpMs: Schema.Finite }) })),
+    )(perfRes.content[0]?.text ?? "{}");
+    expect(perfPayload.vitals.fcpMs).toBe(120);
   });
 });
