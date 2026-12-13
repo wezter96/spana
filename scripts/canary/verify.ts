@@ -9,8 +9,8 @@ import { verifyCanary } from "./lib.ts";
 
 const rev = process.argv.find((a) => a.startsWith("--rev="))?.slice(6) ?? "HEAD";
 const outcome = await verifyCanary({ rev });
-if (outcome.ok) {
-  const r = outcome.result!;
+if (outcome.ok && outcome.result) {
+  const r = outcome.result;
   console.log(
     `canary OK: spana-test ${r.version} passed ${r.clients.length} clients (${r.clients.map((c) => c.name).join(", ")}) on ${r.host} at ${r.finishedAt}, sources ${r.sourceDigest.slice(0, 12)} (${r.gitSha.slice(0, 10)})`,
   );
