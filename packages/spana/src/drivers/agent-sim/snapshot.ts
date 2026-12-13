@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import type { Element } from "../../schemas/element.js";
 import { asOptString, isRecord } from "../../core/type-guards.js";
 
@@ -88,11 +89,11 @@ export function parseAgentSimSnapshot(raw: string): Element[] {
     const clickable = CLICKABLE_ROLES.has(roleKey);
 
     elements.push({
-      ...(id !== undefined ? { id } : {}),
-      ...(text !== undefined ? { text } : {}),
-      ...(value !== undefined ? { value } : {}),
-      ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
-      ...(elementType !== undefined ? { elementType } : {}),
+      ...ifDefined(id, (v) => ({ id: v })),
+      ...ifDefined(text, (v) => ({ text: v })),
+      ...ifDefined(value, (v) => ({ value: v })),
+      ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+      ...ifDefined(elementType, (v) => ({ elementType: v })),
       bounds,
       enabled,
       visible,

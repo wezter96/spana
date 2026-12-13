@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
 import { createCdpDomChannel, selectCdpTarget, type MinimalWebSocket } from "./cdp-client.js";
 import {
   createAndroidWebViewCdpChannel,
@@ -13,19 +14,60 @@ import {
 import { createSpanaBridgeChannel } from "./bridge-server.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
-function createFakeRpcSocket(
-  responder: (req: {
-    id: number;
-    method: string;
-    params?: Record<string, unknown>;
-  }) => Record<string, unknown>,
-): MinimalWebSocket & {
+type WsListener = Parameters<MinimalWebSocket["addEventListener"]>[1];
+
+const RpcParamsSchema = z.object({
+  expression: z.string().optional(),
+  requestId: z.string().optional(),
+  responseCode: z.number().optional(),
+  responseHeaders: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
+  body: z.string().optional(),
+});
+
+const RpcRequestSchema = z.object({
+  id: z.number(),
+  method: z.string(),
+  params: RpcParamsSchema.optional(),
+});
+
+type RpcRequest = z.infer<typeof RpcRequestSchema>;
+
+interface FetchRequestPausedParams {
+  readonly requestId: string;
+  readonly request: { readonly url: string };
+}
+
+interface RpcReply {
+  readonly result: object;
+}
+
+const BridgeRequestSchema = z.object({
+  id: z.number(),
+  method: z.string(),
+  params: z
+    .object({
+      selector: z.object({ testID: z.string().optional() }).optional(),
+      script: z.string().optional(),
+      args: z.array(z.number()).optional(),
+      isFunction: z.boolean().optional(),
+      localStorage: z.union([z.record(z.string(), z.string()), z.boolean()]).optional(),
+      capacitorPreferences: z.union([z.record(z.string(), z.string()), z.boolean()]).optional(),
+    })
+    .optional(),
+});
+
+function parseRpcRequest(raw: string): RpcRequest {
+  const parsed: unknown = JSON.parse(raw);
+  return RpcRequestSchema.parse(parsed);
+}
+
+function createFakeRpcSocket(responder: (req: RpcRequest) => RpcReply): MinimalWebSocket & {
   sent: string[];
-  event(method: string, params: Record<string, unknown>): void;
+  event(method: string, params: FetchRequestPausedParams): void;
 } {
-  const listeners = new Map<string, Array<(e: any) => void>>();
+  const listeners = new Map<string, Array<WsListener>>();
   const sent: string[] = [];
-  const emit = (type: string, event: any = {}) => {
+  const emit = (type: string, event: { data?: string } = {}) => {
     for (const fn of listeners.get(type) ?? []) fn(event);
   };
   return {
@@ -41,7 +83,7 @@ function createFakeRpcSocket(
     },
     send(data: string) {
       sent.push(data);
-      const parsed = JSON.parse(data);
+      const parsed = parseRpcRequest(data);
       const reply = responder(parsed);
       queueMicrotask(() => emit("message", { data: JSON.stringify({ id: parsed.id, ...reply }) }));
     },
@@ -76,7 +118,7 @@ describe("WebKit Remote Inspector channel (iOS direct WDA)", () => {
   test("evaluates scripts and queries DOM over WebKit Inspector JSON-RPC without Appium", async () => {
     const fakeSocket = createFakeRpcSocket((req) => {
       if (req.method === "Runtime.evaluate") {
-        const expr = typeof req.params?.["expression"] === "string" ? req.params["expression"] : "";
+        const expr = req.params?.expression ?? "";
         if (expr.includes("data-testid")) {
           return {
             result: {
@@ -133,8 +175,8 @@ describe("WebKit Remote Inspector channel (iOS direct WDA)", () => {
 
     const matches = await channel.query({ testID: "sign-in" });
     expect(matches).toHaveLength(1);
-    expect(matches[0]!.id).toBe("sign-in");
-    expect(matches[0]!.rect.y).toBe(300);
+    expect(matches[0]?.id).toBe("sign-in");
+    expect(matches[0]?.rect.y).toBe(300);
 
     await channel.disconnect();
   });
@@ -240,7 +282,7 @@ describe("Android WebView CDP channel", () => {
       request: { url: "https://app.test/assets" },
     });
     await channel.clearNetworkMocks();
-    const requests = fakeSocket.sent.map((raw) => JSON.parse(raw));
+    const requests = fakeSocket.sent.map(parseRpcRequest);
     expect(requests.find((request) => request.method === "Fetch.fulfillRequest")?.params).toEqual({
       requestId: "mock",
       responseCode: 201,
@@ -248,10 +290,10 @@ describe("Android WebView CDP channel", () => {
       body: Buffer.from('{"order":42}').toString("base64"),
     });
     expect(
-      requests.find((request) => request.method === "Fetch.failRequest")?.params.requestId,
+      requests.find((request) => request.method === "Fetch.failRequest")?.params?.requestId,
     ).toBe("block");
     expect(
-      requests.find((request) => request.method === "Fetch.continueRequest")?.params.requestId,
+      requests.find((request) => request.method === "Fetch.continueRequest")?.params?.requestId,
     ).toBe("continue");
     expect(requests.filter((request) => request.method === "Fetch.enable")).toHaveLength(1);
     expect(requests.at(-1)?.method).toBe("Fetch.disable");
@@ -290,7 +332,8 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
       ws.send(JSON.stringify({ type: "hello", meta: { shell: "capacitor", platform: "ios" } }));
     });
     ws.addEventListener("message", (event) => {
-      const req = JSON.parse(String(event.data));
+      const raw: unknown = JSON.parse(String(event.data));
+      const req = BridgeRequestSchema.parse(raw);
       let result: unknown;
       switch (req.method) {
         case "query":
@@ -319,8 +362,8 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
           result = true;
           break;
         case "evaluate": {
-          const script = typeof req.params?.script === "string" ? req.params.script : "";
-          const args: unknown[] = Array.isArray(req.params?.args) ? req.params.args : [];
+          const script = req.params?.script ?? "";
+          const args = req.params?.args ?? [];
           if (
             req.params?.isFunction === true &&
             script.includes("=>") &&
@@ -333,15 +376,22 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
           }
           break;
         }
-        case "setStorage":
-          for (const [k, v] of Object.entries(req.params?.localStorage ?? {})) {
-            store.set(k, String(v));
+        case "setStorage": {
+          const ls = req.params?.localStorage;
+          if (ls && typeof ls === "object") {
+            for (const [k, v] of Object.entries(ls)) {
+              store.set(k, v);
+            }
           }
-          for (const [k, v] of Object.entries(req.params?.capacitorPreferences ?? {})) {
-            prefs.set(k, String(v));
+          const cp = req.params?.capacitorPreferences;
+          if (cp && typeof cp === "object") {
+            for (const [k, v] of Object.entries(cp)) {
+              prefs.set(k, v);
+            }
           }
           result = true;
           break;
+        }
         case "clearStorage":
           store.clear();
           prefs.clear();
@@ -361,8 +411,8 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
 
     const matches = await server.query({ testID: "sign-in" });
     expect(matches).toHaveLength(1);
-    expect(matches[0]!.id).toBe("sign-in");
-    expect(matches[0]!.rect).toEqual({ x: 16, y: 200, width: 358, height: 48 });
+    expect(matches[0]?.id).toBe("sign-in");
+    expect(matches[0]?.rect).toEqual({ x: 16, y: 200, width: 358, height: 48 });
 
     const tapped = await server.tapDom({ testID: "sign-in" });
     expect(tapped).toBe(true);

@@ -12,6 +12,163 @@ import type {
   BridgeStorageEntries,
 } from "./protocol.js";
 
+interface BridgeRectLike {
+  readonly x?: number;
+  readonly y?: number;
+  readonly left?: number;
+  readonly top?: number;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+interface BridgeComputedStyleLike {
+  readonly display?: string;
+  readonly visibility?: string;
+  readonly opacity?: string;
+  readonly cursor?: string;
+}
+
+interface BridgeAttrLike {
+  readonly name?: string;
+  readonly value?: unknown;
+}
+
+interface BridgeChildNodeLike {
+  readonly nodeType?: number;
+  readonly textContent?: string | null;
+}
+
+interface BridgeDomRootLike {
+  querySelectorAll?(selector: string): ArrayLike<BridgeDomElementLike>;
+  querySelector?(selector: string): BridgeDomElementLike | null;
+}
+
+interface BridgeDomElementLike extends BridgeDomRootLike {
+  readonly tagName?: string;
+  readonly shadowRoot?: BridgeDomRootLike | null;
+  readonly contentDocument?: BridgeDomDocumentLike | null;
+  readonly innerText?: string;
+  readonly textContent?: string | null;
+  readonly value?: unknown;
+  readonly onclick?: unknown;
+  readonly attributes?: ArrayLike<BridgeAttrLike>;
+  readonly childNodes?: ArrayLike<BridgeChildNodeLike>;
+  getBoundingClientRect?(): BridgeRectLike;
+  getAttribute?(name: string): string | null;
+  hasAttribute?(name: string): boolean;
+  scrollIntoView?(arg?: boolean | ScrollIntoViewOptions): void;
+  dispatchEvent?(event: Event): boolean;
+  focus?(): void;
+  click?(): void;
+}
+
+interface BridgeDomDocumentLike extends BridgeDomRootLike {
+  readonly activeElement?: unknown;
+  readonly documentElement?:
+    | (BridgeDomElementLike & { readonly clientWidth?: number; readonly clientHeight?: number })
+    | null;
+  cookie?: string;
+  elementFromPoint?(x: number, y: number): BridgeDomElementLike | null;
+  getAnimations?(): unknown;
+}
+
+interface BridgeWasmTreeNode {
+  readonly testID?: string;
+  readonly id?: string;
+  readonly text?: string;
+  readonly label?: string;
+  readonly role?: string;
+  readonly value?: string;
+  readonly visible?: boolean;
+  readonly enabled?: boolean;
+  readonly clickable?: boolean;
+  readonly canvasSelector?: string;
+  readonly attributes?: Record<string, string>;
+  readonly bounds?: {
+    readonly x?: number;
+    readonly y?: number;
+    readonly width?: number;
+    readonly height?: number;
+  };
+}
+
+interface BridgeXhrInstance {
+  __spanaUrl?: string;
+  onerror?: ((event: Event) => void) | null;
+  onreadystatechange?: (() => void) | null;
+  onload?: (() => void) | null;
+  addEventListener?(type: string, listener: () => void, options?: { once?: boolean }): void;
+}
+
+interface BridgeXhrCtor {
+  prototype: {
+    open(this: BridgeXhrInstance, method: string, url: string, ...rest: unknown[]): unknown;
+    send(this: BridgeXhrInstance, body?: unknown): unknown;
+  };
+}
+
+interface BridgeStorageLike {
+  setItem(key: string, value: string): void;
+  clear(): void;
+}
+
+interface BridgeConsoleLike {
+  log?: (...args: unknown[]) => void;
+  warn?: (...args: unknown[]) => void;
+  error?: (...args: unknown[]) => void;
+  info?: (...args: unknown[]) => void;
+  debug?: (...args: unknown[]) => void;
+}
+
+interface BridgeSocketLike {
+  readonly readyState?: number;
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+  send(data: string): void;
+  close(): void;
+}
+
+export interface BridgeDomWindowLike {
+  readonly scrollX?: number;
+  readonly scrollY?: number;
+  readonly pageXOffset?: number;
+  readonly pageYOffset?: number;
+  readonly devicePixelRatio?: number;
+  readonly innerWidth?: number;
+  readonly innerHeight?: number;
+  readonly visualViewport?: { readonly width?: number; readonly height?: number } | null;
+  readonly localStorage?: BridgeStorageLike;
+  readonly sessionStorage?: BridgeStorageLike;
+  readonly indexedDB?: {
+    databases?(): Promise<Array<{ readonly name?: string }>>;
+    deleteDatabase(name: string): unknown;
+  };
+  readonly Capacitor?: {
+    getPlatform?(): string;
+    readonly Plugins?: {
+      readonly Preferences?: {
+        set?(opts: { key: string; value: string }): Promise<void> | void;
+        clear?(): Promise<void> | void;
+      };
+    };
+  };
+  readonly console?: BridgeConsoleLike;
+  readonly navigator?: { readonly userAgent?: string };
+  readonly location?: { readonly href?: string; reload?(): void };
+  readonly XMLHttpRequest?: BridgeXhrCtor;
+  readonly CustomEvent?: new (type: string, init?: Record<string, unknown>) => Event;
+  readonly Event?: new (type: string, init?: Record<string, unknown>) => Event;
+  readonly PointerEvent?: new (type: string, init?: Record<string, unknown>) => Event;
+  readonly MouseEvent?: new (type: string, init?: Record<string, unknown>) => Event;
+  fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  getComputedStyle?(el: BridgeDomElementLike): BridgeComputedStyleLike;
+  requestAnimationFrame?(cb: () => void): number;
+  addEventListener?(type: string, listener: (event: unknown) => void): void;
+  removeEventListener?(type: string, listener: (event: unknown) => void): void;
+  __SPANA_APP_READY__?: boolean | (() => boolean);
+  __SPANA_WASM_TREE__?: BridgeWasmTreeNode[] | (() => BridgeWasmTreeNode[]);
+  __SPANA_BRIDGE__?: SpanaBridgeHandle;
+}
+
 export interface SpanaBridgeClientOptions {
   /** Runner WebSocket URL (default: `ws://127.0.0.1:9333`) */
   url?: string;
@@ -26,18 +183,11 @@ export interface SpanaBridgeClientOptions {
   /** Optional platform storage adapter (e.g. Capacitor Preferences) */
   storageAdapter?: BridgeStorageAdapter;
   /** Injectable WebSocket constructor for tests or non-browser runtimes */
-  WebSocketImpl?:
-    | typeof WebSocket
-    | (new (url: string) => {
-        readonly readyState?: number;
-        addEventListener(type: string, listener: (event: any) => void): void;
-        send(data: string): void;
-        close(): void;
-      });
+  WebSocketImpl?: typeof WebSocket | (new (url: string) => BridgeSocketLike);
   /** Injectable document/window references for unit tests */
   env?: {
-    window?: any;
-    document?: any;
+    window?: BridgeDomWindowLike;
+    document?: BridgeDomDocumentLike;
   };
 }
 
@@ -98,12 +248,72 @@ function escapeAttrValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
+function toBridgeString(value: unknown, fallback = ""): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return fallback;
+}
+
 function isBridgeRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function asBridgeSelector(value: unknown): BridgeSelector {
+  if (typeof value === "string") return value;
+  if (isBridgeRecord(value)) {
+    if (typeof value["testID"] === "string") return { testID: value["testID"] };
+    if (typeof value["text"] === "string") return { text: value["text"] };
+    if (typeof value["accessibilityLabel"] === "string") {
+      return { accessibilityLabel: value["accessibilityLabel"] };
+    }
+    if (typeof value["role"] === "string") {
+      return typeof value["name"] === "string"
+        ? { role: value["role"], name: value["name"] }
+        : { role: value["role"] };
+    }
+    const pt = value["point"];
+    if (isBridgeRecord(pt) && typeof pt["x"] === "number" && typeof pt["y"] === "number") {
+      return { point: { x: pt["x"], y: pt["y"] } };
+    }
+  }
+  return "";
+}
+
+function asBridgeMatcher(value: unknown): BridgeSerializedMatcher {
+  if (isBridgeRecord(value) && value["type"] === "regexp") {
+    return {
+      type: "regexp",
+      source: typeof value["source"] === "string" ? value["source"] : undefined,
+      flags: typeof value["flags"] === "string" ? value["flags"] : undefined,
+    };
+  }
+  return {
+    type: "string",
+    pattern: isBridgeRecord(value) && typeof value["pattern"] === "string" ? value["pattern"] : "",
+  };
+}
+
+function asBridgeMockResponse(value: unknown): BridgeMockResponse {
+  if (!isBridgeRecord(value)) return {};
+  const headersRaw = value["headers"];
+  let headers: Record<string, string> | undefined;
+  if (isBridgeRecord(headersRaw)) {
+    headers = {};
+    for (const [k, v] of Object.entries(headersRaw)) {
+      if (typeof v === "string") headers[k] = v;
+    }
+  }
+  return {
+    status: typeof value["status"] === "number" ? value["status"] : undefined,
+    contentType: typeof value["contentType"] === "string" ? value["contentType"] : undefined,
+    body: typeof value["body"] === "string" ? value["body"] : undefined,
+    json: value["json"],
+    headers,
+  };
+}
+
 interface SearchRootContext {
-  root: any;
+  root: BridgeDomRootLike;
   offsetX: number;
   offsetY: number;
   inShadow: boolean;
@@ -111,7 +321,7 @@ interface SearchRootContext {
 }
 
 interface DomHit {
-  el: any;
+  el: BridgeDomElementLike;
   offsetX: number;
   offsetY: number;
   inShadow: boolean;
@@ -119,7 +329,7 @@ interface DomHit {
 }
 
 function collectSearchRoots(
-  root: any,
+  root: BridgeDomRootLike | null | undefined,
   offsetX: number,
   offsetY: number,
   inShadow: boolean,
@@ -129,12 +339,12 @@ function collectSearchRoots(
   if (!root) return;
   out.push({ root, offsetX, offsetY, inShadow, inIframe });
   if (typeof root.querySelectorAll !== "function") return;
-  const nodes = Array.from<any>(root.querySelectorAll("*"));
+  const nodes = Array.from(root.querySelectorAll("*"));
   for (const el of nodes) {
-    if (el?.shadowRoot) {
+    if (el.shadowRoot) {
       collectSearchRoots(el.shadowRoot, offsetX, offsetY, true, inIframe, out);
     }
-    if (el?.tagName === "IFRAME") {
+    if (el.tagName === "IFRAME") {
       try {
         const frameDoc = el.contentDocument;
         if (frameDoc) {
@@ -158,9 +368,9 @@ function collectSearchRoots(
   }
 }
 
-function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
+function findDomHits(doc: BridgeDomDocumentLike | undefined, selector: BridgeSelector): DomHit[] {
   if (!doc) return [];
-  if (typeof selector === "object" && selector !== null && "point" in selector) {
+  if (typeof selector === "object" && "point" in selector) {
     const el =
       typeof doc.elementFromPoint === "function"
         ? doc.elementFromPoint(selector.point.x, selector.point.y)
@@ -172,8 +382,8 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
   collectSearchRoots(doc, 0, 0, false, false, roots);
 
   const hits: DomHit[] = [];
-  const seen = new Set<any>();
-  const pushHit = (el: any, ctx: SearchRootContext) => {
+  const seen = new Set<BridgeDomElementLike>();
+  const pushHit = (el: BridgeDomElementLike, ctx: SearchRootContext) => {
     if (seen.has(el)) return;
     seen.add(el);
     hits.push({
@@ -189,29 +399,25 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
     const root = ctx.root;
     if (typeof root.querySelectorAll !== "function") continue;
 
-    if (typeof selector === "object" && selector !== null && "testID" in selector) {
+    if (typeof selector === "object" && "testID" in selector) {
       const escaped = escapeAttrValue(selector.testID);
       for (const el of Array.from(
         root.querySelectorAll(`[data-testid="${escaped}"], [testID="${escaped}"]`),
       )) {
         pushHit(el, ctx);
       }
-    } else if (
-      typeof selector === "object" &&
-      selector !== null &&
-      "accessibilityLabel" in selector
-    ) {
+    } else if (typeof selector === "object" && "accessibilityLabel" in selector) {
       const escaped = escapeAttrValue(selector.accessibilityLabel);
       for (const el of Array.from(root.querySelectorAll(`[aria-label="${escaped}"]`))) {
         pushHit(el, ctx);
       }
-    } else if (typeof selector === "object" && selector !== null && "role" in selector) {
+    } else if (typeof selector === "object" && "role" in selector) {
       const targetRole = selector.role.toLowerCase();
       const targetName = selector.name?.toLowerCase();
-      const all = Array.from<any>(root.querySelectorAll("*"));
+      const all = Array.from(root.querySelectorAll("*"));
       for (const node of all) {
-        const attrRole = String(node.getAttribute?.("role") ?? "").toLowerCase();
-        const tag = String(node.tagName ?? "").toLowerCase();
+        const attrRole = (node.getAttribute?.("role") ?? "").toLowerCase();
+        const tag = (node.tagName ?? "").toLowerCase();
         const implicitRole =
           attrRole ||
           (tag === "button" && "button") ||
@@ -220,8 +426,11 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
           "";
         if (implicitRole !== targetRole) continue;
         if (targetName) {
-          const label = String(
-            node.getAttribute?.("aria-label") ?? node.innerText ?? node.textContent ?? "",
+          const label = (
+            node.getAttribute?.("aria-label") ??
+            node.innerText ??
+            node.textContent ??
+            ""
           ).toLowerCase();
           if (!label.includes(targetName)) continue;
         }
@@ -229,19 +438,20 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
       }
     } else {
       const needle = (typeof selector === "string" ? selector : selector.text).toLowerCase();
-      const all = Array.from<any>(root.querySelectorAll("*"));
+      const all = Array.from(root.querySelectorAll("*"));
       for (const node of all) {
         let directText = "";
         const children = node.childNodes ?? [];
         for (let i = 0; i < children.length; i++) {
-          if (children[i]?.nodeType === 3) {
-            directText += children[i].textContent ?? "";
+          const child = children[i];
+          if (child?.nodeType === 3) {
+            directText += child.textContent ?? "";
           }
         }
         const trimmed = directText.trim().toLowerCase();
         const inputVal =
           node.tagName === "INPUT" || node.tagName === "BUTTON"
-            ? String(node.value ?? "").toLowerCase()
+            ? toBridgeString(node.value).toLowerCase()
             : "";
         if ((trimmed && trimmed.includes(needle)) || (inputVal && inputVal.includes(needle))) {
           pushHit(node, ctx);
@@ -252,7 +462,11 @@ function findDomHits(doc: any, selector: BridgeSelector): DomHit[] {
   return hits;
 }
 
-function hitToMatch(win: any, doc: any, hit: DomHit): BridgeElementMatch {
+function hitToMatch(
+  win: BridgeDomWindowLike | undefined,
+  doc: BridgeDomDocumentLike | undefined,
+  hit: DomHit,
+): BridgeElementMatch {
   const el = hit.el;
   const rect =
     typeof el.getBoundingClientRect === "function"
@@ -264,9 +478,11 @@ function hitToMatch(win: any, doc: any, hit: DomHit): BridgeElementMatch {
       ? win.getComputedStyle(el)
       : { display: "block", visibility: "visible", opacity: "1", cursor: "auto" };
 
+  const rectWidth = rect.width ?? 0;
+  const rectHeight = rect.height ?? 0;
   const visible =
-    rect.width > 0 &&
-    rect.height > 0 &&
+    rectWidth > 0 &&
+    rectHeight > 0 &&
     style.display !== "none" &&
     style.visibility !== "hidden" &&
     Number.parseFloat(style.opacity || "1") !== 0;
@@ -289,15 +505,17 @@ function hitToMatch(win: any, doc: any, hit: DomHit): BridgeElementMatch {
   if (el.attributes) {
     for (let i = 0; i < el.attributes.length; i++) {
       const a = el.attributes[i];
-      if (a?.name) attrs[a.name] = String(a.value ?? "");
+      if (a?.name) attrs[a.name] = toBridgeString(a.value);
     }
   }
 
-  const text = String(el.innerText ?? el.textContent ?? "").trim() || undefined;
+  const text = (el.innerText ?? el.textContent ?? "").trim() || undefined;
   const value =
-    tag === "input" || tag === "textarea" || tag === "select" ? String(el.value ?? "") : undefined;
+    tag === "input" || tag === "textarea" || tag === "select"
+      ? toBridgeString(el.value)
+      : undefined;
 
-  return {
+  const match: BridgeElementMatch = {
     id:
       (typeof el.getAttribute === "function"
         ? el.getAttribute("data-testid") || el.getAttribute("testID")
@@ -311,8 +529,8 @@ function hitToMatch(win: any, doc: any, hit: DomHit): BridgeElementMatch {
     rect: {
       x: (rect.x ?? rect.left ?? 0) + hit.offsetX,
       y: (rect.y ?? rect.top ?? 0) + hit.offsetY,
-      width: rect.width ?? 0,
-      height: rect.height ?? 0,
+      width: rectWidth,
+      height: rectHeight,
     },
     scrollX: win?.scrollX ?? win?.pageXOffset ?? 0,
     scrollY: win?.scrollY ?? win?.pageYOffset ?? 0,
@@ -328,9 +546,10 @@ function hitToMatch(win: any, doc: any, hit: DomHit): BridgeElementMatch {
     clickable,
     focused: doc?.activeElement === el,
     attributes: Object.keys(attrs).length > 0 ? attrs : undefined,
-    ...(hit.inShadow ? { inShadowDom: true } : {}),
-    ...(hit.inIframe ? { inIframe: true } : {}),
   };
+  if (hit.inShadow) match.inShadowDom = true;
+  if (hit.inIframe) match.inIframe = true;
+  return match;
 }
 
 /**
@@ -340,8 +559,12 @@ function hitToMatch(win: any, doc: any, hit: DomHit): BridgeElementMatch {
  * network mocking, and console/error capture.
  */
 export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBridgeHandle {
-  const win = options.env?.window ?? (typeof window !== "undefined" ? window : globalThis);
-  const doc = options.env?.document ?? (typeof document !== "undefined" ? document : undefined);
+  const defaultWin: unknown = typeof window !== "undefined" ? window : globalThis;
+  const win: BridgeDomWindowLike | undefined =
+    options.env?.window ?? (isBridgeRecord(defaultWin) ? defaultWin : undefined);
+  const defaultDoc: unknown = typeof document !== "undefined" ? document : undefined;
+  const doc: BridgeDomDocumentLike | undefined =
+    options.env?.document ?? (isBridgeRecord(defaultDoc) ? defaultDoc : undefined);
   const WsCtor =
     options.WebSocketImpl ?? (typeof WebSocket !== "undefined" ? WebSocket : undefined);
 
@@ -350,12 +573,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   const url = options.url ?? `ws://${host}:${port}`;
   const reconnectDelayMs = options.reconnectDelayMs ?? 500;
 
-  let ws: {
-    readonly readyState?: number;
-    addEventListener(type: string, listener: (event: any) => void): void;
-    send(data: string): void;
-    close(): void;
-  } | null = null;
+  let ws: BridgeSocketLike | null = null;
   let connected = false;
   let destroyed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -370,8 +588,9 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   // ── Instrument fetch ──────────────────────────────────────────────────
   const originalFetch = typeof win?.fetch === "function" ? win.fetch.bind(win) : undefined;
   if (originalFetch && win) {
-    win.fetch = async (input: any, init?: any) => {
-      const reqUrl = typeof input === "string" ? input : String(input?.url ?? "");
+    win.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const reqUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const rule = networkMocks.find((r) => r.match(reqUrl));
       if (rule) {
         if (rule.kind === "block") {
@@ -400,20 +619,21 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
 
   // ── Instrument XMLHttpRequest ─────────────────────────────────────────
   const OriginalXHR = win?.XMLHttpRequest;
-  const originalXhrOpen = OriginalXHR?.prototype?.open;
-  const originalXhrSend = OriginalXHR?.prototype?.send;
-  if (OriginalXHR && originalXhrOpen && originalXhrSend) {
-    OriginalXHR.prototype.open = function (
-      this: any,
+  const xhrProto = OriginalXHR?.prototype;
+  const originalXhrOpen = xhrProto ? Reflect.get(xhrProto, "open") : undefined;
+  const originalXhrSend = xhrProto ? Reflect.get(xhrProto, "send") : undefined;
+  if (xhrProto && typeof originalXhrOpen === "function" && typeof originalXhrSend === "function") {
+    xhrProto.open = function (
+      this: BridgeXhrInstance,
       method: string,
       reqUrl: string,
-      ...rest: any[]
+      ...rest: unknown[]
     ) {
       this.__spanaUrl = reqUrl;
-      return originalXhrOpen.call(this, method, reqUrl, ...rest);
+      return Reflect.apply(originalXhrOpen, this, [method, reqUrl, ...rest]);
     };
-    OriginalXHR.prototype.send = function (this: any, body?: any) {
-      const reqUrl = String(this.__spanaUrl ?? "");
+    xhrProto.send = function (this: BridgeXhrInstance, body?: unknown) {
+      const reqUrl = this.__spanaUrl ?? "";
       const rule = networkMocks.find((r) => r.match(reqUrl));
       if (rule) {
         if (rule.kind === "block") {
@@ -440,42 +660,49 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
         inFlightRequests = Math.max(0, inFlightRequests - 1);
       };
       this.addEventListener?.("loadend", done, { once: true });
-      originalXhrSend.call(this, body);
+      Reflect.apply(originalXhrSend, this, [body]);
     };
   }
 
   // ── Instrument console & errors ───────────────────────────────────────
-  const originalConsole: Partial<Record<string, (...a: any[]) => void>> = {};
+  const originalConsole: Partial<
+    Record<"log" | "warn" | "error" | "info" | "debug", (...args: unknown[]) => void>
+  > = {};
   const consoleObj = win?.console;
   if (consoleObj) {
     for (const level of ["log", "warn", "error", "info", "debug"] as const) {
       const fn = consoleObj[level];
       if (typeof fn === "function") {
-        originalConsole[level] = fn.bind(consoleObj);
+        const bound = fn.bind(consoleObj);
+        originalConsole[level] = bound;
         consoleObj[level] = (...args: unknown[]) => {
           consoleLogs.push({
             type: level,
             text: args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "),
           });
-          return originalConsole[level]!(...args);
+          return bound(...args);
         };
       }
     }
   }
 
-  const onWindowError = (event: any) => {
+  const onWindowError = (event: unknown) => {
+    const rec = isBridgeRecord(event) ? event : {};
+    const errRec = isBridgeRecord(rec["error"]) ? rec["error"] : undefined;
     jsErrors.push({
-      name: event?.error?.name ?? "Error",
-      message: String(event?.message ?? event?.error?.message ?? "Unknown error"),
-      stack: event?.error?.stack,
+      name: typeof errRec?.["name"] === "string" ? errRec["name"] : "Error",
+      message: toBridgeString(rec["message"] ?? errRec?.["message"], "Unknown error"),
+      stack: typeof errRec?.["stack"] === "string" ? errRec["stack"] : undefined,
     });
   };
-  const onUnhandledRejection = (event: any) => {
-    const reason = event?.reason;
+  const onUnhandledRejection = (event: unknown) => {
+    const rec = isBridgeRecord(event) ? event : {};
+    const reason = rec["reason"];
+    const reasonRec = isBridgeRecord(reason) ? reason : undefined;
     jsErrors.push({
-      name: reason?.name ?? "UnhandledRejection",
-      message: String(reason?.message ?? reason ?? "Unhandled rejection"),
-      stack: reason?.stack,
+      name: typeof reasonRec?.["name"] === "string" ? reasonRec["name"] : "UnhandledRejection",
+      message: toBridgeString(reasonRec?.["message"] ?? reason, "Unhandled rejection"),
+      stack: typeof reasonRec?.["stack"] === "string" ? reasonRec["stack"] : undefined,
     });
   };
   win?.addEventListener?.("error", onWindowError);
@@ -488,11 +715,12 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
       lastMutationAt = Date.now();
     });
     try {
-      mutationObserver.observe(doc.documentElement, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-      });
+      if (typeof Node !== "undefined" && doc.documentElement instanceof Node)
+        mutationObserver.observe(doc.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+        });
     } catch {
       mutationObserver = null;
     }
@@ -502,7 +730,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   const queryWasmTree = (selector: BridgeSelector): BridgeElementMatch[] => {
     const provider = win?.__SPANA_WASM_TREE__;
     if (!provider) return [];
-    let nodes: any[] = [];
+    let nodes: BridgeWasmTreeNode[] = [];
     try {
       nodes = typeof provider === "function" ? provider() : provider;
     } catch {
@@ -531,11 +759,9 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
           !selector.name ||
           (typeof selector.name === "string"
             ? text.toLowerCase().includes(selector.name.toLowerCase()) ||
-              String(node.label ?? "")
-                .toLowerCase()
-                .includes(selector.name.toLowerCase())
+              (node.label ?? "").toLowerCase().includes(selector.name.toLowerCase())
             : true);
-        matched = Boolean(roleOk && nameOk);
+        matched = roleOk && nameOk;
       }
       if (!matched) continue;
       let ox = 0;
@@ -584,8 +810,8 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
 
   const scrollIntoView = (selector: BridgeSelector): BridgeElementMatch | null => {
     const hits = findDomHits(doc, selector);
-    if (hits.length === 0) return null;
     const hit = hits[hits.length - 1];
+    if (!hit) return null;
     if (typeof hit.el.scrollIntoView === "function") {
       try {
         hit.el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -610,7 +836,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     if (!el || typeof el.dispatchEvent !== "function") return false;
     const EventCtor = win?.CustomEvent ?? win?.Event ?? Event;
     const evt = new EventCtor(eventType, { bubbles: true, cancelable: true, ...eventInit });
-    return Boolean(el.dispatchEvent(evt));
+    return el.dispatchEvent(evt);
   };
 
   const tap = (selector: BridgeSelector): boolean => {
@@ -630,17 +856,17 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
       bubbles: true,
       cancelable: true,
       composed: true,
-      clientX: rect.left + rect.width / 2,
-      clientY: rect.top + rect.height / 2,
+      clientX: (rect.left ?? 0) + (rect.width ?? 0) / 2,
+      clientY: (rect.top ?? 0) + (rect.height ?? 0) / 2,
     };
     if (typeof win?.PointerEvent === "function") {
       try {
-        el.dispatchEvent(new win.PointerEvent("pointerdown", init));
+        el.dispatchEvent?.(new win.PointerEvent("pointerdown", init));
       } catch {}
     }
     if (typeof win?.MouseEvent === "function") {
       try {
-        el.dispatchEvent(new win.MouseEvent("mousedown", init));
+        el.dispatchEvent?.(new win.MouseEvent("mousedown", init));
       } catch {}
     }
     if (typeof el.focus === "function") {
@@ -650,18 +876,18 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     }
     if (typeof win?.PointerEvent === "function") {
       try {
-        el.dispatchEvent(new win.PointerEvent("pointerup", init));
+        el.dispatchEvent?.(new win.PointerEvent("pointerup", init));
       } catch {}
     }
     if (typeof win?.MouseEvent === "function") {
       try {
-        el.dispatchEvent(new win.MouseEvent("mouseup", init));
+        el.dispatchEvent?.(new win.MouseEvent("mouseup", init));
       } catch {}
     }
     if (typeof el.click === "function") {
       el.click();
     } else if (typeof win?.MouseEvent === "function") {
-      el.dispatchEvent(new win.MouseEvent("click", init));
+      el.dispatchEvent?.(new win.MouseEvent("click", init));
     }
     return true;
   };
@@ -692,7 +918,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
         if (prefs?.set) {
           await Promise.all(
             Object.entries(entries.capacitorPreferences).map(([key, value]) =>
-              prefs.set?.({ key, value }),
+              Promise.resolve(prefs.set?.({ key, value })),
             ),
           );
         }
@@ -725,7 +951,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
       try {
         const dbs = await win.indexedDB.databases();
         for (const db of dbs) {
-          if (db?.name) {
+          if (db.name) {
             win.indexedDB.deleteDatabase(db.name);
           }
         }
@@ -780,10 +1006,10 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
         return false;
       }
     }
-    const sig = win?.["__SPANA_APP_READY__"];
+    const sig = win?.__SPANA_APP_READY__;
     if (typeof sig === "function") {
       try {
-        return Boolean(sig());
+        return sig();
       } catch {
         return false;
       }
@@ -796,14 +1022,14 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     appReady = ready;
     appReadyCheck = null;
     if (win) {
-      win["__SPANA_APP_READY__"] = ready;
+      win.__SPANA_APP_READY__ = ready;
     }
   };
 
   const setReadyCheck = (fn: (() => boolean) | null): void => {
     appReadyCheck = fn;
     if (win) {
-      win["__SPANA_APP_READY__"] = fn ?? appReady;
+      win.__SPANA_APP_READY__ = fn ?? appReady;
     }
   };
 
@@ -858,30 +1084,34 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
           result = { pong: true, ts: Date.now() };
           break;
         case "query":
-          result = query(params["selector"]);
+          result = query(asBridgeSelector(params["selector"]));
           break;
         case "scrollIntoView":
-          result = scrollIntoView(params["selector"]);
+          result = scrollIntoView(asBridgeSelector(params["selector"]));
           break;
         case "evaluate":
           result = await evaluate(
-            params["script"],
+            typeof params["script"] === "string" ? params["script"] : "",
             Boolean(params["isFunction"]),
-            params["args"] ?? [],
+            Array.isArray(params["args"]) ? params["args"] : [],
           );
           break;
         case "dispatch":
-          result = dispatch(params["selector"], String(params["eventType"]), params["eventInit"]);
+          result = dispatch(
+            asBridgeSelector(params["selector"]),
+            toBridgeString(params["eventType"]),
+            isBridgeRecord(params["eventInit"]) ? params["eventInit"] : {},
+          );
           break;
         case "tap":
-          result = tap(params["selector"]);
+          result = tap(asBridgeSelector(params["selector"]));
           break;
         case "setStorage":
-          await setStorage(params as BridgeStorageEntries);
+          await setStorage(params);
           result = true;
           break;
         case "clearStorage":
-          await clearStorage(params as BridgeClearStorageOptions);
+          await clearStorage(params);
           result = true;
           break;
         case "reload":
@@ -889,15 +1119,19 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
           setTimeout(() => win?.location?.reload?.(), 5);
           return;
         case "idle":
-          await idle({ timeout: params["timeout"], quietPeriodMs: params["quietPeriodMs"] });
+          await idle({
+            timeout: typeof params["timeout"] === "number" ? params["timeout"] : undefined,
+            quietPeriodMs:
+              typeof params["quietPeriodMs"] === "number" ? params["quietPeriodMs"] : undefined,
+          });
           result = true;
           break;
         case "mockNetwork":
-          mockNetwork(params["matcher"], params["response"]);
+          mockNetwork(asBridgeMatcher(params["matcher"]), asBridgeMockResponse(params["response"]));
           result = true;
           break;
         case "blockNetwork":
-          blockNetwork(params["matcher"]);
+          blockNetwork(asBridgeMatcher(params["matcher"]));
           result = true;
           break;
         case "clearNetworkMocks":
@@ -925,7 +1159,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   const connectSocket = () => {
     if (destroyed || !WsCtor) return;
     try {
-      const socket = new WsCtor(url);
+      const socket: BridgeSocketLike = new WsCtor(url);
       ws = socket;
 
       socket.addEventListener("open", () => {
@@ -942,8 +1176,9 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
         );
       });
 
-      socket.addEventListener("message", (event: MessageEvent) => {
-        const raw = typeof event.data === "string" ? event.data : String(event.data ?? "");
+      socket.addEventListener("message", (event: unknown) => {
+        const data = isBridgeRecord(event) ? event["data"] : undefined;
+        const raw = toBridgeString(data);
         let rawParsed: unknown;
         try {
           rawParsed = JSON.parse(raw);
@@ -1011,12 +1246,17 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     if (originalFetch && win) {
       win.fetch = originalFetch;
     }
-    if (OriginalXHR && originalXhrOpen && originalXhrSend) {
-      OriginalXHR.prototype.open = originalXhrOpen;
-      OriginalXHR.prototype.send = originalXhrSend;
+    if (
+      xhrProto &&
+      typeof originalXhrOpen === "function" &&
+      typeof originalXhrSend === "function"
+    ) {
+      Reflect.set(xhrProto, "open", originalXhrOpen);
+      Reflect.set(xhrProto, "send", originalXhrSend);
     }
     if (consoleObj) {
-      for (const [level, fn] of Object.entries(originalConsole)) {
+      for (const level of ["log", "warn", "error", "info", "debug"] as const) {
+        const fn = originalConsole[level];
         if (fn) consoleObj[level] = fn;
       }
     }
@@ -1046,7 +1286,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
   };
 
   if (win && typeof win === "object") {
-    Reflect.set(win, "__SPANA_BRIDGE__", handle);
+    win.__SPANA_BRIDGE__ = handle;
   }
 
   return handle;

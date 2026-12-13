@@ -1,3 +1,4 @@
+import type { TestCommandOptions, TestCommandResult } from "./cli/test-command.js";
 // spana — Web-first cross-platform E2E testing (Web, Capacitor iOS/Android, Electron, Electrobun)
 
 // User-facing API
@@ -661,15 +662,13 @@ export type { WasmAppConfig } from "./schemas/config.js";
 // Programmatic in-process test runner & portable CI timings (lazy-loaded to keep `spana-test` import time minimal)
 export { readDurationHintsFile, writeDurationHintsFile } from "./cli/iteration.js";
 export type { TestCommandOptions, TestCommandResult } from "./cli/test-command.js";
-export async function runTestCommand(
-  opts: import("./cli/test-command.js").TestCommandOptions,
-): Promise<boolean> {
+export async function runTestCommand(opts: TestCommandOptions): Promise<boolean> {
   const { runTestCommand: run } = await import("./cli/test-command.js");
   return run(opts);
 }
 export async function runTestCommandWithResult(
-  opts: import("./cli/test-command.js").TestCommandOptions,
-): Promise<import("./cli/test-command.js").TestCommandResult> {
+  opts: TestCommandOptions,
+): Promise<TestCommandResult> {
   const { runTestCommandWithResult: run } = await import("./cli/test-command.js");
   return run(opts);
 }

@@ -2,9 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { PNG } from "pngjs";
 import { applyMask, compareScreenshots, cropToElement } from "./screenshot-compare.js";
 
-// ---------------------------------------------------------------------------
 // Helpers
-// ---------------------------------------------------------------------------
 
 function makePng(
   width: number,
@@ -27,9 +25,7 @@ function isValidPng(buf: Buffer): boolean {
   return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
 }
 
-// ---------------------------------------------------------------------------
 // compareScreenshots
-// ---------------------------------------------------------------------------
 
 describe("compareScreenshots", () => {
   it("identical images → match", () => {
@@ -127,9 +123,7 @@ describe("compareScreenshots", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // cropToElement
-// ---------------------------------------------------------------------------
 
 describe("cropToElement", () => {
   it("produces correct dimensions after crop", async () => {
@@ -159,9 +153,7 @@ describe("cropToElement", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // applyMask
-// ---------------------------------------------------------------------------
 
 describe("applyMask", () => {
   it("empty regions returns original image unchanged (same dimensions)", async () => {

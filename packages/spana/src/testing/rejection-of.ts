@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 /**
  * The message `promise` rejects with; fails the test when it resolves instead.
  *
@@ -13,7 +14,7 @@ export async function rejectionOf(promise: Promise<unknown>): Promise<string> {
       resolved = true;
       return "";
     },
-    (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    (e: unknown) => (Predicate.isError(e) ? e.message : String(e)),
   );
   if (resolved) throw new Error("Expected the promise to reject, but it resolved");
   return message;

@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -234,7 +235,7 @@ function startServer() {
 function rejectionOf(promise: Promise<unknown>): Promise<string> {
   return promise.then(
     () => "",
-    (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    (e: unknown) => (Predicate.isError(e) ? e.message : String(e)),
   );
 }
 

@@ -1,3 +1,4 @@
+import { ifDefined, whenObj } from "./compact.js";
 /**
  * Per-flow network cassettes (`execution.web.networkCassette`): record the backend calls a flow
  * makes, in order, and replay them in later runs so the flow does not wait on the API.
@@ -70,7 +71,7 @@ function parseCassetteEntries(raw: unknown): CassetteEntry[] {
       status: item["status"],
       headers,
       body: item["body"],
-      ...(typeof item["base64"] === "boolean" ? { base64: item["base64"] } : {}),
+      ...ifDefined(typeof item["base64"] === "boolean" ? item["base64"] : undefined, (base64) => ({ base64 })),
     });
   }
   return out;
@@ -178,7 +179,7 @@ export async function attachNetworkCassette(
       status: res.status,
       headers: without(res.headers, new Set([...HOP_HEADERS, ...CREDENTIAL_HEADERS])),
       body: resBody,
-      ...(isText ? {} : { base64: true }),
+      ...whenObj(!isText, { base64: true }),
     });
     stats.recorded++;
     // Direct CDP: continue hands the fetched response to the page unchanged. Without bodyBytes

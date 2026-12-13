@@ -1,5 +1,7 @@
+import { ifDefined, ifTruthyItems, optionalItems, whenObj } from "../core/compact.js";
+import type { TouchSequence } from "../drivers/raw-driver.js";
 import { addStepTimingEffect, timedPhase } from "../core/step-timing.js";
-import { Duration, Effect, Predicate, Result } from "effect";
+import { Duration, Effect, Predicate, Result, Schema } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
 import type {
@@ -144,14 +146,10 @@ function hasEvaluateFast(
 function withIncludeHiddenObjectSelector(selector: ObjectSelector): ObjectSelector {
   if ("point" in selector) return selector;
   const modifiers: SelectorModifiers = {
-    ...(selector.within !== undefined
-      ? { within: withIncludeHiddenSelector(selector.within) }
-      : {}),
-    ...(selector.frame !== undefined ? { frame: withIncludeHiddenSelector(selector.frame) } : {}),
-    ...(selector.has !== undefined ? { has: withIncludeHiddenSelector(selector.has) } : {}),
-    ...(selector.hasNot !== undefined
-      ? { hasNot: withIncludeHiddenSelector(selector.hasNot) }
-      : {}),
+    ...ifDefined(selector.within, (v) => ({ within: withIncludeHiddenSelector(v) })),
+    ...ifDefined(selector.frame, (v) => ({ frame: withIncludeHiddenSelector(v) })),
+    ...ifDefined(selector.has, (v) => ({ has: withIncludeHiddenSelector(v) })),
+    ...ifDefined(selector.hasNot, (v) => ({ hasNot: withIncludeHiddenSelector(v) })),
   };
   if ("anyOf" in selector) {
     return Object.assign(
@@ -186,21 +184,11 @@ function withIncludeHiddenSelector(selector: ExtendedSelector): ExtendedSelector
       selector,
       {
         selector: withIncludeHiddenSelector(selector.selector),
-        ...(selector.below !== undefined
-          ? { below: withIncludeHiddenSelector(selector.below) }
-          : {}),
-        ...(selector.above !== undefined
-          ? { above: withIncludeHiddenSelector(selector.above) }
-          : {}),
-        ...(selector.leftOf !== undefined
-          ? { leftOf: withIncludeHiddenSelector(selector.leftOf) }
-          : {}),
-        ...(selector.rightOf !== undefined
-          ? { rightOf: withIncludeHiddenSelector(selector.rightOf) }
-          : {}),
-        ...(selector.childOf !== undefined
-          ? { childOf: withIncludeHiddenSelector(selector.childOf) }
-          : {}),
+        ...ifDefined(selector.below, (v) => ({ below: withIncludeHiddenSelector(v) })),
+        ...ifDefined(selector.above, (v) => ({ above: withIncludeHiddenSelector(v) })),
+        ...ifDefined(selector.leftOf, (v) => ({ leftOf: withIncludeHiddenSelector(v) })),
+        ...ifDefined(selector.rightOf, (v) => ({ rightOf: withIncludeHiddenSelector(v) })),
+        ...ifDefined(selector.childOf, (v) => ({ childOf: withIncludeHiddenSelector(v) })),
       },
       { includeHidden: true },
     );
@@ -344,7 +332,9 @@ export function createCoordinator<T extends string = string, R extends string = 
       if (config.platform !== "web") {
         if (driver.domChannel?.isConnected() && driver.domChannel.waitForIdle) {
           yield* Effect.tryPromise({
-            try: () => driver.domChannel!.waitForIdle!({ timeout: 150, quietPeriodMs: 30 }),
+            try: () =>
+              driver.domChannel?.waitForIdle?.({ timeout: 150, quietPeriodMs: 30 }) ??
+              Promise.resolve(),
             catch: () => undefined,
           }).pipe(
             Effect.tapError((error) =>
@@ -375,11 +365,11 @@ export function createCoordinator<T extends string = string, R extends string = 
           try: () => domChannel.query(selector),
           catch: (err) =>
             isNonRetryableDomError(err)
-              ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+              ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
               : null,
         }).pipe(
           Effect.catchIf(
-            (err): err is null => !(err instanceof DriverError),
+            (err): err is null => !Schema.is(DriverError)(err),
             () => Effect.succeed(null),
           ),
         );
@@ -431,11 +421,11 @@ export function createCoordinator<T extends string = string, R extends string = 
           try: () => domChannel.query(selector),
           catch: (err) =>
             isNonRetryableDomError(err)
-              ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+              ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
               : null,
         }).pipe(
           Effect.catchIf(
-            (err): err is null => !(err instanceof DriverError),
+            (err): err is null => !Schema.is(DriverError)(err),
             () => Effect.succeed(null),
           ),
         );
@@ -465,9 +455,10 @@ export function createCoordinator<T extends string = string, R extends string = 
   const collectContainerText = (el: Element): string => {
     if (el.text) return el.text;
     const parts: string[] = [];
-    const stack: Element[] = [...(el.children ?? [])].toReversed();
+    const stack: Element[] = [...optionalItems(el.children)].toReversed();
     while (stack.length > 0) {
-      const node = stack.pop()!;
+      const node = stack.pop();
+      if (!node) continue;
       if (node.visible === false) continue;
       if (node.text) parts.push(node.text);
       if (node.children) {
@@ -525,11 +516,11 @@ export function createCoordinator<T extends string = string, R extends string = 
             try: () =>
               domChannel.waitForMatch!(selector, {
                 ...domMatchSpec,
-                ...(negate ? { negate: true } : {}),
+                ...whenObj(negate, { negate: true }),
                 timeoutMs: remaining,
               }),
             catch: (err) => {
-              const msg = err instanceof Error ? err.message : String(err);
+              const msg = Predicate.isError(err) ? err.message : String(err);
               lastReactiveError = msg;
               if (isNonRetryableDomError(err) || /context closed/i.test(msg)) {
                 return new DriverError({ message: msg });
@@ -538,7 +529,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             },
           }).pipe(
             Effect.catchIf(
-              (err): err is null => !(err instanceof DriverError),
+              (err): err is null => !Schema.is(DriverError)(err),
               () => Effect.succeed(null),
             ),
           );
@@ -608,16 +599,17 @@ export function createCoordinator<T extends string = string, R extends string = 
             try: () => domChannel.query(selector),
             catch: (err) =>
               isNonRetryableDomError(err)
-                ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+                ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
                 : null,
           }).pipe(
             Effect.catchIf(
-              (err): err is null => !(err instanceof DriverError),
+              (err): err is null => !Schema.is(DriverError)(err),
               () => Effect.succeed(null),
             ),
           );
           if (domMatches && domMatches.length > 0) {
-            const match = domMatches[domMatches.length - 1]!;
+            const match = domMatches[domMatches.length - 1];
+            if (!match) return null;
             element = domMatchToElement(match);
           }
         }
@@ -738,8 +730,8 @@ export function createCoordinator<T extends string = string, R extends string = 
         }
         const axeContext: Record<string, string[][]> = {};
         const includes = [
-          ...(options.targetSelector ? [options.targetSelector] : []),
-          ...(options.includeSelectors ?? []),
+          ...ifTruthyItems(options.targetSelector, (t) => [t]),
+          ...optionalItems(options.includeSelectors),
         ];
         if (includes.length > 0) {
           axeContext["include"] = includes.map((s) => [s]);
@@ -801,7 +793,9 @@ export function createCoordinator<T extends string = string, R extends string = 
           const axeSource = yield* Effect.tryPromise({
             try: () => loadCachedAxeSource(),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           const injectAndRunScript = `(function() { if (typeof axe === "undefined") { ${axeSource} } return ${runExpr}; })()`;
           rawResult = yield* evaluateAxe<AxeResult>(injectAndRunScript);
@@ -856,7 +850,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         void,
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
       > => {
-        if (expected instanceof RegExp) {
+        if (Predicate.isRegExp(expected)) {
           return pollUntilMatch(
             selector,
             opts,
@@ -924,7 +918,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               : `Expected text to contain "${expected}" but got "${actual ?? "(no text)"}" after ${timeout}ms`,
             expected: negate ? `not containing ${expected}` : expected,
           }),
-          { kind: "containsText", expected, ...(ignoreCase ? { ignoreCase: true } : {}) },
+          { kind: "containsText", expected, ...whenObj(ignoreCase, { ignoreCase: true }) },
           negate,
         );
       },
@@ -980,11 +974,11 @@ export function createCoordinator<T extends string = string, R extends string = 
               try: () => domChannel.query(effectiveSelector),
               catch: (err) =>
                 isNonRetryableDomError(err)
-                  ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+                  ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
                   : null,
             }).pipe(
               Effect.catchIf(
-                (err): err is null => !(err instanceof DriverError),
+                (err): err is null => !Schema.is(DriverError)(err),
                 () => Effect.succeed(null),
               ),
             );
@@ -1043,7 +1037,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 Effect.orElseSucceed(() => null),
               );
               if (reactiveMatches && reactiveMatches.length > 0) {
-                return reactiveMatches[reactiveMatches.length - 1]!.enabled;
+                return reactiveMatches[reactiveMatches.length - 1]?.enabled ?? false;
               }
               if (Array.isArray(reactiveMatches)) {
                 return yield* new ElementNotFoundError({
@@ -1065,7 +1059,8 @@ export function createCoordinator<T extends string = string, R extends string = 
                 Effect.orElseSucceed(() => null),
               );
               if (matches && matches.length > 0) {
-                const target = matches[matches.length - 1]!;
+                const target = matches[matches.length - 1];
+                if (!target) return false;
                 return target.enabled;
               }
               if (Date.now() - start >= timeout) {
@@ -1190,7 +1185,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         void,
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
       > => {
-        const isRe = expected instanceof RegExp;
+        const isRe = Predicate.isRegExp(expected);
         const expectedStr = isRe ? String(expected) : String(expected);
         return pollUntilMatch(
           selector,
@@ -1223,7 +1218,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         void,
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
       > => {
-        const isRe = expectedValue instanceof RegExp;
+        const isRe = Predicate.isRegExp(expectedValue);
         return pollUntilMatch(
           selector,
           opts,
@@ -1295,16 +1290,18 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () =>
                   domChannel.waitForMatch!(selector, {
                     kind: "attached",
-                    ...(negate ? { negate: true } : {}),
+                    ...whenObj(negate, { negate: true }),
                     timeoutMs: remaining,
                   }),
                 catch: (err) =>
                   isNonRetryableDomError(err)
-                    ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+                    ? new DriverError({
+                        message: Predicate.isError(err) ? err.message : String(err),
+                      })
                     : null,
               }).pipe(
                 Effect.catchIf(
-                  (err): err is null => !(err instanceof DriverError),
+                  (err): err is null => !Schema.is(DriverError)(err),
                   () => Effect.succeed(null),
                 ),
               );
@@ -1330,11 +1327,13 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () => domChannel.query(selector),
                 catch: (err) =>
                   isNonRetryableDomError(err)
-                    ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+                    ? new DriverError({
+                        message: Predicate.isError(err) ? err.message : String(err),
+                      })
                     : null,
               }).pipe(
                 Effect.catchIf(
-                  (err): err is null => !(err instanceof DriverError),
+                  (err): err is null => !Schema.is(DriverError)(err),
                   () => Effect.succeed(null),
                 ),
               );
@@ -1417,7 +1416,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 : `Expected element to be in viewport${minRatio > 0 ? ` (ratio ${minRatio})` : ""} but it was "${actual ?? "outside viewport"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
               expected: negate ? "outside viewport" : "in viewport",
             }),
-            { kind: "inViewport", ...(minRatio > 0 ? { viewportRatio: minRatio } : {}) },
+            { kind: "inViewport", ...whenObj(minRatio > 0, { viewportRatio: minRatio }) },
             negate,
           ),
         );
@@ -1602,22 +1601,30 @@ export function createCoordinator<T extends string = string, R extends string = 
           const { resolveBaselinePath, readBaseline, writeBaseline } = yield* Effect.tryPromise({
             try: () => import("../core/baseline-manager.js"),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           const { writeFileSync, mkdirSync } = yield* Effect.tryPromise({
             try: () => import("node:fs"),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           const { join } = yield* Effect.tryPromise({
             try: () => import("node:path"),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           const { cropToElement, applyMask, compareScreenshots } = yield* Effect.tryPromise({
             try: () => import("../core/screenshot-compare.js"),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
 
           // 1. Resolve target element first when taking an element screenshot so CDP can clip compositor-side
@@ -1660,7 +1667,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () => cropToElement(raw, targetElement.bounds),
                 catch: (error) =>
                   new DriverError({
-                    message: error instanceof Error ? error.message : String(error),
+                    message: Predicate.isError(error) ? error.message : String(error),
                   }),
               }).pipe(Effect.orDie);
             } else {
@@ -1670,7 +1677,7 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           // Resolve mask selectors to pixel bounds if provided (3.2)
           const resolvedMasks: Array<{ x: number; y: number; width: number; height: number }> = [
-            ...(options.mask ?? []),
+            ...optionalItems(options.mask),
           ];
           if (options.maskSelectors && options.maskSelectors.length > 0) {
             // A full-page shot starts at the document origin, element rects at the viewport's.
@@ -1734,7 +1741,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                     try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
                     catch: (error) =>
                       new DriverError({
-                        message: error instanceof Error ? error.message : String(error),
+                        message: Predicate.isError(error) ? error.message : String(error),
                       }),
                   }).pipe(Effect.orDie)
                 : screenshotBuf;
@@ -1742,7 +1749,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               try: () => Promise.resolve(writeBaseline(baselinePath, toWrite)),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
             return undefined;
@@ -1768,7 +1775,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                     try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
                     catch: (error) =>
                       new DriverError({
-                        message: error instanceof Error ? error.message : String(error),
+                        message: Predicate.isError(error) ? error.message : String(error),
                       }),
                   }).pipe(Effect.orDie)
                 : screenshotBuf;
@@ -1791,14 +1798,14 @@ export function createCoordinator<T extends string = string, R extends string = 
               try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
             expectedBuf = yield* Effect.tryPromise({
               try: () => applyMask(existing, effectiveMasks, options.maskColor),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
           }
@@ -1872,10 +1879,9 @@ export function createCoordinator<T extends string = string, R extends string = 
           opts,
           (el) => {
             const actual = el.accessibilityLabel || el.text || "";
-            const matched =
-              expected instanceof RegExp
-                ? expected.test(actual)
-                : actual.trim() === expected.trim();
+            const matched = Predicate.isRegExp(expected)
+              ? expected.test(actual)
+              : actual.trim() === expected.trim();
             return { matched, actual };
           },
           (actual, timeout) => ({
@@ -1884,7 +1890,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               : `Expected accessible name ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
-          expected instanceof RegExp
+          Predicate.isRegExp(expected)
             ? {
                 kind: "accessibleName",
                 patternSource: expected.source,
@@ -1908,10 +1914,9 @@ export function createCoordinator<T extends string = string, R extends string = 
           opts,
           (el) => {
             const actual = el.accessibleDescription ?? el.attributes?.["aria-description"] ?? "";
-            const matched =
-              expected instanceof RegExp
-                ? expected.test(actual)
-                : actual.trim() === expected.trim();
+            const matched = Predicate.isRegExp(expected)
+              ? expected.test(actual)
+              : actual.trim() === expected.trim();
             return { matched, actual };
           },
           (actual, timeout) => ({
@@ -1920,7 +1925,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               : `Expected accessible description ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
-          expected instanceof RegExp
+          Predicate.isRegExp(expected)
             ? {
                 kind: "accessibleDescription",
                 patternSource: expected.source,
@@ -2050,14 +2055,13 @@ export function createCoordinator<T extends string = string, R extends string = 
           opts,
           (el) => {
             const cls = el.className ?? el.attributes?.["class"] ?? "";
-            const matched =
-              expected instanceof RegExp
-                ? expected.test(cls)
-                : expected
-                    .trim()
-                    .split(/\s+/)
-                    .filter(Boolean)
-                    .every((tok) => cls.trim().split(/\s+/).includes(tok));
+            const matched = Predicate.isRegExp(expected)
+              ? expected.test(cls)
+              : expected
+                  .trim()
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .every((tok) => cls.trim().split(/\s+/).includes(tok));
             return { matched, actual: cls };
           },
           (actual, timeout) => ({
@@ -2066,7 +2070,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               : `Expected class ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
-          expected instanceof RegExp
+          Predicate.isRegExp(expected)
             ? { kind: "class", patternSource: expected.source, patternFlags: expected.flags }
             : { kind: "class", expected },
           negate,
@@ -2087,10 +2091,9 @@ export function createCoordinator<T extends string = string, R extends string = 
           opts,
           (el) => {
             const actual = el.attributes?.[`style:${property}`] ?? "";
-            const matched =
-              expected instanceof RegExp
-                ? expected.test(actual)
-                : actual.trim() === expected.trim();
+            const matched = Predicate.isRegExp(expected)
+              ? expected.test(actual)
+              : actual.trim() === expected.trim();
             return { matched, actual };
           },
           (actual, timeout) => ({
@@ -2099,7 +2102,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               : `Expected CSS "${property}" to be ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
-          expected instanceof RegExp
+          Predicate.isRegExp(expected)
             ? {
                 kind: "css",
                 cssProperty: property,
@@ -2122,7 +2125,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const deadline = start + timeout;
           let lastTitle = "";
           const matchesTitle = (t: string): boolean =>
-            expected instanceof RegExp ? expected.test(t) : t === expected;
+            Predicate.isRegExp(expected) ? expected.test(t) : t === expected;
 
           while (true) {
             const domChannel = driver.domChannel;
@@ -2136,10 +2139,10 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () =>
                   domChannel.waitForMatch!("", {
                     kind: "title",
-                    ...(expected instanceof RegExp
+                    ...(Predicate.isRegExp(expected)
                       ? { patternSource: expected.source, patternFlags: expected.flags }
                       : { expected }),
-                    ...(negate ? { negate: true } : {}),
+                    ...whenObj(negate, { negate: true }),
                     timeoutMs: remaining,
                   }),
                 catch: () => null,
@@ -2219,17 +2222,19 @@ export function createCoordinator<T extends string = string, R extends string = 
                   domChannel.waitForMatch!(selector, {
                     kind: "count",
                     expectedCount,
-                    ...(visibleOnly ? { visibleOnly: true } : {}),
-                    ...(negate ? { negate: true } : {}),
+                    ...whenObj(visibleOnly, { visibleOnly: true }),
+                    ...whenObj(negate, { negate: true }),
                     timeoutMs: remaining,
                   }),
                 catch: (err) =>
                   isNonRetryableDomError(err)
-                    ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+                    ? new DriverError({
+                        message: Predicate.isError(err) ? err.message : String(err),
+                      })
                     : null,
               }).pipe(
                 Effect.catchIf(
-                  (err): err is null => !(err instanceof DriverError),
+                  (err): err is null => !Schema.is(DriverError)(err),
                   () => Effect.succeed(null),
                 ),
               );
@@ -2255,11 +2260,13 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () => domChannel.query(selector),
                 catch: (err) =>
                   isNonRetryableDomError(err)
-                    ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+                    ? new DriverError({
+                        message: Predicate.isError(err) ? err.message : String(err),
+                      })
                     : null,
               }).pipe(
                 Effect.catchIf(
-                  (err): err is null => !(err instanceof DriverError),
+                  (err): err is null => !Schema.is(DriverError)(err),
                   () => Effect.succeed(null),
                 ),
               );
@@ -2328,7 +2335,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 return false;
               }
             }
-            return expected instanceof RegExp
+            return Predicate.isRegExp(expected)
               ? expected.test(url)
               : url === expected || url.includes(expected);
           };
@@ -2337,7 +2344,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const describeExpected =
             typeof expected === "function"
               ? "matching the predicate"
-              : expected instanceof RegExp
+              : Predicate.isRegExp(expected)
                 ? String(expected)
                 : JSON.stringify(expected);
 
@@ -2400,10 +2407,10 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () =>
                   domChannel.waitForMatch!("", {
                     kind: "url",
-                    ...(staticExpected instanceof RegExp
+                    ...(Predicate.isRegExp(staticExpected)
                       ? { patternSource: staticExpected.source, patternFlags: staticExpected.flags }
                       : { expected: staticExpected ?? "" }),
-                    ...(negate ? { negate: true } : {}),
+                    ...whenObj(negate, { negate: true }),
                     timeoutMs: Math.min(remaining, 300),
                   }),
                 catch: () => null,
@@ -2451,7 +2458,9 @@ export function createCoordinator<T extends string = string, R extends string = 
           const { isFocusable } = yield* Effect.tryPromise({
             try: () => import("../core/accessibility-audit.js"),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           yield* pollUntilMatch(
             selector,
@@ -2483,7 +2492,9 @@ export function createCoordinator<T extends string = string, R extends string = 
           const { normalizeRole } = yield* Effect.tryPromise({
             try: () => import("../core/accessibility-audit.js"),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           yield* pollUntilMatch(
             selector,
@@ -2640,14 +2651,14 @@ export function createCoordinator<T extends string = string, R extends string = 
           {
             ...mergedOpts,
             timeout: remaining,
-            ...(canInlineTapGuard ? { armTapGuard: true } : {}),
+            ...whenObj(canInlineTapGuard, { armTapGuard: true }),
           },
           cache,
         );
         if (options?.shouldSkip?.(resolved.element)) {
           if (canInlineTapGuard && driver.domChannel?.checkTapGuard) {
             yield* Effect.tryPromise({
-              try: () => driver.domChannel!.checkTapGuard!(),
+              try: () => driver.domChannel?.checkTapGuard?.() ?? Promise.resolve(false),
               catch: () => false,
             }).pipe(
               Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
@@ -2664,7 +2675,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           driver.domChannel
         ) {
           const tapped = yield* Effect.tryPromise({
-            try: () => driver.domChannel!.tapDom(selector),
+            try: () => driver.domChannel?.tapDom(selector) ?? Promise.resolve(false),
             catch: (e) => new DriverError({ message: `DOM tap failed: ${formatUnknownError(e)}` }),
           });
           if (tapped) {
@@ -2692,7 +2703,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           const missed = yield* timedPhase(
             "guard",
             Effect.tryPromise({
-              try: () => driver.domChannel!.checkTapGuard!(),
+              try: () => driver.domChannel?.checkTapGuard?.() ?? Promise.resolve(false),
               catch: () => false,
             }).pipe(
               Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
@@ -2782,7 +2793,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                   } catch { return false; }
                 })(${x}, ${y}, ${JSON.stringify(resolved.domMatch?.id ?? resolved.element.id ?? null)}, ${JSON.stringify(resolved.domMatch?.tag ?? null)}, ${JSON.stringify(resolved.domMatch?.text ?? resolved.element.text ?? null)})`;
           const armed = yield* Effect.tryPromise({
-            try: () => driver.domChannel!.evaluate<boolean>(armScript),
+            try: () => driver.domChannel?.evaluate<boolean>(armScript) ?? Promise.resolve(false),
             catch: () => false,
           }).pipe(
             Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
@@ -2980,7 +2991,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               try: () =>
                 domChannel.fillDom!(selector, text, {
                   timeoutMs: timeout,
-                  ...(verifyDelayMs !== undefined ? { verifyDelayMs } : {}),
+                  ...ifDefined(verifyDelayMs, (v) => ({ verifyDelayMs: v })),
                 }),
               catch: (e) =>
                 new DriverError({ message: `DOM fill failed: ${formatUnknownError(e)}` }),
@@ -3184,7 +3195,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           })()`;
           while (true) {
             const ok = yield* Effect.tryPromise({
-              try: () => driver.domChannel!.evaluate<boolean>(script),
+              try: () => driver.domChannel?.evaluate<boolean>(script) ?? Promise.resolve(false),
               catch: () => false,
             }).pipe(
               Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
@@ -3465,11 +3476,13 @@ export function createCoordinator<T extends string = string, R extends string = 
                 try: () => domChannel.query(webDomSelector),
                 catch: (err) =>
                   isNonRetryableDomError(err)
-                    ? new DriverError({ message: err instanceof Error ? err.message : String(err) })
+                    ? new DriverError({
+                        message: Predicate.isError(err) ? err.message : String(err),
+                      })
                     : null,
               }).pipe(
                 Effect.catchIf(
-                  (err): err is null => !(err instanceof DriverError),
+                  (err): err is null => !Schema.is(DriverError)(err),
                   () => Effect.succeed(null),
                 ),
               );
@@ -3479,7 +3492,7 @@ export function createCoordinator<T extends string = string, R extends string = 
                 if (visibleMatches.some(isRectInViewport)) return true;
                 if (domChannel.scrollIntoView) {
                   const scrolled = yield* Effect.tryPromise({
-                    try: () => domChannel.scrollIntoView!(webDomSelector),
+                    try: () => domChannel.scrollIntoView?.(webDomSelector) ?? Promise.resolve(null),
                     catch: () => null,
                   }).pipe(
                     Effect.tapError((error) =>
@@ -3568,9 +3581,7 @@ export function createCoordinator<T extends string = string, R extends string = 
     ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
       scaleGesture("zoom", selector, opts),
 
-    multiTouch: (
-      sequences: import("../drivers/raw-driver.js").TouchSequence[],
-    ): Effect.Effect<void, DriverError> =>
+    multiTouch: (sequences: TouchSequence[]): Effect.Effect<void, DriverError> =>
       Effect.gen(function* () {
         if (!driver.multiTouch) {
           return yield* new DriverError({

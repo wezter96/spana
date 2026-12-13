@@ -1,7 +1,8 @@
+import { ifTruthy } from "./compact.js";
 import { DriverError } from "../errors.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { FlowDefinition } from "../api/flow.js";
-import { Cause, Duration, Effect } from "effect";
+import { Cause, Duration, Effect, Predicate } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { TestResult, EngineConfig } from "./engine.js";
 import {
@@ -168,7 +169,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       skipReason: "Skipped due to bail limit",
       durationMs: 0,
       attempts: 0,
-      ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+      ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
     };
 
   // Each worker pulls from the shared queue (local or cross-process HTTP work-stealing)
@@ -197,7 +198,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           let result = yield* Effect.tryPromise({
             try: () => executeFlowSafely(flow, worker.driver, workerEngineConfig),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
           }).pipe(Effect.orDie);
           let attempts = 1;
           while (result.status === "failed" && attempts <= flowRetries) {
@@ -209,7 +210,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
               try: () => executeFlowSafely(flow, worker.driver, workerEngineConfig),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
             attempts++;
@@ -236,7 +237,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
         parallelIndex: workerEngineConfig.parallelIndex!,
         workerCount,
         platform: workerEngineConfig.platform,
-        ...(config.project ? { project: config.project } : {}),
+        ...ifTruthy(config.project, (v) => ({ project: v })),
       });
 
       const runWorkUnit = (unit: FlowDefinition[]): Effect.Effect<void> =>
@@ -250,7 +251,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
               try: () => workerHooks.start(),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
           }
@@ -266,8 +267,8 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
                     status: "skipped",
                     skipReason: "Skipped because an earlier flow in this serial suite failed",
                     durationMs: 0,
-                    ...(flow.config.tags ? { tags: flow.config.tags } : {}),
-                    ...(flow.config.annotations ? { annotations: flow.config.annotations } : {}),
+                    ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+                    ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
                   };
                   complete(skipped, worker.name);
                   return;
@@ -299,7 +300,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
               try: () => claimNextWorkUnit(finished),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
             if (!claimedUnit || claimedUnit.length === 0) break;
@@ -313,7 +314,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
               try: () => claimNextFlow(),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
             if (!claimed) break;
@@ -324,7 +325,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           const lease = yield* Effect.tryPromise({
             try: () => scheduler.next(),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
           }).pipe(Effect.orDie);
           if (!lease) break;
           yield* runWorkUnit(lease.unit).pipe(Effect.ensuring(Effect.sync(() => lease.release())));
@@ -347,14 +348,14 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
               }
             },
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
           }).pipe(Effect.orDie),
         ),
       );
       yield* Effect.tryPromise({
         try: () => workerHooks.finish(),
         catch: (error) =>
-          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
       }).pipe(Effect.orDie);
 
       return { workerId: worker.id, stats };
@@ -378,7 +379,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           skipReason: "Skipped due to bail limit",
           durationMs: 0,
           attempts: 0,
-          ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+          ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
         };
         complete(skipped, workers[0]!.name);
       }

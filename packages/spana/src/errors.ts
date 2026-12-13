@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Schema, Predicate } from "effect";
 
 // Assertion errors
 
@@ -87,7 +87,7 @@ export class ConfigError extends Schema.TaggedError<
 
 /** Format an unknown thrown value into a human-readable string without `[object Object]`. */
 export function formatError(err: unknown): string {
-  if (err instanceof Error) return err.message;
+  if (Predicate.isError(err)) return err.message;
   if (typeof err === "string") return err;
   if (typeof err === "number" || typeof err === "boolean" || typeof err === "bigint") {
     return String(err);

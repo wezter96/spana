@@ -1,11 +1,59 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { z } from "zod";
 import { SpanaMcpServer, buildFlowFileFromLines } from "./server.js";
 import { Session } from "../agent/session.js";
 import { createPromiseApp } from "../api/app.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 import { isRecord } from "../core/type-guards.js";
+
+const ObserveJsonSchema = z.object({
+  elementCount: z.number(),
+  recentConsoleLogs: z.array(z.unknown()),
+  jsErrors: z.array(z.unknown()),
+});
+
+const CodeLineSchema = z.object({
+  codeLine: z.string(),
+});
+
+const AssertMissSchema = z.object({
+  availableTestIDs: z.array(z.string()),
+});
+
+const DiagnosticsSchema = z.object({
+  testIDCount: z.number(),
+  jsErrorCount: z.number(),
+});
+
+const RunFlowSchema = z.object({
+  passed: z.boolean(),
+});
+
+const StopSessionSchema = z.object({
+  stepCount: z.number(),
+  code: z.string(),
+});
+
+const ExportFlowSchema = z.object({
+  code: z.string(),
+});
+
+function getToolText(result: { content: ReadonlyArray<{ text?: string }> }): string {
+  const text = result.content[0]?.text;
+  expect(text).toBeDefined();
+  if (text === undefined) throw new Error("Expected tool text response");
+  return text;
+}
+
+function parseToolJson<T>(
+  result: { content: ReadonlyArray<{ text?: string }> },
+  schema: z.ZodType<T>,
+): T {
+  const raw: unknown = JSON.parse(getToolText(result));
+  return schema.parse(raw);
+}
 
 function makeBaseStubDriver(): RawDriverService {
   const root = { bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [] };
@@ -110,21 +158,21 @@ describe("Spana stdio MCP server (spana mcp)", () => {
 
     // Observe screen + inline console/JS error diagnostics
     const obs = await server.callTool("spana_observe", { format: "json" });
-    const obsData = JSON.parse(obs.content[0]!.text!);
+    const obsData = parseToolJson(obs, ObserveJsonSchema);
     expect(obsData.elementCount).toBe(2);
     expect(obsData.recentConsoleLogs).toHaveLength(1);
     expect(obsData.jsErrors).toHaveLength(1);
 
     // Tap DOM element & native systemUI sheet
     const tap1 = await server.callTool("spana_tap", { selector: { testID: "sign-in" } });
-    expect(JSON.parse(tap1.content[0]!.text!).codeLine).toBe(
+    expect(parseToolJson(tap1, CodeLineSchema).codeLine).toBe(
       'await app.tap({"testID":"sign-in"});',
     );
 
     const tap2 = await server.callTool("spana_tap", {
       selector: { text: "Continue", systemUI: true },
     });
-    expect(JSON.parse(tap2.content[0]!.text!).codeLine).toBe(
+    expect(parseToolJson(tap2, CodeLineSchema).codeLine).toBe(
       'await app.tap(systemUI({"text":"Continue"}));',
     );
 
@@ -139,16 +187,16 @@ describe("Spana stdio MCP server (spana mcp)", () => {
       selector: { testID: "missing-el" },
     });
     expect(assertMiss.isError).toBe(true);
-    expect(JSON.parse(assertMiss.content[0]!.text!).availableTestIDs).toContain("profile-id");
+    expect(parseToolJson(assertMiss, AssertMissSchema).availableTestIDs).toContain("profile-id");
 
     // Screenshot returns base64 image block
     const shot = await server.callTool("spana_screenshot", {});
-    expect(shot.content[0]!.type).toBe("image");
-    expect(shot.content[0]!.mimeType).toBe("image/png");
+    expect(shot.content[0]?.type).toBe("image");
+    expect(shot.content[0]?.mimeType).toBe("image/png");
 
     // Diagnostics snapshot
     const diag = await server.callTool("spana_diagnostics", {});
-    const diagData = JSON.parse(diag.content[0]!.text!);
+    const diagData = parseToolJson(diag, DiagnosticsSchema);
     expect(diagData.testIDCount).toBe(2);
     expect(diagData.jsErrorCount).toBe(1);
 
@@ -157,11 +205,11 @@ describe("Spana stdio MCP server (spana mcp)", () => {
       flowPath: "flows/login.flow.ts",
       platform: "web",
     });
-    expect(JSON.parse(runRes.content[0]!.text!).passed).toBe(true);
+    expect(parseToolJson(runRes, RunFlowSchema).passed).toBe(true);
 
     // Stop session & verify exported TypeScript flow imports systemUI automatically
     const stopped = await server.callTool("spana_session_stop", { flowName: "SSO Sign-In" });
-    const stopData = JSON.parse(stopped.content[0]!.text!);
+    const stopData = parseToolJson(stopped, StopSessionSchema);
     expect(stopData.stepCount).toBe(3);
     expect(stopData.code).toContain('import { flow, systemUI } from "spana-test";');
     expect(stopData.code).toContain('await app.tap(systemUI({"text":"Continue"}));');
@@ -198,8 +246,8 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     });
     const server = new SpanaMcpServer({ connectFn: async () => session });
     const started = await server.callTool("spana_session_start", { platform: "ios" });
-    expect(started.content[0]!.text).toContain("connected: ios");
-    const text = (await server.callTool("spana_observe", {})).content[0]!.text!;
+    expect(started.content[0]?.text).toContain("connected: ios");
+    const text = getToolText(await server.callTool("spana_observe", {}));
     expect(text.split("\n")).toEqual([
       "elements: 3",
       'link "First" {"testID":"row","nth":0}',
@@ -234,7 +282,7 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     await server.callTool("spana_session_start", { platform: "ios" });
 
     const back = await server.callTool("spana_back", {});
-    expect(JSON.parse(back.content[0]!.text!).codeLine).toBe("await app.back();");
+    expect(parseToolJson(back, CodeLineSchema).codeLine).toBe("await app.back();");
 
     const ok = await server.callTool("spana_batch", {
       steps: [
@@ -248,7 +296,7 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     });
     expect(ok.isError).toBeUndefined();
     // The mid-batch screen sits between the step lines and is not recorded as a flow line.
-    expect(ok.content[0]!.text).toMatch(
+    expect(ok.content[0]?.text).toMatch(
       /toContainText[^\n]*\nscreen after step 3:\nelements: 0\nok: await app\.back\(\);$/,
     );
     expect(events).toEqual([
@@ -262,11 +310,12 @@ describe("Spana stdio MCP server (spana mcp)", () => {
       steps: [{ action: "assert_visible", selector: { testID: "missing" } }, { action: "back" }],
     });
     expect(bad.isError).toBe(true);
-    expect(bad.content[0]!.text).toContain("failed at step 1 of 2 (assert_visible)");
+    expect(bad.content[0]?.text).toContain("failed at step 1 of 2 (assert_visible)");
     expect(events.filter((e) => e === "back")).toHaveLength(1);
 
-    const flow = JSON.parse(
-      (await server.callTool("spana_export_flow", {})).content[0]!.text!,
+    const flow = parseToolJson(
+      await server.callTool("spana_export_flow", {}),
+      ExportFlowSchema,
     ).code;
     expect(flow).toContain("await app.back();");
     expect(flow).toContain('await app.tap({"testID":"row","nth":2});');

@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { Effect } from "effect";
@@ -83,9 +84,9 @@ function parseElement(raw: unknown): Element {
   return {
     bounds,
     children: Array.isArray(raw["children"]) ? raw["children"].map(parseElement) : [],
-    ...(typeof raw["text"] === "string" ? { text: raw["text"] } : {}),
-    ...(typeof raw["visible"] === "boolean" ? { visible: raw["visible"] } : {}),
-    ...(typeof raw["clickable"] === "boolean" ? { clickable: raw["clickable"] } : {}),
+    ...ifDefined(typeof raw["text"] === "string" ? raw["text"] : undefined, (text) => ({ text })),
+    ...ifDefined(typeof raw["visible"] === "boolean" ? raw["visible"] : undefined, (visible) => ({ visible })),
+    ...ifDefined(typeof raw["clickable"] === "boolean" ? raw["clickable"] : undefined, (clickable) => ({ clickable })),
   };
 }
 

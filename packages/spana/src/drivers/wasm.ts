@@ -1,8 +1,9 @@
+import { ifDefined, optionalItems, whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { DriverError, formatError } from "../errors.js";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Element } from "../schemas/element.js";
@@ -122,9 +123,9 @@ export function createWasmDriver(
     const wasmTraps: WasmTrap[] = [];
 
     const recordError = (err: unknown) => {
-      const name = err instanceof Error ? err.name : "Error";
-      const message = err instanceof Error ? err.message : String(err);
-      const stack = err instanceof Error ? err.stack : undefined;
+      const name = Predicate.isError(err) ? err.name : "Error";
+      const message = Predicate.isError(err) ? err.message : String(err);
+      const stack = Predicate.isError(err) ? err.stack : undefined;
       jsErrors.push({ name, message, stack });
       if (isWasmTrapError({ name, message, stack }) || err instanceof WebAssembly.RuntimeError) {
         wasmTraps.push({
@@ -172,7 +173,7 @@ export function createWasmDriver(
         if (!options.modulePath) {
           throw new Error('WASM runtime "wasmtime" requires `modulePath` on disk.');
         }
-        cliArgs.push(options.modulePath, ...(options.args ?? []));
+        cliArgs.push(options.modulePath, ...optionalItems(options.args));
         try {
           const { stdout, stderr } = await execFileAsync(binary, cliArgs, { encoding: "utf8" });
           if (stdout.trim()) consoleLogs.push({ type: "log", text: stdout.trim() });
@@ -192,7 +193,7 @@ export function createWasmDriver(
         const { WASI } = await import("node:wasi");
         const wasi = new WASI({
           version: "preview1",
-          args: [options.modulePath ?? "module.wasm", ...(options.args ?? [])],
+          args: [options.modulePath ?? "module.wasm", ...optionalItems(options.args)],
           env: options.env ?? {},
           preopens: options.preopens ?? {},
         });
@@ -467,8 +468,8 @@ export function createWasmDriverAdapter(
               editable: asOptBoolean(value["editable"]),
               empty: asOptBoolean(value["empty"]),
               className: asOptString(value["className"]),
-              ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
-              ...(children !== undefined ? { children } : {}),
+              ...whenObj(Object.keys(attrs).length > 0, { attributes: attrs }),
+              ...ifDefined(children, (v) => ({ children: v })),
             };
           };
           const parsed: unknown = JSON.parse(raw);

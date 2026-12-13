@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifTruthy } from "../core/compact.js";
 import { appendFileSync } from "node:fs";
 import type { Selector } from "../schemas/selector.js";
 import {
@@ -47,14 +49,195 @@ function logCdp(direction: "send" | "recv", message: unknown): void {
   }
 }
 
+interface CdpTargetInfo {
+  readonly targetId?: string;
+  readonly type?: string;
+  readonly title?: string;
+  readonly url?: string;
+  readonly attached?: boolean;
+  readonly openerId?: string;
+  readonly browserContextId?: string;
+}
+
+interface CdpFrameInfo {
+  readonly id?: string;
+  readonly parentId?: string;
+  readonly loaderId?: string;
+  readonly name?: string;
+  readonly url?: string;
+}
+
+interface CdpRequestInfo {
+  readonly url?: string;
+  readonly method?: string;
+  readonly headers?: Record<string, unknown>;
+  readonly postData?: string;
+}
+
+interface CdpResponseInfo {
+  readonly url?: string;
+  readonly status?: number;
+  readonly statusText?: string;
+  readonly headers?: Record<string, unknown>;
+  readonly mimeType?: string;
+  readonly fromDiskCache?: boolean;
+  readonly fromServiceWorker?: boolean;
+}
+
+interface CdpRemoteObject {
+  readonly type?: string;
+  readonly className?: string;
+  readonly value?: unknown;
+  readonly description?: string;
+}
+
+interface CdpExceptionDetails {
+  readonly text?: string;
+  readonly url?: string;
+  readonly lineNumber?: number;
+  readonly columnNumber?: number;
+  readonly exception?: CdpRemoteObject;
+  readonly stackTrace?: {
+    readonly callFrames?: ReadonlyArray<{
+      readonly functionName?: string;
+      readonly url?: string;
+      readonly lineNumber?: number;
+      readonly columnNumber?: number;
+    }>;
+  };
+}
+
+interface CdpEventMap {
+  "Browser.downloadWillBegin": {
+    readonly guid?: string;
+    readonly url?: string;
+    readonly suggestedFilename?: string;
+    readonly state?: string;
+  };
+  "Browser.downloadProgress": {
+    readonly guid?: string;
+    readonly state?: string;
+    readonly totalBytes?: number;
+    readonly receivedBytes?: number;
+  };
+  "Target.targetCreated": { readonly targetInfo?: CdpTargetInfo };
+  "Target.attachedToTarget": {
+    readonly sessionId?: string;
+    readonly targetInfo?: CdpTargetInfo;
+    readonly waitingForDebugger?: boolean;
+  };
+  "Target.targetInfoChanged": {
+    readonly sessionId?: string;
+    readonly targetInfo?: CdpTargetInfo;
+  };
+  "Target.detachedFromTarget": { readonly sessionId?: string; readonly targetId?: string };
+  "Target.targetDestroyed": { readonly targetId?: string };
+  "Target.targetCrashed": { readonly targetId?: string; readonly status?: string };
+  "Page.javascriptDialogOpening": {
+    readonly url?: string;
+    readonly message?: string;
+    readonly type?: string;
+    readonly defaultPrompt?: string;
+  };
+  "Page.frameNavigated": { readonly frame?: CdpFrameInfo; readonly type?: string };
+  "Page.frameStartedNavigating": {
+    readonly frameId?: string;
+    readonly url?: string;
+    readonly loaderId?: string;
+    readonly frame?: CdpFrameInfo;
+  };
+  "Page.navigatedWithinDocument": { readonly frameId?: string; readonly url?: string };
+  "Page.domContentEventFired": { readonly timestamp?: number };
+  "Page.loadEventFired": { readonly timestamp?: number };
+  "Page.fileChooserOpened": {
+    readonly frameId?: string;
+    readonly backendNodeId?: number;
+    readonly mode?: string;
+  };
+  "Page.screencastFrame": { readonly data?: string; readonly sessionId?: number };
+  "Runtime.consoleAPICalled": {
+    readonly type?: string;
+    readonly args?: readonly CdpRemoteObject[];
+    readonly timestamp?: number;
+  };
+  "Runtime.exceptionThrown": { readonly exceptionDetails?: CdpExceptionDetails };
+  "Runtime.bindingCalled": { readonly name?: string; readonly payload?: string };
+  "Runtime.executionContextsCleared": Record<string, never>;
+  "Runtime.executionContextDestroyed": { readonly executionContextId?: number };
+  "Network.requestWillBeSent": {
+    readonly requestId?: string;
+    readonly loaderId?: string;
+    readonly frameId?: string;
+    readonly type?: string;
+    readonly timestamp?: number;
+    readonly wallTime?: number;
+    readonly request?: CdpRequestInfo;
+    readonly redirectResponse?: CdpResponseInfo;
+  };
+  "Network.requestWillBeSentExtraInfo": {
+    readonly requestId?: string;
+    readonly headers?: Record<string, unknown>;
+  };
+  "Network.responseReceived": {
+    readonly requestId?: string;
+    readonly loaderId?: string;
+    readonly frameId?: string;
+    readonly type?: string;
+    readonly timestamp?: number;
+    readonly response?: CdpResponseInfo;
+  };
+  "Network.responseReceivedExtraInfo": {
+    readonly requestId?: string;
+    readonly headers?: Record<string, unknown>;
+    readonly statusCode?: number;
+  };
+  "Network.loadingFinished": {
+    readonly requestId?: string;
+    readonly timestamp?: number;
+    readonly encodedDataLength?: number;
+  };
+  "Network.loadingFailed": {
+    readonly requestId?: string;
+    readonly timestamp?: number;
+    readonly errorText?: string;
+    readonly canceled?: boolean;
+  };
+  "Fetch.requestPaused": {
+    readonly requestId?: string;
+    readonly frameId?: string;
+    readonly resourceType?: string;
+    readonly type?: string;
+    readonly request?: CdpRequestInfo;
+    readonly responseStatusCode?: number;
+    readonly responseStatusText?: string;
+    readonly responseHeaders?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+    readonly responseErrorReason?: string;
+  };
+  "Fetch.authRequired": {
+    readonly requestId?: string;
+    readonly frameId?: string;
+    readonly request?: CdpRequestInfo;
+  };
+}
+
+interface CdpFrameTreeNode {
+  readonly frame?: {
+    readonly id?: string;
+    readonly parentId?: string;
+    readonly url?: string;
+    readonly name?: string;
+  };
+  readonly childFrames?: readonly CdpFrameTreeNode[];
+}
+
 export interface MinimalWebSocket {
   readonly readyState: number;
   send(data: string): void;
   /** Optional zero-copy fast path used by `CdpWebSocketMultiplexer` to avoid double JSON parse/stringify. */
   sendParsed?(payload: Record<string, unknown>): void;
   close(): void;
-  addEventListener(type: string, listener: (event: any) => void): void;
-  removeEventListener?(type: string, listener: (event: any) => void): void;
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+  removeEventListener?(type: string, listener: (event: unknown) => void): void;
 }
 
 export type WebSocketFactory = (url: string) => MinimalWebSocket;
@@ -83,7 +266,7 @@ export interface CdpDomChannelOptions {
 }
 
 interface PendingRequest {
-  resolve: (value: any) => void;
+  resolve: { bivariance(value: unknown): void }["bivariance"];
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   method: string;
@@ -137,7 +320,7 @@ interface MultiplexerInFlight {
 
 class VirtualCdpWebSocket implements MinimalWebSocket {
   readyState: number;
-  private readonly listeners = new Map<string, Set<(event: any) => void>>();
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
 
   constructor(
     private readonly mux: CdpWebSocketMultiplexer,
@@ -161,7 +344,7 @@ class VirtualCdpWebSocket implements MinimalWebSocket {
     this.emit("close", {});
   }
 
-  addEventListener(type: string, listener: (event: any) => void): void {
+  addEventListener(type: string, listener: (event: unknown) => void): void {
     let set = this.listeners.get(type);
     if (!set) {
       set = new Set();
@@ -170,11 +353,11 @@ class VirtualCdpWebSocket implements MinimalWebSocket {
     set.add(listener);
   }
 
-  removeEventListener(type: string, listener: (event: any) => void): void {
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
     this.listeners.get(type)?.delete(listener);
   }
 
-  emit(type: string, event: any): void {
+  emit(type: string, event: unknown): void {
     const set = this.listeners.get(type);
     if (!set) return;
     for (const fn of set) {
@@ -280,14 +463,15 @@ export class CdpWebSocketMultiplexer {
       this.clients.clear();
     };
 
-    const onMessage = (event: { data?: unknown }) => {
+    const onMessage = (event: unknown) => {
+      const evData = isRecord(event) ? event["data"] : undefined;
       const raw =
-        typeof event.data === "string"
-          ? event.data
-          : Buffer.isBuffer(event.data)
-            ? event.data.toString("utf8")
+        typeof evData === "string"
+          ? evData
+          : Buffer.isBuffer(evData)
+            ? evData.toString("utf8")
             : "";
-      let parsed: Record<string, any>;
+      let parsed: Record<string, unknown>;
       try {
         const rawParsed: unknown = JSON.parse(raw);
         if (!isRecord(rawParsed)) return;
@@ -302,17 +486,13 @@ export class CdpWebSocketMultiplexer {
         if (!entry) return;
         this.inFlight.delete(globalId);
         if (!parsed["error"]) {
-          const res = parsed["result"];
-          if (
-            entry.method === "Target.createBrowserContext" &&
-            typeof res?.browserContextId === "string"
-          ) {
-            this.contextOwner.set(res.browserContextId, entry.client);
-          } else if (
-            entry.method === "Target.attachToTarget" &&
-            typeof res?.sessionId === "string"
-          ) {
-            this.sessionOwner.set(res.sessionId, entry.client);
+          const res = isRecord(parsed["result"]) ? parsed["result"] : undefined;
+          const resBcid = res ? asOptString(res["browserContextId"]) : undefined;
+          const resSid = res ? asOptString(res["sessionId"]) : undefined;
+          if (entry.method === "Target.createBrowserContext" && resBcid !== undefined) {
+            this.contextOwner.set(resBcid, entry.client);
+          } else if (entry.method === "Target.attachToTarget" && resSid !== undefined) {
+            this.sessionOwner.set(resSid, entry.client);
           } else if (
             entry.method === "Target.disposeBrowserContext" &&
             typeof entry.browserContextId === "string"
@@ -330,21 +510,21 @@ export class CdpWebSocketMultiplexer {
       if (typeof method !== "string") return;
 
       const sid = typeof parsed["sessionId"] === "string" ? parsed["sessionId"] : undefined;
-      const params = parsed["params"];
+      const params = isRecord(parsed["params"]) ? parsed["params"] : undefined;
+      const targetInfo =
+        params && isRecord(params["targetInfo"]) ? params["targetInfo"] : undefined;
       const bcid =
-        typeof params?.targetInfo?.browserContextId === "string"
-          ? params.targetInfo.browserContextId
-          : typeof params?.browserContextId === "string"
-            ? params.browserContextId
-            : undefined;
+        (targetInfo ? asOptString(targetInfo["browserContextId"]) : undefined) ??
+        (params ? asOptString(params["browserContextId"]) : undefined);
 
       let owner: VirtualCdpWebSocket | undefined =
         (sid ? this.sessionOwner.get(sid) : undefined) ??
         (bcid ? this.contextOwner.get(bcid) : undefined);
 
-      if (method === "Target.attachedToTarget" && typeof params?.sessionId === "string") {
+      const attachedSid = params ? asOptString(params["sessionId"]) : undefined;
+      if (method === "Target.attachedToTarget" && attachedSid !== undefined) {
         if (owner) {
-          this.sessionOwner.set(params.sessionId, owner);
+          this.sessionOwner.set(attachedSid, owner);
         }
       } else if (method === "Target.detachedFromTarget" && isRecord(params)) {
         const detachedSid = asOptString(params["sessionId"]);
@@ -586,7 +766,10 @@ export class CdpDomChannel implements DomChannel {
   /** Sessions whose renderer crashed, until a navigation reloads it (or the session goes). */
   private crashedSessions = new Set<string>();
   private pendingEventCancels = new Set<(err: Error) => void>();
-  private eventListeners = new Map<string, Set<(params: any, sessionId?: string) => void>>();
+  private eventListeners = new Map<
+    string,
+    Set<(params: Record<string, unknown>, sessionId?: string) => void>
+  >();
   private currentTargetId: string | null = null;
   private activeSessionId: string | null = null;
   private childSessions = new Map<string, CdpChildSessionInfo>();
@@ -779,7 +962,7 @@ export class CdpDomChannel implements DomChannel {
       const onError = (err: unknown) => {
         // A WebSocket ErrorEvent stringifies as "[object ErrorEvent]"; its message says what failed.
         const errMessage = isRecord(err) ? asOptString(err["message"]) : undefined;
-        const detail = err instanceof Error ? err.message : errMessage || String(err);
+        const detail = Predicate.isError(err) ? err.message : errMessage || String(err);
         const error = new Error(`CDP WebSocket error: ${detail}`);
         if (!settled) {
           settled = true;
@@ -799,17 +982,15 @@ export class CdpDomChannel implements DomChannel {
         this.rejectAllPending(new Error("CDP WebSocket closed"));
       };
 
-      const onMessage = (event: { data?: unknown; parsed?: Record<string, any> }) => {
-        let parsed: Record<string, any>;
-        if (event.parsed && typeof event.parsed === "object") {
-          parsed = event.parsed;
+      const onMessage = (event: unknown) => {
+        const ev = isRecord(event) ? event : {};
+        let parsed: Record<string, unknown>;
+        if (isRecord(ev["parsed"])) {
+          parsed = ev["parsed"];
         } else {
+          const data = ev["data"];
           const raw =
-            typeof event.data === "string"
-              ? event.data
-              : Buffer.isBuffer(event.data)
-                ? event.data.toString("utf8")
-                : "";
+            typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
           try {
             const rawParsed: unknown = JSON.parse(raw);
             if (!isRecord(rawParsed)) return;
@@ -826,9 +1007,13 @@ export class CdpDomChannel implements DomChannel {
           if (!entry) return;
           this.pending.delete(id);
           clearTimeout(entry.timer);
-          if (parsed["error"]) {
-            const msg = parsed["error"].message ?? JSON.stringify(parsed["error"]);
-            entry.reject(new Error(`CDP error: ${msg}`));
+          const rpcErr = parsed["error"];
+          if (rpcErr) {
+            const errMsg =
+              isRecord(rpcErr) && typeof rpcErr["message"] === "string"
+                ? rpcErr["message"]
+                : JSON.stringify(rpcErr);
+            entry.reject(new Error(`CDP error: ${errMsg}`));
           } else {
             entry.resolve(parsed["result"]);
           }
@@ -836,16 +1021,17 @@ export class CdpDomChannel implements DomChannel {
         }
         const method = parsed["method"];
         if (typeof method === "string") {
-          const params = parsed["params"];
+          const eventParams = isRecord(parsed["params"]) ? parsed["params"] : {};
           const sessionId =
             typeof parsed["sessionId"] === "string" ? parsed["sessionId"] : undefined;
           const ctxSidKey = sessionId ?? this.activeSessionId ?? "";
           if (method === "Page.frameNavigated" || method === "Page.frameDetached") {
+            const frame = isRecord(eventParams["frame"]) ? eventParams["frame"] : undefined;
             const fid =
-              typeof params?.frame?.id === "string"
-                ? params.frame.id
-                : typeof params?.frameId === "string"
-                  ? params.frameId
+              typeof frame?.["id"] === "string"
+                ? frame["id"]
+                : typeof eventParams["frameId"] === "string"
+                  ? eventParams["frameId"]
                   : undefined;
             if (fid) {
               this.inProcessFrameWorlds.delete(`${ctxSidKey}:${fid}`);
@@ -853,7 +1039,7 @@ export class CdpDomChannel implements DomChannel {
                 this.childFrameIds.delete(`${ctxSidKey}:${fid}`);
               }
               // Main frame navigation destroys all child frame worlds on this session
-              if (method === "Page.frameNavigated" && !params?.frame?.parentId) {
+              if (method === "Page.frameNavigated" && !frame?.["parentId"]) {
                 this.mainFrameIds.set(ctxSidKey, fid);
                 this.mainContextIds.delete(ctxSidKey);
                 const prefix = `${ctxSidKey}:`;
@@ -866,18 +1052,19 @@ export class CdpDomChannel implements DomChannel {
               }
             }
           } else if (method === "Page.frameAttached") {
-            const fid = typeof params?.frameId === "string" ? params.frameId : undefined;
+            const fid =
+              typeof eventParams["frameId"] === "string" ? eventParams["frameId"] : undefined;
             if (fid) this.childFrameIds.add(`${ctxSidKey}:${fid}`);
           } else if (method === "Runtime.executionContextCreated") {
-            const ctx = params?.context;
-            const ctxId = typeof ctx?.id === "number" ? ctx.id : undefined;
-            const aux = ctx?.auxData;
+            const ctx = isRecord(eventParams["context"]) ? eventParams["context"] : undefined;
+            const ctxId = typeof ctx?.["id"] === "number" ? ctx["id"] : undefined;
+            const aux = isRecord(ctx?.["auxData"]) ? ctx["auxData"] : undefined;
             if (
               ctxId !== undefined &&
-              aux?.isDefault === true &&
-              (aux.type === undefined || aux.type === "default")
+              aux?.["isDefault"] === true &&
+              (aux["type"] === undefined || aux["type"] === "default")
             ) {
-              const frameId = typeof aux.frameId === "string" ? aux.frameId : undefined;
+              const frameId = typeof aux["frameId"] === "string" ? aux["frameId"] : undefined;
               const knownMain = this.mainFrameIds.get(ctxSidKey);
               if (knownMain) {
                 if (frameId === knownMain) this.mainContextIds.set(ctxSidKey, ctxId);
@@ -890,8 +1077,8 @@ export class CdpDomChannel implements DomChannel {
             }
           } else if (method === "Runtime.executionContextDestroyed") {
             const destroyedId =
-              typeof params?.executionContextId === "number"
-                ? params.executionContextId
+              typeof eventParams["executionContextId"] === "number"
+                ? eventParams["executionContextId"]
                 : undefined;
             if (destroyedId !== undefined && this.mainContextIds.get(ctxSidKey) === destroyedId) {
               this.mainContextIds.delete(ctxSidKey);
@@ -900,7 +1087,7 @@ export class CdpDomChannel implements DomChannel {
             this.mainContextIds.delete(ctxSidKey);
           } else if (method === "Target.detachedFromTarget") {
             const detachedSid =
-              typeof params?.sessionId === "string" ? params.sessionId : undefined;
+              typeof eventParams["sessionId"] === "string" ? eventParams["sessionId"] : undefined;
             if (detachedSid) {
               this.mainContextIds.delete(detachedSid);
               this.mainFrameIds.delete(detachedSid);
@@ -908,23 +1095,25 @@ export class CdpDomChannel implements DomChannel {
           }
           if (
             method === "Runtime.bindingCalled" &&
-            String(params?.name).startsWith(EVAL_START_BINDING)
+            typeof eventParams["name"] === "string" &&
+            eventParams["name"].startsWith(EVAL_START_BINDING) &&
+            typeof eventParams["payload"] === "string"
           ) {
-            this.evalStarts.add(String(params.payload));
+            this.evalStarts.add(eventParams["payload"]);
           }
           if (
             method.startsWith("Network.") ||
             method === "Target.detachedFromTarget" ||
             method === "Page.frameNavigated"
           ) {
-            this.trackNetworkEvent(method, params, sessionId);
+            this.trackNetworkEvent(method, eventParams, sessionId);
           }
-          this.trackCrashEvent(method, params, sessionId);
+          this.trackCrashEvent(method, eventParams, sessionId);
           const listeners = this.eventListeners.get(method);
           if (listeners && listeners.size > 0) {
             for (const fn of listeners) {
               try {
-                fn(params, sessionId);
+                fn(eventParams, sessionId);
               } catch {
                 // listener error must not kill socket loop
               }
@@ -945,7 +1134,13 @@ export class CdpDomChannel implements DomChannel {
     });
   }
 
-  private trackCrashEvent(method: string, params: any, sessionId: string | undefined): void {
+  private trackCrashEvent(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): void {
+    const frame = isRecord(params["frame"]) ? params["frame"] : undefined;
+    const detachedSessionId = params["sessionId"];
     if (method === "Inspector.targetCrashed") {
       const sid = sessionId ?? this.activeSessionId;
       if (!sid) return;
@@ -958,12 +1153,12 @@ export class CdpDomChannel implements DomChannel {
       }
     } else if (
       method === "Inspector.targetReloadedAfterCrash" ||
-      (method === "Page.frameNavigated" && !params?.frame?.parentId)
+      (method === "Page.frameNavigated" && !frame?.["parentId"])
     ) {
       const sid = sessionId ?? this.activeSessionId;
       if (sid) this.crashedSessions.delete(sid);
-    } else if (method === "Target.detachedFromTarget" && typeof params?.sessionId === "string") {
-      this.crashedSessions.delete(params.sessionId);
+    } else if (method === "Target.detachedFromTarget" && typeof detachedSessionId === "string") {
+      this.crashedSessions.delete(detachedSessionId);
     }
   }
 
@@ -1029,29 +1224,41 @@ export class CdpDomChannel implements DomChannel {
     this.hostNetworkTracking = enabled;
   }
 
-  private trackNetworkEvent(method: string, params: any, sessionId?: string): void {
-    const key = `${sessionId ?? ""}:${String(params?.requestId)}`;
+  private trackNetworkEvent(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
+    const reqId = typeof params["requestId"] === "string" ? params["requestId"] : "";
+    const key = `${sessionId ?? ""}:${reqId}`;
     switch (method) {
-      case "Network.requestWillBeSent":
+      case "Network.requestWillBeSent": {
         // An open EventSource stream counts as pending for as long as it stays open: the server
         // may push the UI under test at any moment.
         // Document loads are waited for through readyState. An out-of-process iframe's document
         // request also starts here and ends in the iframe's session (or never, when the frame
         // changes process), which kept the page "busy" forever.
-        if (params?.type === "Document") break;
-        if (params?.type !== "EventSource" || !isDevServerReloadChannel(params?.request?.url)) {
-          this.inflightRequests.set(key, params?.loaderId);
-          if (params?.type === "EventSource") this.openStreams.set(key, false);
+        const reqType = params["type"];
+        if (reqType === "Document") break;
+        const reqObj = isRecord(params["request"]) ? params["request"] : undefined;
+        const reqUrl = typeof reqObj?.["url"] === "string" ? reqObj["url"] : undefined;
+        if (reqType !== "EventSource" || !isDevServerReloadChannel(reqUrl)) {
+          const loaderId = typeof params["loaderId"] === "string" ? params["loaderId"] : undefined;
+          this.inflightRequests.set(key, loaderId);
+          if (reqType === "EventSource") this.openStreams.set(key, false);
         }
         break;
-      case "Network.webSocketCreated":
-        if (!isDevServerReloadChannel(params?.url)) {
+      }
+      case "Network.webSocketCreated": {
+        const wsUrl = typeof params["url"] === "string" ? params["url"] : undefined;
+        if (!isDevServerReloadChannel(wsUrl)) {
           this.inflightRequests.set(key, undefined);
           this.openStreams.set(key, false);
         }
         break;
+      }
       case "Network.webSocketWillSendHandshakeRequest": {
-        const rawReq: unknown = isRecord(params) ? params["request"] : undefined;
+        const rawReq: unknown = params["request"];
         const rawHeaders: unknown = isRecord(rawReq) ? rawReq["headers"] : undefined;
         const headers = isRecord(rawHeaders) ? rawHeaders : {};
         const protocol = Object.entries(headers).find(
@@ -1076,7 +1283,8 @@ export class CdpDomChannel implements DomChannel {
       case "Network.dataReceived":
         break;
       case "Target.detachedFromTarget": {
-        const prefix = `${String(params?.sessionId ?? "")}:`;
+        const detachedSid = typeof params["sessionId"] === "string" ? params["sessionId"] : "";
+        const prefix = `${detachedSid}:`;
         for (const id of this.inflightRequests.keys()) {
           if (id.startsWith(prefix)) {
             this.inflightRequests.delete(id);
@@ -1088,10 +1296,13 @@ export class CdpDomChannel implements DomChannel {
       case "Page.frameNavigated": {
         // A new document: what the old one had open (an EventSource, a pending fetch) is gone,
         // and Chrome does not always report it as failed.
-        if (params?.frame?.parentId) return;
+        const frame = isRecord(params["frame"]) ? params["frame"] : undefined;
+        if (frame?.["parentId"]) return;
+        const frameLoaderId =
+          typeof frame?.["loaderId"] === "string" ? frame["loaderId"] : undefined;
         const prefix = `${sessionId ?? ""}:`;
         for (const [id, loaderId] of this.inflightRequests) {
-          if (id.startsWith(prefix) && loaderId !== params?.frame?.loaderId) {
+          if (id.startsWith(prefix) && loaderId !== frameLoaderId) {
             this.inflightRequests.delete(id);
             this.openStreams.delete(id);
           }
@@ -1157,7 +1368,29 @@ export class CdpDomChannel implements DomChannel {
     this.frameOffsetResolver = resolver;
   }
 
-  onEvent(method: string, listener: (params: any, sessionId?: string) => void): () => void {
+  onEvent<K extends keyof CdpEventMap>(
+    method: K,
+    listener: (params: CdpEventMap[K], sessionId?: string) => void,
+  ): () => void;
+  onEvent(
+    method: string,
+    listener: (params: Record<string, unknown>, sessionId?: string) => void,
+  ): () => void;
+  onEvent(
+    method: string,
+    listener: {
+      bivariance(params: Record<string, unknown>, sessionId?: string): void;
+    }["bivariance"],
+  ): () => void {
+    return this.addRawEventListener(method, listener);
+  }
+
+  private addRawEventListener(
+    method: string,
+    listener: {
+      bivariance(params: unknown, sessionId?: string): void;
+    }["bivariance"],
+  ): () => void {
     let set = this.eventListeners.get(method);
     if (!set) {
       set = new Set();
@@ -1165,11 +1398,21 @@ export class CdpDomChannel implements DomChannel {
     }
     set.add(listener);
     return () => {
-      set?.delete(listener);
+      set.delete(listener);
     };
   }
 
-  waitForEventCancellable<T = any>(
+  waitForEventCancellable<K extends keyof CdpEventMap>(
+    method: K,
+    timeoutMs?: number,
+    predicate?: (params: CdpEventMap[K], sessionId?: string) => boolean,
+  ): { promise: Promise<CdpEventMap[K]>; cancel: () => void };
+  waitForEventCancellable<T = Record<string, unknown>>(
+    method: string,
+    timeoutMs?: number,
+    predicate?: (params: T, sessionId?: string) => boolean,
+  ): { promise: Promise<T>; cancel: () => void };
+  waitForEventCancellable<T = Record<string, unknown>>(
     method: string,
     timeoutMs: number = this.timeoutMs,
     predicate?: (params: T, sessionId?: string) => boolean,
@@ -1210,13 +1453,17 @@ export class CdpDomChannel implements DomChannel {
         reject(err);
       };
       this.pendingEventCancels.add(abortOnClose);
-      off = this.onEvent(method, (params: T, sessionId?: string) => {
+      const onMatch: { bivariance(params: T, sessionId?: string): void }["bivariance"] = (
+        params,
+        sessionId,
+      ) => {
         if (settled) return;
         if (predicate && !predicate(params, sessionId)) return;
         settled = true;
         cleanup();
         resolve(params);
-      });
+      };
+      off = this.addRawEventListener(method, onMatch);
     });
 
     const cancel = () => {
@@ -1230,7 +1477,7 @@ export class CdpDomChannel implements DomChannel {
     return { promise, cancel };
   }
 
-  waitForEvent<T = any>(
+  waitForEvent<T = Record<string, unknown>>(
     method: string,
     timeoutMs: number = this.timeoutMs,
     predicate?: (params: T, sessionId?: string) => boolean,
@@ -1254,7 +1501,7 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  async sendCommand<T = any>(
+  async sendCommand<T = Record<string, unknown>>(
     method: string,
     params: Record<string, unknown> = {},
     sessionId?: string | null,
@@ -1266,7 +1513,8 @@ export class CdpDomChannel implements DomChannel {
     if (!this.isConnected()) {
       await this.connect();
     }
-    const ws = this.ws!;
+    const ws = this.ws;
+    if (!ws) throw new Error("CDP WebSocket is not connected");
     const id = this.nextId++;
     const resolvedSessionId = sessionId === undefined ? this.activeSessionId : sessionId;
     if (
@@ -1410,7 +1658,7 @@ export class CdpDomChannel implements DomChannel {
 
         return response.result.value;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = Predicate.isError(err) ? err.message : String(err);
         const isContextDestroyed =
           /Execution context was destroyed|Cannot find context with specified id|Inspected target navigated or closed/i.test(
             msg,
@@ -1478,7 +1726,7 @@ export class CdpDomChannel implements DomChannel {
           token,
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = Predicate.isError(err) ? err.message : String(err);
         const destroyed =
           /Execution context was destroyed|Cannot find context with specified id|Inspected target navigated or closed/i.test(
             msg,
@@ -1605,14 +1853,12 @@ export class CdpDomChannel implements DomChannel {
         width: m.rect.width * sx,
         height: m.rect.height * sy,
       },
-      ...(m.clickPoint
-        ? {
-            clickPoint: {
-              x: offset.x + m.clickPoint.x * sx,
-              y: offset.y + m.clickPoint.y * sy,
-            },
-          }
-        : {}),
+      ...ifTruthy(m.clickPoint, (v) => ({
+        clickPoint: {
+          x: offset.x + v.x * sx,
+          y: offset.y + v.y * sy,
+        },
+      })),
     }));
   }
 
@@ -1787,13 +2033,13 @@ export class CdpDomChannel implements DomChannel {
     const treeRes = await this.sendCommand<{
       frameTree?: {
         frame?: { id: string; url?: string; name?: string };
-        childFrames?: Array<any>;
+        childFrames?: readonly CdpFrameTreeNode[];
       };
     }>("Page.getFrameTree").catch(() => null);
     if (!treeRes?.frameTree?.childFrames?.length) return [];
 
     const flatFrames: Array<{ id: string; parentId?: string; url: string; name: string }> = [];
-    const walk = (nodes: Array<any> | undefined, parentId?: string) => {
+    const walk = (nodes: readonly CdpFrameTreeNode[] | undefined, parentId?: string) => {
       if (!Array.isArray(nodes)) return;
       for (const n of nodes) {
         if (n?.frame?.id) {
@@ -2009,7 +2255,7 @@ export class CdpDomChannel implements DomChannel {
     try {
       return await runWithContext(contextId);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = Predicate.isError(err) ? err.message : String(err);
       if (
         /Execution context was destroyed|Cannot find context with specified id|No frame for given id/i.test(
           msg,
@@ -2076,7 +2322,10 @@ export class CdpDomChannel implements DomChannel {
     }
 
     if (hints.length > 0) {
-      const byHint = all.filter((c) => c.url && hints.some((h) => c.url!.includes(h)));
+      const byHint = all.filter((c) => {
+        const u = c.url;
+        return Boolean(u && hints.some((h) => u.includes(h)));
+      });
       if (byHint.length > 0) return byHint;
     }
     // If the host DOM already has a matching iframe with a known frameId or non-blank src,
@@ -2118,7 +2367,11 @@ export class CdpDomChannel implements DomChannel {
     const syntheticSel: Selector = { css: "*", frame: frameSelector };
     const inProcessFrames = await this.resolveInProcessChildFrames(syntheticSel);
     if (inProcessFrames.length > 0) {
-      const ctxId = await this.getOrCreateFrameWorld(inProcessFrames[0]!.frameId);
+      const firstInProcess = inProcessFrames[0];
+      if (!firstInProcess) {
+        throw new Error("No in-process frame matched selector");
+      }
+      const ctxId = await this.getOrCreateFrameWorld(firstInProcess.frameId);
       return this.evaluateOnSessionWithTimeout<T>(
         undefined,
         frameExpr,
@@ -2133,7 +2386,9 @@ export class CdpDomChannel implements DomChannel {
     if (this.childSessions.size > 0) {
       const candidates = await this.resolveMatchingChildSessions(syntheticSel);
       if (candidates.length > 0) {
-        return this.evaluateOnSession<T>(candidates[0]!.sessionId, frameExpr);
+        const firstCandidate = candidates[0];
+        if (!firstCandidate) throw new Error("No child frame candidate matched selector");
+        return this.evaluateOnSession<T>(firstCandidate.sessionId, frameExpr);
       }
     }
 

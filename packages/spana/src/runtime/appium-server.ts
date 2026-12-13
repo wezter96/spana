@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { optionalItems } from "../core/compact.js";
 /**
  * Opt-in local Appium server lifecycle management.
  *
@@ -81,7 +83,7 @@ async function startOnce(opts: AutoStartOptions): Promise<AutoStartedAppium> {
 
   let child: ChildProcess;
   try {
-    child = spawn(binary, ["--port", String(port), "--base-path", "/", ...(opts.extraArgs ?? [])], {
+    child = spawn(binary, ["--port", String(port), "--base-path", "/", ...optionalItems(opts.extraArgs)], {
       stdio: ["ignore", "pipe", "pipe"],
       // Detach so we can kill the whole process group on teardown.
       detached: false,
@@ -153,7 +155,7 @@ async function startOnce(opts: AutoStartOptions): Promise<AutoStartedAppium> {
     } catch {
       /* ignore */
     }
-    if (e instanceof Error && /did not become ready/i.test(e.message)) {
+    if (Predicate.isError(e) && /did not become ready/i.test(e.message)) {
       throw new Error(
         `Local Appium server at ${url} did not become ready within ${readyTimeout}ms. ` +
           `Check that \`${binary}\` is installed and that required drivers (xcuitest, uiautomator2) are installed.`,

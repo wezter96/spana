@@ -1,3 +1,4 @@
+import { ifDefined, whenObj } from "../../core/compact.js";
 import type { Element } from "../../schemas/element.js";
 import { asOptString, isRecord } from "../../core/type-guards.js";
 
@@ -47,17 +48,17 @@ function convertNode(node: unknown): Element {
   const children = Array.isArray(rawChildren) ? rawChildren.map(convertNode) : undefined;
 
   return {
-    ...(id !== undefined ? { id } : {}),
-    ...(text !== undefined ? { text } : {}),
-    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
-    ...(elementType !== undefined ? { elementType } : {}),
+    ...ifDefined(id, (v) => ({ id: v })),
+    ...ifDefined(text, (v) => ({ text: v })),
+    ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+    ...ifDefined(elementType, (v) => ({ elementType: v })),
     bounds,
-    ...(clickable !== undefined ? { clickable } : {}),
-    ...(enabled !== undefined ? { enabled } : {}),
+    ...ifDefined(clickable, (v) => ({ clickable: v })),
+    ...ifDefined(enabled, (v) => ({ enabled: v })),
     visible,
-    ...(focused !== undefined ? { focused } : {}),
-    ...(checked !== undefined ? { checked } : {}),
-    ...(children && children.length > 0 ? { children } : {}),
+    ...ifDefined(focused, (v) => ({ focused: v })),
+    ...ifDefined(checked, (v) => ({ checked: v })),
+    ...whenObj(children && children.length > 0, { children }),
   };
 }
 

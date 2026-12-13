@@ -1,6 +1,7 @@
 import {
   initSpanaBridge,
   type SpanaBridgeClientOptions,
+  type BridgeDomWindowLike,
   type SpanaBridgeHandle,
 } from "./client.js";
 import type { BridgeStorageAdapter } from "./protocol.js";
@@ -67,7 +68,9 @@ export function initCapacitorSpanaBridge(
     return null;
   }
 
-  const win = options.env?.window ?? (typeof window !== "undefined" ? window : undefined);
+  const rawWin: unknown = typeof window !== "undefined" ? window : undefined;
+  const win: BridgeDomWindowLike | undefined =
+    options.env?.window ?? (typeof rawWin === "object" && rawWin !== null ? rawWin : undefined);
   const capacitorPlatform: string | undefined = win?.Capacitor?.getPlatform?.();
   const host =
     options.host ??
@@ -81,7 +84,9 @@ export function initCapacitorSpanaBridge(
     async setPreferences(entries) {
       const prefs = options.preferences ?? win?.Capacitor?.Plugins?.Preferences;
       if (!prefs?.set) return;
-      await Promise.all(Object.entries(entries).map(([key, value]) => prefs.set?.({ key, value })));
+      await Promise.all(
+        Object.entries(entries).map(([key, value]) => Promise.resolve(prefs.set?.({ key, value }))),
+      );
     },
     async clearPreferences() {
       const prefs = options.preferences ?? win?.Capacitor?.Plugins?.Preferences;

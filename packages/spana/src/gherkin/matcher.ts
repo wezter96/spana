@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import {
   CucumberExpression,
   RegularExpression,
@@ -15,7 +16,7 @@ export function createStepMatcher(steps: readonly StepHandler[]) {
 
   const compiled = steps.map((handler) => {
     const expression =
-      handler.pattern instanceof RegExp
+      Predicate.isRegExp(handler.pattern)
         ? new RegularExpression(handler.pattern, parameterTypeRegistry)
         : new CucumberExpression(handler.pattern, parameterTypeRegistry);
     return { handler, expression };

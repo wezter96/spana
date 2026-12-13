@@ -2,16 +2,185 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+/**
+ * @template [A=void]
+ * @typedef {object} KurogoEffect
+ * @property {(...fns: ReadonlyArray<(self: KurogoEffect<A>) => KurogoEffect<A>>) => KurogoEffect<A>} pipe
+ * @property {() => Generator<KurogoEffect<A>, A, never>} [Symbol.iterator]
+ */
+
+/**
+ * @typedef {object} KurogoLayer
+ * @property {(...fns: ReadonlyArray<(self: KurogoLayer) => KurogoLayer>) => KurogoLayer} pipe
+ */
+
+/**
+ * @typedef {object} KurogoLocator
+ * @property {string} [tag]
+ */
+
+/**
+ * @typedef {object} KurogoEffectModule
+ * @property {<A>(effect: KurogoEffect<A>) => Promise<A>} runPromise
+ * @property {<A>(f: () => Generator<KurogoEffect<void>, A, void>) => KurogoEffect<A>} gen
+ * @property {<A, B>(effect: KurogoEffect<A>, f: (value: A) => KurogoEffect<B>) => KurogoEffect<B>} flatMap
+ * @property {KurogoEffect<void>} void
+ * @property {(error: Error) => KurogoEffect<void>} fail
+ * @property {<Item>(items: ReadonlyArray<Item>, f: (item: Item) => KurogoEffect<void>, options: { concurrency: number; discard: boolean }) => KurogoEffect<void>} forEach
+ * @property {(next: KurogoEffect<void>) => (self: KurogoEffect<void>) => KurogoEffect<void>} andThen
+ * @property {(layer: KurogoLayer) => <A>(self: KurogoEffect<A>) => KurogoEffect<A>} provide
+ */
+
+/**
+ * @typedef {object} KurogoLayerModule
+ * @property {(layer: KurogoLayer) => (self: KurogoLayer) => KurogoLayer} provide
+ */
+
+/**
+ * @typedef {object} KurogoSocketModule
+ * @property {KurogoLayer} layerWebSocketConstructorGlobal
+ */
+
+/**
+ * @typedef {object} KurogoChromiumModule
+ * @property {(wsUrl: string) => KurogoLayer} layerWebSocket
+ */
+
+/**
+ * @typedef {object} KurogoLocatorModule
+ * @property {(selector: string) => KurogoLocator} css
+ * @property {(parent: KurogoLocator, child: KurogoLocator) => KurogoLocator} find
+ * @property {(locator: KurogoLocator) => KurogoEffect<string>} innerText
+ */
+
+/**
+ * @typedef {object} KurogoPageModule
+ * @property {(markup: string) => KurogoEffect<void>} setContent
+ * @property {<Arg>(fn: (value: Arg) => void, arg: Arg) => KurogoEffect<void>} evaluate
+ * @property {(options: { viewport: { width: number; height: number } }) => <A>(self: KurogoEffect<A>) => KurogoEffect<A>} withIsolated
+ */
+
+/**
+ * @typedef {object} KurogoEffectIndexModule
+ * @property {KurogoEffectModule} Effect
+ * @property {KurogoLayerModule} Layer
+ */
+
+/**
+ * @typedef {object} KurogoIndexModule
+ * @property {KurogoChromiumModule} Chromium
+ * @property {KurogoLocatorModule} Locator
+ * @property {KurogoPageModule} Page
+ */
+
+/**
+ * @typedef {object} KurogoWorkerInput
+ * @property {string} url
+ * @property {string} html
+ * @property {number} iterations
+ * @property {string} scenario
+ */
+
+/**
+ * @param {string} href
+ * @returns {Promise<object>}
+ */
+async function importModule(href) {
+  /** @type {unknown} */
+  const loaded = await import(href);
+  if (typeof loaded !== "object" || loaded === null) {
+    throw new Error(`Module did not load as an object: ${href}`);
+  }
+  return loaded;
+}
+
+/**
+ * @param {object} mod
+ * @returns {mod is KurogoEffectIndexModule}
+ */
+function isEffectIndexModule(mod) {
+  return "Effect" in mod && "Layer" in mod;
+}
+
+/**
+ * @param {object} mod
+ * @returns {mod is KurogoSocketModule}
+ */
+function isSocketModule(mod) {
+  return "layerWebSocketConstructorGlobal" in mod;
+}
+
+/**
+ * @param {object} mod
+ * @returns {mod is KurogoIndexModule}
+ */
+function isKurogoIndexModule(mod) {
+  return "Chromium" in mod && "Locator" in mod && "Page" in mod;
+}
+
+/**
+ * @param {string} raw
+ * @returns {KurogoWorkerInput}
+ */
+function parseWorkerInput(raw) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(raw);
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("url" in parsed) ||
+    !("html" in parsed) ||
+    !("iterations" in parsed) ||
+    !("scenario" in parsed) ||
+    typeof parsed.url !== "string" ||
+    typeof parsed.html !== "string" ||
+    typeof parsed.iterations !== "number" ||
+    typeof parsed.scenario !== "string"
+  ) {
+    throw new Error("Invalid kurogo worker input payload");
+  }
+  return {
+    url: parsed.url,
+    html: parsed.html,
+    iterations: parsed.iterations,
+    scenario: parsed.scenario,
+  };
+}
+
 const directory = process.env.KUROGO_DIR;
 if (!directory)
   throw new Error("Set KUROGO_DIR to an isolated installation of kurogo@0.1.0 and effect@4.2.0");
-const load = (path) => import(pathToFileURL(resolve(directory, "node_modules", path)).href);
-const { Effect, Layer } = await load("effect/dist/index.js");
-const Socket = await load("effect/dist/socket/Socket.js");
-const { Chromium, Locator, Page } = process.env.KUROGO_SOURCE
-  ? await import(pathToFileURL(resolve(process.env.KUROGO_SOURCE)).href)
+
+/**
+ * @param {string} relPath
+ * @returns {Promise<object>}
+ */
+const load = (relPath) =>
+  importModule(pathToFileURL(resolve(directory, "node_modules", relPath)).href);
+
+const effectMod = await load("effect/dist/index.js");
+if (!isEffectIndexModule(effectMod)) {
+  throw new Error("Effect module missing expected exports");
+}
+const { Effect, Layer } = effectMod;
+
+const socketMod = await load("effect/dist/socket/Socket.js");
+if (!isSocketModule(socketMod)) {
+  throw new Error("Socket module missing expected exports");
+}
+const Socket = socketMod;
+
+const kurogoSource = process.env.KUROGO_SOURCE;
+const kurogoMod = kurogoSource
+  ? await importModule(pathToFileURL(resolve(kurogoSource)).href)
   : await load("kurogo/dist/index.js");
-const { url, html, iterations, scenario } = JSON.parse(readFileSync(0, "utf8"));
+if (!isKurogoIndexModule(kurogoMod)) {
+  throw new Error("Kurogo module missing expected exports");
+}
+const { Chromium, Locator, Page } = kurogoMod;
+
+const { url, html, iterations, scenario } = parseWorkerInput(readFileSync(0, "utf8"));
 const locator = Locator.find(Locator.css("#scope"), Locator.css(".target"));
 const browserLayer = Chromium.layerWebSocket(url).pipe(
   Layer.provide(Socket.layerWebSocketConstructorGlobal),
@@ -36,7 +205,8 @@ const elapsed = await Effect.runPromise(
       (i) =>
         (scenario === "text-updates"
           ? Page.evaluate((value) => {
-              document.getElementById("counter").textContent = String(value);
+              const counter = document.getElementById("counter");
+              if (counter) counter.textContent = String(value);
             }, i)
           : Effect.void
         ).pipe(Effect.andThen(checkText)),

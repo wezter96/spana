@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -134,7 +135,7 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Loade
   try {
     imported = await import(pathToFileURL(foundPath).href);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = Predicate.isError(error) ? error.message : String(error);
     throw new Error(`Failed to load config at ${foundPath}: ${message}`, { cause: error });
   }
 

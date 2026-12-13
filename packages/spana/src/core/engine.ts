@@ -1,9 +1,11 @@
+import { ifTruthy, optionalItems } from "./compact.js";
+import type { WebPerfSnapshot } from "../diagnostics/web-perf.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { RawDriverService, LaunchOptions } from "../drivers/raw-driver.js";
 import { formatError } from "../errors.js";
 import { FlowSkippedError, isFlowSkippedError, type FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { createFlowAgent, type AgentProviderConfig } from "../api/agent-fixture.js";
@@ -110,7 +112,7 @@ function buildPlaybackStepMarkers(steps: StepResult[]): PlaybackStepMarker[] {
       durationMs: step.durationMs,
       status: step.status,
       error: step.error,
-      ...(tapPoint ? { tapPoint } : {}),
+      ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
     };
   });
 }
@@ -135,7 +137,7 @@ export interface TestResult {
   /** Where the flow's time went: setup, body, artifacts, every app/expect call (1.33). */
   timings?: FlowTimings;
   /** Web-app performance snapshot captured when `--profile` / `profiling.enabled` is active. */
-  webPerf?: import("../diagnostics/web-perf.js").WebPerfSnapshot;
+  webPerf?: WebPerfSnapshot;
 }
 
 export interface EngineConfig {
@@ -355,7 +357,7 @@ export async function executeFlow(
           ? new URL(effectiveAppId).origin
           : undefined;
         const files = await executedSourceFiles(toCoverageEntries(entries), impactScriptCache, {
-          ...(appOrigin ? { appOrigins: [appOrigin] } : {}),
+          ...ifTruthy(appOrigin, (val) => ({ appOrigins: [val] })),
           ignoreScripts: artifactConfig.impactIgnoreScripts,
         });
         const impactPath = join(dir, "impact-sources.json");
@@ -514,7 +516,7 @@ export async function executeFlow(
     const steps = stepRecorder.getSteps();
     const durationMs = Date.now() - start;
     await finalizeRecording("failed", attachments, steps, durationMs);
-    const normalized = error instanceof Error ? error : new Error(String(error));
+    const normalized = Predicate.isError(error) ? error : new Error(String(error));
     return {
       name: flow.name,
       platform,
@@ -527,8 +529,8 @@ export async function executeFlow(
       attachments,
       steps,
       scenarioSteps: flowCtx.__scenarioSteps,
-      ...(flowTags ? { tags: flowTags } : {}),
-      ...(flowAnnotations ? { annotations: flowAnnotations } : {}),
+      ...ifTruthy(flowTags, (val) => ({ tags: val })),
+      ...ifTruthy(flowAnnotations, (val) => ({ annotations: val })),
     };
   };
 
@@ -570,8 +572,8 @@ export async function executeFlow(
       overrideOps.push(
         runEffectPromise(
           driver.setEmulation({
-            ...(flow.config.locale ? { locale: flow.config.locale } : {}),
-            ...(flow.config.userAgent ? { userAgent: flow.config.userAgent } : {}),
+            ...ifTruthy(flow.config.locale, (v) => ({ locale: v })),
+            ...ifTruthy(flow.config.userAgent, (v) => ({ userAgent: v })),
           }),
         ),
       );
@@ -636,12 +638,12 @@ export async function executeFlow(
       platform,
       status: "skipped",
       modifier: "skip",
-      ...(error.reason ? { skipReason: error.reason } : {}),
+      ...ifTruthy(error.reason, (v) => ({ skipReason: v })),
       durationMs,
       steps,
       scenarioSteps: flowCtx.__scenarioSteps,
-      ...(flowTags ? { tags: flowTags } : {}),
-      ...(flowAnnotations ? { annotations: flowAnnotations } : {}),
+      ...ifTruthy(flowTags, (val) => ({ tags: val })),
+      ...ifTruthy(flowAnnotations, (val) => ({ annotations: val })),
     };
   };
 
@@ -768,13 +770,13 @@ export async function executeFlow(
       attachments,
       steps,
       scenarioSteps: flowCtx.__scenarioSteps,
-      ...(flowTags ? { tags: flowTags } : {}),
-      ...(flowAnnotations ? { annotations: flowAnnotations } : {}),
+      ...ifTruthy(flowTags, (val) => ({ tags: val })),
+      ...ifTruthy(flowAnnotations, (val) => ({ annotations: val })),
     };
   } catch (error) {
     if (cassette) {
       // A replay miss usually fails the flow before the check above: name it in the failure.
-      if (cassette.stats.missed.length > 0 && error instanceof Error) {
+      if (cassette.stats.missed.length > 0 && Predicate.isError(error)) {
         error.message += `\n(networkCassette replay had no recording for ${cassette.stats.missed.length} call(s), e.g. ${cassette.stats.missed[0]})`;
       }
       await cassette.detach();
@@ -784,7 +786,7 @@ export async function executeFlow(
     } else {
       const isUnexpectedPass =
         isExpectedToFail &&
-        error instanceof Error &&
+        Predicate.isError(error) &&
         error.message.includes("was marked as expected to fail (flow.fail)");
       if (isExpectedToFail && !isUnexpectedPass) {
         agent.finalize(true);
@@ -797,12 +799,12 @@ export async function executeFlow(
           durationMs,
           steps,
           scenarioSteps: flowCtx.__scenarioSteps,
-          ...(flowTags ? { tags: flowTags } : {}),
+          ...ifTruthy(flowTags, (val) => ({ tags: val })),
           annotations: [
-            ...(flowAnnotations ?? []),
+            ...optionalItems(flowAnnotations),
             {
               type: "fail",
-              description: error instanceof Error ? error.message : String(error),
+              description: Predicate.isError(error) ? error.message : String(error),
             },
           ],
         };
@@ -822,7 +824,7 @@ export async function executeFlow(
         const durationMs = Date.now() - start;
         await finalizeRecording("failed", attachments, steps, durationMs);
 
-        const normalized = error instanceof Error ? error : new Error(String(error));
+        const normalized = Predicate.isError(error) ? error : new Error(String(error));
         const flowError =
           softFailures.length > 0 && error !== softFailureError
             ? aggregateFailures(normalized)
@@ -844,8 +846,8 @@ export async function executeFlow(
           attachments,
           steps,
           scenarioSteps: flowCtx.__scenarioSteps,
-          ...(flowTags ? { tags: flowTags } : {}),
-          ...(flowAnnotations ? { annotations: flowAnnotations } : {}),
+          ...ifTruthy(flowTags, (val) => ({ tags: val })),
+          ...ifTruthy(flowAnnotations, (val) => ({ annotations: val })),
         };
 
         // Write structured failure bundle alongside artifacts
@@ -928,15 +930,13 @@ export async function executeFlow(
     try {
       const { WEB_PERF_SNAPSHOT_EXPR } = await import("../diagnostics/web-perf.js");
       const snap = await app
-        .evaluate<import("../diagnostics/web-perf.js").WebPerfSnapshot | null>(
-          WEB_PERF_SNAPSHOT_EXPR,
-        )
+        .evaluate<WebPerfSnapshot | null>(WEB_PERF_SNAPSHOT_EXPR)
         .catch(() => null);
       if (snap && snap.url && snap.url !== "about:blank") {
         result.webPerf = {
           ...snap,
           flowName: flow.name,
-          ...(flow.sourcePath ? { flowFile: flow.sourcePath } : {}),
+          ...ifTruthy(flow.sourcePath, (v) => ({ flowFile: v })),
         };
       }
     } catch {

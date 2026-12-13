@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { ifTruthy } from "../src/core/compact.js";
 import { runEffectPromise } from "../src/effect/runtime.js";
 /**
  * Real Physical/Simulator Mobile Device Benchmark for Spana.
@@ -406,7 +407,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
         perFlowMs,
         passed,
       },
-      ...(chromeCdp5Flows ? { chromeCdp5Flows } : {}),
+      ...ifTruthy(chromeCdp5Flows, (v) => ({ chromeCdp5Flows: v })),
     };
   } finally {
     await runEffectPromise(driver.killApp("com.android.settings")).catch(() => {});

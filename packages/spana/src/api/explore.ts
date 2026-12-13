@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PromiseApp } from "./app.js";
@@ -152,9 +154,9 @@ function parseExploreSelector(raw: unknown): ExtendedSelector | undefined {
   const first = asOptBoolean(raw["first"]);
   const last = asOptBoolean(raw["last"]);
   const mods = {
-    ...(nth !== undefined ? { nth } : {}),
-    ...(first !== undefined ? { first } : {}),
-    ...(last !== undefined ? { last } : {}),
+    ...ifDefined(nth, (v) => ({ nth: v })),
+    ...ifDefined(first, (v) => ({ first: v })),
+    ...ifDefined(last, (v) => ({ last: v })),
   };
   const testID = asOptString(raw["testID"]);
   if (testID !== undefined) return { testID, ...mods };
@@ -164,20 +166,20 @@ function parseExploreSelector(raw: unknown): ExtendedSelector | undefined {
     const systemUI = asOptBoolean(raw["systemUI"]);
     return {
       text,
-      ...(exact !== undefined ? { exact } : {}),
-      ...(systemUI !== undefined ? { systemUI } : {}),
+      ...ifDefined(exact, (v) => ({ exact: v })),
+      ...ifDefined(systemUI, (v) => ({ systemUI: v })),
       ...mods,
     };
   }
   const accessibilityLabel = asOptString(raw["accessibilityLabel"]);
   if (accessibilityLabel !== undefined) {
     const systemUI = asOptBoolean(raw["systemUI"]);
-    return { accessibilityLabel, ...(systemUI !== undefined ? { systemUI } : {}), ...mods };
+    return { accessibilityLabel, ...ifDefined(systemUI, (v) => ({ systemUI: v })), ...mods };
   }
   const role = asOptString(raw["role"]);
   if (role !== undefined) {
     const name = asOptString(raw["name"]);
-    return { role, ...(name !== undefined ? { name } : {}), ...mods };
+    return { role, ...ifDefined(name, (v) => ({ name: v })), ...mods };
   }
   const css = asOptString(raw["css"]);
   if (css !== undefined) return { css, ...mods };
@@ -218,7 +220,7 @@ function validAction(raw: unknown, startOrigin: string | undefined): RecordedAct
     }
     case "scroll": {
       const dir = raw["direction"];
-      if (dir === "up" || dir === "down" || dir === "left" || dir === "right") {
+      if (typeof dir === "string" && (dir === "up" || dir === "down" || dir === "left" || dir === "right")) {
         return { kind: "scroll", direction: dir };
       }
       return undefined;
@@ -304,7 +306,7 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
         : `Ended (${endReason}) after ${steps} step(s) with ${findings.length} finding(s).`),
     steps,
     endReason,
-    ...(error ? { error } : {}),
+    ...ifTruthy(error, (v) => ({ error: v })),
     usage,
     durationMs: now() - started,
   });
@@ -362,7 +364,7 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
             promptTokens: asOptNumber(errUsage["promptTokens"]) ?? 0,
             completionTokens: asOptNumber(errUsage["completionTokens"]) ?? 0,
             totalTokens: asOptNumber(errUsage["totalTokens"]) ?? 0,
-            ...(cost !== undefined ? { cost } : {}),
+            ...ifDefined(cost, (v) => ({ cost: v })),
           });
         }
         if (controller.signal.aborted) {
@@ -374,7 +376,7 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
           continue;
         }
         endReason = "error";
-        error = err instanceof Error ? err.message : String(err);
+        error = Predicate.isError(err) ? err.message : String(err);
         break;
       }
       clearTimeout(timer);
@@ -398,8 +400,8 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
         const finding: ExploreFinding = {
           severity: r["severity"] === "issue" ? "issue" : "warning",
           title,
-          ...(typeof r["detail"] === "string" && r["detail"] ? { detail: r["detail"] } : {}),
-          ...(url ? { url } : {}),
+          ...ifTruthy(typeof r["detail"] === "string" ? r["detail"] : undefined, (detail) => ({ detail })),
+          ...ifTruthy(url, (v) => ({ url: v })),
           step,
         };
         if (opts.outputDir) {
@@ -432,7 +434,7 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
           done++;
           stepNotes.push(`ok ${JSON.stringify(action)}`);
         } catch (err) {
-          const msg = (err instanceof Error ? err.message : String(err))
+          const msg = (Predicate.isError(err) ? err.message : String(err))
             .split("\n")[0]!
             .slice(0, 200);
           stepNotes.push(`FAILED ${JSON.stringify(action)}: ${msg}`);
@@ -456,7 +458,7 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
     }
   } catch (err) {
     endReason = "error";
-    error = err instanceof Error ? err.message : String(err);
+    error = Predicate.isError(err) ? err.message : String(err);
   }
 
   return finish();

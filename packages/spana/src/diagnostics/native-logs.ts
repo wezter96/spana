@@ -1,3 +1,4 @@
+import { ifTruthyItems } from "../core/compact.js";
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -53,7 +54,7 @@ export async function captureAndroidLogcat(
   const timeout = opts.timeoutMs ?? 5_000;
   const run = opts.execFileFn ?? defaultExecFile;
   const args = [
-    ...(deviceId ? ["-s", deviceId] : []),
+    ...ifTruthyItems(deviceId, (id) => ["-s", id]),
     "logcat",
     "-d",
     "-t",

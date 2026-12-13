@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { isRecord } from "../core/type-guards.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
@@ -253,7 +254,7 @@ export class SpanaBridgeChannel implements DomChannel {
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {
     const serializedMatcher =
-      matcher instanceof RegExp
+      Predicate.isRegExp(matcher)
         ? { type: "regexp", source: matcher.source, flags: matcher.flags }
         : { type: "string", pattern: matcher };
     await this.call("mockNetwork", { matcher: serializedMatcher, response });
@@ -261,7 +262,7 @@ export class SpanaBridgeChannel implements DomChannel {
 
   async blockNetwork(matcher: BrowserRouteMatcher): Promise<void> {
     const serializedMatcher =
-      matcher instanceof RegExp
+      Predicate.isRegExp(matcher)
         ? { type: "regexp", source: matcher.source, flags: matcher.flags }
         : { type: "string", pattern: matcher };
     await this.call("blockNetwork", { matcher: serializedMatcher });

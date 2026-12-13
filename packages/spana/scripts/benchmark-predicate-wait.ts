@@ -1,8 +1,9 @@
+import { whenObj } from "../src/core/compact.js";
 import { DriverError } from "../src/errors.js";
 import { runEffectPromise } from "../src/effect/runtime.js";
 // Focused wait-detection microbenchmark, NOT whole-E2E throughput. Run without browser tests.
 import { writeFileSync } from "node:fs";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { createPromiseApp } from "../src/api/app.js";
 import { createLightweightCdpDriver, launchDirectCdpBrowser } from "../src/drivers/cdp-browser.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
@@ -79,7 +80,7 @@ try {
                             undefined,
                             {
                               timeout: 2500,
-                              ...(name === "after-fixed100" ? { pollInterval: 100 } : {}),
+                              ...whenObj(name === "after-fixed100", { pollInterval: 100 }),
                             },
                           );
                     const elapsedMs = performance.now() - start;
@@ -96,7 +97,7 @@ try {
                   },
                   catch: (error) =>
                     new DriverError({
-                      message: error instanceof Error ? error.message : String(error),
+                      message: Predicate.isError(error) ? error.message : String(error),
                     }),
                 }).pipe(Effect.orDie),
               { concurrency: 1 },

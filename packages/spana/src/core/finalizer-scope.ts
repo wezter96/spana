@@ -1,5 +1,5 @@
 import { runEffectPromise, runEffectSync } from "../effect/runtime.js";
-import { Effect, Exit, Schema, Scope } from "effect";
+import { Effect, Exit, Schema, Scope, Predicate } from "effect";
 
 /**
  * Promise facade over an Effect `Scope` for imperative driver lifecycles.
@@ -29,7 +29,7 @@ export function createFinalizerScope(): FinalizerScope {
       try: async () => finalizer(),
       catch: (error) =>
         new FinalizerFailure({
-          message: error instanceof Error ? error.message : String(error),
+          message: Predicate.isError(error) ? error.message : String(error),
         }),
     }).pipe(
       Effect.catchTag("FinalizerFailure", (error) =>

@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import type { ScenarioStepKeyword } from "../report/types.js";
 import type { FlowContext } from "../api/flow.js";
 
@@ -24,9 +25,9 @@ class StepRegistry {
   private hooks: HookHandler[] = [];
 
   registerStep(keyword: ScenarioStepKeyword, pattern: string | RegExp, fn: StepFn): void {
-    const patternStr = pattern instanceof RegExp ? pattern.source : pattern;
+    const patternStr = Predicate.isRegExp(pattern) ? pattern.source : pattern;
     const existing = this.steps.find(
-      (s) => (s.pattern instanceof RegExp ? s.pattern.source : s.pattern) === patternStr,
+      (s) => (Predicate.isRegExp(s.pattern) ? s.pattern.source : s.pattern) === patternStr,
     );
     if (existing) {
       throw new Error(

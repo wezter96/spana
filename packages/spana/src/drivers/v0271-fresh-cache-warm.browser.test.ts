@@ -1,3 +1,4 @@
+import { whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 /**
  * contextIsolation: "fresh" pre-loads the next context's HTTP cache with the static assets recent
@@ -8,7 +9,7 @@ import { runEffectPromise } from "../effect/runtime.js";
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
-import { Effect } from "effect";
+import type { Effect } from "effect";
 import {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
@@ -85,7 +86,7 @@ beforeAll(async () => {
       res.writeHead(200, {
         "content-type": path.endsWith(".css") ? "text/css" : "text/javascript",
         ...ASSETS[path],
-        ...(fromFetch ? { "set-cookie": "warm_cookie=1; Path=/" } : {}),
+        ...whenObj(fromFetch, { "set-cookie": "warm_cookie=1; Path=/" }),
       });
       res.end(path.endsWith(".css") ? "h1{color:red}" : `window.${name}=(window.${name}||0)+1;`);
       return;

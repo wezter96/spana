@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
@@ -112,7 +113,7 @@ describe("0.30.1: isVisible follows Playwright's visibility rules", () => {
   test("a tap on closed-details content fails with a reason that says so", async () => {
     const error = await app.tap(byCss("#closed-p"), { timeout: 300 }).then(
       () => undefined,
-      (e: unknown) => (e instanceof Error ? e : undefined),
+      (e: unknown) => (Predicate.isError(e) ? e : undefined),
     );
     expect(error).toBeInstanceOf(Error);
     expect(String(error?.message)).toContain("closed <details>");

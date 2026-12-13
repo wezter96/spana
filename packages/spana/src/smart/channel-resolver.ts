@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import type { Bounds, Element } from "../schemas/element.js";
 import {
   isComposableDomSelector,
@@ -15,19 +15,19 @@ import { DriverError } from "../errors.js";
 
 /** Returns true if `err` is an explicit invalid CSS / unsupported selector error that must never be swallowed. */
 function isInvalidSelectorError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const msg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
   return msg.includes("Invalid CSS selector") || msg.includes("Unsupported selector");
 }
 
 /** The page's renderer crashed (`PageCrashedError`): no retry can succeed until it navigates. */
 function isPageCrashedError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const msg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
   return msg.startsWith("Page crashed:") || msg.includes("CDP error: Target crashed");
 }
 
 /** The browser's CDP connection is gone: nothing on this browser can succeed again. */
 function isBrowserConnectionLostError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const msg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
   return msg.includes("Browser connection lost:");
 }
 
@@ -286,7 +286,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
           return res;
         },
         catch: (err) => {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = Predicate.isError(err) ? err.message : String(err);
           if (options.diagnostics) {
             options.diagnostics.lastDomError = `DOM channel query failed: ${msg}`;
           }
@@ -299,7 +299,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
         },
       }).pipe(
         Effect.catchIf(
-          (err): err is null => !(err instanceof DriverError),
+          (err): err is null => !(Schema.is(DriverError)(err)),
           () => Effect.succeed([] as DomElementMatch[]),
         ),
       );
@@ -321,7 +321,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
           const scrolled = yield* Effect.tryPromise({
             try: () => domChannel.scrollIntoView!(selector as Selector),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
           }).pipe(
             Effect.tapError((error) =>
               Effect.logDebug(`channel-resolver scrollIntoView fallback: ${String(error)}`),
@@ -392,7 +392,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
     // "no match" it cannot find more, and the dump costs ~50 ms on a 9k-node page.
     if (domQueryAnswered && options.platform === "web") return undefined;
 
-    // Step 3: Query the native accessibility tree (handles system sheets,
+    // Query the native accessibility tree (handles system sheets,
     // SFSafariViewController, ASWebAuthenticationSession, Chrome Custom Tabs,
     // permission dialogs, and native chrome).
     // Fast path: let native drivers (e.g. WDA predicate find with inline

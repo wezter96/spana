@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import type { FailureCategory, FlowError } from "./types.js";
 import { extractCodeFrame } from "./code-frame.js";
 import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
@@ -395,6 +396,6 @@ export function classifyError(
     stack: error.stack,
     category,
     suggestion,
-    ...(extracted ? { location: extracted.location, codeFrame: extracted.frame } : {}),
+    ...ifTruthy(extracted, (val) => ({ location: val.location, codeFrame: val.frame })),
   };
 }

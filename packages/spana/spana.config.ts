@@ -1,3 +1,4 @@
+import { ifTruthy, whenObj } from "./src/core/compact.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -67,17 +68,15 @@ const browserstackExecution = browserstackServerUrl
             buildName:
               process.env.BROWSERSTACK_BUILD_NAME ?? process.env.CI_BUILD_ID ?? "spana-local",
           },
-          ...(browserstackLocalEnabled || browserstackLocalBinary || browserstackLocalIdentifier
-            ? {
+          ...whenObj(browserstackLocalEnabled || browserstackLocalBinary || browserstackLocalIdentifier, {
                 local: {
                   enabled: browserstackLocalEnabled,
-                  ...(browserstackLocalBinary ? { binary: browserstackLocalBinary } : {}),
+                  ...ifTruthy(browserstackLocalBinary, (v) => ({ binary: v })),
                   ...(browserstackLocalIdentifier
                     ? { identifier: browserstackLocalIdentifier }
                     : {}),
                 },
-              }
-            : {}),
+              }),
         },
       },
     }
@@ -88,11 +87,11 @@ export default defineConfig({
     web: { url: "http://127.0.0.1:8081" },
     android: {
       packageName: "com.wezter96.spana.testapp",
-      ...(browserstackAndroidAppPath ? { appPath: browserstackAndroidAppPath } : {}),
+      ...ifTruthy(browserstackAndroidAppPath, (val) => ({ appPath: val })),
     },
     ios: {
       bundleId: "com.wezter96.spana.testapp",
-      ...(browserstackIosAppPath ? { appPath: browserstackIosAppPath } : {}),
+      ...ifTruthy(browserstackIosAppPath, (val) => ({ appPath: val })),
     },
   },
   defaults: {

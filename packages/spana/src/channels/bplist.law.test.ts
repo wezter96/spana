@@ -1,6 +1,7 @@
+import { Predicate } from "effect";
 import { describe, expect, test } from "bun:test";
 import { isRecord } from "../core/type-guards.js";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
 
 /** Encodings the decoder reads but plain JS values do not pick: each decodes to `.v`. */
@@ -35,7 +36,7 @@ const isSpecial = (v: unknown): v is Special =>
 function decoded(v: Plist): unknown {
   if (isSpecial(v)) return v.v;
   if (Array.isArray(v)) return v.map(decoded);
-  if (v && typeof v === "object" && !Buffer.isBuffer(v) && !(v instanceof Date)) {
+  if (v && typeof v === "object" && !Buffer.isBuffer(v) && !(Predicate.isDate(v))) {
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v)) {
       Object.defineProperty(out, k, {
@@ -111,7 +112,7 @@ function encode(
         : Buffer.concat([head(0x60, v.length), Buffer.from(v, "utf16le").swap16()]);
     }
     if (Buffer.isBuffer(v)) return Buffer.concat([head(0x40, v.length), v]);
-    if (v instanceof Date) {
+    if (Predicate.isDate(v)) {
       const out = Buffer.alloc(9);
       out[0] = 0x33;
       out.writeDoubleBE((v.getTime() - Date.UTC(2001, 0, 1)) / 1000, 1);
@@ -151,7 +152,7 @@ function encode(
       v &&
       typeof v === "object" &&
       !Buffer.isBuffer(v) &&
-      !(v instanceof Date) &&
+      !(Predicate.isDate(v)) &&
       !isSpecial(v)
     ) {
       const entries = Object.entries(v);
@@ -250,7 +251,7 @@ describe("parseBinaryPlist laws", () => {
           } catch (e) {
             error = e;
           }
-          expect(error === undefined || error instanceof Error).toBe(true);
+          expect(error === undefined || Predicate.isError(error)).toBe(true);
         },
       ),
       { numRuns: 500 },

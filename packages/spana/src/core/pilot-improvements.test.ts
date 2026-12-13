@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { z } from "zod";
 import {
   buildDomFillScript,
   buildDomWaitForHiddenScript,
@@ -14,6 +15,7 @@ import {
 import { waitForNotVisible } from "../smart/auto-wait.js";
 import { createCoordinator } from "../smart/coordinator.js";
 import { makeLightweightCdpDriver } from "../drivers/cdp-browser.js";
+import type { MinimalWebSocket } from "../channels/cdp-client.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { applyShard } from "./runner.js";
 import { deterministicImpactFilter, type FilterCandidate } from "./filters.js";
@@ -33,7 +35,7 @@ import type { FlowContext } from "../api/flow.js";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { DriverError } from "../errors.js";
-import { asOptNumber, asOptString, isRecord } from "./type-guards.js";
+import { isRecord } from "./type-guards.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 function isElement(value: unknown): value is Element {
@@ -54,21 +56,67 @@ const parseElement = (raw: string): Element => {
   return parsed;
 };
 
-function parseCdpReq(raw: string): {
-  id: number;
-  method: string;
-  params: Record<string, unknown>;
-  sessionId?: string;
-} {
+type WsListener = Parameters<MinimalWebSocket["addEventListener"]>[1];
+
+const CdpReqSchema = z.object({
+  id: z.number(),
+  method: z.string(),
+  params: z
+    .object({
+      authenticatorId: z.string().optional(),
+    })
+    .optional(),
+  sessionId: z.string().optional(),
+});
+
+type ParsedCdpReq = z.infer<typeof CdpReqSchema>;
+
+function parseCdpReq(raw: string): ParsedCdpReq {
   const parsed: unknown = JSON.parse(raw);
-  if (!isRecord(parsed)) throw new Error("Invalid CDP request");
-  const rawParams = parsed["params"];
-  return {
-    id: asOptNumber(parsed["id"]) ?? 0,
-    method: asOptString(parsed["method"]) ?? "",
-    params: isRecord(rawParams) ? rawParams : {},
-    sessionId: asOptString(parsed["sessionId"]),
-  };
+  return CdpReqSchema.parse(parsed);
+}
+
+function beginFlow(driver: RawDriverService, flowName: string) {
+  if (!driver.beginFlow) throw new Error("Expected driver.beginFlow");
+  return runEffectPromise(driver.beginFlow(flowName));
+}
+
+function getRawPage(driver: RawDriverService) {
+  if (!driver.getRawPage) throw new Error("Expected driver.getRawPage");
+  return driver.getRawPage();
+}
+
+function getVirtualCredentials(driver: RawDriverService) {
+  if (!driver.getVirtualCredentials) throw new Error("Expected driver.getVirtualCredentials");
+  return runEffectPromise(driver.getVirtualCredentials());
+}
+
+function newTab(driver: RawDriverService, url?: string) {
+  if (!driver.newTab) throw new Error("Expected driver.newTab");
+  return runEffectPromise(driver.newTab(url));
+}
+
+function getTabIds(driver: RawDriverService) {
+  if (!driver.getTabIds) throw new Error("Expected driver.getTabIds");
+  return runEffectPromise(driver.getTabIds());
+}
+
+function switchToTab(driver: RawDriverService, index: number) {
+  if (!driver.switchToTab) throw new Error("Expected driver.switchToTab");
+  return runEffectPromise(driver.switchToTab(index));
+}
+
+function closeTab(driver: RawDriverService) {
+  if (!driver.closeTab) throw new Error("Expected driver.closeTab");
+  return runEffectPromise(driver.closeTab());
+}
+
+function setNetworkConditions(
+  driver: RawDriverService,
+  ...args: Parameters<NonNullable<RawDriverService["setNetworkConditions"]>>
+) {
+  if (!driver.setNetworkConditions) throw new Error("Expected driver.setNetworkConditions");
+  return runEffectPromise(driver.setNetworkConditions(...args));
 }
 
 function createTestFlowContext(appOverrides: Partial<PromiseApp> = {}): FlowContext {
@@ -261,15 +309,43 @@ describe("in-page actionability & zero-polling DOM waits", () => {
 
 describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () => {
   test("creates isolated contexts, swaps pre-warmed context on beginFlow, and supports WebAuthn", async () => {
-    const sent: Array<{ method: string; params: Record<string, unknown>; sessionId?: string }> = [];
+    const sent: Array<{ method: string; params?: ParsedCdpReq["params"]; sessionId?: string }> = [];
     let ctxSeq = 1;
     let targetSeq = 1;
     let sessionSeq = 1;
 
+    const replyFor = (method: string) => {
+      switch (method) {
+        case "Target.createBrowserContext":
+          return { browserContextId: `ctx-${ctxSeq++}` };
+        case "Target.createTarget":
+          return { targetId: `tgt-${targetSeq++}` };
+        case "Target.attachToTarget":
+          return { sessionId: `sid-${sessionSeq++}` };
+        case "WebAuthn.addVirtualAuthenticator":
+          return { authenticatorId: "auth-42" };
+        case "WebAuthn.getCredentials":
+          return {
+            credentials: [
+              {
+                credentialId: "cred-1",
+                isResidentCredential: true,
+                rpId: "localhost",
+                signCount: 1,
+              },
+            ],
+          };
+        case "Runtime.evaluate":
+          return { result: { type: "number", value: 6 } };
+        default:
+          return {};
+      }
+    };
+
     const mockWs = {
       readyState: 1,
-      listeners: new Map<string, Set<(e: any) => void>>(),
-      addEventListener(type: string, fn: (e: any) => void) {
+      listeners: new Map<string, Set<WsListener>>(),
+      addEventListener(type: string, fn: WsListener) {
         let s = this.listeners.get(type);
         if (!s) {
           s = new Set();
@@ -280,30 +356,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
       send(raw: string) {
         const req = parseCdpReq(raw);
         sent.push({ method: req.method, params: req.params, sessionId: req.sessionId });
-
-        let result: Record<string, unknown> = {};
-        if (req.method === "Target.createBrowserContext") {
-          result = { browserContextId: `ctx-${ctxSeq++}` };
-        } else if (req.method === "Target.createTarget") {
-          result = { targetId: `tgt-${targetSeq++}` };
-        } else if (req.method === "Target.attachToTarget") {
-          result = { sessionId: `sid-${sessionSeq++}` };
-        } else if (req.method === "WebAuthn.addVirtualAuthenticator") {
-          result = { authenticatorId: "auth-42" };
-        } else if (req.method === "WebAuthn.getCredentials") {
-          result = {
-            credentials: [
-              {
-                credentialId: "cred-1",
-                isResidentCredential: true,
-                rpId: "localhost",
-                signCount: 1,
-              },
-            ],
-          };
-        } else if (req.method === "Runtime.evaluate") {
-          result = { result: { type: "number", value: 6 } };
-        }
+        const result = replyFor(req.method);
 
         const msgListeners = this.listeners.get("message");
         queueMicrotask(() => {
@@ -329,8 +382,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     );
 
     // First flow uses initial context (ctx-1 / sid-1) and prefetches ctx-2
-    await runEffectPromise(driver.beginFlow!("flow-1"));
-    const rawPage1 = driver.getRawPage!();
+    await beginFlow(driver, "flow-1");
+    const rawPage1 = getRawPage(driver);
     expect(isRecord(rawPage1) ? rawPage1["sessionId"] : undefined).toBe("sid-1");
 
     // Multi-arg evaluate
@@ -340,24 +393,24 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     expect(sum).toBe(6);
 
     // Virtual authenticator credentials
-    const creds = await runEffectPromise(driver.getVirtualCredentials!());
+    const creds = await getVirtualCredentials(driver);
     expect(creds).toHaveLength(1);
-    expect(creds[0]!.credentialId).toBe("cred-1");
+    expect(creds[0]?.credentialId).toBe("cred-1");
 
     // Second flow swaps to prefetched ctx-2 / sid-2 and disposes ctx-1 in background
-    await runEffectPromise(driver.beginFlow!("flow-2"));
-    const rawPage2 = driver.getRawPage!();
+    await beginFlow(driver, "flow-2");
+    const rawPage2 = getRawPage(driver);
     expect(isRecord(rawPage2) ? rawPage2["sessionId"] : undefined).toBe("sid-2");
 
     // Multi-tab management & network conditions over direct CDP
-    const tab2 = await runEffectPromise(driver.newTab!("https://example.com"));
+    const tab2 = await newTab(driver, "https://example.com");
     expect(tab2).toMatch(/^tab-/);
-    const tabIds = await runEffectPromise(driver.getTabIds!());
+    const tabIds = await getTabIds(driver);
     expect(tabIds).toHaveLength(2);
-    await runEffectPromise(driver.switchToTab!(0));
-    await runEffectPromise(driver.closeTab!());
-    expect(await runEffectPromise(driver.getTabIds!())).toHaveLength(1);
-    await runEffectPromise(driver.setNetworkConditions!({ profile: "3g" }));
+    await switchToTab(driver, 0);
+    await closeTab(driver);
+    expect(await getTabIds(driver)).toHaveLength(1);
+    await setNetworkConditions(driver, { profile: "3g" });
 
     await runEffectPromise(driver.killApp(""));
     expect(sent.some((m) => m.method === "Target.createBrowserContext")).toBe(true);
@@ -367,7 +420,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
   });
 
   test("tracks virtual authenticator per tab across newTab, switchToTab, closeTab, and hot-cache beginFlow", async () => {
-    const sent: Array<{ method: string; params: Record<string, unknown>; sessionId?: string }> = [];
+    const sent: Array<{ method: string; params?: ParsedCdpReq["params"]; sessionId?: string }> = [];
     let ctxSeq = 1;
     let targetSeq = 1;
     let sessionSeq = 1;
@@ -375,10 +428,55 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     // Map of sessionId -> Set of authenticatorIds currently attached to that session
     const sessionAuths = new Map<string, Set<string>>();
 
+    const handleReq = (req: ParsedCdpReq) => {
+      switch (req.method) {
+        case "Target.createBrowserContext":
+          return { result: { browserContextId: `ctx-${ctxSeq++}` } };
+        case "Target.createTarget":
+          return { result: { targetId: `tgt-${targetSeq++}` } };
+        case "Target.attachToTarget":
+          return { result: { sessionId: `sid-${sessionSeq++}` } };
+        case "WebAuthn.addVirtualAuthenticator": {
+          const authId = `auth-${authSeq++}`;
+          const sid = req.sessionId ?? "";
+          let set = sessionAuths.get(sid);
+          if (!set) {
+            set = new Set();
+            sessionAuths.set(sid, set);
+          }
+          set.add(authId);
+          return { result: { authenticatorId: authId } };
+        }
+        case "WebAuthn.disable":
+          sessionAuths.delete(req.sessionId ?? "");
+          return { result: {} };
+        case "WebAuthn.getCredentials":
+        case "WebAuthn.clearCredentials": {
+          const authId = req.params?.authenticatorId ?? "";
+          const known = sessionAuths.get(req.sessionId ?? "");
+          if (!known || !known.has(authId)) {
+            return {
+              error: {
+                code: -32602,
+                message: `Could not find a Virtual Authenticator matching the ID (${authId})`,
+              },
+            };
+          }
+          return req.method === "WebAuthn.getCredentials"
+            ? { result: { credentials: [] } }
+            : { result: {} };
+        }
+        case "Runtime.evaluate":
+          return { result: { result: { type: "number", value: 1 } } };
+        default:
+          return { result: {} };
+      }
+    };
+
     const mockWs = {
       readyState: 1,
-      listeners: new Map<string, Set<(e: any) => void>>(),
-      addEventListener(type: string, fn: (e: any) => void) {
+      listeners: new Map<string, Set<WsListener>>(),
+      addEventListener(type: string, fn: WsListener) {
         let s = this.listeners.get(type);
         if (!s) {
           s = new Set();
@@ -389,50 +487,12 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
       send(raw: string) {
         const req = parseCdpReq(raw);
         sent.push({ method: req.method, params: req.params, sessionId: req.sessionId });
-
-        let result: Record<string, unknown> = {};
-        let error: { code: number; message: string } | undefined;
-        if (req.method === "Target.createBrowserContext") {
-          result = { browserContextId: `ctx-${ctxSeq++}` };
-        } else if (req.method === "Target.createTarget") {
-          result = { targetId: `tgt-${targetSeq++}` };
-        } else if (req.method === "Target.attachToTarget") {
-          result = { sessionId: `sid-${sessionSeq++}` };
-        } else if (req.method === "WebAuthn.addVirtualAuthenticator") {
-          const authId = `auth-${authSeq++}`;
-          const sid = req.sessionId ?? "";
-          let set = sessionAuths.get(sid);
-          if (!set) {
-            set = new Set();
-            sessionAuths.set(sid, set);
-          }
-          set.add(authId);
-          result = { authenticatorId: authId };
-        } else if (req.method === "WebAuthn.disable") {
-          sessionAuths.delete(req.sessionId ?? "");
-        } else if (
-          req.method === "WebAuthn.getCredentials" ||
-          req.method === "WebAuthn.clearCredentials"
-        ) {
-          const authId =
-            typeof req.params.authenticatorId === "string" ? req.params.authenticatorId : "";
-          const known = sessionAuths.get(req.sessionId ?? "");
-          if (!known || !known.has(authId)) {
-            error = {
-              code: -32602,
-              message: `Could not find a Virtual Authenticator matching the ID (${authId})`,
-            };
-          } else if (req.method === "WebAuthn.getCredentials") {
-            result = { credentials: [] };
-          }
-        } else if (req.method === "Runtime.evaluate") {
-          result = { result: { type: "number", value: 1 } };
-        }
+        const payload = handleReq(req);
 
         const msgListeners = this.listeners.get("message");
         queueMicrotask(() => {
           for (const fn of msgListeners ?? []) {
-            fn({ data: JSON.stringify(error ? { id: req.id, error } : { id: req.id, result }) });
+            fn({ data: JSON.stringify({ id: req.id, ...payload }) });
           }
         });
       },
@@ -453,8 +513,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     );
 
     // Flow 1: tab 0 gets sid-1 / auth-1
-    await runEffectPromise(driver.beginFlow!("flow-1"));
-    await runEffectPromise(driver.getVirtualCredentials!());
+    await beginFlow(driver, "flow-1");
+    await getVirtualCredentials(driver);
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-1",
@@ -462,8 +522,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     });
 
     // newTab creates sid-2 / auth-2 and switches active authenticator to auth-2
-    await runEffectPromise(driver.newTab!("https://example.com"));
-    await runEffectPromise(driver.getVirtualCredentials!());
+    await newTab(driver, "https://example.com");
+    await getVirtualCredentials(driver);
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-2",
@@ -471,8 +531,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     });
 
     // switchToTab(0) restores sid-1 / auth-1
-    await runEffectPromise(driver.switchToTab!(0));
-    await runEffectPromise(driver.getVirtualCredentials!());
+    await switchToTab(driver, 0);
+    await getVirtualCredentials(driver);
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-1",
@@ -480,8 +540,8 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     });
 
     // closeTab() closes tab 0 and falls back to tab 1 (sid-2 / auth-2)
-    await runEffectPromise(driver.closeTab!());
-    await runEffectPromise(driver.getVirtualCredentials!());
+    await closeTab(driver);
+    await getVirtualCredentials(driver);
     expect(sent.at(-1)).toMatchObject({
       method: "WebAuthn.getCredentials",
       sessionId: "sid-2",
@@ -492,7 +552,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     const addCountBeforeFlow2 = sent.filter(
       (m) => m.method === "WebAuthn.addVirtualAuthenticator",
     ).length;
-    await runEffectPromise(driver.beginFlow!("flow-2"));
+    await beginFlow(driver, "flow-2");
     const clearCallsFlow2 = sent.filter((m) => m.method === "WebAuthn.clearCredentials");
     expect(clearCallsFlow2.at(-1)).toMatchObject({
       sessionId: "sid-2",
@@ -504,11 +564,11 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
     expect(sessionAuths.get("sid-2")?.size).toBe(1);
 
     // Leaving an extra tab open at end of flow: beginFlow closes tab 1 and restores tab 0's auth-2
-    await runEffectPromise(driver.newTab!("https://example.com/extra"));
+    await newTab(driver, "https://example.com/extra");
     const addCountBeforeFlow3 = sent.filter(
       (m) => m.method === "WebAuthn.addVirtualAuthenticator",
     ).length;
-    await runEffectPromise(driver.beginFlow!("flow-3"));
+    await beginFlow(driver, "flow-3");
     const clearCallsFlow3 = sent.filter((m) => m.method === "WebAuthn.clearCredentials");
     expect(clearCallsFlow3.at(-1)).toMatchObject({
       sessionId: "sid-2",
@@ -552,7 +612,7 @@ describe("API setup client & per-persona auth cache", () => {
     const res = await api.post<{ id: string }>("/items", { name: "Alpha" });
     expect(res.status).toBe(201);
     expect(res.data.id).toBe("item-1");
-    expect(calls[0]!.url).toBe("http://localhost:3000/api/items");
+    expect(calls[0]?.url).toBe("http://localhost:3000/api/items");
 
     const order: string[] = [];
     api.onCleanup(async () => {
@@ -732,13 +792,13 @@ describe("Rust native accelerator (visual regression PNG diff & quick-xml tokeni
     expect(diff.diffPixelCount).toBe(64 * 64);
     expect(diff.diffPixelRatio).toBeCloseTo(1, 2);
     expect(diff.diffImage).toBeDefined();
-    expect(diff.diffImage!.byteLength).toBeGreaterThan(50);
+    expect(diff.diffImage?.byteLength).toBeGreaterThan(50);
 
     const xml = `<?xml version="1.0"?><hierarchy><android.widget.FrameLayout bounds="[0,0][1080,2400]" enabled="true"><android.widget.Button text="Continue" resource-id="btn-ok" enabled="true" /></android.widget.FrameLayout></hierarchy>`;
     const nodes = tokenizeXML(xml, "hierarchy");
     expect(nodes).toHaveLength(1);
-    expect(nodes[0]!.tagName).toBe("android.widget.FrameLayout");
-    expect(nodes[0]!.children).toHaveLength(1);
-    expect(nodes[0]!.children[0]!.attrs["resource-id"]).toBe("btn-ok");
+    expect(nodes[0]?.tagName).toBe("android.widget.FrameLayout");
+    expect(nodes[0]?.children).toHaveLength(1);
+    expect(nodes[0]?.children[0]?.attrs["resource-id"]).toBe("btn-ok");
   });
 });

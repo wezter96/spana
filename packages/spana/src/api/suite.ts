@@ -1,3 +1,4 @@
+import { ifTruthy, optionalItems, whenObj } from "../core/compact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { FlowConfig, FlowContext, FlowDefinition, FlowFn } from "./flow.js";
 import type { StepRecorder } from "../core/step-recorder.js";
@@ -62,18 +63,14 @@ function mergeFlowConfigs<R extends string>(
 ): FlowConfig<R> {
   const mergedTags =
     parent.tags || child.tags
-      ? Array.from(new Set([...(parent.tags ?? []), ...(child.tags ?? [])]))
+      ? Array.from(new Set([...optionalItems(parent.tags), ...optionalItems(child.tags)]))
       : undefined;
   return {
     ...parent,
     ...child,
-    ...(mergedTags ? { tags: mergedTags } : {}),
-    ...(parent.defaults || child.defaults
-      ? { defaults: { ...parent.defaults, ...child.defaults } }
-      : {}),
-    ...(parent.artifacts || child.artifacts
-      ? { artifacts: { ...parent.artifacts, ...child.artifacts } }
-      : {}),
+    ...ifTruthy(mergedTags, (val) => ({ tags: val })),
+    ...whenObj(parent.defaults || child.defaults, { defaults: { ...parent.defaults, ...child.defaults } }),
+    ...whenObj(parent.artifacts || child.artifacts, { artifacts: { ...parent.artifacts, ...child.artifacts } }),
   };
 }
 
@@ -148,7 +145,7 @@ export function suite<T extends string = string, R extends string = string>(
       : restFlowConfig.serialGroup;
   const baseFlowConfig: FlowConfig<R> = {
     ...restFlowConfig,
-    ...(serialGroup ? { serialGroup } : {}),
+    ...ifTruthy(serialGroup, (v) => ({ serialGroup: v })),
   };
 
   const beforeAllHooks: Array<(ctx: FlowContext<T, R>) => Promise<void>> = cfgBeforeAll
@@ -176,7 +173,7 @@ export function suite<T extends string = string, R extends string = string>(
     const fn = typeof configOrFn === "function" ? configOrFn : maybeFn!;
     const mergedCfg = mergeFlowConfigs(baseFlowConfig, {
       ...childCfg,
-      ...(modifier ? { [modifier]: childCfg[modifier] ?? true } : {}),
+      ...ifTruthy(modifier, (val) => ({ [val]: childCfg[val] ?? true })),
     });
     rawFlows.push({
       name: `${name} > ${flowName}`,

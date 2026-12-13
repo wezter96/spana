@@ -1,3 +1,4 @@
+import { whenItems } from "../core/compact.js";
 import { readFileSync } from "node:fs";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Attachment } from "./types.js";
@@ -213,7 +214,7 @@ function formatHAR(raw: string, verbose: boolean): string {
     return [
       `Pages: ${String(pages.length)}`,
       `Requests: ${String(entries.length)}`,
-      ...(preview.length > 0 ? ["", ...preview] : []),
+      ...whenItems(preview.length > 0, ["", ...preview]),
       ...remainder,
     ].join("\n");
   } catch {

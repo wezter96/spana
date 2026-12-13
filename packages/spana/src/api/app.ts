@@ -1,5 +1,6 @@
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Result, Predicate, Schema } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
 import {
   AppCrashedError,
@@ -243,7 +244,7 @@ export interface FrameScope<T extends string = string> {
    */
   $eval<Result = unknown, Arg = unknown>(
     selector: Selector<T>,
-    fn: (element: any, arg: Arg) => Result | Promise<Result>,
+    fn: (element: never, arg: Arg) => Result | Promise<Result>,
     arg?: Arg,
     opts?: { timeout?: number },
   ): Promise<Awaited<Result>>;
@@ -253,7 +254,7 @@ export interface FrameScope<T extends string = string> {
    */
   $$eval<Result = unknown, Arg = unknown>(
     selector: Selector<T>,
-    fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+    fn: (elements: never[], arg: Arg) => Result | Promise<Result>,
     arg?: Arg,
   ): Promise<Awaited<Result>>;
   getText(selector: Selector<T>, opts?: WaitOptions): Promise<string>;
@@ -284,7 +285,7 @@ export interface FrameScope<T extends string = string> {
    * Chromium's sandbox never blocks execution.
    */
   evaluate<R = unknown>(
-    fn: string | ((doc: any, win: any, ...args: any[]) => R),
+    fn: string | ((doc: never, win: never, ...args: never[]) => R),
     ...args: unknown[]
   ): Promise<R>;
   expect(selector: Selector<T>): PromiseExpectation<T>;
@@ -429,16 +430,19 @@ export interface PromiseApp<T extends string = string, R extends string = string
   ): Promise<BrowserResponseInfo>;
   /** Poll until a truthy value: adaptive 25–100 ms by default, or an explicit fixed pollInterval. */
   waitForFunction<Result = unknown>(
-    fn: ((...args: any[]) => Result | Promise<Result>) | string,
+    fn: ((...args: never[]) => Result | Promise<Result>) | string,
     arg?: unknown,
     opts?: { timeout?: number; pollInterval?: number },
   ): Promise<Awaited<Result>>;
   /** Wait for a popup tab opened by `triggerFn` and return its tab ID. */
   waitForPopup(triggerFn: () => Promise<unknown>, opts?: { timeout?: number }): Promise<string>;
   /** Inject a script to run before every new document load in the context. */
-  addInitScript(script: string | ((...args: any[]) => unknown), ...args: unknown[]): Promise<void>;
+  addInitScript(
+    script: string | ((...args: never[]) => unknown),
+    ...args: unknown[]
+  ): Promise<void>;
   /** Expose a Node/Bun callback function onto `window[name]` in the browser page. */
-  exposeFunction(name: string, fn: (...args: any[]) => any): Promise<void>;
+  exposeFunction(name: string, fn: (...args: never[]) => unknown): Promise<void>;
   takeScreenshot(name?: string, options?: { fullPage?: boolean }): Promise<Uint8Array>;
   /** Return the visible bounding box `{ x, y, width, height }` of an element (or `null` if not found). */
   boundingBox(
@@ -451,8 +455,8 @@ export interface PromiseApp<T extends string = string, R extends string = string
     arg: Arg,
   ): Promise<Awaited<Result>>;
   evaluate<Result = unknown>(
-    fn: ((...args: any[]) => Result | Promise<Result>) | string,
-    ...args: any[]
+    fn: ((...args: never[]) => Result | Promise<Result>) | string,
+    ...args: unknown[]
   ): Promise<Awaited<Result>>;
   /** Register a dynamic request interceptor callback (`route.continue`, `route.fallback`, `route.fulfill`, `route.abort`, `route.fetch`). */
   route(matcher: BrowserRouteMatcher, handler: BrowserRouteHandler): Promise<void>;
@@ -511,7 +515,7 @@ export interface PromiseApp<T extends string = string, R extends string = string
    */
   $eval<Result = unknown, Arg = unknown>(
     selector: Selector<T>,
-    fn: (element: any, arg: Arg) => Result | Promise<Result>,
+    fn: (element: never, arg: Arg) => Result | Promise<Result>,
     arg?: Arg,
     opts?: { timeout?: number },
   ): Promise<Awaited<Result>>;
@@ -521,7 +525,7 @@ export interface PromiseApp<T extends string = string, R extends string = string
    */
   $$eval<Result = unknown, Arg = unknown>(
     selector: Selector<T>,
-    fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+    fn: (elements: never[], arg: Arg) => Result | Promise<Result>,
     arg?: Arg,
   ): Promise<Awaited<Result>>;
   newTab(url?: R): Promise<string>;
@@ -555,7 +559,7 @@ export interface PromiseApp<T extends string = string, R extends string = string
   /** Scope all subsequent selectors/actions/assertions inside a matching iframe (`frameLocator` equivalent). */
   frame(frameSelector: Selector<T>): FrameScope<T>;
   /** Escape hatch: access the underlying Playwright `Page` (or CDP session) on web runs. */
-  getPage<PageType = unknown>(): PageType;
+  getPage<PageType = unknown>(guard?: (value: unknown) => value is PageType): PageType;
   /** Raw Chrome DevTools Protocol session handle (available on both Direct CDP and Playwright Chromium). */
   cdp(): CdpSessionHandle;
   /** Enable a CDP WebAuthn virtual authenticator (passkey / platform authenticator) for this context. */
@@ -682,7 +686,7 @@ export interface PromiseAppOptions<R extends string = string> {
   /** Register an automatic teardown hook executed when the owning flow finishes (used by `app.newContext()`). */
   onRegisterCleanup?: (fn: () => Promise<void>) => void;
   /** Notify the owning runner which driver was most recently active so failure artifacts capture the failing context/tab. */
-  onActiveDriver?: (driver: RawDriverService<any, any>) => void;
+  onActiveDriver?: (driver: RawDriverService<string, R>) => void;
   /** Flow metadata forwarded to `expect` inside `app.frame()` and `app.newContext()`. */
   flowContext?: ExpectFlowContext;
   visualRegression?: {
@@ -751,7 +755,7 @@ export function resolveFlowUrl(url: string, flowBaseUrl: string | undefined): st
   }
 }
 
-export function formatEvaluateCommand(fn: ((...args: any[]) => unknown) | string): string {
+export function formatEvaluateCommand(fn: ((...args: never[]) => unknown) | string): string {
   const raw = typeof fn === "string" ? fn : fn.toString();
   const compact = raw.replaceAll(/\s+/g, " ").trim();
   const snippet = compact.length > 72 ? `${compact.slice(0, 69)}...` : compact;
@@ -821,6 +825,10 @@ const RECORDED_RAW_PAGE_METHODS = new Set([
   "evaluate",
 ]);
 
+function isCallable(value: unknown): value is (this: unknown, ...args: unknown[]) => unknown {
+  return typeof value === "function";
+}
+
 function wrapRawPageWithStepRecording<PageType>(
   rawPage: PageType,
   recorder?: StepRecorder,
@@ -834,10 +842,10 @@ function wrapRawPageWithStepRecording<PageType>(
     return rawPage;
   }
   return new Proxy(rawPage, {
-    get(target, prop, receiver) {
+    get(target, prop, receiver): unknown {
       if (prop === "then") return undefined;
-      const value = Reflect.get(target, prop, receiver);
-      if (typeof value !== "function") return value;
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (!isCallable(value)) return value;
       if (typeof prop === "string" && RECORDED_RAW_PAGE_METHODS.has(prop)) {
         return (...callArgs: unknown[]) => {
           const argHint =
@@ -882,7 +890,7 @@ const toSpanaStepError = (
     return error;
   }
   return new DriverError({
-    message: error instanceof Error ? error.message : String(error),
+    message: Predicate.isError(error) ? error.message : String(error),
     cause: error,
   });
 };
@@ -905,7 +913,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
   const unsupportedWebFeature = (feature: string) =>
     Effect.fail(new DriverError({ message: `${feature}() is only supported on the web platform` }));
 
-  const optionalMethod = <A extends any[], Ret>(
+  const optionalMethod = <A extends unknown[], Ret>(
     name: string,
     method: ((...args: A) => Effect.Effect<Ret, DriverError>) | undefined,
   ): ((...args: A) => Effect.Effect<Ret, DriverError>) =>
@@ -924,8 +932,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
     opts?: { selector?: unknown; captureScreenshot?: boolean },
   ) => {
     options.onActiveDriver?.(driver);
-    const tapLike = TAP_LIKE_STEP.exec(command);
-    if (tapLike) warnIfInRetryScope(tapLike[1]!);
+    const tapMethod = TAP_LIKE_STEP.exec(command)?.[1];
+    if (tapMethod) warnIfInRetryScope(tapMethod);
     const traced = () =>
       runEffectPromise(
         withDriverSpan(
@@ -1039,7 +1047,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         init.body instanceof Blob
       ) {
         requestBody = init.body;
-      } else if (init.body instanceof Uint8Array) {
+      } else if (Predicate.isUint8Array(init.body)) {
         requestBody = new Uint8Array(init.body);
       } else {
         requestBody = JSON.stringify(init.body);
@@ -1065,18 +1073,19 @@ export function createPromiseApp<T extends string = string, R extends string = s
         method: currentMethod,
         headers: hopHeaders,
         redirect: "manual",
-        ...(requestBody !== undefined ? { body: requestBody } : {}),
-        ...(init?.signal ? { signal: init.signal } : {}),
+        ...ifDefined(requestBody, (v) => ({ body: v })),
+        ...ifTruthy(init?.signal, (signal) => ({ signal })),
       });
 
       // Sync any Set-Cookie headers on EVERY hop (including 3xx redirects!) back into the browser context (2.12)
       if (driver.setCookies) {
+        const setCookieHeader = res.headers.get("set-cookie");
         const rawSetCookies: string[] =
           typeof (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie ===
           "function"
             ? (res.headers as Headers & { getSetCookie: () => string[] }).getSetCookie()
-            : res.headers.get("set-cookie")
-              ? [res.headers.get("set-cookie")!]
+            : setCookieHeader
+              ? [setCookieHeader]
               : [];
         const parsedCookies = rawSetCookies
           .map((line) => parseSetCookieHeader(line, currentUrl))
@@ -1135,7 +1144,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       headers: res.headers,
       data: uncheckedCast<Res>(data),
       text: async () => rawText,
-      json: async () => JSON.parse(rawText),
+      json: async <U = Res>() => uncheckedCast<U>(JSON.parse(rawText)),
     };
   };
 
@@ -1430,7 +1439,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
   const parseClockTime = (time?: Date | number | string): number => {
     if (time === undefined) return Date.now();
-    if (time instanceof Date) return time.getTime();
+    if (Predicate.isDate(time)) return time.getTime();
     if (typeof time === "number") return time;
     const parsed = Date.parse(time);
     return Number.isFinite(parsed) ? parsed : Date.now();
@@ -1474,7 +1483,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     fastForward: (ticks) =>
       runStep(`clock.fastForward(${ticks})`, async () => {
         const nextState = await run(
-          driver.evaluate<{ now: number; mode: ClockMode }>(
+          driver.evaluate<{ now: number; mode: ClockMode } | null | undefined>(
             `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.fastForward()"); const now = window.__spanaClock.fastForward(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
           ),
         );
@@ -1485,7 +1494,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     runFor: (ticks) =>
       runStep(`clock.runFor(${ticks})`, async () => {
         const nextState = await run(
-          driver.evaluate<{ now: number; mode: ClockMode }>(
+          driver.evaluate<{ now: number; mode: ClockMode } | null | undefined>(
             `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.runFor()"); const now = window.__spanaClock.runFor(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
           ),
         );
@@ -1617,12 +1626,19 @@ export function createPromiseApp<T extends string = string, R extends string = s
   // The existing unchecked generic Promise API has one type boundary. Keep it at the raw
   // evaluation edge; the native API returns unknown / decodes a Schema instead.
   const evalEffect = <V>(
-    script: ((...args: any[]) => unknown) | string,
+    script: ((...args: never[]) => unknown) | string,
     ...args: unknown[]
   ): Effect.Effect<V, DriverError> =>
-    driver.evaluate(script, ...args).pipe(Effect.map((value) => uncheckedCast<V>(value)));
+    driver
+      .evaluate(
+        typeof script === "string"
+          ? script
+          : uncheckedCast<Parameters<typeof driver.evaluate>[0]>(script),
+        ...args,
+      )
+      .pipe(Effect.map((value) => uncheckedCast<V>(value)));
   const evalDriver = <V>(
-    script: ((...args: any[]) => unknown) | string,
+    script: ((...args: never[]) => unknown) | string,
     ...args: unknown[]
   ): Promise<V> => run(evalEffect<V>(script, ...args));
 
@@ -1975,7 +1991,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         () => run(optionalMethod("waitForResponse", driver.waitForResponse)(matcher, opts)),
       ),
     waitForFunction: <Result = unknown>(
-      fn: ((...args: any[]) => Result | Promise<Result>) | string,
+      fn: ((...args: never[]) => Result | Promise<Result>) | string,
       arg?: unknown,
       opts?: { timeout?: number; pollInterval?: number },
     ): Promise<Awaited<Result>> =>
@@ -2001,11 +2017,23 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
     addInitScript: (script, ...args) =>
       runStep("addInitScript", () =>
-        run(optionalMethod("addInitScript", driver.addInitScript)(script, ...args)),
+        run(
+          optionalMethod("addInitScript", driver.addInitScript)(
+            typeof script === "string"
+              ? script
+              : uncheckedCast<Parameters<NonNullable<typeof driver.addInitScript>>[0]>(script),
+            ...args,
+          ),
+        ),
       ),
     exposeFunction: (name, fn) =>
       runStep(`exposeFunction(${name})`, () =>
-        run(optionalMethod("exposeFunction", driver.exposeFunction)(name, fn)),
+        run(
+          optionalMethod("exposeFunction", driver.exposeFunction)(
+            name,
+            uncheckedCast<Parameters<NonNullable<typeof driver.exposeFunction>>[1]>(fn),
+          ),
+        ),
       ),
     takeScreenshot: (name, opts) =>
       runScreenshotStep(
@@ -2042,7 +2070,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         { selector },
       ),
     evaluate: <Result = unknown>(
-      fn: ((...args: any[]) => Result | Promise<Result>) | string,
+      fn: ((...args: never[]) => Result | Promise<Result>) | string,
       ...args: unknown[]
     ): Promise<Awaited<Result>> =>
       runStep(formatEvaluateCommand(fn), () => evalDriver<Awaited<Result>>(fn, ...args)),
@@ -2276,11 +2304,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
           // Guard every driver & DOM channel call so a closed context rejects immediately (2.27)
           const guardedDomChannel = rawChildDriver.domChannel
             ? new Proxy(rawChildDriver.domChannel, {
-                get(target, prop, receiver) {
+                get(target, prop, receiver): unknown {
                   if (prop === "isConnected") return () => !closed && target.isConnected();
-                  const val = Reflect.get(target, prop, receiver);
-                  if (typeof val !== "function") return val;
-                  return (...args: unknown[]) => {
+                  const val: unknown = Reflect.get(target, prop, receiver);
+                  if (!isCallable(val)) return val;
+                  return (...args: unknown[]): unknown => {
                     if (closed) return Promise.reject(closedError());
                     return val.apply(target, args);
                   };
@@ -2288,11 +2316,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
               })
             : undefined;
           const childDriver = new Proxy(rawChildDriver, {
-            get(target, prop, receiver) {
+            get(target, prop, receiver): unknown {
               if (prop === "domChannel") return guardedDomChannel;
-              const val = Reflect.get(target, prop, receiver);
-              if (typeof val !== "function") return val;
-              return (...args: unknown[]) => {
+              const val: unknown = Reflect.get(target, prop, receiver);
+              if (!isCallable(val)) return val;
+              return (...args: unknown[]): unknown => {
                 if (closed) {
                   if (prop === "getRawPage" || prop === "getCdpSession" || prop === "onRequest") {
                     throw closedError();
@@ -2307,9 +2335,9 @@ export function createPromiseApp<T extends string = string, R extends string = s
           const rawChildApp = createPromiseApp<T, R>(childDriver, appId, config, recorder, options);
           const wrapClosedProxy = <Obj extends object>(obj: Obj): Obj =>
             new Proxy(obj, {
-              get(target, prop, receiver) {
+              get(target, prop, receiver): unknown {
                 if (prop === "then") return undefined;
-                const val = Reflect.get(target, prop, receiver);
+                const val: unknown = Reflect.get(target, prop, receiver);
                 if (
                   val &&
                   typeof val === "object" &&
@@ -2318,10 +2346,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
                     prop === "keyboard" ||
                     prop === "mouse")
                 ) {
-                  return wrapClosedProxy(val as object);
+                  return wrapClosedProxy(val);
                 }
-                if (typeof val !== "function") return val;
-                return (...args: unknown[]) => {
+                if (!isCallable(val)) return val;
+                return (...args: unknown[]): unknown => {
                   if (closed) {
                     if (
                       prop === "getPage" ||
@@ -2346,9 +2374,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
             options.visualRegression,
           );
           const childExpect = new Proxy(rawChildExpect, {
-            apply(target, thisArg, argArray) {
+            apply(target, _thisArg, argArray) {
               if (closed) throw closedError();
-              return Reflect.apply(target, thisArg, argArray);
+              const arg: unknown = argArray[0];
+              return typeof arg === "function"
+                ? target(uncheckedCast<() => unknown>(arg))
+                : target(uncheckedCast<ExtendedSelector<T>>(arg));
             },
           });
           return { app: childApp, expect: childExpect, close: safeClose };
@@ -2380,19 +2411,33 @@ export function createPromiseApp<T extends string = string, R extends string = s
         isChecked: (sel, opts) => appObj.isChecked(scoped(sel), opts),
         count: (sel, opts) => appObj.count(scoped(sel), opts),
         evaluate: <Res = unknown>(
-          fn: string | ((doc: any, win: any, ...args: any[]) => Res),
+          fn: string | ((doc: never, win: never, ...args: never[]) => Res),
           ...args: unknown[]
         ): Promise<Res> =>
           runStep(
             "frame.evaluate",
             async () => {
               const ch = driver.domChannel;
+              const rawFn =
+                typeof fn === "string"
+                  ? fn
+                  : uncheckedCast<Parameters<typeof buildDomFrameEvaluateScript>[1]>(fn);
               if (ch?.isConnected() && ch.evaluateInFrame) {
-                return ch.evaluateInFrame<Res>(frameSelector, fn, ...args);
+                const rawResult = await ch.evaluateInFrame(
+                  frameSelector,
+                  typeof fn === "string"
+                    ? fn
+                    : uncheckedCast<Parameters<NonNullable<typeof ch.evaluateInFrame>>[1]>(fn),
+                  ...args,
+                );
+                return uncheckedCast<Res>(rawResult);
               }
-              const expr = buildDomFrameEvaluateScript(frameSelector, fn, args);
+              const expr = buildDomFrameEvaluateScript(frameSelector, rawFn, args);
               const res = await appObj.evaluate<
-                { __spanaFrameEvalOk: true; value: Res } | { __spanaFrameEvalOk?: false }
+                | { __spanaFrameEvalOk: true; value: Res }
+                | { __spanaFrameEvalOk?: false }
+                | null
+                | undefined
               >(expr);
               if (res?.__spanaFrameEvalOk) {
                 return res.value;
@@ -2406,14 +2451,20 @@ export function createPromiseApp<T extends string = string, R extends string = s
         expect: (sel) => appExpect(scoped(sel)),
       };
     },
-    getPage: <PageType = unknown>(): PageType => {
+    getPage: <PageType = unknown>(guard?: (value: unknown) => value is PageType): PageType => {
       if (!driver.getRawPage) {
         throw new DriverError({
           message:
             "getPage() is only available when running with a browser driver that exposes a raw page.",
         });
       }
-      return wrapRawPageWithStepRecording(uncheckedCast<PageType>(driver.getRawPage()), recorder);
+      const rawPage: unknown = driver.getRawPage();
+      if (guard && !guard(rawPage)) {
+        throw new DriverError({
+          message: "getPage(): raw page did not match the provided type guard.",
+        });
+      }
+      return wrapRawPageWithStepRecording(uncheckedCast<PageType>(rawPage), recorder);
     },
     cdp: (): CdpSessionHandle => {
       const raw = driver.getCdpSession?.();
@@ -2423,14 +2474,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
             "app.cdp() is only available on Chromium web drivers (Direct CDP or Playwright Chromium).",
         });
       }
+      const send: CdpSessionHandle["send"] = (method, params) =>
+        runStep(`cdp.${method}`, () => raw.send(method, params), {
+          selector: params,
+        });
       return {
-        send: <Res = Record<string, unknown>>(
-          method: string,
-          params?: Record<string, unknown>,
-        ): Promise<Res> =>
-          runStep(`cdp.${method}`, () => raw.send<Res>(method, params), {
-            selector: params,
-          }),
+        send,
         on: (event, listener) => raw.on(event, listener),
         get sessionId() {
           return raw.sessionId;
@@ -2501,7 +2550,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("getText", () => run(coord.getText(selector, opts)), { selector }),
     $eval: <Result = unknown, Arg = unknown>(
       selector: Selector<T>,
-      fn: (element: any, arg: Arg) => Result | Promise<Result>,
+      fn: (element: never, arg: Arg) => Result | Promise<Result>,
       arg?: Arg,
       opts?: { timeout?: number },
     ) =>
@@ -2513,9 +2562,9 @@ export function createPromiseApp<T extends string = string, R extends string = s
           const script = buildDomEvalOnSelectorScript(selector, String(fn), arg, false);
           for (;;) {
             const res = await run(
-              driver.evaluate<{ missing: false; value: Awaited<Result> } | { missing: true }>(
-                script,
-              ),
+              driver.evaluate<
+                { missing: false; value: Awaited<Result> } | { missing: true } | null | undefined
+              >(script),
             );
             if (res && !res.missing) return res.value;
             if (Date.now() >= deadline) {
@@ -2532,7 +2581,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
     $$eval: <Result = unknown, Arg = unknown>(
       selector: Selector<T>,
-      fn: (elements: any[], arg: Arg) => Result | Promise<Result>,
+      fn: (elements: never[], arg: Arg) => Result | Promise<Result>,
       arg?: Arg,
     ) =>
       runStep(
@@ -2752,7 +2801,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
         const script = pendingImagesScript(opts?.includeLazy ?? false);
         let pending: string[] = [];
         for (;;) {
-          pending = (await run(driver.evaluate<string[]>(script)).catch(() => [])) ?? [];
+          pending =
+            (await run(driver.evaluate<string[] | null | undefined>(script)).catch(() => [])) ?? [];
           if (pending.length === 0) break;
           if (Date.now() >= deadline) {
             throw new Error(
@@ -2817,7 +2867,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             ),
           );
         }
-        if (opts?.sampleFpsMs && opts.sampleFpsMs > 0 && driver.evaluate) {
+        if (opts?.sampleFpsMs && opts.sampleFpsMs > 0) {
           const sampleMs = Math.max(50, Math.round(opts.sampleFpsMs));
           const fps = await run(
             driver.evaluate<number>(

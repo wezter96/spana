@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import { describe, expect, test } from "bun:test";
 import type { FlowTimeSinks } from "../core/flow-timing.js";
 import type { FlowResult } from "./types.js";
@@ -29,8 +30,7 @@ const flow = (name: string, durationMs: number, s?: FlowTimeSinks): FlowResult =
   platform: "web",
   status: "passed",
   durationMs,
-  ...(s
-    ? {
+  ...ifTruthy(s, (val) => ({
         timings: {
           setupMs: 0,
           hooksMs: 0,
@@ -38,10 +38,9 @@ const flow = (name: string, durationMs: number, s?: FlowTimeSinks): FlowResult =
           artifactsMs: 0,
           userCodeMs: 0,
           calls: {},
-          sinks: s,
+          sinks: val,
         },
-      }
-    : {}),
+      })),
 });
 
 describe("time-sink report", () => {

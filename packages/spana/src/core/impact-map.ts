@@ -1,3 +1,4 @@
+import { ifDefined } from "./compact.js";
 /**
  * Change-based flow selection (`spana test --record-impact` / `--changed`).
  *
@@ -226,7 +227,7 @@ export async function executedSourceFiles(
           const sourceRoot = asOptString(rawMap["sourceRoot"]);
           return {
             text,
-            map: { sources, ...(sourceRoot !== undefined ? { sourceRoot } : {}), mappings },
+            map: { sources, ...ifDefined(sourceRoot, (v) => ({ sourceRoot: v })), mappings },
           };
         } catch {
           return { text };

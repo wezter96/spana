@@ -1,3 +1,4 @@
+import { ifTruthy, whenObj } from "./src/core/compact.js";
 /**
  * Driver conformance config.
  *
@@ -43,11 +44,11 @@ export default defineConfig({
     web: { url: "http://127.0.0.1:8081" },
     android: {
       packageName: "com.wezter96.spana.testapp",
-      ...(androidAppPath ? { appPath: androidAppPath } : {}),
+      ...ifTruthy(androidAppPath, (val) => ({ appPath: val })),
     },
     ios: {
       bundleId: "com.wezter96.spana.testapp",
-      ...(iosAppPath ? { appPath: iosAppPath } : {}),
+      ...ifTruthy(iosAppPath, (val) => ({ appPath: val })),
     },
   },
   defaults: {
@@ -65,26 +66,24 @@ export default defineConfig({
   flowDir: "./flows/conformance",
   reporters: ["console", "junit"],
   execution: {
-    ...(appiumServerUrl ? { mode: "appium" } : {}),
+    ...whenObj(appiumServerUrl, { mode: "appium" }),
     appium: {
-      ...(appiumServerUrl ? { serverUrl: appiumServerUrl } : {}),
+      ...ifTruthy(appiumServerUrl, (val) => ({ serverUrl: val })),
       reportToProvider: false,
       platformCapabilities: {
         android: {
           "appium:automationName": "UiAutomator2",
           "appium:deviceName": process.env.SPANA_ANDROID_DEVICE ?? "emulator-5554",
           "appium:platformVersion": process.env.SPANA_ANDROID_VERSION ?? "13.0",
-          ...(androidAppPath ? { "appium:app": androidAppPath } : {}),
+          ...ifTruthy(androidAppPath, (val) => ({ "appium:app": val })),
         },
-        ...(appiumServerUrl
-          ? {
+        ...whenObj(appiumServerUrl, {
               ios: {
                 "appium:deviceName": process.env.SPANA_IOS_DEVICE ?? "iPhone 15",
                 "appium:platformVersion": process.env.SPANA_IOS_VERSION ?? "17.0",
-                ...(iosAppPath ? { "appium:app": iosAppPath } : {}),
+                ...ifTruthy(iosAppPath, (v) => ({ "appium:app": v })),
               },
-            }
-          : {}),
+            }),
       },
     },
   },

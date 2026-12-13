@@ -1,3 +1,4 @@
+import { ifTruthy } from "./compact.js";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { FlowConfig, FlowDefinition } from "../api/flow.js";
@@ -57,7 +58,7 @@ function workers(count: number, hooks?: ProvConfig["hooks"], offset = 0): Device
       coordinatorConfig: {
         parse: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 }, children: [] }),
       },
-      ...(hooks ? { hooks } : {}),
+      ...ifTruthy(hooks, (v) => ({ hooks: v })),
     },
   }));
 }

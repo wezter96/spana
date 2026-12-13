@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { tokenizeXML, type RawNode } from "./xml-tokenizer.js";
 
 // Page-source XML as UiAutomator2 / WDA write it: nested tags, attributes only, values escaped.

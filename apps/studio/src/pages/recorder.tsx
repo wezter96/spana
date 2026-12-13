@@ -193,18 +193,20 @@ export function RecorderPage() {
   useEffect(() => {
     if (!watchMode || state !== "recording") return undefined;
 
-    const interval = setInterval(async () => {
-      try {
-        const result = await client.inspector.hierarchy({ platform });
-        const hash =
-          JSON.stringify(result).length.toString() + JSON.stringify(result).slice(0, 100);
-        if (hierarchyHashRef.current && hash !== hierarchyHashRef.current) {
-          setWatchPrompt(true);
+    const interval = setInterval(() => {
+      void (async () => {
+        try {
+          const result = await client.inspector.hierarchy({ platform });
+          const serialized = JSON.stringify(result);
+          const hash = serialized.length.toString() + serialized.slice(0, 100);
+          if (hierarchyHashRef.current && hash !== hierarchyHashRef.current) {
+            setWatchPrompt(true);
+          }
+          hierarchyHashRef.current = hash;
+        } catch {
+          // ignore
         }
-        hierarchyHashRef.current = hash;
-      } catch {
-        // ignore
-      }
+      })();
     }, 1500);
 
     return () => clearInterval(interval);
@@ -421,7 +423,9 @@ export function RecorderPage() {
               <option value="ios">ios</option>
             </select>
             <button
-              onClick={handleStart}
+              onClick={() => {
+                void handleStart();
+              }}
               className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-red-600 text-white hover:bg-red-500 transition-colors"
               {...studioTestId("studio-recorder-start")}
             >
@@ -459,7 +463,9 @@ export function RecorderPage() {
               Watch mode
             </label>
             <button
-              onClick={handleStop}
+              onClick={() => {
+                void handleStop();
+              }}
               className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-zinc-700 text-zinc-200 hover:bg-zinc-600 transition-colors ml-auto"
               {...studioTestId("studio-recorder-stop")}
             >
@@ -480,14 +486,18 @@ export function RecorderPage() {
               {...studioTestId("studio-recorder-flow-name")}
             />
             <button
-              onClick={handleGenerate}
+              onClick={() => {
+                void handleGenerate();
+              }}
               className="px-3 py-1.5 rounded text-sm bg-zinc-700 text-zinc-200 hover:bg-zinc-600 transition-colors"
               {...studioTestId("studio-recorder-generate")}
             >
               Generate
             </button>
             <button
-              onClick={handleSave}
+              onClick={() => {
+                void handleSave();
+              }}
               className="px-3 py-1.5 rounded text-sm bg-emerald-600 text-white hover:bg-emerald-500 transition-colors"
               {...studioTestId("studio-recorder-save")}
             >
@@ -527,7 +537,9 @@ export function RecorderPage() {
           {(["tap", "inputText", "scroll", "swipe", "back"] as ActionType[]).map((a) => (
             <button
               key={a}
-              onClick={() => handleWatchActionPick(a)}
+              onClick={() => {
+                void handleWatchActionPick(a);
+              }}
               {...studioTestId(`studio-recorder-watch-prompt-${toStudioTestIdSegment(a)}`)}
               style={{
                 background: "#262626",
@@ -601,18 +613,33 @@ export function RecorderPage() {
             >
               <ScreenshotWithPicker
                 image={screenshotData.image}
-                onActionPick={handleActionPick}
+                onActionPick={(action, pt) => {
+                  void handleActionPick(action, pt);
+                }}
                 hierarchyData={hierarchyData}
                 state={state}
               />
             </div>
           ) : (
-            <ActionTimeline actions={actions} onDelete={handleDeleteAction} state={state} />
+            <ActionTimeline
+              actions={actions}
+              onDelete={(id) => {
+                void handleDeleteAction(id);
+              }}
+              state={state}
+            />
           )}
 
           {/* During recording, show timeline below screenshot */}
           {state === "recording" && (
-            <ActionTimeline actions={actions} onDelete={handleDeleteAction} state={state} compact />
+            <ActionTimeline
+              actions={actions}
+              onDelete={(id) => {
+                void handleDeleteAction(id);
+              }}
+              state={state}
+              compact
+            />
           )}
         </div>
 
@@ -695,16 +722,13 @@ export function RecorderPage() {
                 }}
                 {...studioTestId("studio-recorder-code-empty")}
               >
-                {(() => {
-                  switch (state) {
-                    case "idle":
-                      return "Start recording to generate code";
-                    case "recording":
-                      return "Code will appear here as you record actions";
-                    default:
-                      return "Click Generate or Save to produce code";
-                  }
-                })()}
+                {
+                  {
+                    idle: "Start recording to generate code",
+                    recording: "Code will appear here as you record actions",
+                    stopped: "Click Generate or Save to produce code",
+                  }[state]
+                }
               </div>
             )}
           </div>
@@ -716,9 +740,9 @@ export function RecorderPage() {
         <ActionPicker
           x={pickerPos.screenX}
           y={pickerPos.screenY}
-          onPick={(actionType) =>
-            handleActionPick(actionType, { x: pickerPos.screenX, y: pickerPos.screenY })
-          }
+          onPick={(actionType) => {
+            void handleActionPick(actionType, { x: pickerPos.screenX, y: pickerPos.screenY });
+          }}
           onDismiss={() => setPickerPos(null)}
         />
       )}

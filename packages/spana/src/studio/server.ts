@@ -137,16 +137,14 @@ export async function startStudio(options: StudioOptions) {
   if (open) {
     const { execFile } = await import("node:child_process");
     const url = `http://localhost:${port}`;
-    const [cmd, args]: [string, string[]] = (() => {
-      switch (process.platform) {
-        case "darwin":
-          return ["open", [url]];
-        case "win32":
-          return ["cmd", ["/c", "start", "", url]];
-        default:
-          return ["xdg-open", [url]];
-      }
-    })();
+    let cmd = "xdg-open";
+    let args = [url];
+    if (process.platform === "darwin") {
+      cmd = "open";
+    } else if (process.platform === "win32") {
+      cmd = "cmd";
+      args = ["/c", "start", "", url];
+    }
     execFile(cmd, args, (error) => {
       if (error) {
         console.warn(`[studio] Failed to open browser:`, error.message);
@@ -162,8 +160,12 @@ export async function startStudio(options: StudioOptions) {
     process.exit(0);
   };
 
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", () => {
+    void shutdown();
+  });
+  process.on("SIGINT", () => {
+    void shutdown();
+  });
 
   return { server, shutdown };
 }

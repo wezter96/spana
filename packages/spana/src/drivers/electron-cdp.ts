@@ -1,3 +1,4 @@
+import { ifTruthy, ifTruthyItems, optionalItems } from "../core/compact.js";
 /**
  * Electron over Direct CDP, without playwright-core: start the Electron binary with
  * `--remote-debugging-port`, wait for its first window, and drive that window with spana's
@@ -6,7 +7,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { isRecord } from "../core/type-guards.js";
 import { DriverError, formatError } from "../errors.js";
 import { createLightweightCdpDriver } from "./cdp-browser.js";
@@ -46,8 +47,8 @@ export async function launchElectronForCdp(
   }
   const args = [
     `--remote-debugging-port=${options.cdpPort ?? 0}`,
-    ...(options.entry ? [options.entry] : []),
-    ...(options.args ?? []),
+    ...ifTruthyItems(options.entry, (entry) => [entry]),
+    ...optionalItems(options.args),
   ];
   const child: ChildProcess = spawn(exe, args, {
     cwd,
@@ -153,13 +154,13 @@ export function makeElectronCdpDriver(
     const base = yield* createLightweightCdpDriver({
       cdpUrl: endpoint,
       engineLabel: "electron",
-      ...(options.url ? { baseUrl: options.url } : {}),
+      ...ifTruthy(options.url, (v) => ({ baseUrl: v })),
     }).pipe(
       Effect.tapError(() =>
         Effect.tryPromise({
           try: () => proc?.close() ?? Promise.resolve(),
           catch: (error) =>
-            new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+            new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
         }).pipe(Effect.orDie),
       ),
     );
@@ -171,7 +172,7 @@ export function makeElectronCdpDriver(
 
     return {
       ...base,
-      ...(domChannel ? { domChannel } : {}),
+      ...ifTruthy(domChannel, (v) => ({ domChannel: v })),
       getDeviceInfo: windowSize.pipe(
         Effect.map(({ w, h }) => ({
           platform: "electron" as const,
@@ -204,7 +205,7 @@ export function makeElectronCdpDriver(
           yield* Effect.tryPromise({
             try: () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
             catch: (error) =>
-              new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
           }).pipe(Effect.orDie);
           yield* base.killApp(appRef).pipe(Effect.ignore);
           // Attached apps are not ours to stop.
@@ -213,7 +214,7 @@ export function makeElectronCdpDriver(
               try: () => proc.close(),
               catch: (error) =>
                 new DriverError({
-                  message: error instanceof Error ? error.message : String(error),
+                  message: Predicate.isError(error) ? error.message : String(error),
                 }),
             }).pipe(Effect.orDie);
         }),

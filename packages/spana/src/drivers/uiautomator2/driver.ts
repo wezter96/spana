@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import {
   adbLaunchApp,
@@ -98,17 +98,13 @@ export function createUiAutomator2Driver(
           client.setOrientation(orientation === "portrait" ? "PORTRAIT" : "LANDSCAPE"),
         ),
 
-      // -----------------------------------------------------------------------
       // Hierarchy
-      // -----------------------------------------------------------------------
       dumpHierarchy: Effect.tryPromise({
         try: () => client.getSource(),
         catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
       }),
 
-      // -----------------------------------------------------------------------
       // Coordinate-level actions
-      // -----------------------------------------------------------------------
       tapAtCoordinate: (x, y) =>
         Effect.tryPromise({
           try: () => client.performTap(x, y),
@@ -161,9 +157,7 @@ export function createUiAutomator2Driver(
           catch: (e) => new DriverError({ message: `Multi-touch failed: ${formatError(e)}` }),
         }),
 
-      // -----------------------------------------------------------------------
       // Text input
-      // -----------------------------------------------------------------------
       inputText: (text) =>
         Effect.tryPromise({
           try: () => client.sendKeys(text),
@@ -188,9 +182,7 @@ export function createUiAutomator2Driver(
         catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
       }),
 
-      // -----------------------------------------------------------------------
       // Queries
-      // -----------------------------------------------------------------------
       takeScreenshot: Effect.tryPromise({
         try: async () => {
           const base64 = await client.getScreenshot();
@@ -215,9 +207,7 @@ export function createUiAutomator2Driver(
         catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
       }),
 
-      // -----------------------------------------------------------------------
       // App lifecycle
-      // -----------------------------------------------------------------------
       launchApp: (bundleId, opts?: LaunchOptions) =>
         Effect.tryPromise({
           try: async () => {
@@ -487,9 +477,7 @@ export function createUiAutomator2Driver(
           catch: (e) => new DriverError({ message: `Fast reset failed: ${formatError(e)}` }),
         }),
 
-      // -----------------------------------------------------------------------
       // Navigation
-      // -----------------------------------------------------------------------
       openLink: (url) =>
         Effect.tryPromise({
           try: async () => {
@@ -515,10 +503,8 @@ export function createUiAutomator2Driver(
         catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
       }),
 
-      // -----------------------------------------------------------------------
       // Direct DOM evaluation via spana-bridge or Android WebView CDP,
       // falling back to UiAutomator2 /execute/sync when no DOM channel attaches.
-      // -----------------------------------------------------------------------
       evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: async () => {
@@ -670,9 +656,7 @@ export function createUiAutomator2Driver(
           catch: (e) => new DriverError({ message: `getJSErrors failed: ${formatError(e)}` }),
         }),
 
-      // -----------------------------------------------------------------------
       // Network conditions
-      // -----------------------------------------------------------------------
       setNetworkConditions: (conditions: NetworkConditions) =>
         Effect.tryPromise({
           try: async () => {
@@ -732,7 +716,7 @@ export function createUiAutomator2Driver(
             }
           },
           catch: (e) => {
-            if (e instanceof DriverError) return e;
+            if (Schema.is(DriverError)(e)) return e;
             return new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` });
           },
         }),

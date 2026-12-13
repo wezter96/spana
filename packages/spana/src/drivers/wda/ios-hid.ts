@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifDefined, ifTruthy } from "../../core/compact.js";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
@@ -324,7 +326,7 @@ export class IosHidClient {
       } catch (err) {
         this.pending.delete(id);
         clearTimeout(timer);
-        rejectCall(err instanceof Error ? err : new Error(String(err)));
+        rejectCall(Predicate.isError(err) ? err : new Error(String(err)));
       }
     });
   }
@@ -341,8 +343,8 @@ export class IosHidClient {
     await this.call("tap", {
       x,
       y,
-      ...(opts?.holdMs !== undefined ? { holdMs: opts.holdMs } : {}),
-      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      ...ifDefined(opts?.holdMs, (holdMs) => ({ holdMs })),
+      ...ifTruthy(opts?.orientation, (orientation) => ({ orientation })),
     });
   }
 
@@ -350,7 +352,7 @@ export class IosHidClient {
     await this.call("doubleTap", {
       x,
       y,
-      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      ...ifTruthy(opts?.orientation, (orientation) => ({ orientation })),
     });
   }
 
@@ -366,7 +368,7 @@ export class IosHidClient {
         x,
         y,
         durationMs,
-        ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+        ...ifTruthy(opts?.orientation, (orientation) => ({ orientation })),
       },
       Math.max(this.requestTimeoutMs, durationMs + 5000),
     );
@@ -388,7 +390,7 @@ export class IosHidClient {
         toX,
         toY,
         durationMs,
-        ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+        ...ifTruthy(opts?.orientation, (orientation) => ({ orientation })),
       },
       Math.max(this.requestTimeoutMs, durationMs + 5000),
     );
@@ -410,7 +412,7 @@ export class IosHidClient {
         r1,
         r2,
         durationMs,
-        ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+        ...ifTruthy(opts?.orientation, (orientation) => ({ orientation })),
       },
       Math.max(this.requestTimeoutMs, durationMs + 5000),
     );

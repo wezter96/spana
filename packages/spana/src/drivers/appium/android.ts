@@ -60,17 +60,13 @@ export function createAppiumAndroidDriver(
           orientation: orientation.toUpperCase(),
         });
       }),
-    // -----------------------------------------------------------------------
     // Hierarchy
-    // -----------------------------------------------------------------------
     dumpHierarchy: Effect.tryPromise({
       try: () => client.request<string>("GET", client.sessionPath("/source")),
       catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
     }),
 
-    // -----------------------------------------------------------------------
     // Coordinate-level actions
-    // -----------------------------------------------------------------------
     tapAtCoordinate: (x, y) =>
       Effect.tryPromise({
         try: () =>
@@ -157,9 +153,7 @@ export function createAppiumAndroidDriver(
         catch: (e) => new DriverError({ message: `Swipe failed: ${formatError(e)}` }),
       }),
 
-    // -----------------------------------------------------------------------
     // Text input
-    // -----------------------------------------------------------------------
     inputText: (text) =>
       Effect.tryPromise({
         try: () => {
@@ -197,9 +191,7 @@ export function createAppiumAndroidDriver(
       catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
     }),
 
-    // -----------------------------------------------------------------------
     // Queries
-    // -----------------------------------------------------------------------
     takeScreenshot: Effect.tryPromise({
       try: async () => {
         const base64 = await client.request<string>("GET", client.sessionPath("/screenshot"));
@@ -225,9 +217,7 @@ export function createAppiumAndroidDriver(
       catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
     }),
 
-    // -----------------------------------------------------------------------
     // App lifecycle
-    // -----------------------------------------------------------------------
     launchApp: (bundleId, opts?: LaunchOptions) =>
       Effect.tryPromise({
         try: async () => {
@@ -312,9 +302,7 @@ export function createAppiumAndroidDriver(
         catch: (e) => new DriverError({ message: `Clear app state failed: ${formatError(e)}` }),
       }),
 
-    // -----------------------------------------------------------------------
     // Navigation
-    // -----------------------------------------------------------------------
     openLink: (url) =>
       Effect.tryPromise({
         try: () => {
@@ -332,9 +320,7 @@ export function createAppiumAndroidDriver(
       catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
     }),
 
-    // -----------------------------------------------------------------------
     // Scripting (works when switched to a WebView context)
-    // -----------------------------------------------------------------------
     evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
       Effect.tryPromise({
         try: () =>
@@ -346,9 +332,7 @@ export function createAppiumAndroidDriver(
         catch: (e) => new DriverError({ message: `evaluate() failed: ${formatError(e)}` }),
       }),
 
-    // -----------------------------------------------------------------------
     // WebView / hybrid context switching
-    // -----------------------------------------------------------------------
     getContexts: () =>
       Effect.tryPromise({
         try: () => client.getContexts(),
@@ -367,9 +351,7 @@ export function createAppiumAndroidDriver(
         catch: (e) => new DriverError({ message: `setContext failed: ${formatError(e)}` }),
       }),
 
-    // -----------------------------------------------------------------------
     // Network conditions
-    // -----------------------------------------------------------------------
     setNetworkConditions: (conditions: NetworkConditions) =>
       Effect.tryPromise({
         try: () => {

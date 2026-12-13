@@ -1,3 +1,4 @@
+import { optionalItems } from "../core/compact.js";
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, unlinkSync } from "node:fs";
 import { allocatePort, releasePort } from "../core/port-allocator.js";
@@ -156,7 +157,7 @@ export function installOnSimulator(udid: string, appPath: string): void {
 
 /** Launch app on simulator (with optional process launch arguments) */
 export function launchOnSimulator(udid: string, bundleId: string, args?: string[]): void {
-  const cmdArgs = ["simctl", "launch", udid, bundleId, ...(args ?? [])];
+  const cmdArgs = ["simctl", "launch", udid, bundleId, ...optionalItems(args)];
   execFileSync("xcrun", cmdArgs);
 }
 
@@ -228,9 +229,7 @@ export function deleteIOSSimulator(udid: string): void {
   execFileSync("xcrun", ["simctl", "delete", udid], { stdio: "ignore" });
 }
 
-// ---------------------------------------------------------------------------
 // Physical device support
-// ---------------------------------------------------------------------------
 
 export interface IOSPhysicalDevice {
   udid: string;
@@ -457,9 +456,7 @@ function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
   }
 }
 
-// ---------------------------------------------------------------------------
 // Network control helpers (pfctl / dnctl)
-// ---------------------------------------------------------------------------
 // WARNING: These functions affect the entire host Mac's network stack.
 // iOS simulators share the host network — there is no per-simulator isolation.
 // Requires sudo.

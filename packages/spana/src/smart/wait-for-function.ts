@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import { Clock, Effect, Result } from "effect";
 import { DriverError } from "../errors.js";
 
@@ -38,7 +39,7 @@ export function waitForTruthy<A, R>(
       new DriverError({
         message: `waitForFunction() timed out after ${timeout}ms${lastTransient ? ` (${lastTransient.message})` : ""}`,
         command: "waitForFunction",
-        ...(lastTransient ? { cause: lastTransient } : {}),
+        ...ifTruthy(lastTransient, (val) => ({ cause: val })),
       });
     if (timeout === 0) return Effect.fail(timedOut());
     const polling = Effect.gen(function* () {

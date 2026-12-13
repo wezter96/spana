@@ -1,3 +1,19 @@
+import { Predicate } from "effect";
+import type { FlowDefinition } from "../api/flow.js";
+import type { TestFilter } from "../core/filters.js";
+import type { ProjectConfig } from "../core/projects.js";
+import type { SchedulingConfig, UnitClaim } from "../core/scheduling.js";
+import type { DiscoveredDevice } from "../device/discover.js";
+import type { FlowResult } from "../report/types.js";
+import type { AppiumExecutionConfig } from "../schemas/config.js";
+import {
+  ifDefined,
+  ifTruthy,
+  ifTruthyItems,
+  optionalItems,
+  whenItems,
+  whenObj,
+} from "../core/compact.js";
 import { existsSync } from "node:fs";
 import { formatError } from "../errors.js";
 import { resolve, dirname } from "node:path";
@@ -149,7 +165,7 @@ export interface TestCommandResult {
   skipped: number;
   flaky: number;
   durationMs: number;
-  results: import("../core/engine.js").TestResult[];
+  results: TestResult[];
 }
 
 /**
@@ -189,7 +205,7 @@ function emptyTestCommandResult(success: boolean, durationMs = 0): TestCommandRe
 }
 
 function summarizeTestResults(
-  results: import("../core/engine.js").TestResult[],
+  results: TestResult[],
   durationMs: number,
   successOverride?: boolean,
 ): TestCommandResult {
@@ -271,7 +287,7 @@ async function buildParallelPlatformConfigs(
   resolveFromConfig: (p: string) => string,
   prelaunchedWeb?: PrelaunchedWebBrowser,
 ): Promise<PlatformConfig[]> {
-  let allDevices: import("../device/discover.js").DiscoveredDevice[] = [];
+  let allDevices: DiscoveredDevice[] = [];
   const needsMobileDiscovery =
     Boolean(opts.devices && opts.devices.length > 0) ||
     platforms.some((p) => p === "android" || p === "ios" || p === "harmonyos");
@@ -554,9 +570,9 @@ async function buildSerialPlatformConfigs(
   runtimes: RuntimeHandle[],
   executionMode: string,
   appiumUrl: string | undefined,
-  appiumConfig: import("../schemas/config.js").AppiumExecutionConfig | undefined,
+  appiumConfig: AppiumExecutionConfig | undefined,
   cloudHelper: Awaited<ReturnType<typeof CreateCloudProviderHelper>> | undefined,
-  targetDevice: import("../device/discover.js").DiscoveredDevice | null,
+  targetDevice: DiscoveredDevice | null,
   resolveFromConfig: (p: string) => string,
   prelaunchedWeb?: PrelaunchedWebBrowser,
 ): Promise<PlatformConfig[]> {
@@ -832,7 +848,7 @@ async function setupReporters(
       try {
         return await loadCustomReporter(trimmed, configDir);
       } catch (err) {
-        console.log(err instanceof Error ? err.message : String(err));
+        console.log(Predicate.isError(err) ? err.message : String(err));
         throw err;
       }
     }),
@@ -864,7 +880,7 @@ async function resolveExecutionContext(
     config = loaded.config;
     loadedConfigPath = loaded.configPath;
   } catch (error) {
-    console.log(error instanceof Error ? error.message : String(error));
+    console.log(Predicate.isError(error) ? error.message : String(error));
     return { ok: false, success: false };
   }
   const configDir = dirname(loadedConfigPath ?? resolve(workDir, "spana.config.ts"));
@@ -899,9 +915,9 @@ async function resolveExecutionContext(
       ...config.execution,
       web: {
         ...config.execution?.web,
-        ...(opts.browser ? { browser: opts.browser } : {}),
-        ...(opts.headed ? { headless: false } : {}),
-        ...(process.env.SPANA_WARM_SCOPE ? { warmBrowserScope: process.env.SPANA_WARM_SCOPE } : {}),
+        ...ifTruthy(opts.browser, (v) => ({ browser: v })),
+        ...whenObj(opts.headed, { headless: false }),
+        ...ifTruthy(process.env.SPANA_WARM_SCOPE, (v) => ({ warmBrowserScope: v })),
       },
     };
   }
@@ -960,7 +976,7 @@ async function resolveExecutionContext(
 }
 
 async function finalizeWebPerfProfile(
-  results: Array<import("../report/types.js").FlowResult>,
+  results: Array<FlowResult>,
   config: ProvConfig,
   outputDir: string,
 ): Promise<{ budgetFailed: boolean }> {
@@ -969,9 +985,7 @@ async function finalizeWebPerfProfile(
   }
   const snapshots = results
     .map((r) => r.webPerf)
-    .filter((s): s is NonNullable<import("../report/types.js").FlowResult["webPerf"]> =>
-      Boolean(s),
-    );
+    .filter((s): s is NonNullable<FlowResult["webPerf"]> => Boolean(s));
   if (snapshots.length === 0) return { budgetFailed: false };
 
   const { analyzeWebPerfSnapshots, formatWebPerfConsoleSummary } =
@@ -993,8 +1007,7 @@ async function resolveTargetDevice(
   platforms: Platform[],
   cliPlatforms: Platform[],
 ): Promise<
-  | { ok: true; device: import("../device/discover.js").DiscoveredDevice; platforms: Platform[] }
-  | { ok: false; success: boolean }
+  { ok: true; device: DiscoveredDevice; platforms: Platform[] } | { ok: false; success: boolean }
 > {
   const { findDeviceById } = await import("../device/discover.js");
   const targetDevice = findDeviceById(deviceId);
@@ -1021,7 +1034,7 @@ async function resolveTargetDevice(
 
 interface LoadedFlowSource {
   sourcePath: string;
-  flow: import("../api/flow.js").FlowDefinition;
+  flow: FlowDefinition;
 }
 
 interface FlowDiscoveryInput {
@@ -1039,14 +1052,14 @@ interface FlowDiscoveryInput {
   lastFailed?: boolean;
   changed?: boolean;
   changedSince?: string;
-  filters?: import("../core/filters.js").TestFilter[];
+  filters?: TestFilter[];
   outputDir: string;
 }
 
 interface FlowDiscoverySuccess {
   ok: true;
   selectedLoadedFlows: LoadedFlowSource[];
-  selectedFlows: import("../api/flow.js").FlowDefinition[];
+  selectedFlows: FlowDefinition[];
   watchRoots: string[];
   filterSummaries: string[];
 }
@@ -1114,7 +1127,7 @@ async function discoverAndFilterFlows(
     try {
       changedFiles = getGitChangedFiles(input.cwd ?? process.cwd());
     } catch (error) {
-      console.log(error instanceof Error ? error.message : String(error));
+      console.log(Predicate.isError(error) ? error.message : String(error));
       return { ok: false, success: false, watchRoots };
     }
 
@@ -1277,17 +1290,17 @@ async function discoverAndFilterFlows(
 
 function createResultHandler(
   reporters: Reporter[],
-  redactResult: <T extends import("../core/engine.js").TestResult>(r: T) => T,
+  redactResult: <T extends TestResult>(r: T) => T,
   redactor: { redact: (s: string) => string },
   opts: { verbose?: boolean },
-): (r: import("../core/engine.js").TestResult) => void {
+): (r: TestResult) => void {
   return (r) => {
     const redacted = redactResult(r);
     for (const reporter of reporters) {
       notifySafely("a reporter", () => reportOne(reporter, redacted));
     }
   };
-  function reportOne(reporter: Reporter, redacted: import("../core/engine.js").TestResult): void {
+  function reportOne(reporter: Reporter, redacted: TestResult): void {
     {
       if (redacted.status === "passed") {
         reporter.onFlowPass?.(redacted);
@@ -1368,11 +1381,8 @@ interface RunTestCommandOnceResult {
  * names back to this process's flows and hands the finished unit back with the next claim, so
  * the parent releases its locks.
  */
-function createQueuedFlowClaimer(
-  queueUrl: string,
-  flows: import("../api/flow.js").FlowDefinition[],
-) {
-  type Flow = import("../api/flow.js").FlowDefinition;
+function createQueuedFlowClaimer(queueUrl: string, flows: FlowDefinition[]) {
+  type Flow = FlowDefinition;
   const flowByName = new Map<string, Flow[]>();
   for (const f of flows) {
     const list = flowByName.get(f.name) ?? [];
@@ -1409,9 +1419,9 @@ function createQueuedFlowClaimer(
 
 /** Scheduling claim of a queued unit of flow names, for the parent's shared queue. */
 function queueClaimOf(
-  flows: import("../api/flow.js").FlowDefinition[],
-  scheduling: import("../core/scheduling.js").SchedulingConfig | undefined,
-  slots?: import("../core/scheduling.js").UnitClaim["slots"],
+  flows: FlowDefinition[],
+  scheduling: SchedulingConfig | undefined,
+  slots?: UnitClaim["slots"],
 ) {
   const byName = new Map(flows.map((f) => [f.name, f]));
   return (names: string[]) =>
@@ -1464,7 +1474,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       configWorkers: config.defaults?.workers,
       platforms: [
         ...basePlatforms,
-        ...(config.projects ?? []).flatMap((p) => (p.platform ? [p.platform] : [])),
+        ...optionalItems(config.projects).flatMap((p) => (p.platform ? [p.platform] : [])),
       ],
       executionMode,
       headless: config.execution?.web?.headless,
@@ -1494,7 +1504,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     try {
       plan = resolveProjectExecutionPlan(config.projects, opts.projects);
     } catch (error) {
-      console.log(error instanceof Error ? error.message : String(error));
+      console.log(Predicate.isError(error) ? error.message : String(error));
       return {
         success: false,
         watchRoots: [],
@@ -1517,7 +1527,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       opts.appiumUrl,
       opts,
     );
-    const allProjectResults: import("../core/engine.js").TestResult[] = [];
+    const allProjectResults: TestResult[] = [];
     const allProjectPlatforms = new Set<Platform>();
     const projectsStart = Date.now();
     let allPassed = true;
@@ -1538,20 +1548,17 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       }
     }
     const teardownProjectNames = new Set(plan.teardowns.map((t) => t.name));
-    const isDependencyOrTeardownProject = (project: import("../core/projects.js").ProjectConfig) =>
+    const isDependencyOrTeardownProject = (project: ProjectConfig) =>
       teardownProjectNames.has(project.name) ||
       (dependencyProjectNames.has(project.name) &&
         !(requestedProjectSet.size > 0 && requestedProjectSet.has(project.name)));
     // Each project's flows are discovered once: the `--shard` plan below and the run share them.
     const projectDiscoveries = new Map<
       string,
-      Promise<
-        | { ok: false; success: boolean }
-        | { ok: true; matched: import("../api/flow.js").FlowDefinition[] }
-      >
+      Promise<{ ok: false; success: boolean } | { ok: true; matched: FlowDefinition[] }>
     >();
     const discoverProjectFlows = (
-      project: import("../core/projects.js").ProjectConfig,
+      project: ProjectConfig,
       projFlowDirs: string[],
       projPlatforms: Platform[],
     ) => {
@@ -1580,13 +1587,13 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       projectDiscoveries.set(project.name, pending);
       return pending;
     };
-    const projectFlowDirs = (project: import("../core/projects.js").ProjectConfig) => {
+    const projectFlowDirs = (project: ProjectConfig) => {
       const cliWorkDir = opts.cwd ? resolve(opts.cwd) : process.cwd();
       return !isDependencyOrTeardownProject(project) && rawCliFlowPaths.length > 0
         ? rawCliFlowPaths.map((p) => resolve(cliWorkDir, p))
         : [resolveFromConfig(project.flowDir ?? config.flowDir ?? "./flows")];
     };
-    const projectPlatforms = (project: import("../core/projects.js").ProjectConfig): Platform[] =>
+    const projectPlatforms = (project: ProjectConfig): Platform[] =>
       opts.platforms.length > 0
         ? opts.platforms
         : project.platform
@@ -1598,7 +1605,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     // `--shard i/N` partitions the flows of every selected project together, each flow on exactly
     // one shard (it used to be ignored here, so every shard ran every flow). Setup projects the
     // selected ones depend on, and teardown projects, run in full on every shard that has flows.
-    let shardFlowSet: Set<import("../api/flow.js").FlowDefinition> | undefined;
+    let shardFlowSet: Set<FlowDefinition> | undefined;
     if (opts.shard && opts.shard.total > 1) {
       const shardProjects = plan.waves
         .flat()
@@ -1608,7 +1615,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           discoverProjectFlows(project, projectFlowDirs(project), projectPlatforms(project)),
         ),
       );
-      const shardItems: import("../api/flow.js").FlowDefinition[] = [];
+      const shardItems: FlowDefinition[] = [];
       for (const discovered of shardDiscoveries) {
         if (discovered.ok) shardItems.push(...discovered.matched);
       }
@@ -1634,16 +1641,13 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         };
       }
     }
-    const applyProjectShard = (
-      project: import("../core/projects.js").ProjectConfig,
-      matched: import("../api/flow.js").FlowDefinition[],
-    ) =>
+    const applyProjectShard = (project: ProjectConfig, matched: FlowDefinition[]) =>
       shardFlowSet && !isDependencyOrTeardownProject(project)
         ? matched.filter((f) => shardFlowSet.has(f))
         : matched;
     try {
       const executeProject = async (
-        project: import("../core/projects.js").ProjectConfig,
+        project: ProjectConfig,
         allocatedWorkers?: number,
         /** The wave's shared locks when other projects run at the same time. */
         scheduleLocks?: ScheduleLocks,
@@ -1682,22 +1686,20 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           webServer: undefined,
           apps: {
             ...config.apps,
-            ...(project.baseUrl ? { web: { ...config.apps?.web, url: project.baseUrl } } : {}),
+            ...ifTruthy(project.baseUrl, (v) => ({ web: { ...config.apps?.web, url: v } })),
           },
           execution: {
             ...config.execution,
             web: {
               ...config.execution?.web,
               ...project.use,
-              ...(project.browser ? { browser: project.browser } : {}),
-              ...(project.storageState
-                ? { storageState: resolveFromConfig(project.storageState) }
-                : {}),
+              ...ifTruthy(project.browser, (v) => ({ browser: v })),
+              ...ifTruthy(project.storageState, (v) => ({ storageState: resolveFromConfig(v) })),
             },
           },
           defaults: {
             ...config.defaults,
-            ...(project.retries !== undefined ? { retries: project.retries } : {}),
+            ...ifDefined(project.retries, (v) => ({ retries: v })),
           },
         };
 
@@ -1774,9 +1776,10 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                   const args = [
                     cliEntry,
                     "test",
-                    ...(!isDependencyOrTeardown && rawCliFlowPaths.length > 0
-                      ? rawCliFlowPaths
-                      : []),
+                    ...whenItems(
+                      !isDependencyOrTeardown && rawCliFlowPaths.length > 0,
+                      rawCliFlowPaths,
+                    ),
                     "--project",
                     project.name,
                     "--platform",
@@ -1786,25 +1789,32 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                     "--reporter",
                     "json",
                     "--pass-with-no-tests",
-                    ...(scopedOpts.browser ? ["--browser", scopedOpts.browser] : []),
-                    ...(configPath ? ["--config", configPath] : []),
-                    ...(!isDependencyOrTeardown && scopedOpts.tags
-                      ? scopedOpts.tags.flatMap((t) => ["--tag", t])
-                      : []),
-                    ...(!isDependencyOrTeardown && scopedOpts.grep
-                      ? ["--grep", scopedOpts.grep]
-                      : []),
-                    ...(!isDependencyOrTeardown && scopedOpts.grepInvert
-                      ? ["--grep-invert", scopedOpts.grepInvert]
-                      : []),
-                    ...(scopedOpts.retries !== undefined
-                      ? ["--retries", String(scopedOpts.retries)]
-                      : []),
-                    ...(scopedOpts.jsCoverage ? ["--js-coverage"] : []),
-                    ...(scopedOpts.recordImpact ? ["--record-impact"] : []),
-                    ...(scopedOpts.trace ? ["--trace"] : []),
-                    ...(scopedOpts.headed ? ["--headed"] : []),
-                    ...(scopedOpts.bail !== undefined ? ["--bail", String(scopedOpts.bail)] : []),
+                    ...ifTruthyItems(scopedOpts.browser, (b) => ["--browser", b]),
+                    ...ifTruthyItems(configPath, (p) => ["--config", p]),
+                    ...ifTruthyItems(
+                      !isDependencyOrTeardown ? scopedOpts.tags : undefined,
+                      (tags) => tags.flatMap((t) => ["--tag", t]),
+                    ),
+                    ...ifTruthyItems(!isDependencyOrTeardown ? scopedOpts.grep : undefined, (g) => [
+                      "--grep",
+                      g,
+                    ]),
+                    ...ifTruthyItems(
+                      !isDependencyOrTeardown ? scopedOpts.grepInvert : undefined,
+                      (g) => ["--grep-invert", g],
+                    ),
+                    ...whenItems(scopedOpts.retries !== undefined, [
+                      "--retries",
+                      String(scopedOpts.retries),
+                    ]),
+                    ...whenItems(scopedOpts.jsCoverage, ["--js-coverage"]),
+                    ...whenItems(scopedOpts.recordImpact, ["--record-impact"]),
+                    ...whenItems(scopedOpts.trace, ["--trace"]),
+                    ...whenItems(scopedOpts.headed, ["--headed"]),
+                    ...whenItems(scopedOpts.bail !== undefined, [
+                      "--bail",
+                      String(scopedOpts.bail),
+                    ]),
                   ];
                   return {
                     command: process.execPath,
@@ -1817,7 +1827,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                       SPANA_WORKER_REPORT_PATH: reportPath,
                       SPANA_WORKER_INDEX_OFFSET: String(myOffset),
                       SPANA_WORKER_COUNT: String(projRequestedWorkers),
-                      ...(workerCount === 1 ? { SPANA_WORKER_INDEX: String(myOffset) } : {}),
+                      ...whenObj(workerCount === 1, { SPANA_WORKER_INDEX: String(myOffset) }),
                       SPANA_WARM_SCOPE: `${baseWarmScope}-p${shardIndex}`,
                     },
                     reportJsonPath: reportPath,
@@ -1866,7 +1876,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                   null,
                   resolveFromConfig,
                 );
-          const redactProjResult = <T extends import("../core/engine.js").TestResult>(r: T): T => {
+          const redactProjResult = <T extends TestResult>(r: T): T => {
             if (!r.error) return r;
             return {
               ...r,
@@ -1918,7 +1928,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       //   and reuses warm drivers with zero switch cost when adjacent projects share driver config.
       const globalWorkerBudget = Math.max(1, opts.workers ?? config.defaults?.workers ?? 1);
       // A project's own `workers`; a worker process already got its share from the parent.
-      const projectWorkers = (project: import("../core/projects.js").ProjectConfig) =>
+      const projectWorkers = (project: ProjectConfig) =>
         process.env.SPANA_WORKER_PROCESS ? undefined : project.workers;
       const redactWaveResult = <T extends TestResult>(r: T): T => {
         if (!r.error) return r;
@@ -1940,7 +1950,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
 
       /** Runs one wave; returns whether each project of it passed. */
       const executeWaveDynamicPool = async (
-        wave: import("../core/projects.js").ProjectConfig[],
+        wave: ProjectConfig[],
       ): Promise<Map<string, boolean>> => {
         const outcomes = new Map<string, boolean>(wave.map((p) => [p.name, true]));
         if (wave.length === 1) {
@@ -1955,16 +1965,16 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         const waveLocks = new ScheduleLocks();
 
         interface PreparedSharedWebProject {
-          project: import("../core/projects.js").ProjectConfig;
+          project: ProjectConfig;
           projConfig: ProvConfig;
-          matched: import("../api/flow.js").FlowDefinition[];
+          matched: FlowDefinition[];
           results: TestResult[];
         }
 
         const sharedWebProjects: PreparedSharedWebProject[] = [];
-        const fallbackProjects: import("../core/projects.js").ProjectConfig[] = [];
+        const fallbackProjects: ProjectConfig[] = [];
         const eligibleWebProjects: Array<{
-          project: import("../core/projects.js").ProjectConfig;
+          project: ProjectConfig;
           projConfig: ProvConfig;
           projFlowDirs: string[];
           projPlatforms: Platform[];
@@ -1996,22 +2006,20 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
             webServer: undefined,
             apps: {
               ...config.apps,
-              ...(project.baseUrl ? { web: { ...config.apps?.web, url: project.baseUrl } } : {}),
+              ...ifTruthy(project.baseUrl, (v) => ({ web: { ...config.apps?.web, url: v } })),
             },
             execution: {
               ...config.execution,
               web: {
                 ...config.execution?.web,
                 ...project.use,
-                ...(project.browser ? { browser: project.browser } : {}),
-                ...(project.storageState
-                  ? { storageState: resolveFromConfig(project.storageState) }
-                  : {}),
+                ...ifTruthy(project.browser, (v) => ({ browser: v })),
+                ...ifTruthy(project.storageState, (v) => ({ storageState: resolveFromConfig(v) })),
               },
             },
             defaults: {
               ...config.defaults,
-              ...(project.retries !== undefined ? { retries: project.retries } : {}),
+              ...ifDefined(project.retries, (v) => ({ retries: v })),
             },
           };
 
@@ -2071,7 +2079,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
         if (sharedWebProjects.length > 0) {
           interface WaveWorkItem {
             projIndex: number;
-            unit: import("../api/flow.js").FlowDefinition[];
+            unit: FlowDefinition[];
           }
           const queue: WaveWorkItem[] = [];
           for (let pIdx = 0; pIdx < sharedWebProjects.length; pIdx++) {
@@ -2182,10 +2190,8 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                             skipReason:
                               "Skipped because an earlier flow in this serial suite failed",
                             durationMs: 0,
-                            ...(flow.config.tags ? { tags: flow.config.tags } : {}),
-                            ...(flow.config.annotations
-                              ? { annotations: flow.config.annotations }
-                              : {}),
+                            ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+                            ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
                           };
                           sp.results.push(skipped);
                           emitWaveResult(skipped, workerName);
@@ -2198,7 +2204,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                             status: "skipped",
                             skipReason: "Skipped due to bail limit",
                             durationMs: 0,
-                            ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+                            ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
                           };
                           sp.results.push(skipped);
                           emitWaveResult(skipped, workerName);
@@ -2264,7 +2270,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                       }
                       currentRuntime = null;
                       currentDriverKey = null;
-                      if (error instanceof Error && error.name === "WorkerHookError") break;
+                      if (Predicate.isError(error) && error.name === "WorkerHookError") break;
                     }
                   } finally {
                     lease.release();
@@ -2295,7 +2301,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                       skipReason: "Skipped due to bail limit",
                       durationMs: 0,
                       attempts: 0,
-                      ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+                      ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
                     };
                     sp.results.push(skipped);
                     waveOnResult(skipped);
@@ -2514,7 +2520,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
   }
 
   // Resolve explicit device targeting
-  let targetDevice: import("../device/discover.js").DiscoveredDevice | null = null;
+  let targetDevice: DiscoveredDevice | null = null;
   if (opts.device) {
     const deviceResult = await resolveTargetDevice(opts.device, platforms, opts.platforms);
     if (!deviceResult.ok) {
@@ -2711,7 +2717,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
               const args = [
                 cliEntrypoint,
                 "test",
-                ...(rawCliPaths.length > 0 ? rawCliPaths : []),
+                ...whenItems(rawCliPaths.length > 0, rawCliPaths),
                 "--platform",
                 platforms.join(","),
                 "--workers",
@@ -2719,18 +2725,18 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                 "--reporter",
                 "json",
                 "--pass-with-no-tests",
-                ...(opts.browser ? ["--browser", opts.browser] : []),
-                ...(opts.configPath ? ["--config", opts.configPath] : []),
-                ...(opts.tags?.flatMap((t) => ["--tag", t]) ?? []),
-                ...(opts.grep ? ["--grep", opts.grep] : []),
-                ...(opts.grepInvert ? ["--grep-invert", opts.grepInvert] : []),
-                ...(opts.changedSince ? ["--changed-since", opts.changedSince] : []),
-                ...(opts.retries !== undefined ? ["--retries", String(opts.retries)] : []),
-                ...(opts.jsCoverage ? ["--js-coverage"] : []),
-                ...(opts.recordImpact ? ["--record-impact"] : []),
-                ...(opts.trace ? ["--trace"] : []),
-                ...(opts.headed ? ["--headed"] : []),
-                ...(opts.bail !== undefined ? ["--bail", String(opts.bail)] : []),
+                ...ifTruthyItems(opts.browser, (b) => ["--browser", b]),
+                ...ifTruthyItems(opts.configPath, (v) => ["--config", v]),
+                ...ifTruthyItems(opts.tags, (tags) => tags.flatMap((t) => ["--tag", t])),
+                ...ifTruthyItems(opts.grep, (g) => ["--grep", g]),
+                ...ifTruthyItems(opts.grepInvert, (g) => ["--grep-invert", g]),
+                ...ifTruthyItems(opts.changedSince, (v) => ["--changed-since", v]),
+                ...whenItems(opts.retries !== undefined, ["--retries", String(opts.retries)]),
+                ...whenItems(opts.jsCoverage, ["--js-coverage"]),
+                ...whenItems(opts.recordImpact, ["--record-impact"]),
+                ...whenItems(opts.trace, ["--trace"]),
+                ...whenItems(opts.headed, ["--headed"]),
+                ...whenItems(opts.bail !== undefined, ["--bail", String(opts.bail)]),
               ];
               return {
                 command: process.execPath,
@@ -2743,7 +2749,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
                   SPANA_WORKER_REPORT_PATH: reportPath,
                   SPANA_WORKER_INDEX_OFFSET: String(myOffset),
                   SPANA_WORKER_COUNT: String(requestedWorkers),
-                  ...(workerCount === 1 ? { SPANA_WORKER_INDEX: String(myOffset) } : {}),
+                  ...whenObj(workerCount === 1, { SPANA_WORKER_INDEX: String(myOffset) }),
                   SPANA_WARM_SCOPE: `${baseWarmScope}-p${shardIndex}`,
                 },
                 reportJsonPath: reportPath,
@@ -2819,14 +2825,12 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
           };
           const mergedResults = poolResult.results.map((r) => ({
             ...r,
-            ...(r.attachments
-              ? {
-                  attachments: r.attachments.map((a) => ({
-                    ...a,
-                    path: rewriteAttachmentPath(a.path),
-                  })),
-                }
-              : {}),
+            ...ifTruthy(r.attachments, (v) => ({
+              attachments: v.map((a) => ({
+                ...a,
+                path: rewriteAttachmentPath(a.path),
+              })),
+            })),
           }));
 
           const redactedResults = mergedResults.map((r) =>
@@ -3099,7 +3103,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
 
     // Redact sensitive data from a result before it reaches reporters
     type ResultLike = (typeof platformConfigs)[number]["engineConfig"] extends unknown
-      ? import("../core/engine.js").TestResult
+      ? TestResult
       : never;
     const redactResult = <T extends ResultLike>(r: T): T => {
       if (!r.error) return r.skipReason ? { ...r, skipReason: redactor.redact(r.skipReason) } : r;

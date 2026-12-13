@@ -1,3 +1,4 @@
+import { ifTruthy } from "../../core/compact.js";
 /**
  * Generic W3C WebDriver / Appium HTTP client.
  *
@@ -37,13 +38,11 @@ export class AppiumClient {
   private createHeaders(): Record<string, string> {
     return {
       "Content-Type": "application/json",
-      ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+      ...ifTruthy(this.authHeader, (v) => ({ Authorization: v })),
     };
   }
 
-  // ---------------------------------------------------------------------------
   // HTTP helpers
-  // ---------------------------------------------------------------------------
 
   async request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
     const url = `${this.baseUrl}${path}`;
@@ -88,9 +87,7 @@ export class AppiumClient {
     return `/session/${this.sessionId}${suffix}`;
   }
 
-  // ---------------------------------------------------------------------------
   // Session management
-  // ---------------------------------------------------------------------------
 
   async createSession(capabilities: Record<string, unknown>): Promise<string> {
     const body = {
@@ -151,9 +148,7 @@ export class AppiumClient {
     return this.sessionCaps;
   }
 
-  // ---------------------------------------------------------------------------
   // WebView / hybrid context switching
-  // ---------------------------------------------------------------------------
 
   async getContexts(): Promise<string[]> {
     return this.request<string[]>("GET", this.sessionPath("/contexts"));
@@ -167,9 +162,7 @@ export class AppiumClient {
     await this.request("POST", this.sessionPath("/context"), { name: contextId });
   }
 
-  // ---------------------------------------------------------------------------
   // Scripting (execute in current context — works in WebView contexts)
-  // ---------------------------------------------------------------------------
 
   async executeScript(script: string, args: unknown[] = []): Promise<unknown> {
     return this.request("POST", this.sessionPath("/execute/sync"), { script, args });

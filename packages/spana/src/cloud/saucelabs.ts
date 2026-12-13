@@ -1,3 +1,4 @@
+import { optionalItems } from "../core/compact.js";
 import type { AppConfig, AppiumExecutionConfig, SauceLabsHelperConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import {
@@ -86,7 +87,7 @@ async function startSauceConnect(
     region,
     "--tunnel-name",
     tunnelName,
-    ...(helperConfig.connect?.args ?? []),
+    ...optionalItems(helperConfig.connect?.args),
   ];
 
   return await startManagedProcess({

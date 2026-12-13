@@ -1,3 +1,4 @@
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { ChromiumBinaryChoice } from "./chromium-binary.js";
 import { createPromiseApp, type PromiseApp, type PromiseAppOptions } from "../api/app.js";
@@ -200,9 +201,7 @@ export async function createCdpApp<T extends string = string, R extends string =
     defaults: {
       timeout: options.timeout ?? 5_000,
       platform: "web",
-      ...(options.actionStableFrames !== undefined
-        ? { actionStableFrames: options.actionStableFrames }
-        : {}),
+      ...ifDefined(options.actionStableFrames, (v) => ({ actionStableFrames: v })),
     },
     screenWidth: options.viewport?.width ?? 1280,
     screenHeight: options.viewport?.height ?? 720,
@@ -236,7 +235,7 @@ export async function createCdpApp<T extends string = string, R extends string =
     app,
     expect,
     driver: typedDriver,
-    ...(ownedBrowser ? { browser: ownedBrowser } : {}),
+    ...ifTruthy(ownedBrowser, (val) => ({ browser: val })),
     beginFlow: async (flowName = "embedded-flow") => {
       if (driver.beginFlow) {
         await runEffectPromise(driver.beginFlow(flowName));

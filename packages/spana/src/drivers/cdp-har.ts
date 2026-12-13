@@ -1,3 +1,4 @@
+import { ifTruthy, whenObj } from "../core/compact.js";
 /**
  * HAR 1.2 recording for the Direct CDP engine, built from `Network.*` events, so
  * `artifacts.har` and `app.getHAR()` work without Playwright. Same entry shape as the Playwright
@@ -159,7 +160,7 @@ export class CdpHarRecorder {
       cache: {},
       timings: { blocked: 0, dns: -1, connect: -1, ssl: -1, send: 0, wait: -1, receive: -1 },
       time: 0,
-      ...(entry.resourceType ? { _resourceType: entry.resourceType } : {}),
+      ...ifTruthy(entry.resourceType, (v) => ({ _resourceType: v })),
     });
   }
 
@@ -195,15 +196,13 @@ export class CdpHarRecorder {
         queryString: queryString(url),
         headersSize: -1,
         bodySize: postData ? Buffer.byteLength(postData) : 0,
-        ...(postData
-          ? {
+        ...ifTruthy(postData, (val) => ({
               postData: {
                 mimeType:
                   header(entry.requestHeaders, "content-type") || "application/octet-stream",
-                text: postData,
+                text: val,
               },
-            }
-          : {}),
+            })),
       },
     };
   }
@@ -250,8 +249,8 @@ export class CdpHarRecorder {
       },
       cache: {},
       timings: { blocked: 0, dns, connect, ssl, send, wait, receive },
-      ...(res["remoteIPAddress"] ? { serverIPAddress: String(res["remoteIPAddress"]) } : {}),
-      ...(entry.resourceType ? { _resourceType: entry.resourceType } : {}),
+      ...whenObj(res["remoteIPAddress"], { serverIPAddress: String(res["remoteIPAddress"]) }),
+      ...ifTruthy(entry.resourceType, (v) => ({ _resourceType: v })),
     });
   }
 }

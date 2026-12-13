@@ -1,3 +1,4 @@
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
 import { asOptString, isRecord } from "../core/type-guards.js";
@@ -53,18 +54,17 @@ export interface FailureBundle {
 function levenshtein(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) dp[i]![0] = i;
-  for (let j = 0; j <= n; j++) dp[0]![j] = j;
+  let prev: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  let curr: number[] = Array.from({ length: n + 1 }, () => 0);
   for (let i = 1; i <= m; i++) {
+    curr[0] = i;
     for (let j = 1; j <= n; j++) {
-      dp[i]![j] =
-        a[i - 1] === b[j - 1]
-          ? dp[i - 1]![j - 1]!
-          : 1 + Math.min(dp[i - 1]![j]!, dp[i]![j - 1]!, dp[i - 1]![j - 1]!);
+      const diag = prev[j - 1] ?? 0;
+      curr[j] = a[i - 1] === b[j - 1] ? diag : 1 + Math.min(prev[j] ?? 0, curr[j - 1] ?? 0, diag);
     }
+    [prev, curr] = [curr, prev];
   }
-  return dp[m]![n]!;
+  return prev[n] ?? 0;
 }
 
 /**
@@ -75,15 +75,18 @@ function extractIdentifiers(hierarchyJson: string): { testIDs: string[]; texts: 
   const texts: string[] = [];
 
   try {
-    const root = JSON.parse(hierarchyJson);
-    const queue = [root];
+    const root: unknown = JSON.parse(hierarchyJson);
+    const queue: unknown[] = [root];
     while (queue.length > 0) {
       const node = queue.pop();
-      if (!node || typeof node !== "object") continue;
-      if (node.testID && typeof node.testID === "string") testIDs.push(node.testID);
-      if (node.text && typeof node.text === "string") texts.push(node.text);
-      if (Array.isArray(node.children)) {
-        for (const child of node.children) queue.push(child);
+      if (!isRecord(node)) continue;
+      const testID = asOptString(node["testID"]);
+      if (testID) testIDs.push(testID);
+      const text = asOptString(node["text"]);
+      if (text) texts.push(text);
+      const children = node["children"];
+      if (Array.isArray(children)) {
+        for (const child of children) queue.push(child);
       }
     }
   } catch {
@@ -187,31 +190,31 @@ export function createFailureBundle(
 ): FailureBundle {
   // Find the failed step (last step with status "failed")
   const failedStepIndex = steps.findLastIndex((s) => s.status === "failed");
-  const failedStep =
-    failedStepIndex >= 0
-      ? {
-          index: failedStepIndex,
-          command: steps[failedStepIndex]!.command,
-          selector: steps[failedStepIndex]!.selector ?? null,
-          durationMs: steps[failedStepIndex]!.durationMs,
-          error: steps[failedStepIndex]!.error,
-        }
-      : null;
+  const failedStepEntry = failedStepIndex >= 0 ? steps[failedStepIndex] : undefined;
+  const failedStep = failedStepEntry
+    ? {
+        index: failedStepIndex,
+        command: failedStepEntry.command,
+        selector: failedStepEntry.selector ?? null,
+        durationMs: failedStepEntry.durationMs,
+        error: failedStepEntry.error,
+      }
+    : null;
 
   // Find the last passed step before the failure
   const lastPassedIndex =
     failedStepIndex > 0
       ? steps.findLastIndex((s, i) => i < failedStepIndex && s.status === "passed")
       : -1;
-  const lastPassedStep =
-    lastPassedIndex >= 0
-      ? {
-          index: lastPassedIndex,
-          command: steps[lastPassedIndex]!.command,
-          selector: steps[lastPassedIndex]!.selector ?? null,
-          durationMs: steps[lastPassedIndex]!.durationMs,
-        }
-      : null;
+  const lastPassedEntry = lastPassedIndex >= 0 ? steps[lastPassedIndex] : undefined;
+  const lastPassedStep = lastPassedEntry
+    ? {
+        index: lastPassedIndex,
+        command: lastPassedEntry.command,
+        selector: lastPassedEntry.selector ?? null,
+        durationMs: lastPassedEntry.durationMs,
+      }
+    : null;
 
   // Build selector context with nearby alternatives
   let selectorContext: FailureBundle["selectorContext"];
@@ -318,18 +321,18 @@ export function createFailureBundle(
       selector: s.selector ?? null,
       durationMs: s.durationMs,
       status: s.status,
-      ...(s.error !== undefined ? { error: s.error } : {}),
+      ...ifDefined(s.error, (v) => ({ error: v })),
     })),
     error: {
       message: error.message,
       category: error.category,
       suggestion: error.suggestion,
       errorCode: error.errorCode,
-      ...(error.location ? { location: error.location } : {}),
-      ...(error.codeFrame ? { codeFrame: error.codeFrame } : {}),
+      ...ifTruthy(error.location, (v) => ({ location: v })),
+      ...ifTruthy(error.codeFrame, (v) => ({ codeFrame: v })),
     },
     selectorContext,
-    ...(runtimeDiagnostics ? { runtimeDiagnostics } : {}),
+    ...ifTruthy(runtimeDiagnostics, (v) => ({ runtimeDiagnostics: v })),
     artifacts: buildArtifactMap(attachments),
     reproCommand,
     durationMs: steps.reduce((sum, s) => sum + s.durationMs, 0),

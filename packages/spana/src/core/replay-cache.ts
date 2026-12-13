@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
@@ -221,7 +222,7 @@ export class ReplaySession {
         this.replayedKeys.push({ key, outcomeIndex: idx });
         return outcome;
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
+        const errMsg = Predicate.isError(err) ? err.message : String(err);
         if (this.mode === "strict") {
           throw new Error(
             `Strict replay cache mismatch for "${goal}" (${key}): ${errMsg}. Re-run locally without --strict-cache to self-heal and update .spana/cache/.`,

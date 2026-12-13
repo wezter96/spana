@@ -1,17 +1,58 @@
 import { describe, expect, test } from "bun:test";
-import { initSpanaBridge } from "./client.js";
+import { initSpanaBridge, type BridgeDomWindowLike } from "./client.js";
 import { initCapacitorSpanaBridge, resolveCapacitorBridgeHost } from "./capacitor.js";
 import { initElectronSpanaBridge } from "./electron.js";
 
+interface FakeDomElement {
+  readonly tagName: string;
+  readonly textContent?: string;
+  readonly innerText?: string;
+  readonly value?: string;
+  readonly childNodes?: ReadonlyArray<{ readonly nodeType: number; readonly textContent: string }>;
+  readonly attributes?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  readonly shadowRoot?: { querySelectorAll(selector: string): ReadonlyArray<FakeDomElement> };
+  readonly contentDocument?: { querySelectorAll(selector: string): ReadonlyArray<FakeDomElement> };
+  getAttribute?(name: string): string | null;
+  hasAttribute?(name: string): boolean;
+  getBoundingClientRect?(): {
+    readonly x: number;
+    readonly y: number;
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
+}
+
+type BridgeEventListener = Parameters<NonNullable<BridgeDomWindowLike["addEventListener"]>>[1];
+
+interface FakeErrorEvent {
+  readonly message: string;
+  readonly error: { readonly name: string };
+}
+
+interface FakeWindow extends BridgeDomWindowLike {
+  Capacitor?: { getPlatform(): string };
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  console: Required<NonNullable<BridgeDomWindowLike["console"]>>;
+  emit(type: string, event: FakeErrorEvent): void;
+}
+
+function expectNotNull<T>(value: T | null, label = "value"): T {
+  expect(value).not.toBeNull();
+  if (value === null) throw new Error(`Expected ${label} not to be null`);
+  return value;
+}
+
 function createFakeEnv() {
   const store = new Map<string, string>();
-  const listeners = new Map<string, Array<(e: any) => void>>();
+  const listeners = new Map<string, Array<BridgeEventListener>>();
   let resolveFetch: (() => void) | null = null;
   let animating = false;
   let busyPolls = 0;
   const busyPollWaiters: Array<{ count: number; resolve: () => void }> = [];
 
-  const fakeWin: any = {
+  const fakeWin: FakeWindow = {
     innerWidth: 1280,
     innerHeight: 800,
     devicePixelRatio: 2,
@@ -21,9 +62,12 @@ function createFakeEnv() {
     location: { href: "http://localhost:3000", reload() {} },
     console: { log() {}, warn() {}, error() {}, info() {}, debug() {} },
     localStorage: {
-      setItem: (k: string, v: string) => store.set(k, v),
-      getItem: (k: string) => store.get(k) ?? null,
-      clear: () => store.clear(),
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      clear: () => {
+        store.clear();
+      },
     },
     sessionStorage: { setItem() {}, clear() {} },
     getComputedStyle: () => ({
@@ -32,7 +76,8 @@ function createFakeEnv() {
       opacity: "1",
       cursor: "auto",
     }),
-    fetch: async (url: string) => {
+    fetch: async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : "href" in input ? input.href : input.url;
       if (url.includes("/slow")) {
         await new Promise<void>((resolve) => {
           resolveFetch = resolve;
@@ -40,27 +85,27 @@ function createFakeEnv() {
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     },
-    addEventListener: (type: string, fn: (e: any) => void) => {
+    addEventListener: (type: string, fn: BridgeEventListener) => {
       const list = listeners.get(type) ?? [];
       list.push(fn);
       listeners.set(type, list);
     },
-    removeEventListener: (type: string, fn: (e: any) => void) => {
+    removeEventListener: (type: string, fn: BridgeEventListener) => {
       const list = listeners.get(type) ?? [];
       listeners.set(
         type,
         list.filter((f) => f !== fn),
       );
     },
-    emit(type: string, event: any) {
+    emit(type: string, event: FakeErrorEvent) {
       for (const fn of listeners.get(type) ?? []) fn(event);
     },
   };
 
-  const fakeDoc: any = {
+  const fakeDoc = {
     cookie: "",
     documentElement: { clientWidth: 1280, clientHeight: 800 },
-    querySelectorAll: () => [],
+    querySelectorAll: (_sel: string): ReadonlyArray<FakeDomElement> => [],
     getAnimations: () => {
       if (!animating) return [];
       busyPolls += 1;
@@ -162,61 +207,66 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
     env.fakeWin.Capacitor = { getPlatform: () => "android" };
     const prefStore = new Map<string, string>();
 
-    const handle = initCapacitorSpanaBridge({
-      reconnectDelayMs: 0,
-      WebSocketImpl: undefined,
-      env: { window: env.fakeWin, document: env.fakeDoc },
-      preferences: {
-        set: async ({ key, value }) => {
-          prefStore.set(key, value);
+    const handle = expectNotNull(
+      initCapacitorSpanaBridge({
+        reconnectDelayMs: 0,
+        WebSocketImpl: undefined,
+        env: { window: env.fakeWin, document: env.fakeDoc },
+        preferences: {
+          set: async ({ key, value }) => {
+            prefStore.set(key, value);
+          },
+          clear: async () => {
+            prefStore.clear();
+          },
         },
-        clear: async () => {
-          prefStore.clear();
-        },
-      },
-    });
+      }),
+      "capacitor bridge handle",
+    );
 
-    expect(handle).not.toBeNull();
-    expect(handle!.url).toBe("ws://10.0.2.2:9333");
-    await handle!.setStorage({ capacitorPreferences: { token: "cap-jwt" } });
+    expect(handle.url).toBe("ws://10.0.2.2:9333");
+    await handle.setStorage({ capacitorPreferences: { token: "cap-jwt" } });
     expect(prefStore.get("token")).toBe("cap-jwt");
-    await handle!.clearStorage({ capacitorPreferences: true });
+    await handle.clearStorage({ capacitorPreferences: true });
     expect(prefStore.size).toBe(0);
-    handle!.destroy();
+    handle.destroy();
   });
 
   test("Electron preload wrapper exposes read-only bridge metadata via contextBridge", () => {
     const env = createFakeEnv();
-    const exposed: Record<string, unknown> = {};
+    let exposedMeta: unknown;
 
     const disabled = initElectronSpanaBridge({ enabled: false });
     expect(disabled).toBeNull();
 
-    const handle = initElectronSpanaBridge({
-      enabled: true,
-      port: 9445,
-      reconnectDelayMs: 0,
-      WebSocketImpl: undefined,
-      env: { window: env.fakeWin, document: env.fakeDoc },
-      contextBridge: {
-        exposeInMainWorld: (key, api) => {
-          exposed[key] = api;
+    const handle = expectNotNull(
+      initElectronSpanaBridge({
+        enabled: true,
+        port: 9445,
+        reconnectDelayMs: 0,
+        WebSocketImpl: undefined,
+        env: { window: env.fakeWin, document: env.fakeDoc },
+        contextBridge: {
+          exposeInMainWorld: (key, api) => {
+            if (key === "__spanaBridgeMeta") exposedMeta = api;
+          },
         },
-      },
-    });
-
-    expect(handle).not.toBeNull();
-    expect(handle!.url).toBe("ws://127.0.0.1:9445");
-    const meta = exposed["__spanaBridgeMeta"];
-    expect(typeof meta === "object" && meta !== null && "url" in meta ? meta.url : undefined).toBe(
-      "ws://127.0.0.1:9445",
+      }),
+      "electron bridge handle",
     );
-    handle!.destroy();
+
+    expect(handle.url).toBe("ws://127.0.0.1:9445");
+    expect(
+      typeof exposedMeta === "object" && exposedMeta !== null && "url" in exposedMeta
+        ? exposedMeta.url
+        : undefined,
+    ).toBe("ws://127.0.0.1:9445");
+    handle.destroy();
   });
 
   test("pierces open Shadow DOM and same-origin iframes with accumulated viewport offsets", () => {
     const env = createFakeEnv();
-    const shadowButton = {
+    const shadowButton: FakeDomElement = {
       tagName: "BUTTON",
       textContent: "Ion Sign In",
       innerText: "Ion Sign In",
@@ -226,7 +276,7 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
       hasAttribute: () => false,
       getBoundingClientRect: () => ({ x: 16, y: 120, left: 16, top: 120, width: 200, height: 44 }),
     };
-    const shadowHost = {
+    const shadowHost: FakeDomElement = {
       tagName: "ION-BUTTON",
       shadowRoot: {
         querySelectorAll: (sel: string) =>
@@ -234,7 +284,7 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
       },
     };
 
-    const iframeInput = {
+    const iframeInput: FakeDomElement = {
       tagName: "INPUT",
       value: "4242",
       childNodes: [],
@@ -243,7 +293,7 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
       hasAttribute: () => false,
       getBoundingClientRect: () => ({ x: 10, y: 15, left: 10, top: 15, width: 180, height: 36 }),
     };
-    const iframeHost = {
+    const iframeHost: FakeDomElement = {
       tagName: "IFRAME",
       getBoundingClientRect: () => ({ x: 20, y: 300, left: 20, top: 300, width: 350, height: 100 }),
       contentDocument: {
@@ -262,14 +312,14 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
 
     const shadowMatches = bridge.query({ testID: "ion-sign-in" });
     expect(shadowMatches).toHaveLength(1);
-    expect(shadowMatches[0].inShadowDom).toBe(true);
-    expect(shadowMatches[0].rect).toEqual({ x: 16, y: 120, width: 200, height: 44 });
+    expect(shadowMatches[0]?.inShadowDom).toBe(true);
+    expect(shadowMatches[0]?.rect).toEqual({ x: 16, y: 120, width: 200, height: 44 });
 
     const iframeMatches = bridge.query({ testID: "card-number" });
     expect(iframeMatches).toHaveLength(1);
-    expect(iframeMatches[0].inIframe).toBe(true);
+    expect(iframeMatches[0]?.inIframe).toBe(true);
     // Accumulated iframe offset: (20+10=30, 300+15=315)
-    expect(iframeMatches[0].rect).toEqual({ x: 30, y: 315, width: 180, height: 36 });
+    expect(iframeMatches[0]?.rect).toEqual({ x: 30, y: 315, width: 180, height: 36 });
 
     bridge.destroy();
   });

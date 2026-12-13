@@ -189,14 +189,9 @@ async function buildDefaultProbes(): Promise<DoctorProbes> {
     },
     probeHttp: defaultProbeHttp,
     hostOs: (() => {
-      switch (process.platform) {
-        case "win32":
-          return "win32" as const;
-        case "linux":
-          return "linux" as const;
-        default:
-          return "darwin" as const;
-      }
+      if (process.platform === "win32") return "win32" as const;
+      if (process.platform === "linux") return "linux" as const;
+      return "darwin" as const;
     })(),
     cwd: process.cwd(),
   };

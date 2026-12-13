@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifDefined } from "../core/compact.js";
 import { Parser, AstBuilder, GherkinClassicTokenMatcher } from "@cucumber/gherkin";
 import { IdGenerator } from "@cucumber/messages";
 import type { FlowDefinition, FlowConfig } from "../api/flow.js";
@@ -107,7 +109,7 @@ function buildFlowDefinition(
     tags: filteredTags.length > 0 ? filteredTags : undefined,
     platforms: platforms.length > 0 ? platforms : undefined,
     autoLaunch: false, // Gherkin flows use Background/Given steps to navigate
-    ...(timeout !== undefined ? { timeout } : {}),
+    ...ifDefined(timeout, (v) => ({ timeout: v })),
   };
 
   const allSteps = [...backgroundSteps, ...scenarioSteps];
@@ -150,7 +152,7 @@ function buildFlowDefinition(
             text: hook.tagExpression ?? "hook",
             status: "failed",
             durationMs: Date.now() - hookStart,
-            error: error instanceof Error ? error.message : String(error),
+            error: Predicate.isError(error) ? error.message : String(error),
           });
           // Still run After hooks, then rethrow
           await runAfterHooks(afterHooks, stepCtx, tags, scenarioStepResults);
@@ -207,7 +209,7 @@ function buildFlowDefinition(
             text: step.text,
             status: "failed",
             durationMs: Date.now() - stepStart,
-            error: error instanceof Error ? error.message : String(error),
+            error: Predicate.isError(error) ? error.message : String(error),
           });
           failed = true;
           failError = error;
@@ -246,7 +248,7 @@ async function runAfterHooks(
         text: hook.tagExpression ?? "hook",
         status: "failed",
         durationMs: Date.now() - hookStart,
-        error: error instanceof Error ? error.message : String(error),
+        error: Predicate.isError(error) ? error.message : String(error),
       });
     }
   }

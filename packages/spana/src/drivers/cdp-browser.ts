@@ -1,3 +1,11 @@
+import {
+  ifDefined,
+  ifTruthy,
+  optionalItems,
+  whenItems,
+  whenItemsLazy,
+  whenObj,
+} from "../core/compact.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
@@ -7,7 +15,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Option, Stream } from "effect";
+import { Effect, Option, Stream, Predicate } from "effect";
 import { DriverError, formatError } from "../errors.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import { fromListener } from "../channels/event-stream.js";
@@ -284,16 +292,14 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
   const hasBlinkSettings = extraArgs.some((a) => a.startsWith("--blink-settings="));
   const isHeadless = options.headless !== false;
   return [
-    ...(isHeadless ? ["--headless=new"] : []),
-    ...(needNoSandbox ? ["--no-sandbox"] : []),
-    ...(needDisableSetuidSandbox ? ["--disable-setuid-sandbox"] : []),
-    ...(!hasBlinkSettings
-      ? [
-          "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
-        ]
-      : []),
-    ...(isHeadless && !extraArgs.includes("--hide-scrollbars") ? ["--hide-scrollbars"] : []),
-    ...(isHeadless && !extraArgs.includes("--mute-audio") ? ["--mute-audio"] : []),
+    ...whenItems(isHeadless, ["--headless=new"]),
+    ...whenItems(needNoSandbox, ["--no-sandbox"]),
+    ...whenItems(needDisableSetuidSandbox, ["--disable-setuid-sandbox"]),
+    ...whenItems(!hasBlinkSettings, [
+      "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+    ]),
+    ...whenItems(isHeadless && !extraArgs.includes("--hide-scrollbars"), ["--hide-scrollbars"]),
+    ...whenItems(isHeadless && !extraArgs.includes("--mute-audio"), ["--mute-audio"]),
     `--remote-debugging-port=${options.remoteDebuggingPort ?? 0}`,
     "--remote-debugging-address=127.0.0.1",
     `--user-data-dir=${options.userDataDir}`,
@@ -327,9 +333,9 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
       "AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,HttpsUpgrades," +
       "HttpsFirstBalancedModeAutoEnable,LensOverlay,PaintHolding,ThirdPartyStoragePartitioning," +
       "AvoidCorsURLLoaderRestartOnRedirect,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch",
-    ...(options.headlessShell ? headlessShellParityArgs(extraArgs) : []),
+    ...whenItemsLazy(options.headlessShell, () => headlessShellParityArgs(extraArgs)),
     ...extraArgs,
-    ...(options.startupWindow === false ? ["--no-startup-window"] : ["about:blank"]),
+    options.startupWindow === false ? "--no-startup-window" : "about:blank",
   ];
 }
 
@@ -418,7 +424,7 @@ async function launchDirectCdpBrowserUnlocked(
   // While this run uses the warm browser, keep its idle TTL from expiring under it.
   const keepWarmAlive = () => {
     const timer = setInterval(() => touchWarmDaemon("chromium", daemonKey), 60_000);
-    timer.unref?.();
+    timer.unref();
     return async () => {
       clearInterval(timer);
       touchWarmDaemon("chromium", daemonKey);
@@ -479,7 +485,7 @@ async function launchDirectCdpBrowserUnlocked(
   const child: ChildProcess = spawn(execPath, chromeArgs, {
     detached: Boolean(options.warmBrowser),
     stdio: ["ignore", "ignore", "pipe"],
-    ...(safeTmpDir !== rawTmp ? { env: { ...process.env, TMPDIR: safeTmpDir } } : {}),
+    ...whenObj(safeTmpDir !== rawTmp, { env: { ...process.env, TMPDIR: safeTmpDir } }),
   });
 
   let stderrBuf = "";
@@ -659,7 +665,7 @@ export function cdpErrorReason(errorCode?: string): string {
 }
 
 export function mapPermissionToCdpGrantName(permission: string): string {
-  return mapPermissionToCdpGrantNames(permission)[0]!;
+  return mapPermissionToCdpGrantNames(permission)[0] ?? permission;
 }
 
 /**
@@ -900,7 +906,7 @@ interface CdpRouteRule {
 function urlGlobToRegexSource(glob: string): string {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
-    const c = glob[i]!;
+    const c = glob[i] ?? "";
     if (c === "*") {
       if (glob[i + 1] === "*") {
         while (glob[i + 1] === "*") i++;
@@ -944,7 +950,7 @@ function stringMatcherToCdpUrlPattern(matcher: string): string {
 }
 
 function matchUrl(matcher: BrowserRouteMatcher, url: string): boolean {
-  if (matcher instanceof RegExp) return matcher.test(url);
+  if (Predicate.isRegExp(matcher)) return matcher.test(url);
   if (matcher.includes("*")) return getCachedUrlGlobRegex(matcher).test(url);
   return url.includes(matcher);
 }
@@ -1118,12 +1124,12 @@ function parseCdpKeyDescriptor(
 
   const keyCodeMatch = /^Key([A-Z])$/.exec(baseKey);
   if (keyCodeMatch) {
-    const letter = keyCodeMatch[1]!;
+    const letter = keyCodeMatch[1] ?? "";
     baseKey = (modifiers & 8) !== 0 ? letter : letter.toLowerCase();
   }
   const digitCodeMatch = /^Digit([0-9])$/.exec(baseKey);
   if (digitCodeMatch) {
-    baseKey = digitCodeMatch[1]!;
+    baseKey = digitCodeMatch[1] ?? baseKey;
   }
 
   // A held Shift types the shifted character (US layout), as Playwright's keyboard does:
@@ -1147,7 +1153,7 @@ function parseCdpKeyDescriptor(
       code: special.code,
       windowsVirtualKeyCode: special.keyCode,
       modifiers,
-      ...(emitText ? { text: emitText } : {}),
+      ...ifTruthy(emitText, (val) => ({ text: val })),
     };
   }
 
@@ -1170,8 +1176,8 @@ function parseCdpKeyDescriptor(
       code: isLetter ? `Key${upper}` : isDigit ? `Digit${baseKey}` : (punct?.code ?? ""),
       windowsVirtualKeyCode: isLetter || isDigit ? charCode : (punct?.keyCode ?? 0),
       modifiers,
-      ...(modifiers === 0 || modifiers === 8 ? { text: baseKey } : {}),
-      ...(commands.length > 0 ? { commands } : {}),
+      ...whenObj(modifiers === 0 || modifiers === 8, { text: baseKey }),
+      ...whenObj(commands.length > 0, { commands }),
     };
   }
 
@@ -1230,7 +1236,7 @@ export function makeLightweightCdpDriver(
 
     const cdpChannel = new CdpDomChannel({
       endpointUrl: httpEndpoint,
-      ...(connectWsUrl ? { webSocketUrl: connectWsUrl } : {}),
+      ...ifTruthy(connectWsUrl, (val) => ({ webSocketUrl: val })),
       timeoutMs: options.evaluateTimeout ?? 10_000,
       fetchFn: options.fetchFn,
       createWebSocket: options.createWebSocket,
@@ -1287,14 +1293,14 @@ export function makeLightweightCdpDriver(
         return;
       }
       // Kept only once Chrome accepts it: a rejected name must not break later grants.
-      const granted = new Set([...(existing ?? []), ...names]);
+      const granted = new Set([...optionalItems(existing), ...names]);
       permissionsMutated = true;
       await cdpChannel.sendCommand(
         "Browser.grantPermissions",
         {
           permissions: [...granted],
-          ...(origin ? { origin } : {}),
-          ...(ctxId ? { browserContextId: ctxId } : {}),
+          ...ifTruthy(origin, (v) => ({ origin: v })),
+          ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
         },
         null,
       );
@@ -1365,13 +1371,20 @@ export function makeLightweightCdpDriver(
     const routeRules: CdpRouteRule[] = [];
     // route.fetch() continues a paused request with response interception and waits here for
     // its response stage (keyed by requestId).
-    const responseWaiters = new Map<string, (params: any) => void>();
+    interface FetchPausedResponseParams {
+      readonly requestId?: string;
+      readonly responseStatusCode?: number;
+      readonly responseStatusText?: string;
+      readonly responseHeaders?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+      readonly responseErrorReason?: string;
+    }
+    const responseWaiters = new Map<string, (params: FetchPausedResponseParams) => void>();
     // Flow-scoped init scripts, fake-clock init script, and exposed bindings (cleared in beginFlow — 1.19)
     const flowInitScripts: string[] = [];
     const flowInitScriptIds = new Map<string | null, string[]>();
     let clockInitScript: string | null = null;
     const clockInitScriptIds = new Map<string | null, string[]>();
-    const flowExposedFunctions = new Map<string, (...args: any[]) => any>();
+    const flowExposedFunctions = new Map<string, (...args: unknown[]) => unknown>();
     const flowExposedBindingNames = new Map<string | null, Set<string>>();
     const flowExposedScriptIds = new Map<string | null, string[]>();
     const requestListeners = new Set<(req: BrowserRequestInfo) => void>();
@@ -1476,19 +1489,19 @@ export function makeLightweightCdpDriver(
     const pendingDownloadGuids = new Map<string, CompletedCdpDownload>();
 
     cdpChannel.onEvent("Browser.downloadWillBegin", (params) => {
-      if (params?.guid && downloadDir) {
-        const guid = String(params.guid);
+      if (params.guid && downloadDir) {
+        const guid = params.guid;
         pendingDownloadGuids.set(guid, {
           filePath: join(downloadDir, guid),
-          suggestedFilename: String(params?.suggestedFilename ?? guid),
-          url: String(params?.url ?? ""),
+          suggestedFilename: params.suggestedFilename ?? guid,
+          url: params.url ?? "",
         });
       }
     });
 
     cdpChannel.onEvent("Browser.downloadProgress", (params) => {
-      if (params?.state === "completed" && params?.guid) {
-        const guid = String(params.guid);
+      if (params.state === "completed" && params.guid) {
+        const guid = params.guid;
         const entry: CompletedCdpDownload | undefined =
           pendingDownloadGuids.get(guid) ??
           (downloadDir
@@ -1551,7 +1564,7 @@ export function makeLightweightCdpDriver(
         },
         sessionId,
       );
-      return res?.authenticatorId ?? "cdp-virtual-auth-1";
+      return res.authenticatorId ?? "cdp-virtual-auth-1";
     };
 
     const useInjectedRuntime = options.useInjectedRuntime ?? !options.createWebSocket;
@@ -1597,7 +1610,7 @@ export function makeLightweightCdpDriver(
           "Emulation.setUserAgentOverride",
           {
             userAgent: effectiveUa,
-            ...(acceptLanguage ? { acceptLanguage } : {}),
+            ...ifTruthy(acceptLanguage, (v) => ({ acceptLanguage: v })),
           },
           sessionId,
         )
@@ -1634,7 +1647,7 @@ export function makeLightweightCdpDriver(
         : [{ urlPattern: "http://*" }, { urlPattern: "https://*" }];
       return {
         patterns,
-        ...(activeHttpCredentials ? { handleAuthRequests: true } : {}),
+        ...whenObj(activeHttpCredentials, { handleAuthRequests: true }),
       };
     };
 
@@ -1709,28 +1722,24 @@ export function makeLightweightCdpDriver(
         cdpChannel
           .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId)
           .catch(() => {}),
-        ...(useInjectedRuntime
-          ? [
-              cdpChannel
-                .sendCommand(
-                  "Page.addScriptToEvaluateOnNewDocument",
-                  { source: SPANA_INJECTED_RUNTIME_SCRIPT },
-                  sessionId,
-                )
-                .catch(() => {}),
-            ]
-          : []),
-        ...(readyInitScript
-          ? [
-              cdpChannel
-                .sendCommand(
-                  "Page.addScriptToEvaluateOnNewDocument",
-                  { source: readyInitScript },
-                  sessionId,
-                )
-                .catch(() => {}),
-            ]
-          : []),
+        ...whenItemsLazy(useInjectedRuntime, () => [
+          cdpChannel
+            .sendCommand(
+              "Page.addScriptToEvaluateOnNewDocument",
+              { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+              sessionId,
+            )
+            .catch(() => {}),
+        ]),
+        ...whenItemsLazy(readyInitScript, () => [
+          cdpChannel
+            .sendCommand(
+              "Page.addScriptToEvaluateOnNewDocument",
+              { source: readyInitScript },
+              sessionId,
+            )
+            .catch(() => {}),
+        ]),
         cdpChannel
           .sendCommand(
             "Target.setAutoAttach",
@@ -1750,28 +1759,27 @@ export function makeLightweightCdpDriver(
             sessionId,
           )
           .catch(() => {}),
-        ...(targetHasTouch
-          ? [
-              cdpChannel
-                .sendCommand(
-                  "Emulation.setTouchEmulationEnabled",
-                  { enabled: true, maxTouchPoints: 5 },
-                  sessionId,
-                )
-                .catch(() => {}),
-            ]
-          : []),
-        ...(!options.emulation?.userAgent && !options.emulation?.locale && defaultCleanUserAgent
-          ? [
-              cdpChannel
-                .sendCommand(
-                  "Emulation.setUserAgentOverride",
-                  { userAgent: defaultCleanUserAgent },
-                  sessionId,
-                )
-                .catch(() => {}),
-            ]
-          : []),
+        ...whenItemsLazy(targetHasTouch, () => [
+          cdpChannel
+            .sendCommand(
+              "Emulation.setTouchEmulationEnabled",
+              { enabled: true, maxTouchPoints: 5 },
+              sessionId,
+            )
+            .catch(() => {}),
+        ]),
+        ...whenItemsLazy(
+          !options.emulation?.userAgent && !options.emulation?.locale && defaultCleanUserAgent,
+          () => [
+            cdpChannel
+              .sendCommand(
+                "Emulation.setUserAgentOverride",
+                { userAgent: defaultCleanUserAgent },
+                sessionId,
+              )
+              .catch(() => {}),
+          ],
+        ),
       ]);
 
       // Pipeline independent CDP session setup commands over the ordered WebSocket so Chrome
@@ -2200,7 +2208,7 @@ export function makeLightweightCdpDriver(
               await cdpChannel
                 .sendCommand("Emulation.setTouchEmulationEnabled", {
                   enabled: initialHasTouch,
-                  ...(initialHasTouch ? { maxTouchPoints: 5 } : {}),
+                  ...whenObj(initialHasTouch, { maxTouchPoints: 5 }),
                 })
                 .catch(() => {});
               if (!initialHasTouch && !initialMobile) {
@@ -2354,20 +2362,18 @@ export function makeLightweightCdpDriver(
         cdpChannel
           .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, childSid)
           .catch(() => {}),
-        ...(popupUa
-          ? [
-              cdpChannel
-                .sendCommand(
-                  "Emulation.setUserAgentOverride",
-                  {
-                    userAgent: popupUa,
-                    ...(popupAcceptLang ? { acceptLanguage: popupAcceptLang } : {}),
-                  },
-                  childSid,
-                )
-                .catch(() => {}),
-            ]
-          : []),
+        ...whenItemsLazy(popupUa, () => [
+          cdpChannel
+            .sendCommand(
+              "Emulation.setUserAgentOverride",
+              {
+                userAgent: popupUa,
+                ...ifTruthy(popupAcceptLang, (v) => ({ acceptLanguage: v })),
+              },
+              childSid,
+            )
+            .catch(() => {}),
+        ]),
       ];
       if (currentNetworkConditions) {
         setupCalls.push(applyNetworkConditionsToSession(childSid, currentNetworkConditions));
@@ -2452,7 +2458,7 @@ export function makeLightweightCdpDriver(
 
     // Fallback popup discovery if Target.setAutoAttach did not pause/attach the popup first
     cdpChannel.onEvent("Target.targetCreated", (params) => {
-      const targetInfo = params?.targetInfo;
+      const targetInfo = params.targetInfo;
       if (
         targetInfo?.type !== "page" ||
         !targetInfo.targetId ||
@@ -2462,7 +2468,7 @@ export function makeLightweightCdpDriver(
       ) {
         return;
       }
-      const targetId = String(targetInfo.targetId);
+      const targetId = targetInfo.targetId;
       if (
         handlingPopupTargets.has(targetId) ||
         activeSlot.tabs.some((t) => t.targetId === targetId)
@@ -2485,7 +2491,7 @@ export function makeLightweightCdpDriver(
             { targetId, flatten: true },
             null,
           );
-          const childSid = attachRes?.sessionId;
+          const childSid = attachRes.sessionId;
           if (!childSid) return;
           await setupPopupSession(targetId, childSid, false);
         } catch {
@@ -2503,9 +2509,9 @@ export function makeLightweightCdpDriver(
     // IMPORTANT: Never call Target.detachFromTarget on foreign contexts' pages — detaching
     // triggers Chromium's WebAuthnHandler::Disable() and wipes the foreign context's passkey (2.14, 1.26).
     cdpChannel.onEvent("Target.attachedToTarget", (params, parentSessionId) => {
-      const targetInfo = params?.targetInfo;
-      const childSid = params?.sessionId;
-      const waiting = Boolean(params?.waitingForDebugger);
+      const targetInfo = params.targetInfo;
+      const childSid = params.sessionId;
+      const waiting = Boolean(params.waitingForDebugger);
       if (targetInfo?.type === "page" && typeof childSid === "string") {
         const targetId = typeof targetInfo.targetId === "string" ? targetInfo.targetId : "";
         const isOurPopup = Boolean(
@@ -2587,7 +2593,7 @@ export function makeLightweightCdpDriver(
                   childSid,
                 )
                 .then((res) => {
-                  const sk = res?.storageKey;
+                  const sk = res.storageKey;
                   if (sk) observedStorageKeys.add(sk);
                 })
                 .catch(() => {}),
@@ -2623,9 +2629,9 @@ export function makeLightweightCdpDriver(
     });
 
     cdpChannel.onEvent("Target.targetInfoChanged", (params) => {
-      const targetInfo = params?.targetInfo;
+      const targetInfo = params.targetInfo;
       if (!targetInfo?.targetId || typeof targetInfo.url !== "string") return;
-      cdpChannel.updateChildSessionByTargetId(String(targetInfo.targetId), {
+      cdpChannel.updateChildSessionByTargetId(targetInfo.targetId, {
         url: targetInfo.url,
       });
       try {
@@ -2639,7 +2645,7 @@ export function makeLightweightCdpDriver(
     });
 
     cdpChannel.onEvent("Target.detachedFromTarget", (params) => {
-      if (typeof params?.sessionId === "string") {
+      if (typeof params.sessionId === "string") {
         workerSessions.delete(params.sessionId);
         cdpChannel.removeChildSession(params.sessionId);
         fetchEnabledSessions.delete(params.sessionId);
@@ -2647,7 +2653,8 @@ export function makeLightweightCdpDriver(
           const wasActive = activeSlot.sessionId === params.sessionId;
           activeSlot.tabs = activeSlot.tabs.filter((t) => t.sessionId !== params.sessionId);
           if (wasActive && activeSlot.tabs.length > 0) {
-            const fallback = activeSlot.tabs[0]!;
+            const fallback = activeSlot.tabs[0];
+            if (!fallback) return;
             activateSlotTab(activeSlot, fallback);
           } else if (wasActive) {
             slotNeedsHealthCheck = true;
@@ -2658,7 +2665,7 @@ export function makeLightweightCdpDriver(
     cdpChannel.onEvent("Target.targetDestroyed", (params) => {
       if (
         activeSlot &&
-        typeof params?.targetId === "string" &&
+        typeof params.targetId === "string" &&
         params.targetId === activeSlot.targetId
       ) {
         slotNeedsHealthCheck = true;
@@ -2667,7 +2674,7 @@ export function makeLightweightCdpDriver(
     cdpChannel.onEvent("Target.targetCrashed", (params) => {
       if (
         activeSlot &&
-        typeof params?.targetId === "string" &&
+        typeof params.targetId === "string" &&
         params.targetId === activeSlot.targetId
       ) {
         slotNeedsHealthCheck = true;
@@ -2689,9 +2696,9 @@ export function makeLightweightCdpDriver(
     };
     cdpChannel.onEvent("Page.javascriptDialogOpening", (params, sid) => {
       const targetSid = sid ?? null;
-      const dialogType = toDialogType(params?.type);
-      const message = String(params?.message ?? "");
-      const defaultValue = String(params?.defaultPrompt ?? "");
+      const dialogType = toDialogType(params.type);
+      const message = params.message ?? "";
+      const defaultValue = params.defaultPrompt ?? "";
       const activeHandler = dialogHandler;
       if (!activeHandler) {
         const accept = dialogType === "beforeunload";
@@ -2713,7 +2720,7 @@ export function makeLightweightCdpDriver(
             "Page.handleJavaScriptDialog",
             {
               accept: true,
-              ...(promptText !== undefined ? { promptText } : {}),
+              ...ifDefined(promptText, (v) => ({ promptText: v })),
             },
             targetSid,
           );
@@ -2785,7 +2792,7 @@ export function makeLightweightCdpDriver(
               }`,
               returnByValue: true,
             });
-            if (callRes?.result?.value) {
+            if (callRes.result?.value) {
               return callRes.result.value;
             }
           } finally {
@@ -2797,7 +2804,7 @@ export function makeLightweightCdpDriver(
         const box = await cdpChannel.sendCommand<{
           model?: { content?: number[]; border?: number[] };
         }>("DOM.getBoxModel", boxParams);
-        const quad = box?.model?.content ?? box?.model?.border;
+        const quad = box.model?.content ?? box.model?.border;
         if (Array.isArray(quad) && quad.length >= 2) {
           return { x: quad[0] ?? 0, y: quad[1] ?? 0, scaleX: 1, scaleY: 1 };
         }
@@ -2811,11 +2818,11 @@ export function makeLightweightCdpDriver(
     cdpChannel.onEvent("Runtime.consoleAPICalled", (params, sid) => {
       const isWorker = typeof sid === "string" && workerSessions.has(sid);
       if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
-      const args = Array.isArray(params?.args)
-        ? params.args.map((a: any) => a.value ?? a.description ?? "").join(" ")
+      const args = Array.isArray(params.args)
+        ? params.args.map((a) => String(a.value ?? a.description ?? "")).join(" ")
         : "";
       consoleLogs.push({
-        type: String(params?.type ?? "log"),
+        type: params.type ?? "log",
         text: isWorker ? `[worker] ${args}` : args,
       });
     });
@@ -2823,11 +2830,9 @@ export function makeLightweightCdpDriver(
     cdpChannel.onEvent("Runtime.exceptionThrown", (params, sid) => {
       const isWorker = typeof sid === "string" && workerSessions.has(sid);
       if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
-      const detail = params?.exceptionDetails;
-      const name = String(detail?.exception?.className ?? "Error");
-      const message = String(
-        detail?.exception?.description ?? detail?.text ?? "Uncaught exception",
-      );
+      const detail = params.exceptionDetails;
+      const name = detail?.exception?.className ?? "Error";
+      const message = detail?.exception?.description ?? detail?.text ?? "Uncaught exception";
       jsErrors.push({
         name,
         message: isWorker ? `[worker] ${message}` : message,
@@ -2837,7 +2842,9 @@ export function makeLightweightCdpDriver(
           name,
           message,
           source: isWorker ? "worker" : "main",
-          ...(isWorker ? { workerUrl: workerSessions.get(sid) } : {}),
+          ...ifDefined(isWorker ? workerSessions.get(sid) : undefined, (workerUrl) => ({
+            workerUrl,
+          })),
           timestamp: Date.now(),
         });
       }
@@ -2852,10 +2859,10 @@ export function makeLightweightCdpDriver(
       }
     };
     cdpChannel.onEvent("Page.frameNavigated", (params, sid) => {
-      if (!params?.frame?.parentId) {
+      if (!params.frame?.parentId) {
         if (warmList && activeSlot && sid === activeSlot.sessionId) {
           try {
-            const u = new URL(String(params?.frame?.url ?? ""));
+            const u = new URL(params.frame?.url ?? "");
             if (u.protocol === "http:" || u.protocol === "https:") currentTopOrigin = u.origin;
           } catch {
             // about:blank and friends
@@ -2863,14 +2870,14 @@ export function makeLightweightCdpDriver(
         }
         if (
           (!activeSlot || !sid || sid === activeSlot.sessionId) &&
-          typeof params?.frame?.id === "string"
+          typeof params.frame?.id === "string"
         ) {
           mainFrameId = params.frame.id;
         }
-        recordNavUrl(params?.frame?.url, sid);
+        recordNavUrl(params.frame?.url, sid);
       } else {
         hasSubframeNavigation = true;
-        if (typeof params?.frame?.url === "string") {
+        if (typeof params.frame?.url === "string") {
           try {
             const parsed = new URL(params.frame.url);
             if (parsed.protocol === "http:" || parsed.protocol === "https:") {
@@ -2883,7 +2890,7 @@ export function makeLightweightCdpDriver(
       }
     });
     cdpChannel.onEvent("Page.navigatedWithinDocument", (params, sid) => {
-      recordNavUrl(params?.url, sid);
+      recordNavUrl(params.url, sid);
     });
     // Capture main-document HTTP navigation status (200, 404, 500, etc.) for app.lastNavigationStatus()
     if (warmList) {
@@ -2895,44 +2902,54 @@ export function makeLightweightCdpDriver(
         );
       cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
         if (!onActiveSlot(sid) || !currentTopOrigin) return;
-        const req = params?.request;
-        const type = params?.type;
-        if (!req?.url || typeof params?.requestId !== "string") return;
+        const req = params.request;
+        const type = params.type;
+        if (
+          !req?.url ||
+          typeof params.requestId !== "string" ||
+          (type !== "Script" && type !== "Stylesheet" && type !== "Font" && type !== "Image")
+        ) {
+          return;
+        }
         const ok = isCacheableRequest({
-          method: String(req.method ?? "GET"),
-          url: String(req.url),
+          method: req.method ?? "GET",
+          url: req.url,
           resourceType: typeof type === "string" ? type : undefined,
           headers: lowerHeaders(isRecord(req.headers) ? req.headers : undefined),
         });
         if (!ok) return;
         if (warmCandidates.size > 2_000) warmCandidates.clear();
-        warmCandidates.set(params.requestId, { url: String(req.url), type });
+        warmCandidates.set(params.requestId, { url: req.url, type });
       });
       // Decided at loadingFinished: Chromium reports Set-Cookie only in ...ExtraInfo, which can
       // come after responseReceived.
       cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
-        const cand = warmCandidates.get(params?.requestId);
+        const reqId = params.requestId;
+        if (!reqId) return;
+        const cand = warmCandidates.get(reqId);
         if (!cand) return;
         if (!onActiveSlot(sid)) {
-          warmCandidates.delete(params.requestId);
+          warmCandidates.delete(reqId);
           return;
         }
-        const res = params?.response ?? {};
+        const res = params.response ?? {};
         const headers = lowerHeaders(isRecord(res.headers) ? res.headers : undefined);
         cand.lifetime = cacheableLifetimeMs({ status: Number(res.status), headers, url: cand.url });
         cand.varies = Boolean(headers["vary"]);
         cand.origin = currentTopOrigin;
       });
       cdpChannel.onEvent("Network.responseReceivedExtraInfo", (params) => {
-        const cand = warmCandidates.get(params?.requestId);
+        const cand = params.requestId ? warmCandidates.get(params.requestId) : undefined;
         if (!cand) return;
-        const headers = lowerHeaders(isRecord(params?.headers) ? params.headers : undefined);
+        const headers = lowerHeaders(isRecord(params.headers) ? params.headers : undefined);
         if (headers["set-cookie"] !== undefined) cand.setsCookie = true;
       });
       cdpChannel.onEvent("Network.loadingFinished", (params) => {
-        const cand = warmCandidates.get(params?.requestId);
+        const reqId = params.requestId;
+        if (!reqId) return;
+        const cand = warmCandidates.get(reqId);
         if (!cand) return;
-        warmCandidates.delete(params.requestId);
+        warmCandidates.delete(reqId);
         if (cand.setsCookie) neverWarm.add(cand.url);
         if (neverWarm.has(cand.url) || !cand.origin || !((cand.lifetime ?? 0) >= 60_000)) {
           warmList.remove(cand.url);
@@ -2941,12 +2958,12 @@ export function makeLightweightCdpDriver(
         warmList.add(cand.origin, cand.url, cand.type, Boolean(cand.varies));
       });
       cdpChannel.onEvent("Network.loadingFailed", (params) => {
-        warmCandidates.delete(params?.requestId);
+        if (params.requestId) warmCandidates.delete(params.requestId);
       });
       // The warm-up tab's own document never reaches the server.
       cdpChannel.onEvent("Fetch.requestPaused", (params, sid) => {
         const html = sid ? warmSessions.get(sid) : undefined;
-        if (html === undefined || typeof params?.requestId !== "string") return;
+        if (html === undefined || typeof params.requestId !== "string") return;
         void cdpChannel
           .sendCommand(
             "Fetch.fulfillRequest",
@@ -2967,9 +2984,9 @@ export function makeLightweightCdpDriver(
 
     cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
       if (activeSlot && sid && sid !== activeSlot.sessionId) return;
-      if (params?.type !== "Document") return;
-      if (mainFrameId && params?.frameId && params.frameId !== mainFrameId) return;
-      const status = params?.response?.status;
+      if (params.type !== "Document") return;
+      if (mainFrameId && params.frameId && params.frameId !== mainFrameId) return;
+      const status = params.response?.status;
       if (typeof status === "number" && Number.isFinite(status)) {
         lastNavigationStatus = status;
       }
@@ -2977,7 +2994,7 @@ export function makeLightweightCdpDriver(
 
     // Dispatch exposed Node bindings called from browser code (3.6)
     cdpChannel.onEvent("Runtime.bindingCalled", (params, sid) => {
-      const payloadRaw = params?.payload;
+      const payloadRaw = params.payload;
       if (typeof payloadRaw !== "string") return;
       let parsed: { id?: string; name?: string; args?: unknown[] };
       try {
@@ -2990,14 +3007,14 @@ export function makeLightweightCdpDriver(
       if (!fn) return;
       void (async () => {
         try {
-          const val = await fn(...(parsed.args ?? []));
+          const val = await fn(...optionalItems(parsed.args));
           const serialized = val === undefined ? "undefined" : JSON.stringify(val);
           await cdpChannel.evaluateOnSession(
             sid ?? activeSlot?.sessionId ?? null,
             `(() => { const p = window.__spanaBindPending?.[${JSON.stringify(parsed.id)}]; if (p) { delete window.__spanaBindPending[${JSON.stringify(parsed.id)}]; p.resolve(${serialized}); } })()`,
           );
         } catch (err) {
-          const errMsg = err instanceof Error ? err.message : String(err);
+          const errMsg = Predicate.isError(err) ? err.message : String(err);
           await cdpChannel
             .evaluateOnSession(
               sid ?? activeSlot?.sessionId ?? null,
@@ -3019,10 +3036,10 @@ export function makeLightweightCdpDriver(
       ) {
         return;
       }
-      const req = params?.request;
+      const req = params.request;
       if (!req?.url) return;
       try {
-        const parsed = new URL(String(req.url));
+        const parsed = new URL(req.url);
         if (parsed.protocol === "http:" || parsed.protocol === "https:") {
           observedOrigins.add(parsed.origin);
         }
@@ -3037,10 +3054,10 @@ export function makeLightweightCdpDriver(
       }
       const postDataStr = typeof req.postData === "string" ? req.postData : null;
       const info: BrowserRequestInfo = {
-        url: String(req.url),
-        method: String(req.method ?? "GET"),
+        url: req.url,
+        method: req.method ?? "GET",
         headers,
-        resourceType: typeof params?.type === "string" ? params.type.toLowerCase() : undefined,
+        resourceType: typeof params.type === "string" ? params.type.toLowerCase() : undefined,
         postData: () => postDataStr,
         postDataJSON: () => {
           if (!postDataStr) return null;
@@ -3072,10 +3089,14 @@ export function makeLightweightCdpDriver(
           ? (activeSlot.tabs[0]?.tabId ?? "page_1")
           : undefined;
       };
-      const key = (sid: string | undefined, p: any) => `${sid ?? ""}:${p?.requestId}`;
-      const on = (event: string, fn: (k: string, p: any, sid: string | undefined) => void) =>
+      const key = (sid: string | undefined, reqId: string) => `${sid ?? ""}:${reqId}`;
+      const on = (
+        event: string,
+        fn: (k: string, p: Record<string, unknown>, sid: string | undefined) => void,
+      ) =>
         cdpChannel.onEvent(event, (p, sid) => {
-          if (p?.requestId) fn(key(sid, p), p, sid);
+          const reqId = p["requestId"];
+          if (typeof reqId === "string" && reqId.length > 0) fn(key(sid, reqId), p, sid);
         });
       on("Network.requestWillBeSent", (k, p, sid) => {
         const page = harPage(sid);
@@ -3092,7 +3113,7 @@ export function makeLightweightCdpDriver(
       if (!activeHttpCredentials) return;
       const sessionKey = sid ?? null;
       if (!fetchEnabledSessions.has(sessionKey)) return;
-      const reqId = params?.requestId;
+      const reqId = params.requestId;
       if (!reqId) return;
       if (authAttemptedRequestIds.has(reqId)) {
         authAttemptedRequestIds.delete(reqId);
@@ -3134,12 +3155,12 @@ export function makeLightweightCdpDriver(
       // otherwise leave pauses alone for user `app.cdp().send("Fetch.enable", ...)` handlers! (2.17)
       const sessionKey = sid ?? null;
       if (!fetchEnabledSessions.has(sessionKey)) return;
-      const reqId = params?.requestId;
-      const reqObj = params?.request ?? {};
-      const url = String(reqObj.url ?? "");
+      const reqId = params.requestId;
+      const reqObj = params.request ?? {};
+      const url = reqObj.url ?? "";
       if (!reqId) return;
       // A response-stage pause belongs to a route.fetch() that waits for it.
-      if (params?.responseStatusCode !== undefined || params?.responseErrorReason !== undefined) {
+      if (params.responseStatusCode !== undefined || params.responseErrorReason !== undefined) {
         const waiter = responseWaiters.get(reqId);
         if (waiter) {
           responseWaiters.delete(reqId);
@@ -3155,7 +3176,8 @@ export function makeLightweightCdpDriver(
       // Match routes newest-first (LIFO, matching Playwright semantics) so `route.fallback()` can chain cleanly.
       const matchingRules: CdpRouteRule[] = [];
       for (let ri = routeRules.length - 1; ri >= 0; ri--) {
-        const candidate = routeRules[ri]!;
+        const candidate = routeRules[ri];
+        if (!candidate) continue;
         if (matchUrl(candidate.matcher, url)) {
           matchingRules.push(candidate);
         }
@@ -3199,7 +3221,7 @@ export function makeLightweightCdpDriver(
       };
 
       let curUrl = url;
-      let curMethod = String(reqObj.method ?? "GET");
+      let curMethod = reqObj.method ?? "GET";
       const rawHeaders = isRecord(reqObj.headers) ? reqObj.headers : {};
       let curHeaders: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawHeaders)) {
@@ -3228,9 +3250,9 @@ export function makeLightweightCdpDriver(
             value: `${reqMethod}, GET, POST, PUT, PATCH, DELETE, OPTIONS`,
           },
           { name: "Access-Control-Allow-Headers", value: reqHdrs },
-          ...(allowOrigin !== "*"
-            ? [{ name: "Access-Control-Allow-Credentials", value: "true" }]
-            : []),
+          ...whenItems(allowOrigin !== "*", [
+            { name: "Access-Control-Allow-Credentials", value: "true" },
+          ]),
         ];
         void cdpChannel
           .sendCommand(
@@ -3276,20 +3298,18 @@ export function makeLightweightCdpDriver(
           "Fetch.continueRequest",
           {
             requestId: reqId,
-            ...(finalUrl ? { url: finalUrl } : {}),
-            ...(finalMethod ? { method: finalMethod } : {}),
-            ...(finalHeaders
-              ? {
-                  headers: Object.entries(finalHeaders).map(([name, value]) => ({
-                    name,
-                    value,
-                  })),
-                }
-              : {}),
-            ...(finalPostData !== undefined
-              ? { postData: Buffer.from(finalPostData, "utf8").toString("base64") }
-              : {}),
-            ...(interceptResponse ? { interceptResponse: true } : {}),
+            ...ifTruthy(finalUrl, (val) => ({ url: val })),
+            ...ifTruthy(finalMethod, (val) => ({ method: val })),
+            ...ifTruthy(finalHeaders, (val) => ({
+              headers: Object.entries(val).map(([name, value]) => ({
+                name,
+                value,
+              })),
+            })),
+            ...ifDefined(finalPostData, (val) => ({
+              postData: Buffer.from(val, "utf8").toString("base64"),
+            })),
+            ...whenObj(interceptResponse, { interceptResponse: true }),
           },
           sessionKey,
         );
@@ -3300,7 +3320,8 @@ export function makeLightweightCdpDriver(
           await continueRequest().catch(() => {});
           return;
         }
-        const rule = matchingRules[idx]!;
+        const rule = matchingRules[idx];
+        if (!rule) return;
         if (rule.kind === "block") {
           await cdpChannel
             .sendCommand(
@@ -3321,7 +3342,7 @@ export function makeLightweightCdpDriver(
             method: curMethod,
             headers: { ...curHeaders },
             resourceType:
-              typeof params?.resourceType === "string"
+              typeof params.resourceType === "string"
                 ? params.resourceType.toLowerCase()
                 : undefined,
             postData: () => curPostData,
@@ -3377,7 +3398,7 @@ export function makeLightweightCdpDriver(
               if (atResponseStage)
                 throw new Error("route.fetch() was already called for this request");
               let timer: ReturnType<typeof setTimeout> | undefined;
-              const response = new Promise<any>((resolve, reject) => {
+              const response = new Promise<FetchPausedResponseParams>((resolve, reject) => {
                 responseWaiters.set(reqId, resolve);
                 timer = setTimeout(() => {
                   responseWaiters.delete(reqId);
@@ -3413,7 +3434,7 @@ export function makeLightweightCdpDriver(
               const text = bytes.toString("utf8");
               return {
                 url: overrides?.url ?? curUrl,
-                status: paused.responseStatusCode,
+                status: paused.responseStatusCode ?? 0,
                 statusText: paused.responseStatusText ?? "",
                 headers: outHeaders,
                 method: overrides?.method ?? curMethod,
@@ -3447,7 +3468,7 @@ export function makeLightweightCdpDriver(
         try: () =>
           cdpChannel.sendCommand<{ userAgent?: string }>("Browser.getVersion", {}, null, 2_000),
         catch: (error) =>
-          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
       }).pipe(
         Effect.tapError((error) =>
           Effect.logDebug(`cdp Browser.getVersion fallback: ${String(error)}`),
@@ -3479,22 +3500,20 @@ export function makeLightweightCdpDriver(
             // drivers so Network.enable, clean UA, routes, and init scripts install before byte 0.
             // Skip on ephemeral child contexts (`_markClosedOnKill`) so closing a child context's
             // WebSocket never detaches from the parent context's page (preserves WebAuthn — 2.14).
-            ...(!options._markClosedOnKill
-              ? [
-                  cdpChannel
-                    .sendCommand(
-                      "Target.setAutoAttach",
-                      {
-                        autoAttach: true,
-                        waitForDebuggerOnStart: true,
-                        flatten: true,
-                        filter: [{ type: "page", exclude: false }],
-                      },
-                      null,
-                    )
-                    .catch(() => {}),
-                ]
-              : []),
+            ...whenItemsLazy(!options._markClosedOnKill, () => [
+              cdpChannel
+                .sendCommand(
+                  "Target.setAutoAttach",
+                  {
+                    autoAttach: true,
+                    waitForDebuggerOnStart: true,
+                    flatten: true,
+                    filter: [{ type: "page", exclude: false }],
+                  },
+                  null,
+                )
+                .catch(() => {}),
+            ]),
           ]),
         catch: () => new DriverError({ message: "Failed to enable Target.setDiscoverTargets" }),
       }).pipe(
@@ -3519,7 +3538,7 @@ export function makeLightweightCdpDriver(
             null,
           ),
         catch: (error) =>
-          new DriverError({ message: error instanceof Error ? error.message : String(error) }),
+          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
       }).pipe(
         Effect.tapError((error) =>
           Effect.logDebug(`cdp Emulation.setUserAgentOverride fallback: ${String(error)}`),
@@ -3577,7 +3596,7 @@ export function makeLightweightCdpDriver(
       try {
         const opened = new Promise<number>((resolve, reject) => {
           off = cdpChannel.onEvent("Page.fileChooserOpened", (params) => {
-            const backendNodeId = Number(params?.backendNodeId ?? 0);
+            const backendNodeId = params.backendNodeId ?? 0;
             if (backendNodeId > 0) resolve(backendNodeId);
           });
           timer = setTimeout(
@@ -3628,7 +3647,7 @@ export function makeLightweightCdpDriver(
           behavior: "allowAndName",
           downloadPath: downloadDir,
           eventsEnabled: true,
-          ...(ctxId ? { browserContextId: ctxId } : {}),
+          ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
         },
         null,
       );
@@ -3685,11 +3704,11 @@ export function makeLightweightCdpDriver(
       const seenLoaderIds = new Set<string>();
       const unsubNavCommit = cdpChannel.onEvent("Page.frameNavigated", (params, sid) => {
         if (targetSid && sid && sid !== targetSid) return;
-        if (params?.frame?.parentId) return;
+        if (params.frame?.parentId) return;
         const loaderId =
-          typeof params?.frame?.loaderId === "string" ? params.frame.loaderId : undefined;
+          typeof params.frame?.loaderId === "string" ? params.frame.loaderId : undefined;
         if (loaderId) seenLoaderIds.add(loaderId);
-        const frameUrl = typeof params?.frame?.url === "string" ? params.frame.url : "";
+        const frameUrl = typeof params.frame?.url === "string" ? params.frame.url : "";
         if (expectedLoaderId) {
           if (loaderId === expectedLoaderId || (frameUrl && frameUrl !== "about:blank")) {
             targetFrameCommitted = true;
@@ -4017,21 +4036,26 @@ export function makeLightweightCdpDriver(
                   // on 99% of flows where observedOrigins already captured all top-level origins).
                   if (hadSubframeNavigation || activeChildSessions.length > 0) {
                     const frameIdsToQuery: Array<{ frameId: string; sid: string }> = [];
+                    interface FrameTreeEntry {
+                      readonly frame?: { readonly id?: string; readonly url?: string };
+                      readonly childFrames?: readonly FrameTreeEntry[];
+                    }
                     const frameTreeRes = await cdpChannel
-                      .sendCommand<{ frameTree?: any }>(
+                      .sendCommand<{ frameTree?: FrameTreeEntry }>(
                         "Page.getFrameTree",
                         {},
                         activeSlot.sessionId,
                         1_500,
                       )
                       .catch(() => null);
-                    const collectFrameOrigins = (node: any) => {
+                    const activeSid = activeSlot.sessionId;
+                    const collectFrameOrigins = (node: FrameTreeEntry | undefined) => {
                       if (!node) return;
                       const u = node.frame?.url;
                       if (typeof node.frame?.id === "string") {
                         frameIdsToQuery.push({
                           frameId: node.frame.id,
-                          sid: activeSlot!.sessionId,
+                          sid: activeSid,
                         });
                       }
                       if (typeof u === "string") {
@@ -4569,13 +4593,11 @@ export function makeLightweightCdpDriver(
                 cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                   type: "keyDown",
                   key: desc.key,
-                  ...(desc.code ? { code: desc.code } : {}),
-                  ...(desc.windowsVirtualKeyCode
-                    ? {
-                        windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                        nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                      }
-                    : {}),
+                  ...ifTruthy(desc.code, (v) => ({ code: v })),
+                  ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+                    windowsVirtualKeyCode: v,
+                    nativeVirtualKeyCode: v,
+                  })),
                   modifiers: desc.modifiers,
                   text: ch,
                   unmodifiedText: ch,
@@ -4583,13 +4605,11 @@ export function makeLightweightCdpDriver(
                 cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                   type: "keyUp",
                   key: desc.key,
-                  ...(desc.code ? { code: desc.code } : {}),
-                  ...(desc.windowsVirtualKeyCode
-                    ? {
-                        windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                        nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                      }
-                    : {}),
+                  ...ifTruthy(desc.code, (v) => ({ code: v })),
+                  ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+                    windowsVirtualKeyCode: v,
+                    nativeVirtualKeyCode: v,
+                  })),
                   modifiers: desc.modifiers,
                 }),
               ];
@@ -4619,27 +4639,23 @@ export function makeLightweightCdpDriver(
               cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                 type: desc.text ? "keyDown" : "rawKeyDown",
                 key: desc.key,
-                ...(desc.code ? { code: desc.code } : {}),
-                ...(desc.windowsVirtualKeyCode
-                  ? {
-                      windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                      nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                    }
-                  : {}),
+                ...ifTruthy(desc.code, (v) => ({ code: v })),
+                ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+                  windowsVirtualKeyCode: v,
+                  nativeVirtualKeyCode: v,
+                })),
                 modifiers: desc.modifiers,
-                ...(desc.text ? { text: desc.text, unmodifiedText: desc.text } : {}),
-                ...(desc.commands ? { commands: desc.commands } : {}),
+                ...ifTruthy(desc.text, (v) => ({ text: v, unmodifiedText: v })),
+                ...ifTruthy(desc.commands, (v) => ({ commands: v })),
               }),
               cdpChannel.sendCommand("Input.dispatchKeyEvent", {
                 type: "keyUp",
                 key: desc.key,
-                ...(desc.code ? { code: desc.code } : {}),
-                ...(desc.windowsVirtualKeyCode
-                  ? {
-                      windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                      nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                    }
-                  : {}),
+                ...ifTruthy(desc.code, (v) => ({ code: v })),
+                ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+                  windowsVirtualKeyCode: v,
+                  nativeVirtualKeyCode: v,
+                })),
                 modifiers: desc.modifiers,
               }),
             ]);
@@ -4656,15 +4672,13 @@ export function makeLightweightCdpDriver(
             await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
               type: desc.text ? "keyDown" : "rawKeyDown",
               key: desc.key,
-              ...(desc.code ? { code: desc.code } : {}),
-              ...(desc.windowsVirtualKeyCode
-                ? {
-                    windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                    nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                  }
-                : {}),
+              ...ifTruthy(desc.code, (v) => ({ code: v })),
+              ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+                windowsVirtualKeyCode: v,
+                nativeVirtualKeyCode: v,
+              })),
               modifiers: desc.modifiers,
-              ...(desc.text ? { text: desc.text, unmodifiedText: desc.text } : {}),
+              ...ifTruthy(desc.text, (v) => ({ text: v, unmodifiedText: v })),
             });
           },
           catch: (e) => new DriverError({ message: `CDP keyDown failed: ${formatError(e)}` }),
@@ -4679,13 +4693,11 @@ export function makeLightweightCdpDriver(
             await cdpChannel.sendCommand("Input.dispatchKeyEvent", {
               type: "keyUp",
               key: desc.key,
-              ...(desc.code ? { code: desc.code } : {}),
-              ...(desc.windowsVirtualKeyCode
-                ? {
-                    windowsVirtualKeyCode: desc.windowsVirtualKeyCode,
-                    nativeVirtualKeyCode: desc.windowsVirtualKeyCode,
-                  }
-                : {}),
+              ...ifTruthy(desc.code, (v) => ({ code: v })),
+              ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+                windowsVirtualKeyCode: v,
+                nativeVirtualKeyCode: v,
+              })),
               modifiers: desc.modifiers,
             });
           },
@@ -4881,8 +4893,8 @@ export function makeLightweightCdpDriver(
                   type: "mouseMoved",
                   x: cx,
                   y: cy,
-                  ...(activeButton !== "none" ? { button: activeButton } : {}),
-                  ...(pressedMouseButtons ? { buttons: pressedMouseButtons } : {}),
+                  ...whenObj(activeButton !== "none", { button: activeButton }),
+                  ...ifTruthy(pressedMouseButtons, (val) => ({ buttons: val })),
                   modifiers: heldModifiers,
                   pointerType: "mouse",
                 });
@@ -5083,10 +5095,10 @@ export function makeLightweightCdpDriver(
                   format: "png",
                 },
               );
-              return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
+              return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
             } catch (err) {
               lastErr = err;
-              const msg = err instanceof Error ? err.message : String(err);
+              const msg = Predicate.isError(err) ? err.message : String(err);
               if (
                 attempt < 2 &&
                 (msg.includes("Not attached to an active page") ||
@@ -5117,10 +5129,10 @@ export function makeLightweightCdpDriver(
                     fromSurface: true,
                   },
                 );
-                return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
+                return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
               } catch (err) {
                 lastErr = err;
-                const msg = err instanceof Error ? err.message : String(err);
+                const msg = Predicate.isError(err) ? err.message : String(err);
                 if (
                   attempt < 2 &&
                   (msg.includes("Not attached to an active page") ||
@@ -5157,7 +5169,7 @@ export function makeLightweightCdpDriver(
                 scale: clip.scale ?? currentDeviceScaleFactor,
               },
             });
-            return new Uint8Array(Buffer.from(res?.data ?? "", "base64"));
+            return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
           },
           catch: (e) =>
             new DriverError({ message: `CDP clipped screenshot failed: ${formatError(e)}` }),
@@ -5196,8 +5208,8 @@ export function makeLightweightCdpDriver(
                 {
                   permission: descriptor,
                   setting: "denied",
-                  ...(origin ? { origin } : {}),
-                  ...(ctxId ? { browserContextId: ctxId } : {}),
+                  ...ifTruthy(origin, (v) => ({ origin: v })),
+                  ...ifTruthy(ctxId, (val) => ({ browserContextId: val })),
                 },
                 null,
               );
@@ -5329,8 +5341,8 @@ export function makeLightweightCdpDriver(
               navigationTimeoutMs,
               (p, sid) =>
                 (!targetSid || !sid || sid === targetSid) &&
-                !p?.frame?.parentId &&
-                p?.type === "BackForwardCacheRestore",
+                !p.frame?.parentId &&
+                p.type === "BackForwardCacheRestore",
             );
             w1.promise.catch(handledByLaterAwait);
             w2.promise.catch(handledByLaterAwait);
@@ -5398,8 +5410,8 @@ export function makeLightweightCdpDriver(
                 navigationTimeoutMs,
                 (p, sid) =>
                   (!targetSid || !sid || sid === targetSid) &&
-                  !p?.frame?.parentId &&
-                  p?.type === "BackForwardCacheRestore",
+                  !p.frame?.parentId &&
+                  p.type === "BackForwardCacheRestore",
               );
               w1.promise.catch(handledByLaterAwait);
               w2.promise.catch(handledByLaterAwait);
@@ -5552,12 +5564,13 @@ export function makeLightweightCdpDriver(
         Effect.tryPromise({
           try: async () => {
             const matchersEqual = (a: BrowserRouteMatcher, b: BrowserRouteMatcher) =>
-              a instanceof RegExp && b instanceof RegExp
+              Predicate.isRegExp(a) && Predicate.isRegExp(b)
                 ? a.source === b.source && a.flags === b.flags
                 : a === b;
             const previousCount = routeRules.length;
             for (let i = routeRules.length - 1; i >= 0; i--) {
-              const r = routeRules[i]!;
+              const r = routeRules[i];
+              if (!r) continue;
               if (matchersEqual(r.matcher, matcher) && (!handler || r.handler === handler)) {
                 routeRules.splice(i, 1);
               }
@@ -5617,7 +5630,7 @@ export function makeLightweightCdpDriver(
               const res = await cdpChannel.sendCommand<{
                 cookies?: unknown[];
               }>("Network.getCookies");
-              return res?.cookies ?? [];
+              return res.cookies ?? [];
             })();
             await writeFile(path, JSON.stringify(cookies, null, 2), "utf8");
           },
@@ -5642,7 +5655,7 @@ export function makeLightweightCdpDriver(
               const res = await cdpChannel.sendCommand<{
                 cookies?: BrowserCookie[];
               }>("Network.getCookies", { urls });
-              return Array.isArray(res?.cookies) ? res.cookies : [];
+              return Array.isArray(res.cookies) ? res.cookies : [];
             }
             // Return ALL cookies in the browser context regardless of current page URL (2.22)
             if (activeSlot?.browserContextId) {
@@ -5662,7 +5675,7 @@ export function makeLightweightCdpDriver(
             const res = await cdpChannel.sendCommand<{
               cookies?: BrowserCookie[];
             }>("Network.getCookies", {});
-            return Array.isArray(res?.cookies) ? res.cookies : [];
+            return Array.isArray(res.cookies) ? res.cookies : [];
           },
           catch: (e) => new DriverError({ message: `CDP getCookies failed: ${formatError(e)}` }),
         }),
@@ -5726,7 +5739,12 @@ export function makeLightweightCdpDriver(
                 reject(new Error(`Timed out waiting for response after ${timeoutMs}ms`));
               }, timeoutMs);
               const emitResponse = (
-                resp: Record<string, unknown>,
+                resp: {
+                  readonly url?: string;
+                  readonly status?: number;
+                  readonly statusText?: string;
+                  readonly headers?: Record<string, unknown>;
+                },
                 requestId: string,
                 sid?: string,
                 explicitMethod?: string,
@@ -5739,7 +5757,7 @@ export function makeLightweightCdpDriver(
                 const responseSid = sid ?? activeSlot?.sessionId ?? null;
                 const info: BrowserResponseInfo = {
                   url: typeof resp.url === "string" ? resp.url : "",
-                  status: Number(resp.status ?? 0),
+                  status: resp.status ?? 0,
                   statusText: typeof resp.statusText === "string" ? resp.statusText : "",
                   headers,
                   method: explicitMethod ?? requestMethods.get(`${sid ?? ""}:${requestId}`),
@@ -5757,7 +5775,7 @@ export function makeLightweightCdpDriver(
                         return bodyRes?.body ?? "";
                       } catch (err) {
                         lastErr = err;
-                        const msg = err instanceof Error ? err.message : String(err);
+                        const msg = Predicate.isError(err) ? err.message : String(err);
                         if (
                           !/No resource with given identifier|No data found/i.test(msg) ||
                           attempt >= 59
@@ -5770,7 +5788,7 @@ export function makeLightweightCdpDriver(
                     throw lastErr;
                   },
                   json: async () => {
-                    const text = await info.body!();
+                    const text = info.body ? await info.body() : "";
                     return JSON.parse(text);
                   },
                 };
@@ -5783,23 +5801,23 @@ export function makeLightweightCdpDriver(
               };
               const offReq = cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
                 if (!matchesActiveSlot(sid)) return;
-                const reqId = String(params?.requestId ?? "");
+                const reqId = params.requestId ?? "";
                 const key = `${sid ?? ""}:${reqId}`;
                 // CDP emits 3xx redirect responses via `redirectResponse` on the follow-up requestWillBeSent
                 // rather than `Network.responseReceived`. Match them against the original request's method.
-                if (params?.redirectResponse) {
+                if (params.redirectResponse) {
                   const origMethod = requestMethods.get(key);
                   emitResponse(params.redirectResponse, reqId, sid, origMethod);
                 }
-                if (params?.requestId && params?.request?.method) {
-                  requestMethods.set(key, String(params.request.method));
+                if (params.requestId && params.request?.method) {
+                  requestMethods.set(key, params.request.method);
                 }
               });
               const offRes = cdpChannel.onEvent("Network.responseReceived", (params, sid) => {
                 if (!matchesActiveSlot(sid)) return;
-                const resp = params?.response;
+                const resp = params.response;
                 if (!resp) return;
-                emitResponse(resp, String(params?.requestId ?? ""), sid);
+                emitResponse(resp, params.requestId ?? "", sid);
               });
             });
           },
@@ -5864,8 +5882,8 @@ export function makeLightweightCdpDriver(
             ctxOpts?.locale || ctxOpts?.userAgent
               ? {
                   ...options.emulation,
-                  ...(ctxOpts.locale ? { locale: ctxOpts.locale } : {}),
-                  ...(ctxOpts.userAgent ? { userAgent: ctxOpts.userAgent } : {}),
+                  ...ifTruthy(ctxOpts.locale, (v) => ({ locale: v })),
+                  ...ifTruthy(ctxOpts.userAgent, (v) => ({ userAgent: v })),
                 }
               : options.emulation;
           const childDriver = yield* makeLightweightCdpDriver({
@@ -5874,15 +5892,15 @@ export function makeLightweightCdpDriver(
             useBrowserContexts: true,
             freshContextPerFlow: false,
             _markClosedOnKill: true,
-            ...(ctxOpts?.viewport ? { viewport: ctxOpts.viewport } : {}),
-            ...(ctxOpts?.deviceScaleFactor !== undefined
-              ? { deviceScaleFactor: ctxOpts.deviceScaleFactor }
-              : {}),
-            ...(ctxOpts?.mobile !== undefined ? { mobile: ctxOpts.mobile } : {}),
-            ...(ctxOpts?.isMobile !== undefined ? { isMobile: ctxOpts.isMobile } : {}),
-            ...(ctxOpts?.hasTouch !== undefined ? { hasTouch: ctxOpts.hasTouch } : {}),
-            ...(ctxOpts?.httpCredentials ? { httpCredentials: ctxOpts.httpCredentials } : {}),
-            ...(childEmulation ? { emulation: childEmulation } : {}),
+            ...ifTruthy(ctxOpts?.viewport, (viewport) => ({ viewport })),
+            ...ifDefined(ctxOpts?.deviceScaleFactor, (deviceScaleFactor) => ({
+              deviceScaleFactor,
+            })),
+            ...ifDefined(ctxOpts?.mobile, (mobile) => ({ mobile })),
+            ...ifDefined(ctxOpts?.isMobile, (isMobile) => ({ isMobile })),
+            ...ifDefined(ctxOpts?.hasTouch, (hasTouch) => ({ hasTouch })),
+            ...ifTruthy(ctxOpts?.httpCredentials, (httpCredentials) => ({ httpCredentials })),
+            ...ifTruthy(childEmulation, (val) => ({ emulation: val })),
           });
           if (ctxOpts?.url) {
             yield* childDriver.openLink(ctxOpts.url);
@@ -5919,7 +5937,7 @@ export function makeLightweightCdpDriver(
               const res = await cdpChannel.sendCommand<{
                 cookies?: unknown[];
               }>("Network.getCookies");
-              return res?.cookies ?? [];
+              return res.cookies ?? [];
             })();
             const originState = await cdpChannel
               .evaluate<{ origin: string; localStorage: Array<{ name: string; value: string }> }>(
@@ -6021,7 +6039,7 @@ export function makeLightweightCdpDriver(
                 authenticatorId: id,
               },
             );
-            return Array.isArray(res?.credentials) ? res.credentials : [];
+            return Array.isArray(res.credentials) ? res.credentials : [];
           },
           catch: (e) =>
             new DriverError({ message: `CDP getVirtualCredentials failed: ${formatError(e)}` }),
@@ -6046,11 +6064,9 @@ export function makeLightweightCdpDriver(
                 isResidentCredential: credential.isResidentCredential,
                 privateKey: credential.privateKey,
                 signCount: credential.signCount ?? 0,
-                ...(credential.rpId !== undefined ? { rpId: credential.rpId } : {}),
-                ...(credential.userHandle !== undefined
-                  ? { userHandle: credential.userHandle }
-                  : {}),
-                ...(credential.userName !== undefined ? { userName: credential.userName } : {}),
+                ...ifDefined(credential.rpId, (v) => ({ rpId: v })),
+                ...ifDefined(credential.userHandle, (v) => ({ userHandle: v })),
+                ...ifDefined(credential.userName, (v) => ({ userName: v })),
               },
             });
           },
@@ -6085,7 +6101,7 @@ export function makeLightweightCdpDriver(
             const deadline = Date.now() + (timeout ?? 5_000);
             for (;;) {
               const res = await cdpChannel.evaluate<{ ok: boolean; yaml?: string }>(expr);
-              if (res?.ok) return res.yaml ?? "";
+              if (res.ok) return res.yaml ?? "";
               if (Date.now() >= deadline) throw new Error("no element matches the selector");
               await new Promise((r) => setTimeout(r, 50));
             }
@@ -6521,7 +6537,7 @@ export function makeLightweightCdpDriver(
                 cdpChannel
                   .sendCommand("Emulation.setUserAgentOverride", {
                     userAgent: effectiveUa,
-                    ...(acceptLanguage ? { acceptLanguage } : {}),
+                    ...ifTruthy(acceptLanguage, (v) => ({ acceptLanguage: v })),
                   })
                   .catch(() => {}),
               );
@@ -6560,7 +6576,7 @@ export function makeLightweightCdpDriver(
                 userGesture: true,
               },
             );
-            return typeof res?.result?.value === "string" ? res.result.value : "";
+            return typeof res.result?.value === "string" ? res.result.value : "";
           },
           catch: (e) => new DriverError({ message: `CDP getClipboard failed: ${formatError(e)}` }),
         }),

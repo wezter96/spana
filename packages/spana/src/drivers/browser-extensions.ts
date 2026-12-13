@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import { join, resolve } from "node:path";
@@ -44,7 +45,7 @@ export function resolveBrowserExtensions(
       name: typeof manifest["name"] === "string" ? manifest["name"] : "Unnamed Extension",
       version: typeof manifest["version"] === "string" ? manifest["version"] : "0.0.0",
       manifestVersion,
-      ...(defaultPopup ? { defaultPopup } : {}),
+      ...ifTruthy(defaultPopup, (v) => ({ defaultPopup: v })),
     };
   });
 }
@@ -99,7 +100,7 @@ export async function getLoadedExtensions(cdp: {
       targetId: t.targetId ?? "",
       type: t.type ?? "unknown",
       url,
-      ...(t.title ? { title: t.title } : {}),
+      ...ifTruthy(t.title, (v) => ({ title: v })),
     });
   }
   return results;

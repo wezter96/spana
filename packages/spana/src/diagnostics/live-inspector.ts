@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 /**
  * Argent-inspired live diagnostics & profiling utilities:
  * 1. `NetworkEventBuffer` — live ring buffer of HTTP/GraphQL/Fetch requests with status/error/URL filtering.
@@ -58,7 +59,7 @@ export class NetworkEventBuffer {
       method: input.method.toUpperCase(),
       resourceType: input.resourceType,
       startedAt: input.timestamp ?? Date.now(),
-      ...(input.headers ? { requestHeaders: input.headers } : {}),
+      ...ifTruthy(input.headers, (v) => ({ requestHeaders: v })),
     };
     this.byId.set(input.requestId, entry);
     this.events.push(entry);

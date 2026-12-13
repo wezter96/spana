@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { createInterface } from "node:readline";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { WebPerfReport } from "../diagnostics/web-perf.js";
@@ -93,9 +95,9 @@ function parseJsonRpcRequest(raw: unknown): JsonRpcRequest {
     typeof rawId === "string" || typeof rawId === "number" || rawId === null ? rawId : undefined;
   return {
     jsonrpc: "2.0",
-    ...(id !== undefined ? { id } : {}),
+    ...ifDefined(id, (v) => ({ id: v })),
     method: raw["method"],
-    ...(isRecord(raw["params"]) ? { params: raw["params"] } : {}),
+    ...ifDefined(isRecord(raw["params"]) ? raw["params"] : undefined, (params) => ({ params })),
   };
 }
 
@@ -518,7 +520,7 @@ export class SpanaMcpServer {
         id,
         error: {
           code: -32603,
-          message: err instanceof Error ? err.message : String(err),
+          message: Predicate.isError(err) ? err.message : String(err),
         },
       };
     }
@@ -870,7 +872,7 @@ export class SpanaMcpServer {
         content: [
           {
             type: "text",
-            text: err instanceof Error ? err.message : String(err),
+            text: Predicate.isError(err) ? err.message : String(err),
           },
         ],
       };
@@ -885,7 +887,7 @@ export class SpanaMcpServer {
   }
 
   private textResult(text: string, isError = false): McpToolResult {
-    return { content: [{ type: "text", text }], ...(isError ? { isError } : {}) };
+    return { content: [{ type: "text", text }], ...ifTruthy(isError, (v) => ({ isError: v })) };
   }
 
   private async actionResult(
@@ -1018,7 +1020,7 @@ export class SpanaMcpServer {
         this.recordedLines.push(codeLine);
         done.push(`ok: ${codeLine}`);
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = Predicate.isError(err) ? err.message : String(err);
         const screen = await this.observeText(session).catch(() => "");
         return this.textResult(
           [
@@ -1045,13 +1047,15 @@ export class SpanaMcpServer {
     const send = (msg: JsonRpcResponse) => protocolWrite(`${JSON.stringify(msg)}\n`);
     // A client that stops the server with a signal must not leave the session's browser running.
     for (const signal of ["SIGTERM", "SIGINT"] as const) {
-      process.once(signal, async () => {
-        try {
-          await this.session?.disconnect();
-        } catch (err) {
-          console.error(`spana mcp: closing the session on ${signal} failed: ${String(err)}`);
-        }
-        process.exit(0);
+      process.once(signal, () => {
+        void (async () => {
+          try {
+            await this.session?.disconnect();
+          } catch (err) {
+            console.error(`spana mcp: closing the session on ${signal} failed: ${String(err)}`);
+          }
+          process.exit(0);
+        })();
       });
     }
     const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -1068,7 +1072,7 @@ export class SpanaMcpServer {
           id: null,
           error: {
             code: -32700,
-            message: err instanceof Error ? err.message : "Parse error",
+            message: Predicate.isError(err) ? err.message : "Parse error",
           },
         };
         send(parseErr);

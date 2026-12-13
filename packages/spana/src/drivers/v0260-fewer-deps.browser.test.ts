@@ -5,7 +5,7 @@ import http from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { asOptString, isRecord } from "../core/type-guards.js";
-import { Effect } from "effect";
+import type { Effect } from "effect";
 import {
   byCss,
   createPromiseApp,

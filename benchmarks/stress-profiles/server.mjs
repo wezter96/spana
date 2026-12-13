@@ -950,7 +950,7 @@ const primaryServer = http.createServer((req, res) => {
     return sendJson(res, concurrencyState);
   }
   if (path === "/wave2") {
-    const srvUa = String(req.headers["user-agent"] || "")
+    const srvUa = (req.headers["user-agent"] || "")
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;");
     return sendHtml(
@@ -991,10 +991,10 @@ const primaryServer = http.createServer((req, res) => {
   }
 
   if (path === "/wave3-headers") {
-    const srvUa = String(req.headers["user-agent"] || "")
+    const srvUa = (req.headers["user-agent"] || "")
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;");
-    const srvAl = String(req.headers["accept-language"] || "")
+    const srvAl = (req.headers["accept-language"] || "")
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;");
     return sendHtml(

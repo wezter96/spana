@@ -5,6 +5,12 @@ function makeStore(): RecordingSessionStore {
   return new RecordingSessionStore();
 }
 
+function expectDefined<T>(value: T | undefined, label = "value"): T {
+  expect(value).toBeDefined();
+  if (value === undefined) throw new Error(`Expected ${label} to be defined`);
+  return value;
+}
+
 describe("RecordingSessionStore", () => {
   let store: RecordingSessionStore;
 
@@ -39,7 +45,7 @@ describe("RecordingSessionStore", () => {
       const session = store.start("android");
       const found = store.get(session.id);
       expect(found).toBeDefined();
-      expect(found!.id).toBe(session.id);
+      expect(found?.id).toBe(session.id);
     });
 
     it("returns undefined for unknown ID", () => {
@@ -52,7 +58,7 @@ describe("RecordingSessionStore", () => {
       const session = store.start("android");
       store.stop(session.id);
       const updated = store.get(session.id);
-      expect(updated!.status).toBe("stopped");
+      expect(updated?.status).toBe("stopped");
     });
 
     it("returns undefined for unknown session", () => {
@@ -63,7 +69,7 @@ describe("RecordingSessionStore", () => {
       const session = store.start("android");
       const result = store.stop(session.id);
       expect(result).toBeDefined();
-      expect(result!.status).toBe("stopped");
+      expect(result?.status).toBe("stopped");
     });
   });
 
@@ -79,12 +85,12 @@ describe("RecordingSessionStore", () => {
       });
 
       expect(action).toBeDefined();
-      expect(action!.type).toBe("tap");
-      expect(action!.id).toBeDefined();
+      expect(action?.type).toBe("tap");
+      expect(action?.id).toBeDefined();
 
-      const updated = store.get(session.id)!;
+      const updated = expectDefined(store.get(session.id), "updated session");
       expect(updated.actions).toHaveLength(1);
-      expect(updated.actions[0]!.id).toBe(action!.id);
+      expect(updated.actions[0]?.id).toBe(action?.id);
     });
 
     it("adds multiple actions in order", () => {
@@ -104,10 +110,10 @@ describe("RecordingSessionStore", () => {
         timestamp: 2000,
       });
 
-      const updated = store.get(session.id)!;
+      const updated = expectDefined(store.get(session.id), "updated session");
       expect(updated.actions).toHaveLength(2);
-      expect(updated.actions[0]!.type).toBe("tap");
-      expect(updated.actions[1]!.type).toBe("inputText");
+      expect(updated.actions[0]?.type).toBe("tap");
+      expect(updated.actions[1]?.type).toBe("inputText");
     });
 
     it("supports all action types", () => {
@@ -132,7 +138,7 @@ describe("RecordingSessionStore", () => {
           timestamp: Date.now(),
         });
       }
-      expect(store.get(session.id)!.actions).toHaveLength(types.length);
+      expect(store.get(session.id)?.actions).toHaveLength(types.length);
     });
 
     it("assigns unique IDs to each action", () => {
@@ -149,8 +155,8 @@ describe("RecordingSessionStore", () => {
         params: {},
         timestamp: 2,
       });
-      const actions = store.get(session.id)!.actions;
-      expect(actions[0]!.id).not.toBe(actions[1]!.id);
+      const actions = expectDefined(store.get(session.id), "session").actions;
+      expect(actions[0]?.id).not.toBe(actions[1]?.id);
     });
 
     it("returns undefined for unknown session", () => {
@@ -172,19 +178,22 @@ describe("RecordingSessionStore", () => {
         timestamp: 1,
         screenshotPath: "/tmp/screenshot.png",
       });
-      expect(action!.screenshotPath).toBe("/tmp/screenshot.png");
+      expect(action?.screenshotPath).toBe("/tmp/screenshot.png");
     });
   });
 
   describe("deleteAction", () => {
     it("removes an action by ID", () => {
       const session = store.start("android");
-      const action = store.addAction(session.id, {
-        type: "tap",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 1,
-      })!;
+      const action = expectDefined(
+        store.addAction(session.id, {
+          type: "tap",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 1,
+        }),
+        "action",
+      );
       store.addAction(session.id, {
         type: "back",
         selectorAlternatives: [],
@@ -194,9 +203,9 @@ describe("RecordingSessionStore", () => {
 
       store.deleteAction(session.id, action.id);
 
-      const updated = store.get(session.id)!;
+      const updated = expectDefined(store.get(session.id), "updated session");
       expect(updated.actions).toHaveLength(1);
-      expect(updated.actions[0]!.type).toBe("back");
+      expect(updated.actions[0]?.type).toBe("back");
     });
 
     it("returns undefined for unknown session", () => {
@@ -205,15 +214,18 @@ describe("RecordingSessionStore", () => {
 
     it("returns the updated session after deletion", () => {
       const session = store.start("android");
-      const action = store.addAction(session.id, {
-        type: "tap",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 1,
-      })!;
+      const action = expectDefined(
+        store.addAction(session.id, {
+          type: "tap",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 1,
+        }),
+        "action",
+      );
       const result = store.deleteAction(session.id, action.id);
       expect(result).toBeDefined();
-      expect(result!.actions).toHaveLength(0);
+      expect(result?.actions).toHaveLength(0);
     });
 
     it("is a no-op if action ID does not exist", () => {
@@ -225,38 +237,47 @@ describe("RecordingSessionStore", () => {
         timestamp: 1,
       });
       store.deleteAction(session.id, "unknown-action-id");
-      expect(store.get(session.id)!.actions).toHaveLength(1);
+      expect(store.get(session.id)?.actions).toHaveLength(1);
     });
   });
 
   describe("reorderActions", () => {
     it("reorders actions by providing a new ordered list of IDs", () => {
       const session = store.start("android");
-      const a1 = store.addAction(session.id, {
-        type: "tap",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 1,
-      })!;
-      const a2 = store.addAction(session.id, {
-        type: "back",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 2,
-      })!;
-      const a3 = store.addAction(session.id, {
-        type: "scroll",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 3,
-      })!;
+      const a1 = expectDefined(
+        store.addAction(session.id, {
+          type: "tap",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 1,
+        }),
+        "a1",
+      );
+      const a2 = expectDefined(
+        store.addAction(session.id, {
+          type: "back",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 2,
+        }),
+        "a2",
+      );
+      const a3 = expectDefined(
+        store.addAction(session.id, {
+          type: "scroll",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 3,
+        }),
+        "a3",
+      );
 
       const result = store.reorderActions(session.id, [a3.id, a1.id, a2.id]);
 
       expect(result).toBeDefined();
-      expect(result!.actions[0]!.id).toBe(a3.id);
-      expect(result!.actions[1]!.id).toBe(a1.id);
-      expect(result!.actions[2]!.id).toBe(a2.id);
+      expect(result?.actions[0]?.id).toBe(a3.id);
+      expect(result?.actions[1]?.id).toBe(a1.id);
+      expect(result?.actions[2]?.id).toBe(a2.id);
     });
 
     it("returns undefined for unknown session", () => {
@@ -265,40 +286,52 @@ describe("RecordingSessionStore", () => {
 
     it("preserves action data after reorder", () => {
       const session = store.start("ios");
-      const a1 = store.addAction(session.id, {
-        type: "inputText",
-        selector: "field",
-        selectorAlternatives: [],
-        params: { text: "hi" },
-        timestamp: 1,
-      })!;
-      const a2 = store.addAction(session.id, {
-        type: "tap",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 2,
-      })!;
+      const a1 = expectDefined(
+        store.addAction(session.id, {
+          type: "inputText",
+          selector: "field",
+          selectorAlternatives: [],
+          params: { text: "hi" },
+          timestamp: 1,
+        }),
+        "a1",
+      );
+      const a2 = expectDefined(
+        store.addAction(session.id, {
+          type: "tap",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 2,
+        }),
+        "a2",
+      );
 
-      const result = store.reorderActions(session.id, [a2.id, a1.id])!;
-      expect(result.actions[1]!.params).toEqual({ text: "hi" });
+      const result = expectDefined(store.reorderActions(session.id, [a2.id, a1.id]), "result");
+      expect(result.actions[1]?.params).toEqual({ text: "hi" });
     });
   });
 
   describe("updateSelector", () => {
     it("updates the selector of an action", () => {
       const session = store.start("android");
-      const action = store.addAction(session.id, {
-        type: "tap",
-        selector: "old-selector",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 1,
-      })!;
+      const action = expectDefined(
+        store.addAction(session.id, {
+          type: "tap",
+          selector: "old-selector",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 1,
+        }),
+        "action",
+      );
 
       const result = store.updateSelector(session.id, action.id, { testID: "new-button" });
 
       expect(result).toBeDefined();
-      const updated = store.get(session.id)!.actions.find((a) => a.id === action.id)!;
+      const updated = expectDefined(
+        store.get(session.id)?.actions.find((a) => a.id === action.id),
+        "updated action",
+      );
       expect(updated.selector).toEqual({ testID: "new-button" });
     });
 
@@ -313,13 +346,16 @@ describe("RecordingSessionStore", () => {
 
     it("returns the updated session", () => {
       const session = store.start("android");
-      const action = store.addAction(session.id, {
-        type: "tap",
-        selector: "old",
-        selectorAlternatives: [],
-        params: {},
-        timestamp: 1,
-      })!;
+      const action = expectDefined(
+        store.addAction(session.id, {
+          type: "tap",
+          selector: "old",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 1,
+        }),
+        "action",
+      );
       const result = store.updateSelector(session.id, action.id, "new-selector");
       expect(result).toBeDefined();
       expect(result).toBeInstanceOf(Object);
@@ -353,7 +389,7 @@ describe("RecordingSessionStore", () => {
         timestamp: 1200,
       });
 
-      const stopped = store.stop(session.id)!;
+      const stopped = expectDefined(store.stop(session.id), "stopped session");
       expect(stopped.status).toBe("stopped");
       expect(stopped.actions).toHaveLength(3);
     });

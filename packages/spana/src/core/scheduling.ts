@@ -1,3 +1,4 @@
+import { optionalItems, whenObj } from "./compact.js";
 /**
  * Flow scheduling constraints: exclusive flows, named resource locks and per-project worker caps.
  *
@@ -50,8 +51,8 @@ function flowClaim(flow: SchedulableFlow, scheduling?: SchedulingConfig): UnitCl
     }
   }
   return {
-    ...(exclusive ? { exclusive: true } : {}),
-    ...(locks.size > 0 ? { locks: [...locks] } : {}),
+    ...whenObj(exclusive, { exclusive: true }),
+    ...whenObj(locks.size > 0, { locks: [...locks] }),
   };
 }
 
@@ -69,9 +70,9 @@ export function unitClaim(
     for (const l of c.locks ?? []) locks.add(l);
   }
   return {
-    ...(exclusive ? { exclusive: true } : {}),
-    ...(locks.size > 0 ? { locks: [...locks] } : {}),
-    ...(slots && slots.length > 0 ? { slots } : {}),
+    ...whenObj(exclusive, { exclusive: true }),
+    ...whenObj(locks.size > 0, { locks: [...locks] }),
+    ...whenObj(slots && slots.length > 0, { slots }),
   };
 }
 
@@ -80,8 +81,8 @@ const isEmptyClaim = (c: UnitClaim) =>
 
 function keysOf(c: UnitClaim): Array<[key: string, max: number]> {
   return [
-    ...(c.locks ?? []).map((l): [string, number] => [`lock:${l}`, 1]),
-    ...(c.slots ?? []).map((s): [string, number] => [`slot:${s.key}`, Math.max(1, s.max)]),
+    ...optionalItems(c.locks).map((l): [string, number] => [`lock:${l}`, 1]),
+    ...optionalItems(c.slots).map((s): [string, number] => [`slot:${s.key}`, Math.max(1, s.max)]),
   ];
 }
 
