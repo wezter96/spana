@@ -1,0 +1,608 @@
+import type { cp as CpFn, readdir as ReaddirFn } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPromiseApp } from "../api/app.js";
+import { createPromiseExpect } from "../api/expect.js";
+import { ifTruthy, ifTruthyItems, whenItems, whenObj } from "../core/compact.js";
+import type { TestResult } from "../core/engine.js";
+import { buildOrderedWorkUnits } from "../core/parallel.js";
+import {
+  planProcessPool,
+  runMultiProcessPool,
+  startSharedFlowQueueServer,
+} from "../core/worker-pool.js";
+import { formatError } from "../errors.js";
+import type { Reporter } from "../report/types.js";
+import {
+  buildElectrobunRuntime,
+  buildElectronRuntime,
+  buildLocalAndroidRuntime,
+  buildLocalIOSRuntime,
+  buildWebRuntime,
+} from "../runtime/local.js";
+import type { RuntimeResult } from "../runtime/types.js";
+import type { ProvConfig } from "../schemas/config.js";
+import type { Platform } from "../schemas/selector.js";
+import {
+  buildLastRunState,
+  createLastRunStatePath,
+  extractDurationHints,
+  readDurationHintsFile,
+  readLastRunState,
+  writeDurationHintsFile,
+  writeLastRunState,
+} from "./iteration.js";
+import { discoverAndFilterFlows, type FlowDiscoveryInput } from "./test-command-discovery.js";
+import { setupReporters } from "./test-command-reporters.js";
+import {
+  createResultRedactor,
+  emptyTestCommandResult,
+  queueClaimOf,
+  resolveSpanaCliEntrypoint,
+  summarizeTestResults,
+  type LoadedFlowSource,
+  type RunTestCommandOnceResult,
+  type TestCommandOptions,
+} from "./test-command-types.js";
+
+interface WorkerCliArgsInput {
+  cliEntrypoint: string;
+  flowPaths: string[];
+  projectName?: string;
+  platforms: Platform[];
+  workerCount: number;
+  browser?: string;
+  configPath?: string;
+  tags?: string[];
+  grep?: string;
+  grepInvert?: string;
+  changedSince?: string;
+  retries?: number;
+  jsCoverage?: boolean;
+  recordImpact?: boolean;
+  trace?: boolean;
+  headed?: boolean;
+  bail?: number;
+}
+
+function buildWorkerFilterArgs(input: WorkerCliArgsInput): string[] {
+  return [
+    ...ifTruthyItems(input.tags, (tags) => tags.flatMap((t) => ["--tag", t])),
+    ...ifTruthyItems(input.grep, (g) => ["--grep", g]),
+    ...ifTruthyItems(input.grepInvert, (g) => ["--grep-invert", g]),
+    ...ifTruthyItems(input.changedSince, (v) => ["--changed-since", v]),
+  ];
+}
+
+function buildWorkerFlagArgs(input: WorkerCliArgsInput): string[] {
+  return [
+    ...whenItems(input.retries !== undefined, ["--retries", String(input.retries)]),
+    ...whenItems(input.jsCoverage, ["--js-coverage"]),
+    ...whenItems(input.recordImpact, ["--record-impact"]),
+    ...whenItems(input.trace, ["--trace"]),
+    ...whenItems(input.headed, ["--headed"]),
+    ...whenItems(input.bail !== undefined, ["--bail", String(input.bail)]),
+  ];
+}
+
+export function buildWorkerCliArgs(input: WorkerCliArgsInput): string[] {
+  return [
+    input.cliEntrypoint,
+    "test",
+    ...whenItems(input.flowPaths.length > 0, input.flowPaths),
+    ...ifTruthyItems(input.projectName, (name) => ["--project", name]),
+    "--platform",
+    input.platforms.join(","),
+    "--workers",
+    String(input.workerCount),
+    "--reporter",
+    "json",
+    "--pass-with-no-tests",
+    ...ifTruthyItems(input.browser, (b) => ["--browser", b]),
+    ...ifTruthyItems(input.configPath, (p) => ["--config", p]),
+    ...buildWorkerFilterArgs(input),
+    ...buildWorkerFlagArgs(input),
+  ];
+}
+
+async function buildParentHookRuntime(
+  hookPlatform: Platform,
+  config: ProvConfig,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult | undefined> {
+  const builders: Partial<Record<Platform, () => Promise<RuntimeResult | null | undefined>>> = {
+    web: () => buildWebRuntime(config),
+    electron: () => buildElectronRuntime(config, resolveFromConfig),
+    electrobun: () => buildElectrobunRuntime(config, resolveFromConfig),
+    android: () => buildLocalAndroidRuntime(config, null, resolveFromConfig),
+    ios: () => buildLocalIOSRuntime(config, null, resolveFromConfig),
+  };
+  const builder = builders[hookPlatform];
+  if (!builder) return undefined;
+  return (await builder()) ?? undefined;
+}
+
+function createParentHookContextManager(
+  hookPlatform: Platform,
+  config: ProvConfig,
+  resolveFromConfig: (p: string) => string,
+  updateBaselines: boolean | undefined,
+) {
+  let parentHookRuntime: RuntimeResult | undefined;
+
+  const getContext = async () => {
+    if (!parentHookRuntime) {
+      parentHookRuntime = await buildParentHookRuntime(hookPlatform, config, resolveFromConfig);
+    }
+    if (!parentHookRuntime) {
+      return {
+        app: undefined,
+        expect: undefined,
+        platform: hookPlatform,
+        workerIndex: 0,
+        parallelIndex: 0,
+      };
+    }
+    const { runtime: hookRt, engineConfig: hookEngineCfg } = parentHookRuntime;
+    const hookApp = createPromiseApp(
+      hookRt.driver,
+      hookEngineCfg.appId,
+      hookEngineCfg.coordinatorConfig,
+      undefined,
+      {
+        platform: hookPlatform,
+        storybook: hookEngineCfg.storybook,
+        launchOptions: hookEngineCfg.launchOptions,
+        visualRegression: hookEngineCfg.visualRegression,
+      },
+    );
+    const hookExpect = createPromiseExpect(
+      hookRt.driver,
+      hookEngineCfg.coordinatorConfig,
+      undefined,
+      {
+        flowFilePath: "",
+        flowName: "beforeAll/afterAll",
+        platform: hookPlatform,
+        updateBaselines: updateBaselines ?? false,
+      },
+      hookEngineCfg.visualRegression,
+    );
+    return {
+      app: hookApp,
+      expect: hookExpect,
+      platform: hookPlatform,
+      workerIndex: 0,
+      parallelIndex: 0,
+    };
+  };
+
+  const cleanup = async () => {
+    if (!parentHookRuntime) return;
+    await parentHookRuntime.runtime.cleanup().catch(() => {});
+    parentHookRuntime = undefined;
+  };
+
+  return { getContext, cleanup };
+}
+
+async function readShardArtifactEntries(
+  shardOutDirs: string[],
+  readdirFs: typeof ReaddirFn,
+): Promise<Array<{ shardDir: string; entries: string[] }>> {
+  return Promise.all(
+    shardOutDirs.map(async (shardDir) => {
+      try {
+        const entries = (await readdirFs(shardDir)).filter(
+          (entry) => entry !== "results.json" && entry !== ".spana",
+        );
+        return { shardDir, entries };
+      } catch {
+        const emptyEntries: string[] = [];
+        return { shardDir, entries: emptyEntries };
+      }
+    }),
+  );
+}
+
+function groupArtifactCopyTasks(
+  shardEntries: Array<{ shardDir: string; entries: string[] }>,
+  outputDir: string,
+): Map<string, Array<{ src: string; dest: string }>> {
+  const tasksByDest = new Map<string, Array<{ src: string; dest: string }>>();
+  for (const { shardDir, entries } of shardEntries) {
+    for (const entry of entries) {
+      const src = join(shardDir, entry);
+      const dest = join(outputDir, entry);
+      const group = tasksByDest.get(dest);
+      if (group) group.push({ src, dest });
+      else tasksByDest.set(dest, [{ src, dest }]);
+    }
+  }
+  return tasksByDest;
+}
+
+async function copyArtifactGroupSequentially(
+  group: Array<{ src: string; dest: string }>,
+  cp: typeof CpFn,
+  pathRewrites: Array<[string, string]>,
+): Promise<void> {
+  for (const { src, dest } of group) {
+    try {
+      await cp(src, dest, { recursive: true, force: true });
+      pathRewrites.push([src, dest]);
+    } catch {
+      // shard wrote no artifacts
+    }
+  }
+}
+
+function rewriteAttachmentPath(p: string, pathRewrites: Array<[string, string]>): string {
+  for (const [src, dest] of pathRewrites) {
+    if (p === src || p.startsWith(`${src}/`) || p.startsWith(`${src}\\`)) {
+      return dest + p.slice(src.length);
+    }
+  }
+  return p;
+}
+
+async function mergeShardArtifactsAndRewriteResults(
+  shardOutDirs: string[],
+  outputDir: string,
+  results: TestResult[],
+): Promise<TestResult[]> {
+  const { cp, mkdir: mkdirFs, readdir: readdirFs, rm: rmFs } = await import("node:fs/promises");
+  const pathRewrites: Array<[string, string]> = [];
+  await mkdirFs(outputDir, { recursive: true });
+  try {
+    const shardEntries = await readShardArtifactEntries(shardOutDirs, readdirFs);
+    const tasksByDest = groupArtifactCopyTasks(shardEntries, outputDir);
+    await Promise.all(
+      Array.from(tasksByDest.values(), (group) =>
+        copyArtifactGroupSequentially(group, cp, pathRewrites),
+      ),
+    );
+  } finally {
+    await Promise.all(
+      shardOutDirs.map((shardDir) =>
+        rmFs(shardDir, { recursive: true, force: true }).catch(() => {}),
+      ),
+    );
+  }
+  return results.map((r) => ({
+    ...r,
+    ...ifTruthy(r.attachments, (v) => ({
+      attachments: v.map((a) => ({
+        ...a,
+        path: rewriteAttachmentPath(a.path, pathRewrites),
+      })),
+    })),
+  }));
+}
+
+async function persistMultiProcessArtifacts(params: {
+  outputDir: string;
+  flowDir: string;
+  platforms: Platform[];
+  mergedResults: TestResult[];
+  selectedLoadedFlows: LoadedFlowSource[];
+  resolvedWriteTimingsFile: string | undefined;
+}): Promise<void> {
+  const sourcePathsByFlowName = new Map(
+    params.selectedLoadedFlows.map((loaded) => [loaded.flow.name, loaded.sourcePath]),
+  );
+  try {
+    await writeLastRunState(
+      createLastRunStatePath(params.outputDir),
+      buildLastRunState({
+        flowDir: params.flowDir,
+        platforms: params.platforms,
+        results: params.mergedResults,
+        sourcePathsByFlowName,
+      }),
+    );
+  } catch {
+    // best-effort state save
+  }
+
+  if (params.resolvedWriteTimingsFile) {
+    try {
+      await writeDurationHintsFile(params.resolvedWriteTimingsFile, params.mergedResults);
+    } catch (error) {
+      console.log(
+        `Warning: Failed to write timings file at ${params.resolvedWriteTimingsFile}: ${formatError(error)}`,
+      );
+    }
+  }
+}
+
+function notifyMultiProcessReporters(
+  reporters: Reporter[],
+  poolResult: {
+    passed: number;
+    failed: number;
+    skipped: number;
+    flaky: number;
+    totalDurationMs: number;
+  },
+  redactedResults: TestResult[],
+  platforms: Platform[],
+): void {
+  const singlePlatform = platforms.length === 1 ? platforms[0] : undefined;
+  const platformDurations = singlePlatform
+    ? { [singlePlatform]: poolResult.totalDurationMs }
+    : undefined;
+  for (const reporter of reporters) {
+    reporter.onRunComplete({
+      total: redactedResults.length,
+      passed: poolResult.passed,
+      failed: poolResult.failed,
+      skipped: poolResult.skipped,
+      flaky: poolResult.flaky,
+      durationMs: poolResult.totalDurationMs,
+      platformDurations,
+      results: redactedResults,
+      platforms,
+    });
+  }
+}
+
+function canUseMultiProcessPool(
+  opts: TestCommandOptions,
+  requestedWorkers: number | undefined,
+  cliEntrypoint: string | undefined,
+): boolean {
+  return Boolean(
+    requestedWorkers &&
+    !opts.shard &&
+    !opts.watch &&
+    !opts.validateConfigOnly &&
+    !opts.device &&
+    !process.env.SPANA_WORKER_PROCESS &&
+    cliEntrypoint,
+  );
+}
+
+interface MultiProcessAttemptParams {
+  opts: TestCommandOptions;
+  config: ProvConfig;
+  platforms: Platform[];
+  flowDir: string;
+  flowDirs: string[];
+  rawCliPaths: string[];
+  workDir: string;
+  configPath?: string;
+  outputDir: string;
+  reporterNames: string;
+  resolvedTimingsFile?: string;
+  resolvedWriteTimingsFile?: string;
+  resolveFromConfig: (p: string) => string;
+  runStartedAt: number;
+}
+
+async function discoverMultiProcessWorkUnits(params: MultiProcessAttemptParams) {
+  const { opts, config, outputDir, resolvedTimingsFile } = params;
+  const discoveryInput: FlowDiscoveryInput = {
+    flowDir: params.flowDir,
+    flowDirs: params.flowDirs,
+    cwd: params.workDir,
+    configPath: params.configPath,
+    tags: opts.tags,
+    grep: opts.grep,
+    grepInvert: opts.grepInvert,
+    passWithNoTests: opts.passWithNoTests,
+    platforms: params.platforms,
+    timingsFile: resolvedTimingsFile,
+    lastFailed: opts.lastFailed,
+    changed: opts.changed,
+    changedSince: opts.changedSince,
+    filters: config.filters,
+    outputDir,
+  };
+  const [mpFlowResult, mpPriorRunState, mpTimingsHints] = await Promise.all([
+    discoverAndFilterFlows(discoveryInput),
+    readLastRunState(createLastRunStatePath(outputDir)),
+    resolvedTimingsFile ? readDurationHintsFile(resolvedTimingsFile) : Promise.resolve({}),
+  ]);
+  if (!mpFlowResult.ok) {
+    return {
+      ok: false as const,
+      earlyResult: {
+        success: mpFlowResult.success,
+        watchRoots: mpFlowResult.watchRoots,
+        summary: emptyTestCommandResult(mpFlowResult.success, Date.now() - params.runStartedAt),
+      },
+    };
+  }
+  const mpDurationHints = {
+    ...mpTimingsHints,
+    ...extractDurationHints(mpPriorRunState),
+  };
+  // Group serial suites FIRST before sorting units by duration hints so serial groups stay intact across --processes (2.5)
+  const orderedUnits = buildOrderedWorkUnits(mpFlowResult.selectedFlows, mpDurationHints);
+  return { ok: true as const, orderedUnits, mpFlowResult };
+}
+
+async function executeMultiProcessRun(
+  params: MultiProcessAttemptParams,
+  cliEntrypoint: string,
+  requestedWorkers: number,
+  maxWorkersPerProcess: number | undefined,
+  effectivePlan: { processCount: number; workersPerProcess: number[] },
+  orderedUnits: ReturnType<typeof buildOrderedWorkUnits>,
+  mpFlowResult: {
+    selectedLoadedFlows: LoadedFlowSource[];
+    watchRoots: string[];
+    filterSummaries: string[];
+  },
+): Promise<RunTestCommandOnceResult> {
+  const { opts, config, platforms, outputDir, workDir, rawCliPaths } = params;
+  const totalFlowCountMp = orderedUnits.reduce((acc, u) => acc + u.length, 0);
+  console.log(
+    `Running ${totalFlowCountMp} flow(s) across ${effectivePlan.processCount} OS processes (${effectivePlan.workersPerProcess.join("+")} workers, dynamic longest-first queue)...\n`,
+  );
+
+  const { redactor, reporters } = await setupReporters(
+    params.reporterNames,
+    config,
+    params.resolveFromConfig,
+    opts.appiumUrl,
+    opts,
+    mpFlowResult.filterSummaries,
+  );
+  const queueServer = await startSharedFlowQueueServer(
+    orderedUnits.map((unit) => unit.map((f) => f.name)),
+    { claimOf: queueClaimOf(orderedUnits.flat(), config.scheduling) },
+  );
+
+  const runTag = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
+  const baseWarmScope = config.execution?.web?.warmBrowserScope ?? `mp-${runTag}`;
+  const shardOutDirs: string[] = [];
+  let workerIndexOffsetCursor = 0;
+
+  const hookManager = createParentHookContextManager(
+    platforms[0] ?? "web",
+    config,
+    params.resolveFromConfig,
+    opts.updateBaselines,
+  );
+
+  try {
+    if (config.hooks?.beforeAll) {
+      await config.hooks.beforeAll(await hookManager.getContext());
+      if (!config.hooks.afterAll) {
+        await hookManager.cleanup();
+      }
+    }
+
+    const poolResult = await runMultiProcessPool({
+      queue: queueServer,
+      expectedFlowNames: orderedUnits.flat().map((f) => f.name),
+      platform: platforms[0],
+      totalWorkers: requestedWorkers,
+      maxWorkersPerProcess,
+      processes: effectivePlan.processCount,
+      buildShardCommand: (shardIndex, _shardTotal, workerCount) => {
+        const shardOutDir = join(tmpdir(), `spana-mp-${runTag}-p${shardIndex}`);
+        const reportPath = join(shardOutDir, "results.json");
+        const myOffset = workerIndexOffsetCursor;
+        workerIndexOffsetCursor += workerCount;
+        shardOutDirs.push(shardOutDir);
+        const args = buildWorkerCliArgs({
+          cliEntrypoint,
+          flowPaths: rawCliPaths,
+          platforms,
+          workerCount,
+          browser: opts.browser,
+          configPath: opts.configPath,
+          tags: opts.tags,
+          grep: opts.grep,
+          grepInvert: opts.grepInvert,
+          changedSince: opts.changedSince,
+          retries: opts.retries,
+          jsCoverage: opts.jsCoverage,
+          recordImpact: opts.recordImpact,
+          trace: opts.trace,
+          headed: opts.headed,
+          bail: opts.bail,
+        });
+        return {
+          command: process.execPath,
+          args,
+          cwd: workDir,
+          env: {
+            SPANA_WORKER_PROCESS: "1",
+            SPANA_QUEUE_URL: queueServer.url,
+            SPANA_OUTPUT_DIR: shardOutDir,
+            SPANA_WORKER_REPORT_PATH: reportPath,
+            SPANA_WORKER_INDEX_OFFSET: String(myOffset),
+            SPANA_WORKER_COUNT: String(requestedWorkers),
+            ...whenObj(workerCount === 1, { SPANA_WORKER_INDEX: String(myOffset) }),
+            SPANA_WARM_SCOPE: `${baseWarmScope}-p${shardIndex}`,
+          },
+          reportJsonPath: reportPath,
+        };
+      },
+    });
+
+    const mergedResults = await mergeShardArtifactsAndRewriteResults(
+      shardOutDirs,
+      outputDir,
+      poolResult.results,
+    );
+    const redactedResults = mergedResults.map(createResultRedactor(redactor));
+    notifyMultiProcessReporters(reporters, poolResult, redactedResults, platforms);
+
+    if (config.hooks?.afterAll) {
+      try {
+        const afterHookCtx = await hookManager.getContext();
+        await config.hooks.afterAll({ ...afterHookCtx, summary: { results: redactedResults } });
+      } catch (hookError) {
+        console.warn(`afterAll hook failed: ${formatError(hookError)}`);
+      }
+    }
+
+    await persistMultiProcessArtifacts({
+      outputDir,
+      flowDir: params.flowDir,
+      platforms,
+      mergedResults,
+      selectedLoadedFlows: mpFlowResult.selectedLoadedFlows,
+      resolvedWriteTimingsFile: params.resolvedWriteTimingsFile,
+    });
+
+    return {
+      success: poolResult.failed === 0,
+      watchRoots: mpFlowResult.watchRoots,
+      summary: summarizeTestResults(
+        redactedResults,
+        poolResult.totalDurationMs,
+        poolResult.failed === 0,
+      ),
+    };
+  } finally {
+    await hookManager.cleanup();
+    await queueServer.close();
+  }
+}
+
+export async function tryRunMultiProcessMode(
+  params: MultiProcessAttemptParams,
+): Promise<RunTestCommandOnceResult | null> {
+  const { opts, config } = params;
+  const maxWorkersPerProcess = config.defaults?.maxWorkersPerProcess;
+  const requestedProcesses = opts.processes ?? config.defaults?.processes;
+  const requestedWorkers = opts.workers ?? config.defaults?.workers ?? requestedProcesses;
+  const cliEntrypoint = resolveSpanaCliEntrypoint();
+
+  if (
+    !canUseMultiProcessPool(opts, requestedWorkers, cliEntrypoint) ||
+    !requestedWorkers ||
+    !cliEntrypoint
+  ) {
+    return null;
+  }
+
+  const plan = planProcessPool(requestedWorkers, maxWorkersPerProcess, requestedProcesses);
+  if (plan.processCount <= 1) return null;
+
+  const discovered = await discoverMultiProcessWorkUnits(params);
+  if (!discovered.ok) return discovered.earlyResult;
+
+  const effectiveProcesses = Math.min(
+    plan.processCount,
+    Math.max(1, discovered.orderedUnits.length),
+  );
+  const effectivePlan = planProcessPool(requestedWorkers, maxWorkersPerProcess, effectiveProcesses);
+  if (effectivePlan.processCount <= 1) return null;
+
+  return executeMultiProcessRun(
+    params,
+    cliEntrypoint,
+    requestedWorkers,
+    maxWorkersPerProcess,
+    effectivePlan,
+    discovered.orderedUnits,
+    discovered.mpFlowResult,
+  );
+}
