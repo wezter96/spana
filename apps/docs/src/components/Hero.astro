@@ -1,0 +1,192 @@
+---
+import Diagram from "./Diagram.astro";
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+---
+
+<section class="intro">
+  <div>
+    <h1 id="_top" data-page-title>
+      One test.
+      <br />
+      Every screen<span>.</span>
+    </h1>
+    <p>
+      End-to-end testing built on{" "}
+      <a class="effect" href="#example">
+        <img src={base + "/assets/effect.svg"} alt="" width="22" height="22" />
+        Effect
+      </a>. Write one TypeScript flow for web, mobile, and desktop.
+    </p>
+    <div class="actions">
+      <a class="primary" href={base + "/getting-started/quick-start/"}>
+        Get started{" "}
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          aria-hidden="true"
+        >
+          <path d="M2 10h15m-6-6 6 6-6 6" />
+        </svg>
+      </a>
+      <button type="button" id="install" aria-label="Copy install command">
+        <code>npm install -D spana-test</code>
+        <svg
+          width="17"
+          height="17"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          aria-hidden="true"
+        >
+          <rect x="7" y="7" width="11" height="11" rx="2" />
+          <path d="M4 13H2V2h11v2" />
+        </svg>
+        <span role="status"></span>
+      </button>
+    </div>
+  </div>
+  <Diagram />
+</section>
+<script>
+  const button = document.querySelector<HTMLButtonElement>("#install")!;
+  button.addEventListener("click", async () => {
+    const code = button.querySelector("code")!;
+    const status = button.querySelector("span")!;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      status.textContent = "Copied";
+    } catch {
+      window.getSelection()?.selectAllChildren(code);
+      status.textContent = "Select and copy";
+    }
+    setTimeout(() => (status.textContent = ""), 2000);
+  });
+</script>
+<style>
+  .intro {
+    display: grid;
+    grid-template-columns: 49% 51%;
+    align-items: center;
+    padding: clamp(3rem, 4vw, 4rem) 0;
+  }
+  h1 {
+    font-size: clamp(3.2rem, 7.15vw, 6.35rem);
+    letter-spacing: -0.061em;
+    color: var(--sl-color-white);
+    font-weight: 720;
+    line-height: 0.96;
+    margin-left: -0.055em;
+  }
+  h1 span {
+    color: var(--signal);
+  }
+  p {
+    font-size: clamp(1.16rem, 1.65vw, 1.45rem);
+    max-width: 38ch;
+    line-height: 1.46;
+    letter-spacing: -0.017em;
+    margin: 1.7rem 0 2.2rem;
+    color: var(--spana-muted);
+  }
+  .effect {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22em;
+    font-weight: 700;
+    color: var(--sl-color-white);
+    text-decoration: none;
+    vertical-align: bottom;
+  }
+  .effect:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+  :global([data-theme="dark"]) .effect img {
+    filter: invert(1);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  button {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    height: 3.25rem;
+    padding: 0 1rem;
+    border-radius: 6px;
+    border: 1px solid var(--sl-color-gray-5);
+    background: transparent;
+    color: var(--sl-color-white);
+    cursor: pointer;
+  }
+  button:hover {
+    border-color: currentColor;
+  }
+  button span:not(:empty) {
+    position: absolute;
+    top: 110%;
+    font: 500 0.9rem var(--sl-font);
+  }
+  button code {
+    font: 500 0.875rem var(--sl-font-mono);
+    background: none;
+    padding: 0;
+  }
+  button svg {
+    color: var(--spana-muted);
+  }
+  @media (max-width: 68rem) {
+    .actions {
+      gap: 0.75rem;
+    }
+    button {
+      padding: 0 0.6rem;
+      gap: 0.5rem;
+    }
+    button code {
+      font-size: 0.8125rem;
+    }
+  }
+  @media (max-width: 55rem) {
+    .intro {
+      grid-template-columns: 1fr;
+      padding-bottom: 1.5rem;
+      gap: 2rem;
+    }
+    h1 {
+      font-size: min(14.8vw, 6rem);
+    }
+    p {
+      margin: 1.3rem 0 1.6rem;
+    }
+    .intro :global(.diagram) {
+      width: min(100%, 32rem);
+      margin: auto;
+    }
+  }
+  @media (max-width: 29rem) {
+    .actions {
+      align-items: stretch;
+    }
+    .actions > * {
+      width: 100%;
+      justify-content: center;
+    }
+    button code {
+      font-size: 0.875rem;
+    }
+    .intro {
+      padding-top: 2.5rem;
+      gap: 1.75rem;
+    }
+  }
+</style>

@@ -1,0 +1,591 @@
+---
+// True isometric projection: x runs down-right, y runs down-left, z runs up.
+type V = [number, number, number];
+const K = Math.sqrt(3) / 2;
+const O = [336, 306];
+const r = (n: number) => Math.round(n * 100) / 100;
+const dir = ([x, y, z]: V) => [(x - y) * K, (x + y) / 2 - z];
+const at = ([x, y, z]: V) => [r(O[0] + (x - y) * K), r(O[1] + (x + y) / 2 - z)];
+const line = (...vs: V[]) => "M" + vs.map((v) => at(v).join(" ")).join("L");
+const face = (...vs: V[]) => line(...vs) + "Z";
+// Maps a flat drawing onto the plane through `o` spanned by unit directions `u` (right) and `v` (down).
+const plane = (o: V, u: V, v: V) =>
+  `matrix(${[...dir(u), ...dir(v)].map(r).join(" ")} ${at(o).join(" ")})`;
+const shift = (d: V, t: number) => `translate(${dir(d).map((n) => r(n * t)).join(" ")})`;
+const steps = (n: number) => Array.from({ length: n + 1 }, (_, i) => i);
+
+const X: V = [1, 0, 0];
+const Y: V = [0, 1, 0];
+const DOWN: V = [0, 0, -1];
+
+// Laptop (web): base on the floor, lid hinged at the back and reclined 14°.
+const tilt = (14 * Math.PI) / 180;
+const lap = { x: -238, y: -2, w: 140, d: 92, h: 92, base: 5 };
+const lid: V = [0, Math.sin(tilt), -Math.cos(tilt)];
+const lidBack: V = [0, -Math.cos(tilt), -Math.sin(tilt)];
+const lapBase = plane([lap.x, lap.y, lap.base], X, Y);
+const lapLid = plane(
+  [lap.x, lap.y + 4 - lap.h * Math.sin(tilt), lap.base + lap.h * Math.cos(tilt)],
+  X,
+  lid,
+);
+const keys = steps(11).flatMap((c) => steps(3).map((row) => [17 + c * 9, 13 + row * 9]));
+
+// Monitor (desktop): panel faces +x, stand behind it.
+const mon = { x: -6, y: -78, w: 172, h: 114, z: 150, depth: 6 };
+const monPanel = plane([mon.x, mon.y, mon.z], [0, -1, 0], DOWN);
+const monBase = plane([-58, -128, 4], X, [0, -1, 0]);
+const neck = { x0: -30, x1: -20, y0: -172, y1: -156 };
+
+// Phone (mobile): lying flat in front.
+const phone = { x: 78, y: 4, w: 62, h: 124, t: 6 };
+const phoneTop = plane([phone.x, phone.y, phone.t], X, Y);
+
+// Spana core: the brand mark, corrected to a true 30° projection and shaded as a solid.
+const s = 3.3;
+const coreY = 0.57735 * (17 / 9);
+const core = `translate(${O[0]} ${O[1] + 34}) scale(${s} ${r(s * coreY)}) translate(-18 -35)`;
+const coreTop = O[1] + 34 - 34 * s * coreY;
+
+const pad = (x: number, y: number) => plane([x, y, 0], X, Y);
+const traces = [
+  line([-12, 33, 0], [-12, 52, 0], [-98, 52, 0]),
+  line([33, -12, 0], [50, -12, 0], [50, -164, 0], [14, -164, 0]),
+  line([33, 22, 0], [78, 22, 0]),
+];
+
+// Each device shows the same flow in a 48 x 52 box: fill two fields, tap, see a check.
+const screens = [
+  { kind: "web", m: lapLid, ui: "translate(46 24) scale(1)" },
+  { kind: "desktop", m: monPanel, ui: "translate(80 28) scale(1.15)" },
+  { kind: "mobile", m: phoneTop, ui: "translate(11 34) scale(0.83)" },
+];
+---
+
+<svg
+  class="diagram"
+  viewBox="0 0 640 510"
+  fill="none"
+  stroke-linejoin="round"
+  stroke-linecap="round"
+  role="img"
+  aria-label="One Spana test runs on a laptop browser, a desktop app and a phone at once. Each device fills in a sign-in form, taps the button and shows a passing check."
+>
+  <defs>
+    <pattern
+      id="dg-grid"
+      width={r(40 * K)}
+      height="20"
+      x={r(O[0] % (40 * K))}
+      y={O[1] % 20}
+      patternUnits="userSpaceOnUse"
+    >
+      {[[0, 0], [40 * K, 0], [0, 20], [40 * K, 20], [20 * K, 10]].map(([x, y]) => (
+        <circle cx={r(x)} cy={y} r="1" fill="var(--ink)" />
+      ))}
+    </pattern>
+    <radialGradient id="dg-fade">
+      <stop offset=".45" stop-color="white" stop-opacity=".5" />
+      <stop offset="1" stop-color="white" stop-opacity="0" />
+    </radialGradient>
+    <mask id="dg-floor">
+      <ellipse cx={O[0] + 20} cy={O[1] + 10} rx="330" ry="191" fill="url(#dg-fade)" />
+    </mask>
+    <filter id="dg-soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="5" />
+    </filter>
+    <clipPath id="dg-mark">
+      <path d="M1 10 18 1l17 9-7 4-10-5-3 1.6 20 10.5v5L18 35 1 26l7-4 10 5 3-1.6L1 15z" />
+    </clipPath>
+  </defs>
+
+  <!-- Floor: an isometric dot lattice that fades out at the edges. -->
+  <rect width="640" height="510" fill="url(#dg-grid)" mask="url(#dg-floor)" />
+
+  <!-- Contact shadows. -->
+  <g fill="var(--shadow)" filter="url(#dg-soft)">
+    <rect transform={lapBase} x="4" y="6" width={lap.w} height={lap.d} rx="8" />
+    <rect transform={monBase} x="2" y="4" width="70" height="66" rx="12" />
+    <rect transform={phoneTop} x="3" y="5" width={phone.w} height={phone.h} rx="12" />
+    <path d={face([-30, -30, 0], [40, -30, 0], [40, 40, 0], [-30, 40, 0])} />
+  </g>
+
+  <!-- Traces from the core to each device, on the floor grid. -->
+  <g stroke="var(--rail)" stroke-width="5">
+    {traces.map((d) => <path d={d} />)}
+  </g>
+  <g stroke="var(--signal)" stroke-width="1.5">
+    {traces.map((d) => <path d={d} />)}
+  </g>
+  <g stroke="var(--signal)" stroke-width="4">
+    {traces.map((d) => <path class="pulse" d={d} pathLength="1" />)}
+  </g>
+
+  <!-- Monitor stand. -->
+  <g stroke="var(--ink)" stroke-width="1.25">
+    {steps(4).map((t) => (
+      <rect transform={`${shift(DOWN, t)} ${monBase}`} width="70" height="66" rx="12" fill="var(--right)" />
+    ))}
+    <rect transform={monBase} width="70" height="66" rx="12" fill="var(--top)" />
+    <path d={face([neck.x1, neck.y0, 4], [neck.x1, neck.y1, 4], [neck.x1, neck.y1, 96], [neck.x1, neck.y0, 96])} fill="var(--right)" />
+    <path d={face([neck.x0, neck.y1, 4], [neck.x1, neck.y1, 4], [neck.x1, neck.y1, 96], [neck.x0, neck.y1, 96])} fill="var(--left)" />
+  </g>
+
+  <!-- Monitor panel: extruded backwards, then the bezel. -->
+  <g stroke="var(--ink)" stroke-width="1.25">
+    {steps(mon.depth).map((t) => (
+      <rect transform={`${shift([-1, 0, 0], t)} ${monPanel}`} width={mon.w} height={mon.h} rx="6" fill="var(--left)" />
+    ))}
+    <rect transform={monPanel} width={mon.w} height={mon.h} rx="6" fill="var(--bezel)" />
+  </g>
+
+  <!-- Laptop base with keyboard and trackpad. -->
+  <g stroke="var(--ink)" stroke-width="1.25">
+    {steps(lap.base).map((t) => (
+      <rect transform={`${shift(DOWN, t)} ${lapBase}`} y={0} width={lap.w} height={lap.d} rx="7" fill="var(--right)" />
+    ))}
+    <g transform={lapBase}>
+      <rect width={lap.w} height={lap.d} rx="7" fill="var(--top)" />
+      <rect x="13" y="9" width="114" height="44" rx="3" fill="var(--left)" stroke-width=".75" />
+      {keys.map(([x, y]) => (
+        <rect x={x} y={y} width="7" height="7" rx="1.2" fill="var(--top)" stroke-width=".6" />
+      ))}
+      <rect x="47" y="60" width="46" height="26" rx="3" stroke-width=".75" />
+    </g>
+  </g>
+
+  <!-- Laptop lid. -->
+  <g stroke="var(--ink)" stroke-width="1.25">
+    {steps(3).map((t) => (
+      <rect transform={`${shift(lidBack, t)} ${lapLid}`} width={lap.w} height={lap.h} rx="6" fill="var(--left)" />
+    ))}
+    <rect transform={lapLid} width={lap.w} height={lap.h} rx="6" fill="var(--bezel)" />
+  </g>
+
+  <!-- Spana core. -->
+  <g transform={core} clip-path="url(#dg-mark)" stroke="none">
+    <path d="M1 10 18 1l17 9-17 9z" fill="var(--signal)" />
+    <path d="M1 10 18 19v16L1 26z" fill="var(--signal-left)" />
+    <path d="M35 10 18 19v16l17-9z" fill="var(--signal-right)" />
+  </g>
+  <path
+    transform={core}
+    d="M1 10 18 1l17 9-7 4-10-5-3 1.6 20 10.5v5L18 35 1 26l7-4 10 5 3-1.6L1 15z"
+    stroke="var(--ink)"
+    stroke-width="1.25"
+    vector-effect="non-scaling-stroke"
+  />
+
+  <!-- Phone. -->
+  <g stroke="var(--ink)" stroke-width="1.25">
+    {steps(phone.t).map((t) => (
+      <rect transform={`${shift(DOWN, t)} ${phoneTop}`} width={phone.w} height={phone.h} rx="11" fill="var(--right)" />
+    ))}
+    <rect transform={phoneTop} width={phone.w} height={phone.h} rx="11" fill="var(--bezel)" />
+  </g>
+
+  <!-- Screens: device chrome plus the same flow on every device. -->
+  {screens.map(({ kind, m, ui }) => (
+    <g transform={m} class="screen">
+      {kind === "web" && (
+        <g>
+          <rect x="5" y="5" width={lap.w - 10} height={lap.h - 10} rx="2" fill="var(--screen)" />
+          <path d={`M5 17H${lap.w - 5}`} stroke="var(--line)" />
+          {[11, 16, 21].map((x) => <circle cx={x} cy="11" r="1.6" fill="var(--mute)" />)}
+          <rect x="34" y="8" width="72" height="6" rx="3" fill="var(--chip)" />
+          <circle cx="38.5" cy="11" r="1.4" fill="var(--signal)" />
+        </g>
+      )}
+      {kind === "desktop" && (
+        <g>
+          <rect x="5" y="5" width={mon.w - 10} height={mon.h - 18} rx="2" fill="var(--wall)" />
+          <rect x="12" y="11" width={mon.w - 24} height={mon.h - 31} rx="3" fill="var(--screen)" stroke="var(--line)" />
+          <path d={`M12 20H${mon.w - 12}M44 20v${mon.h - 40}`} stroke="var(--line)" />
+          {[17, 22, 27].map((x) => <circle cx={x} cy="15.5" r="1.5" fill="var(--mute)" />)}
+          {[26, 33, 40, 47].map((y, i) => (
+            <rect x="17" y={y} width={i ? 20 : 16} height="2.4" rx="1.2" fill={i ? "var(--mute)" : "var(--ink)"} />
+          ))}
+          <circle cx={mon.w / 2} cy={mon.h - 6.5} r="1.6" fill="var(--mute)" />
+        </g>
+      )}
+      {kind === "mobile" && (
+        <g>
+          <rect x="3" y="3" width={phone.w - 6} height={phone.h - 6} rx="9" fill="var(--screen)" />
+          <rect x="24" y="7" width="14" height="4.5" rx="2.25" fill="var(--bezel)" />
+          <rect x="21" y="115" width="20" height="1.6" rx=".8" fill="var(--ink)" />
+        </g>
+      )}
+      <g transform={ui}>
+        <g class="form">
+          <rect width="26" height="4" rx="2" fill="var(--ink)" />
+          <rect y="12" width="48" height="9" rx="2.2" fill="var(--screen)" stroke="var(--line)" />
+          <rect class="type1" x="3.5" y="15.5" width="22" height="2" rx="1" fill="var(--ink)" />
+          <rect y="25" width="48" height="9" rx="2.2" fill="var(--screen)" stroke="var(--line)" />
+          <g class="type2" fill="var(--ink)">
+            {steps(5).map((i) => <circle cx={5 + i * 4} cy="29.5" r="1.1" />)}
+          </g>
+          <rect class="press" y="40" width="48" height="11" rx="2.6" fill="var(--signal)" />
+          <rect x="16" y="44.75" width="16" height="1.5" rx=".75" fill="white" />
+          <circle class="ring" cx="26" cy="45.5" r="7" stroke="var(--signal)" stroke-width="1.2" />
+          {kind === "mobile" ? (
+            <circle class="touch" cx="26" cy="45.5" r="4" fill="var(--ink)" fill-opacity=".22" />
+          ) : (
+            <path
+              class="cursor"
+              d="M28 46v10.5l2.6-2.4 1.9 4.2 1.7-.8-1.8-4.1H36z"
+              fill="var(--ink)"
+              stroke="var(--screen)"
+              stroke-width=".8"
+            />
+          )}
+        </g>
+        <g class="done">
+          <circle cx="24" cy="20" r="11" fill="var(--signal)" />
+          <path class="tick" d="m19 20.2 3.5 3.5 7-7.2" stroke="white" stroke-width="2.4" pathLength="1" />
+          <rect x="9" y="38" width="30" height="3.6" rx="1.8" fill="var(--ink)" />
+          <rect x="14" y="45" width="20" height="2.6" rx="1.3" fill="var(--mute)" />
+        </g>
+      </g>
+    </g>
+  ))}
+
+  <!-- Run status above the core. -->
+  <g class="status" transform={`translate(${O[0] - 11} ${r(coreTop - 30)})`}>
+    <path d="M11 13v14" stroke="var(--ink)" stroke-width="1" stroke-dasharray="2 3" />
+    <rect x="-50" y="-13" width="112" height="26" rx="13" fill="var(--paper)" stroke="var(--ink)" stroke-width="1.25" />
+    <g class="running">
+      <circle class="spin" cx="-35" r="5.5" stroke="var(--mute)" stroke-width="1.6" stroke-dasharray="20 15" />
+      <text x="-23" y="4.5">running</text>
+    </g>
+    <g class="passed">
+      <circle cx="-35" r="7" fill="var(--signal)" />
+      <path d="m-38 .2 2.2 2.2 4.2-4.4" stroke="white" stroke-width="1.8" />
+      <text x="-23" y="4.5">3/3 passed</text>
+    </g>
+  </g>
+</svg>
+
+<style>
+  .diagram {
+    --T: 7.5s;
+    --ink: #1a1b1b;
+    --paper: #fffefa;
+    --top: #fffefa;
+    --left: #efeee8;
+    --right: #dcdbd4;
+    --bezel: #1f2020;
+    --screen: #fffefa;
+    --wall: #e9e3d6;
+    --chip: #efeee8;
+    --line: #d9d8d1;
+    --mute: #bdbcb5;
+    --rail: #f0eee7;
+    --shadow: rgba(26, 27, 27, 0.16);
+    --signal-left: #d23417;
+    --signal-right: #a82811;
+    width: 106%;
+    max-width: none;
+    overflow: visible;
+  }
+  :global([data-theme="dark"]) .diagram {
+    --ink: #e7e5df;
+    --paper: #1c1d1d;
+    --top: #2c2d2c;
+    --left: #232423;
+    --right: #1b1c1b;
+    --bezel: #0b0c0c;
+    --screen: #1f2020;
+    --wall: #3a3430;
+    --chip: #2c2d2c;
+    --line: #3c3d3b;
+    --mute: #61625e;
+    --rail: #262726;
+    --shadow: rgba(0, 0, 0, 0.5);
+  }
+  .screen rect,
+  .screen path:not(.tick),
+  .screen circle,
+  .diagram > g > rect,
+  .diagram > g > path {
+    vector-effect: non-scaling-stroke;
+  }
+  text {
+    font: 600 12.5px var(--sl-font-mono);
+    letter-spacing: -0.02em;
+    fill: var(--ink);
+    stroke: none;
+  }
+
+  /* The resting frame is the finished run: every device passed. */
+  .form,
+  .running,
+  .pulse,
+  .ring,
+  .touch {
+    opacity: 0;
+  }
+  .tick {
+    stroke-dasharray: 1;
+  }
+  .type1,
+  .type2,
+  .press,
+  .cursor,
+  .ring,
+  .touch,
+  .spin {
+    transform-box: fill-box;
+  }
+  .type1,
+  .type2 {
+    transform-origin: left center;
+  }
+  .press,
+  .ring,
+  .touch,
+  .spin {
+    transform-origin: center;
+  }
+  .cursor {
+    transform-origin: 0 0;
+  }
+  .pulse {
+    stroke-dasharray: 0.14 2;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .form,
+    .done,
+    .running,
+    .passed,
+    .pulse,
+    .type1,
+    .type2,
+    .press,
+    .cursor,
+    .ring,
+    .touch,
+    .tick {
+      animation: var(--T) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+    }
+    .form {
+      animation-name: dg-form;
+    }
+    .done {
+      animation-name: dg-done;
+    }
+    .running {
+      animation-name: dg-running;
+    }
+    .passed {
+      animation-name: dg-passed;
+    }
+    .spin {
+      animation: dg-spin 0.9s linear infinite;
+    }
+    .pulse {
+      animation-name: dg-pulse;
+      animation-timing-function: linear;
+    }
+    .type1 {
+      animation-name: dg-type1;
+      animation-timing-function: steps(6, end);
+    }
+    .type2 {
+      animation-name: dg-type2;
+      animation-timing-function: steps(6, end);
+    }
+    .press {
+      animation-name: dg-press;
+    }
+    .cursor {
+      animation-name: dg-cursor;
+    }
+    .ring {
+      animation-name: dg-ring;
+      animation-timing-function: cubic-bezier(0.2, 0.6, 0.3, 1);
+    }
+    .touch {
+      animation-name: dg-touch;
+    }
+    .tick {
+      animation-name: dg-tick;
+    }
+  }
+
+  /* One shared timeline: send, type, tap, pass, hold, reset. */
+  @keyframes dg-pulse {
+    0%,
+    4% {
+      opacity: 1;
+      stroke-dashoffset: 0.14;
+    }
+    16% {
+      opacity: 1;
+      stroke-dashoffset: -1;
+    }
+    16.1%,
+    100% {
+      opacity: 0;
+      stroke-dashoffset: -1;
+    }
+  }
+  @keyframes dg-form {
+    0%,
+    48% {
+      opacity: 1;
+    }
+    52%,
+    94% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+  @keyframes dg-done {
+    0%,
+    50% {
+      opacity: 0;
+    }
+    54%,
+    92% {
+      opacity: 1;
+    }
+    96%,
+    100% {
+      opacity: 0;
+    }
+  }
+  @keyframes dg-type1 {
+    0%,
+    17% {
+      transform: scaleX(0);
+    }
+    28%,
+    93% {
+      transform: scaleX(1);
+    }
+    94%,
+    100% {
+      transform: scaleX(0);
+    }
+  }
+  @keyframes dg-type2 {
+    0%,
+    29% {
+      transform: scaleX(0);
+    }
+    38%,
+    93% {
+      transform: scaleX(1);
+    }
+    94%,
+    100% {
+      transform: scaleX(0);
+    }
+  }
+  @keyframes dg-cursor {
+    0%,
+    38% {
+      transform: translate(5px, 6px);
+    }
+    43% {
+      transform: translate(0, 0);
+    }
+    45% {
+      transform: scale(0.82);
+    }
+    47%,
+    100% {
+      transform: translate(0, 0);
+    }
+  }
+  @keyframes dg-press {
+    0%,
+    44% {
+      transform: scale(1);
+    }
+    45.5% {
+      transform: scale(0.95);
+    }
+    48%,
+    100% {
+      transform: scale(1);
+    }
+  }
+  @keyframes dg-ring {
+    0%,
+    44.5% {
+      opacity: 0;
+      transform: scale(0.4);
+    }
+    45% {
+      opacity: 1;
+    }
+    52%,
+    100% {
+      opacity: 0;
+      transform: scale(1.8);
+    }
+  }
+  @keyframes dg-touch {
+    0%,
+    42% {
+      opacity: 0;
+      transform: scale(1.6);
+    }
+    45% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    49%,
+    100% {
+      opacity: 0;
+      transform: scale(1);
+    }
+  }
+  @keyframes dg-tick {
+    0%,
+    52% {
+      stroke-dashoffset: 1;
+    }
+    58%,
+    100% {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes dg-running {
+    0%,
+    56% {
+      opacity: 1;
+    }
+    58%,
+    96% {
+      opacity: 0;
+    }
+    98%,
+    100% {
+      opacity: 1;
+    }
+  }
+  @keyframes dg-passed {
+    0%,
+    56% {
+      opacity: 0;
+    }
+    58%,
+    96% {
+      opacity: 1;
+    }
+    98%,
+    100% {
+      opacity: 0;
+    }
+  }
+  @keyframes dg-spin {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+</style>

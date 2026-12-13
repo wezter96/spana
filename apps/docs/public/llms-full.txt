@@ -11,27 +11,35 @@
 
 ## Introduction
 
-**spana** (`spana-test`) is a web-first, TypeScript-native end-to-end testing framework built on [Effect](https://effect.website/) across **Web, Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun** — one `{ testID }` selector model, zero Appium required locally.
+Spana is an end-to-end testing framework built on [Effect](/guides/effect/). Run the same TypeScript test on the web, iOS, Android, Electron, and Electrobun. Start with a browser and add devices as you need them. You can run all five targets locally without Appium.
 
-## Why spana
+[Run your first test →](/getting-started/quick-start/)
 
-Existing E2E tools force a painful split:
+## Why Spana
 
-- **Web-only tools** (Playwright, Cypress) are fast on desktop browsers but cannot drive native mobile WebViews, OS sheets (`SFSafariViewController`, Chrome Custom Tabs, permission dialogs), or native mobile gestures.
-- **Mobile-first runners** (Appium/WebdriverIO, Maestro) add heavy middleware, JVM/YAML layers, or brittle full-tree XML dumps on every single tap.
+Suppose your checkout button appears on a website and in a React Native app. Give it the same test ID in both places. The test can tap it and check the result on either platform.
 
-Spana bridges both worlds with a **Dual-Channel Web-First Engine**:
+```ts title="flows/checkout.flow.ts"
+import { flow } from "spana-test";
 
-1. **Fast DOM Lane:** `{ testID }` queries pierce Shadow DOM and same-origin `<iframe>`s via the built-in Playwright DOM channel, the direct CDP engine (`execution.web.engine: "cdp"` or `"auto"`), `spana-bridge`, Android CDP, Lightpanda CDP, iOS WebKit Inspector, or Apple `webinspectord`, paired with `MutationObserver` reactive waits.
-2. **Native & System UI Lane:** Real OS touches and out-of-process native sheets (`systemUI()`) go directly to persistent warm UiAutomator2 / WebDriverAgent daemons (with session reuse) — or to BrowserStack / Sauce Labs in Appium cloud mode.
+export default flow("Checkout", async ({ app, expect }) => {
+  await app.tap({ testID: "checkout" });
+  await expect({ testID: "order-confirmation" }).toBeVisible();
+});
+```
+
+Spana uses two channels to handle interactions that cross the boundary between a web page and the operating system.
+
+- **DOM queries** find elements inside the page, including Shadow DOM and same-origin frames. Spana watches for changes with `MutationObserver`.
+- **Native actions** send touches through UiAutomator2 or WebDriverAgent. Use [platform-specific actions](/writing-tests/platform-specific/) such as `systemUI()` to handle a permission dialog outside your app.
 
 ## Key principles
 
 - **Effect-native core.** Driver operations are `Effect`s with typed `DriverError`s, resources are acquired and released in `Scope`s, event sources are `Stream`s, and the Studio backend runs on `ManagedRuntime` + `Layer`.
 - **Pure TypeScript (plus optional Gherkin / BDD).** Full autocomplete, imports, composable lazy fixtures (`createFlowWithFixtures`), and named setups (`defineSetup`). Works with both Bun and Node.js 20+.
-- **Zero-setup fast path, opt-in superpowers.** Works with zero app modification out of the box, and supports an opt-in `spana-bridge` WebSocket package for instant storage injection, fast reset, network mocking, and lazy idle detection across hybrid mobile and desktop shells.
-- **Agent-native from day one.** Ships a model-free stdio MCP server (`spana mcp`), a Verified Replay Cache for agentic steps (`.spana/cache/`), pluggable CI Filters (`filters` + `--changed-since`, including an optional LLM decision judge), and versioned `--json` envelopes on agent-facing commands.
-- **Engineered for raw speed.** Speculative CLI browser pre-launch, an opt-in direct CDP web engine (no Playwright pipe), persistent warm Chromium/WDA/UA2 daemons, multi-context browser worker pools, `app.fill()` one-call form fills, `MutationObserver` reactive waits + optional `failFastWhenIdle`, `instantAnimations`, `blockResources`, and auto-persisted longest-first `--parallel` scheduling.
+- **Optional app bridge.** Works with zero app modification out of the box, and supports an opt-in `spana-bridge` WebSocket package for instant storage injection, fast reset, network mocking, and lazy idle detection across hybrid mobile and desktop shells.
+- **Agent integration.** Ships a model-free stdio MCP server (`spana mcp`), a Verified Replay Cache for agentic steps (`.spana/cache/`), pluggable CI Filters (`filters` + `--changed-since`, including an optional LLM decision judge), and versioned `--json` envelopes on agent-facing commands.
+- **Performance.** Speculative CLI browser pre-launch, an opt-in direct CDP web engine (no Playwright pipe), persistent warm Chromium/WDA/UA2 daemons, multi-context browser worker pools, `app.fill()` one-call form fills, `MutationObserver` reactive waits + optional `failFastWhenIdle`, `instantAnimations`, `blockResources`, and auto-persisted longest-first `--parallel` scheduling.
 
 ## Platform support
 
@@ -57,19 +65,19 @@ Spana bridges both worlds with a **Dual-Channel Web-First Engine**:
 
 ## Quick Start
 
+Start with a running web app and Node.js 20+ or [Bun](https://bun.sh). This guide runs a browser test first, then shows how to add mobile targets.
+
 ## 1. Install
 
 ```bash
-npm install spana-test
+npm install -D spana-test
 # or
-bun add spana-test
+bun add -d spana-test
 ```
-
-spana works with Node.js 20+ and [Bun](https://bun.sh).
 
 ## 2. Create a config file
 
-Create `spana.config.ts` at the root of your project:
+Create `spana.config.ts` at the root of your project. Set `url` to your running app.
 
 ```ts
 import { defineConfig } from "spana-test";
@@ -88,18 +96,14 @@ Start with `platforms: ["web"]` while getting familiar with the framework, then 
 
 ## 3. Write a flow
 
-Create `flows/login.flow.ts`:
+Create `flows/checkout.flow.ts`. Replace the test IDs with the IDs of a button in your app and an element that appears after you tap it.
 
 ```ts
 import { flow } from "spana-test";
 
-export default flow("user can log in", async ({ app, expect }) => {
-  await app.tap({ testID: "email-input" });
-  await app.inputText("user@example.com");
-  await app.tap({ testID: "password-input" });
-  await app.inputText("secret");
-  await app.tap({ testID: "login-button" });
-  await expect({ testID: "home-screen" }).toBeVisible();
+export default flow("Checkout", async ({ app, expect }) => {
+  await app.tap({ testID: "checkout" });
+  await expect({ testID: "order-confirmation" }).toBeVisible();
 });
 ```
 
@@ -108,7 +112,7 @@ The `testID` selector maps to `data-testid` on web, `accessibilityIdentifier` on
 ## 4. Run
 
 ```bash
-spana test
+npx spana test
 ```
 
 This discovers all `*.flow.ts`, `*.test.ts`, and `*.feature` files under `./flows` (or the `flowDir` in your config) and runs them against the configured platforms. Other `.ts` files in the folder are not picked up as flows.
@@ -116,19 +120,19 @@ This discovers all `*.flow.ts`, `*.test.ts`, and `*.feature` files under `./flow
 ### Run a single file
 
 ```bash
-spana test flows/login.flow.ts
+npx spana test flows/checkout.flow.ts
 ```
 
 ### Target a specific platform
 
 ```bash
-spana test --platform android
+npx spana test --platform android
 ```
 
 ### Filter by tag
 
 ```bash
-spana test --tag smoke
+npx spana test --tag smoke
 ```
 
 ## 5. View results
@@ -136,7 +140,7 @@ spana test --tag smoke
 By default, results print to the console. To get structured JSON output:
 
 ```bash
-spana test --reporter json
+npx spana test --reporter json
 ```
 
 On failure, spana captures screenshots and diagnostics under `spana-output/` by default (configurable via `artifacts.outputDir`).
@@ -1383,12 +1387,10 @@ CI test filters that run only when you pass `spana test --changed-since <ref>`. 
 
 ---
 
-## Spana vs Playwright, Cypress, WebdriverIO, Maestro, Detox, Appium, Argent & e2e
+## Compare E2E frameworks
 
-Spana is a TypeScript E2E framework where one test runs on Web, iOS, Android, Electron, and
-Electrobun. No single framework wins every row — this page grades **9 E2E frameworks** honestly on
-platforms, authoring, CI scale, debugging, AI workflows, ecosystem maturity, and speed so you can
-pick the right tool for your stack (even when that tool isn't Spana).
+Compare Spana with Playwright, Cypress, WebdriverIO, Maestro, Detox, Appium, Argent, and e2e.
+Use the matrix to check platform coverage, CI features, and agent support, then review the benchmarks for your workload.
 
 :::note[Direct CDP + Playwright compatibility]
 On Chromium, Spana's `engine: "auto"` / `"cdp"` talks directly to Chromium over a raw CDP
@@ -2115,6 +2117,119 @@ Raw numbers: [`benchmarks/framework-comparison/results.json`](https://github.com
   live sessions across all 5 targets, and export deterministic `.flow.ts` tests.
 
 [Start with the Quick Start →](/getting-started/quick-start/)
+
+---
+
+## Spana vs Appium & WebdriverIO
+
+Teams migrating from **WebdriverIO + Appium** to Spana usually hit the same bottleneck: every test
+step pays extra HTTP proxy hops (`client → Appium server → UiAutomator2 / WDA`) and slow
+XCTest / UiAutomator2 gesture waits.
+
+Spana eliminates the Appium server entirely and replaces the slow OS automation paths with lean
+native engines on **Android**, **macOS iOS Simulators**, and **Linux iOS Simulators**, while keeping
+direct WDA/UiAutomator2 support for physical USB devices.
+
+## Real-World 95-Flow Hybrid App Suite (Capacitor 9)
+
+Same devices, binaries, timeouts (`30s`), `retries: 0`, `workers: 1`, and identical assertions —
+measured against an existing production WebdriverIO + Appium suite:
+
+| Platform                |       Spana (`0.34.0`, pre-async/HID) | WebdriverIO + Appium | Result                                                                       |
+| ----------------------- | ------------------------------------: | -------------------: | ---------------------------------------------------------------------------- |
+| **Android 16 Emulator** |   **736 s** (91 pass, 0 fail, 3 skip) |                860 s | **14.4% faster** out of the box (even before `0.34.2` async gestures + JPEG) |
+| **iOS 27 Simulator**    | **1,154 s** (91 pass, 2 fail, 2 skip) |              1,198 s | **Faster** with identical pass/fail parity (before `0.35.0` Simulator HID)   |
+
+## Per-Operation Speed: Spana Lean Engines vs Appium (UiAutomator2 / WDA)
+
+### Android Emulator (`spana-android-agent` vs UiAutomator2)
+
+| Operation                  |    Spana Lean Agent (`0.34.2+`) | Appium + UiAutomator2 | Speedup            |
+| -------------------------- | ------------------------------: | --------------------: | ------------------ |
+| **Startup / reconnect**    | **362 ms** cold / **6 ms** warm |       ~1,040–3,000 ms | **3–170× faster**  |
+| **Hierarchy dump**         |             **21–83 ms** (JSON) |     ~250–600 ms (XML) | **5–10× faster**   |
+| **Native element find**    |              **4–5 ms** (1-RTT) |           ~150–400 ms | **30–80× faster**  |
+| **Tap**                    |   **56 ms** (async `ACTION_UP`) |           ~180–350 ms | **3–6× faster**    |
+| **Swipe (250 ms gesture)** |                      **303 ms** |       ~1,366–3,892 ms | **4.5–12× faster** |
+| **Screenshot**             | **70 ms** JPEG / **410 ms** PNG |       ~450–900 ms PNG | **6–12× faster**   |
+
+### iOS Simulator (macOS `spana-ios-hid` & Linux `agent-sim` vs Appium + WDA)
+
+| Operation            | Spana macOS (`spana-ios-hid`) |            Spana Linux (`agent-sim`) | Appium + WDA / XCTest |
+| -------------------- | ----------------------------: | -----------------------------------: | --------------------: |
+| **Hierarchy dump**   |             ~200–560 ms (WDA) |   **34–104 ms** (median **77.7 ms**) |           ~200–600 ms |
+| **Tap**              |    **37.7 ms** (16.9 ms fast) | **~42 ms** `simhid.sock` / 82 ms CLI |           ~350–500 ms |
+| **Swipe**            | **243.5 ms** (200 ms gesture) |          **290 ms** (300 ms gesture) |         ~700–1,200 ms |
+| **Screenshot (PNG)** |    **127.3 ms** (`simctl io`) |                       **143–154 ms** |           ~250–600 ms |
+| **Linux CI Runners** |                    macOS only |          **Yes (4–8+ phones / box)** |            macOS only |
+
+## Architecture Differences
+
+| Capability                      | Spana                                                                                                            | WebdriverIO + Appium                                  |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Appium server required**      | No (direct native engines; Appium optional for clouds)                                                           | Yes (for mobile)                                      |
+| **Hybrid WebView DOM**          | Dual-channel: native + direct CDP / WebKit Inspector / `spana-bridge` without manual `switchContext` boilerplate | Manual context switching (`NATIVE_APP` ↔ `WEBVIEW_*`) |
+| **iOS & Android on Linux CI**   | Yes ([Linux Mobile CI guide](/guides/linux-mobile-ci/))                                                          | Android only on Linux; iOS requires macOS             |
+| **Real Safari / Selenium Grid** | Uses Playwright WebKit (not Safari WebDriver)                                                                    | Full real Safari & Selenium/Appium Grid               |
+
+## When to pick WebdriverIO + Appium instead
+
+- You already have a large Appium Grid or require **real Safari WebDriver**, **tvOS**, **Roku**,
+  or **macOS/Windows native desktop** drivers.
+- Your team writes tests in **Java, Python, C#, or Ruby** rather than TypeScript.
+
+[See the full 9-framework comparison →](/compare/)
+
+---
+
+## Spana vs Maestro & Detox
+
+Mobile teams looking for a faster alternative to Appium usually evaluate **Spana**, **Maestro**,
+and **Detox**. Each takes a different architectural bet:
+
+- **Spana** — typed **TypeScript** (or Gherkin) tests that run across **Web, iOS, Android, Electron,
+  and Electrobun**, driven by lean native engines (on-device Android `app_process` agent, macOS
+  Simulator HID `spana-ios-hid`, Linux `agent-sim`, and direct WDA/CDP/WebKit Inspector).
+- **Maestro** — declarative **YAML** flows optimized for quick authoring and mobile QA teams.
+- **Detox** — **gray-box** synchronization compiled into your **React Native** app for fast,
+  flake-resistant RN simulator runs.
+
+## Side-by-Side Comparison
+
+| Dimension                               | Spana                                                                                            | Maestro                                       | Detox                               |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------- | ----------------------------------- |
+| **Test language**                       | TypeScript (`.flow.ts`) & Gherkin (`.feature`)                                                   | YAML (with inline JS hooks)                   | JavaScript / TypeScript (Jest)      |
+| **Platforms**                           | Web, iOS, Android, Electron, Electrobun, WASM                                                    | iOS, Android, Chromium (partial)              | React Native (iOS & Android)        |
+| **Android engine**                      | Lean `app_process` agent (**4–5 ms** finds, **56 ms** taps) + UiAutomator2 fallback              | Maestro driver (gRPC / UiAutomator2)          | Gray-box Instrumentation / Espresso |
+| **iOS Simulator engine**                | macOS **`spana-ios-hid`** (**37.7 ms** taps) + Linux **`agent-sim`** (**78 ms** snapshots) + WDA | XCTest / WDA                                  | Gray-box EarlGrey / Detox sync      |
+| **iOS & Android on Linux CI**           | **Yes** (KVM Android + Linux `agent-sim` iOS)                                                    | Android on Linux; iOS needs macOS / cloud     | Android on Linux; iOS needs macOS   |
+| **Physical USB iPhones**                | **Built-in** (direct WDA + `iproxy`)                                                             | Cloud-gated (Maestro Cloud)                   | Limited / complex setup             |
+| **Hybrid WebViews (Capacitor / Ionic)** | **First-class** (direct CDP, WebKit Inspector, `spana-bridge`)                                   | Accessibility-only (no direct DOM/JS channel) | Not designed for WebView apps       |
+| **AI agent MCP server**                 | **Built-in** (`spana mcp`, ~273 tokens/screen)                                                   | CLI / Maestro Studio                          | None built-in                       |
+
+## Why Spana is fast without gray-box app instrumentation
+
+Detox gets its speed by compiling gray-box hooks into a React Native binary. Spana achieves
+comparable or faster per-action speeds **without requiring React Native or custom app builds**:
+
+- **Android:** `spana-android-agent.jar` (zero-APK `app_process` daemon) delivers **4–5 ms** 1-RTT
+  native element lookups, **56 ms** taps, **303 ms** 250 ms swipes, **70 ms** JPEG screenshots, and
+  **6 ms** warm daemon reconnects.
+- **iOS macOS Simulator:** `spana-ios-hid` injects touch & gesture events directly into
+  `CoreSimulator`/`SimulatorKit` (IndigoHID on Xcode 15–26, DTUHID on Xcode 27+) for **37.7 ms**
+  taps and **127 ms** lossless `simctl` PNG screenshots.
+- **iOS Linux CI:** `agent-sim` (`x86Sim`) + `simhid.sock` runs full iOS simulators on x86-64 Linux
+  with **34–104 ms** JSON snapshots (including WKWebView content) and **~42 ms** taps, scaling to
+  **4–8+ parallel phones** per Linux runner.
+
+## When to pick Maestro or Detox instead
+
+- Pick **Maestro** if non-engineers author most of your mobile tests and you prefer zero-code YAML
+  files over TypeScript.
+- Pick **Detox** if you test **only** a pure React Native app and specifically want Detox's gray-box
+  RN JS-thread / timer synchronization.
+
+[See the full 9-framework comparison →](/compare/) · [Linux iOS & Android CI guide →](/guides/linux-mobile-ci/)
 
 ---
 
@@ -4131,6 +4246,58 @@ After running `spana init`:
 
 ---
 
+## Explore
+
+`spana explore` gives a model a goal instead of a test file. Each step it looks at the screen, takes up to four actions, and records **findings**. It stops when the goal is covered or the budget ends, then writes an assessment.
+
+```bash
+spana explore "Explore the checkout flow like a first-time buyer and report anything off"
+```
+
+## Model
+
+Set `agent` in `spana.config.ts`, or the environment variables `SPANA_AGENT_API_KEY` (or `OPENAI_API_KEY`), `SPANA_AGENT_BASE_URL` and `SPANA_AGENT_MODEL`. Any OpenAI-compatible Chat Completions endpoint works.
+
+## Options
+
+| Option                           | What it does                                                                                                                                                                                                                                                                  |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--platform <web\|ios\|android>` | Target (default `web`). iOS/Android use the same runtime as `spana test`: the app is launched, and the model sees the webview DOM and the native hierarchy, so system sheets are visible too Mobile explore is new and not yet proven on a real device: please report issues. |
+| `--device <id>`                  | Device, simulator or emulator (see `spana devices`); it must match `--platform`. Give each parallel run its own device.                                                                                                                                                       |
+| `--url <url>`                    | Web start URL (default `apps.web.url`).                                                                                                                                                                                                                                       |
+| `--session <file>`               | Web only: start signed in from a saved storage state JSON.                                                                                                                                                                                                                    |
+| `--changed-since <ref>`          | Explore what changed since `<ref>`. The model gets the changed files, the diff (capped) and the commit messages. Only defects the change could cause count as `issue`. A docs/test-only change is skipped and exits 0.                                                        |
+| `--context <text>`               | Vocabulary, and findings already reviewed that the model should skip.                                                                                                                                                                                                         |
+| `--max-steps <n>`                | Planning steps (default 8, max 100).                                                                                                                                                                                                                                          |
+| `--timeout <ms>`                 | Wall-clock budget (default 600000, max 7200000). Checked between actions; a hung model call is aborted.                                                                                                                                                                       |
+| `--output-dir <dir>`             | Report and finding screenshots (default `.spana/explore/<time>`).                                                                                                                                                                                                             |
+| `--output <file>`                | Also write the executed actions as a `.flow.ts` draft.                                                                                                                                                                                                                        |
+| `--json`                         | Print the full result as JSON on stdout. Without `--json` or `--output`, stdout gets the `.flow.ts` draft. Progress always goes to stderr.                                                                                                                                    |
+| `--headed`                       | Web: show the browser.                                                                                                                                                                                                                                                        |
+
+## Output
+
+- Progress per step on stderr, each finding as it is found (`ISSUE` or `warning`, with the URL).
+- `report.md` and `report.json` in the output dir: assessment, findings (severity, detail, URL, screenshot), end reason, tokens, and cost when the provider reports one.
+- If the run fails part way (device lost, driver error), the report is still written with the findings so far.
+- Exit code 1 when an `issue` is found or the run fails. In CI, set `continue-on-error: true` to use findings as a review aid rather than a merge gate.
+
+Severity: `issue` is a real defect (broken behaviour, an error, wrong data, a crash). `warning` is minor or uncertain (copy, layout, slowness).
+
+## Bug bash
+
+A bug bash runs many explores in parallel, one per area, then confirms each finding with a repro flow. The `spana-testing` agent skill shipped with the package has the full steps for a coding agent:
+
+1. Write 5–10 one-sentence charters (an area plus a posture such as first-time user or edge input).
+2. Run one `spana explore` per charter, up to four at a time, each with its own `--output-dir` (and `--device` on mobile).
+3. Merge findings; reject those with a known cause (explorer limit, local environment, intended design, seed data).
+4. Write a `.flow.ts` repro per remaining finding, tagged `bugbash`. A finding is confirmed only when its repro fails on the defect.
+5. Keep repros out of the merge gate: `spana test --grep-invert @bugbash`.
+
+Screenshots are not masked: check them before sharing a report. The model sees screen text and, with `--changed-since`, the diff and commit messages; it may only open links on the start origin, so injected text cannot send it to another site.
+
+---
+
 ## Studio
 
 Spana Studio is a local web interface that bundles an **Element Inspector**, a **Test Runner Dashboard**, and a **Recorder** into a single tool. It lets you visually inspect device screens, explore element trees, record new flows, and run test flows with real-time feedback — all from your browser.
@@ -5660,6 +5827,217 @@ When none of `--device`, `--devices`, `--parallel`, or `--workers` is provided, 
 
 ---
 
+## HarmonyOS Testing (hdc + ArkWeb CDP + uitest)
+
+Spana includes a native **HarmonyOS** driver (`--platform harmonyos`) built directly on `hdc`,
+`uitest`, and **ArkWeb plain CDP** — no Appium server required.
+
+## How it works
+
+- **Transport (`hdc`):** discovers emulators (`127.0.0.1:<port>`) and USB phones via
+  `hdc list targets` and routes every command with `hdc -t <target>`.
+- **Lifecycle:** installs signed `.hap` packages (`hdc install`), launches via
+  `aa start -a <abilityName> -b <bundle>` (with `-U <url>` for deep links), stops via
+  `aa force-stop`, and clears data via `bm clean -n <bundle> -d`.
+- **DOM channel (ArkWeb plain CDP):** ArkWeb is Chromium-based and exposes DevTools on a fixed TCP
+  port set by the app (`webDebuggingPort`). Spana forwards it automatically via
+  `hdc -t <target> fport tcp:<hostPort> tcp:<webDebuggingPort>` and attaches its standard CDP DOM
+  channel (`/json/version`, `/json/list`, CSS selectors, `evaluate()`, and secondary ArkWeb targets).
+- **Native UI (`uitest`):** uses `uitest dumpLayout` (cached per step since dumps can take seconds
+  on loaded hosts), `uitest uiInput click|doubleClick|longClick|swipe|text|keyEvent`, and
+  `snapshot_display -f` for screenshots. System permission/update dialogs are dismissed via
+  `acceptSystemAlert()` / `dismissSystemAlert()`.
+- **Networking:** `hdc rport` automatically reverse-forwards `spana-bridge` when enabled; `hdcFport`
+  and `hdcRport` are also exported for custom proxy setups.
+
+## Configuration
+
+```ts title="spana.config.ts"
+import { defineConfig } from "spana-test";
+
+export default defineConfig({
+  apps: {
+    harmonyos: {
+      bundleId: "com.example.harmony",
+      appPath: "./builds/entry-default-signed.hap",
+      abilityName: "EntryAbility", // default
+      webDebuggingPort: 9222, // ArkWeb DevTools TCP port forwarded via hdc fport
+      // hdcTarget: "127.0.0.1:5555", // optional explicit target
+    },
+  },
+});
+```
+
+Run tests and diagnostics:
+
+```bash
+npx spana doctor --platform harmonyos
+npx spana test --platform harmonyos
+```
+
+:::tip[Sign-in flows on HarmonyOS]
+On HarmonyOS, the external system browser runs outside the app's proxy configuration. For OAuth or
+email/OTP sign-in flows under test, open the sign-in page inside an **in-app ArkWeb view** — it
+appears as a second CDP target on `webDebuggingPort`, so Spana drives it directly over CDP without
+leaving the app's network proxy.
+:::
+
+---
+
+## Running iOS & Android on Linux CI Runners
+
+Yes — Spana lets you run **both Android and iOS native E2E tests on x86-64 Linux CI runners**, so
+99% of PR and branch testing runs fast and cheaply on Linux emulators/simulators while physical
+devices (or macOS runners) stay reserved for the final 1% release gate.
+
+## Architecture: 99% Fast Simulators/Emulators + 1% Physical Devices
+
+| Platform           | Fast CI / Dev Engine (99%)                                                                                                                        | Physical Device Gate (1%)                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| **Android**        | KVM Android Emulator + **Spana Lean Agent** (`spana-android-agent.jar`, zero-APK `app_process`, 4–5 ms finds, 56 ms taps, 70 ms JPEG screenshots) | USB Android device with the same lean agent (auto-fallback to UiAutomator2)                                 |
+| **iOS (Linux CI)** | **`agent-sim`** (`x86Sim`) + persistent **`simhid.sock`** (~42 ms taps, 78 ms JSON snapshots, multi-phone `agent-sim pool`)                       | USB iPhone via direct WDA + `iproxy` (W3C `/actions` tap + cached window size) or BrowserStack / Sauce Labs |
+| **iOS (macOS)**    | **macOS Simulator + `spana-ios-hid`** (IndigoHID on Xcode 15–26, DTUHID on Xcode 27+, 38 ms taps, 127 ms `simctl` PNG screenshots)                | Same USB iPhone WDA path                                                                                    |
+
+## Android on Linux CI (KVM + Lean Agent)
+
+Spana enables its lean on-device `app_process` agent automatically (`apps.android.engine: "auto"`).
+To get maximum speed on Linux KVM emulators:
+
+```ts title="spana.config.ts"
+import { defineConfig } from "spana-test";
+
+export default defineConfig({
+  apps: {
+    android: {
+      bundleId: "com.example.app",
+      appPath: "./builds/app-debug.apk",
+      engine: "auto", // uses spana-android-agent.jar, falls back to UiAutomator2
+      syncInput: false, // async ACTION_UP (default): 56 ms taps, 303 ms swipes
+      screenshotFormat: "jpeg", // ~70 ms vs ~410 ms PNG
+      screenshotQuality: 80,
+    },
+  },
+  execution: {
+    warmDaemons: { enabled: true }, // ~6 ms warm reconnect between runs
+  },
+});
+```
+
+:::note[Warm Android daemon & `UiAutomation`]
+When `execution.warmDaemons.enabled: true` is set on Android, `SpanaAgent` stays running after the
+test run and holds the device's single `UiAutomation` connection (so `uiautomator dump`, Appium, or
+another runner on the same device will fail until it is stopped). That is ideal on dedicated CI
+emulators; on shared devices, stop it with:
+
+```bash
+adb -s <serial> shell pkill -f com.spana.agent.SpanaAgent
+```
+:::
+
+## iOS on Linux CI (`agent-sim` / `x86Sim`)
+
+:::caution[Apple Xcode & macOS licence]
+Apple's Xcode and macOS software licences restrict running the iOS Simulator to Apple-branded
+hardware. Teams with strict licence compliance reviews should keep iOS CI on macOS runners (using
+Spana's `spana-ios-hid` + `simctl clone` pools below) and use Linux runners for Web and Android.
+:::
+
+Spana integrates directly with
+[`Developing-Gamer/agent-sim`](https://github.com/Developing-Gamer/agent-sim) (built on `x86Sim`),
+which runs Apple's iOS Simulator runtime natively on x86-64 Linux without a Mac or GPU.
+
+### 1. Host requirements
+
+- **CPU:** x86-64 Linux, 8+ cores (Zen 4/5 or recent Intel recommended; 16–32 threads can run a
+  parallel pool of 4–8 phones).
+- **RAM & Disk:** 16+ GB RAM, 60+ GB free disk (one-time `agent-sim setup` downloads ~8 GB of
+  Apple's iOS runtime and takes ~20–30 min).
+- **OS:** Ubuntu 24.04 LTS recommended.
+  - _Ubuntu 26.04 note:_ `darlingserver` currently links against `libxml2.so.2`, while Ubuntu 26.04
+    ships `libxml2.so.16`. Providing a `libxml2.so.2` compat library in `/usr/local/lib` +
+    `ldconfig` resolves it.
+
+### 2. Install & boot on your Linux runner
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Developing-Gamer/agent-sim/main/install.sh | bash
+agent-sim setup      # one-time (~20–30 min): installs x86Sim, iOS runtime, default phone "p"
+agent-sim up         # boots to home screen in ~12–19 s on Zen 5
+```
+
+For parallel CI shards on a multi-core Linux host, pre-boot a pool of phones and pass `--workers N` — Spana automatically checks out phones via `agent-sim pool take` and releases them on teardown:
+
+```bash
+agent-sim pool up 4                      # keep 4 booted iOS simulators ready in parallel
+npx spana test --platform ios --workers 4 # Spana auto-takes 4 pool phones & releases on exit
+```
+
+### 3. Configure Spana
+
+On Linux, `apps.ios.engine: "auto"` automatically selects `agent-sim` when it is on `PATH` (or
+pin it explicitly with `engine: "agent-sim"`):
+
+```ts title="spana.config.ts"
+import { defineConfig } from "spana-test";
+
+export default defineConfig({
+  defaults: {
+    disableAnimations: true, // Web instantAnimations + Android animation_scale=0 + iOS ReduceMotion
+  },
+  apps: {
+    ios: {
+      bundleId: "com.example.app",
+      appPath: "./builds/MyApp.ipa", // .ipa (auto-converted) or simulator .app / .tar.gz / .zip
+      engine: "auto", // selects agent-sim on Linux, WDA + spana-ios-hid on macOS
+      agentSimDevice: process.env.AGENT_SIM_DEVICE ?? "p",
+    },
+  },
+});
+```
+
+Spana automatically reads the phone's exact logical screen dimensions from x86Sim's `sim.env`,
+streams touches/swipes/pinches directly over `simhid.sock` (falling back to the `agent-sim` CLI if
+unavailable), and maps `agent-sim snapshot --json` elements (native + WebKit WebContent) onto
+Spana's `XCUIElementType*` model so existing iOS selectors work unchanged.
+
+### 4. Honest caveats for Linux iOS CI
+
+- **Hybrid WKWebView JS `evaluate()`:** `agent-sim` does not yet expose Safari Web Inspector
+  (`webinspectord`). Native + WebKit accessibility elements (`snapshot`, `tap`, `type`, `swipe`)
+  work out of the box; if your hybrid Capacitor/Ionic flows need direct DOM `evaluate()` or
+  network interception on Linux, include [`spana-bridge`](/guides/fast-toolchain/) in your test
+  build.
+- **Early-stage runtime & Apple EULA:** `x86Sim` / `agent-sim` is actively evolving (some subcommands
+  like `pinch` / `location` / `privacy` require newer `agent-sim` builds), and running Apple's iOS
+  runtime on non-Apple hardware has Apple licensing considerations — check your organization's
+  policy and keep a macOS / physical-device release gate for final App Store sign-off.
+
+## iOS on macOS Runners (`spana-ios-hid`)
+
+When running on Apple Silicon macOS runners or developer Macs, Spana automatically accelerates iOS
+Simulators without any extra setup:
+
+```ts title="spana.config.ts"
+export default defineConfig({
+  apps: {
+    ios: {
+      bundleId: "com.example.app",
+      inputEngine: "auto", // spana-ios-hid (~38 ms taps, Xcode 15-26 IndigoHID & Xcode 27+ DTUHID)
+      tapStrategy: "actions", // W3C POST /actions fallback for physical devices
+      screenshotFormat: "png", // ~127 ms direct simctl PNG on Simulator; set "jpeg" for fast WDA JPEG
+      reduceMotion: true, // optional: instant cross-fades instead of 350–500 ms iOS slide animations
+    },
+  },
+});
+```
+
+Run `npx spana doctor --platform ios` to verify whether `ios-simulator-hid` (macOS) or
+`ios-agent-sim` (Linux) is active.
+
+See the full live-measured numbers across all runners on the [Comparison & Benchmarks page](/compare/#native-mobile-runners-spana-lean-engines-vs-uiautomator2-wdaxctest--appium).
+
+---
+
 ## Remote Execution
 
 By default, spana runs tests locally using built-in drivers (Playwright or direct CDP for web, UiAutomator2 for Android, WebDriverAgent for iOS). Switch to **Appium mode** to run Android and iOS against a remote Appium server — useful for cloud device farms, shared test infrastructure, or devices on another machine. Web, Electron, and Electrobun still run locally in Appium mode.
@@ -6783,6 +7161,12 @@ If you are starting a fresh TypeScript monorepo targeting Web + Mobile:
 
 Spana is built on [Effect](https://effect.website/) and exposes it where it helps. You can use the promise API, the Effect API, or both in the same suite.
 
+To import Effect in your tests, install the compatible peer dependency alongside Spana.
+
+```bash
+npm install -D spana-test "effect@^4.1.0"
+```
+
 ## Two APIs, one flow model
 
 `flow()` stays the default: async/await with `app` and `expect`.
@@ -6809,19 +7193,38 @@ export default effectFlow("user can log in", (ctx) =>
     yield* ctx.app.tap({ testID: "email-input" });
     yield* ctx.app.inputText("user@example.com");
     yield* ctx.app.tap({ testID: "login-button" });
-    yield* Effect.promise(() => ctx.expect({ testID: "home-screen" }).toBeVisible());
+    yield* Effect.tryPromise(() => ctx.expect({ testID: "home-screen" }).toBeVisible());
   }),
 );
 ```
 
-Use `effectify()` to get the same Effect-shaped view of any promise-returning object, so both styles can share helpers:
+Use `effectify(ctx.app)` for the compatibility view of an existing `PromiseApp`:
 
 ```ts
 import { effectify } from "spana-test";
 
 const effectApp = effectify(ctx.app);
-yield* effectApp.tap({ testID: "save" });
+yield * effectApp.tap({ testID: "save" });
+const unsubscribe = effectApp.onRequest((request) => console.log(request.url));
+unsubscribe(); // still synchronous, as are frame(), getPage(), cdp(), lastNavigationStatus()
 ```
+
+For arbitrary objects, an explicit contract is required. JavaScript erases return types: calling a method to detect a Promise would execute actions eagerly, and checking whether its declaration uses `async` misses ordinary Promise-returning functions.
+
+```ts
+const api = effectify(
+  { read: () => Promise.resolve(1), label: () => "ready", version: "1" },
+  { read: "async", label: "sync", version: "value" },
+);
+yield * api.read(); // lazy; rerunning the Effect invokes read() again
+api.label(); // synchronous; synchronous throws remain synchronous
+```
+
+Contracts recursively describe namespace objects. Synchronous factories and their return values remain raw; `frame()` returns the existing Promise-based frame helper, and `newContext()` resolves to the existing Promise-based context. Adapt those separately with a contract if needed. Promise callback parameters remain Promise callbacks. The `then` name is reserved to prevent accidental Promise assimilation of the adapter.
+
+The `PromiseApp` view preserves the generic signatures of `evaluate`, `$eval`, `$$eval`, `waitForFunction`, API requests and `getPage`, plus the mouse overloads. Arbitrary higher-rank generic async functions cannot be reconstructed by TypeScript's conditional mapped types: write an explicitly typed wrapper for those rather than asserting a more precise result. Synchronous generic methods are preserved unchanged.
+
+This is a compatibility bridge, not a native execution path: interrupting the Effect stops waiting, but cannot cancel an already-started Promise/device operation. Unexpected failures become `DriverError` with their original `cause`; existing `DriverError` objects are retained.
 
 ## What is Effect-native
 

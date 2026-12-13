@@ -17,11 +17,13 @@ export default defineConfig({
       title: "spana",
       pagefind: false,
       components: {
+        Header: "./src/components/Header.astro",
+        Hero: "./src/components/Hero.astro",
         PageTitle: "./src/components/PageTitle.astro",
         Search: "./src/components/Search.astro",
       },
       description:
-        "The fastest AI-native E2E framework. Write one TypeScript test and run it across Web, iOS, Android, Electron, Electrobun, and WASM.",
+        "Write one end-to-end test in TypeScript and run it on the web, iOS, Android, Electron and Electrobun.",
       customCss: ["./src/styles/custom.css"],
       head: [
         {
@@ -53,7 +55,7 @@ export default defineConfig({
           tag: "meta",
           attrs: {
             property: "og:image",
-            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png?v=2`,
+            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png?v=3`,
           },
         },
         { tag: "meta", attrs: { property: "og:image:width", content: "1280" } },
@@ -62,8 +64,7 @@ export default defineConfig({
           tag: "meta",
           attrs: {
             property: "og:image:alt",
-            content:
-              "spana — The fastest AI-native E2E framework for Web, iOS, Android, Electron, Electrobun, and WASM.",
+            content: "spana — One test. Every screen.",
           },
         },
         {
@@ -77,7 +78,7 @@ export default defineConfig({
           tag: "meta",
           attrs: {
             name: "twitter:image",
-            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png?v=2`,
+            content: `${site.replace(/\/$/, "")}/assets/spana-social-card.png?v=3`,
           },
         },
         {
@@ -93,7 +94,7 @@ export default defineConfig({
             codeRepository: "https://github.com/wezter96/spana",
             license: "https://www.apache.org/licenses/LICENSE-2.0",
             description:
-              "The fastest AI-native E2E framework. Write one TypeScript test and run it across Web, iOS, Android, Electron, Electrobun, and WASM.",
+              "Write one end-to-end test in TypeScript and run it on the web, iOS, Android, Electron and Electrobun.",
             offers: {
               "@type": "Offer",
               price: "0",
@@ -110,10 +111,7 @@ export default defineConfig({
             { label: "Introduction", slug: "getting-started/introduction" },
             { label: "Quick Start", slug: "getting-started/quick-start" },
             { label: "Configuration", slug: "getting-started/configuration" },
-            { label: "Performance: run it fastest", slug: "getting-started/fastest-path" },
-            { label: "Compare with other tools", slug: "compare" },
-            { label: "Spana vs Appium & WebdriverIO", slug: "compare/spana-vs-appium-webdriverio" },
-            { label: "Spana vs Maestro & Detox", slug: "compare/spana-vs-maestro-detox" },
+            { label: "Performance", slug: "getting-started/fastest-path" },
           ],
         },
         {
@@ -162,6 +160,15 @@ export default defineConfig({
         {
           label: "Reference",
           items: [{ autogenerate: { directory: "reference" } }],
+        },
+        {
+          label: "Comparisons",
+          collapsed: true,
+          items: [
+            { label: "Feature matrix", slug: "compare" },
+            { label: "Spana vs Appium & WebdriverIO", slug: "compare/spana-vs-appium-webdriverio" },
+            { label: "Spana vs Maestro & Detox", slug: "compare/spana-vs-maestro-detox" },
+          ],
         },
       ],
     }),

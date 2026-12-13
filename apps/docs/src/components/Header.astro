@@ -1,0 +1,105 @@
+---
+import Search from "./Search.astro";
+import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
+import SocialIcons from "@astrojs/starlight/components/SocialIcons.astro";
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+---
+
+<nav aria-label="Main" class="mast">
+  <a class="brand" href={base + "/"}>
+    <img src={base + "/favicon.svg"} width="36" height="36" alt="" />
+    spana
+  </a>
+  <a href={base + "/getting-started/introduction/"}>Docs</a>
+  <a class="wide" href={base + "/compare/"}>
+    Compare
+  </a>
+  <a class="wide" href={base + "/cli/commands/"}>
+    CLI
+  </a>
+  <Search />
+  <SocialIcons />
+  <ThemeSelect />
+</nav>
+<style>
+  .mast {
+    display: flex;
+    align-items: center;
+    gap: clamp(1rem, 2.4vw, 2.25rem);
+    height: 100%;
+    font-weight: 550;
+  }
+  :global([data-has-hero]) .mast {
+    max-width: var(--site-width);
+    margin: auto;
+  }
+  a {
+    color: var(--sl-color-white);
+    text-decoration: none;
+  }
+  a:hover {
+    color: var(--sl-color-accent-high);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 850;
+    font-size: 2rem;
+    letter-spacing: -0.065em;
+    margin-right: 2vw;
+    line-height: 1;
+    padding-bottom: 0.18em;
+  }
+  .brand img {
+    margin-top: 0.2em;
+  }
+  .mast :global(site-search) {
+    margin-left: auto;
+  }
+  .mast :global([data-open-modal]) {
+    border-radius: 6px;
+    background: var(--spana-surface);
+    width: clamp(12rem, 19vw, 17rem);
+    height: 2.35rem;
+  }
+  .mast :global(starlight-theme-select select) {
+    width: 2.4rem;
+    color: transparent;
+    padding: 0;
+    height: 2.4rem;
+    margin: 0;
+  }
+  .mast :global(.caret) {
+    display: none;
+  }
+  .mast :global(.label-icon) {
+    inset-inline-start: 0.6rem;
+    --sl-label-icon-size: 1.2rem;
+    color: var(--sl-color-white);
+  }
+  .mast :global(a[href*="github"]) {
+    color: var(--sl-color-white);
+    display: flex;
+  }
+  @media (max-width: 50rem) {
+    .wide,
+    :global([data-has-sidebar]) .mast :global(starlight-theme-select) {
+      display: none;
+    }
+    .mast :global([data-open-modal]) {
+      width: 2rem;
+      background: none;
+    }
+    .brand {
+      font-size: 1.65rem;
+      margin: 0;
+    }
+    .brand img {
+      width: 1.85rem;
+    }
+    .mast {
+      gap: 0.85rem;
+    }
+  }
+</style>

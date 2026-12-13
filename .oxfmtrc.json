@@ -1,5 +1,6 @@
 {
   "ignorePatterns": [
+    "apps/docs/public/search-index.json",
     "docs/examples/reports/**",
     "spana-output/**",
     "packages/spana/spana-output/**",

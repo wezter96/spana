@@ -1,7 +1,11 @@
 ---
 import Default from "@astrojs/starlight/components/PageTitle.astro";
 
-const { entry } = Astro.locals.starlightRoute;
+const { entry, sidebar } = Astro.locals.starlightRoute;
+const group = sidebar.find(
+  (item) =>
+    item.type === "group" && item.entries.some((child) => child.type === "link" && child.isCurrent),
+);
 const pageUrl = new URL(Astro.url.pathname, Astro.site ?? "https://spana.antonwester.se").href;
 const relPath = entry.filePath.replace(/^.*?src\/content\/docs\//, "");
 const rawUrl = `https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/${relPath}`;
@@ -9,16 +13,33 @@ const rawUrl = `https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/
 const markdown = `# ${entry.data.title}\n\nSource: ${pageUrl}\n\n${(entry.body ?? "").trim()}\n`;
 ---
 
+{group && (
+  <div class="section-path">
+    <a href={import.meta.env.BASE_URL}>Spana</a>
+    <span>/</span>
+    {group.label}
+  </div>
+)}
 <Default />
 <div class="spana-page-actions">
   <button type="button" class="spana-copy-page" data-md={markdown}>
-    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-      ><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
-      ></path></svg
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
     >
+      <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+    </svg>
     <span>Copy page for AI</span>
   </button>
-  <a href={rawUrl} target="_blank" rel="noopener">View Markdown</a>
+  <a href={rawUrl} target="_blank" rel="noopener">
+    View Markdown
+  </a>
   <span class="spana-copy-status" role="status" aria-live="polite"></span>
 </div>
 
@@ -38,6 +59,21 @@ const markdown = `# ${entry.data.title}\n\nSource: ${pageUrl}\n\n${(entry.body ?
 </script>
 
 <style>
+  .section-path {
+    display: flex;
+    gap: 0.75rem;
+    color: var(--sl-color-accent-high);
+    font: 500 0.84rem var(--sl-font-mono);
+  }
+  .section-path a,
+  .section-path span {
+    color: var(--spana-muted);
+    text-decoration: none;
+  }
+  .section-path a:hover {
+    text-decoration: underline;
+  }
+
   .spana-page-actions {
     display: flex;
     flex-wrap: wrap;
@@ -52,7 +88,7 @@ const markdown = `# ${entry.data.title}\n\nSource: ${pageUrl}\n\n${(entry.body ?
     gap: 0.4rem;
     padding: 0.35rem 0.75rem;
     border: 1px solid var(--sl-color-hairline-shade, var(--sl-color-gray-5));
-    border-radius: 8px;
+    border-radius: 5px;
     background: var(--sl-color-gray-6, transparent);
     color: var(--sl-color-white);
     font: inherit;

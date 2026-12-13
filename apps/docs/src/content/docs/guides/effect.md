@@ -5,6 +5,12 @@ description: Use Spana's Effect-native core with effectFlow(), Effect.fn, scoped
 
 Spana is built on [Effect](https://effect.website/) and exposes it where it helps. You can use the promise API, the Effect API, or both in the same suite.
 
+To import Effect in your tests, install the compatible peer dependency alongside Spana.
+
+```bash
+npm install -D spana-test "effect@^4.1.0"
+```
+
 ## Two APIs, one flow model
 
 `flow()` stays the default: async/await with `app` and `expect`.
@@ -31,7 +37,7 @@ export default effectFlow("user can log in", (ctx) =>
     yield* ctx.app.tap({ testID: "email-input" });
     yield* ctx.app.inputText("user@example.com");
     yield* ctx.app.tap({ testID: "login-button" });
-    yield* Effect.promise(() => ctx.expect({ testID: "home-screen" }).toBeVisible());
+    yield* Effect.tryPromise(() => ctx.expect({ testID: "home-screen" }).toBeVisible());
   }),
 );
 ```

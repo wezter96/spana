@@ -3,19 +3,19 @@ title: Quick Start
 description: Install spana, configure it, and run your first flow.
 ---
 
+Start with a running web app and Node.js 20+ or [Bun](https://bun.sh). This guide runs a browser test first, then shows how to add mobile targets.
+
 ## 1. Install
 
 ```bash
-npm install spana-test
+npm install -D spana-test
 # or
-bun add spana-test
+bun add -d spana-test
 ```
-
-spana works with Node.js 20+ and [Bun](https://bun.sh).
 
 ## 2. Create a config file
 
-Create `spana.config.ts` at the root of your project:
+Create `spana.config.ts` at the root of your project. Set `url` to your running app.
 
 ```ts
 import { defineConfig } from "spana-test";
@@ -34,18 +34,14 @@ Start with `platforms: ["web"]` while getting familiar with the framework, then 
 
 ## 3. Write a flow
 
-Create `flows/login.flow.ts`:
+Create `flows/checkout.flow.ts`. Replace the test IDs with the IDs of a button in your app and an element that appears after you tap it.
 
 ```ts
 import { flow } from "spana-test";
 
-export default flow("user can log in", async ({ app, expect }) => {
-  await app.tap({ testID: "email-input" });
-  await app.inputText("user@example.com");
-  await app.tap({ testID: "password-input" });
-  await app.inputText("secret");
-  await app.tap({ testID: "login-button" });
-  await expect({ testID: "home-screen" }).toBeVisible();
+export default flow("Checkout", async ({ app, expect }) => {
+  await app.tap({ testID: "checkout" });
+  await expect({ testID: "order-confirmation" }).toBeVisible();
 });
 ```
 
@@ -54,7 +50,7 @@ The `testID` selector maps to `data-testid` on web, `accessibilityIdentifier` on
 ## 4. Run
 
 ```bash
-spana test
+npx spana test
 ```
 
 This discovers all `*.flow.ts`, `*.test.ts`, and `*.feature` files under `./flows` (or the `flowDir` in your config) and runs them against the configured platforms. Other `.ts` files in the folder are not picked up as flows.
@@ -62,19 +58,19 @@ This discovers all `*.flow.ts`, `*.test.ts`, and `*.feature` files under `./flow
 ### Run a single file
 
 ```bash
-spana test flows/login.flow.ts
+npx spana test flows/checkout.flow.ts
 ```
 
 ### Target a specific platform
 
 ```bash
-spana test --platform android
+npx spana test --platform android
 ```
 
 ### Filter by tag
 
 ```bash
-spana test --tag smoke
+npx spana test --tag smoke
 ```
 
 ## 5. View results
@@ -82,7 +78,7 @@ spana test --tag smoke
 By default, results print to the console. To get structured JSON output:
 
 ```bash
-spana test --reporter json
+npx spana test --reporter json
 ```
 
 On failure, spana captures screenshots and diagnostics under `spana-output/` by default (configurable via `artifacts.outputDir`).

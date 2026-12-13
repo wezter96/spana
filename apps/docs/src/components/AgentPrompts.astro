@@ -31,20 +31,17 @@ Follow these steps:
 const cards = [
   {
     id: "setup",
-    badge: "PROJECT SETUP",
     title: "Set up Spana in your repo",
-    subtitle:
-      "Paste into Claude Code, Codex, Cursor, or Antigravity to install spana-test, generate spana.config.ts, write a smoke flow, and run spana doctor.",
-    buttonLabel: "Copy setup prompt for your agent",
+    subtitle: "Install Spana, configure your targets, and run a first smoke test.",
+    buttonLabel: "Copy setup prompt",
     prompt: setupPrompt,
   },
   {
     id: "skills",
-    badge: "SKILLS + MCP",
-    title: "Install Spana Skill & MCP Server",
+    title: "Connect the MCP server",
     subtitle:
-      "Give your coding agent the spana-testing skill, stdio MCP tools (spana mcp), and llms-full.txt reference in one paste.",
-    buttonLabel: "Copy skills + MCP prompt for your agent",
+      "Give your agent the testing skill and tools to inspect a live app and export a flow.",
+    buttonLabel: "Copy MCP prompt",
     prompt: skillsPrompt,
   },
 ];
@@ -52,58 +49,53 @@ const cards = [
 
 <section id="agent-prompts" class="spana-agent-section">
   <div class="spana-agent-header">
-    <span class="spana-eyebrow">BUILT FOR AI AGENTS</span>
-    <h2>Let your coding agent set it up</h2>
-    <p>
-      Copy either prompt into Claude Code, Codex, Cursor, or Antigravity — or point any agent directly at{" "}
-      <a href="/llms.txt"><code>/llms.txt</code></a> and{" "}
-      <a href="/llms-full.txt"><code>/llms-full.txt</code></a>.
-    </p>
+    <h2>Start with your coding agent.</h2>
+    <p>Copy a prompt into Claude Code, Codex, Cursor, or Antigravity.</p>
   </div>
 
   <div class="spana-prompt-grid">
-    {
-      cards.map((card) => (
-        <article class="spana-prompt-card" data-prompt-card={card.id}>
-          <div class="spana-prompt-card-top">
-            <span class="spana-prompt-badge">{card.badge}</span>
-            <h3>{card.title}</h3>
-            <p>{card.subtitle}</p>
-          </div>
+    {cards.map((card) => (
+      <article class="spana-prompt-card" data-prompt-card={card.id}>
+        <div class="spana-prompt-card-top">
+          <h3>{card.title}</h3>
+          <p>{card.subtitle}</p>
+        </div>
 
+        <details>
+          <summary>Read prompt</summary>
           <pre
             class="spana-prompt-preview"
             tabindex="0"
             aria-label={`${card.title} prompt preview`}
           ><code>{card.prompt}</code></pre>
+        </details>
 
-          <div class="spana-prompt-actions">
-            <button
-              type="button"
-              class="spana-copy-btn"
-              data-copy-prompt={card.prompt}
-              data-default-label={card.buttonLabel}
+        <div class="spana-prompt-actions">
+          <button
+            type="button"
+            class="spana-copy-btn"
+            data-copy-prompt={card.prompt}
+            data-default-label={card.buttonLabel}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
             >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-              <span class="spana-copy-label">{card.buttonLabel}</span>
-            </button>
-          </div>
-        </article>
-      ))
-    }
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <span class="spana-copy-label">{card.buttonLabel}</span>
+          </button>
+        </div>
+      </article>
+    ))}
   </div>
 </section>
 
@@ -122,146 +114,51 @@ const cards = [
           if (labelEl) labelEl.textContent = defaultLabel;
         }, 2200);
       } catch {
-        // Fallback selection copy
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-        btn.classList.add("copied");
-        if (labelEl) labelEl.textContent = "Copied! Paste into your agent";
+        const preview = btn.closest("article")?.querySelector("details");
+        if (preview) {
+          preview.open = true;
+          window.getSelection()?.selectAllChildren(preview.querySelector("code")!);
+        }
+        if (labelEl) labelEl.textContent = "Select and copy the prompt above";
         window.setTimeout(() => {
-          btn.classList.remove("copied");
           if (labelEl) labelEl.textContent = defaultLabel;
         }, 2200);
       }
     });
   });
 </script>
-
 <style>
-  .spana-agent-section {
-    margin: 2.5rem 0 3.5rem;
+  section {
+    padding-block: clamp(3rem, 7vw, 6rem);
   }
-
-  .spana-agent-header {
-    margin-bottom: 1.5rem;
-  }
-
-  .spana-agent-header h2 {
-    margin: 0 0 0.45rem;
-    font-size: clamp(1.5rem, 2.5vw, 2rem);
-  }
-
-  .spana-agent-header p {
-    margin: 0;
-    color: var(--sl-color-gray-3);
-    max-width: 68ch;
-  }
-
   .spana-prompt-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-    gap: 1.25rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+    gap: 3rem;
+    margin-top: 3rem;
   }
-
-  .spana-prompt-card {
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 1rem;
-    padding: 1.35rem;
-    border-radius: 16px;
-    border: 1px solid var(--sl-color-hairline);
-    background: linear-gradient(180deg, rgba(15, 23, 42, 0.92), rgba(11, 17, 32, 0.96));
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+  h3 {
+    font-size: 1.5rem;
+    letter-spacing: -0.03em;
+    margin-bottom: 0.5rem;
   }
-
-  :root[data-theme="light"] .spana-prompt-card {
-    background: linear-gradient(180deg, #ffffff, #f8fafc);
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
-  }
-
-  .spana-prompt-badge {
-    display: inline-block;
-    font-size: 0.68rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    color: var(--spana-good);
-    background: rgba(16, 185, 129, 0.14);
-    border: 1px solid rgba(52, 211, 153, 0.35);
-    padding: 0.16rem 0.55rem;
-    border-radius: 999px;
-    margin-bottom: 0.55rem;
-  }
-
-  .spana-prompt-card-top h3 {
-    margin: 0 0 0.35rem;
-    font-size: 1.2rem;
-  }
-
-  .spana-prompt-card-top p {
-    margin: 0;
-    font-size: 0.9rem;
-    color: var(--sl-color-gray-3);
-    line-height: 1.5;
-  }
-
-  .spana-prompt-preview {
-    margin: 0;
-    padding: 0.9rem 1rem;
-    border-radius: 10px;
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    background: rgba(2, 6, 23, 0.72);
-    max-height: 185px;
-    overflow: auto;
-    font-size: 0.78rem;
-    line-height: 1.48;
-    white-space: pre-wrap;
-    color: #cbd5e1;
-  }
-
-  :root[data-theme="light"] .spana-prompt-preview {
-    background: #0f172a;
-    color: #e2e8f0;
-  }
-
-  .spana-prompt-actions {
-    display: flex;
-  }
-
-  .spana-copy-btn {
-    width: 100%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.55rem;
-    padding: 0.75rem 1.1rem;
-    border-radius: 10px;
-    border: 1px solid rgba(34, 211, 238, 0.45);
-    background: linear-gradient(90deg, #0891b2, #059669);
-    color: #ffffff;
-    font-weight: 600;
-    font-size: 0.92rem;
+  summary {
     cursor: pointer;
-    transition: transform 0.12s ease, filter 0.15s ease, background 0.15s ease;
+    font-size: 1rem;
+    margin: 1rem 0;
   }
-
-  .spana-copy-btn:hover {
-    filter: brightness(1.08);
-    transform: translateY(-1px);
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 18rem;
+    padding: 1rem;
+    background: var(--spana-surface);
+    font-size: 0.875rem;
+    overflow: auto;
+    margin-bottom: 1rem;
   }
-
-  .spana-copy-btn:active {
-    transform: translateY(0);
-  }
-
-  .spana-copy-btn.copied {
-    background: linear-gradient(90deg, #059669, #10b981);
-    border-color: #34d399;
+  button {
+    font-size: 1rem;
+    min-height: 2.8rem;
   }
 </style>

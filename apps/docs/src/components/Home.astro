@@ -1,0 +1,299 @@
+---
+import { Code } from "@astrojs/starlight/components";
+import AgentPrompts from "./AgentPrompts.astro";
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const flow = `import { flow } from "spana-test";
+
+export default flow("Checkout", async ({ app, expect }) => {
+  await app.tap({ testID: "cart" });
+  await app.tap({ testID: "checkout" });
+  await expect({ testID: "order-confirmation" }).toBeVisible();
+});`;
+const effectFlow = `import { Effect } from "effect";
+import { effectFlow } from "spana-test";
+
+export default effectFlow("Checkout", ({ app, expect }) =>
+  Effect.gen(function* () {
+    yield* app.tap({ testID: "cart" });
+    yield* app.tap({ testID: "checkout" });
+    const order = expect({ testID: "order-confirmation" });
+    yield* Effect.tryPromise(() => order.toBeVisible());
+  }),
+);`;
+const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
+---
+
+<div class="home not-content">
+  <ul class="platforms" aria-label="Supported platforms">
+    {targets.map((name) => (
+      <li>
+        {name === "Web" ? (
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <ellipse cx="12" cy="12" rx="4.5" ry="10" />
+            <path d="M2 12h20" />
+          </svg>
+        ) : (
+          <img
+            width="28"
+            height="28"
+            src={base + "/assets/" + name.toLowerCase() + ".svg"}
+            alt=""
+          />
+        )}
+        {name}
+      </li>
+    ))}
+  </ul>
+  <section class="split example" id="example">
+    <div>
+      <h2>One flow, five targets.</h2>
+      <p>
+        Use <code>effectFlow</code> for typed driver errors and composable actions, or write the
+        same test with <code>async/await</code>. Both use the same test IDs across platforms.
+      </p>
+      <a href={base + "/guides/effect/"}>Using Effect with Spana →</a>
+      <a href={base + "/writing-tests/selectors/"}>How selectors work →</a>
+    </div>
+    <div class="editor" data-ui>
+      <fieldset class="modes" aria-label="Flow syntax">
+        <label>
+          <input type="radio" name="syntax" value="effect" checked />
+          Effect
+        </label>
+        <label>
+          <input type="radio" name="syntax" value="async" />
+          Async / await
+        </label>
+      </fieldset>
+      <div class="effect-example">
+        <Code code={effectFlow} lang="ts" />
+      </div>
+      <div class="async-example">
+        <Code code={flow} lang="ts" />
+      </div>
+      <fieldset>
+        <legend>Choose platforms to build your command</legend>
+        {targets.map((name, i) => (
+          <label>
+            <input type="checkbox" value={name.toLowerCase()} checked={i < 3} />
+            {name}
+          </label>
+        ))}
+      </fieldset>
+      <output>
+        <code>npx spana test --platform web,ios,android</code>
+      </output>
+    </div>
+  </section>
+  <section class="split" id="product-film">
+    <video
+      controls
+      preload="none"
+      poster={base + "/assets/spana-one-test-every-screen-poster.jpg"}
+      aria-label="One test across platforms"
+    >
+      <source src={base + "/assets/spana-one-test-every-screen.mp4"} type="video/mp4" />
+      <track
+        kind="captions"
+        label="English"
+        srclang="en"
+        src={base + "/assets/spana-one-test-every-screen.vtt"}
+        default
+      />
+    </video>
+    <div>
+      <h2>From the DOM to the device.</h2>
+      <p>
+        Watch a selector move across screens in 22 seconds. Spana can query a WebView, then switch
+        to native controls for a permission dialog.
+      </p>
+      <a href={base + "/architecture/overview/"}>Explore the architecture →</a>
+      <a href={base + "/compare/"}>Compare runners and benchmarks →</a>
+    </div>
+  </section>
+  <AgentPrompts />
+  <nav aria-label="Resources">
+    <a class="primary" href={base + "/getting-started/quick-start/"}>
+      Get started →
+    </a>
+    <a href="https://www.npmjs.com/package/spana-test">npm</a>
+    <a href={base + "/llms.txt"}>llms.txt</a>
+    <a href={base + "/llms-full.txt"}>llms-full.txt</a>
+    <a href={base + "/privacy/"}>Privacy</a>
+  </nav>
+</div>
+<script>
+  const editor = document.querySelector(".editor")!;
+  document.querySelector(".effect")?.addEventListener("click", () => {
+    editor.querySelector<HTMLInputElement>('[value="effect"]')!.checked = true;
+  });
+  editor.addEventListener("change", () => {
+    const targets = Array.from(
+      editor.querySelectorAll<HTMLInputElement>("input[type=checkbox]:checked"),
+      (input) => input.value,
+    );
+    editor.querySelector("output code")!.textContent = targets.length
+      ? "npx spana test --platform " + targets.join(",")
+      : "Choose at least one platform";
+  });
+</script>
+<style>
+  .platforms,
+  li,
+  nav,
+  label {
+    display: flex;
+    align-items: center;
+  }
+  .platforms {
+    justify-content: space-evenly;
+    flex-wrap: wrap;
+    list-style: none;
+    padding: 2.1rem 0;
+    gap: 1.6rem;
+    border-block: 1px solid var(--sl-color-hairline);
+    color: var(--sl-color-gray-1);
+  }
+  li {
+    gap: 0.6rem;
+    font-size: 1.35rem;
+    font-weight: 650;
+    letter-spacing: -0.04em;
+  }
+  li :is(img, svg) {
+    width: 1.45em;
+    height: 1.45em;
+  }
+  :global([data-theme="dark"]) li img {
+    filter: invert(1);
+  }
+  .split {
+    display: grid;
+    grid-template-columns: 55% 37%;
+    justify-content: space-between;
+    align-items: center;
+    padding: clamp(4rem, 8vw, 7.5rem) 0;
+  }
+  .example {
+    grid-template-columns: 35% 59%;
+  }
+  .split > * {
+    min-width: 0;
+  }
+  .example {
+    scroll-margin-top: var(--sl-nav-height);
+  }
+  .editor .modes {
+    margin: 0;
+    padding: 0;
+    gap: 0;
+  }
+  .modes label {
+    position: relative;
+    padding: 0.85rem 1.25rem;
+    font-weight: 650;
+    color: var(--spana-muted);
+  }
+  .modes label:has(:checked) {
+    color: var(--sl-color-white);
+    box-shadow: inset 0 -3px var(--signal);
+  }
+  .modes label:has(:focus-visible) {
+    outline: 2px solid currentColor;
+    outline-offset: -4px;
+  }
+  .modes input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+  }
+  .modes:has([value="effect"]:checked) ~ .async-example,
+  .modes:has([value="async"]:checked) ~ .effect-example {
+    display: none;
+  }
+  .split > div > a {
+    display: block;
+    margin-top: 1rem;
+  }
+  video {
+    width: 100%;
+    border-radius: 8px;
+  }
+  .editor {
+    border-radius: 8px;
+    background: var(--spana-surface);
+    border: 1px solid var(--sl-color-hairline);
+    overflow: hidden;
+  }
+  .editor :global(.frame) {
+    --ec-brdRad: 0;
+    --ec-brdCol: transparent;
+    --ec-frm-frameBoxShd: none;
+  }
+  fieldset {
+    border: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.15rem;
+    min-width: 0;
+    padding: 0.6rem 1.25rem 1rem;
+    margin-top: 1rem;
+  }
+  legend {
+    font-weight: 600;
+  }
+  label {
+    gap: 0.4rem;
+    cursor: pointer;
+    font-size: 0.95rem;
+  }
+  input {
+    accent-color: var(--sl-color-accent);
+    width: 1rem;
+    height: 1rem;
+  }
+  output code {font:inherit;background:transparent;padding:0}
+  output {
+    display: block;
+    padding: 1rem 1.25rem;
+    font: 0.875rem/1.6 var(--sl-font-mono);
+    overflow-wrap: anywhere;
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+  nav {
+    gap: 1.5rem;
+    flex-wrap: wrap;
+    padding: 3rem 0 1rem;
+  }
+  nav .primary {
+    margin-right: auto;
+  }
+  @media (max-width: 55rem) {
+    .split {
+      grid-template-columns: 100%;
+      gap: 2rem;
+      padding: 3rem 0;
+    }
+    video {
+      order: 1;
+    }
+    .platforms {
+      gap: 1rem 1.4rem;
+      justify-content: center;
+      padding: 1.6rem 0;
+    }
+    li {
+      font-size: 1.05rem;
+    }
+  }
+</style>
