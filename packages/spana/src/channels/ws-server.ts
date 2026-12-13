@@ -13,6 +13,18 @@ export interface WsConnection {
   onClose(listener: () => void): void;
 }
 
+interface WsLengthHeader {
+  readonly payloadLen: number;
+  readonly offset: number;
+}
+
+interface DecodedWsFrame {
+  readonly fin: boolean;
+  readonly opcode: number;
+  readonly payload: Buffer;
+  readonly remaining: Buffer;
+}
+
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
   let header: Buffer;
@@ -40,9 +52,65 @@ function computeAcceptKey(secWebSocketKey: string): string {
     .digest("base64");
 }
 
+function readWsPayloadLength(buffer: Buffer, lenCode: number): WsLengthHeader | null {
+  if (lenCode === 126) {
+    if (buffer.length < 4) return null;
+    return { payloadLen: buffer.readUInt16BE(2), offset: 4 };
+  }
+  if (lenCode === 127) {
+    if (buffer.length < 10) return null;
+    return { payloadLen: Number(buffer.readBigUInt64BE(2)), offset: 10 };
+  }
+  return { payloadLen: lenCode, offset: 2 };
+}
+
+function unmaskWsPayload(payload: Buffer, maskKey: Buffer): void {
+  for (let i = 0; i < payload.length; i++) {
+    payload[i] = (payload[i] ?? 0) ^ (maskKey[i % 4] ?? 0);
+  }
+}
+
+function decodeNextWsFrame(buffer: Buffer): DecodedWsFrame | null {
+  if (buffer.length < 2) return null;
+
+  const firstByte = buffer.readUInt8(0);
+  const secondByte = buffer.readUInt8(1);
+  const fin = (firstByte & 0x80) !== 0;
+  const opcode = firstByte & 0x0f;
+  const masked = (secondByte & 0x80) !== 0;
+
+  const lengthHeader = readWsPayloadLength(buffer, secondByte & 0x7f);
+  if (!lengthHeader) return null;
+
+  const maskLen = masked ? 4 : 0;
+  const payloadStart = lengthHeader.offset + maskLen;
+  const frameEnd = payloadStart + lengthHeader.payloadLen;
+  if (buffer.length < frameEnd) return null;
+
+  const payload = Buffer.from(buffer.subarray(payloadStart, frameEnd));
+  if (masked) {
+    unmaskWsPayload(payload, buffer.subarray(lengthHeader.offset, payloadStart));
+  }
+
+  return {
+    fin,
+    opcode,
+    payload,
+    remaining: buffer.subarray(frameEnd),
+  };
+}
+
+function writeFrameBestEffort(socket: Duplex, opcode: number, payload: Buffer): void {
+  try {
+    socket.write(encodeWsFrame(opcode, payload));
+  } catch {
+    /* ignore */
+  }
+}
+
 function createConnection(id: string, socket: Duplex): WsConnection {
   let open = true;
-  let buffer = Buffer.alloc(0);
+  let buffer: Buffer = Buffer.alloc(0);
   let fragmentedChunks: Buffer[] = [];
   const messageListeners: Array<(text: string) => void> = [];
   const closeListeners: Array<() => void> = [];
@@ -55,78 +123,33 @@ function createConnection(id: string, socket: Duplex): WsConnection {
     }
   };
 
+  const handleDataFrame = (fin: boolean, payload: Buffer) => {
+    fragmentedChunks.push(payload);
+    if (!fin) return;
+    const text = Buffer.concat(fragmentedChunks).toString("utf-8");
+    fragmentedChunks = [];
+    for (const listener of messageListeners) {
+      listener(text);
+    }
+  };
+
   const processBuffer = () => {
-    while (buffer.length >= 2) {
-      const firstByte = buffer.readUInt8(0);
-      const secondByte = buffer.readUInt8(1);
-      const fin = (firstByte & 0x80) !== 0;
-      const opcode = firstByte & 0x0f;
-      const masked = (secondByte & 0x80) !== 0;
-      let payloadLen = secondByte & 0x7f;
-      let offset = 2;
+    let frame = decodeNextWsFrame(buffer);
+    while (frame !== null) {
+      buffer = frame.remaining;
 
-      if (payloadLen === 126) {
-        if (buffer.length < offset + 2) return;
-        payloadLen = buffer.readUInt16BE(offset);
-        offset += 2;
-      } else if (payloadLen === 127) {
-        if (buffer.length < offset + 8) return;
-        payloadLen = Number(buffer.readBigUInt64BE(offset));
-        offset += 8;
-      }
-
-      const maskLen = masked ? 4 : 0;
-      if (buffer.length < offset + maskLen + payloadLen) return;
-
-      const maskKey = masked ? buffer.subarray(offset, offset + 4) : null;
-      offset += maskLen;
-
-      const payload = Buffer.from(buffer.subarray(offset, offset + payloadLen));
-      buffer = buffer.subarray(offset + payloadLen);
-
-      if (maskKey) {
-        for (let i = 0; i < payload.length; i++) {
-          payload[i] = (payload[i] ?? 0) ^ (maskKey[i % 4] ?? 0);
-        }
-      }
-
-      if (opcode === 0x8) {
-        // Close frame
-        try {
-          socket.write(encodeWsFrame(0x8, Buffer.alloc(0)));
-        } catch {
-          /* ignore */
-        }
+      if (frame.opcode === 0x8) {
+        writeFrameBestEffort(socket, 0x8, Buffer.alloc(0));
         socket.end();
         emitClose();
         return;
       }
-
-      if (opcode === 0x9) {
-        // Ping → Pong
-        try {
-          socket.write(encodeWsFrame(0xa, payload));
-        } catch {
-          /* ignore */
-        }
-        continue;
+      if (frame.opcode === 0x9) {
+        writeFrameBestEffort(socket, 0xa, frame.payload);
+      } else if (frame.opcode === 0x1 || frame.opcode === 0x0) {
+        handleDataFrame(frame.fin, frame.payload);
       }
-
-      if (opcode === 0xa) {
-        // Pong — ignore
-        continue;
-      }
-
-      if (opcode === 0x1 || opcode === 0x0) {
-        fragmentedChunks.push(payload);
-        if (fin) {
-          const text = Buffer.concat(fragmentedChunks).toString("utf-8");
-          fragmentedChunks = [];
-          for (const listener of messageListeners) {
-            listener(text);
-          }
-        }
-      }
+      frame = decodeNextWsFrame(buffer);
     }
   };
 
@@ -150,11 +173,7 @@ function createConnection(id: string, socket: Duplex): WsConnection {
       if (!open) return;
       const body = Buffer.alloc(2);
       body.writeUInt16BE(code, 0);
-      try {
-        socket.write(encodeWsFrame(0x8, body));
-      } catch {
-        /* ignore */
-      }
+      writeFrameBestEffort(socket, 0x8, body);
       socket.end();
       emitClose();
     },

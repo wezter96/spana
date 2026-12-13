@@ -23,6 +23,18 @@ export interface DefaultWorkersInput {
   cores?: number;
 }
 
+function hasExplicitOrSerialMode(input: DefaultWorkersInput): boolean {
+  if (input.cliWorkers !== undefined || input.configWorkers !== undefined) return true;
+  if (input.isWorkerProcess || input.executionMode !== "local") return true;
+  if (input.headless === false) return true;
+  return [input.watch, input.debugOnFailure, input.listOnly].some(Boolean);
+}
+
+function isAutoParallelWebTarget(input: DefaultWorkersInput): boolean {
+  if (input.platforms.length === 0 || input.platforms.some((p) => p !== "web")) return false;
+  return !input.device && (input.devices?.length ?? 0) === 0;
+}
+
 /**
  * Worker count for a run that sets none.
  *
@@ -34,13 +46,7 @@ export interface DefaultWorkersInput {
  * Returns `undefined` when the run should keep its current (serial or explicit) behaviour.
  */
 export function resolveDefaultWorkers(input: DefaultWorkersInput): number | undefined {
-  if (input.cliWorkers !== undefined || input.configWorkers !== undefined) return undefined;
-  if (input.isWorkerProcess) return undefined;
-  if (input.executionMode !== "local") return undefined;
-  if (input.platforms.length === 0 || input.platforms.some((p) => p !== "web")) return undefined;
-  if (input.headless === false) return undefined;
-  if (input.watch || input.debugOnFailure || input.listOnly) return undefined;
-  if (input.device || (input.devices && input.devices.length > 0)) return undefined;
+  if (hasExplicitOrSerialMode(input) || !isAutoParallelWebTarget(input)) return undefined;
   const cores = input.cores ?? availableParallelism();
   const workers = Math.floor(cores / 2);
   return workers > 1 ? workers : undefined;

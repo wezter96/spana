@@ -126,6 +126,71 @@ export default flow(
 `;
 }
 
+function ensureFlowsDir(): void {
+  if (!existsSync("flows")) {
+    mkdirSync("flows", { recursive: true });
+  }
+}
+
+function writeWebFirstPreset(force: boolean): void {
+  writeFileSync("spana.config.ts", generateWebFirstPresetConfig());
+  ensureFlowsDir();
+  if (!existsSync("flows/sign-in.flow.ts") || force) {
+    writeFileSync("flows/sign-in.flow.ts", generateWebFirstExampleFlow());
+  }
+  console.log("\n  Created web-first 5-target spana.config.ts and flows/sign-in.flow.ts");
+  console.log(
+    "  Install `spana-bridge` in test builds for instant DOM queries, idle(), and resetFast().\n",
+  );
+}
+
+async function promptPlatformAnswers(
+  rl: ReturnType<typeof createInterface>,
+): Promise<PlatformAnswers | null> {
+  const web = await confirm(rl, "Test on web (Playwright)?");
+  const android = await confirm(rl, "Test on Android (UiAutomator2)?");
+  const ios = await confirm(rl, "Test on iOS (WebDriverAgent)?");
+
+  if (!web && !android && !ios) {
+    console.log("\n  No platforms selected. At least one is required.\n");
+    return null;
+  }
+
+  console.log("");
+
+  const webUrl = web ? await prompt(rl, "Web app URL", "http://localhost:3000") : "";
+  const androidPackage = android
+    ? await prompt(rl, "Android package name", "com.example.myapp")
+    : "";
+  const iosBundleId = ios ? await prompt(rl, "iOS bundle ID", "com.example.myapp") : "";
+
+  return { web, android, ios, webUrl, androidPackage, iosBundleId };
+}
+
+function writeStandardScaffold(answers: PlatformAnswers, force: boolean): void {
+  const platforms = [
+    answers.web && "web",
+    answers.android && "android",
+    answers.ios && "ios",
+  ].filter((p): p is string => typeof p === "string");
+
+  writeFileSync("spana.config.ts", generateConfig(answers));
+  console.log("\n  Created spana.config.ts");
+
+  ensureFlowsDir();
+  if (!existsSync("flows/example.flow.ts") || force) {
+    writeFileSync("flows/example.flow.ts", generateExampleFlow(platforms));
+    console.log("  Created flows/example.flow.ts");
+  }
+
+  console.log("\n  Next steps:");
+  console.log("    1. npm install -D spana-test");
+  console.log('    2. Add "spana-output" to your .gitignore');
+  console.log("    3. Edit flows/example.flow.ts with your app's selectors");
+  console.log("    4. Run: npx spana test");
+  console.log("");
+}
+
 export async function runInitCommand(options: InitOptions): Promise<boolean> {
   if (existsSync("spana.config.ts") && !options.force) {
     console.log("\n  spana.config.ts already exists. Use --force to overwrite.\n");
@@ -133,64 +198,17 @@ export async function runInitCommand(options: InitOptions): Promise<boolean> {
   }
 
   if (options.preset === "capacitor-web-first") {
-    writeFileSync("spana.config.ts", generateWebFirstPresetConfig());
-    if (!existsSync("flows")) {
-      mkdirSync("flows", { recursive: true });
-    }
-    if (!existsSync("flows/sign-in.flow.ts") || options.force) {
-      writeFileSync("flows/sign-in.flow.ts", generateWebFirstExampleFlow());
-    }
-    console.log("\n  Created web-first 5-target spana.config.ts and flows/sign-in.flow.ts");
-    console.log(
-      "  Install `spana-bridge` in test builds for instant DOM queries, idle(), and resetFast().\n",
-    );
+    writeWebFirstPreset(options.force);
     return true;
   }
 
   console.log("\n  Setting up spana...\n");
 
   const rl = createInterface({ input: stdin, output: stdout });
-
   try {
-    const web = await confirm(rl, "Test on web (Playwright)?");
-    const android = await confirm(rl, "Test on Android (UiAutomator2)?");
-    const ios = await confirm(rl, "Test on iOS (WebDriverAgent)?");
-
-    if (!web && !android && !ios) {
-      console.log("\n  No platforms selected. At least one is required.\n");
-      return false;
-    }
-
-    console.log("");
-
-    const webUrl = web ? await prompt(rl, "Web app URL", "http://localhost:3000") : "";
-    const androidPackage = android
-      ? await prompt(rl, "Android package name", "com.example.myapp")
-      : "";
-    const iosBundleId = ios ? await prompt(rl, "iOS bundle ID", "com.example.myapp") : "";
-
-    const answers: PlatformAnswers = { web, android, ios, webUrl, androidPackage, iosBundleId };
-    const platforms = [web && "web", android && "android", ios && "ios"].filter(
-      (p): p is string => typeof p === "string",
-    );
-
-    writeFileSync("spana.config.ts", generateConfig(answers));
-    console.log("\n  Created spana.config.ts");
-
-    if (!existsSync("flows")) {
-      mkdirSync("flows", { recursive: true });
-    }
-    if (!existsSync("flows/example.flow.ts") || options.force) {
-      writeFileSync("flows/example.flow.ts", generateExampleFlow(platforms));
-      console.log("  Created flows/example.flow.ts");
-    }
-
-    console.log("\n  Next steps:");
-    console.log("    1. npm install -D spana-test");
-    console.log('    2. Add "spana-output" to your .gitignore');
-    console.log("    3. Edit flows/example.flow.ts with your app's selectors");
-    console.log("    4. Run: npx spana test");
-    console.log("");
+    const answers = await promptPlatformAnswers(rl);
+    if (!answers) return false;
+    writeStandardScaffold(answers, options.force);
     return true;
   } finally {
     rl.close();

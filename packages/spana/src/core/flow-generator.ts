@@ -1,5 +1,12 @@
 import type { Selector } from "../schemas/selector.js";
 
+interface RecordedActionParams {
+  readonly expected?: unknown;
+  readonly key?: unknown;
+  readonly text?: unknown;
+  readonly direction?: unknown;
+}
+
 export interface RecordedAction {
   id: string;
   type:
@@ -15,7 +22,7 @@ export interface RecordedAction {
     | "expect.toHaveText";
   selector?: Selector;
   selectorAlternatives: Selector[];
-  params: Record<string, unknown>;
+  params: RecordedActionParams;
   timestamp: number;
   screenshotPath?: string;
 }
@@ -39,52 +46,48 @@ function formatSelector(selector: Selector): string {
   return JSON.stringify(selector);
 }
 
+function formatParamString(params: RecordedActionParams, key: keyof RecordedActionParams): string {
+  const value = params[key];
+  return typeof value === "string" ? value : String(value);
+}
+
+function formatSelectorOrUndefined(selector: Selector | undefined): string {
+  return selector ? formatSelector(selector) : "undefined";
+}
+
+function formatAppCallWithArg(method: string, arg: string, selector: Selector | undefined): string {
+  return selector
+    ? `await app.${method}("${arg}", ${formatSelector(selector)});`
+    : `await app.${method}("${arg}");`;
+}
+
+function formatPointerAction(action: RecordedAction): string {
+  return action.selector
+    ? `await app.${action.type}(${formatSelector(action.selector)});`
+    : `await app.${action.type}();`;
+}
+
+const ACTION_FORMATTERS = {
+  "expect.toBeVisible": (action: RecordedAction) =>
+    `await expect(${formatSelectorOrUndefined(action.selector)}).toBeVisible();`,
+  "expect.toHaveText": (action: RecordedAction) =>
+    `await expect(${formatSelectorOrUndefined(action.selector)}).toHaveText("${formatParamString(action.params, "expected")}");`,
+  back: () => "await app.back();",
+  pressKey: (action: RecordedAction) =>
+    `await app.pressKey("${formatParamString(action.params, "key")}");`,
+  inputText: (action: RecordedAction) =>
+    formatAppCallWithArg("inputText", formatParamString(action.params, "text"), action.selector),
+  scroll: (action: RecordedAction) =>
+    formatAppCallWithArg("scroll", formatParamString(action.params, "direction"), action.selector),
+  swipe: (action: RecordedAction) =>
+    formatAppCallWithArg("swipe", formatParamString(action.params, "direction"), action.selector),
+  tap: formatPointerAction,
+  doubleTap: formatPointerAction,
+  longPress: formatPointerAction,
+} satisfies Record<RecordedAction["type"], (action: RecordedAction) => string>;
+
 function generateActionLine(action: RecordedAction): string {
-  const { type, selector, params } = action;
-
-  if (type === "expect.toBeVisible") {
-    const sel = selector ? formatSelector(selector) : "undefined";
-    return `await expect(${sel}).toBeVisible();`;
-  }
-
-  if (type === "expect.toHaveText") {
-    const sel = selector ? formatSelector(selector) : "undefined";
-    const expected =
-      typeof params.expected === "string" ? params.expected : String(params.expected);
-    return `await expect(${sel}).toHaveText("${expected}");`;
-  }
-
-  if (type === "back") {
-    return `await app.back();`;
-  }
-
-  if (type === "pressKey") {
-    const key = typeof params.key === "string" ? params.key : String(params.key);
-    return `await app.pressKey("${key}");`;
-  }
-
-  if (type === "inputText") {
-    const text = typeof params.text === "string" ? params.text : String(params.text);
-    if (selector) {
-      return `await app.inputText("${text}", ${formatSelector(selector)});`;
-    }
-    return `await app.inputText("${text}");`;
-  }
-
-  if (type === "scroll" || type === "swipe") {
-    const direction =
-      typeof params.direction === "string" ? params.direction : String(params.direction);
-    if (selector) {
-      return `await app.${type}("${direction}", ${formatSelector(selector)});`;
-    }
-    return `await app.${type}("${direction}");`;
-  }
-
-  // tap, doubleTap, longPress
-  if (selector) {
-    return `await app.${type}(${formatSelector(selector)});`;
-  }
-  return `await app.${type}();`;
+  return ACTION_FORMATTERS[action.type](action);
 }
 
 export function generateFlowCode(flowName: string, actions: RecordedAction[]): string {

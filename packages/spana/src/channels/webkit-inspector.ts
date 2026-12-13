@@ -1,7 +1,9 @@
-import { execSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { Option, Predicate, Schema } from "effect";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Selector } from "../schemas/selector.js";
+import { AppleWebInspectorClient, findSimulatorWebInspectorSocket } from "./apple-webinspector.js";
 import type { MinimalWebSocket, WebSocketFactory } from "./cdp-client.js";
 import {
   buildDomQueryScript,
@@ -12,7 +14,6 @@ import {
   type DomElementMatch,
   type DomTargetInfo,
 } from "./dom-channel.js";
-import { AppleWebInspectorClient, findSimulatorWebInspectorSocket } from "./apple-webinspector.js";
 
 export interface WebKitInspectorTarget {
   id: string;
@@ -41,16 +42,50 @@ export interface WebKitInspectorOptions {
   createWebSocket?: WebSocketFactory;
 }
 
+type WebKitRpcValue = Schema.Json | undefined;
+
 interface PendingRpc {
-  resolve: (value: unknown) => void;
+  resolve: (value: WebKitRpcValue) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
-const WS_OPEN = 1;
+interface WebKitRuntimeEvalResponse {
+  result?: { type?: string; value?: WebKitRpcValue; description?: string; objectId?: string };
+  wasThrown?: boolean;
+  exceptionDetails?: { text?: string; exception?: { description?: string } };
+}
 
-function defaultWebSocketFactory(url: string): MinimalWebSocket {
-  return new WebSocket(url);
+type TargetFetchAttempt =
+  | { readonly ok: true; readonly targets: WebKitInspectorTarget[] }
+  | { readonly ok: false; readonly reason: string };
+
+type ProxyProbeResult =
+  | { readonly ready: true }
+  | { readonly ready: false; readonly reason: string };
+
+const WS_OPEN = 1;
+const WebKitRpcMessageFromJson = Schema.fromJsonString(Schema.JsonObject);
+const WebKitJsonFromString = Schema.fromJsonString(Schema.Json);
+
+function asOptionalString(value: Schema.Json | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function parseWebKitTargetRecord(obj: Schema.JsonObject): WebKitInspectorTarget | undefined {
+  const rawId = obj["id"] ?? obj["pageId"] ?? obj["devtoolsFrontendUrl"];
+  const id = typeof rawId === "string" || typeof rawId === "number" ? String(rawId) : "";
+  const wsUrl = asOptionalString(obj["webSocketDebuggerUrl"]) ?? asOptionalString(obj["wsUrl"]);
+  const resolvedId = id || wsUrl;
+  if (!resolvedId) return undefined;
+  return {
+    id: resolvedId,
+    title: asOptionalString(obj["title"]),
+    url: asOptionalString(obj["url"]),
+    type: asOptionalString(obj["type"]) ?? "page",
+    webSocketDebuggerUrl: wsUrl,
+    appId: asOptionalString(obj["appId"]),
+  };
 }
 
 /**
@@ -61,26 +96,10 @@ export function parseWebKitTargetListing(payload: unknown): WebKitInspectorTarge
   if (!Array.isArray(payload)) return [];
   const results: WebKitInspectorTarget[] = [];
   for (const item of payload) {
-    if (!isRecord(item)) continue;
-    const obj = item;
-    const rawId = obj["id"] ?? obj["pageId"] ?? obj["devtoolsFrontendUrl"];
-    const id = typeof rawId === "string" || typeof rawId === "number" ? String(rawId) : "";
-    const wsUrl =
-      typeof obj["webSocketDebuggerUrl"] === "string"
-        ? obj["webSocketDebuggerUrl"]
-        : typeof obj["wsUrl"] === "string"
-          ? obj["wsUrl"]
-          : undefined;
-    const resolvedId = id || wsUrl;
-    if (!resolvedId) continue;
-    results.push({
-      id: resolvedId,
-      title: typeof obj["title"] === "string" ? obj["title"] : undefined,
-      url: typeof obj["url"] === "string" ? obj["url"] : undefined,
-      type: typeof obj["type"] === "string" ? obj["type"] : "page",
-      webSocketDebuggerUrl: wsUrl,
-      appId: typeof obj["appId"] === "string" ? obj["appId"] : undefined,
-    });
+    const decoded = Schema.decodeUnknownOption(Schema.JsonObject)(item);
+    if (Option.isNone(decoded)) continue;
+    const target = parseWebKitTargetRecord(decoded.value);
+    if (target) results.push(target);
   }
   return results;
 }
@@ -109,25 +128,53 @@ export function selectWebKitTarget(
   return nonBlank ?? attachable[0];
 }
 
-/**
- * Check whether `ios_webkit_debug_proxy` is available on PATH.
- */
+/** Check whether `ios_webkit_debug_proxy` is available on PATH. */
 export function isWebKitDebugProxyInstalled(): boolean {
-  try {
-    execSync("which ios_webkit_debug_proxy", { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+  return spawnSync("which", ["ios_webkit_debug_proxy"], { stdio: "ignore" }).status === 0;
+}
+
+function isSyntaxErrorMessage(msg: string | undefined): boolean {
+  return typeof msg === "string" && /\bSyntaxError\b/i.test(msg);
+}
+
+function extractEvalError(
+  resp: WebKitRuntimeEvalResponse | undefined,
+  fallback = "Evaluation threw",
+): string | null {
+  if (resp?.wasThrown) {
+    return resp.result?.description ?? fallback;
   }
+  if (resp?.exceptionDetails) {
+    return resp.exceptionDetails.exception?.description ?? resp.exceptionDetails.text ?? fallback;
+  }
+  return null;
+}
+
+function buildWrappedEvalExpression(rawExpression: string, token: string): string {
+  const encodedToken = JSON.stringify(token);
+  return `(() => {
+    const __v = (${rawExpression});
+    if (__v !== null && (typeof __v === "object" || typeof __v === "function") && typeof __v.then === "function") {
+      const __bag = (globalThis.__spanaPendingPromises ||= Object.create(null));
+      __bag[${encodedToken}] = __v;
+      return { __spanaAsync: true, token: ${encodedToken} };
+    }
+    return { __spanaAsync: false, value: __v };
+  })()`;
+}
+
+function buildTakeParkedPromiseExpression(token: string): string {
+  const encodedToken = JSON.stringify(token);
+  return `(() => { const __b = globalThis.__spanaPendingPromises; const __p = __b && __b[${encodedToken}]; if (__b) delete __b[${encodedToken}]; return __p; })()`;
+}
+
+function formatRpcError(err: Schema.Json): string {
+  return isRecord(err) && typeof err["message"] === "string" ? err["message"] : JSON.stringify(err);
 }
 
 /**
  * Direct WebKit Remote Inspector channel for iOS `WKWebView` (iOS 16.4+
  * `webView.isInspectable = true`) and macOS WKWebView — without Appium.
- *
- * Talks WebKit Inspector JSON-RPC (`Runtime.evaluate` with `returnByValue`)
- * over WebSocket via `ios_webkit_debug_proxy` or a simulator `webinspectord`
- * endpoint.
  */
 export class WebKitInspectorChannel implements DomChannel {
   readonly kind = "webkit-inspector" as const;
@@ -159,7 +206,7 @@ export class WebKitInspectorChannel implements DomChannel {
     this.autoStartProxy = options.autoStartProxy ?? false;
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.fetchFn = options.fetchFn ?? fetch;
-    this.createWebSocket = options.createWebSocket ?? defaultWebSocketFactory;
+    this.createWebSocket = options.createWebSocket ?? ((url) => new WebSocket(url));
   }
 
   isConnected(): boolean {
@@ -169,17 +216,27 @@ export class WebKitInspectorChannel implements DomChannel {
     );
   }
 
+  private async probeProxyEndpoint(): Promise<ProxyProbeResult> {
+    try {
+      const res = await this.fetchFn(`${this.endpointUrl}/json`);
+      return res.ok ? { ready: true } : { ready: false, reason: `HTTP ${res.status}` };
+    } catch (err) {
+      return { ready: false, reason: Predicate.isError(err) ? err.message : String(err) };
+    }
+  }
+
+  private async pollProxyReady(remainingAttempts: number): Promise<void> {
+    if (remainingAttempts <= 0) return;
+    const probe = await this.probeProxyEndpoint();
+    if (probe.ready) return;
+    await new Promise((r) => setTimeout(r, 150));
+    await this.pollProxyReady(remainingAttempts - 1);
+  }
+
   private async ensureProxyIfNeeded(): Promise<void> {
     if (!this.autoStartProxy || this.proxyProcess || !this.udid) return;
     if (!isWebKitDebugProxyInstalled()) return;
-
-    // Probe first — maybe a proxy is already running on this port
-    try {
-      const probe = await this.fetchFn(`${this.endpointUrl}/json`);
-      if (probe.ok) return;
-    } catch {
-      // Not listening yet — spawn ios_webkit_debug_proxy
-    }
+    if ((await this.probeProxyEndpoint()).ready) return;
 
     const proc = spawn("ios_webkit_debug_proxy", ["-c", `${this.udid}:${this.port}`, "-d"], {
       stdio: "ignore",
@@ -187,34 +244,30 @@ export class WebKitInspectorChannel implements DomChannel {
     });
     proc.unref();
     this.proxyProcess = proc;
+    await this.pollProxyReady(20);
+  }
 
-    // Wait briefly for proxy to bind
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      try {
-        const res = await this.fetchFn(`${this.endpointUrl}/json`);
-        if (res.ok) return;
-      } catch {
-        // retry
+  private async tryFetchTargetsAt(path: string): Promise<TargetFetchAttempt> {
+    try {
+      const res = await this.fetchFn(`${this.endpointUrl}${path}`);
+      if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
+      const decoded = Schema.decodeOption(WebKitJsonFromString)(await res.text());
+      if (Option.isNone(decoded)) return { ok: false, reason: "invalid JSON" };
+      const parsed = parseWebKitTargetListing(decoded.value);
+      if (parsed.length > 0 || Array.isArray(decoded.value)) {
+        return { ok: true, targets: parsed };
       }
-      await new Promise((r) => setTimeout(r, 150));
+      return { ok: false, reason: "unexpected payload" };
+    } catch (err) {
+      return { ok: false, reason: Predicate.isError(err) ? err.message : String(err) };
     }
   }
 
   private async fetchTargets(): Promise<WebKitInspectorTarget[]> {
-    for (const path of ["/json", "/json/list"]) {
-      try {
-        const res = await this.fetchFn(`${this.endpointUrl}${path}`);
-        if (!res.ok) continue;
-        const data = await res.json();
-        const parsed = parseWebKitTargetListing(data);
-        if (parsed.length > 0 || Array.isArray(data)) {
-          return parsed;
-        }
-      } catch {
-        // try next endpoint
-      }
-    }
+    const primary = await this.tryFetchTargetsAt("/json");
+    if (primary.ok) return primary.targets;
+    const secondary = await this.tryFetchTargetsAt("/json/list");
+    if (secondary.ok) return secondary.targets;
     throw new Error(
       `WebKit Inspector unreachable at ${this.endpointUrl}. ` +
         `Ensure WKWebView.isInspectable = true (iOS 16.4+) and start ios_webkit_debug_proxy ` +
@@ -225,12 +278,7 @@ export class WebKitInspectorChannel implements DomChannel {
   async listTargets(): Promise<DomTargetInfo[]> {
     await this.ensureProxyIfNeeded();
     const targets = await this.fetchTargets();
-    return targets.map((t) => ({
-      id: t.id,
-      title: t.title,
-      url: t.url,
-      type: t.type,
-    }));
+    return targets.map((t) => ({ id: t.id, title: t.title, url: t.url, type: t.type }));
   }
 
   async selectTarget(targetId: string): Promise<void> {
@@ -262,12 +310,8 @@ export class WebKitInspectorChannel implements DomChannel {
         this.currentTargetId = chosen.id;
         wsUrl = chosen.webSocketDebuggerUrl;
       } catch (proxyErr) {
-        // Zero-dependency fallback: connect directly to Apple's simulator
-        // `com.apple.webinspector` Unix socket when ios_webkit_debug_proxy is absent.
         const nativeSock = findSimulatorWebInspectorSocket(this.udid);
-        if (!nativeSock) {
-          throw proxyErr;
-        }
+        if (!nativeSock) throw proxyErr;
         this.nativeInspector = new AppleWebInspectorClient({
           socketPath: nativeSock,
           bundleId: this.bundleId,
@@ -282,11 +326,30 @@ export class WebKitInspectorChannel implements DomChannel {
     await this.openSocket(wsUrl);
   }
 
+  private handleRpcPayload(raw: string): void {
+    const decoded = Schema.decodeOption(WebKitRpcMessageFromJson)(raw);
+    if (Option.isNone(decoded)) return;
+    const msg = decoded.value;
+    const id = msg["id"];
+    if (typeof id !== "number") return;
+
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    this.pending.delete(id);
+    clearTimeout(entry.timer);
+
+    const err = msg["error"];
+    if (err) {
+      entry.reject(new Error(`WebKit Inspector error: ${formatRpcError(err)}`));
+    } else {
+      entry.resolve(msg["result"]);
+    }
+  }
+
   private async openSocket(wsUrl: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const ws = this.createWebSocket(wsUrl);
       this.ws = ws;
-
       let settled = false;
       const timer = setTimeout(() => {
         if (settled) return;
@@ -304,60 +367,29 @@ export class WebKitInspectorChannel implements DomChannel {
         resolve();
       };
 
-      const onError = (err: unknown) => {
+      ws.addEventListener("open", onOpen);
+      ws.addEventListener("error", (err) => {
         const error = new Error(
-          `WebKit Inspector WebSocket error: ${err instanceof Error ? err.message : String(err)}`,
+          `WebKit Inspector WebSocket error: ${Predicate.isError(err) ? err.message : typeof err.message === "string" ? err.message : "connection failed"}`,
         );
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           reject(error);
         }
-      };
-
-      const onClose = () => {
+      });
+      ws.addEventListener("close", () => {
         this.connected = false;
         this.rejectAllPending(new Error("WebKit Inspector WebSocket closed"));
-      };
-
-      const onMessage = (event: unknown) => {
+      });
+      ws.addEventListener("message", (event) => {
         const data = isRecord(event) ? event["data"] : undefined;
         const raw =
           typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
-        let parsedRaw: unknown;
-        try {
-          parsedRaw = JSON.parse(raw);
-        } catch {
-          return;
-        }
-        if (!isRecord(parsedRaw)) return;
-        const id = parsedRaw["id"];
-        if (typeof id === "number") {
-          const entry = this.pending.get(id);
-          if (!entry) return;
-          this.pending.delete(id);
-          clearTimeout(entry.timer);
-          const err = parsedRaw["error"];
-          if (err) {
-            const msg =
-              isRecord(err) && typeof err["message"] === "string"
-                ? err["message"]
-                : JSON.stringify(err);
-            entry.reject(new Error(`WebKit Inspector error: ${msg}`));
-          } else {
-            entry.resolve(parsedRaw["result"]);
-          }
-        }
-      };
+        this.handleRpcPayload(raw);
+      });
 
-      ws.addEventListener("open", onOpen);
-      ws.addEventListener("error", onError);
-      ws.addEventListener("close", onClose);
-      ws.addEventListener("message", onMessage);
-
-      if (ws.readyState === WS_OPEN) {
-        onOpen();
-      }
+      if (ws.readyState === WS_OPEN) onOpen();
     });
   }
 
@@ -370,9 +402,7 @@ export class WebKitInspectorChannel implements DomChannel {
   }
 
   async sendCommand<T = unknown>(method: string, params: object = {}): Promise<T> {
-    if (!this.isConnected()) {
-      await this.connect();
-    }
+    if (!this.isConnected()) await this.connect();
     if (this.nativeInspector?.isConnected()) {
       return this.nativeInspector.sendInspectorCommand<T>(method, params);
     }
@@ -403,135 +433,77 @@ export class WebKitInspectorChannel implements DomChannel {
     script: string | ((...args: never[]) => T),
     ...args: unknown[]
   ): Promise<T> {
-    return uncheckedCast<T>(await this.evaluateUnknown(script, ...args));
+    const rawExpression = buildEvaluateExpression(script, args);
+    return uncheckedCast<T>(
+      await this.evaluateRawExpression(rawExpression, typeof script === "string"),
+    );
   }
 
-  private async evaluateUnknown(
-    script: string | ((...args: never[]) => unknown),
-    ...args: unknown[]
-  ): Promise<unknown> {
-    const rawExpression = buildEvaluateExpression(script, args);
+  private async evaluateDirectExpression(rawExpression: string): Promise<WebKitRpcValue> {
+    const directResp = await this.sendCommand<WebKitRuntimeEvalResponse | undefined>(
+      "Runtime.evaluate",
+      { expression: rawExpression, returnByValue: true, includeCommandLineAPI: false },
+    );
+    const directErr = extractEvalError(directResp);
+    if (directErr !== null) throw new Error(`WebKit Inspector evaluate failed: ${directErr}`);
+    return directResp?.result?.value;
+  }
+
+  private async awaitParkedPromise(token: string): Promise<WebKitRpcValue> {
+    const refResp = await this.sendCommand<WebKitRuntimeEvalResponse | undefined>(
+      "Runtime.evaluate",
+      {
+        expression: buildTakeParkedPromiseExpression(token),
+        returnByValue: false,
+        includeCommandLineAPI: false,
+      },
+    );
+    const promiseObjectId = refResp?.result?.objectId;
+    if (!promiseObjectId) {
+      throw new Error("WebKit Inspector evaluate failed: could not obtain Promise objectId");
+    }
+
+    try {
+      const awaited = await this.sendCommand<WebKitRuntimeEvalResponse | undefined>(
+        "Runtime.awaitPromise",
+        { promiseObjectId, returnByValue: true },
+      );
+      const awaitErr = extractEvalError(awaited, "Promise rejected");
+      if (awaitErr !== null) throw new Error(`WebKit Inspector evaluate failed: ${awaitErr}`);
+      return awaited?.result?.value;
+    } finally {
+      await this.sendCommand("Runtime.releaseObject", { objectId: promiseObjectId }).catch(
+        () => {},
+      );
+    }
+  }
+
+  private async evaluateRawExpression(
+    rawExpression: string,
+    isStringScript: boolean,
+  ): Promise<WebKitRpcValue> {
     const token = `__sp_${this.nextId}_${Date.now()}`;
-    // Single-round-trip wrapper: synchronous values return directly via returnByValue: true;
-    // only thenables (Promises) are parked on globalThis and awaited via Runtime.awaitPromise
-    // because WebKit's Runtime.evaluate ignores awaitPromise.
-    const wrappedExpression = `(() => {
-      const __v = (${rawExpression});
-      if (__v !== null && (typeof __v === "object" || typeof __v === "function") && typeof __v.then === "function") {
-        const __bag = (globalThis.__spanaPendingPromises ||= Object.create(null));
-        __bag[${JSON.stringify(token)}] = __v;
-        return { __spanaAsync: true, token: ${JSON.stringify(token)} };
-      }
-      return { __spanaAsync: false, value: __v };
-    })()`;
+    const response = await this.sendCommand<WebKitRuntimeEvalResponse | undefined>(
+      "Runtime.evaluate",
+      {
+        expression: buildWrappedEvalExpression(rawExpression, token),
+        returnByValue: true,
+        includeCommandLineAPI: false,
+      },
+    );
 
-    const response = await this.sendCommand<{
-      result?: { type?: string; value?: unknown; description?: string; objectId?: string };
-      wasThrown?: boolean;
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }>("Runtime.evaluate", {
-      expression: wrappedExpression,
-      returnByValue: true,
-      includeCommandLineAPI: false,
-    });
-
-    const isSyntaxErr = (msg: string | undefined): boolean =>
-      typeof msg === "string" && /\bSyntaxError\b/i.test(msg);
-
-    const throwIfError = (resp: {
-      result?: { description?: string };
-      wasThrown?: boolean;
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }): string | null => {
-      if (resp?.wasThrown) {
-        return resp.result?.description ?? "Evaluation threw";
-      }
-      if (resp?.exceptionDetails) {
-        return (
-          resp.exceptionDetails.exception?.description ??
-          resp.exceptionDetails.text ??
-          "Evaluation threw"
-        );
-      }
-      return null;
-    };
-
-    const initialErr = throwIfError(response);
+    const initialErr = extractEvalError(response);
     if (initialErr !== null) {
-      // Program strings containing statements (e.g. `const x = 1; x + 2;`) are invalid inside `(...)`.
-      // On a SyntaxError for a raw string script, retry once as-is so its completion value returns by value.
-      // Never retry a function script's own SyntaxError.
-      if (typeof script === "string" && isSyntaxErr(initialErr)) {
-        const directResp = await this.sendCommand<{
-          result?: { type?: string; value?: unknown; description?: string };
-          wasThrown?: boolean;
-          exceptionDetails?: { text?: string; exception?: { description?: string } };
-        }>("Runtime.evaluate", {
-          expression: rawExpression,
-          returnByValue: true,
-          includeCommandLineAPI: false,
-        });
-        const directErr = throwIfError(directResp);
-        if (directErr !== null) {
-          throw new Error(`WebKit Inspector evaluate failed: ${directErr}`);
-        }
-        return directResp?.result?.value;
+      if (isStringScript && isSyntaxErrorMessage(initialErr)) {
+        return this.evaluateDirectExpression(rawExpression);
       }
       throw new Error(`WebKit Inspector evaluate failed: ${initialErr}`);
     }
 
     const envelope = response?.result?.value;
     if (isRecord(envelope) && "__spanaAsync" in envelope) {
-      if (!envelope["__spanaAsync"]) {
-        return envelope["value"];
-      }
-
-      // Await the parked Promise by reference via Runtime.awaitPromise
-      const refResp = await this.sendCommand<{
-        result?: { type?: string; objectId?: string; description?: string };
-        wasThrown?: boolean;
-      }>("Runtime.evaluate", {
-        expression: `(() => { const __b = globalThis.__spanaPendingPromises; const __p = __b && __b[${JSON.stringify(token)}]; if (__b) delete __b[${JSON.stringify(token)}]; return __p; })()`,
-        returnByValue: false,
-        includeCommandLineAPI: false,
-      });
-
-      const promiseObjectId = refResp?.result?.objectId;
-      if (!promiseObjectId) {
-        throw new Error("WebKit Inspector evaluate failed: could not obtain Promise objectId");
-      }
-
-      try {
-        const awaited = await this.sendCommand<{
-          result?: { type?: string; value?: unknown; description?: string };
-          wasThrown?: boolean;
-          exceptionDetails?: { text?: string; exception?: { description?: string } };
-        }>("Runtime.awaitPromise", {
-          promiseObjectId,
-          returnByValue: true,
-        });
-
-        if (awaited?.wasThrown) {
-          throw new Error(
-            `WebKit Inspector evaluate failed: ${awaited.result?.description ?? "Promise rejected"}`,
-          );
-        }
-        if (awaited?.exceptionDetails) {
-          const detail =
-            awaited.exceptionDetails.exception?.description ??
-            awaited.exceptionDetails.text ??
-            "Promise rejected";
-          throw new Error(`WebKit Inspector evaluate failed: ${detail}`);
-        }
-
-        return awaited?.result?.value;
-      } finally {
-        await this.sendCommand("Runtime.releaseObject", { objectId: promiseObjectId }).catch(
-          () => {},
-        );
-      }
+      return envelope["__spanaAsync"] ? this.awaitParkedPromise(token) : envelope["value"];
     }
-
     return envelope;
   }
 
@@ -541,8 +513,7 @@ export class WebKitInspectorChannel implements DomChannel {
   }
 
   async tapDom(selector: Selector): Promise<boolean> {
-    const result = await this.evaluate<boolean>(buildDomTapScript(selector));
-    return result;
+    return this.evaluate<boolean>(buildDomTapScript(selector));
   }
 
   async scrollIntoView(selector: Selector): Promise<DomElementMatch | null> {
@@ -561,51 +532,40 @@ export class WebKitInspectorChannel implements DomChannel {
   private async disconnectSocketOnly(): Promise<void> {
     this.connected = false;
     this.rejectAllPending(new Error("WebKit Inspector disconnected"));
-    if (this.ws) {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
       try {
-        this.ws.close();
+        ws.close();
       } catch {
-        // ignore
+        /* ignore */
       }
-      this.ws = null;
     }
-    if (this.nativeInspector) {
-      await this.nativeInspector.disconnect();
-      this.nativeInspector = null;
-    }
+    const inspector = this.nativeInspector;
+    this.nativeInspector = null;
+    if (inspector) await inspector.disconnect();
   }
 
-  /**
-   * Detach from the active WKWebView page while keeping the simulator
-   * `webinspectord` Unix socket open across app relaunches.
-   */
   detachPage(): void {
     this.nativeInspector?.detachPage();
   }
 
-  /** Diagnostics about the simulator webinspectord socket and seen pages. */
-  getSimulatorDiagnostics(): {
-    socketPath: string | null;
-    pages: Array<{ appId: string; pageId: number; url?: string }>;
-  } {
-    if (this.nativeInspector) {
-      return this.nativeInspector.getDiagnostics();
-    }
-    return {
-      socketPath: findSimulatorWebInspectorSocket(this.udid),
-      pages: [],
-    };
+  getSimulatorDiagnostics() {
+    if (this.nativeInspector) return this.nativeInspector.getDiagnostics();
+    const pages: Array<{ appId: string; pageId: number; url?: string }> = [];
+    return { socketPath: findSimulatorWebInspectorSocket(this.udid), pages };
   }
 
   async disconnect(): Promise<void> {
     await this.disconnectSocketOnly();
-    if (this.proxyProcess) {
+    const proc = this.proxyProcess;
+    this.proxyProcess = null;
+    if (proc) {
       try {
-        this.proxyProcess.kill();
+        proc.kill();
       } catch {
-        // already exited
+        /* already exited */
       }
-      this.proxyProcess = null;
     }
   }
 

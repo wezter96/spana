@@ -4,7 +4,6 @@ import type {
   AppiumExecutionConfig,
   BrowserStackHelperConfig,
 } from "../schemas/config.js";
-import type { Platform } from "../schemas/selector.js";
 import {
   parseAppiumCredentials,
   readOptionRecord,
@@ -12,6 +11,17 @@ import {
   uploadMultipartJson,
 } from "./common.js";
 import type { CloudProvider, CloudProviderHelper, ProviderRunResult } from "./provider.js";
+
+type CloudCapabilities = Parameters<CloudProvider["extractMeta"]>[1];
+type CloudOptionRecord = ReturnType<typeof readOptionRecord>;
+
+function extractBrowserStackAppUrl(
+  response: Awaited<ReturnType<typeof uploadMultipartJson>>,
+): string | undefined {
+  if (typeof response["app_url"] === "string") return response["app_url"];
+  if (typeof response["url"] === "string") return response["url"];
+  return undefined;
+}
 
 async function resolveBrowserStackAppReference(
   appiumUrl: string,
@@ -46,13 +56,7 @@ async function resolveBrowserStackAppReference(
     fields: managedApp?.customId ? { custom_id: managedApp.customId } : undefined,
   });
 
-  const appUrl =
-    typeof response["app_url"] === "string"
-      ? response["app_url"]
-      : typeof response["url"] === "string"
-        ? response["url"]
-        : undefined;
-
+  const appUrl = extractBrowserStackAppUrl(response);
   if (!appUrl) {
     throw new Error("BrowserStack upload did not return an app_url.");
   }
@@ -87,6 +91,32 @@ async function startBrowserStackLocal(
   });
 }
 
+async function configureBrowserStackLocal(
+  appiumUrl: string,
+  helperConfig: BrowserStackHelperConfig,
+  mergedOptions: CloudOptionRecord,
+  existingCleanup: (() => Promise<void>) | undefined,
+): Promise<(() => Promise<void>) | undefined> {
+  if (!helperConfig.local?.enabled) return existingCleanup;
+
+  if (mergedOptions["local"] !== undefined && mergedOptions["local"] !== true) {
+    throw new Error("BrowserStack local helper requires bstack:options.local to be true when set.");
+  }
+
+  const localIdentifier =
+    typeof mergedOptions["localIdentifier"] === "string"
+      ? mergedOptions["localIdentifier"]
+      : helperConfig.local.identifier;
+
+  mergedOptions["local"] = true;
+  if (localIdentifier) {
+    mergedOptions["localIdentifier"] = localIdentifier;
+  }
+
+  if (existingCleanup) return existingCleanup;
+  return await startBrowserStackLocal(appiumUrl, helperConfig, localIdentifier);
+}
+
 export class BrowserStackProvider implements CloudProvider {
   name() {
     return "BrowserStack";
@@ -98,42 +128,23 @@ export class BrowserStackProvider implements CloudProvider {
     const uploadedApps = new Map<string, string>();
 
     return {
-      prepareCapabilities: async (
-        _platform: Platform,
-        caps: Record<string, unknown>,
-        appConfig?: AppConfig,
-      ) => {
+      prepareCapabilities: async (_platform, caps, appConfig) => {
         if (!helperConfig) {
           return caps;
         }
 
         const existingOptions = readOptionRecord(caps["bstack:options"], "bstack:options");
-        const mergedOptions: Record<string, unknown> = {
+        const mergedOptions = {
           ...helperConfig.options,
           ...existingOptions,
         };
 
-        if (helperConfig.local?.enabled) {
-          if (mergedOptions["local"] !== undefined && mergedOptions["local"] !== true) {
-            throw new Error(
-              "BrowserStack local helper requires bstack:options.local to be true when set.",
-            );
-          }
-
-          const localIdentifier =
-            typeof mergedOptions["localIdentifier"] === "string"
-              ? mergedOptions["localIdentifier"]
-              : helperConfig.local.identifier;
-
-          mergedOptions["local"] = true;
-          if (localIdentifier) {
-            mergedOptions["localIdentifier"] = localIdentifier;
-          }
-
-          if (!localCleanup) {
-            localCleanup = await startBrowserStackLocal(appiumUrl, helperConfig, localIdentifier);
-          }
-        }
+        localCleanup = await configureBrowserStackLocal(
+          appiumUrl,
+          helperConfig,
+          mergedOptions,
+          localCleanup,
+        );
 
         const nextCaps = { ...caps };
         if (Object.keys(mergedOptions).length > 0) {
@@ -164,7 +175,7 @@ export class BrowserStackProvider implements CloudProvider {
     };
   }
 
-  extractMeta(sessionId: string, caps: Record<string, unknown>, meta: Record<string, string>) {
+  extractMeta(sessionId: string, caps: CloudCapabilities, meta: Record<string, string>) {
     meta["sessionId"] = sessionId;
     const rawOpts = caps["bstack:options"];
     if (typeof rawOpts === "object" && rawOpts !== null && !Array.isArray(rawOpts)) {
