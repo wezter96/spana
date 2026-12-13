@@ -7226,6 +7226,30 @@ The `PromiseApp` view preserves the generic signatures of `evaluate`, `$eval`, `
 
 This is a compatibility bridge, not a native execution path: interrupting the Effect stops waiting, but cannot cancel an already-started Promise/device operation. Unexpected failures become `DriverError` with their original `cause`; existing `DriverError` objects are retained.
 
+## Experimental: native operations (`spana-test/effect`)
+
+`effectFlow()` and `effectify()` wrap the Promise API. The experimental `spana-test/effect` entry instead runs operations directly on Spana's coordinator and drivers, with precise tagged errors (`ElementNotFoundError`, `WaitTimeoutError`, `TextMismatchError`, `DriverError`), report steps and driver spans like the Promise API. Its surface is deliberately small and may change.
+
+```ts
+import { Effect, Schema } from "effect";
+import * as Spana from "spana-test/effect";
+
+export default Spana.flow(
+  "shows the mocked user",
+  Effect.gen(function* () {
+    // Scoped: removed when the flow ends. Web drivers only.
+    yield* Spana.route("**/api/user", (req) => req.fulfill({ status: 200, json: { name: "Ada" } }));
+    yield* Spana.navigate("/");
+    yield* Spana.locator({ testID: "load-user" }).tap();
+    yield* Spana.expectText({ testID: "user-name" }, "Ada");
+    const title = yield* Spana.evaluateSchema(Schema.String, "document.title");
+    yield* Effect.log(title);
+  }),
+);
+```
+
+Know the limits before relying on cancellation: interrupting an operation stops waiting for it, but a driver call already sent to the device or browser is not cancelled. A route or dialog handler that fails after resolving its event does not undo that resolution. Native operations cannot run inside a handler. See [the full guide](https://github.com/wezter96/spana/blob/main/docs/examples/effect-native.md) for sessions, isolated contexts, handlers, `@effect/vitest` and these limits.
+
 ## What is Effect-native
 
 - **Drivers:** every `RawDriverService` operation returns `Effect<A, DriverError>`, including the native Android and iOS drivers and the web CDP/Playwright drivers.

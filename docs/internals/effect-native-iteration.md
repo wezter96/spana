@@ -1,11 +1,11 @@
 # Effect-native iteration checklist
 
-## Working agreement (2026-12-12)
+## Working agreement (historical, 2026-12-12)
 
-Iterations 1–4 ran under the agreement below; iteration 5 (2026-12-12/13, in a cloud sandbox independent of the user's machine) continued the finite backlog under the same constraints: no npm release, no engine rewrite, one implementation writer, review checkpoints on a named branch before main.
+Iterations 1–4 ran under the agreement below, including its same-day time box (now historical); iteration 5 (2026-12-12/13, in a cloud sandbox independent of the user's machine) continued the finite backlog under the same constraints: no npm release, no engine rewrite, one implementation writer, review checkpoints on a named branch before main.
 
 - Start: `cc3f9330654fa2f9c6e0718f1ff4b4eec8d97eee`; one implementation writer.
-- Stop starting changes by 15:30 UTC; hard stop 15:48:40 UTC (16:48:40 Europe/Rome).
+- Historical time box for that session: stop starting changes by 15:30 UTC; hard stop 15:48:40 UTC (16:48:40 Europe/Rome).
 - Preserve the Promise API, optimized engine, flow runner, tracing, reports, capability boundaries and debt/security gates. No npm publishing or force pushes.
 - Experimental entry point: `spana-test/effect`; no separate package until its boundary is proven.
 - Original implementation; Kurogo `1d7bc51caea3ca7538799164eff7c4a5a064c63d` is design inspiration only (see `benchmarks/kurogo/README.md`).
@@ -19,7 +19,7 @@ Fresh sandbox initially lacked Git, Chromium libraries and `ps`; installed via H
 ## Priority / active task
 
 - [x] Fix effectify runtime/type contract without eager async execution; synchronous helpers/unsubscribers, nested APIs, synchronous throws, async rejects, generic methods.
-- [x] Build genuinely Effect-native operations over shared coordinator/raw driver, reusable selectors, environment services, Effect assertions and preserved tagged errors/causes (iteration 2, pending parent review/landing).
+- [x] Build genuinely Effect-native operations over shared coordinator/raw driver, reusable selectors, environment services, Effect assertions and preserved tagged errors/causes (iteration 2, landed [`85a053a`](https://github.com/wezter96/spana/commit/85a053abd932d823a22599489867ca48586a3230)).
 - [x] Scoped sessions/contexts: cleanup on interruption, body/acquisition failures, custom service injection and bounded concurrency tests.
 - [x] Experimental entry export/build/type wiring and supported runner example (`docs/examples/effect-native.md`).
 - [x] Refresh Fetch patterns on partial unroute.
@@ -38,7 +38,7 @@ Async return types are erased: deciding by calling a method would violate lazine
 
 ## Iteration 2: `spana-test/effect` (native entry)
 
-Base: [`d3eabfb`](https://github.com/wezter96/spana/commit/d3eabfb730cd94fa53efb223e1afacb3956aeb92) (iteration 1 landed). Sole writer: worker session; uncommitted in `/tmp/spana` for parent review.
+Base: [`d3eabfb`](https://github.com/wezter96/spana/commit/d3eabfb730cd94fa53efb223e1afacb3956aeb92) (iteration 1 landed). Landed as [`85a053a`](https://github.com/wezter96/spana/commit/85a053abd932d823a22599489867ca48586a3230) after parent review.
 
 Design:
 
@@ -64,6 +64,13 @@ Concurrent main advanced to `6dfb9ee59426c6652e954ed273a5fba19e8d81a0` (native l
 
 ## Completed iterations / commit links
 
+- Iteration 1 (compatibility adapter): [`d3eabfb`](https://github.com/wezter96/spana/commit/d3eabfb730cd94fa53efb223e1afacb3956aeb92).
+- Iteration 2 (native entry): [`85a053a`](https://github.com/wezter96/spana/commit/85a053abd932d823a22599489867ca48586a3230).
+- Iteration 3 (partial unroute): [`ef777aa`](https://github.com/wezter96/spana/commit/ef777aacde1c4cffd88fed16db08e84bff17fb1f).
+- Iteration 4 (shared predicate waiter): [`1632fd5`](https://github.com/wezter96/spana/commit/1632fd53ff40a0bf5d01150d8bf155008e82db01).
+- Iteration 5 (handlers, overhead, cancellation audit): the commit that adds its section below,
+  reviewed on branch `wip/effect-iteration5`.
+
 Iteration 1 validated against concurrent main `0860a706d185281ab626ab851d3bba9bbd9581b7` (upstream assertion-removal refactor retained, including its real test fixtures). Focused adapter suite **9 pass**. Final complete suite **1,230 pass, 19 skip, zero failures** (149.73 s). Strict lint zero warnings/errors; debt ratchet **1,160 known hits/7 rules**, including one further unsafe-assertion reduction **34 → 33** from upstream's tighter baseline; Knip exit 0 with unchanged warning backlog; workspace checks **8 successful/8**. Request post/put/patch body+options, evaluate Promise unwrapping and mouse overloads exercised. No security or debt rules relaxed.
 
 Compatibility limitation: known DriverError identity is preserved; other tagged failures are wrapped with the original value retained in cause. Native operations will preserve precise errors directly. Cause uses the installed Schema.Defect() codec. Inline contracts are weakly cached. Synchronous frame factories and Promise callbacks remain raw by design.
@@ -74,20 +81,19 @@ No product blocker. Platform/opt-in skips are not verified platforms. The limits
 iteration 5 are external constraints (Promise-backed driver calls cannot be cancelled), not open
 work items in this plan.
 
-## Iteration 3 — partial unroute (validated, pending commit)
+## Iteration 3 — partial unroute (landed [`ef777aa`](https://github.com/wezter96/spana/commit/ef777aacde1c4cffd88fed16db08e84bff17fb1f))
 
 - Refresh remaining patterns after actual removal; refresh all previously-enabled sessions and active tabs; skip no-ops; retain auth interception. No new frame/mobile interception capability is asserted.
 - Focused deterministic suite **5 pass** (3 new regressions): RegExp-to-string narrowing/dedup, handler identity/no-op, existing popup sessions, final disable and auth retention. Full suite **1,252 pass, 19 skip, 0 fail** (155.36 s); lint 0/0 (297 rules), debt 237/6, Knip zero, workspace types 8/8.
 - Actual before-source vs after-source microbenchmark: seven rotating-order rounds, 50 serial no-store fetches, 5 routed requests, semantic sum55 both. Pauses **50 → 5** every sample; median **130.03 → 100.63 ms** (**22.6% less time**, not whole-E2E). Reproduction and raw samples: `benchmarks/effect/README.md`.
-- Native iteration landed: [85a053a](https://github.com/wezter96/spana/commit/85a053abd932d823a22599489867ca48586a3230).
 
-## Iteration 4 — shared predicate waiter (validated, pending commit)
+## Iteration 4 — shared predicate waiter (landed [`1632fd5`](https://github.com/wezter96/spana/commit/1632fd53ff40a0bf5d01150d8bf155008e82db01))
 
 `smart/wait-for-function.ts` is shared by Promise and native `waitForFunction`: Effect Clock monotonic timing, serial evaluations, fast 25 ms startup slots then aligned100ms cadence, explicit fixed interval preserved, finite timing validation, overall timeout includes hanging evaluation, navigation retry with preserved cause, other errors retained, no post-interruption host probes. Native path has no PromiseApp boundary; the Promise API retains its one existing unchecked generic evaluation boundary (no new unsafe assertion debt).
 
 Seven new deterministic regressions (Effect TestClock) cover timing policy, non-overlap, drift, explicit cadence, transient/nontransient errors, hanging predicate, interruption, zero/invalid timing, generic arguments and Promise/native semantic parity. Focused API suite **35 pass**. Complete suite **1,259 pass, 19 skip, 0 fail** (155.00 s); lint0/0, debt237/6, Knip0, workspace types8/8.
 
-Measured final-policy browser samples: 5/25 ms predicates **~103 → ~26.7 ms** (~74% less), 70ms **103.34 →76.68ms**, 250ms **306.88→302.11ms**,750ms **817.18→802.24ms**. Counts2→2,2→2,2→4,4→7,9→12 respectively; explicit100ms control remains near old behavior. Initial continuously-ramped design regressed the750ms case and was rejected; raw prototype/final samples and caveats retained under `benchmarks/effect`. Not whole-E2E results. Interception iteration landed [ef777aa](https://github.com/wezter96/spana/commit/ef777aacde1c4cffd88fed16db08e84bff17fb1f).
+Measured final-policy browser samples: 5/25 ms predicates **~103 → ~26.7 ms** (~74% less), 70ms **103.34 →76.68ms**, 250ms **306.88→302.11ms**,750ms **817.18→802.24ms**. Counts2→2,2→2,2→4,4→7,9→12 respectively; explicit100ms control remains near old behavior. Initial continuously-ramped design regressed the750ms case and was rejected; raw prototype/final samples and caveats retained under `benchmarks/effect`. Not whole-E2E results.
 
 ## Iteration 5 — scoped handlers, overhead, cancellation audit
 
