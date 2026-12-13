@@ -61,6 +61,53 @@ export interface WdaInlineElement {
   rect?: { x: number; y: number; width: number; height: number };
 }
 
+type WdaSettingValue = string | number | boolean;
+
+export interface WdaSettings {
+  [key: string]: WdaSettingValue | undefined;
+}
+
+type WdaJsonValue = string | number | boolean | null | readonly WdaJsonValue[] | WdaStatus;
+
+export interface WdaStatus {
+  [key: string]: WdaJsonValue;
+}
+
+function toWdaJsonValue(value: unknown): WdaJsonValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => toWdaJsonValue(item));
+  }
+  if (isRecord(value)) {
+    return toWdaStatus(value);
+  }
+  return null;
+}
+
+function toWdaStatus(value: unknown): WdaStatus {
+  const out: WdaStatus = {};
+  if (!isRecord(value)) return out;
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = toWdaJsonValue(v);
+  }
+  return out;
+}
+
+interface WdaAlwaysMatchCapabilities {
+  shouldWaitForQuiescence: boolean;
+  waitForIdleTimeout: number;
+  shouldUseTestManagerForVisibilityDetection: boolean;
+  bundleId?: string;
+  defaultAlertAction?: string;
+}
+
 export interface WDAClientOptions {
   /**
    * Tap endpoint strategy:
@@ -155,16 +202,16 @@ export class WDAClient {
    * @param alertAction - optional auto-alert handling: "accept" | "dismiss"
    */
   async createSession(bundleId?: string, alertAction?: string): Promise<string> {
-    const alwaysMatch: Record<string, unknown> = {
+    const alwaysMatch: WdaAlwaysMatchCapabilities = {
       shouldWaitForQuiescence: false,
       waitForIdleTimeout: 0,
       shouldUseTestManagerForVisibilityDetection: false,
     };
     if (bundleId) {
-      alwaysMatch["bundleId"] = bundleId;
+      alwaysMatch.bundleId = bundleId;
     }
     if (alertAction) {
-      alwaysMatch["defaultAlertAction"] = alertAction;
+      alwaysMatch.defaultAlertAction = alertAction;
     }
 
     const res = await fetch(`${this.baseUrl}/session`, {
@@ -248,7 +295,7 @@ export class WDAClient {
 
   // Settings
 
-  async updateSettings(settings: Record<string, unknown>): Promise<void> {
+  async updateSettings(settings: WdaSettings): Promise<void> {
     await this.request("POST", this.sessionPath("/appium/settings"), {
       settings,
     });
@@ -271,7 +318,7 @@ export class WDAClient {
     screenshotFormat?: "png" | "jpeg";
   }): Promise<void> {
     if (!this.sessionId) return;
-    const settings: Record<string, unknown> = {
+    const settings: WdaSettings = {
       shouldWaitForQuiescence: false,
       waitForIdleTimeout: 0,
       animationCoolOffTimeout: 0,
@@ -652,11 +699,11 @@ export class WDAClient {
    * @param frequency - typing speed in keys/sec (0 = WDA default ~60/s)
    */
   async sendKeys(text: string, frequency = 25): Promise<void> {
-    const body: Record<string, unknown> = {
+    const body: { value: string[]; frequency?: number } = {
       value: splitGraphemes(text),
     };
     if (frequency > 0) {
-      body["frequency"] = frequency;
+      body.frequency = frequency;
     }
     await this.request("POST", this.sessionPath("/wda/keys"), body);
   }
@@ -679,9 +726,9 @@ export class WDAClient {
   // App lifecycle
 
   async launchApp(bundleId: string, args?: string[]): Promise<void> {
-    const body: Record<string, unknown> = { bundleId };
+    const body: { bundleId: string; arguments?: string[] } = { bundleId };
     if (args && args.length > 0) {
-      body["arguments"] = args;
+      body.arguments = args;
     }
     await this.request("POST", this.sessionPath("/wda/apps/launch"), body);
   }
@@ -739,8 +786,8 @@ export class WDAClient {
 
   // Device status
 
-  async getStatus(): Promise<Record<string, unknown>> {
+  async getStatus(): Promise<WdaStatus> {
     const value = await this.request("GET", "/status");
-    return isRecord(value) ? value : {};
+    return toWdaStatus(value);
   }
 }

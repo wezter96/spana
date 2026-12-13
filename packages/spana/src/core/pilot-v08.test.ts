@@ -204,11 +204,11 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
       const fakeStack = `Error: Element not found\n    at Object.run (${flowFile}:4:41)\n    at async executeFlow (/packages/spana/src/core/engine.ts:330:7)`;
       const extracted = extractCodeFrame(fakeStack, flowFile);
       expect(extracted).toBeDefined();
-      expect(extracted!.location).toEqual({ file: flowFile, line: 4, column: 41 });
-      expect(extracted!.frame).toContain(
+      expect(extracted?.location).toEqual({ file: flowFile, line: 4, column: 41 });
+      expect(extracted?.frame).toContain(
         '> 4 |   await expect({ testID: "receipt" }).toBeVisible();',
       );
-      expect(extracted!.frame).toContain("^");
+      expect(extracted?.frame).toContain("^");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -389,7 +389,8 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
         expect(result.status).toBe("passed");
         const attachment = result.attachments?.find(({ name }) => name === "js-coverage");
         expect(attachment).toBeDefined();
-        const entries = JSON.parse(readFileSync(attachment!.path, "utf8"));
+        if (!attachment) throw new Error("expected js-coverage attachment");
+        const entries = JSON.parse(readFileSync(attachment.path, "utf8"));
         expect(entries).toContainEqual(
           expect.objectContaining({ url: `${baseUrl}/`, functions: expect.any(Array) }),
         );
@@ -513,7 +514,8 @@ describe("Spana v0.8.0 live Chromium E2E (Direct CDP + Playwright parity)", () =
         await app.tap(byCss("#fetch-btn"));
         const resp = await responsePromise;
         expect(resp.status).toBe(200);
-        const body = await resp.json!<{ pong: boolean; query: string }>();
+        if (!resp.json) throw new Error("expected resp.json");
+        const body = await resp.json<{ pong: boolean; query: string }>();
         expect(body).toEqual({ pong: true, query: "hello" });
         await app.waitForURL(/\/dashboard\?done=1/);
         await exp.toHaveURL("/dashboard?done=1");

@@ -1,3 +1,44 @@
+import { execFileSync } from "node:child_process";
+import { createSpanaBridgeChannel } from "../channels/bridge-server.js";
+import {
+  adbInstall,
+  adbReverse,
+  adbReverseRemove,
+  adbShell,
+  ensureAndroidDevice,
+  setAndroidAnimations,
+} from "../device/android.js";
+import { firstHarmonyTarget, hdcInstall, hdcRport, hdcRportRemove } from "../device/harmony.js";
+import {
+  connectPhysicalDevice,
+  ensureAppInstalled,
+  ensureIOSSimulator,
+  firstIOSPhysicalDevice,
+  setSimulatorReduceMotion,
+} from "../device/ios.js";
+import {
+  createAgentSimDriver,
+  isAgentSimAvailable,
+  parseAgentSimHierarchy,
+} from "../drivers/agent-sim/index.js";
+import {
+  createAndroidAgentDriver,
+  parseAndroidAgentHierarchy,
+} from "../drivers/android-agent/driver.js";
+import { setupAndroidAgent } from "../drivers/android-agent/installer.js";
+import { createHarmonyDriver, parseHarmonyLayout } from "../drivers/harmony/index.js";
+import {
+  connectPlaywrightOverCDP,
+  connectPlaywrightOverWS,
+  ensureWarmBrowserDaemon,
+  launchPlaywrightBrowser,
+} from "../drivers/playwright.js";
+import { createUiAutomator2Driver } from "../drivers/uiautomator2/driver.js";
+import { setupUiAutomator2 } from "../drivers/uiautomator2/installer.js";
+import { parseAndroidHierarchy } from "../drivers/uiautomator2/pagesource.js";
+import { createWDADriver } from "../drivers/wda/driver.js";
+import { setupWDA, setupWDAForDevice } from "../drivers/wda/installer.js";
+import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
 import { ifTruthy, optionalItems, whenItems, whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { createRequire } from "node:module";
@@ -40,7 +81,6 @@ async function maybeStartBridge(
   const enabled = merged.enabled ?? Boolean(merged.port || merged.url);
   if (!enabled) return undefined;
 
-  const { createSpanaBridgeChannel } = await import("../channels/bridge-server.js");
   const channel = createSpanaBridgeChannel({
     host: merged.host ?? "127.0.0.1",
     port: merged.port ?? 9333,
@@ -245,40 +285,35 @@ export function speculativelyPrelaunchWebBrowser(
     (webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false) &&
     (webExecution?.browser ?? "chromium") === "chromium";
   const ownsBrowser = !useWarm && !webExecution?.cdpUrl && !webExecution?.wsEndpoint;
-  const browserPromise = import("../drivers/playwright.js").then(
-    ({
-      connectPlaywrightOverCDP,
-      connectPlaywrightOverWS,
-      ensureWarmBrowserDaemon,
-      launchPlaywrightBrowser,
-    }) =>
-      webExecution?.wsEndpoint
-        ? connectPlaywrightOverWS(webExecution.wsEndpoint, webExecution.browser)
-        : webExecution?.cdpUrl
-          ? connectPlaywrightOverCDP(webExecution.cdpUrl)
-          : useWarm
-            ? ensureWarmBrowserDaemon({
-                headless: webExecution?.headless ?? true,
-                executablePath: webExecution?.executablePath,
-                chromiumBinary: webExecution?.chromiumBinary,
-                warmBrowserScope: webExecution?.warmBrowserScope,
-              }).then((r) => r.browser)
-            : launchPlaywrightBrowser({
-                browser: webExecution?.browser,
-                headless: webExecution?.headless ?? true,
-                executablePath: webExecution?.executablePath,
-                chromiumBinary: webExecution?.chromiumBinary,
-                channel: webExecution?.channel,
-                args: [
-                  ...whenItems(webExecution?.gpu || webExecution?.webgpu, resolveChromiumGpuArgs({
-                        headless: webExecution?.headless ?? true,
-                        gpu: webExecution?.gpu,
-                        webgpu: webExecution?.webgpu,
-                      })),
-                  ...optionalItems(webExecution?.args),
-                ],
-              }),
-  );
+  const browserPromise = webExecution?.wsEndpoint
+    ? connectPlaywrightOverWS(webExecution.wsEndpoint, webExecution.browser)
+    : webExecution?.cdpUrl
+      ? connectPlaywrightOverCDP(webExecution.cdpUrl)
+      : useWarm
+        ? ensureWarmBrowserDaemon({
+            headless: webExecution?.headless ?? true,
+            executablePath: webExecution?.executablePath,
+            chromiumBinary: webExecution?.chromiumBinary,
+            warmBrowserScope: webExecution?.warmBrowserScope,
+          }).then((r) => r.browser)
+        : launchPlaywrightBrowser({
+            browser: webExecution?.browser,
+            headless: webExecution?.headless ?? true,
+            executablePath: webExecution?.executablePath,
+            chromiumBinary: webExecution?.chromiumBinary,
+            channel: webExecution?.channel,
+            args: [
+              ...whenItems(
+                webExecution?.gpu || webExecution?.webgpu,
+                resolveChromiumGpuArgs({
+                  headless: webExecution?.headless ?? true,
+                  gpu: webExecution?.gpu,
+                  webgpu: webExecution?.webgpu,
+                }),
+              ),
+              ...optionalItems(webExecution?.args),
+            ],
+          });
 
   // Prevent unhandled rejection if CLI exits early before awaiting
   browserPromise.catch(handledByLaterAwait);
@@ -670,8 +705,9 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
       const browserCount = useExternalCdp ? 1 : browserCountFor(maxWorkers, maxPerBrowser);
       const buckets: SharedCdpGroup["buckets"] = [];
 
-      if (useExternalCdp) {
-        buckets.push({ cdpUrl: webExecution!.cdpUrl! });
+      const externalCdpUrl = useExternalCdp ? webExecution?.cdpUrl : undefined;
+      if (externalCdpUrl) {
+        buckets.push({ cdpUrl: externalCdpUrl });
       } else {
         const useWarm = resolveCdpWarmBrowser(config);
         const baseScope = webExecution?.warmBrowserScope ?? "wave-pool";
@@ -728,7 +764,8 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
       }
 
       const group = await getOrCreateCdpGroup(config);
-      const bucket = group.buckets[slotIdx % group.buckets.length]!;
+      const bucket = group.buckets[slotIdx % group.buckets.length];
+      if (!bucket) throw new Error("No direct CDP browser bucket available");
       const webExecution = config.execution?.web;
       const effectiveLocale = webExecution?.locale ?? config.defaults?.locale;
       const webDeviceOpts = resolveWebDeviceOptions(webExecution);
@@ -764,7 +801,9 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
             navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
             useBrowserContexts: true,
             useInjectedRuntime: true,
-            ...whenObj(shared && bucket.mux, { createWebSocket: () => bucket.mux!.createVirtualSocket() }),
+            ...ifTruthy(shared ? bucket.mux : undefined, (mux) => ({
+              createWebSocket: () => mux.createVirtualSocket(),
+            })),
             freshContextPerFlow: webExecution?.freshContextPerFlow,
             contextIsolation: webExecution?.contextIsolation,
             waitUntil: webExecution?.waitUntil,
@@ -863,8 +902,9 @@ export async function buildWebRuntimePool(
       remaining: number;
     }> = [];
 
-    if (useExternalCdp) {
-      handles.push({ cdpUrl: webExecution!.cdpUrl!, remaining: workerCount });
+    const externalPoolCdpUrl = useExternalCdp ? webExecution?.cdpUrl : undefined;
+    if (externalPoolCdpUrl) {
+      handles.push({ cdpUrl: externalPoolCdpUrl, remaining: workerCount });
     } else {
       const useWarm =
         !isObscura(config) &&
@@ -894,7 +934,8 @@ export async function buildWebRuntimePool(
         handles.push({ cdpUrl: h.browserWsUrl, handle: h, remaining: 0 });
       }
       for (let i = 0; i < workerCount; i++) {
-        handles[i % handles.length]!.remaining += 1;
+        const target = handles[i % handles.length];
+        if (target) target.remaining += 1;
       }
     }
 
@@ -926,7 +967,8 @@ export async function buildWebRuntimePool(
 
     const results: RuntimeResult[] = await Promise.all(
       Array.from({ length: workerCount }, async (_v, i) => {
-        const bucket = handles[i % handles.length]!;
+        const bucket = handles[i % handles.length];
+        if (!bucket) throw new Error("No direct CDP pool bucket available");
         const workerWebUrl = resolveWebAppUrl(
           config.apps?.web?.url,
           workerOffset + i,
@@ -949,7 +991,9 @@ export async function buildWebRuntimePool(
               navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
               useBrowserContexts: true,
               useInjectedRuntime: true,
-              ...whenObj(shared && bucket.mux, { createWebSocket: () => bucket.mux!.createVirtualSocket() }),
+              ...whenObj(shared && bucket.mux, {
+                createWebSocket: () => bucket.mux!.createVirtualSocket(),
+              }),
               freshContextPerFlow: webExecution?.freshContextPerFlow,
               contextIsolation: webExecution?.contextIsolation,
               waitUntil: webExecution?.waitUntil,
@@ -1001,14 +1045,6 @@ export async function buildWebRuntimePool(
     );
     return results;
   }
-
-  const {
-    connectPlaywrightOverCDP,
-    connectPlaywrightOverWS,
-    ensureWarmBrowserDaemon,
-    launchPlaywrightBrowser,
-    makePlaywrightDriver,
-  } = await import("../drivers/playwright.js");
 
   const useWarm =
     (webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled ?? false) &&
@@ -1070,18 +1106,21 @@ export async function buildWebRuntimePool(
     Array.from({ length: browserCount }, (_v, idx) => launchOneBrowser(idx)),
   );
   for (let i = 0; i < workerCount; i++) {
-    browserBuckets[i % browserBuckets.length]!.remaining += 1;
+    const target = browserBuckets[i % browserBuckets.length];
+    if (target) target.remaining += 1;
   }
 
   const poolPwDeviceOpts = resolveWebDeviceOptions(webExecution);
   return Promise.all(
     Array.from({ length: workerCount }, async (_v, i): Promise<RuntimeResult> => {
-      const bucket = browserBuckets[i % browserBuckets.length]!;
+      const bucket = browserBuckets[i % browserBuckets.length];
+      if (!bucket) throw new Error("No Playwright browser bucket available");
       const workerWebUrl = resolveWebAppUrl(
         config.apps?.web?.url,
         workerOffset + i,
         workerOffset + i,
       );
+      const { makePlaywrightDriver } = await import("../drivers/playwright.js");
       const driver = await runEffectPromise(
         makePlaywrightDriver({
           browser: webExecution?.browser,
@@ -1347,17 +1386,6 @@ export async function buildLocalAndroidRuntime(
   targetDevice: DiscoveredDevice | null,
   resolveFromConfig: (p: string) => string,
 ): Promise<RuntimeResult | null> {
-  const [
-    { createUiAutomator2Driver },
-    { parseAndroidHierarchy },
-    { setupUiAutomator2 },
-    { adbReverse, adbReverseRemove, ensureAndroidDevice },
-  ] = await Promise.all([
-    import("../drivers/uiautomator2/driver.js"),
-    import("../drivers/uiautomator2/pagesource.js"),
-    import("../drivers/uiautomator2/installer.js"),
-    import("../device/android.js"),
-  ]);
   const customAdapter = resolveDriverAdapter("android");
   if (customAdapter) {
     const packageName = config.apps?.android?.packageName ?? "";
@@ -1414,14 +1442,12 @@ export async function buildLocalAndroidRuntime(
     return null;
   }
   if (config.apps?.android?.disableAnimations || config.defaults?.disableAnimations) {
-    const { setAndroidAnimations } = await import("../device/android.js");
     setAndroidAnimations(device.serial, false);
   }
   const packageName = config.apps?.android?.packageName ?? "";
   const androidAppPath = config.apps?.android?.appPath;
   if (androidAppPath && packageName) {
     try {
-      const { adbShell, adbInstall } = await import("../device/android.js");
       const output = adbShell(device.serial, `pm list packages ${packageName}`);
       if (!output.includes(packageName)) {
         console.log(`Installing ${packageName} on Android device...`);
@@ -1429,7 +1455,6 @@ export async function buildLocalAndroidRuntime(
       }
     } catch {
       console.log(`Installing ${packageName} on Android device...`);
-      const { adbInstall } = await import("../device/android.js");
       adbInstall(device.serial, resolveFromConfig(androidAppPath));
     }
   }
@@ -1453,11 +1478,6 @@ export async function buildLocalAndroidRuntime(
 
   if (tryLeanAgent) {
     try {
-      const [{ setupAndroidAgent }, { createAndroidAgentDriver, parseAndroidAgentHierarchy }] =
-        await Promise.all([
-          import("../drivers/android-agent/installer.js"),
-          import("../drivers/android-agent/driver.js"),
-        ]);
       const conn = await setupAndroidAgent(device.serial, hostPort, {
         jarPath: config.apps?.android?.agentJarPath
           ? resolveFromConfig(config.apps.android.agentJarPath)
@@ -1579,23 +1599,6 @@ export async function buildLocalIOSRuntime(
   targetDevice: DiscoveredDevice | null,
   resolveFromConfig: (p: string) => string,
 ): Promise<RuntimeResult | null> {
-  const [
-    { createWDADriver },
-    { parseIOSHierarchy },
-    { setupWDA },
-    {
-      ensureIOSSimulator,
-      firstIOSPhysicalDevice,
-      connectPhysicalDevice,
-      ensureAppInstalled,
-      setSimulatorReduceMotion,
-    },
-  ] = await Promise.all([
-    import("../drivers/wda/driver.js"),
-    import("../drivers/wda/pagesource.js"),
-    import("../drivers/wda/installer.js"),
-    import("../device/ios.js"),
-  ]);
   const customAdapter = resolveDriverAdapter("ios");
   if (customAdapter) {
     const bundleId = config.apps?.ios?.bundleId ?? "";
@@ -1648,19 +1651,17 @@ export async function buildLocalIOSRuntime(
 
   const iosEngine = config.apps?.ios?.engine ?? "auto";
   if (iosEngine === "agent-sim" || (iosEngine === "auto" && process.platform === "linux")) {
-    const { createAgentSimDriver, isAgentSimAvailable, parseAgentSimHierarchy } =
-      await import("../drivers/agent-sim/index.js");
     if (iosEngine === "agent-sim" || isAgentSimAvailable()) {
       const agentSimDevice =
         (targetDevice?.platform === "ios" ? targetDevice.id : undefined) ??
         config.apps?.ios?.agentSimDevice;
       if (iosAppPath) {
         const resolvedAppPath = resolveFromConfig(iosAppPath);
-        const { execFileSync } = await import("node:child_process");
         const installArgs = agentSimDevice
           ? ["--device", agentSimDevice, "install", resolvedAppPath]
           : ["install", resolvedAppPath];
-        execFileSync("agent-sim", installArgs, { stdio: "inherit", timeout: 120_000 });
+        const agentSimBin = "agent-sim";
+        execFileSync(agentSimBin, installArgs, { stdio: "inherit", timeout: 120_000 });
       }
       const driver = await runEffectPromise(
         createAgentSimDriver(bundleId, {
@@ -1771,7 +1772,6 @@ export async function buildLocalIOSRuntime(
       }
 
       if (signing?.teamId) {
-        const { setupWDAForDevice } = await import("../drivers/wda/installer.js");
         const wdaPort = allocatePort(8100);
         conn = await setupWDAForDevice(
           physicalDevice.udid,
@@ -1878,11 +1878,6 @@ export async function buildLocalHarmonyRuntime(
   targetDevice: DiscoveredDevice | null,
   resolveFromConfig: (p: string) => string,
 ): Promise<RuntimeResult | null> {
-  const [
-    { createHarmonyDriver, parseHarmonyLayout },
-    { firstHarmonyTarget, hdcInstall, hdcRport, hdcRportRemove },
-  ] = await Promise.all([import("../drivers/harmony/index.js"), import("../device/harmony.js")]);
-
   const harmonyCfg = config.apps?.harmonyos;
   const bundleName = harmonyCfg?.bundleId ?? harmonyCfg?.packageName ?? "";
   const customAdapter = resolveDriverAdapter("harmonyos");

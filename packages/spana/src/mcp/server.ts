@@ -431,11 +431,189 @@ const SPANA_MCP_INSTRUCTIONS =
  * web, iOS, Android, Electron, and Electrobun sessions, inspect unified
  * DOM/native + console/error diagnostics, and receive verified `.flow.ts` lines.
  */
+type McpArgs = Record<string, unknown>;
+type McpToolHandler = (args: McpArgs) => Promise<McpToolResult>;
+type SessionElement = Awaited<ReturnType<Session["selectors"]>>[number];
+type SessionHar = Awaited<ReturnType<Session["getHAR"]>>;
+type BatchFlowApp = Awaited<ReturnType<Session["flowApp"]>>;
+
+interface BatchStepContext {
+  app: BatchFlowApp;
+  step: McpArgs;
+  value: string;
+  requireSelector: () => ExtendedSelector;
+}
+
+type BatchActionHandler = (ctx: BatchStepContext) => Promise<string>;
+
+function asStringArg(args: McpArgs, key: string, fallback = ""): string {
+  const value = args[key];
+  return typeof value === "string" ? value : fallback;
+}
+
+function requireSelectorArg(args: McpArgs, toolName: string): ExtendedSelector {
+  const rawSelector = args["selector"];
+  if (!isExtendedSelector(rawSelector)) {
+    throw new Error(`${toolName} requires a selector`);
+  }
+  return rawSelector;
+}
+
+function matchesSelectorElement(el: SessionElement, selector: ExtendedSelector): boolean {
+  if (typeof selector === "string") return Boolean(el.text?.includes(selector));
+  if ("testID" in selector && typeof selector.testID === "string") {
+    return el.id === selector.testID;
+  }
+  if ("text" in selector && typeof selector.text === "string") {
+    return Boolean(el.text?.includes(selector.text));
+  }
+  if ("accessibilityLabel" in selector && typeof selector.accessibilityLabel === "string") {
+    return el.accessibilityLabel === selector.accessibilityLabel;
+  }
+  return false;
+}
+
+function buildObservedSelector(
+  el: SessionElement,
+  counts: Map<string, number>,
+  seen: Map<string, number>,
+): Record<string, unknown> {
+  if (el.id && (counts.get(el.id) ?? 0) > 1) {
+    const nth = seen.get(el.id) ?? 0;
+    seen.set(el.id, nth + 1);
+    return { testID: el.id, nth };
+  }
+  return isRecord(el.suggestedSelector) ? { ...el.suggestedSelector } : {};
+}
+
+function formatObservedElementLine(
+  el: SessionElement,
+  counts: Map<string, number>,
+  seen: Map<string, number>,
+): string {
+  const selector = buildObservedSelector(el, counts, seen);
+  const label = el.text ?? el.accessibilityLabel ?? "";
+  const sameAsSelector = Object.keys(selector).length === 1 && selector["text"] === label;
+  const parts = [
+    el.elementType,
+    label && !sameAsSelector ? JSON.stringify(label.slice(0, 80)) : undefined,
+    JSON.stringify(selector),
+  ];
+  return parts.filter(Boolean).join(" ");
+}
+
+interface NetworkLogRow {
+  method: string;
+  url: string;
+  status: number;
+  statusText: string;
+  durationMs: number;
+  resourceType: string | undefined;
+  failed: boolean;
+  errorText: string | undefined;
+}
+
+function mapHarEntry(e: SessionHar["log"]["entries"][number]): NetworkLogRow {
+  return {
+    method: e.request.method,
+    url: e.request.url,
+    status: e.response.status,
+    statusText: e.response.statusText,
+    durationMs: e.time,
+    resourceType: e._resourceType,
+    failed: e.response.status === 0 || e.response.status >= 400 || Boolean(e._failureText),
+    errorText: e._failureText,
+  };
+}
+
+function filterNetworkEntries(entries: NetworkLogRow[], args: McpArgs): NetworkLogRow[] {
+  const urlIncludes =
+    typeof args["urlIncludes"] === "string" ? args["urlIncludes"].toLowerCase() : undefined;
+  const methodFilter =
+    typeof args["method"] === "string" ? args["method"].toUpperCase() : undefined;
+  const failedOnly = Boolean(args["failedOnly"]);
+  const limit = typeof args["limit"] === "number" ? args["limit"] : 50;
+  return entries
+    .filter((e) => {
+      if (urlIncludes && !e.url.toLowerCase().includes(urlIncludes)) return false;
+      if (methodFilter && e.method.toUpperCase() !== methodFilter) return false;
+      if (failedOnly && !e.failed) return false;
+      return true;
+    })
+    .slice(-Math.max(1, limit));
+}
+
+const BATCH_ACTION_HANDLERS: Record<string, BatchActionHandler> = {
+  tap: async ({ app, requireSelector }) => {
+    const sel = requireSelector();
+    await app.tap(sel);
+    return `await app.tap(${formatSelectorCode(sel)});`;
+  },
+  fill: async ({ app, requireSelector, value }) => {
+    const sel = requireSelector();
+    await app.fill(sel, value);
+    return `await app.fill(${formatSelectorCode(sel)}, ${JSON.stringify(value)});`;
+  },
+  input_text: async ({ app, value }) => {
+    await app.inputText(value);
+    return `await app.inputText(${JSON.stringify(value)});`;
+  },
+  press_key: async ({ app, value }) => {
+    await app.pressKey(value);
+    return `await app.pressKey(${JSON.stringify(value)});`;
+  },
+  open_link: async ({ app, step }) => {
+    const rawUrl = step["url"] ?? step["value"];
+    const url = typeof rawUrl === "string" ? rawUrl : "";
+    await app.openLink(url);
+    return `await app.openLink(${JSON.stringify(url)});`;
+  },
+  back: async ({ app }) => {
+    await app.back();
+    return "await app.back();";
+  },
+  assert_visible: async ({ app, requireSelector }) => {
+    const sel = requireSelector();
+    if (!(await app.isVisible(sel, { timeout: 5_000 }))) {
+      throw new Error(`not visible: ${formatSelectorCode(sel)}`);
+    }
+    return `await expect(${formatSelectorCode(sel)}).toBeVisible();`;
+  },
+  assert_text: async ({ app, requireSelector, value }) => {
+    const sel = requireSelector();
+    const text = await app.getText(sel);
+    if (!text.includes(value)) {
+      throw new Error(
+        `text of ${formatSelectorCode(sel)} is ${JSON.stringify(text)}, expected it to contain ${JSON.stringify(value)}`,
+      );
+    }
+    return `await expect(${formatSelectorCode(sel)}).toContainText(${JSON.stringify(value)});`;
+  },
+};
+
+async function executeBatchStep(app: BatchFlowApp, step: McpArgs, index: number): Promise<string> {
+  const action = asStringArg(step, "action");
+  const selector = isExtendedSelector(step["selector"]) ? step["selector"] : undefined;
+  const value = asStringArg(step, "value");
+  const requireSelector = () => {
+    if (!selector) throw new Error(`step ${index + 1} (${action}) needs a selector`);
+    return selector;
+  };
+  const handler = Object.hasOwn(BATCH_ACTION_HANDLERS, action)
+    ? BATCH_ACTION_HANDLERS[action]
+    : undefined;
+  if (!handler) {
+    throw new Error(`unknown action "${action}"`);
+  }
+  return handler({ app, step, value, requireSelector });
+}
+
 export class SpanaMcpServer {
   private session: Session | null = null;
   private recordedLines: string[] = [];
   private readonly connectFn: (opts: ConnectOptions) => Promise<Session>;
   private readonly runFlowFn: (opts: { flowPath: string; platform?: Platform }) => Promise<boolean>;
+  private readonly toolHandlers: Record<string, McpToolHandler>;
 
   constructor(options: SpanaMcpServerOptions = {}) {
     this.connectFn =
@@ -457,6 +635,28 @@ export class SpanaMcpServer {
           quiet: true,
         });
       });
+    this.toolHandlers = {
+      spana_session_start: (args) => this.handleSessionStart(args),
+      spana_session_stop: (args) => this.handleSessionStop(args),
+      spana_observe: (args) => this.handleObserve(args),
+      spana_tap: (args) => this.handleTap(args),
+      spana_input_text: (args) => this.handleInputText(args),
+      spana_fill: (args) => this.handleFill(args),
+      spana_assert_accessible: (args) => this.handleAssertAccessible(args),
+      spana_assert_screenshot: (args) => this.handleAssertScreenshot(args),
+      spana_assert_visible: (args) => this.handleAssertVisible(args),
+      spana_open_link: (args) => this.handleOpenLink(args),
+      spana_back: (args) => this.handleBack(args),
+      spana_batch: (args) => this.runBatch(this.requireSession(), args),
+      spana_screenshot: () => this.handleScreenshot(),
+      spana_diagnostics: () => this.handleDiagnostics(),
+      spana_export_flow: (args) => Promise.resolve(this.handleExportFlow(args)),
+      spana_run_flow: (args) => this.handleRunFlow(args),
+      spana_network_logs: (args) => this.handleNetworkLogs(args),
+      spana_component_tree: (args) => this.handleComponentTree(args),
+      spana_performance_profile: () => this.handlePerformanceProfile(),
+      spana_perf_report: (args) => this.handlePerfReport(args),
+    };
   }
 
   private requireSession(): Session {
@@ -468,6 +668,47 @@ export class SpanaMcpServer {
     return this.session;
   }
 
+  private async disconnectSession(): Promise<void> {
+    if (!this.session) return;
+    await this.session.disconnect().catch(() => undefined);
+    this.session = null;
+  }
+
+  private async dispatchRpcMethod(
+    req: JsonRpcRequest,
+    id: string | number | null,
+  ): Promise<JsonRpcResponse> {
+    if (req.method === "initialize") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: "2024-11-05",
+          capabilities: { tools: {} },
+          serverInfo: { name: "spana-mcp", version: "1.0.0" },
+          instructions: SPANA_MCP_INSTRUCTIONS,
+        },
+      };
+    }
+    if (req.method === "ping") {
+      return { jsonrpc: "2.0", id, result: {} };
+    }
+    if (req.method === "tools/list") {
+      return { jsonrpc: "2.0", id, result: { tools: SPANA_MCP_TOOLS } };
+    }
+    if (req.method === "tools/call") {
+      const name = typeof req.params?.["name"] === "string" ? req.params["name"] : "";
+      const args = isRecord(req.params?.["arguments"]) ? req.params["arguments"] : {};
+      const toolResult = await this.callTool(name, args);
+      return { jsonrpc: "2.0", id, result: toolResult };
+    }
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: `Method not found: ${req.method}` },
+    };
+  }
+
   async handleRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     const id = req.id ?? null;
 
@@ -477,43 +718,7 @@ export class SpanaMcpServer {
     }
 
     try {
-      switch (req.method) {
-        case "initialize":
-          return {
-            jsonrpc: "2.0",
-            id,
-            result: {
-              protocolVersion: "2024-11-05",
-              capabilities: { tools: {} },
-              serverInfo: { name: "spana-mcp", version: "1.0.0" },
-              instructions: SPANA_MCP_INSTRUCTIONS,
-            },
-          };
-
-        case "ping":
-          return { jsonrpc: "2.0", id, result: {} };
-
-        case "tools/list":
-          return {
-            jsonrpc: "2.0",
-            id,
-            result: { tools: SPANA_MCP_TOOLS },
-          };
-
-        case "tools/call": {
-          const name = typeof req.params?.["name"] === "string" ? req.params["name"] : "";
-          const args = isRecord(req.params?.["arguments"]) ? req.params["arguments"] : {};
-          const toolResult = await this.callTool(name, args);
-          return { jsonrpc: "2.0", id, result: toolResult };
-        }
-
-        default:
-          return {
-            jsonrpc: "2.0",
-            id,
-            error: { code: -32601, message: `Method not found: ${req.method}` },
-          };
-      }
+      return await this.dispatchRpcMethod(req, id);
     } catch (err) {
       return {
         jsonrpc: "2.0",
@@ -526,346 +731,16 @@ export class SpanaMcpServer {
     }
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  async callTool(name: string, args: McpArgs): Promise<McpToolResult> {
     try {
-      switch (name) {
-        case "spana_session_start": {
-          if (this.session) {
-            await this.session.disconnect().catch(() => undefined);
-            this.session = null;
-          }
-          if (!isPlatform(args["platform"])) {
-            throw new Error(`Invalid platform: ${String(args["platform"])}`);
-          }
-          const platform = args["platform"];
-          this.session = await this.connectFn({
-            platform,
-            baseUrl: asOptString(args["baseUrl"]),
-            packageName: asOptString(args["packageName"]),
-            bundleId: asOptString(args["bundleId"]),
-            device: asOptString(args["device"]),
-            headless: asOptBoolean(args["headless"]),
-            cdpUrl: asOptString(args["cdpUrl"]),
-          });
-          this.recordedLines = [];
-          return this.textResult(`connected: ${platform}\n${await this.observeText(this.session)}`);
-        }
-
-        case "spana_session_stop": {
-          const flowName = asOptString(args["flowName"]) ?? "recorded flow";
-          const code = buildFlowFileFromLines(flowName, this.recordedLines);
-          if (this.session) {
-            await this.session.disconnect().catch(() => undefined);
-            this.session = null;
-          }
-          return this.jsonResult({
-            disconnected: true,
-            stepCount: this.recordedLines.length,
-            code,
-          });
-        }
-
-        case "spana_observe": {
-          const session = this.requireSession();
-          const maxElements = asOptNumber(args["maxElements"]) ?? 60;
-          if (args["format"] !== "json") {
-            return this.textResult(await this.observeText(session, maxElements));
-          }
-          const elements = (await session.selectors()).slice(0, maxElements);
-          const consoleLogs = await session.getConsoleLogs().catch(() => []);
-          const jsErrors = await session.getJSErrors().catch(() => []);
-          return this.jsonResult({
-            platform: session.platform,
-            elementCount: elements.length,
-            elements,
-            recentConsoleLogs: consoleLogs.slice(-15),
-            jsErrors: jsErrors.slice(-10),
-          });
-        }
-
-        case "spana_tap": {
-          const session = this.requireSession();
-          const rawSelector = args["selector"];
-          if (!isExtendedSelector(rawSelector)) {
-            throw new Error("spana_tap requires a selector");
-          }
-          const selector = rawSelector;
-          await session.tap(selector);
-          const codeLine = `await app.tap(${formatSelectorCode(selector)});`;
-          this.recordedLines.push(codeLine);
-          return this.actionResult(session, codeLine, args);
-        }
-
-        case "spana_input_text": {
-          const session = this.requireSession();
-          const text = typeof args["text"] === "string" ? args["text"] : "";
-          await session.inputText(text);
-          const codeLine = `await app.inputText(${JSON.stringify(text)});`;
-          this.recordedLines.push(codeLine);
-          return this.jsonResult({ ok: true, codeLine });
-        }
-
-        case "spana_fill": {
-          const session = this.requireSession();
-          const rawSelector = args["selector"];
-          if (!isExtendedSelector(rawSelector)) {
-            throw new Error("spana_fill requires a selector");
-          }
-          const selector = rawSelector;
-          const value = typeof args["value"] === "string" ? args["value"] : "";
-          await session.tap(selector);
-          await session.inputText(value);
-          const codeLine = `await app.fill(${formatSelectorCode(selector)}, ${JSON.stringify(value)});`;
-          this.recordedLines.push(codeLine);
-          return this.actionResult(session, codeLine, args);
-        }
-
-        case "spana_assert_accessible": {
-          const session = this.requireSession();
-          const standard = asOptString(args["standard"]) ?? "wcag21aa";
-          const failOnSeverity = asOptString(args["failOnSeverity"]) ?? "serious";
-          const optsObj: Record<string, string> = {};
-          if (args["standard"]) optsObj["standard"] = standard;
-          if (args["failOnSeverity"]) optsObj["failOnSeverity"] = failOnSeverity;
-          const optsArg = Object.keys(optsObj).length > 0 ? JSON.stringify(optsObj) : "";
-          const codeLine = `await expect.screen().toBeAccessible(${optsArg});`;
-          // Run a fast DOM accessibility sanity snapshot when on web
-          let quickIssues: string[] = [];
-          if (session.platform === "web") {
-            const elements = await session.selectors().catch(() => []);
-            quickIssues = elements
-              .filter((e) => !e.text && !e.accessibilityLabel)
-              .slice(0, 10)
-              .map((e) => `Unlabeled interactive control (${e.elementType ?? "element"})`);
-          }
-          this.recordedLines.push(codeLine);
-          return this.jsonResult({
-            ok: true,
-            codeLine,
-            standard,
-            failOnSeverity,
-            quickIssues,
-          });
-        }
-
-        case "spana_assert_screenshot": {
-          const session = this.requireSession();
-          const shotName = typeof args["name"] === "string" ? args["name"] : "screen";
-          const png = await session.screenshot();
-          const optsObj: Record<string, unknown> = {};
-          if (typeof args["maxDiffPixelRatio"] === "number") {
-            optsObj["maxDiffPixelRatio"] = args["maxDiffPixelRatio"];
-          }
-          const optsArg = Object.keys(optsObj).length > 0 ? `, ${JSON.stringify(optsObj)}` : "";
-          const codeLine = `await expect.toMatchScreenshot(${JSON.stringify(shotName)}${optsArg});`;
-          this.recordedLines.push(codeLine);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ ok: true, name: shotName, codeLine, bytes: png.byteLength }),
-              },
-              {
-                type: "image",
-                data: Buffer.from(png).toString("base64"),
-                mimeType: "image/png",
-              },
-            ],
-          };
-        }
-
-        case "spana_assert_visible": {
-          const session = this.requireSession();
-          const rawSelector = args["selector"];
-          const sel = isRecord(rawSelector) ? rawSelector : undefined;
-          if (!isExtendedSelector(rawSelector)) {
-            throw new Error("spana_assert_visible requires a selector");
-          }
-          const selector = rawSelector;
-          const elements = await session.selectors();
-          const matched = elements.some((el) => {
-            if (typeof selector === "string") return el.text?.includes(selector);
-            if (!sel) return false;
-            if (typeof sel["testID"] === "string") return el.id === sel["testID"];
-            if (typeof sel["text"] === "string") return el.text?.includes(sel["text"]);
-            if (typeof sel["accessibilityLabel"] === "string") {
-              return el.accessibilityLabel === sel["accessibilityLabel"];
-            }
-            return false;
-          });
-          if (!matched) {
-            return {
-              isError: true,
-              content: [
-                {
-                  type: "text",
-                  text: JSON.stringify({
-                    ok: false,
-                    message: `Element not visible: ${formatSelectorCode(selector)}`,
-                    availableTestIDs: elements
-                      .map((e) => e.id)
-                      .filter(Boolean)
-                      .slice(0, 20),
-                  }),
-                },
-              ],
-            };
-          }
-          const codeLine = `await expect(${formatSelectorCode(selector)}).toBeVisible();`;
-          this.recordedLines.push(codeLine);
-          return this.jsonResult({ ok: true, codeLine });
-        }
-
-        case "spana_open_link": {
-          const session = this.requireSession();
-          const url = typeof args["url"] === "string" ? args["url"] : "";
-          await session.openLink(url);
-          const codeLine = `await app.openLink(${JSON.stringify(url)});`;
-          this.recordedLines.push(codeLine);
-          return this.actionResult(session, codeLine, args);
-        }
-
-        case "spana_back": {
-          const session = this.requireSession();
-          await session.back();
-          const codeLine = "await app.back();";
-          this.recordedLines.push(codeLine);
-          return this.actionResult(session, codeLine, args);
-        }
-
-        case "spana_batch":
-          return this.runBatch(this.requireSession(), args);
-
-        case "spana_screenshot": {
-          const session = this.requireSession();
-          const png = await session.screenshot();
-          return {
-            content: [
-              {
-                type: "image",
-                data: Buffer.from(png).toString("base64"),
-                mimeType: "image/png",
-              },
-            ],
-          };
-        }
-
-        case "spana_diagnostics": {
-          const session = this.requireSession();
-          const [elements, consoleLogs, jsErrors] = await Promise.all([
-            session.selectors().catch(() => []),
-            session.getConsoleLogs().catch(() => []),
-            session.getJSErrors().catch(() => []),
-          ]);
-          return this.jsonResult({
-            platform: session.platform,
-            actionableElements: elements.length,
-            testIDCount: elements.filter((e) => Boolean(e.id)).length,
-            consoleLogCount: consoleLogs.length,
-            consoleLogs: consoleLogs.slice(-25),
-            jsErrorCount: jsErrors.length,
-            jsErrors: jsErrors.slice(-15),
-          });
-        }
-
-        case "spana_export_flow": {
-          const flowName = asOptString(args["flowName"]) ?? "recorded flow";
-          return this.jsonResult({
-            flowName,
-            stepCount: this.recordedLines.length,
-            code: buildFlowFileFromLines(flowName, this.recordedLines),
-          });
-        }
-
-        case "spana_run_flow": {
-          const flowPath = typeof args["flowPath"] === "string" ? args["flowPath"] : "";
-          const platform = isPlatform(args["platform"]) ? args["platform"] : undefined;
-          const passed = await this.runFlowFn({ flowPath, platform });
-          return this.jsonResult({ flowPath, platform: platform ?? "default", passed });
-        }
-
-        case "spana_network_logs": {
-          const session = this.requireSession();
-          const har = await session.getHAR().catch(() => null);
-          const urlIncludes =
-            typeof args["urlIncludes"] === "string" ? args["urlIncludes"].toLowerCase() : undefined;
-          const methodFilter =
-            typeof args["method"] === "string" ? args["method"].toUpperCase() : undefined;
-          const failedOnly = Boolean(args["failedOnly"]);
-          const limit = typeof args["limit"] === "number" ? args["limit"] : 50;
-          const entries = (har?.log?.entries ?? [])
-            .map((e) => ({
-              method: e.request.method,
-              url: e.request.url,
-              status: e.response.status,
-              statusText: e.response.statusText,
-              durationMs: e.time,
-              resourceType: e._resourceType,
-              failed:
-                e.response.status === 0 || e.response.status >= 400 || Boolean(e._failureText),
-              errorText: e._failureText,
-            }))
-            .filter((e) => {
-              if (urlIncludes && !e.url.toLowerCase().includes(urlIncludes)) return false;
-              if (methodFilter && e.method.toUpperCase() !== methodFilter) return false;
-              if (failedOnly && !e.failed) return false;
-              return true;
-            })
-            .slice(-Math.max(1, limit));
-          return this.jsonResult({ count: entries.length, entries });
-        }
-
-        case "spana_component_tree": {
-          const session = this.requireSession();
-          const maxDepth = typeof args["maxDepth"] === "number" ? args["maxDepth"] : undefined;
-          const maxNodes = typeof args["maxNodes"] === "number" ? args["maxNodes"] : undefined;
-          const report = await session.evaluate<ComponentTreeReport>(
-            buildComponentTreeScript({ maxDepth, maxNodes }),
-          );
-          return this.jsonResult(report);
-        }
-
-        case "spana_performance_profile": {
-          const session = this.requireSession();
-          const profile = await session.evaluate<PerformanceProfileReport>(
-            buildPerformanceProfileScript(),
-          );
-          return this.jsonResult(profile);
-        }
-
-        case "spana_perf_report": {
-          const { readFile } = await import("node:fs/promises");
-          const { resolve } = await import("node:path");
-          const { formatWebPerfFixBrief } = await import("../diagnostics/web-perf.js");
-          const relPath =
-            typeof args["reportPath"] === "string" && args["reportPath"].trim()
-              ? args["reportPath"]
-              : ".spana/perf-report.json";
-          const absPath = resolve(process.cwd(), relPath);
-          const raw = await readFile(absPath, "utf-8");
-          const parsedReport: unknown = JSON.parse(raw);
-          if (!isWebPerfReport(parsedReport)) {
-            throw new Error(`Invalid performance report at ${absPath}`);
-          }
-          const report = parsedReport;
-          if (args["format"] === "json") {
-            return this.jsonResult({
-              totals: report.totals,
-              routes: report.routes,
-              issues: report.issues,
-            });
-          }
-          return {
-            content: [{ type: "text", text: formatWebPerfFixBrief(report) }],
-          };
-        }
-
-        default:
-          return {
-            isError: true,
-            content: [{ type: "text", text: `Unknown tool: ${name}` }],
-          };
+      const handler = Object.hasOwn(this.toolHandlers, name) ? this.toolHandlers[name] : undefined;
+      if (!handler) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Unknown tool: ${name}` }],
+        };
       }
+      return await handler(args);
     } catch (err) {
       return {
         isError: true,
@@ -877,6 +752,281 @@ export class SpanaMcpServer {
         ],
       };
     }
+  }
+
+  private async handleSessionStart(args: McpArgs): Promise<McpToolResult> {
+    await this.disconnectSession();
+    if (!isPlatform(args["platform"])) {
+      throw new Error(`Invalid platform: ${String(args["platform"])}`);
+    }
+    const platform = args["platform"];
+    this.session = await this.connectFn({
+      platform,
+      baseUrl: asOptString(args["baseUrl"]),
+      packageName: asOptString(args["packageName"]),
+      bundleId: asOptString(args["bundleId"]),
+      device: asOptString(args["device"]),
+      headless: asOptBoolean(args["headless"]),
+      cdpUrl: asOptString(args["cdpUrl"]),
+    });
+    this.recordedLines = [];
+    return this.textResult(`connected: ${platform}\n${await this.observeText(this.session)}`);
+  }
+
+  private async handleSessionStop(args: McpArgs): Promise<McpToolResult> {
+    const flowName = asOptString(args["flowName"]) ?? "recorded flow";
+    const code = buildFlowFileFromLines(flowName, this.recordedLines);
+    await this.disconnectSession();
+    return this.jsonResult({
+      disconnected: true,
+      stepCount: this.recordedLines.length,
+      code,
+    });
+  }
+
+  private async handleObserve(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const maxElements = asOptNumber(args["maxElements"]) ?? 60;
+    if (args["format"] !== "json") {
+      return this.textResult(await this.observeText(session, maxElements));
+    }
+    const elements = (await session.selectors()).slice(0, maxElements);
+    const consoleLogs = await session.getConsoleLogs().catch(() => []);
+    const jsErrors = await session.getJSErrors().catch(() => []);
+    return this.jsonResult({
+      platform: session.platform,
+      elementCount: elements.length,
+      elements,
+      recentConsoleLogs: consoleLogs.slice(-15),
+      jsErrors: jsErrors.slice(-10),
+    });
+  }
+
+  private async handleTap(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const selector = requireSelectorArg(args, "spana_tap");
+    await session.tap(selector);
+    const codeLine = `await app.tap(${formatSelectorCode(selector)});`;
+    this.recordedLines.push(codeLine);
+    return this.actionResult(session, codeLine, args);
+  }
+
+  private async handleInputText(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const text = asStringArg(args, "text");
+    await session.inputText(text);
+    const codeLine = `await app.inputText(${JSON.stringify(text)});`;
+    this.recordedLines.push(codeLine);
+    return this.jsonResult({ ok: true, codeLine });
+  }
+
+  private async handleFill(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const selector = requireSelectorArg(args, "spana_fill");
+    const value = asStringArg(args, "value");
+    await session.tap(selector);
+    await session.inputText(value);
+    const codeLine = `await app.fill(${formatSelectorCode(selector)}, ${JSON.stringify(value)});`;
+    this.recordedLines.push(codeLine);
+    return this.actionResult(session, codeLine, args);
+  }
+
+  private async handleAssertAccessible(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const standard = asOptString(args["standard"]) ?? "wcag21aa";
+    const failOnSeverity = asOptString(args["failOnSeverity"]) ?? "serious";
+    const optsObj: Record<string, string> = {};
+    if (args["standard"]) optsObj["standard"] = standard;
+    if (args["failOnSeverity"]) optsObj["failOnSeverity"] = failOnSeverity;
+    const optsArg = Object.keys(optsObj).length > 0 ? JSON.stringify(optsObj) : "";
+    const codeLine = `await expect.screen().toBeAccessible(${optsArg});`;
+    let quickIssues: string[] = [];
+    if (session.platform === "web") {
+      const elements = await session.selectors().catch(() => []);
+      quickIssues = elements
+        .filter((e) => !e.text && !e.accessibilityLabel)
+        .slice(0, 10)
+        .map((e) => `Unlabeled interactive control (${e.elementType ?? "element"})`);
+    }
+    this.recordedLines.push(codeLine);
+    return this.jsonResult({
+      ok: true,
+      codeLine,
+      standard,
+      failOnSeverity,
+      quickIssues,
+    });
+  }
+
+  private async handleAssertScreenshot(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const shotName = asStringArg(args, "name", "screen");
+    const png = await session.screenshot();
+    const optsObj: Record<string, number> = {};
+    if (typeof args["maxDiffPixelRatio"] === "number") {
+      optsObj["maxDiffPixelRatio"] = args["maxDiffPixelRatio"];
+    }
+    const optsArg = Object.keys(optsObj).length > 0 ? `, ${JSON.stringify(optsObj)}` : "";
+    const codeLine = `await expect.toMatchScreenshot(${JSON.stringify(shotName)}${optsArg});`;
+    this.recordedLines.push(codeLine);
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ ok: true, name: shotName, codeLine, bytes: png.byteLength }),
+        },
+        {
+          type: "image",
+          data: Buffer.from(png).toString("base64"),
+          mimeType: "image/png",
+        },
+      ],
+    };
+  }
+
+  private async handleAssertVisible(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const selector = requireSelectorArg(args, "spana_assert_visible");
+    const elements = await session.selectors();
+    const matched = elements.some((el) => matchesSelectorElement(el, selector));
+    if (!matched) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              ok: false,
+              message: `Element not visible: ${formatSelectorCode(selector)}`,
+              availableTestIDs: elements
+                .map((e) => e.id)
+                .filter(Boolean)
+                .slice(0, 20),
+            }),
+          },
+        ],
+      };
+    }
+    const codeLine = `await expect(${formatSelectorCode(selector)}).toBeVisible();`;
+    this.recordedLines.push(codeLine);
+    return this.jsonResult({ ok: true, codeLine });
+  }
+
+  private async handleOpenLink(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const url = asStringArg(args, "url");
+    await session.openLink(url);
+    const codeLine = `await app.openLink(${JSON.stringify(url)});`;
+    this.recordedLines.push(codeLine);
+    return this.actionResult(session, codeLine, args);
+  }
+
+  private async handleBack(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    await session.back();
+    const codeLine = "await app.back();";
+    this.recordedLines.push(codeLine);
+    return this.actionResult(session, codeLine, args);
+  }
+
+  private async handleScreenshot(): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const png = await session.screenshot();
+    return {
+      content: [
+        {
+          type: "image",
+          data: Buffer.from(png).toString("base64"),
+          mimeType: "image/png",
+        },
+      ],
+    };
+  }
+
+  private async handleDiagnostics(): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const [elements, consoleLogs, jsErrors] = await Promise.all([
+      session.selectors().catch(() => []),
+      session.getConsoleLogs().catch(() => []),
+      session.getJSErrors().catch(() => []),
+    ]);
+    return this.jsonResult({
+      platform: session.platform,
+      actionableElements: elements.length,
+      testIDCount: elements.filter((e) => Boolean(e.id)).length,
+      consoleLogCount: consoleLogs.length,
+      consoleLogs: consoleLogs.slice(-25),
+      jsErrorCount: jsErrors.length,
+      jsErrors: jsErrors.slice(-15),
+    });
+  }
+
+  private handleExportFlow(args: McpArgs): McpToolResult {
+    const flowName = asOptString(args["flowName"]) ?? "recorded flow";
+    return this.jsonResult({
+      flowName,
+      stepCount: this.recordedLines.length,
+      code: buildFlowFileFromLines(flowName, this.recordedLines),
+    });
+  }
+
+  private async handleRunFlow(args: McpArgs): Promise<McpToolResult> {
+    const flowPath = asStringArg(args, "flowPath");
+    const platform = isPlatform(args["platform"]) ? args["platform"] : undefined;
+    const passed = await this.runFlowFn({ flowPath, platform });
+    return this.jsonResult({ flowPath, platform: platform ?? "default", passed });
+  }
+
+  private async handleNetworkLogs(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const har = await session.getHAR().catch(() => null);
+    const rawEntries = har?.log.entries ?? [];
+    const entries = filterNetworkEntries(rawEntries.map(mapHarEntry), args);
+    return this.jsonResult({ count: entries.length, entries });
+  }
+
+  private async handleComponentTree(args: McpArgs): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const maxDepth = typeof args["maxDepth"] === "number" ? args["maxDepth"] : undefined;
+    const maxNodes = typeof args["maxNodes"] === "number" ? args["maxNodes"] : undefined;
+    const report = await session.evaluate<ComponentTreeReport>(
+      buildComponentTreeScript({ maxDepth, maxNodes }),
+    );
+    return this.jsonResult(report);
+  }
+
+  private async handlePerformanceProfile(): Promise<McpToolResult> {
+    const session = this.requireSession();
+    const profile = await session.evaluate<PerformanceProfileReport>(
+      buildPerformanceProfileScript(),
+    );
+    return this.jsonResult(profile);
+  }
+
+  private async handlePerfReport(args: McpArgs): Promise<McpToolResult> {
+    const { readFile } = await import("node:fs/promises");
+    const { resolve } = await import("node:path");
+    const { formatWebPerfFixBrief } = await import("../diagnostics/web-perf.js");
+    const relPath =
+      typeof args["reportPath"] === "string" && args["reportPath"].trim()
+        ? args["reportPath"]
+        : ".spana/perf-report.json";
+    const absPath = resolve(process.cwd(), relPath);
+    const raw = await readFile(absPath, "utf-8");
+    const parsedReport: unknown = JSON.parse(raw);
+    if (!isWebPerfReport(parsedReport)) {
+      throw new Error(`Invalid performance report at ${absPath}`);
+    }
+    if (args["format"] === "json") {
+      return this.jsonResult({
+        totals: parsedReport.totals,
+        routes: parsedReport.routes,
+        issues: parsedReport.issues,
+      });
+    }
+    return {
+      content: [{ type: "text", text: formatWebPerfFixBrief(parsedReport) }],
+    };
   }
 
   // Compact JSON: indentation costs agent tokens and carries no information.
@@ -893,7 +1043,7 @@ export class SpanaMcpServer {
   private async actionResult(
     session: Session,
     codeLine: string,
-    args: Record<string, unknown>,
+    args: McpArgs,
   ): Promise<McpToolResult> {
     if (args["observe"] !== true) return this.jsonResult({ ok: true, codeLine });
     return this.textResult(`ok: ${codeLine}\n${await this.observeText(session)}`);
@@ -910,24 +1060,9 @@ export class SpanaMcpServer {
     const counts = new Map<string, number>();
     for (const el of all) if (el.id) counts.set(el.id, (counts.get(el.id) ?? 0) + 1);
     const seen = new Map<string, number>();
-    const lines = all.slice(0, maxElements).map((el) => {
-      let selector: Record<string, unknown> = isRecord(el.suggestedSelector)
-        ? { ...el.suggestedSelector }
-        : {};
-      if (el.id && (counts.get(el.id) ?? 0) > 1) {
-        const nth = seen.get(el.id) ?? 0;
-        seen.set(el.id, nth + 1);
-        selector = { testID: el.id, nth };
-      }
-      const label = el.text ?? el.accessibilityLabel ?? "";
-      const sameAsSelector = Object.keys(selector).length === 1 && selector["text"] === label;
-      const parts = [
-        el.elementType,
-        label && !sameAsSelector ? JSON.stringify(label.slice(0, 80)) : undefined,
-        JSON.stringify(selector),
-      ];
-      return parts.filter(Boolean).join(" ");
-    });
+    const lines = all
+      .slice(0, maxElements)
+      .map((el) => formatObservedElementLine(el, counts, seen));
     const head: string[] = [];
     if (session.platform === "web") {
       const loc = await session
@@ -951,72 +1086,19 @@ export class SpanaMcpServer {
     return [...head, ...lines, ...tail].join("\n");
   }
 
-  private async runBatch(session: Session, args: Record<string, unknown>): Promise<McpToolResult> {
+  private async runBatch(session: Session, args: McpArgs): Promise<McpToolResult> {
     const steps = Array.isArray(args["steps"]) ? args["steps"].filter(isRecord) : [];
     const app = await session.flowApp();
     const done: string[] = [];
     for (const [i, step] of steps.entries()) {
-      const action = typeof step["action"] === "string" ? step["action"] : "";
-      const selector = isExtendedSelector(step["selector"]) ? step["selector"] : undefined;
-      const value = typeof step["value"] === "string" ? step["value"] : "";
-      const sel = () => {
-        if (!selector) throw new Error(`step ${i + 1} (${action}) needs a selector`);
-        return selector;
-      };
+      const action = asStringArg(step, "action");
       if (action === "observe") {
         // A mid-batch screen, so the model can read a page and move on in the same call.
         done.push(`screen after step ${i}:\n${await this.observeText(session)}`);
         continue;
       }
       try {
-        let codeLine: string;
-        switch (action) {
-          case "tap":
-            await app.tap(sel());
-            codeLine = `await app.tap(${formatSelectorCode(sel())});`;
-            break;
-          case "fill":
-            await app.fill(sel(), value);
-            codeLine = `await app.fill(${formatSelectorCode(sel())}, ${JSON.stringify(value)});`;
-            break;
-          case "input_text":
-            await app.inputText(value);
-            codeLine = `await app.inputText(${JSON.stringify(value)});`;
-            break;
-          case "press_key":
-            await app.pressKey(value);
-            codeLine = `await app.pressKey(${JSON.stringify(value)});`;
-            break;
-          case "open_link": {
-            const rawUrl = step["url"] ?? step["value"];
-            const url = typeof rawUrl === "string" ? rawUrl : "";
-            await app.openLink(url);
-            codeLine = `await app.openLink(${JSON.stringify(url)});`;
-            break;
-          }
-          case "back":
-            await app.back();
-            codeLine = "await app.back();";
-            break;
-          case "assert_visible":
-            if (!(await app.isVisible(sel(), { timeout: 5_000 }))) {
-              throw new Error(`not visible: ${formatSelectorCode(sel())}`);
-            }
-            codeLine = `await expect(${formatSelectorCode(sel())}).toBeVisible();`;
-            break;
-          case "assert_text": {
-            const text = await app.getText(sel());
-            if (!text.includes(value)) {
-              throw new Error(
-                `text of ${formatSelectorCode(sel())} is ${JSON.stringify(text)}, expected it to contain ${JSON.stringify(value)}`,
-              );
-            }
-            codeLine = `await expect(${formatSelectorCode(sel())}).toContainText(${JSON.stringify(value)});`;
-            break;
-          }
-          default:
-            throw new Error(`unknown action "${action}"`);
-        }
+        const codeLine = await executeBatchStep(app, step, i);
         this.recordedLines.push(codeLine);
         done.push(`ok: ${codeLine}`);
       } catch (err) {
@@ -1078,9 +1160,6 @@ export class SpanaMcpServer {
         send(parseErr);
       }
     }
-    if (this.session) {
-      await this.session.disconnect().catch(() => undefined);
-      this.session = null;
-    }
+    await this.disconnectSession();
   }
 }

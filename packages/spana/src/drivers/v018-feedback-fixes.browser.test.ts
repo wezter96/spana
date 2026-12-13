@@ -158,9 +158,10 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
   });
 
   test("2.34 & 2.35: aria-hidden stays visible (Playwright semantics) while role selectors skip aria-hidden but not inert", async () => {
+    if (!browserHandle) throw new Error("expected browserHandle");
     const driver = await runEffectPromise(
       makeLightweightCdpDriver({
-        cdpUrl: browserHandle!.browserWsUrl,
+        cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
         useBrowserContexts: true,
         freshContextPerFlow: true,
@@ -202,9 +203,10 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     }
   });
   test("1.22: failFastWhenIdle waits for in-flight fetch before failing, and fails fast on truly static idle pages", async () => {
+    if (!browserHandle) throw new Error("expected browserHandle");
     const driver = await runEffectPromise(
       makeLightweightCdpDriver({
-        cdpUrl: browserHandle!.browserWsUrl,
+        cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
         useBrowserContexts: true,
         freshContextPerFlow: true,
@@ -245,10 +247,11 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     }
   });
   test("1.28: execution.web.navigationTimeout allows slow SSR (> evaluateTimeout) and throws on timeout", async () => {
+    if (!browserHandle) throw new Error("expected browserHandle");
     // Low evaluateTimeout (500ms) but generous navigationTimeout (3000ms) — 900ms SSR must succeed!
     const driverOk = await runEffectPromise(
       makeLightweightCdpDriver({
-        cdpUrl: browserHandle!.browserWsUrl,
+        cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
         useBrowserContexts: true,
         evaluateTimeout: 500,
@@ -271,7 +274,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     // Tight navigationTimeout (250ms) against 1500ms SSR — must throw explicit timeout error!
     const driverTimeout = await runEffectPromise(
       makeLightweightCdpDriver({
-        cdpUrl: browserHandle!.browserWsUrl,
+        cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
         useBrowserContexts: true,
         navigationTimeout: 250,
@@ -290,9 +293,10 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     }
   });
   test("3.28: waitForDownload routes downloads across fresh contexts and newContext()", async () => {
+    if (!browserHandle) throw new Error("expected browserHandle");
     const driver = await runEffectPromise(
       makeLightweightCdpDriver({
-        cdpUrl: browserHandle!.browserWsUrl,
+        cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
         useBrowserContexts: true,
         freshContextPerFlow: true,
@@ -307,8 +311,9 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       };
       const app = createPromiseApp(driver, baseUrl, coordCfg, undefined, { platform: "web" });
 
+      if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
       // Flow 1 (first context)
-      await runEffectPromise(driver.beginFlow!("dl-flow-1"));
+      await runEffectPromise(driver.beginFlow("dl-flow-1"));
       await app.openLink(`${baseUrl}/download-page`);
       const dl1 = await app.waitForDownload(() => app.tap({ testID: "dl-link" }), {
         timeout: 8_000,
@@ -317,7 +322,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       bunExpect(await dl1.text()).toBe("hello-from-fresh-context");
 
       // Flow 2 (brand-new browserContextId via freshContextPerFlow + contextIsolation: "fresh")
-      await runEffectPromise(driver.beginFlow!("dl-flow-2"));
+      await runEffectPromise(driver.beginFlow("dl-flow-2"));
       await app.openLink(`${baseUrl}/download-page`);
       const dl2 = await app.waitForDownload(() => app.tap({ testID: "dl-link" }), {
         timeout: 8_000,
@@ -341,9 +346,10 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
     }
   });
   test("3.29, 3.30, 2.33, 1.11(b): permissions mapping, fullPage screenshot, actionability diagnostics & tap guard", async () => {
+    if (!browserHandle) throw new Error("expected browserHandle");
     const driver = await runEffectPromise(
       makeLightweightCdpDriver({
-        cdpUrl: browserHandle!.browserWsUrl,
+        cdpUrl: browserHandle.browserWsUrl,
         baseUrl,
         useBrowserContexts: true,
       }),
@@ -471,7 +477,7 @@ describe("v0.18.0 unit checks (2.32, 3.29, 3.30)", () => {
 
     const hits = findElements(root, { role: "button", name: "Save" });
     bunExpect(hits.length).toBe(1);
-    bunExpect(hits[0]!.id).toBe("nested-save-btn");
+    bunExpect(hits[0]?.id).toBe("nested-save-btn");
   });
 
   test("2.32: waitForElement surfaces Last DOM channel error when domChannel.query fails", async () => {

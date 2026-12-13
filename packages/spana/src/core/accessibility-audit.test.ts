@@ -264,7 +264,7 @@ describe("filterViolations", () => {
   test("minSeverity=critical returns only critical", () => {
     const result = filterViolations(violations, "critical");
     expect(result).toHaveLength(1);
-    expect(result[0]!.severity).toBe("critical");
+    expect(result[0]?.severity).toBe("critical");
   });
 
   test("empty array returns empty array", () => {

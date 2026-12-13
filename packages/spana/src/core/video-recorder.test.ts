@@ -123,9 +123,10 @@ describe("video-recorder", () => {
       expect(mock.commands.some((c) => c.method === "Page.stopScreencast")).toBe(true);
       expect(res.frameCount).toBe(2);
       expect(res.playbackJsonPath).toBe(join(tmp, "checkout_flow-playback.json"));
-      expect(existsSync(res.playbackJsonPath!)).toBe(true);
+      if (!res.playbackJsonPath) throw new Error("expected playbackJsonPath");
+      expect(existsSync(res.playbackJsonPath)).toBe(true);
 
-      const rawTrace: unknown = JSON.parse(readFileSync(res.playbackJsonPath!, "utf8"));
+      const rawTrace: unknown = JSON.parse(readFileSync(res.playbackJsonPath, "utf8"));
       if (!isRecord(rawTrace)) throw new Error("Expected playback trace object");
       expect(rawTrace["version"]).toBe(1);
       expect(rawTrace["frames"]).toHaveLength(2);
@@ -268,8 +269,8 @@ describe("video-recorder", () => {
       });
 
       expect(trace).not.toBeNull();
-      expect(trace!.frames).toHaveLength(1);
-      expect(trace!.steps[0]?.tapPoint).toEqual({ x: 400, y: 200 });
+      expect(trace?.frames).toHaveLength(1);
+      expect(trace?.steps[0]?.tapPoint).toEqual({ x: 400, y: 200 });
 
       const playbackJsonPath = join(tmp, "login_playback-playback.json");
       writeFileSync(playbackJsonPath, JSON.stringify(trace), "utf8");
@@ -362,8 +363,9 @@ describe("video-recorder", () => {
       expect(res.status).toBe("passed");
       const pbAtt = res.attachments?.find((a) => a.name === "playback");
       expect(pbAtt).toBeDefined();
-      expect(existsSync(pbAtt!.path)).toBe(true);
-      const rawParsed: unknown = JSON.parse(readFileSync(pbAtt!.path, "utf8"));
+      if (!pbAtt) throw new Error("expected playback attachment");
+      expect(existsSync(pbAtt.path)).toBe(true);
+      const rawParsed: unknown = JSON.parse(readFileSync(pbAtt.path, "utf8"));
       if (!isRecord(rawParsed)) throw new Error("Expected playback trace object");
       expect(rawParsed["frames"]).toHaveLength(1);
     } finally {

@@ -99,10 +99,19 @@ describe("v0.31.1 uts-one feedback — per-tab virtual authenticator tracking", 
     );
 
     try {
+      if (
+        !driver.beginFlow ||
+        !driver.newTab ||
+        !driver.getVirtualCredentials ||
+        !driver.switchToTab ||
+        !driver.closeTab
+      ) {
+        throw new Error("expected tab and WebAuthn driver methods");
+      }
       // Flow 1: open a second tab, register Alice's passkey there, switch back to tab 0, close tab 0
-      await runEffectPromise(driver.beginFlow!("flow-1"));
+      await runEffectPromise(driver.beginFlow("flow-1"));
       await runEffectPromise(driver.openLink(`${baseUrl}/webauthn`));
-      await runEffectPromise(driver.newTab!(`${baseUrl}/webauthn`));
+      await runEffectPromise(driver.newTab(`${baseUrl}/webauthn`));
       // Wait for page script to load on the new tab
       await runEffectPromise(driver.openLink(`${baseUrl}/webauthn`));
 
@@ -111,22 +120,22 @@ describe("v0.31.1 uts-one feedback — per-tab virtual authenticator tracking", 
       );
       expect(aliceRegistered).toBe(true);
 
-      const credsOnTab1 = await runEffectPromise(driver.getVirtualCredentials!());
+      const credsOnTab1 = await runEffectPromise(driver.getVirtualCredentials());
       expect(credsOnTab1).toHaveLength(1);
-      expect(credsOnTab1[0]!.userName).toBe("alice");
+      expect(credsOnTab1[0]?.userName).toBe("alice");
 
-      await runEffectPromise(driver.switchToTab!(0));
-      expect(await runEffectPromise(driver.getVirtualCredentials!())).toHaveLength(0);
+      await runEffectPromise(driver.switchToTab(0));
+      expect(await runEffectPromise(driver.getVirtualCredentials())).toHaveLength(0);
 
       // Closing tab 0 falls back to tab 1 and must re-point to tab 1's authenticator
-      await runEffectPromise(driver.closeTab!());
-      const credsAfterClose = await runEffectPromise(driver.getVirtualCredentials!());
+      await runEffectPromise(driver.closeTab());
+      const credsAfterClose = await runEffectPromise(driver.getVirtualCredentials());
       expect(credsAfterClose).toHaveLength(1);
-      expect(credsAfterClose[0]!.userName).toBe("alice");
+      expect(credsAfterClose[0]?.userName).toBe("alice");
 
       // Flow 2 (hot-cache): must clear tab 1's authenticator (no unseen authenticator left behind!)
-      await runEffectPromise(driver.beginFlow!("flow-2"));
-      expect(await runEffectPromise(driver.getVirtualCredentials!())).toHaveLength(0);
+      await runEffectPromise(driver.beginFlow("flow-2"));
+      expect(await runEffectPromise(driver.getVirtualCredentials())).toHaveLength(0);
 
       await runEffectPromise(driver.openLink(`${baseUrl}/webauthn`));
       const bobRegistered = await runEffectPromise(
@@ -139,24 +148,24 @@ describe("v0.31.1 uts-one feedback — per-tab virtual authenticator tracking", 
         driver.evaluate<string | null>("window.signInDiscoverable()"),
       );
       expect(signedInUser).toBe("bob");
-      const credsFlow2 = await runEffectPromise(driver.getVirtualCredentials!());
+      const credsFlow2 = await runEffectPromise(driver.getVirtualCredentials());
       expect(credsFlow2).toHaveLength(1);
-      expect(credsFlow2[0]!.userName).toBe("bob");
+      expect(credsFlow2[0]?.userName).toBe("bob");
 
       // Flow 3: leaving an extra tab open at flow end must restore tab 0's authenticator on next beginFlow
-      await runEffectPromise(driver.beginFlow!("flow-3"));
+      await runEffectPromise(driver.beginFlow("flow-3"));
       await runEffectPromise(driver.openLink(`${baseUrl}/webauthn`));
-      await runEffectPromise(driver.newTab!(`${baseUrl}/webauthn`));
+      await runEffectPromise(driver.newTab(`${baseUrl}/webauthn`));
       await runEffectPromise(driver.openLink(`${baseUrl}/webauthn`));
       expect(
         await runEffectPromise(
           driver.evaluate<boolean>("window.registerDiscoverablePasskey('carol')"),
         ),
       ).toBe(true);
-      expect(await runEffectPromise(driver.getVirtualCredentials!())).toHaveLength(1);
+      expect(await runEffectPromise(driver.getVirtualCredentials())).toHaveLength(1);
 
-      await runEffectPromise(driver.beginFlow!("flow-4"));
-      expect(await runEffectPromise(driver.getVirtualCredentials!())).toHaveLength(0);
+      await runEffectPromise(driver.beginFlow("flow-4"));
+      expect(await runEffectPromise(driver.getVirtualCredentials())).toHaveLength(0);
       await runEffectPromise(driver.openLink(`${baseUrl}/webauthn`));
       expect(
         await runEffectPromise(

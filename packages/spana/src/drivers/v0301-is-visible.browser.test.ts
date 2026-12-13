@@ -84,7 +84,7 @@ afterAll(async () => {
   server?.close();
 }, 20_000);
 
-const IDS = [...PAGE.matchAll(/id="([\w-]+)"/g)].map((m) => m[1]!);
+const IDS = [...PAGE.matchAll(/id="([\w-]+)"/g)].flatMap((m) => (m[1] ? [m[1]] : []));
 
 describe("0.30.1: isVisible follows Playwright's visibility rules", () => {
   test("every case matches Playwright's locator.isVisible()", async () => {

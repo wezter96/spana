@@ -7,6 +7,7 @@ import type {
   SystemUIElementType,
 } from "../schemas/selector.js";
 import { isRelativeSelector } from "../schemas/selector.js";
+import { isRecord } from "../core/type-guards.js";
 
 const SYSTEM_UI_ELEMENT_TYPES: Record<SystemUIElementType, ReadonlySet<string>> = {
   textField: new Set([
@@ -41,7 +42,8 @@ export function flattenElements(root: Element): Element[] {
   const result: Element[] = [];
   const stack: Element[] = [root];
   while (stack.length > 0) {
-    const node = stack.pop()!;
+    const node = stack.pop();
+    if (!node) continue;
     result.push(node);
     if (node.children) {
       // Push in reverse so left-most children are visited first (preserves DFS order)
@@ -86,7 +88,7 @@ function matchCompiledTextSpec(actual: string, compiled: CompiledTextSpec): bool
   }
   return compiled.exact
     ? normActual === compiled.needle
-    : normActual.toLowerCase().includes(compiled.needle!);
+    : normActual.toLowerCase().includes(compiled.needle ?? "");
 }
 
 function computeAccessibleName(element: Element): string {
@@ -112,7 +114,8 @@ function computeAccessibleName(element: Element): string {
     stack.push(element.children[i]);
   }
   while (stack.length > 0) {
-    const child = stack.pop()!;
+    const child = stack.pop();
+    if (!child) continue;
     if (child.attributes?.["aria-hidden"] === "true") continue;
     if (child.visible === false) continue;
     const childLabel = child.accessibilityLabel ?? child.attributes?.["aria-label"];
@@ -133,7 +136,8 @@ function computeAccessibleName(element: Element): string {
       }
     }
   }
-  return parts.length === 1 ? parts[0]! : normalizeWs(parts.join(" "));
+  const onlyPart = parts[0];
+  return parts.length === 1 && onlyPart !== undefined ? onlyPart : normalizeWs(parts.join(" "));
 }
 
 function hasMatchingDescendant(element: Element, predicate: (el: Element) => boolean): boolean {
@@ -143,7 +147,8 @@ function hasMatchingDescendant(element: Element, predicate: (el: Element) => boo
     stack.push(element.children[i]);
   }
   while (stack.length > 0) {
-    const node = stack.pop()!;
+    const node = stack.pop();
+    if (!node) continue;
     if (predicate(node)) return true;
     if (node.children) {
       for (let i = node.children.length - 1; i >= 0; i--) {
@@ -158,8 +163,7 @@ function hasMatchingDescendant(element: Element, predicate: (el: Element) => boo
 function compileSelectorMatcher(selector: Selector): (element: Element) => boolean {
   if (typeof selector === "string") {
     const compiled = compileTextSpec(selector, false);
-    return (element) =>
-      element.text !== undefined && matchCompiledTextSpec(element.text, compiled);
+    return (element) => element.text !== undefined && matchCompiledTextSpec(element.text, compiled);
   }
 
   let baseMatcher: (element: Element) => boolean;
@@ -261,7 +265,8 @@ export function findElements(root: Element, selector: Selector): Element[] {
   const matched: Element[] = [];
   const stack: Element[] = [root];
   while (stack.length > 0) {
-    const node = stack.pop()!;
+    const node = stack.pop();
+    if (!node) continue;
     if (skipAriaHidden && node.attributes?.["aria-hidden"] === "true") {
       continue;
     }
@@ -277,11 +282,18 @@ export function findElements(root: Element, selector: Selector): Element[] {
   }
 
   if (typeof selector === "object" && selector !== null && !("point" in selector)) {
-    if (selector.first) return matched.length > 0 ? [matched[0]!] : [];
-    if (selector.last) return matched.length > 0 ? [matched[matched.length - 1]!] : [];
+    if (selector.first) {
+      const first = matched[0];
+      return first ? [first] : [];
+    }
+    if (selector.last) {
+      const last = matched.at(-1);
+      return last ? [last] : [];
+    }
     if (selector.nth !== undefined) {
       const idx = selector.nth < 0 ? matched.length + selector.nth : selector.nth;
-      return idx >= 0 && idx < matched.length ? [matched[idx]!] : [];
+      const item = idx >= 0 && idx < matched.length ? matched[idx] : undefined;
+      return item ? [item] : [];
     }
   }
   return matched;
@@ -299,22 +311,36 @@ function isProbablyOnScreen(element: Element): boolean {
   return element.bounds.width > 0 && element.bounds.height > 0 && centerX >= 0 && centerY >= 0;
 }
 
+function isElementNode(value: unknown): value is Element {
+  if (!isRecord(value)) return false;
+  const bounds = value["bounds"];
+  return (
+    isRecord(bounds) &&
+    typeof bounds["x"] === "number" &&
+    typeof bounds["y"] === "number" &&
+    typeof bounds["width"] === "number" &&
+    typeof bounds["height"] === "number"
+  );
+}
+
 function findPathToElement(root: Element, target: Element): ElementPath | undefined {
   const stack: ElementPath[] = [{ element: root, ancestors: [] }];
 
   while (stack.length > 0) {
-    const current = stack.pop()!;
+    const current = stack.pop();
+    if (!current) continue;
     if (current.element === target) {
       return current;
     }
 
-    const children = current.element.children;
+    const children: readonly unknown[] | undefined = current.element.children;
     if (!children) {
       continue;
     }
 
     for (let index = children.length - 1; index >= 0; index -= 1) {
-      const child = children[index]!;
+      const child = children[index];
+      if (!isElementNode(child)) continue;
       stack.push({
         element: child,
         ancestors: [...current.ancestors, current.element],
@@ -354,8 +380,9 @@ export function findElement(root: Element, selector: Selector): Element | undefi
 
   // Prefer clickable elements
   const clickable = visibleMatches.filter((el) => el.clickable);
-  if (clickable.length > 0) return clickable[clickable.length - 1]!; // deepest clickable
-  return visibleMatches[visibleMatches.length - 1]!; // deepest match
+  const lastClickable = clickable.at(-1);
+  if (lastClickable) return lastClickable; // deepest clickable
+  return visibleMatches.at(-1); // deepest match
 }
 
 /** Find the best actionable target for touch-style interactions. */

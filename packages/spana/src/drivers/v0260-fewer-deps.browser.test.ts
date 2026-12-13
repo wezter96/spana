@@ -88,7 +88,8 @@ const run = <A, E>(e: Effect.Effect<A, E>) => runEffectPromise(e);
 async function harOf(driver: RawDriverService): Promise<BrowserHAR> {
   await run(driver.launchApp(`${base}/old`));
   await run(driver.evaluate("window.__done"));
-  return await run(driver.getHAR!());
+  if (!driver.getHAR) throw new Error("expected driver.getHAR");
+  return await run(driver.getHAR());
 }
 
 const summary = (har: BrowserHAR) =>
@@ -111,20 +112,23 @@ describe("0.26 HAR on Direct CDP", () => {
     // The Playwright driver writes an entry a few ms after its request ends, so it can lag here.
     expect(summary(cdpHar)).toEqual(expect.arrayContaining(summary(pwHar)));
 
-    const post = cdpHar.log.entries.find((e) => e.request.method === "POST")!;
+    const post = cdpHar.log.entries.find((e) => e.request.method === "POST");
+    if (!post) throw new Error("expected POST HAR entry");
     expect(post.request.postData).toEqual({ mimeType: "application/json", text: '{"a":1}' });
     expect(post.request.queryString).toEqual([{ name: "x", value: "1" }]);
     expect(post.response.content.mimeType).toBe("application/json");
     expect(post.response.bodySize).toBeGreaterThan(0);
     expect(post.time).toBeGreaterThanOrEqual(0);
-    const redirect = cdpHar.log.entries.find((e) => e.response.status === 302)!;
+    const redirect = cdpHar.log.entries.find((e) => e.response.status === 302);
+    if (!redirect) throw new Error("expected 302 HAR entry");
     expect(redirect.response.redirectURL).toBe("/page");
     expect(cdpHar.log.pages.map((p) => p.id)).toContain(post.pageref);
   });
 
   test("a new flow starts with an empty HAR", async () => {
-    await run(cdp.beginFlow!("second"));
-    expect((await run(cdp.getHAR!())).log.entries).toHaveLength(0);
+    if (!cdp.beginFlow || !cdp.getHAR) throw new Error("expected cdp.beginFlow and cdp.getHAR");
+    await run(cdp.beginFlow("second"));
+    expect((await run(cdp.getHAR())).log.entries).toHaveLength(0);
   });
 });
 
@@ -139,7 +143,8 @@ describe("0.26 ARIA snapshot on Direct CDP", () => {
             `new Promise(r => document.readyState === "complete" ? r(1) : addEventListener("load", () => r(1)))`,
           ),
         );
-        return await run(d.getAriaSnapshot!({ css: "body" }));
+        if (!d.getAriaSnapshot) throw new Error("expected d.getAriaSnapshot");
+        return await run(d.getAriaSnapshot({ css: "body" }));
       };
       const mine = await snap(cdp);
       expect(mine.split("\n").length).toBeGreaterThan(10);
@@ -180,10 +185,11 @@ describe("0.26 ARIA snapshot on Direct CDP", () => {
         `setTimeout(() => document.body.insertAdjacentHTML("beforeend", "<h4 id=late>Late</h4>"), 100), 1`,
       ),
     );
-    expect(await run(cdp.getAriaSnapshot!({ css: "#late" }, 3_000))).toBe(
+    if (!cdp.getAriaSnapshot) throw new Error("expected cdp.getAriaSnapshot");
+    expect(await run(cdp.getAriaSnapshot({ css: "#late" }, 3_000))).toBe(
       '- heading "Late" [level=4]',
     );
-    const err = await run(cdp.getAriaSnapshot!({ css: "#never" }, 100)).then(
+    const err = await run(cdp.getAriaSnapshot({ css: "#never" }, 100)).then(
       () => "",
       (e: unknown) => String(e),
     );
@@ -251,13 +257,15 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
 
   test("resetFast clears storage and reloads the app page", async () => {
     expect(await run(electron.evaluate("localStorage.getItem('k')"))).toBe("1");
-    await run(electron.resetFast!());
+    if (!electron.resetFast) throw new Error("expected electron.resetFast");
+    await run(electron.resetFast());
     expect(await run(electron.evaluate("localStorage.getItem('k')"))).toBeNull();
     expect(await run(electron.evaluate("document.title"))).toBe("Electron fixture");
   });
 
   test("a second flow keeps the app window and its state reset rules", async () => {
-    await run(electron.beginFlow!("second flow"));
+    if (!electron.beginFlow) throw new Error("expected electron.beginFlow");
+    await run(electron.beginFlow("second flow"));
     expect(await run(electron.evaluate("document.title"))).toBe("Electron fixture");
     const app = createPromiseApp(
       electron,

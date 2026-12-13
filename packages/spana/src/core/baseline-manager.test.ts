@@ -92,7 +92,8 @@ describe("readBaseline", () => {
     writeBaseline(path, data);
     const result = readBaseline(path);
     expect(result).not.toBeNull();
-    expect(Array.from(result!)).toEqual([10, 20, 30, 40]);
+    if (!result) throw new Error("expected baseline");
+    expect(Array.from(result)).toEqual([10, 20, 30, 40]);
   });
 });
 
@@ -115,6 +116,7 @@ describe("writeBaseline", () => {
     const path = resolveBaselinePath(join(dir, "my.flow.ts"), "My Flow", "android", "screen");
     writeBaseline(path, new Uint8Array([5, 6, 7]));
     const result = readBaseline(path);
-    expect(Array.from(result!)).toEqual([5, 6, 7]);
+    if (!result) throw new Error("expected baseline");
+    expect(Array.from(result)).toEqual([5, 6, 7]);
   });
 });

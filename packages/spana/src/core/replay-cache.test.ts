@@ -14,7 +14,8 @@ const tempDirs: string[] = [];
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    const d = tempDirs.pop();
+    if (d) rmSync(d, { recursive: true, force: true });
   }
 });
 

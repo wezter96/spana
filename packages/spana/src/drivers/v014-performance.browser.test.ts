@@ -182,8 +182,10 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
 
       // Verify zero pre-tap evaluate() calls are issued on a steady tap (only waitForSelector + tapAtCoordinate + checkTapGuard)
       let preTapEvalCount = 0;
-      const origEval = driver.domChannel!.evaluate.bind(driver.domChannel!);
-      driver.domChannel!.evaluate = <T = unknown>(
+      const domChannel = driver.domChannel;
+      if (!domChannel) throw new Error("expected driver.domChannel");
+      const origEval = domChannel.evaluate.bind(domChannel);
+      domChannel.evaluate = <T = unknown>(
         script: string | ((...args: any[]) => T),
         ...args: any[]
       ): Promise<T> => {
@@ -214,7 +216,8 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
     );
 
     try {
-      await runEffectPromise(hotDriver.beginFlow!("f1"));
+      if (!hotDriver.beginFlow) throw new Error("expected hotDriver.beginFlow");
+      await runEffectPromise(hotDriver.beginFlow("f1"));
       const sid1 = getRawSessionId(hotDriver.getRawPage?.());
       await runEffectPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
       const firstVal = await runEffectPromise(
@@ -222,7 +225,7 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
       );
       expect(firstVal).toBe("clean");
 
-      await runEffectPromise(hotDriver.beginFlow!("f2"));
+      await runEffectPromise(hotDriver.beginFlow("f2"));
       const sid2 = getRawSessionId(hotDriver.getRawPage?.());
       expect(sid2).toBe(sid1); // hot-cache reuses the warm context
       await runEffectPromise(hotDriver.launchApp(`${baseUrl}/isolation`));
@@ -246,9 +249,10 @@ describe("v0.14 Direct CDP performance & DX pillars", () => {
     );
 
     try {
-      await runEffectPromise(freshDriver.beginFlow!("f1"));
+      if (!freshDriver.beginFlow) throw new Error("expected freshDriver.beginFlow");
+      await runEffectPromise(freshDriver.beginFlow("f1"));
       const sid1 = getRawSessionId(freshDriver.getRawPage?.());
-      await runEffectPromise(freshDriver.beginFlow!("f2"));
+      await runEffectPromise(freshDriver.beginFlow("f2"));
       const sid2 = getRawSessionId(freshDriver.getRawPage?.());
       expect(sid2).not.toBe(sid1);
     } finally {

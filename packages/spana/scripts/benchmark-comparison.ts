@@ -14,7 +14,7 @@ import { createServer, type Server } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
 import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import { startCdpScreencastRecorder, type CdpScreencastLike } from "../src/core/video-recorder.js";
@@ -434,10 +434,20 @@ async function startTestAppServer(bridgeUrl: string): Promise<{ server: Server; 
   return { server, baseUrl: `http://127.0.0.1:${port}` };
 }
 
+interface W3CBridgeBody {
+  readonly url?: string;
+  readonly value?: string;
+  readonly text?: string;
+  readonly script?: string;
+}
+
 async function startW3CWebDriverBridge(
   browser: Browser,
 ): Promise<{ server: Server; baseUrl: string }> {
-  const sessions = new Map<string, { page: Page; context: any; elements: Map<string, string> }>();
+  const sessions = new Map<
+    string,
+    { page: Page; context: BrowserContext; elements: Map<string, string> }
+  >();
   let nextSession = 1;
   let nextEl = 1;
 
@@ -446,7 +456,14 @@ async function startW3CWebDriverBridge(
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const bodyText = Buffer.concat(chunks).toString("utf-8");
     const rawBody: unknown = bodyText ? JSON.parse(bodyText) : {};
-    const body: Record<string, unknown> = isRecord(rawBody) ? rawBody : {};
+    const body: W3CBridgeBody = isRecord(rawBody)
+      ? {
+          url: asOptString(rawBody["url"]),
+          value: asOptString(rawBody["value"]),
+          text: asOptString(rawBody["text"]),
+          script: asOptString(rawBody["script"]),
+        }
+      : {};
     const url = req.url ?? "/";
 
     const json = (status: number, value: unknown, sessionId?: string) => {
@@ -464,9 +481,10 @@ async function startW3CWebDriverBridge(
       }
 
       const sessMatch = url.match(/^\/session\/([^/]+)(.*)$/);
-      if (!sessMatch) return json(404, { error: "unknown command" });
-      const sessId = sessMatch[1]!;
-      const rest = sessMatch[2]!;
+      const sessId = sessMatch?.[1];
+      const rest = sessMatch?.[2];
+      if (sessId === undefined || rest === undefined)
+        return json(404, { error: "unknown command" });
       const sess = sessions.get(sessId);
       if (!sess) return json(404, { error: "invalid session id" });
 
@@ -477,11 +495,11 @@ async function startW3CWebDriverBridge(
         return json(200, null);
       }
       if (req.method === "POST" && rest === "/url") {
-        await sess.page.goto(asOptString(body["url"]) ?? "");
+        await sess.page.goto(body.url ?? "");
         return json(200, null);
       }
       if (req.method === "POST" && rest === "/element") {
-        const css = asOptString(body["value"]) ?? "";
+        const css = body.value ?? "";
         await sess.page.waitForSelector(css, { timeout: 5000 });
         const elId = `el-${nextEl++}`;
         sess.elements.set(elId, css);
@@ -489,24 +507,30 @@ async function startW3CWebDriverBridge(
       }
       const clickMatch = rest.match(/^\/element\/([^/]+)\/click$/);
       if (req.method === "POST" && clickMatch) {
-        const css = sess.elements.get(clickMatch[1]!)!;
+        const elKey = clickMatch[1];
+        const css = elKey !== undefined ? sess.elements.get(elKey) : undefined;
+        if (!css) return json(404, { error: "unknown element" });
         await sess.page.click(css);
         return json(200, null);
       }
       const valMatch = rest.match(/^\/element\/([^/]+)\/value$/);
       if (req.method === "POST" && valMatch) {
-        const css = sess.elements.get(valMatch[1]!)!;
-        await sess.page.fill(css, asOptString(body["text"]) ?? "");
+        const elKey = valMatch[1];
+        const css = elKey !== undefined ? sess.elements.get(elKey) : undefined;
+        if (!css) return json(404, { error: "unknown element" });
+        await sess.page.fill(css, body.text ?? "");
         return json(200, null);
       }
       const textMatch = rest.match(/^\/element\/([^/]+)\/text$/);
       if (req.method === "GET" && textMatch) {
-        const css = sess.elements.get(textMatch[1]!)!;
+        const elKey = textMatch[1];
+        const css = elKey !== undefined ? sess.elements.get(elKey) : undefined;
+        if (!css) return json(404, { error: "unknown element" });
         const txt = await sess.page.textContent(css);
         return json(200, txt ?? "");
       }
       if (req.method === "POST" && rest === "/execute/sync") {
-        const val = await sess.page.evaluate(asOptString(body["script"]) ?? "");
+        const val = await sess.page.evaluate(body.script ?? "");
         return json(200, val);
       }
       return json(404, { error: `unhandled ${req.method} ${rest}` });
@@ -530,16 +554,16 @@ async function runWdioMultiStepSuite(
   skipLoginAfterFirst: boolean,
 ): Promise<{ totalMs: number; avgFlowMs: number; httpCalls: number; flowCount: number }> {
   let httpCalls = 0;
-  const req = async (method: string, path: string, body?: unknown) => {
+  const req = async (method: string, path: string, body?: unknown): Promise<unknown> => {
     httpCalls += 1;
     const res = await fetch(`${wdBaseUrl}${path}`, {
       method,
       headers: { "Content-Type": "application/json" },
       ...ifDefined(body, (val) => ({ body: JSON.stringify(val) })),
     });
-    const parsed = await res.json();
+    const parsed: unknown = await res.json();
     if (!res.ok) throw new Error(`WDIO ${method} ${path} failed: ${JSON.stringify(parsed)}`);
-    return parsed.value;
+    return isRecord(parsed) ? parsed["value"] : undefined;
   };
   const find = async (sid: string, testId: string): Promise<string> => {
     const el: unknown = await req("POST", `/session/${sid}/element`, {
@@ -552,12 +576,12 @@ async function runWdioMultiStepSuite(
   };
 
   const start = performance.now();
-  for (let i = 0; i < flows.length; i++) {
-    const flow = flows[i]!;
+  for (const [i, flow] of flows.entries()) {
     const sess = await req("POST", "/session", {
       capabilities: { alwaysMatch: { browserName: "chrome" } },
     });
-    const sid = sess.sessionId;
+    const sid = isRecord(sess) ? asOptString(sess["sessionId"]) : undefined;
+    if (!sid) throw new Error("WDIO /session did not return a sessionId");
     await req("POST", `/session/${sid}/url`, { url: appUrl });
 
     if (i === 0 || !skipLoginAfterFirst) {
@@ -615,10 +639,11 @@ async function runPlaywrightMultiStepSuite(
   workerCount: number,
 ): Promise<{ totalMs: number; avgFlowMs: number; flowCount: number }> {
   const start = performance.now();
-  let sharedStorageState: any;
+  let sharedStorageState: Awaited<ReturnType<BrowserContext["storageState"]>> | undefined;
 
   // Flow 0 establishes storageState via real OAuth login
-  const firstFlow = flows[0]!;
+  const firstFlow = flows[0];
+  if (!firstFlow) return { totalMs: 0, avgFlowMs: 0, flowCount: 0 };
   {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
@@ -646,8 +671,9 @@ async function runPlaywrightMultiStepSuite(
   const remaining = flows.slice(1);
   await Promise.all(
     Array.from({ length: Math.min(workerCount, Math.max(1, remaining.length)) }, async () => {
-      while (remaining.length > 0) {
-        const flow = remaining.shift()!;
+      while (true) {
+        const flow = remaining.shift();
+        if (!flow) break;
         const ctx = await browser.newContext({ storageState: sharedStorageState });
         const page = await ctx.newPage();
         await page.goto(`${appUrl}/dashboard`);
@@ -695,8 +721,7 @@ async function runSpanaBridgeMultiStepSuite(
   await runEffectPromise(driver.launchApp(appUrl));
   await bridge.waitForClient(5000);
 
-  for (let i = 0; i < flows.length; i++) {
-    const flow = flows[i]!;
+  for (const [i, flow] of flows.entries()) {
     if (i === 0) {
       const nextOAuth = bridge.waitForNextClient(5000);
       await runEffectPromise(coord.tap({ testID: "sign-in" }, { tapMode: "dom" }));
@@ -758,8 +783,9 @@ async function runSpanaSharedPoolMultiStepSuite(
         platform: "web",
         defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
       });
-      while (queue.length > 0) {
-        const flow = queue.shift()!;
+      while (true) {
+        const flow = queue.shift();
+        if (!flow) break;
         const runUiOAuth = !didFirstLogin;
         didFirstLogin = true;
 
@@ -810,17 +836,19 @@ async function runSpanaDirectCdpMultiStepSuite(
   const start = performance.now();
   const actualWorkers = Math.min(workerCount, flows.length);
   const drivers = await Promise.all(
-    Array.from({ length: actualWorkers }, (_v, idx) =>
-      runEffectPromise(
+    Array.from({ length: actualWorkers }, (_v, idx) => {
+      const cdpUrl = browserWsUrls[idx % browserWsUrls.length];
+      if (!cdpUrl) throw new Error("Missing CDP browser WebSocket URL");
+      return runEffectPromise(
         createLightweightCdpDriver({
-          cdpUrl: browserWsUrls[idx % browserWsUrls.length]!,
+          cdpUrl,
           baseUrl: appUrl,
           useBrowserContexts: true,
           freshContextPerFlow: true,
           contextIsolation: options?.contextIsolation ?? "fresh",
         }),
-      ),
-    ),
+      );
+    }),
   );
 
   const queue = [...flows];
@@ -834,12 +862,15 @@ async function runSpanaDirectCdpMultiStepSuite(
         platform: "web",
         defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
       });
-      while (queue.length > 0) {
-        const flow = queue.shift()!;
+      while (true) {
+        const flow = queue.shift();
+        if (!flow) break;
         const runUiOAuth = !didFirstLogin;
         didFirstLogin = true;
 
-        await runEffectPromise(driver.beginFlow!(flow.name));
+        if (driver.beginFlow) {
+          await runEffectPromise(driver.beginFlow(flow.name));
+        }
         let recorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | undefined;
         if (options?.recordPlayback && isCdpScreencastCapable(driver.domChannel)) {
           recorder = await startCdpScreencastRecorder(driver.domChannel, {
@@ -1087,7 +1118,7 @@ async function checkOllamaModelReady(): Promise<boolean> {
     if (!res.ok) return false;
     const rawData: unknown = await res.json();
     const models = isRecord(rawData) && Array.isArray(rawData["models"]) ? rawData["models"] : [];
-    const prefix = OLLAMA_MODEL.split(":")[0]!;
+    const prefix = OLLAMA_MODEL.split(":")[0] ?? OLLAMA_MODEL;
     return models.some((m) => isRecord(m) && (asOptString(m["name"])?.startsWith(prefix) ?? false));
   } catch {
     return false;
@@ -1155,8 +1186,10 @@ try {
     SUITE_FLOWS,
     4,
   );
+  const primaryCdpWsUrl = cdpWsUrls[0];
+  if (!primaryCdpWsUrl) throw new Error("Missing primary CDP browser WebSocket URL");
   const spanaDirectCdpSerial1w = await runSpanaDirectCdpMultiStepSuite(
-    [cdpWsUrls[0]!],
+    [primaryCdpWsUrl],
     appUrl,
     SUITE_FLOWS,
     1,
@@ -1175,7 +1208,7 @@ try {
     { recordPlayback: true },
   );
   const spanaDirectCdpHotCache1w = await runSpanaDirectCdpMultiStepSuite(
-    [cdpWsUrls[0]!],
+    [primaryCdpWsUrl],
     appUrl,
     SUITE_FLOWS,
     1,
@@ -1285,7 +1318,7 @@ try {
     import.meta.dirname,
     "../../../benchmarks/framework-comparison/mobile-devices.json",
   );
-  const mobileMeasured = existsSync(mobileDevicesPath)
+  const mobileMeasured: unknown = existsSync(mobileDevicesPath)
     ? JSON.parse(readFileSync(mobileDevicesPath, "utf8"))
     : null;
 
@@ -1295,7 +1328,7 @@ try {
       os: process.platform,
       arch: process.arch,
       cpu: "Apple M4 Pro (48 GB)",
-      runtime: `Bun ${Bun.version}`,
+      runtime: `Bun ${process.versions["bun"] ?? process.version}`,
       browser: executablePath ? "Google Chrome (headless)" : "Playwright Chromium",
       localDecisionModel: ollamaReady ? `Ollama ${OLLAMA_MODEL}` : "offline",
       flowCount: SUITE_FLOWS.length,

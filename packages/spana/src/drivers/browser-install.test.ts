@@ -40,7 +40,8 @@ describe.skipIf(!plat)("spana browser cache", () => {
   let root: string;
   let prev: string | undefined;
   const fakeInstall = (kind: "chrome" | "headless-shell", version: string) => {
-    const exe = join(root, `${kind}-${version}`, executableInArchive(kind, plat!));
+    if (!plat) throw new Error("expected supported platform");
+    const exe = join(root, `${kind}-${version}`, executableInArchive(kind, plat));
     mkdirSync(dirname(exe), { recursive: true });
     writeFileSync(exe, "");
     chmodSync(exe, 0o755);
@@ -166,7 +167,8 @@ describe("installLinuxDeps", () => {
       });
       const flat = calls.map((c) => c.filter((x) => x !== "sudo"));
       expect(flat[0]).toEqual(["apt-get", "update"]);
-      const install = flat[1]!;
+      const install = flat[1];
+      if (!install) throw new Error("expected install command");
       expect(install.slice(0, 4)).toEqual(["apt-get", "install", "-y", "--no-install-recommends"]);
       expect(install.length - 4).toBe(LINUX_DEPS["headless-shell"].length);
     },

@@ -197,9 +197,9 @@ describe("orchestrate", () => {
     );
 
     expect(result.results).toHaveLength(1);
-    expect(result.results[0]!.status).toBe("passed");
-    expect(result.results[0]!.flaky).toBe(true);
-    expect(result.results[0]!.attempts).toBe(2);
+    expect(result.results[0]?.status).toBe("passed");
+    expect(result.results[0]?.flaky).toBe(true);
+    expect(result.results[0]?.attempts).toBe(2);
     expect(result.passed).toBe(1);
     expect(result.failed).toBe(0);
     expect(result.flaky).toBe(1);
@@ -235,9 +235,11 @@ describe("orchestrate", () => {
     );
 
     expect(result.results).toHaveLength(1);
-    expect(result.results[0]!.status).toBe("failed");
-    expect(result.results[0]!.flaky).toBeUndefined();
-    expect(result.results[0]!.attempts).toBe(3); // 1 initial + 2 retries
+    const first = result.results[0];
+    if (!first) throw new Error("expected result");
+    expect(first.status).toBe("failed");
+    expect(first.flaky).toBeUndefined();
+    expect(first.attempts).toBe(3); // 1 initial + 2 retries
     expect(result.failed).toBe(1);
     expect(result.flaky).toBe(0);
   });
@@ -299,9 +301,9 @@ describe("orchestrate", () => {
       { retries: 1, bail: 1 },
     );
 
-    expect(result.results[0]!.status).toBe("failed");
-    expect(result.results[0]!.attempts).toBe(2);
-    expect(result.results[1]!.status).toBe("skipped");
+    expect(result.results[0]?.status).toBe("failed");
+    expect(result.results[0]?.attempts).toBe(2);
+    expect(result.results[1]?.status).toBe("skipped");
     expect(result.bailedOut).toBe(true);
   });
 
@@ -428,7 +430,7 @@ describe("orchestrate", () => {
     expect(flowCalled).toBe(false);
     expect(result.results).toHaveLength(2);
     expect(result.results.every((r) => r.status === "failed")).toBe(true);
-    expect(result.results[0]!.error?.message).toBe("setup failed");
+    expect(result.results[0]?.error?.message).toBe("setup failed");
     expect(result.failed).toBe(2);
   });
 
@@ -457,7 +459,7 @@ describe("orchestrate", () => {
     );
 
     expect(result.results).toHaveLength(1);
-    expect(result.results[0]!.status).toBe("passed");
+    expect(result.results[0]?.status).toBe("passed");
     expect(result.passed).toBe(1);
     expect(result.failed).toBe(0);
   });
@@ -627,11 +629,13 @@ describe("orchestrate", () => {
       { retries: 1, retryDelay: 50 },
     );
 
-    expect(result.results[0]!.status).toBe("passed");
-    expect(result.results[0]!.flaky).toBe(true);
+    expect(result.results[0]?.status).toBe("passed");
+    expect(result.results[0]?.flaky).toBe(true);
     // Verify the delay was applied between attempts
     expect(timestamps).toHaveLength(2);
-    const gap = timestamps[1]! - timestamps[0]!;
+    const [t0, t1] = timestamps;
+    if (t0 === undefined || t1 === undefined) throw new Error("expected timestamps");
+    const gap = t1 - t0;
     expect(gap).toBeGreaterThanOrEqual(40); // Allow some timer imprecision
   });
 
@@ -670,7 +674,9 @@ describe("orchestrate", () => {
     );
 
     // Without retryDelay, gap should be well below a configured delay (e.g. 100ms)
-    const gap = timestamps[1]! - timestamps[0]!;
+    const [t0, t1] = timestamps;
+    if (t0 === undefined || t1 === undefined) throw new Error("expected timestamps");
+    const gap = t1 - t0;
     expect(gap).toBeLessThan(95);
   });
 
@@ -712,7 +718,7 @@ describe("orchestrate", () => {
     expect(result.results).toHaveLength(3);
     expect(result.passed).toBe(3);
     expect(result.workerStats).toBeDefined();
-    expect(result.workerStats!.size).toBe(2);
+    expect(result.workerStats?.size).toBe(2);
   });
 
   test("single-worker platform uses serial path (no workerStats)", async () => {

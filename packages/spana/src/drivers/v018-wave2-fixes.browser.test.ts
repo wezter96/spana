@@ -131,8 +131,9 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         const app = createPromiseApp(driver, baseUrl, coordCfg, undefined, { platform: "web" });
         const exp = createPromiseExpect(driver, coordCfg);
 
+        if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
         // --- Flow 1: addInitScript overrides canvas getContext + verify all Wave-2 features ---
-        await runEffectPromise(driver.beginFlow!("wave2-flow-1"));
+        await runEffectPromise(driver.beginFlow("wave2-flow-1"));
         await app.addInitScript(() => {
           const ctor: unknown = Reflect.get(globalThis, "HTMLCanvasElement");
           if (
@@ -266,7 +267,7 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         expect(svUa).not.toContain("HeadlessChrome");
 
         // --- Flow 2 on SAME worker: Flow 1's addInitScript MUST NOT leak! ---
-        await runEffectPromise(driver.beginFlow!("wave2-flow-2"));
+        await runEffectPromise(driver.beginFlow("wave2-flow-2"));
         await app.openLink("/");
         const flow2Canvas = await app.evaluate<boolean>(
           'Boolean(document.getElementById("probe-canvas") && document.getElementById("probe-canvas").getContext("2d") !== null)',

@@ -35,8 +35,8 @@ export function parseAndroidWebViewSockets(procNetUnixOutput: string): AndroidWe
 
   for (const line of procNetUnixOutput.split("\n")) {
     const match = line.match(/@(webview_devtools_remote(?:_(\d+))?|chrome_devtools_remote)\b/);
-    if (!match) continue;
-    const socketName = match[1]!;
+    const socketName = match?.[1];
+    if (!socketName) continue;
     if (seen.has(socketName)) continue;
     seen.add(socketName);
     const pid = match[2] ? Number.parseInt(match[2], 10) : undefined;
@@ -237,55 +237,54 @@ export class AndroidWebViewCdpChannel implements DomChannel {
     }
   }
 
-  async evaluate<T = unknown>(
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
-  ): Promise<T> {
-    if (!this.isConnected()) {
+  private async requireCdp(connectIfDisconnected = true): Promise<CdpDomChannel> {
+    if (connectIfDisconnected ? !this.isConnected() : !this.cdp) {
       await this.connect();
     }
-    return this.cdp!.evaluate<T>(script, ...args);
+    if (!this.cdp) {
+      throw new Error("Android WebView CDP channel is not initialized.");
+    }
+    return this.cdp;
+  }
+
+  async evaluate<T = unknown, Args extends readonly unknown[] = readonly unknown[]>(
+    script: string | ((...args: Args) => T),
+    ...args: Args
+  ): Promise<T> {
+    const cdp = await this.requireCdp();
+    return cdp.evaluate<T>(script, ...args);
   }
 
   async query(selector: Selector): Promise<DomElementMatch[]> {
-    if (!this.isConnected()) {
-      await this.connect();
-    }
-    return this.cdp!.query(selector);
+    const cdp = await this.requireCdp();
+    return cdp.query(selector);
   }
 
   async tapDom(selector: Selector): Promise<boolean> {
-    if (!this.isConnected()) {
-      await this.connect();
-    }
-    return this.cdp!.tapDom(selector);
+    const cdp = await this.requireCdp();
+    return cdp.tapDom(selector);
   }
 
   async scrollIntoView(selector: Selector): Promise<DomElementMatch | null> {
-    if (!this.isConnected()) {
-      await this.connect();
-    }
-    return this.cdp!.scrollIntoView(selector);
+    const cdp = await this.requireCdp();
+    return cdp.scrollIntoView(selector);
   }
 
   async listTargets(): Promise<DomTargetInfo[]> {
-    if (!this.cdp) {
-      await this.connect();
-    }
-    return this.cdp!.listTargets();
+    const cdp = await this.requireCdp(false);
+    return cdp.listTargets();
   }
 
   async selectTarget(targetId: string): Promise<void> {
-    if (!this.cdp) {
-      await this.connect();
-    }
-    await this.cdp!.selectTarget(targetId);
+    const cdp = await this.requireCdp(false);
+    await cdp.selectTarget(targetId);
     this.enableInterception = undefined;
     if (this.routes.length) await this.ensureInterception();
   }
 
   private async ensureInterception(): Promise<void> {
-    this.enableInterception ??= this.cdp!.sendCommand("Fetch.enable", {
+    const cdp = await this.requireCdp(false);
+    this.enableInterception ??= cdp.sendCommand("Fetch.enable", {
       patterns: [{ urlPattern: "*" }],
     });
     try {
@@ -356,16 +355,16 @@ export class AndroidWebViewCdpChannel implements DomChannel {
     this.routes.length = 0;
     if (this.enableInterception && this.isConnected()) {
       await this.enableInterception;
-      await this.cdp!.sendCommand("Fetch.disable");
+      if (this.cdp) {
+        await this.cdp.sendCommand("Fetch.disable");
+      }
       this.enableInterception = undefined;
     }
   }
 
   async reload(): Promise<void> {
-    if (!this.isConnected()) {
-      await this.connect();
-    }
-    await this.cdp!.reload();
+    const cdp = await this.requireCdp();
+    await cdp.reload();
   }
 
   async disconnect(): Promise<void> {

@@ -1,3 +1,9 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { isFocusable, normalizeRole } from "../core/accessibility-audit.js";
+import { readBaseline, resolveBaselinePath, writeBaseline } from "../core/baseline-manager.js";
+import { applyMask, compareScreenshots, cropToElement } from "../core/screenshot-compare.js";
 import { ifDefined, ifTruthyItems, optionalItems, whenObj } from "../core/compact.js";
 import type { TouchSequence } from "../drivers/raw-driver.js";
 import { addStepTimingEffect, timedPhase } from "../core/step-timing.js";
@@ -89,8 +95,6 @@ const DEFAULT_SCROLL_SEARCH_DIRECTION: Direction = "down";
 let cachedAxeSource: string | null = null;
 export async function loadCachedAxeSource(): Promise<string> {
   if (cachedAxeSource !== null) return cachedAxeSource;
-  const { readFileSync } = await import("node:fs");
-  const { createRequire } = await import("node:module");
   const require = createRequire(import.meta.url);
   let axePath: string;
   try {
@@ -514,11 +518,14 @@ export function createCoordinator<T extends string = string, R extends string = 
           const remaining = Math.max(10, deadline - Date.now());
           const reactive = yield* Effect.tryPromise({
             try: () =>
-              domChannel.waitForMatch!(selector, {
-                ...domMatchSpec,
-                ...whenObj(negate, { negate: true }),
-                timeoutMs: remaining,
-              }),
+              (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))(
+                selector,
+                {
+                  ...domMatchSpec,
+                  ...whenObj(negate, { negate: true }),
+                  timeoutMs: remaining,
+                },
+              ),
             catch: (err) => {
               const msg = Predicate.isError(err) ? err.message : String(err);
               lastReactiveError = msg;
@@ -1020,10 +1027,11 @@ export function createCoordinator<T extends string = string, R extends string = 
             const pollInterval = opts.pollInterval ?? defaults?.pollInterval ?? 100;
             const effectiveSelector = withIncludeHiddenSelector(selector);
             const domCh = driver.domChannel;
-            if (domCh.waitForSelector) {
+            const waitForSel = domCh.waitForSelector?.bind(domCh);
+            if (waitForSel) {
               const reactiveMatches = yield* Effect.tryPromise({
                 try: () =>
-                  domCh.waitForSelector!(effectiveSelector, {
+                  waitForSel(effectiveSelector, {
                     timeoutMs: timeout,
                     forAction: false,
                     includeHidden: true,
@@ -1100,10 +1108,11 @@ export function createCoordinator<T extends string = string, R extends string = 
               ? withIncludeHiddenSelector(selector)
               : selector;
             const includeHiddenInWait = opts?.includeHidden !== false;
-            if (domChannel.waitForSelector) {
+            const waitForSel = domChannel.waitForSelector?.bind(domChannel);
+            if (waitForSel) {
               const reactiveMatches = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForSelector!(effectiveSelector, {
+                  waitForSel(effectiveSelector, {
                     timeoutMs: timeout,
                     forAction: false,
                     includeHidden: includeHiddenInWait,
@@ -1288,11 +1297,14 @@ export function createCoordinator<T extends string = string, R extends string = 
               const remaining = Math.max(50, deadline - Date.now());
               const reactive = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForMatch!(selector, {
-                    kind: "attached",
-                    ...whenObj(negate, { negate: true }),
-                    timeoutMs: remaining,
-                  }),
+                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))(
+                    selector,
+                    {
+                      kind: "attached",
+                      ...whenObj(negate, { negate: true }),
+                      timeoutMs: remaining,
+                    },
+                  ),
                 catch: (err) =>
                   isNonRetryableDomError(err)
                     ? new DriverError({
@@ -1503,10 +1515,11 @@ export function createCoordinator<T extends string = string, R extends string = 
           ) {
             const domSelector = effectiveSelector;
             const includeHiddenInWait = opts?.includeHidden !== false;
-            if (domChannel.waitForSelector) {
+            const waitForSel = domChannel.waitForSelector?.bind(domChannel);
+            if (waitForSel) {
               const reactiveMatches = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForSelector!(domSelector, {
+                  waitForSel(domSelector, {
                     timeoutMs: timeout,
                     forAction: false,
                     includeHidden: includeHiddenInWait,
@@ -1598,35 +1611,6 @@ export function createCoordinator<T extends string = string, R extends string = 
         },
       ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
         Effect.gen(function* () {
-          const { resolveBaselinePath, readBaseline, writeBaseline } = yield* Effect.tryPromise({
-            try: () => import("../core/baseline-manager.js"),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          const { writeFileSync, mkdirSync } = yield* Effect.tryPromise({
-            try: () => import("node:fs"),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          const { join } = yield* Effect.tryPromise({
-            try: () => import("node:path"),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          const { cropToElement, applyMask, compareScreenshots } = yield* Effect.tryPromise({
-            try: () => import("../core/screenshot-compare.js"),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-
           // 1. Resolve target element first when taking an element screenshot so CDP can clip compositor-side
           let targetElement: Element | undefined;
           if (selector !== undefined) {
@@ -1684,10 +1668,14 @@ export function createCoordinator<T extends string = string, R extends string = 
             const scroll =
               options.fullPage && driver.takeFullPageScreenshot && driver.domChannel?.isConnected()
                 ? yield* Effect.tryPromise({
-                    try: () =>
-                      driver.domChannel!.evaluate<{ x: number; y: number }>(
-                        "({ x: window.scrollX, y: window.scrollY })",
-                      ),
+                    try: () => {
+                      const dc = driver.domChannel;
+                      return dc
+                        ? dc.evaluate<{ x: number; y: number }>(
+                            "({ x: window.scrollX, y: window.scrollY })",
+                          )
+                        : Promise.resolve({ x: 0, y: 0 });
+                    },
                     catch: () => null,
                   }).pipe(
                     Effect.tapError((error) =>
@@ -2137,7 +2125,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const remaining = Math.max(50, deadline - Date.now());
               const reactive = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForMatch!("", {
+                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))("", {
                     kind: "title",
                     ...(Predicate.isRegExp(expected)
                       ? { patternSource: expected.source, patternFlags: expected.flags }
@@ -2219,13 +2207,16 @@ export function createCoordinator<T extends string = string, R extends string = 
               const remaining = Math.max(50, deadline - Date.now());
               const reactive = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForMatch!(selector, {
-                    kind: "count",
-                    expectedCount,
-                    ...whenObj(visibleOnly, { visibleOnly: true }),
-                    ...whenObj(negate, { negate: true }),
-                    timeoutMs: remaining,
-                  }),
+                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))(
+                    selector,
+                    {
+                      kind: "count",
+                      expectedCount,
+                      ...whenObj(visibleOnly, { visibleOnly: true }),
+                      ...whenObj(negate, { negate: true }),
+                      timeoutMs: remaining,
+                    },
+                  ),
                 catch: (err) =>
                   isNonRetryableDomError(err)
                     ? new DriverError({
@@ -2405,7 +2396,7 @@ export function createCoordinator<T extends string = string, R extends string = 
               const remaining = Math.max(50, deadline - Date.now());
               const reactive = yield* Effect.tryPromise({
                 try: () =>
-                  domChannel.waitForMatch!("", {
+                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))("", {
                     kind: "url",
                     ...(Predicate.isRegExp(staticExpected)
                       ? { patternSource: staticExpected.source, patternFlags: staticExpected.flags }
@@ -2454,29 +2445,20 @@ export function createCoordinator<T extends string = string, R extends string = 
         void,
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
       > =>
-        Effect.gen(function* () {
-          const { isFocusable } = yield* Effect.tryPromise({
-            try: () => import("../core/accessibility-audit.js"),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          yield* pollUntilMatch(
-            selector,
-            opts,
-            (el) => {
-              const focusable = isFocusable(el, {
-                platform: toPlatform(platform),
-              });
-              return { matched: focusable, actual: focusable ? "focusable" : "not focusable" };
-            },
-            (actual, timeout) => ({
-              message: `Expected element to be focusable but it was "${actual ?? "not focusable"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
-              expected: "focusable",
-            }),
-          );
-        }),
+        pollUntilMatch(
+          selector,
+          opts,
+          (el) => {
+            const focusable = isFocusable(el, {
+              platform: toPlatform(platform),
+            });
+            return { matched: focusable, actual: focusable ? "focusable" : "not focusable" };
+          },
+          (actual, timeout) => ({
+            message: `Expected element to be focusable but it was "${actual ?? "not focusable"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+            expected: "focusable",
+          }),
+        ),
 
       assertRole: (
         selector: ExtendedSelector,
@@ -2488,33 +2470,24 @@ export function createCoordinator<T extends string = string, R extends string = 
         void,
         ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
       > =>
-        Effect.gen(function* () {
-          const { normalizeRole } = yield* Effect.tryPromise({
-            try: () => import("../core/accessibility-audit.js"),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          yield* pollUntilMatch(
-            selector,
-            opts,
-            (el) => {
-              const actual =
-                el.role ??
-                normalizeRole(toPlatform(platform), el.elementType ?? "", el.attributes ?? {});
-              return { matched: actual === expectedRole, actual };
-            },
-            (actual, timeout) => ({
-              message: negate
-                ? `Expected role NOT to be "${expectedRole}" after ${timeout}ms — selector: ${formatSelector(selector)}`
-                : `Expected role "${expectedRole}" but got "${actual ?? "(unknown)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
-              expected: negate ? `not ${expectedRole}` : expectedRole,
-            }),
-            { kind: "role", expected: expectedRole },
-            negate,
-          );
-        }),
+        pollUntilMatch(
+          selector,
+          opts,
+          (el) => {
+            const actual =
+              el.role ??
+              normalizeRole(toPlatform(platform), el.elementType ?? "", el.attributes ?? {});
+            return { matched: actual === expectedRole, actual };
+          },
+          (actual, timeout) => ({
+            message: negate
+              ? `Expected role NOT to be "${expectedRole}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+              : `Expected role "${expectedRole}" but got "${actual ?? "(unknown)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+            expected: negate ? `not ${expectedRole}` : expectedRole,
+          }),
+          { kind: "role", expected: expectedRole },
+          negate,
+        ),
 
       assertMinTouchTarget: (
         selector: ExtendedSelector,
@@ -2802,8 +2775,8 @@ export function createCoordinator<T extends string = string, R extends string = 
 
           yield* timedPhase("dispatch", performPointer(x, y, resolved));
 
-          if (armed) {
-            const domCh = driver.domChannel!;
+          if (armed && driver.domChannel) {
+            const domCh = driver.domChannel;
             const checkScript = `(() => {
                     const m = Boolean(window.__spanaTapMissed);
                     if (window.__spanaTapGuardCleanup) window.__spanaTapGuardCleanup();
@@ -2989,7 +2962,10 @@ export function createCoordinator<T extends string = string, R extends string = 
           const fillAttempt = yield* Effect.result(
             Effect.tryPromise({
               try: () =>
-                domChannel.fillDom!(selector, text, {
+                (
+                  domChannel.fillDom?.bind(domChannel) ??
+                  (() => Promise.reject(new Error("fillDom unavailable")))
+                )(selector, text, {
                   timeoutMs: timeout,
                   ...ifDefined(verifyDelayMs, (v) => ({ verifyDelayMs: v })),
                 }),
@@ -3260,10 +3236,11 @@ export function createCoordinator<T extends string = string, R extends string = 
         const deadline = Date.now() + effectiveTimeout;
         let res: { ok: boolean; selected?: string[]; error?: string } | undefined;
         while (true) {
-          res = driver.domChannel?.isConnected()
+          const selectDomChannel = driver.domChannel?.isConnected() ? driver.domChannel : undefined;
+          res = selectDomChannel
             ? yield* Effect.tryPromise({
                 try: () =>
-                  driver.domChannel!.evaluate<{ ok: boolean; selected?: string[]; error?: string }>(
+                  selectDomChannel.evaluate<{ ok: boolean; selected?: string[]; error?: string }>(
                     script,
                   ),
                 catch: (e) =>

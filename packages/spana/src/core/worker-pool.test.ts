@@ -102,7 +102,9 @@ describe("worker-pool (hybrid multi-process × in-process)", () => {
 
     const loads = buckets.map((b) => b.reduce((sum, f) => sum + (hints[f.name] ?? 0), 0));
     // Optimal 2-way LPT split: [10+4+2 = 16s] vs [9+5+1 = 15s]
-    expect(Math.abs(loads[0]! - loads[1]!)).toBeLessThanOrEqual(2000);
+    const [load0, load1] = loads;
+    if (load0 === undefined || load1 === undefined) throw new Error("expected two loads");
+    expect(Math.abs(load0 - load1)).toBeLessThanOrEqual(2000);
     expect(buckets.flat()).toHaveLength(flows.length);
   });
 

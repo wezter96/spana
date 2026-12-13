@@ -61,8 +61,9 @@ describe("baseline-manager + screenshot-compare: write and compare same image", 
     const stored = readBaseline(baselinePath);
     expect(stored).not.toBeNull();
 
+    if (!stored) throw new Error("expected stored baseline");
     // Compare stored baseline with the same image
-    const result = compareScreenshots(stored!, redPng);
+    const result = compareScreenshots(stored, redPng);
     expect(result.match).toBe(true);
     expect(result.diffPixelCount).toBe(0);
     expect(result.sizeMismatch).toBeUndefined();
@@ -86,14 +87,16 @@ describe("baseline-manager + screenshot-compare: mismatch produces diff image", 
     const stored = readBaseline(baselinePath);
     expect(stored).not.toBeNull();
 
-    const result = compareScreenshots(stored!, bluePng);
+    if (!stored) throw new Error("expected stored baseline");
+    const result = compareScreenshots(stored, bluePng);
     expect(result.match).toBe(false);
     expect(result.diffPixelCount).toBeGreaterThan(0);
     expect(result.diffPixelRatio).toBeGreaterThan(0);
     expect(result.diffImage).toBeDefined();
 
+    if (!result.diffImage) throw new Error("expected diffImage");
     // Verify diff image is a valid PNG with correct dimensions
-    const diffPng = PNG.sync.read(result.diffImage!);
+    const diffPng = PNG.sync.read(result.diffImage);
     expect(diffPng.width).toBe(10);
     expect(diffPng.height).toBe(10);
   });
@@ -134,8 +137,9 @@ describe("resolveBaselinePath integration", () => {
     const stored = readBaseline(baselinePath);
     expect(stored).not.toBeNull();
 
+    if (!stored) throw new Error("expected stored baseline");
     // Bytes round-trip correctly
-    const decoded = PNG.sync.read(stored!);
+    const decoded = PNG.sync.read(stored);
     expect(decoded.width).toBe(5);
     expect(decoded.height).toBe(5);
     // First pixel should be green (R=0, G=255, B=0, A=255)

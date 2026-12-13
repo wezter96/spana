@@ -24,12 +24,16 @@ describe("Apple webinspectord zero-dependency protocol", () => {
 
     const first = decodeWebInspectorFrames(partA);
     expect(first.frames).toHaveLength(1);
-    expect(parseWebInspectorXmlFrame(first.frames[0]!).selector).toBe("_rpc_reportIdentifier:");
+    const firstFrame = first.frames[0];
+    if (!firstFrame) throw new Error("expected first frame");
+    expect(parseWebInspectorXmlFrame(firstFrame).selector).toBe("_rpc_reportIdentifier:");
 
     const second = decodeWebInspectorFrames(Buffer.concat([first.remaining, partB]));
     expect(second.frames).toHaveLength(1);
     expect(second.remaining.length).toBe(0);
-    const parsed2 = parseWebInspectorXmlFrame(second.frames[0]!);
+    const secondFrame = second.frames[0];
+    if (!secondFrame) throw new Error("expected second frame");
+    const parsed2 = parseWebInspectorXmlFrame(secondFrame);
     expect(parsed2.selector).toBe("_rpc_forwardGetListing:");
     expect(parsed2.appId).toBe("com.acme.app");
   });
@@ -58,7 +62,9 @@ describe("Apple webinspectord zero-dependency protocol", () => {
             queueMicrotask(() => this.emit("data", listing));
           } else if (parsed.selector === "_rpc_forwardSocketData:") {
             const rawMatch = frame.match(/<key>WIRSocketDataKey<\/key>\s*<data>([\s\S]*?)<\/data>/);
-            const inner = JSON.parse(Buffer.from(rawMatch![1]!, "base64").toString("utf-8"));
+            const rawB64 = rawMatch?.[1];
+            if (!rawB64) throw new Error("expected WIRSocketDataKey");
+            const inner = JSON.parse(Buffer.from(rawB64, "base64").toString("utf-8"));
             const reply = encodeWebInspectorPacket("_rpc_applicationSentData:", {
               WIRApplicationIdentifierKey: "com.acme.app",
               WIRMessageDataKey: Buffer.from(

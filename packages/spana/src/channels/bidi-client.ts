@@ -23,11 +23,75 @@ import {
 } from "./dom-channel.js";
 import type { Selector } from "../schemas/selector.js";
 
+interface BidiWebSocketEvent {
+  readonly data?: unknown;
+  readonly message?: unknown;
+}
+
 export interface BidiWebSocketLike {
   readonly readyState: number;
   send(data: string): void;
   close(): void;
-  addEventListener(type: string, listener: (event: any) => void): void;
+  addEventListener(type: string, listener: (event: BidiWebSocketEvent) => void): void;
+}
+
+type BidiJsonPrimitive = string | number | boolean | null | undefined;
+type BidiJsonValue = BidiJsonPrimitive | BidiJsonArray | BidiJsonObject;
+type BidiJsonArray = readonly BidiJsonValue[];
+export interface BidiJsonObject {
+  [key: string]: BidiJsonValue;
+}
+
+type BidiRemotePlainValue =
+  | BidiJsonPrimitive
+  | bigint
+  | BidiRemotePlainValue[]
+  | BidiRemotePlainObject;
+
+interface BidiRemotePlainObject {
+  [key: string]: BidiRemotePlainValue;
+}
+
+function toBidiJsonValue(value: unknown): BidiJsonValue {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => toBidiJsonValue(item));
+  }
+  if (isRecord(value)) {
+    return toBidiJsonObject(value);
+  }
+  return undefined;
+}
+
+function stringifyEventValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (value instanceof Error) return value.message;
+  if (value === null || value === undefined) return "";
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function toBidiJsonObject(value: unknown): BidiJsonObject {
+  const out: BidiJsonObject = {};
+  if (!isRecord(value)) return out;
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = toBidiJsonValue(v);
+  }
+  return out;
 }
 
 export type BidiWebSocketFactory = (url: string) => BidiWebSocketLike;
@@ -44,9 +108,33 @@ export interface WebDriverBidiClientOptions {
 }
 
 interface PendingCommand {
-  resolve: (value: Record<string, unknown>) => void;
+  resolve: (value: BidiJsonObject) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+}
+
+function toBidiRemotePlainValue(value: unknown): BidiRemotePlainValue {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => toBidiRemotePlainValue(item));
+  }
+  if (isRecord(value)) {
+    const out: BidiRemotePlainObject = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = toBidiRemotePlainValue(v);
+    }
+    return out;
+  }
+  return undefined;
 }
 
 /**
@@ -73,13 +161,13 @@ export function deserializeBidiRemoteValue(remote: unknown): unknown {
     case "set":
       return Array.isArray(obj["value"]) ? obj["value"].map(deserializeBidiRemoteValue) : [];
     case "object": {
-      const out: Record<string, unknown> = {};
+      const out: BidiRemotePlainObject = {};
       if (Array.isArray(obj["value"])) {
         for (const pair of obj["value"]) {
           if (!Array.isArray(pair) || pair.length < 2) continue;
           const k =
             typeof pair[0] === "string" ? pair[0] : String(deserializeBidiRemoteValue(pair[0]));
-          out[k] = deserializeBidiRemoteValue(pair[1]);
+          out[k] = toBidiRemotePlainValue(deserializeBidiRemoteValue(pair[1]));
         }
       }
       return out;
@@ -100,7 +188,7 @@ export class WebDriverBidiClient {
   private ws: BidiWebSocketLike | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingCommand>();
-  private eventListeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
+  private eventListeners = new Map<string, Set<(params: BidiJsonObject) => void>>();
   private activeContextId: string | undefined;
 
   constructor(options: WebDriverBidiClientOptions) {
@@ -132,7 +220,7 @@ export class WebDriverBidiClient {
       };
       ws.addEventListener("open", () => done());
       ws.addEventListener("error", (ev) =>
-        done(new Error(`BiDi WebSocket error: ${String(ev?.message ?? ev)}`)),
+        done(new Error(`BiDi WebSocket error: ${stringifyEventValue(ev.message ?? ev)}`)),
       );
       ws.addEventListener("close", () => {
         for (const [, p] of this.pending) {
@@ -143,14 +231,15 @@ export class WebDriverBidiClient {
         this.ws = null;
       });
       ws.addEventListener("message", (ev) => {
-        this.handleMessage(typeof ev?.data === "string" ? ev.data : String(ev?.data ?? ""));
+        this.handleMessage(typeof ev.data === "string" ? ev.data : stringifyEventValue(ev.data));
       });
       if (ws.readyState === 1) done();
     });
 
     if (!this.activeContextId) {
       const tree = await this.send("browsingContext.getTree", {}).catch(() => null);
-      const contexts = isRecord(tree) && Array.isArray(tree["contexts"]) ? tree["contexts"] : [];
+      const contexts: readonly unknown[] =
+        isRecord(tree) && Array.isArray(tree["contexts"]) ? tree["contexts"] : [];
       const first = contexts[0];
       if (isRecord(first) && typeof first["context"] === "string" && first["context"]) {
         this.activeContextId = first["context"];
@@ -175,15 +264,13 @@ export class WebDriverBidiClient {
     }
   }
 
-  async send(
-    method: string,
-    params: Record<string, unknown> = {},
-  ): Promise<Record<string, unknown>> {
-    if (!this.ws) {
+  async send(method: string, params: BidiJsonObject = {}): Promise<BidiJsonObject> {
+    const ws = this.ws;
+    if (!ws) {
       throw new Error(`WebDriver BiDi client is not connected (attempted ${method})`);
     }
     const id = this.nextId++;
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
+    return new Promise<BidiJsonObject>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(
@@ -193,11 +280,11 @@ export class WebDriverBidiClient {
         );
       }, this.commandTimeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.ws!.send(JSON.stringify({ id, method, params }));
+      ws.send(JSON.stringify({ id, method, params }));
     });
   }
 
-  onEvent(method: string, listener: (params: Record<string, unknown>) => void): () => void {
+  onEvent(method: string, listener: (params: BidiJsonObject) => void): () => void {
     let set = this.eventListeners.get(method);
     if (!set) {
       set = new Set();
@@ -285,7 +372,7 @@ export class WebDriverBidiClient {
           ),
         );
       } else {
-        pending.resolve(isRecord(msg["result"]) ? msg["result"] : {});
+        pending.resolve(toBidiJsonObject(msg["result"]));
       }
       return;
     }
@@ -293,7 +380,7 @@ export class WebDriverBidiClient {
     if (msg["type"] === "event" && typeof msg["method"] === "string") {
       const listeners = this.eventListeners.get(msg["method"]);
       if (listeners) {
-        const params = isRecord(msg["params"]) ? msg["params"] : {};
+        const params = toBidiJsonObject(msg["params"]);
         for (const fn of listeners) {
           try {
             fn(params);
@@ -349,9 +436,9 @@ export class BidiDomChannel implements DomChannel {
     return Array.isArray(res) ? res : [];
   }
 
-  async evaluate<T = unknown>(
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
+  async evaluate<T = unknown, Args extends readonly unknown[] = readonly unknown[]>(
+    script: string | ((...args: Args) => T),
+    ...args: Args
   ): Promise<T> {
     if (typeof script === "string") {
       return this.client.evaluate<T>(script, true);

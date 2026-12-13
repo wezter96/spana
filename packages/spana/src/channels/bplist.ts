@@ -8,6 +8,12 @@
 const BPLIST_MAGIC = "bplist00";
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1, 0, 0, 0);
 
+type PlistValue = null | boolean | number | string | Buffer | Date | PlistValue[] | PlistDict;
+
+interface PlistDict {
+  [key: string]: PlistValue;
+}
+
 /** Returns true if `buf` starts with the `bplist00` 8-byte magic header. */
 export function isBinaryPlist(buf: Buffer | Uint8Array): boolean {
   if (buf.length < 40) return false;
@@ -24,19 +30,19 @@ export function isBinaryPlist(buf: Buffer | Uint8Array): boolean {
 }
 
 function readUIntBE(buf: Buffer, offset: number, byteLength: number): number {
-  if (byteLength === 1) return buf[offset]!;
+  if (byteLength === 1) return buf.readUInt8(offset);
   if (byteLength === 2) return buf.readUInt16BE(offset);
   if (byteLength === 4) return buf.readUInt32BE(offset);
   if (byteLength === 8) return Number(buf.readBigUInt64BE(offset));
   let value = 0;
   for (let i = 0; i < byteLength; i++) {
-    value = value * 256 + buf[offset + i]!;
+    value = value * 256 + buf.readUInt8(offset + i);
   }
   return value;
 }
 
 function readIntValue(buf: Buffer, offset: number, byteLength: number): number {
-  if (byteLength === 1) return buf[offset]!;
+  if (byteLength === 1) return buf.readUInt8(offset);
   if (byteLength === 2) return buf.readUInt16BE(offset);
   if (byteLength === 4) return buf.readUInt32BE(offset);
   if (byteLength === 8) {
@@ -59,7 +65,7 @@ function readLength(
   if (info !== 0x0f) {
     return { length: info, nextOffset: offset };
   }
-  const intMarker = buf[offset]!;
+  const intMarker = buf.readUInt8(offset);
   if ((intMarker & 0xf0) !== 0x10) {
     throw new Error(
       `bplist: expected integer length marker at ${offset}, got 0x${intMarker.toString(16)}`,
@@ -74,8 +80,8 @@ function decodeUtf16BE(buf: Buffer, start: number, charCount: number): string {
   const byteLength = charCount * 2;
   const swapped = Buffer.allocUnsafe(byteLength);
   for (let i = 0; i < byteLength; i += 2) {
-    swapped[i] = buf[start + i + 1]!;
-    swapped[i + 1] = buf[start + i]!;
+    swapped[i] = buf.readUInt8(start + i + 1);
+    swapped[i + 1] = buf.readUInt8(start + i);
   }
   return swapped.toString("utf16le");
 }
@@ -91,8 +97,8 @@ export function parseBinaryPlist(input: Buffer | Uint8Array): unknown {
   }
 
   const trailerOffset = buf.length - 32;
-  const offsetIntSize = buf[trailerOffset + 6]!;
-  const objectRefSize = buf[trailerOffset + 7]!;
+  const offsetIntSize = buf.readUInt8(trailerOffset + 6);
+  const objectRefSize = buf.readUInt8(trailerOffset + 7);
   const numObjects = Number(buf.readBigUInt64BE(trailerOffset + 8));
   const topObject = Number(buf.readBigUInt64BE(trailerOffset + 16));
   const offsetTableOffset = Number(buf.readBigUInt64BE(trailerOffset + 24));
@@ -114,29 +120,30 @@ export function parseBinaryPlist(input: Buffer | Uint8Array): unknown {
     offsets.push(readUIntBE(buf, offsetTableOffset + i * offsetIntSize, offsetIntSize));
   }
 
-  const cache = new Map<number, unknown>();
+  const cache = new Map<number, PlistValue>();
 
-  function parseObject(objRef: number, depth: number): unknown {
+  function parseObject(objRef: number, depth: number): PlistValue {
     if (depth > 128) {
       throw new Error("bplist: maximum nesting depth exceeded");
     }
-    if (cache.has(objRef)) {
-      return cache.get(objRef);
+    const cached = cache.get(objRef);
+    if (cached !== undefined || cache.has(objRef)) {
+      return cached ?? null;
     }
     if (objRef < 0 || objRef >= numObjects) {
       throw new Error(`bplist: object ref ${objRef} out of range`);
     }
 
-    const offset = offsets[objRef]!;
-    if (offset < 8 || offset >= offsetTableOffset) {
-      throw new Error(`bplist: object offset ${offset} out of range`);
+    const offset = offsets[objRef];
+    if (offset === undefined || offset < 8 || offset >= offsetTableOffset) {
+      throw new Error(`bplist: object offset ${String(offset)} out of range`);
     }
 
-    const marker = buf[offset]!;
+    const marker = buf.readUInt8(offset);
     const type = marker & 0xf0;
     const info = marker & 0x0f;
 
-    let result: unknown;
+    let result: PlistValue;
 
     switch (type) {
       case 0x00: {
@@ -196,7 +203,7 @@ export function parseBinaryPlist(input: Buffer | Uint8Array): unknown {
       case 0xa0:
       case 0xc0: {
         const { length, nextOffset } = readLength(buf, offset + 1, info);
-        const arr: unknown[] = [];
+        const arr: PlistValue[] = [];
         cache.set(objRef, arr);
         for (let i = 0; i < length; i++) {
           const itemRef = readUIntBE(buf, nextOffset + i * objectRefSize, objectRefSize);
@@ -206,13 +213,25 @@ export function parseBinaryPlist(input: Buffer | Uint8Array): unknown {
       }
       case 0xd0: {
         const { length, nextOffset } = readLength(buf, offset + 1, info);
-        const dict: Record<string, unknown> = {};
+        const dict: PlistDict = {};
         cache.set(objRef, dict);
         const valuesOffset = nextOffset + length * objectRefSize;
         for (let i = 0; i < length; i++) {
           const keyRef = readUIntBE(buf, nextOffset + i * objectRefSize, objectRefSize);
           const valRef = readUIntBE(buf, valuesOffset + i * objectRefSize, objectRefSize);
-          const key = String(parseObject(keyRef, depth + 1));
+          const rawKey = parseObject(keyRef, depth + 1);
+          const key =
+            typeof rawKey === "string"
+              ? rawKey
+              : typeof rawKey === "number" || typeof rawKey === "boolean"
+                ? String(rawKey)
+                : rawKey === null
+                  ? "null"
+                  : rawKey instanceof Date
+                    ? rawKey.toISOString()
+                    : Buffer.isBuffer(rawKey)
+                      ? rawKey.toString("utf-8")
+                      : JSON.stringify(rawKey);
           // defineProperty: a "__proto__" key from the device must stay data, not set the prototype.
           Object.defineProperty(dict, key, {
             value: parseObject(valRef, depth + 1),

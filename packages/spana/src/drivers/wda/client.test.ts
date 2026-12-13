@@ -82,7 +82,7 @@ describe("WDA client", () => {
     expect(Array.from(screenshot)).toEqual([1, 2, 3]);
 
     expect(calls[0]?.path).toBe("/session");
-    expect(JSON.parse(calls[0]!.body)).toEqual({
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({
       capabilities: {
         alwaysMatch: {
           shouldWaitForQuiescence: false,
@@ -105,7 +105,7 @@ describe("WDA client", () => {
     await client.createSession("com.example.app");
     await client.sendKeys("Hi👨‍👩‍👧‍👦e\u0301");
 
-    expect(JSON.parse(calls[1]!.body)).toEqual({
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
       value: ["H", "i", "👨‍👩‍👧‍👦", "e\u0301"],
       frequency: 25,
     });
@@ -141,7 +141,7 @@ describe("WDA client", () => {
 
     await client.tap(12.4, 34.6);
     expect(calls[1]?.path).toBe("/session/session-4/actions");
-    expect(JSON.parse(calls[1]!.body)).toEqual({
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
       actions: [
         {
           type: "pointer",
@@ -215,7 +215,7 @@ describe("WDA client", () => {
     expect(Array.from(shot1)).toEqual([0xff, 0xd8]);
     expect(Array.from(shot2)).toEqual([0xff, 0xd8]);
     expect(calls[1]?.path).toBe("/session/session-7/appium/settings");
-    expect(JSON.parse(calls[1]!.body)).toEqual({ settings: { screenshotQuality: 2 } });
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({ settings: { screenshotQuality: 2 } });
     expect(calls.filter((c) => c.path.endsWith("/appium/settings"))).toHaveLength(1);
   });
 
@@ -236,7 +236,7 @@ describe("WDA client", () => {
     // Only ONE /appium/settings call across configure + findElementsByPredicate + getScreenshot
     const settingsCalls = calls.filter((c) => c.path.endsWith("/appium/settings"));
     expect(settingsCalls).toHaveLength(1);
-    expect(JSON.parse(settingsCalls[0]!.body)).toEqual({
+    expect(JSON.parse(settingsCalls[0]?.body ?? "{}")).toEqual({
       settings: {
         shouldWaitForQuiescence: false,
         waitForIdleTimeout: 0,

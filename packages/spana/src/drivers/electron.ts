@@ -140,377 +140,381 @@ async function loadPlaywrightCoreForElectron() {
   }
 }
 
-export function makeElectronDriver(
+export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function* (
   options: ElectronDriverOptions,
-): Effect.Effect<RawDriverService, DriverError> {
-  return Effect.gen(function* () {
-    let electronApp: ElectronAppLike | undefined;
-    let cdpBrowser: ElectronCdpBrowserLike | undefined;
-    let context: ElectronContextLike | undefined;
-    let page!: ElectronPageLike;
+): Effect.fn.Return<RawDriverService, DriverError> {
+  let electronApp: ElectronAppLike | undefined;
+  let cdpBrowser: ElectronCdpBrowserLike | undefined;
+  let context: ElectronContextLike | undefined;
+  let page!: ElectronPageLike;
 
-    const consoleLogs: BrowserConsoleLog[] = [];
-    const jsErrors: BrowserJSError[] = [];
-    const appliedRoutes: Array<{ matcher: BrowserRouteMatcher }> = [];
+  const consoleLogs: BrowserConsoleLog[] = [];
+  const jsErrors: BrowserJSError[] = [];
+  const appliedRoutes: Array<{ matcher: BrowserRouteMatcher }> = [];
 
-    const attachDiagnostics = (targetPage: ElectronPageLike) => {
-      targetPage.on("console", (msg) => {
-        const loc = msg.location();
-        consoleLogs.push({
-          type: msg.type(),
-          text: msg.text(),
-          ...whenObj(loc.url, { location: loc }),
-        });
+  const attachDiagnostics = (targetPage: ElectronPageLike) => {
+    targetPage.on("console", (msg) => {
+      const loc = msg.location();
+      consoleLogs.push({
+        type: msg.type(),
+        text: msg.text(),
+        ...whenObj(loc.url, { location: loc }),
       });
-      targetPage.on("pageerror", (err) => {
-        jsErrors.push({ name: err.name, message: err.message, stack: err.stack });
-      });
-    };
+    });
+    targetPage.on("pageerror", (err) => {
+      jsErrors.push({ name: err.name, message: err.message, stack: err.stack });
+    });
+  };
 
-    const resolvedCdpUrl =
-      options.cdpUrl ??
-      (options.cdpPort && !options.entry && !options.executablePath
-        ? `http://127.0.0.1:${options.cdpPort}`
-        : undefined);
+  const resolvedCdpUrl =
+    options.cdpUrl ??
+    (options.cdpPort && !options.entry && !options.executablePath
+      ? `http://127.0.0.1:${options.cdpPort}`
+      : undefined);
 
-    if (resolvedCdpUrl) {
-      cdpBrowser = yield* Effect.tryPromise({
-        try: async () => {
-          const pw = options.connectOverCDP ? undefined : await loadPlaywrightCoreForElectron();
-          const connect = options.connectOverCDP ?? pw!.chromium.connectOverCDP.bind(pw!.chromium);
-          return connect(resolvedCdpUrl);
-        },
-        catch: (e) =>
-          new DriverError({
-            message: `Failed to connect to Electron over CDP (${resolvedCdpUrl}): ${formatError(e)}`,
-          }),
-      });
+  if (resolvedCdpUrl) {
+    cdpBrowser = yield* Effect.tryPromise({
+      try: async () => {
+        const pw = options.connectOverCDP ? undefined : await loadPlaywrightCoreForElectron();
+        const connect =
+          options.connectOverCDP ?? (pw ? pw.chromium.connectOverCDP.bind(pw.chromium) : undefined);
+        if (!connect) throw new Error("Playwright core unavailable for Electron CDP attach");
+        return connect(resolvedCdpUrl);
+      },
+      catch: (e) =>
+        new DriverError({
+          message: `Failed to connect to Electron over CDP (${resolvedCdpUrl}): ${formatError(e)}`,
+        }),
+    });
 
-      page = yield* Effect.tryPromise({
-        try: async () => {
-          const contexts = cdpBrowser!.contexts();
-          context = contexts[0];
-          const pages = context?.pages?.() ?? [];
-          const existing = pages[0];
-          if (existing) return existing;
-          if (context?.newPage) return await context.newPage();
-          if (!cdpBrowser!.newContext) {
-            throw new Error("Electron CDP browser has no pages and does not support newContext()");
-          }
-          context = await cdpBrowser!.newContext();
-          if (!context.newPage) {
-            throw new Error("Electron CDP context does not support newPage()");
-          }
-          return await context.newPage();
-        },
-        catch: (e) =>
-          new DriverError({
-            message: `Failed to acquire Electron window over CDP: ${formatError(e)}`,
-          }),
-      });
-    } else {
-      const launchArgs = [
-        ...ifTruthyItems(options.entry, (entry) => [entry]),
-        ...whenItems(options.cdpPort, [`--remote-debugging-port=${options.cdpPort}`]),
-        ...optionalItems(options.args),
-      ];
-      if (!options.executablePath && launchArgs.length === 0) {
-        return yield* new DriverError({
-          message:
-            "Electron target requires `apps.electron.entry`, `apps.electron.executablePath`, or `apps.electron.cdpUrl`/`cdpPort`.",
-        });
-      }
-
-      electronApp = yield* Effect.tryPromise({
-        try: async () => {
-          const pw = options.launchElectron ? undefined : await loadPlaywrightCoreForElectron();
-          const launcher = options.launchElectron ?? pw!._electron.launch.bind(pw!._electron);
-          return launcher({
-            ...ifTruthy(options.executablePath, (v) => ({ executablePath: v })),
-            ...whenObj(launchArgs.length > 0, { args: launchArgs }),
-            ...ifTruthy(options.cwd, (v) => ({ cwd: v })),
-            ...ifTruthy(options.env, (v) => ({
-                  env: Object.fromEntries(
-                    Object.entries({ ...process.env, ...v }).filter(
-                      (entry): entry is [string, string] => typeof entry[1] === "string",
-                    ),
-                  ),
-                })),
-          });
-        },
-        catch: (e) =>
-          new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
-      });
-
-      page = yield* Effect.tryPromise({
-        try: async () => {
-          const win = await electronApp!.firstWindow();
-          context = electronApp!.context();
-          return win;
-        },
-        catch: (e) =>
-          new DriverError({
-            message: `Failed to acquire Electron firstWindow(): ${formatError(e)}`,
-          }),
+    page = yield* Effect.tryPromise({
+      try: async () => {
+        const browser = cdpBrowser;
+        if (!browser) throw new Error("Electron CDP browser was not initialized");
+        const contexts = browser.contexts();
+        context = contexts[0];
+        const pages = context?.pages?.() ?? [];
+        const existing = pages[0];
+        if (existing) return existing;
+        if (context?.newPage) return await context.newPage();
+        if (!browser.newContext) {
+          throw new Error("Electron CDP browser has no pages and does not support newContext()");
+        }
+        context = await browser.newContext();
+        if (!context.newPage) {
+          throw new Error("Electron CDP context does not support newPage()");
+        }
+        return await context.newPage();
+      },
+      catch: (e) =>
+        new DriverError({
+          message: `Failed to acquire Electron window over CDP: ${formatError(e)}`,
+        }),
+    });
+  } else {
+    const launchArgs = [
+      ...ifTruthyItems(options.entry, (entry) => [entry]),
+      ...whenItems(options.cdpPort, [`--remote-debugging-port=${options.cdpPort}`]),
+      ...optionalItems(options.args),
+    ];
+    if (!options.executablePath && launchArgs.length === 0) {
+      return yield* new DriverError({
+        message:
+          "Electron target requires `apps.electron.entry`, `apps.electron.executablePath`, or `apps.electron.cdpUrl`/`cdpPort`.",
       });
     }
 
-    attachDiagnostics(page);
-
-    const domChannel = options.domChannel;
-
-    const clearStorageAndCookies = async () => {
-      if (domChannel?.isConnected() && domChannel.clearStorage) {
-        await domChannel.clearStorage({
-          localStorage: true,
-          sessionStorage: true,
-          cookies: true,
-          indexedDB: true,
+    electronApp = yield* Effect.tryPromise({
+      try: async () => {
+        const pw = options.launchElectron ? undefined : await loadPlaywrightCoreForElectron();
+        const launcher =
+          options.launchElectron ?? (pw ? pw._electron.launch.bind(pw._electron) : undefined);
+        if (!launcher) throw new Error("Playwright core unavailable for Electron launch");
+        return launcher({
+          ...ifTruthy(options.executablePath, (v) => ({ executablePath: v })),
+          ...whenObj(launchArgs.length > 0, { args: launchArgs }),
+          ...ifTruthy(options.cwd, (v) => ({ cwd: v })),
+          ...ifTruthy(options.env, (v) => ({
+            env: Object.fromEntries(
+              Object.entries({ ...process.env, ...v }).filter(
+                (entry): entry is [string, string] => typeof entry[1] === "string",
+              ),
+            ),
+          })),
         });
-        return;
-      }
-      if (context) {
-        await context.clearCookies().catch(() => {});
-      }
-      await page.evaluate(CLEAR_STORAGE_SCRIPT).catch(() => {});
-    };
+      },
+      catch: (e) =>
+        new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
+    });
 
-    const service: RawDriverService = {
-      domChannel,
-
-      beginFlow: () =>
-        Effect.sync(() => {
-          consoleLogs.length = 0;
-          jsErrors.length = 0;
+    page = yield* Effect.tryPromise({
+      try: async () => {
+        const app = electronApp;
+        if (!app) throw new Error("Electron app was not launched");
+        const win = await app.firstWindow();
+        context = app.context();
+        return win;
+      },
+      catch: (e) =>
+        new DriverError({
+          message: `Failed to acquire Electron firstWindow(): ${formatError(e)}`,
         }),
+    });
+  }
 
-      dumpHierarchy: Effect.tryPromise({
-        try: async (): Promise<RawHierarchy> => {
-          const tree = await page.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
-          return JSON.stringify(tree);
+  attachDiagnostics(page);
+
+  const domChannel = options.domChannel;
+
+  const clearStorageAndCookies = async () => {
+    if (domChannel?.isConnected() && domChannel.clearStorage) {
+      await domChannel.clearStorage({
+        localStorage: true,
+        sessionStorage: true,
+        cookies: true,
+        indexedDB: true,
+      });
+      return;
+    }
+    if (context) {
+      await context.clearCookies().catch(() => {});
+    }
+    await page.evaluate(CLEAR_STORAGE_SCRIPT).catch(() => {});
+  };
+
+  const service: RawDriverService = {
+    domChannel,
+
+    beginFlow: () =>
+      Effect.sync(() => {
+        consoleLogs.length = 0;
+        jsErrors.length = 0;
+      }),
+
+    dumpHierarchy: Effect.tryPromise({
+      try: async (): Promise<RawHierarchy> => {
+        const tree = await page.evaluate(DOM_HIERARCHY_WALK_SCRIPT);
+        return JSON.stringify(tree);
+      },
+      catch: (e) =>
+        new DriverError({ message: `Electron dumpHierarchy failed: ${formatError(e)}` }),
+    }),
+
+    tapAtCoordinate: (x, y) =>
+      Effect.tryPromise({
+        try: () => page.mouse.click(x, y),
+        catch: (e) =>
+          new DriverError({ message: `Electron tap failed at (${x}, ${y}): ${formatError(e)}` }),
+      }),
+
+    doubleTapAtCoordinate: (x, y) =>
+      Effect.tryPromise({
+        try: () => page.mouse.dblclick(x, y),
+        catch: (e) =>
+          new DriverError({
+            message: `Electron doubleTap failed at (${x}, ${y}): ${formatError(e)}`,
+          }),
+      }),
+
+    longPressAtCoordinate: (x, y, duration) =>
+      Effect.tryPromise({
+        try: async () => {
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          await new Promise((r) => setTimeout(r, duration));
+          await page.mouse.up();
+        },
+        catch: (e) => new DriverError({ message: `Electron longPress failed: ${formatError(e)}` }),
+      }),
+
+    swipe: (startX, startY, endX, endY, duration) =>
+      Effect.tryPromise({
+        try: async () => {
+          await page.mouse.move(startX, startY);
+          await page.mouse.wheel(startX - endX, startY - endY);
+          await new Promise((r) => setTimeout(r, duration));
+        },
+        catch: (e) => new DriverError({ message: `Electron swipe failed: ${formatError(e)}` }),
+      }),
+
+    inputText: (text) =>
+      Effect.tryPromise({
+        try: () => page.keyboard.insertText(text),
+        catch: (e) => new DriverError({ message: `Electron inputText failed: ${formatError(e)}` }),
+      }),
+
+    pressKey: (key) =>
+      Effect.tryPromise({
+        try: () => page.keyboard.press(key),
+        catch: (e) => new DriverError({ message: `Electron pressKey failed: ${formatError(e)}` }),
+      }),
+
+    hideKeyboard: Effect.void,
+
+    takeScreenshot: Effect.tryPromise({
+      try: async () => new Uint8Array(await page.screenshot()),
+      catch: (e) => new DriverError({ message: `Electron screenshot failed: ${formatError(e)}` }),
+    }),
+
+    getDeviceInfo: Effect.tryPromise({
+      try: async () => {
+        const viewport = page.viewportSize() ?? { width: 1280, height: 800 };
+        return {
+          platform: "electron" as const,
+          deviceId: resolvedCdpUrl ?? options.entry ?? options.executablePath ?? "electron",
+          name: "Electron",
+          isEmulator: false,
+          screenWidth: viewport.width,
+          screenHeight: viewport.height,
+          driverType: "electron" as const,
+        };
+      },
+      catch: (e) =>
+        new DriverError({ message: `Electron getDeviceInfo failed: ${formatError(e)}` }),
+    }),
+
+    launchApp: (appRef, opts?: LaunchOptions) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (opts?.clearState) {
+            await clearStorageAndCookies();
+          }
+          const targetUrl =
+            opts?.deepLink ??
+            options.url ??
+            (appRef && (appRef.startsWith("http://") || appRef.startsWith("https://"))
+              ? appRef
+              : undefined);
+          if (targetUrl) {
+            await page.goto(targetUrl);
+          }
+        },
+        catch: (e) => new DriverError({ message: `Electron launchApp failed: ${formatError(e)}` }),
+      }),
+
+    stopApp: () => Effect.void,
+
+    killApp: () =>
+      Effect.tryPromise({
+        try: async () => {
+          await domChannel?.disconnect().catch(() => {});
+          if (electronApp) {
+            await electronApp.close();
+          } else if (cdpBrowser) {
+            await cdpBrowser.close();
+          }
+        },
+        catch: (e) => new DriverError({ message: `Electron killApp failed: ${formatError(e)}` }),
+      }),
+
+    clearAppState: () =>
+      Effect.tryPromise({
+        try: async () => {
+          await clearStorageAndCookies();
         },
         catch: (e) =>
-          new DriverError({ message: `Electron dumpHierarchy failed: ${formatError(e)}` }),
+          new DriverError({ message: `Electron clearAppState failed: ${formatError(e)}` }),
       }),
 
-      tapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: () => page.mouse.click(x, y),
-          catch: (e) =>
-            new DriverError({ message: `Electron tap failed at (${x}, ${y}): ${formatError(e)}` }),
-        }),
-
-      doubleTapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: () => page.mouse.dblclick(x, y),
-          catch: (e) =>
-            new DriverError({
-              message: `Electron doubleTap failed at (${x}, ${y}): ${formatError(e)}`,
-            }),
-        }),
-
-      longPressAtCoordinate: (x, y, duration) =>
-        Effect.tryPromise({
-          try: async () => {
-            await page.mouse.move(x, y);
-            await page.mouse.down();
-            await new Promise((r) => setTimeout(r, duration));
-            await page.mouse.up();
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron longPress failed: ${formatError(e)}` }),
-        }),
-
-      swipe: (startX, startY, endX, endY, duration) =>
-        Effect.tryPromise({
-          try: async () => {
-            await page.mouse.move(startX, startY);
-            await page.mouse.wheel(startX - endX, startY - endY);
-            await new Promise((r) => setTimeout(r, duration));
-          },
-          catch: (e) => new DriverError({ message: `Electron swipe failed: ${formatError(e)}` }),
-        }),
-
-      inputText: (text) =>
-        Effect.tryPromise({
-          try: () => page.keyboard.insertText(text),
-          catch: (e) =>
-            new DriverError({ message: `Electron inputText failed: ${formatError(e)}` }),
-        }),
-
-      pressKey: (key) =>
-        Effect.tryPromise({
-          try: () => page.keyboard.press(key),
-          catch: (e) => new DriverError({ message: `Electron pressKey failed: ${formatError(e)}` }),
-        }),
-
-      hideKeyboard: Effect.void,
-
-      takeScreenshot: Effect.tryPromise({
-        try: async () => new Uint8Array(await page.screenshot()),
-        catch: (e) => new DriverError({ message: `Electron screenshot failed: ${formatError(e)}` }),
-      }),
-
-      getDeviceInfo: Effect.tryPromise({
+    resetFast: () =>
+      Effect.tryPromise({
         try: async () => {
-          const viewport = page.viewportSize() ?? { width: 1280, height: 800 };
-          return {
-            platform: "electron" as const,
-            deviceId: resolvedCdpUrl ?? options.entry ?? options.executablePath ?? "electron",
-            name: "Electron",
-            isEmulator: false,
-            screenWidth: viewport.width,
-            screenHeight: viewport.height,
-            driverType: "electron" as const,
-          };
+          await clearStorageAndCookies();
+          await page.reload();
+        },
+        catch: (e) => new DriverError({ message: `Electron resetFast failed: ${formatError(e)}` }),
+      }),
+
+    openLink: (url) =>
+      Effect.tryPromise({
+        try: async () => {
+          await page.goto(url);
+        },
+        catch: (e) => new DriverError({ message: `Electron openLink failed: ${formatError(e)}` }),
+      }),
+
+    back: Effect.tryPromise({
+      try: async () => {
+        await page.goBack();
+      },
+      catch: (e) => new DriverError({ message: `Electron back failed: ${formatError(e)}` }),
+    }),
+
+    evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (domChannel?.isConnected()) {
+            return await domChannel.evaluate<T>(script, ...args);
+          }
+          if (typeof script === "function") {
+            if (args.length === 0) {
+              const zeroArgFn: () => T = script;
+              return await page.evaluate<T>(zeroArgFn);
+            }
+            if (args.length === 1) {
+              const oneArgFn: (arg: unknown) => T = script;
+              return await page.evaluate<T, unknown>(oneArgFn, args[0]);
+            }
+            const serializedArgs = args.map((arg) => serializeEvaluateArg(arg)).join(", ");
+            return await page.evaluate<T>(`(${script.toString()})(${serializedArgs})`);
+          }
+          return await page.evaluate<T>(script);
+        },
+        catch: (e) => new DriverError({ message: `Electron evaluate failed: ${formatError(e)}` }),
+      }),
+
+    mockNetwork: (matcher, response: BrowserMockResponse) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!context?.route) throw new Error("No Electron BrowserContext available");
+          await context.route(matcher, async (route) => {
+            await route.fulfill({
+              status: response.status ?? 200,
+              headers: response.headers,
+              contentType: response.contentType,
+              ...(response.json !== undefined
+                ? { json: response.json }
+                : { body: response.body ?? "" }),
+            });
+          });
+          appliedRoutes.push({ matcher });
         },
         catch: (e) =>
-          new DriverError({ message: `Electron getDeviceInfo failed: ${formatError(e)}` }),
+          new DriverError({ message: `Electron mockNetwork failed: ${formatError(e)}` }),
       }),
 
-      launchApp: (appRef, opts?: LaunchOptions) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (opts?.clearState) {
-              await clearStorageAndCookies();
-            }
-            const targetUrl =
-              opts?.deepLink ??
-              options.url ??
-              (appRef && (appRef.startsWith("http://") || appRef.startsWith("https://"))
-                ? appRef
-                : undefined);
-            if (targetUrl) {
-              await page.goto(targetUrl);
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron launchApp failed: ${formatError(e)}` }),
-        }),
-
-      stopApp: () => Effect.void,
-
-      killApp: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await domChannel?.disconnect().catch(() => {});
-            if (electronApp) {
-              await electronApp.close();
-            } else if (cdpBrowser) {
-              await cdpBrowser.close();
-            }
-          },
-          catch: (e) => new DriverError({ message: `Electron killApp failed: ${formatError(e)}` }),
-        }),
-
-      clearAppState: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await clearStorageAndCookies();
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron clearAppState failed: ${formatError(e)}` }),
-        }),
-
-      resetFast: () =>
-        Effect.tryPromise({
-          try: async () => {
-            await clearStorageAndCookies();
-            await page.reload();
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron resetFast failed: ${formatError(e)}` }),
-        }),
-
-      openLink: (url) =>
-        Effect.tryPromise({
-          try: async () => {
-            await page.goto(url);
-          },
-          catch: (e) => new DriverError({ message: `Electron openLink failed: ${formatError(e)}` }),
-        }),
-
-      back: Effect.tryPromise({
+    blockNetwork: (matcher) =>
+      Effect.tryPromise({
         try: async () => {
-          await page.goBack();
+          if (!context?.route) throw new Error("No Electron BrowserContext available");
+          await context.route(matcher, async (route) => {
+            await route.abort();
+          });
+          appliedRoutes.push({ matcher });
         },
-        catch: (e) => new DriverError({ message: `Electron back failed: ${formatError(e)}` }),
+        catch: (e) =>
+          new DriverError({ message: `Electron blockNetwork failed: ${formatError(e)}` }),
       }),
 
-      evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (domChannel?.isConnected()) {
-              return await domChannel.evaluate<T>(script, ...args);
-            }
-            if (typeof script === "function") {
-              if (args.length === 0) {
-                const zeroArgFn: () => T = script;
-                return await page.evaluate<T>(zeroArgFn);
-              }
-              if (args.length === 1) {
-                const oneArgFn: (arg: unknown) => T = script;
-                return await page.evaluate<T, unknown>(oneArgFn, args[0]);
-              }
-              const serializedArgs = args.map((arg) => serializeEvaluateArg(arg)).join(", ");
-              return await page.evaluate<T>(`(${script.toString()})(${serializedArgs})`);
-            }
-            return await page.evaluate<T>(script);
-          },
-          catch: (e) => new DriverError({ message: `Electron evaluate failed: ${formatError(e)}` }),
-        }),
+    clearNetworkMocks: () =>
+      Effect.tryPromise({
+        try: async () => {
+          const ctx = context;
+          if (!ctx?.unroute) return;
+          await Promise.all(
+            appliedRoutes.map((entry) =>
+              ctx.unroute ? ctx.unroute(entry.matcher).catch(() => {}) : Promise.resolve(),
+            ),
+          );
+          appliedRoutes.length = 0;
+        },
+        catch: (e) =>
+          new DriverError({ message: `Electron clearNetworkMocks failed: ${formatError(e)}` }),
+      }),
 
-      mockNetwork: (matcher, response: BrowserMockResponse) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!context?.route) throw new Error("No Electron BrowserContext available");
-            await context.route(matcher, async (route) => {
-              await route.fulfill({
-                status: response.status ?? 200,
-                headers: response.headers,
-                contentType: response.contentType,
-                ...(response.json !== undefined
-                  ? { json: response.json }
-                  : { body: response.body ?? "" }),
-              });
-            });
-            appliedRoutes.push({ matcher });
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron mockNetwork failed: ${formatError(e)}` }),
-        }),
+    getConsoleLogs: () => Effect.succeed([...consoleLogs]),
+    getJSErrors: () => Effect.succeed([...jsErrors]),
+  };
 
-      blockNetwork: (matcher) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!context?.route) throw new Error("No Electron BrowserContext available");
-            await context.route(matcher, async (route) => {
-              await route.abort();
-            });
-            appliedRoutes.push({ matcher });
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron blockNetwork failed: ${formatError(e)}` }),
-        }),
-
-      clearNetworkMocks: () =>
-        Effect.tryPromise({
-          try: async () => {
-            const ctx = context;
-            if (!ctx?.unroute) return;
-            await Promise.all(
-              appliedRoutes.map((entry) => ctx.unroute!(entry.matcher).catch(() => {})),
-            );
-            appliedRoutes.length = 0;
-          },
-          catch: (e) =>
-            new DriverError({ message: `Electron clearNetworkMocks failed: ${formatError(e)}` }),
-        }),
-
-      getConsoleLogs: () => Effect.succeed([...consoleLogs]),
-      getJSErrors: () => Effect.succeed([...jsErrors]),
-    };
-
-    return service;
-  }).pipe(Effect.withSpan("Spana.makeElectronDriver"));
-}
+  return service;
+});

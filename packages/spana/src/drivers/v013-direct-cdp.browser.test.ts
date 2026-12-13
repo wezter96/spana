@@ -141,8 +141,9 @@ describe("Spana v0.13.0 Direct CDP parity & isolation regressions", () => {
       };
       const app = createPromiseApp(driver, baseUrl, coordConfig, undefined, { platform: "web" });
 
+      if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
       // Flow 1: mutate locale, viewport, route, extra tab, and localStorage
-      await runEffectPromise(driver.beginFlow!("flow-1"));
+      await runEffectPromise(driver.beginFlow("flow-1"));
       await app.setEmulation({ locale: "sv-SE" });
       await app.setViewport({ width: 390, height: 844 });
       await app.route("**/blocked-path", (r) => r.fulfill({ status: 200, body: "mocked" }));
@@ -159,7 +160,7 @@ describe("Spana v0.13.0 Direct CDP parity & isolation regressions", () => {
       expect(tab2).toBeTruthy();
 
       // Flow 2: beginFlow() in hot-cache must reset EVERYTHING
-      await runEffectPromise(driver.beginFlow!("flow-2"));
+      await runEffectPromise(driver.beginFlow("flow-2"));
       await app.openLink(`http://127.0.0.1:${port}/echo-lang`);
       const al2 = await app.evaluate<string>(`document.getElementById("al")?.textContent ?? ""`);
       expect(al2).not.toContain("sv-SE");

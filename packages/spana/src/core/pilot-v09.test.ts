@@ -25,8 +25,8 @@ function makeTmpDir(prefix: string): string {
 
 afterEach(() => {
   while (dirs.length > 0) {
-    const d = dirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
+    const d = dirs.pop();
+    if (d) rmSync(d, { recursive: true, force: true });
   }
 });
 
@@ -45,7 +45,7 @@ describe("0.9.0 pilot fixes unit coverage", () => {
 
   afterAll(() => {
     try {
-      process.kill(-oldChild.pid!, "SIGKILL");
+      if (oldChild.pid !== undefined) process.kill(-oldChild.pid, "SIGKILL");
     } catch {
       // already dead
     }
@@ -89,7 +89,8 @@ describe("0.9.0 pilot fixes unit coverage", () => {
     const dir = makeTmpDir("spana-daemon-v09-");
     const stateFile = join(dir, "daemons.json");
 
-    const oldPid = oldChild.pid!;
+    if (oldChild.pid === undefined) throw new Error("expected oldChild.pid");
+    const oldPid = oldChild.pid;
     expect(isPidAlive(oldPid)).toBe(true);
 
     registerWarmDaemon(

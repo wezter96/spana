@@ -54,7 +54,7 @@ function createDriver(hierarchies: Element[], screenshots?: Uint8Array[]) {
       }
       const index = Math.min(screenshotCount, screenshots.length - 1);
       screenshotCount += 1;
-      return Effect.succeed(screenshots[index]!);
+      return Effect.succeed(screenshots[index] ?? new Uint8Array([1, 2, 3]));
     }),
     getDeviceInfo: Effect.succeed(deviceInfo),
     launchApp: () => Effect.void,

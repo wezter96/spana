@@ -46,7 +46,8 @@ describe("compareScreenshots", () => {
     expect(result.diffPixelCount).toBeGreaterThan(0);
     expect(result.diffPixelRatio).toBeGreaterThan(0);
     expect(result.diffImage).toBeDefined();
-    expect(isValidPng(result.diffImage!)).toBe(true);
+    if (!result.diffImage) throw new Error("expected diffImage");
+    expect(isValidPng(result.diffImage)).toBe(true);
   });
 
   it("size mismatch → sizeMismatch flag, no diff image", () => {
@@ -115,9 +116,10 @@ describe("compareScreenshots", () => {
     const b = makePng(8, 8, { r: 0, g: 255, b: 0 });
     const result = compareScreenshots(a, b);
     expect(result.diffImage).toBeDefined();
-    expect(isValidPng(result.diffImage!)).toBe(true);
+    if (!result.diffImage) throw new Error("expected diffImage");
+    expect(isValidPng(result.diffImage)).toBe(true);
     // Decode to confirm it has the right dimensions
-    const diffPng = PNG.sync.read(result.diffImage!);
+    const diffPng = PNG.sync.read(result.diffImage);
     expect(diffPng.width).toBe(8);
     expect(diffPng.height).toBe(8);
   });

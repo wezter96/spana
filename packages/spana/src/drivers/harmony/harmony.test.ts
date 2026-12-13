@@ -124,7 +124,8 @@ describe("HarmonyOS hdc & uitest layout", () => {
         deepLink: "myapp://callback?code=123",
       }),
     );
-    const accepted = await runEffectPromise(driver.acceptSystemAlert!());
+    if (!driver.acceptSystemAlert) throw new Error("expected driver.acceptSystemAlert");
+    const accepted = await runEffectPromise(driver.acceptSystemAlert());
     expect(accepted).toBe(true);
 
     const shot = await runEffectPromise(driver.takeScreenshot);
@@ -181,18 +182,21 @@ describe("HarmonyOS hdc & uitest layout", () => {
       }),
     );
 
-    expect(await runEffectPromise(driver.getAppState!())).toBe("foreground");
+    if (!driver.getAppState || !driver.backgroundApp || !driver.activateApp) {
+      throw new Error("expected harmony app lifecycle methods");
+    }
+    expect(await runEffectPromise(driver.getAppState())).toBe("foreground");
 
-    await runEffectPromise(driver.backgroundApp!());
+    await runEffectPromise(driver.backgroundApp());
     expect(recorded).toContainEqual(["shell", "uitest uiInput keyEvent Home"]);
 
     currentDump = bgDump;
-    expect(await runEffectPromise(driver.getAppState!())).toBe("background");
+    expect(await runEffectPromise(driver.getAppState())).toBe("background");
 
-    await runEffectPromise(driver.activateApp!());
+    await runEffectPromise(driver.activateApp());
     expect(recorded).toContainEqual(["shell", "aa start -a EntryAbility -b com.example.harmony"]);
 
     currentDump = "";
-    expect(await runEffectPromise(driver.getAppState!())).toBe("not_running");
+    expect(await runEffectPromise(driver.getAppState())).toBe("not_running");
   });
 });

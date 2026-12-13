@@ -26,14 +26,18 @@ function parseNavigateResult(value: unknown): NavigateResult | null {
   };
 }
 
+interface NavigateCommandParams {
+  readonly url?: string;
+}
+
 export interface NavigateChannel {
   sendCommand(
     method: string,
-    params?: Record<string, unknown>,
+    params?: NavigateCommandParams,
     sessionId?: string | null,
     timeoutMs?: number,
   ): Promise<unknown>;
-  onEvent(method: string, listener: (params: any, sessionId?: string) => void): () => void;
+  onEvent(method: string, listener: (params: unknown, sessionId?: string) => void): () => void;
 }
 
 export interface NavigateResult {
@@ -98,11 +102,13 @@ export async function navigateWithStallRecovery(
   const offs = PROGRESS_EVENTS.map((method) =>
     channel.onEvent(method, (params, fromSid) => {
       if (eventSid && fromSid && fromSid !== eventSid) return;
+      if (!isRecord(params)) return;
       if (method === "Page.frameNavigated") {
-        if (isMainFrame(params?.frame?.id, params?.frame?.parentId)) progressed = true;
+        const frame = isRecord(params["frame"]) ? params["frame"] : undefined;
+        if (isMainFrame(frame?.["id"], frame?.["parentId"])) progressed = true;
       } else if (method === "Network.requestWillBeSent") {
-        if (params?.type === "Document" && isMainFrame(params?.frameId)) progressed = true;
-      } else if (isMainFrame(params?.frameId)) {
+        if (params["type"] === "Document" && isMainFrame(params["frameId"])) progressed = true;
+      } else if (isMainFrame(params["frameId"])) {
         progressed = true;
       }
     }),
@@ -124,15 +130,18 @@ export async function navigateWithStallRecovery(
   offs.push(
     channel.onEvent("Page.frameStartedNavigating", (params, fromSid) => {
       if (eventSid && fromSid && fromSid !== eventSid) return;
-      if (!ourLoaderId && typeof params?.loaderId === "string" && sameUrl(params?.url, url)) {
-        ourLoaderId = params.loaderId;
+      if (!isRecord(params)) return;
+      const loaderId = asOptString(params["loaderId"]);
+      if (!ourLoaderId && loaderId !== undefined && sameUrl(params["url"], url)) {
+        ourLoaderId = loaderId;
       }
     }),
     channel.onEvent("Page.frameNavigated", (params, fromSid) => {
       if (eventSid && fromSid && fromSid !== eventSid) return;
-      const frame = params?.frame;
-      if (!frame || frame.parentId || !ourLoaderId || committed) return;
-      if (frame.loaderId === ourLoaderId) committed = true;
+      if (!isRecord(params)) return;
+      const frame = isRecord(params["frame"]) ? params["frame"] : undefined;
+      if (!frame || frame["parentId"] || !ourLoaderId || committed) return;
+      if (frame["loaderId"] === ourLoaderId) committed = true;
       else onSuperseded?.();
     }),
   );

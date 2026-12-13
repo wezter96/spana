@@ -75,7 +75,7 @@ let warmUpRequests = 0;
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
-    const path = (req.url ?? "/").split("?")[0]!;
+    const path = (req.url ?? "/").split("?")[0] ?? "/";
     hits.set(path, (hits.get(path) ?? 0) + 1);
     if (path in ASSETS) {
       const name = path.replaceAll(/\W/g, "_");
@@ -148,11 +148,12 @@ describe("0.27.1 fresh contexts start with a warm HTTP cache, and nothing else",
   test("the second fresh flow gets cacheable assets from cache, never the uncacheable ones", async () => {
     const d = await makeFresh();
     try {
+      if (!d.beginFlow) throw new Error("expected d.beginFlow");
       hits.clear();
-      await run(d.beginFlow!("f1"));
+      await run(d.beginFlow("f1"));
       await run(d.launchApp(`${baseUrl}/page`));
       await warmed(d, 1);
-      await run(d.beginFlow!("f2"));
+      await run(d.beginFlow("f2"));
       await run(d.launchApp(`${baseUrl}/page`));
       expect(await run(d.evaluate<boolean>(`__fromCache("/assets/app-3f9a1c2e.js")`))).toBe(true);
       expect(await run(d.evaluate<boolean>(`__fromCache("/assets/style-3f9a1c2e.css")`))).toBe(
@@ -174,15 +175,16 @@ describe("0.27.1 fresh contexts start with a warm HTTP cache, and nothing else",
   test("isolation is unchanged: no cookies, storage, IndexedDB, SW or CacheStorage cross flows", async () => {
     const d = await makeFresh();
     try {
+      if (!d.beginFlow) throw new Error("expected d.beginFlow");
       warmUpRequests = 0;
-      await run(d.beginFlow!("writer"));
+      await run(d.beginFlow("writer"));
       await run(d.launchApp(`${baseUrl}/page`));
       expect(await run(d.evaluate<boolean>(`__store()`))).toBe(true);
       const own = await run(d.evaluate<Record<string, unknown>>(`__seen()`));
       expect(own.ls).toBe("1");
       expect(own.sw).toBe(1);
       await warmed(d, 1);
-      await run(d.beginFlow!("reader"));
+      await run(d.beginFlow("reader"));
       await run(d.launchApp(`${baseUrl}/page`));
       const seen = await run(d.evaluate<Record<string, unknown>>(`__seen()`));
       // asset_cookie comes from this flow's own load of /assets/cookie.js, which is never warmed.
@@ -199,14 +201,15 @@ describe("0.27.1 fresh contexts start with a warm HTTP cache, and nothing else",
   test("route() still sees and answers a request for a warmed asset", async () => {
     const d = await makeFresh();
     try {
-      await run(d.beginFlow!("f1"));
+      if (!d.beginFlow || !d.route) throw new Error("expected d.beginFlow and d.route");
+      await run(d.beginFlow("f1"));
       await run(d.launchApp(`${baseUrl}/page`));
       await warmed(d, 1);
-      await run(d.beginFlow!("f2"));
+      await run(d.beginFlow("f2"));
       const routedBody = "window.__routed = true;";
       let sawRequest = false;
       await run(
-        d.route!("**/assets/app-3f9a1c2e.js", async (route) => {
+        d.route("**/assets/app-3f9a1c2e.js", async (route) => {
           sawRequest = true;
           await route.fulfill({ body: routedBody, contentType: "text/javascript" });
         }),
@@ -223,9 +226,10 @@ describe("0.27.1 fresh contexts start with a warm HTTP cache, and nothing else",
   test("off by default: without freshCacheWarm fresh keeps the old cold-cache behaviour", async () => {
     const d = await makeFresh({ freshCacheWarm: undefined });
     try {
-      await run(d.beginFlow!("f1"));
+      if (!d.beginFlow) throw new Error("expected d.beginFlow");
+      await run(d.beginFlow("f1"));
       await run(d.launchApp(`${baseUrl}/page`));
-      await run(d.beginFlow!("f2"));
+      await run(d.beginFlow("f2"));
       await run(d.launchApp(`${baseUrl}/page`));
       expect(stats(d)).toBe(null);
       expect(await run(d.evaluate<boolean>(`__fromCache("/assets/app-3f9a1c2e.js")`))).toBe(false);

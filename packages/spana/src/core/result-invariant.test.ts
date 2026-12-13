@@ -93,7 +93,8 @@ describe("a run never reports fewer flows than it ran", () => {
     const flows = makeFlows(8, new Set(["f1"]));
     const res = await runParallel({ workers: workers(2), flows });
     expect(res.results.map((r) => r.name).toSorted()).toEqual(flows.map((f) => f.name).toSorted());
-    const f1 = res.results.find((r) => r.name === "f1")!;
+    const f1 = res.results.find((r) => r.name === "f1");
+    if (!f1) throw new Error("expected f1 result");
     expect(f1.status).toBe("failed");
     expect(f1.error?.message).toContain("browser connection lost");
     expect(res.failed).toBe(1);
@@ -146,7 +147,10 @@ describe("a run never reports fewer flows than it ran", () => {
       flows,
       [{ platform: "web", driver: makeDriver(), engineConfig: engineConfig() }],
       {
-        claimNextWorkUnit: async () => (queue.length ? [queue.shift()!] : null),
+        claimNextWorkUnit: async () => {
+          const next = queue.shift();
+          return next ? [next] : null;
+        },
       },
     );
     expect(res.results.map((r) => r.name).toSorted()).toEqual(["f0", "f1", "f2", "f3"]);

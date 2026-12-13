@@ -78,7 +78,7 @@ test("iOS device controls send simulator-scoped permissions, biometrics, locatio
     ],
     ["xcrun", "simctl", "push", "device-id", "com.example.app", "-"],
   ]);
-  expect(JSON.parse(calls.at(-1)!.input!)).toEqual({ aps: { alert: "Test" } });
+  expect(JSON.parse(calls.at(-1)?.input ?? "{}")).toEqual({ aps: { alert: "Test" } });
   expect(
     await rejectionOf(
       runEffectPromise(iosSimulatorControls().setGeolocation({ latitude: 0, longitude: 0 })),

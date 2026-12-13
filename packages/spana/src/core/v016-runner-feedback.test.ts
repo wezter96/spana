@@ -175,7 +175,9 @@ describe("v0.16.0 runner, scheduling, reporting & packaging regressions", () => 
         durationMs: 0,
       });
       expect(events.length).toBe(1);
-      const rawParsed: unknown = JSON.parse(events[0]!);
+      const firstEvent = events[0];
+      if (!firstEvent) throw new Error("expected event");
+      const rawParsed: unknown = JSON.parse(firstEvent);
       const parsed = isRecord(rawParsed) ? rawParsed : {};
       expect(parsed["event"]).toBe("flowSkip");
       expect(parsed["name"]).toBe("skipped-flow");

@@ -43,10 +43,12 @@ describe("withDriverSpan", () => {
       ),
     );
     expect(spans).toHaveLength(1);
-    expect(spans[0]!.name).toBe("Spana.tap");
-    expect(spans[0]!.kind).toBe("client");
-    expect(spans[0]!.attributes.get("spana.method")).toBe("tap");
-    expect(spans[0]!.attributes.get("spana.service")).toBe("App");
+    const firstSpan = spans[0];
+    if (!firstSpan) throw new Error("expected span");
+    expect(firstSpan.name).toBe("Spana.tap");
+    expect(firstSpan.kind).toBe("client");
+    expect(firstSpan.attributes.get("spana.method")).toBe("tap");
+    expect(firstSpan.attributes.get("spana.service")).toBe("App");
   });
 
   test("records the error tag, not the error message", async () => {
@@ -57,8 +59,10 @@ describe("withDriverSpan", () => {
         method: "inputText",
       }).pipe(Effect.flip, Effect.provideService(Tracer.Tracer, tracer)),
     );
-    expect(spans[0]!.attributes.get("spana.error.tag")).toBe("DriverError");
-    expect([...spans[0]!.attributes.values()]).not.toContain("secret text");
+    const firstSpan = spans[0];
+    if (!firstSpan) throw new Error("expected span");
+    expect(firstSpan.attributes.get("spana.error.tag")).toBe("DriverError");
+    expect([...firstSpan.attributes.values()]).not.toContain("secret text");
   });
 
   test("TracerDisabledWhen suppresses spans", async () => {
@@ -80,7 +84,9 @@ describe("withDriverSpan", () => {
         Effect.provideService(TracerAttributeFilter, (name) => name !== "spana.method"),
       ),
     );
-    expect(spans[0]!.attributes.has("spana.method")).toBe(false);
+    const firstSpan = spans[0];
+    if (!firstSpan) throw new Error("expected span");
+    expect(firstSpan.attributes.has("spana.method")).toBe(false);
   });
 
   test("SpanNameGenerator renames spans", async () => {
@@ -91,6 +97,6 @@ describe("withDriverSpan", () => {
         Effect.provideService(SpanNameGenerator, () => "custom.span"),
       ),
     );
-    expect(spans[0]!.name).toBe("custom.span");
+    expect(spans[0]?.name).toBe("custom.span");
   });
 });

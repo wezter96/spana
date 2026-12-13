@@ -94,7 +94,7 @@ describe("Appium client", () => {
     });
 
     expect(calls[0]?.path).toBe("/wd/hub/session");
-    expect(JSON.parse(calls[0]!.body)).toEqual({
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({
       capabilities: {
         alwaysMatch: {
           platformName: "Android",
@@ -149,7 +149,7 @@ describe("Appium client", () => {
       offset: { x: 100, y: 200 },
     });
     expect(calls[2]?.path).toBe("/session/s-2/appium/gestures/click");
-    expect(JSON.parse(calls[2]!.body)).toEqual({
+    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       offset: { x: 100, y: 200 },
     });
   });

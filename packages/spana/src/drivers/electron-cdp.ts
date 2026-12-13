@@ -123,104 +123,100 @@ export async function launchElectronForCdp(
  * wraps the Direct CDP driver so it reports itself as Electron and keeps the app's own page:
  * `launchApp` navigates only when a URL is configured or given, like the Playwright Electron driver.
  */
-export function makeElectronCdpDriver(
+export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(function* (
   options: ElectronDriverOptions,
-): Effect.Effect<RawDriverService, DriverError> {
-  return Effect.gen(function* () {
-    const attachUrl =
-      options.cdpUrl ??
-      (options.cdpPort && !options.entry && !options.executablePath
-        ? `http://127.0.0.1:${options.cdpPort}`
-        : undefined);
-    if (!attachUrl && !options.entry && !options.executablePath) {
-      return yield* new DriverError({
-        message:
-          "Electron target requires `apps.electron.entry`, `apps.electron.executablePath`, or `apps.electron.cdpUrl`/`cdpPort`.",
+): Effect.fn.Return<RawDriverService, DriverError> {
+  const attachUrl =
+    options.cdpUrl ??
+    (options.cdpPort && !options.entry && !options.executablePath
+      ? `http://127.0.0.1:${options.cdpPort}`
+      : undefined);
+  if (!attachUrl && !options.entry && !options.executablePath) {
+    return yield* new DriverError({
+      message:
+        "Electron target requires `apps.electron.entry`, `apps.electron.executablePath`, or `apps.electron.cdpUrl`/`cdpPort`.",
+    });
+  }
+  const proc = attachUrl
+    ? undefined
+    : yield* Effect.tryPromise({
+        try: () => launchElectronForCdp(options),
+        catch: (e) =>
+          new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
       });
-    }
-    const proc = attachUrl
-      ? undefined
-      : yield* Effect.tryPromise({
-          try: () => launchElectronForCdp(options),
-          catch: (e) =>
-            new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
-        });
-    // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
-    // own window is wanted, so use the HTTP endpoint of that host instead.
-    const endpoint =
-      attachUrl && /^wss?:\/\/[^/]+\/devtools\/browser\//.test(attachUrl)
-        ? attachUrl.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
-        : (attachUrl ?? proc!.endpoint);
-    const base = yield* createLightweightCdpDriver({
-      cdpUrl: endpoint,
-      engineLabel: "electron",
-      ...ifTruthy(options.url, (v) => ({ baseUrl: v })),
-    }).pipe(
-      Effect.tapError(() =>
-        Effect.tryPromise({
-          try: () => proc?.close() ?? Promise.resolve(),
+  // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
+  // own window is wanted, so use the HTTP endpoint of that host instead.
+  const endpoint =
+    attachUrl && /^wss?:\/\/[^/]+\/devtools\/browser\//.test(attachUrl)
+      ? attachUrl.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
+      : (attachUrl ?? proc!.endpoint);
+  const base = yield* createLightweightCdpDriver({
+    cdpUrl: endpoint,
+    engineLabel: "electron",
+    ...ifTruthy(options.url, (v) => ({ baseUrl: v })),
+  }).pipe(
+    Effect.tapError(() =>
+      Effect.tryPromise({
+        try: () => proc?.close() ?? Promise.resolve(),
+        catch: (error) =>
+          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+      }).pipe(Effect.orDie),
+    ),
+  );
+  const domChannel = options.domChannel;
+
+  const windowSize = base.evaluate<{ w: number; h: number }>("({ w: innerWidth, h: innerHeight })");
+
+  return {
+    ...base,
+    ...ifTruthy(domChannel, (v) => ({ domChannel: v })),
+    getDeviceInfo: windowSize.pipe(
+      Effect.map(({ w, h }) => ({
+        platform: "electron" as const,
+        deviceId: attachUrl ?? options.entry ?? options.executablePath ?? "electron",
+        name: "Electron",
+        isEmulator: false,
+        screenWidth: w,
+        screenHeight: h,
+        driverType: "electron" as const,
+      })),
+    ),
+    launchApp: (appRef: string, opts?: LaunchOptions) =>
+      Effect.gen(function* () {
+        if (opts?.clearState) yield* base.clearAppState(appRef);
+        const targetUrl =
+          opts?.deepLink ??
+          options.url ??
+          (appRef && /^https?:\/\//.test(appRef) ? appRef : undefined);
+        if (targetUrl) yield* base.openLink(targetUrl);
+      }),
+    // The app's window is its own page: never blank it between flows.
+    stopApp: () => Effect.void,
+    resetFast: () =>
+      Effect.gen(function* () {
+        yield* base.clearAppState("");
+        yield* base.evaluate("location.reload(), 1");
+      }),
+    killApp: (appRef: string) =>
+      Effect.gen(function* () {
+        yield* Effect.tryPromise({
+          try: () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
           catch: (error) =>
             new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
-        }).pipe(Effect.orDie),
-      ),
-    );
-    const domChannel = options.domChannel;
-
-    const windowSize = base.evaluate<{ w: number; h: number }>(
-      "({ w: innerWidth, h: innerHeight })",
-    );
-
-    return {
-      ...base,
-      ...ifTruthy(domChannel, (v) => ({ domChannel: v })),
-      getDeviceInfo: windowSize.pipe(
-        Effect.map(({ w, h }) => ({
-          platform: "electron" as const,
-          deviceId: attachUrl ?? options.entry ?? options.executablePath ?? "electron",
-          name: "Electron",
-          isEmulator: false,
-          screenWidth: w,
-          screenHeight: h,
-          driverType: "electron" as const,
-        })),
-      ),
-      launchApp: (appRef: string, opts?: LaunchOptions) =>
-        Effect.gen(function* () {
-          if (opts?.clearState) yield* base.clearAppState(appRef);
-          const targetUrl =
-            opts?.deepLink ??
-            options.url ??
-            (appRef && /^https?:\/\//.test(appRef) ? appRef : undefined);
-          if (targetUrl) yield* base.openLink(targetUrl);
-        }),
-      // The app's window is its own page: never blank it between flows.
-      stopApp: () => Effect.void,
-      resetFast: () =>
-        Effect.gen(function* () {
-          yield* base.clearAppState("");
-          yield* base.evaluate("location.reload(), 1");
-        }),
-      killApp: (appRef: string) =>
-        Effect.gen(function* () {
+        }).pipe(Effect.orDie);
+        yield* base.killApp(appRef).pipe(Effect.ignore);
+        // Attached apps are not ours to stop.
+        if (proc)
           yield* Effect.tryPromise({
-            try: () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
+            try: () => proc.close(),
             catch: (error) =>
-              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
-          yield* base.killApp(appRef).pipe(Effect.ignore);
-          // Attached apps are not ours to stop.
-          if (proc)
-            yield* Effect.tryPromise({
-              try: () => proc.close(),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-        }),
-    } satisfies RawDriverService;
-  }).pipe(Effect.withSpan("Spana.makeElectronCdpDriver"));
-}
+      }),
+  } satisfies RawDriverService;
+});
 
 export function createElectronCdpDriver(
   options: ElectronDriverOptions,
