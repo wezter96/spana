@@ -1,5 +1,6 @@
 import { Predicate } from "effect";
 import { isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
   BrowserConsoleLog,
@@ -23,8 +24,42 @@ export interface SpanaBridgeServerOptions {
   requestTimeoutMs?: number;
 }
 
+type BridgeJsonPrimitive = string | number | boolean | null | undefined;
+type BridgeJsonValue = BridgeJsonPrimitive | readonly BridgeJsonValue[] | BridgeJsonObject;
+interface BridgeJsonObject {
+  [key: string]: BridgeJsonValue;
+}
+
+function toBridgeJsonValue(value: unknown): BridgeJsonValue {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => toBridgeJsonValue(item));
+  }
+  if (isRecord(value)) {
+    return toBridgeJsonObject(value);
+  }
+  return undefined;
+}
+
+function toBridgeJsonObject(value: unknown): BridgeJsonObject {
+  const out: BridgeJsonObject = {};
+  if (!isRecord(value)) return out;
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = toBridgeJsonValue(v);
+  }
+  return out;
+}
+
 interface PendingBridgeCall {
-  resolve: (value: any) => void;
+  resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -51,7 +86,7 @@ export class SpanaBridgeChannel implements DomChannel {
     reject: (err: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
-  private helloMeta: Record<string, unknown> | null = null;
+  private helloMeta: BridgeJsonObject | null = null;
 
   constructor(options: SpanaBridgeServerOptions = {}) {
     this.host = options.host ?? "127.0.0.1";
@@ -68,7 +103,7 @@ export class SpanaBridgeChannel implements DomChannel {
     return this.server?.port ?? null;
   }
 
-  get clientMetadata(): Record<string, unknown> | null {
+  get clientMetadata(): BridgeJsonObject | null {
     return this.helloMeta;
   }
 
@@ -96,7 +131,8 @@ export class SpanaBridgeChannel implements DomChannel {
       });
 
       while (this.connectionWaiters.length > 0) {
-        const waiter = this.connectionWaiters.shift()!;
+        const waiter = this.connectionWaiters.shift();
+        if (!waiter) break;
         clearTimeout(waiter.timer);
         waiter.resolve(conn);
       }
@@ -147,7 +183,7 @@ export class SpanaBridgeChannel implements DomChannel {
     if (!isRecord(parsedRaw)) return;
 
     if (parsedRaw["type"] === "hello") {
-      this.helloMeta = isRecord(parsedRaw["meta"]) ? parsedRaw["meta"] : {};
+      this.helloMeta = toBridgeJsonObject(parsedRaw["meta"]);
       return;
     }
 
@@ -180,7 +216,7 @@ export class SpanaBridgeChannel implements DomChannel {
     this.pending.clear();
   }
 
-  async call<T = any>(method: string, params?: object): Promise<T> {
+  async call<T = unknown>(method: string, params?: object): Promise<T> {
     const conn =
       this.activeConn && this.activeConn.isOpen
         ? this.activeConn
@@ -193,14 +229,18 @@ export class SpanaBridgeChannel implements DomChannel {
         reject(new Error(`spana-bridge "${method}" timed out after ${this.requestTimeoutMs}ms`));
       }, this.requestTimeoutMs);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, {
+        resolve: (value) => resolve(uncheckedCast<T>(value)),
+        reject,
+        timer,
+      });
       conn.send(JSON.stringify({ id, method, params: params ?? {} }));
     });
   }
 
   async evaluate<T = unknown>(
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
+    script: string | ((...args: never[]) => T),
+    ...args: unknown[]
   ): Promise<T> {
     const serializedScript = typeof script === "function" ? script.toString() : script;
     const isFunction = typeof script === "function";
@@ -222,11 +262,7 @@ export class SpanaBridgeChannel implements DomChannel {
     return res ?? null;
   }
 
-  async dispatch(
-    selector: Selector,
-    eventType: string,
-    eventInit?: Record<string, unknown>,
-  ): Promise<boolean> {
+  async dispatch(selector: Selector, eventType: string, eventInit?: object): Promise<boolean> {
     const res = await this.call<boolean>("dispatch", { selector, eventType, eventInit });
     return res;
   }
@@ -253,18 +289,16 @@ export class SpanaBridgeChannel implements DomChannel {
   }
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {
-    const serializedMatcher =
-      Predicate.isRegExp(matcher)
-        ? { type: "regexp", source: matcher.source, flags: matcher.flags }
-        : { type: "string", pattern: matcher };
+    const serializedMatcher = Predicate.isRegExp(matcher)
+      ? { type: "regexp", source: matcher.source, flags: matcher.flags }
+      : { type: "string", pattern: matcher };
     await this.call("mockNetwork", { matcher: serializedMatcher, response });
   }
 
   async blockNetwork(matcher: BrowserRouteMatcher): Promise<void> {
-    const serializedMatcher =
-      Predicate.isRegExp(matcher)
-        ? { type: "regexp", source: matcher.source, flags: matcher.flags }
-        : { type: "string", pattern: matcher };
+    const serializedMatcher = Predicate.isRegExp(matcher)
+      ? { type: "regexp", source: matcher.source, flags: matcher.flags }
+      : { type: "string", pattern: matcher };
     await this.call("blockNetwork", { matcher: serializedMatcher });
   }
 
@@ -397,14 +431,24 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
         channels.filter((c) => typeof c.mockNetwork === "function"),
         "mockNetwork() requires a WebView with spana-bridge or Android WebView debugging enabled",
       );
-      await ch.mockNetwork!(matcher, response);
+      if (!ch.mockNetwork) {
+        throw new Error(
+          "mockNetwork() requires a WebView with spana-bridge or Android WebView debugging enabled",
+        );
+      }
+      await ch.mockNetwork(matcher, response);
     },
     blockNetwork: async (matcher) => {
       const ch = await ensureOneConnected(
         channels.filter((c) => typeof c.blockNetwork === "function"),
         "blockNetwork() requires a WebView with spana-bridge or Android WebView debugging enabled",
       );
-      await ch.blockNetwork!(matcher);
+      if (!ch.blockNetwork) {
+        throw new Error(
+          "blockNetwork() requires a WebView with spana-bridge or Android WebView debugging enabled",
+        );
+      }
+      await ch.blockNetwork(matcher);
     },
     clearNetworkMocks: async () => {
       const pending: Array<Promise<void>> = [];

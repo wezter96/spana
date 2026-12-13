@@ -85,6 +85,45 @@ export interface ExploreRunResult {
   durationMs: number;
 }
 
+type SelectorActionKind = "tap" | "doubleTap" | "longPress" | "scrollUntilVisible";
+type ScrollDirection = "up" | "down" | "left" | "right";
+
+interface SelectorModifiers {
+  nth?: number;
+  first?: boolean;
+  last?: boolean;
+}
+
+interface ExploreLoopState {
+  started: number;
+  usage: AgentChatUsage;
+  actions: RecordedAction[];
+  findings: ExploreFinding[];
+  history: string[];
+  assessment: string;
+  endReason: ExploreEndReason;
+  error: string | undefined;
+  steps: number;
+}
+
+interface ExploreStepContext {
+  opts: ExploreRunOptions;
+  state: ExploreLoopState;
+  chat: AgentChatFn;
+  describe: () => Promise<string>;
+  system: string;
+  startOrigin: string | undefined;
+  maxSteps: number;
+  deadline: number;
+  now: () => number;
+}
+
+type ExploreChatOutcome =
+  | { kind: "reply"; reply: Record<string, unknown> }
+  | { kind: "retry"; note: string }
+  | { kind: "timeout" }
+  | { kind: "error"; message: string };
+
 const EXPLORE_DEFAULT_MAX_STEPS = 8;
 const EXPLORE_DEFAULT_TIMEOUT_MS = 600_000;
 const MAX_DIFF_CHARS = 20_000;
@@ -98,6 +137,13 @@ const ACTION_KINDS = new Set([
   "scrollUntilVisible",
   "openLink",
 ]);
+const SELECTOR_ACTION_KINDS = new Set<string>([
+  "tap",
+  "doubleTap",
+  "longPress",
+  "scrollUntilVisible",
+]);
+const SCROLL_DIRECTIONS = new Set<string>(["up", "down", "left", "right"]);
 
 /** True when a change touches only docs, tests or flows, so there is no app change to explore. */
 export function isNonAppChange(files: string[]): boolean {
@@ -108,26 +154,40 @@ export function isNonAppChange(files: string[]): boolean {
   );
 }
 
+function appendElementAttributes(
+  parts: string[],
+  el: Record<string, unknown>,
+  id: string | undefined,
+  text: string | undefined,
+  label: string | undefined,
+): void {
+  if (id) parts.push(`id=${JSON.stringify(id)}`);
+  if (text) parts.push(`text=${JSON.stringify(text.slice(0, 60))}`);
+  if (label && label !== text) parts.push(`label=${JSON.stringify(label.slice(0, 60))}`);
+  if (asOptBoolean(el["enabled"]) === false) parts.push("disabled");
+}
+
+function formatElementNodeLine(el: Record<string, unknown>, depth: number): string | undefined {
+  const id = asOptString(el["id"]) ?? asOptString(el["resourceId"]);
+  const text = asOptString(el["text"]) ?? asOptString(el["value"]);
+  const label = asOptString(el["accessibilityLabel"]);
+  if (!id && !text && !label) return undefined;
+  const kind = asOptString(el["elementType"]) ?? asOptString(el["role"]) ?? "node";
+  const parts = [kind];
+  appendElementAttributes(parts, el, id, text, label);
+  return `${"  ".repeat(Math.min(depth, 6))}${parts.join(" ")}`;
+}
+
 /** Compact one-line-per-node summary of a native hierarchy for the model. */
 export function summarizeElementTree(root: Element, max = 120): string {
   const lines: string[] = [];
   const walk = (el: unknown, depth: number) => {
     if (lines.length >= max || !isRecord(el)) return;
-    const id = asOptString(el["id"]) ?? asOptString(el["resourceId"]);
-    const text = asOptString(el["text"]) ?? asOptString(el["value"]);
-    const label = asOptString(el["accessibilityLabel"]);
-    if (id || text || label) {
-      const parts = [asOptString(el["elementType"]) ?? asOptString(el["role"]) ?? "node"];
-      if (id) parts.push(`id=${JSON.stringify(id)}`);
-      if (text) parts.push(`text=${JSON.stringify(text.slice(0, 60))}`);
-      if (label && label !== text) parts.push(`label=${JSON.stringify(label.slice(0, 60))}`);
-      if (asOptBoolean(el["enabled"]) === false) parts.push("disabled");
-      lines.push(`${"  ".repeat(Math.min(depth, 6))}${parts.join(" ")}`);
-    }
+    const line = formatElementNodeLine(el, depth);
+    if (line) lines.push(line);
     const children = el["children"];
-    if (Array.isArray(children)) {
-      for (const child of children) walk(child, depth + 1);
-    }
+    if (!Array.isArray(children)) return;
+    for (const child of children) walk(child, depth + 1);
   };
   walk(root, 0);
   return lines.join("\n");
@@ -148,39 +208,46 @@ export function safeLink(url: unknown, startOrigin: string | undefined): string 
   }
 }
 
-function parseExploreSelector(raw: unknown): ExtendedSelector | undefined {
-  if (!isRecord(raw)) return undefined;
-  const nth = asOptNumber(raw["nth"]);
-  const first = asOptBoolean(raw["first"]);
-  const last = asOptBoolean(raw["last"]);
-  const mods = {
-    ...ifDefined(nth, (v) => ({ nth: v })),
-    ...ifDefined(first, (v) => ({ first: v })),
-    ...ifDefined(last, (v) => ({ last: v })),
+function extractSelectorModifiers(raw: Record<string, unknown>): SelectorModifiers {
+  return {
+    ...ifDefined(asOptNumber(raw["nth"]), (v) => ({ nth: v })),
+    ...ifDefined(asOptBoolean(raw["first"]), (v) => ({ first: v })),
+    ...ifDefined(asOptBoolean(raw["last"]), (v) => ({ last: v })),
   };
-  const testID = asOptString(raw["testID"]);
-  if (testID !== undefined) return { testID, ...mods };
+}
+
+function parseRichExploreSelector(
+  raw: Record<string, unknown>,
+  mods: SelectorModifiers,
+): ExtendedSelector | undefined {
   const text = asOptString(raw["text"]);
   if (text !== undefined) {
-    const exact = asOptBoolean(raw["exact"]);
-    const systemUI = asOptBoolean(raw["systemUI"]);
     return {
       text,
-      ...ifDefined(exact, (v) => ({ exact: v })),
-      ...ifDefined(systemUI, (v) => ({ systemUI: v })),
+      ...ifDefined(asOptBoolean(raw["exact"]), (v) => ({ exact: v })),
+      ...ifDefined(asOptBoolean(raw["systemUI"]), (v) => ({ systemUI: v })),
       ...mods,
     };
   }
   const accessibilityLabel = asOptString(raw["accessibilityLabel"]);
   if (accessibilityLabel !== undefined) {
-    const systemUI = asOptBoolean(raw["systemUI"]);
-    return { accessibilityLabel, ...ifDefined(systemUI, (v) => ({ systemUI: v })), ...mods };
+    return {
+      accessibilityLabel,
+      ...ifDefined(asOptBoolean(raw["systemUI"]), (v) => ({ systemUI: v })),
+      ...mods,
+    };
   }
   const role = asOptString(raw["role"]);
   if (role !== undefined) {
-    const name = asOptString(raw["name"]);
-    return { role, ...ifDefined(name, (v) => ({ name: v })), ...mods };
+    return { role, ...ifDefined(asOptString(raw["name"]), (v) => ({ name: v })), ...mods };
   }
+  return undefined;
+}
+
+function parseSimpleExploreSelector(
+  raw: Record<string, unknown>,
+  mods: SelectorModifiers,
+): ExtendedSelector | undefined {
   const css = asOptString(raw["css"]);
   if (css !== undefined) return { css, ...mods };
   const label = asOptString(raw["label"]);
@@ -194,40 +261,54 @@ function parseExploreSelector(raw: unknown): ExtendedSelector | undefined {
   return undefined;
 }
 
+function parseExploreSelector(raw: unknown): ExtendedSelector | undefined {
+  if (!isRecord(raw)) return undefined;
+  const mods = extractSelectorModifiers(raw);
+  const testID = asOptString(raw["testID"]);
+  if (testID !== undefined) return { testID, ...mods };
+  return parseRichExploreSelector(raw, mods) ?? parseSimpleExploreSelector(raw, mods);
+}
+
+function isSelectorActionKind(kind: string): kind is SelectorActionKind {
+  return SELECTOR_ACTION_KINDS.has(kind);
+}
+
+function isScrollDirection(dir: unknown): dir is ScrollDirection {
+  return typeof dir === "string" && SCROLL_DIRECTIONS.has(dir);
+}
+
+function parseInputOrScrollAction(
+  kind: string,
+  raw: Record<string, unknown>,
+): RecordedAction | undefined {
+  if (kind === "inputText") {
+    const text = asOptString(raw["text"]);
+    return text !== undefined ? { kind: "inputText", text } : undefined;
+  }
+  if (kind === "pressKey") {
+    const key = asOptString(raw["key"]);
+    return key !== undefined ? { kind: "pressKey", key } : undefined;
+  }
+  if (kind === "scroll") {
+    const direction = raw["direction"];
+    return isScrollDirection(direction) ? { kind: "scroll", direction } : undefined;
+  }
+  return undefined;
+}
+
 function validAction(raw: unknown, startOrigin: string | undefined): RecordedAction | undefined {
   if (!isRecord(raw)) return undefined;
   const kind = asOptString(raw["kind"]);
   if (!kind || !ACTION_KINDS.has(kind)) return undefined;
-  switch (kind) {
-    case "openLink": {
-      const url = safeLink(raw["url"], startOrigin);
-      return url ? { kind: "openLink", url } : undefined;
-    }
-    case "tap":
-    case "doubleTap":
-    case "longPress":
-    case "scrollUntilVisible": {
-      const selector = parseExploreSelector(raw["selector"]);
-      return selector ? { kind, selector } : undefined;
-    }
-    case "inputText": {
-      const text = asOptString(raw["text"]);
-      return text !== undefined ? { kind: "inputText", text } : undefined;
-    }
-    case "pressKey": {
-      const key = asOptString(raw["key"]);
-      return key !== undefined ? { kind: "pressKey", key } : undefined;
-    }
-    case "scroll": {
-      const dir = raw["direction"];
-      if (typeof dir === "string" && (dir === "up" || dir === "down" || dir === "left" || dir === "right")) {
-        return { kind: "scroll", direction: dir };
-      }
-      return undefined;
-    }
-    default:
-      return undefined;
+  if (kind === "openLink") {
+    const url = safeLink(raw["url"], startOrigin);
+    return url ? { kind: "openLink", url } : undefined;
   }
+  if (isSelectorActionKind(kind)) {
+    const selector = parseExploreSelector(raw["selector"]);
+    return selector ? { kind, selector } : undefined;
+  }
+  return parseInputOrScrollAction(kind, raw);
 }
 
 function buildSystemPrompt(opts: ExploreRunOptions): string {
@@ -266,6 +347,308 @@ function changesBlock(changes: ExploreChanges): string {
     .join("\n");
 }
 
+function addChatUsage(usage: AgentChatUsage, u?: AgentChatUsage): void {
+  if (!u) return;
+  usage.promptTokens += u.promptTokens;
+  usage.completionTokens += u.completionTokens;
+  usage.totalTokens += u.totalTokens;
+  if (u.cost !== undefined) usage.cost = (usage.cost ?? 0) + u.cost;
+}
+
+function extractErrorUsage(err: unknown): AgentChatUsage | undefined {
+  const errUsage = isRecord(err) ? err["usage"] : undefined;
+  if (!isRecord(errUsage)) return undefined;
+  const cost = asOptNumber(errUsage["cost"]);
+  return {
+    promptTokens: asOptNumber(errUsage["promptTokens"]) ?? 0,
+    completionTokens: asOptNumber(errUsage["completionTokens"]) ?? 0,
+    totalTokens: asOptNumber(errUsage["totalTokens"]) ?? 0,
+    ...ifDefined(cost, (v) => ({ cost: v })),
+  };
+}
+
+function shouldSkipExploreChanges(changes: ExploreChanges | undefined): boolean {
+  return changes !== undefined && (changes.files.length === 0 || isNonAppChange(changes.files));
+}
+
+async function resolveStartOrigin(app: PromiseApp): Promise<string | undefined> {
+  const startUrl = await app.url().catch(() => undefined);
+  return startUrl && /^https?:/i.test(startUrl) ? new URL(startUrl).origin : undefined;
+}
+
+function buildExploreResult(
+  opts: ExploreRunOptions,
+  state: ExploreLoopState,
+  now: () => number,
+): ExploreRunResult {
+  const fallbackAssessment =
+    state.endReason === "skipped"
+      ? "Skipped: the change touches no app code."
+      : `Ended (${state.endReason}) after ${state.steps} step(s) with ${state.findings.length} finding(s).`;
+  return {
+    goal: opts.goal,
+    actions: state.actions,
+    flowCode: formatActionsAsFlowCode(opts.flowName ?? opts.goal.slice(0, 60), state.actions),
+    findings: state.findings,
+    assessment: state.assessment || fallbackAssessment,
+    steps: state.steps,
+    endReason: state.endReason,
+    ...ifTruthy(state.error, (v) => ({ error: v })),
+    usage: state.usage,
+    durationMs: now() - state.started,
+  };
+}
+
+function buildStepUserPrompt(
+  opts: ExploreRunOptions,
+  step: number,
+  maxSteps: number,
+  state: ExploreLoopState,
+  screen: string,
+): string {
+  return [
+    `Goal: ${opts.goal}`,
+    `Step ${step} of ${maxSteps}.`,
+    opts.changes ? changesBlock(opts.changes) : "",
+    state.history.length ? `Previous steps:\n${state.history.slice(-12).join("\n")}` : "",
+    state.findings.length
+      ? `Findings so far:\n${state.findings.map((f) => `- [${f.severity}] ${f.title}`).join("\n")}`
+      : "",
+    `Current screen:\n${screen}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function classifyExploreChatError(
+  err: unknown,
+  aborted: boolean,
+  step: number,
+): ExploreChatOutcome {
+  if (aborted) return { kind: "timeout" };
+  if (err instanceof SyntaxError) {
+    return {
+      kind: "retry",
+      note: `Step ${step}: your reply was not valid JSON. Reply with JSON only.`,
+    };
+  }
+  return { kind: "error", message: Predicate.isError(err) ? err.message : String(err) };
+}
+
+async function requestExploreStepReply(
+  chat: AgentChatFn,
+  system: string,
+  user: string,
+  step: number,
+  remaining: number,
+  usage: AgentChatUsage,
+): Promise<ExploreChatOutcome> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), remaining);
+  try {
+    const res = await chat(system, user, controller.signal);
+    clearTimeout(timer);
+    addChatUsage(usage, res.usage);
+    if (!isRecord(res.json)) {
+      return {
+        kind: "retry",
+        note: `Step ${step}: your reply was not a JSON object. Reply with one JSON object.`,
+      };
+    }
+    return { kind: "reply", reply: res.json };
+  } catch (err) {
+    clearTimeout(timer);
+    addChatUsage(usage, extractErrorUsage(err));
+    return classifyExploreChatError(err, controller.signal.aborted, step);
+  }
+}
+
+async function captureFindingScreenshot(
+  app: PromiseApp,
+  outputDir: string | undefined,
+  findingNumber: number,
+): Promise<string | undefined> {
+  if (!outputDir) return undefined;
+  try {
+    const png = await app.takeScreenshot();
+    const file = join(outputDir, `finding-${findingNumber}.png`);
+    writeFileSync(file, png);
+    return file;
+  } catch {
+    // A screenshot is a nice-to-have; the finding still counts.
+    return undefined;
+  }
+}
+
+function parseExploreFinding(
+  raw: unknown,
+  url: string | undefined,
+  step: number,
+  existing: ExploreFinding[],
+): ExploreFinding | undefined {
+  if (!isRecord(raw)) return undefined;
+  const title = typeof raw["title"] === "string" ? raw["title"].trim() : "";
+  if (!title || existing.some((f) => f.title === title)) return undefined;
+  return {
+    severity: raw["severity"] === "issue" ? "issue" : "warning",
+    title,
+    ...ifTruthy(typeof raw["detail"] === "string" ? raw["detail"] : undefined, (detail) => ({
+      detail,
+    })),
+    ...ifTruthy(url, (v) => ({ url: v })),
+    step,
+  };
+}
+
+async function recordExploreFindings(
+  reply: Record<string, unknown>,
+  step: number,
+  opts: ExploreRunOptions,
+  findings: ExploreFinding[],
+): Promise<void> {
+  const rawFindings = Array.isArray(reply["findings"]) ? reply["findings"] : [];
+  const url = await opts.app.url().catch(() => undefined);
+  for (const raw of rawFindings) {
+    const finding = parseExploreFinding(raw, url, step, findings);
+    if (!finding) continue;
+    const screenshot = await captureFindingScreenshot(
+      opts.app,
+      opts.outputDir,
+      findings.length + 1,
+    );
+    if (screenshot) finding.screenshot = screenshot;
+    findings.push(finding);
+    opts.onEvent?.({ type: "finding", step, message: finding.title, finding });
+  }
+}
+
+function formatActionErrorMessage(err: unknown): string {
+  const raw = Predicate.isError(err) ? err.message : String(err);
+  const firstLine = raw.split("\n")[0] ?? "";
+  return firstLine.slice(0, 200);
+}
+
+async function executeExploreStepActions(
+  reply: Record<string, unknown>,
+  step: number,
+  opts: ExploreRunOptions,
+  startOrigin: string | undefined,
+  deadline: number,
+  now: () => number,
+  actions: RecordedAction[],
+): Promise<{ done: number; stepNotes: string[] }> {
+  const rawActions = Array.isArray(reply["actions"]) ? reply["actions"].slice(0, 4) : [];
+  let done = 0;
+  const stepNotes: string[] = [];
+  for (const raw of rawActions) {
+    if (now() >= deadline) break; // Driver waits are finite, but stop starting new actions past the budget.
+    const action = validAction(raw, startOrigin);
+    if (!action) {
+      stepNotes.push(`ignored invalid action ${JSON.stringify(raw).slice(0, 120)}`);
+      continue;
+    }
+    try {
+      await executeSingleAction(opts.app, action);
+      actions.push(action);
+      done++;
+      stepNotes.push(`ok ${JSON.stringify(action)}`);
+    } catch (err) {
+      const msg = formatActionErrorMessage(err);
+      stepNotes.push(`FAILED ${JSON.stringify(action)}: ${msg}`);
+      opts.onEvent?.({ type: "action-error", step, message: msg });
+      break; // Re-plan from the real screen instead of running the rest blind.
+    }
+  }
+  return { done, stepNotes };
+}
+
+function handleExploreChatNonReply(
+  outcome: Exclude<ExploreChatOutcome, { kind: "reply" }>,
+  state: ExploreLoopState,
+): "continue" | "stop" {
+  if (outcome.kind === "retry") {
+    state.history.push(outcome.note);
+    return "continue";
+  }
+  if (outcome.kind === "timeout") {
+    state.endReason = "timeout";
+    return "stop";
+  }
+  state.endReason = "error";
+  state.error = outcome.message;
+  return "stop";
+}
+
+async function applyExploreStepReply(
+  ctx: ExploreStepContext,
+  step: number,
+  stepStart: number,
+  reply: Record<string, unknown>,
+): Promise<"continue" | "stop"> {
+  const { opts, state, now } = ctx;
+  if (typeof reply["assessment"] === "string" && reply["assessment"].trim()) {
+    state.assessment = reply["assessment"].trim();
+  }
+  await recordExploreFindings(reply, step, opts, state.findings);
+  const { done, stepNotes } = await executeExploreStepActions(
+    reply,
+    step,
+    opts,
+    ctx.startOrigin,
+    ctx.deadline,
+    now,
+    state.actions,
+  );
+  state.history.push(`Step ${step}: ${stepNotes.join("; ") || "no actions"}`);
+  opts.onEvent?.({
+    type: "step",
+    step,
+    message: state.assessment,
+    actions: done,
+    durationMs: now() - stepStart,
+  });
+  if (reply["done"] === true) {
+    state.endReason = "goal-covered";
+    return "stop";
+  }
+  return "continue";
+}
+
+async function runExploreStep(
+  ctx: ExploreStepContext,
+  step: number,
+  remaining: number,
+): Promise<"continue" | "stop"> {
+  const { opts, state, now } = ctx;
+  state.steps = step;
+  const stepStart = now();
+  const screen = await ctx.describe();
+  const user = buildStepUserPrompt(opts, step, ctx.maxSteps, state, screen);
+  const outcome = await requestExploreStepReply(
+    ctx.chat,
+    ctx.system,
+    user,
+    step,
+    remaining,
+    state.usage,
+  );
+  if (outcome.kind !== "reply") {
+    return handleExploreChatNonReply(outcome, state);
+  }
+  return applyExploreStepReply(ctx, step, stepStart, outcome.reply);
+}
+
+async function executeExploreSteps(ctx: ExploreStepContext): Promise<void> {
+  for (let step = 1; step <= ctx.maxSteps; step++) {
+    const remaining = ctx.deadline - ctx.now();
+    if (remaining <= 0) {
+      ctx.state.endReason = "timeout";
+      return;
+    }
+    if ((await runExploreStep(ctx, step, remaining)) === "stop") return;
+  }
+}
+
 /**
  * Goal-driven exploratory run: plan → act → look → record findings, until the goal is
  * covered or the step/time budget ends. Returns findings, an assessment, token usage and
@@ -277,191 +660,45 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
   const maxSteps = Math.min(Math.max(opts.maxSteps ?? EXPLORE_DEFAULT_MAX_STEPS, 1), 100);
   const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? EXPLORE_DEFAULT_TIMEOUT_MS, 1), 7_200_000);
   const deadline = started + timeoutMs;
-  const usage: AgentChatUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-  const actions: RecordedAction[] = [];
-  const findings: ExploreFinding[] = [];
-  const history: string[] = [];
-  let assessment = "";
-  let endReason: ExploreEndReason = "max-steps";
-  let error: string | undefined;
-  let steps = 0;
-
-  const addUsage = (u?: AgentChatUsage) => {
-    if (!u) return;
-    usage.promptTokens += u.promptTokens;
-    usage.completionTokens += u.completionTokens;
-    usage.totalTokens += u.totalTokens;
-    if (u.cost !== undefined) usage.cost = (usage.cost ?? 0) + u.cost;
+  const state: ExploreLoopState = {
+    started,
+    usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+    actions: [],
+    findings: [],
+    history: [],
+    assessment: "",
+    endReason: "max-steps",
+    error: undefined,
+    steps: 0,
   };
 
-  const finish = (): ExploreRunResult => ({
-    goal: opts.goal,
-    actions,
-    flowCode: formatActionsAsFlowCode(opts.flowName ?? opts.goal.slice(0, 60), actions),
-    findings,
-    assessment:
-      assessment ||
-      (endReason === "skipped"
-        ? "Skipped: the change touches no app code."
-        : `Ended (${endReason}) after ${steps} step(s) with ${findings.length} finding(s).`),
-    steps,
-    endReason,
-    ...ifTruthy(error, (v) => ({ error: v })),
-    usage,
-    durationMs: now() - started,
-  });
-
-  if (opts.changes && (opts.changes.files.length === 0 || isNonAppChange(opts.changes.files))) {
-    endReason = "skipped";
-    return finish();
+  if (shouldSkipExploreChanges(opts.changes)) {
+    state.endReason = "skipped";
+    return buildExploreResult(opts, state, now);
   }
 
-  const chat = opts.chat ?? createOpenAICompatibleAgentProvider(opts.provider).chat;
-  const describe = opts.describeScreen ?? (() => captureCompactScreenSummary(opts.app));
-  const system = buildSystemPrompt(opts);
   if (opts.outputDir) mkdirSync(opts.outputDir, { recursive: true });
-
-  const startUrl = await opts.app.url().catch(() => undefined);
-  const startOrigin = startUrl && /^https?:/i.test(startUrl) ? new URL(startUrl).origin : undefined;
+  const ctx: ExploreStepContext = {
+    opts,
+    state,
+    chat: opts.chat ?? createOpenAICompatibleAgentProvider(opts.provider).chat,
+    describe: opts.describeScreen ?? (() => captureCompactScreenSummary(opts.app)),
+    system: buildSystemPrompt(opts),
+    startOrigin: await resolveStartOrigin(opts.app),
+    maxSteps,
+    deadline,
+    now,
+  };
 
   // Any throw (screen read, driver, report) ends the run as "error" but keeps the findings so far.
   try {
-    for (let step = 1; step <= maxSteps; step++) {
-      const remaining = deadline - now();
-      if (remaining <= 0) {
-        endReason = "timeout";
-        break;
-      }
-      steps = step;
-      const stepStart = now();
-      const screen = await describe();
-      const user = [
-        `Goal: ${opts.goal}`,
-        `Step ${step} of ${maxSteps}.`,
-        opts.changes ? changesBlock(opts.changes) : "",
-        history.length ? `Previous steps:\n${history.slice(-12).join("\n")}` : "",
-        findings.length
-          ? `Findings so far:\n${findings.map((f) => `- [${f.severity}] ${f.title}`).join("\n")}`
-          : "",
-        `Current screen:\n${screen}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), remaining);
-      let reply: Record<string, unknown>;
-      try {
-        const res = await chat(system, user, controller.signal);
-        reply = res.json;
-        addUsage(res.usage);
-      } catch (err) {
-        clearTimeout(timer);
-        const errUsage = isRecord(err) ? err["usage"] : undefined;
-        if (isRecord(errUsage)) {
-          const cost = asOptNumber(errUsage["cost"]);
-          addUsage({
-            promptTokens: asOptNumber(errUsage["promptTokens"]) ?? 0,
-            completionTokens: asOptNumber(errUsage["completionTokens"]) ?? 0,
-            totalTokens: asOptNumber(errUsage["totalTokens"]) ?? 0,
-            ...ifDefined(cost, (v) => ({ cost: v })),
-          });
-        }
-        if (controller.signal.aborted) {
-          endReason = "timeout";
-          break;
-        }
-        if (err instanceof SyntaxError) {
-          history.push(`Step ${step}: your reply was not valid JSON. Reply with JSON only.`);
-          continue;
-        }
-        endReason = "error";
-        error = Predicate.isError(err) ? err.message : String(err);
-        break;
-      }
-      clearTimeout(timer);
-
-      if (!reply || typeof reply !== "object" || Array.isArray(reply)) {
-        history.push(`Step ${step}: your reply was not a JSON object. Reply with one JSON object.`);
-        continue;
-      }
-
-      if (typeof reply["assessment"] === "string" && reply["assessment"].trim()) {
-        assessment = reply["assessment"].trim();
-      }
-
-      const rawFindings = Array.isArray(reply["findings"]) ? reply["findings"] : [];
-      const url = await opts.app.url().catch(() => undefined);
-      for (const raw of rawFindings) {
-        if (!isRecord(raw)) continue;
-        const r = raw;
-        const title = typeof r["title"] === "string" ? r["title"].trim() : "";
-        if (!title || findings.some((f) => f.title === title)) continue;
-        const finding: ExploreFinding = {
-          severity: r["severity"] === "issue" ? "issue" : "warning",
-          title,
-          ...ifTruthy(typeof r["detail"] === "string" ? r["detail"] : undefined, (detail) => ({ detail })),
-          ...ifTruthy(url, (v) => ({ url: v })),
-          step,
-        };
-        if (opts.outputDir) {
-          try {
-            const png = await opts.app.takeScreenshot();
-            const file = join(opts.outputDir, `finding-${findings.length + 1}.png`);
-            writeFileSync(file, png);
-            finding.screenshot = file;
-          } catch {
-            // A screenshot is a nice-to-have; the finding still counts.
-          }
-        }
-        findings.push(finding);
-        opts.onEvent?.({ type: "finding", step, message: title, finding });
-      }
-
-      const rawActions = Array.isArray(reply["actions"]) ? reply["actions"].slice(0, 4) : [];
-      let done = 0;
-      const stepNotes: string[] = [];
-      for (const raw of rawActions) {
-        if (now() >= deadline) break; // Driver waits are finite, but stop starting new actions past the budget.
-        const action = validAction(raw, startOrigin);
-        if (!action) {
-          stepNotes.push(`ignored invalid action ${JSON.stringify(raw).slice(0, 120)}`);
-          continue;
-        }
-        try {
-          await executeSingleAction(opts.app, action);
-          actions.push(action);
-          done++;
-          stepNotes.push(`ok ${JSON.stringify(action)}`);
-        } catch (err) {
-          const msg = (Predicate.isError(err) ? err.message : String(err))
-            .split("\n")[0]!
-            .slice(0, 200);
-          stepNotes.push(`FAILED ${JSON.stringify(action)}: ${msg}`);
-          opts.onEvent?.({ type: "action-error", step, message: msg });
-          break; // Re-plan from the real screen instead of running the rest blind.
-        }
-      }
-      history.push(`Step ${step}: ${stepNotes.join("; ") || "no actions"}`);
-      opts.onEvent?.({
-        type: "step",
-        step,
-        message: assessment,
-        actions: done,
-        durationMs: now() - stepStart,
-      });
-
-      if (reply["done"] === true) {
-        endReason = "goal-covered";
-        break;
-      }
-    }
+    await executeExploreSteps(ctx);
   } catch (err) {
-    endReason = "error";
-    error = Predicate.isError(err) ? err.message : String(err);
+    state.endReason = "error";
+    state.error = Predicate.isError(err) ? err.message : String(err);
   }
 
-  return finish();
+  return buildExploreResult(opts, state, now);
 }
 
 /** Markdown report for a finished explore run. */
