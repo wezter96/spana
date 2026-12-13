@@ -1,3 +1,4 @@
+import { ifTruthy, ifTruthyItems, optionalItems, whenItems, whenObj } from "../core/compact.js";
 import { Effect } from "effect";
 import type { _electron, Browser, ElectronApplication, Page } from "playwright-core";
 import { DriverError, formatError } from "../errors.js";
@@ -158,7 +159,7 @@ export function makeElectronDriver(
         consoleLogs.push({
           type: msg.type(),
           text: msg.text(),
-          ...(loc.url ? { location: loc } : {}),
+          ...whenObj(loc.url, { location: loc }),
         });
       });
       targetPage.on("pageerror", (err) => {
@@ -209,9 +210,9 @@ export function makeElectronDriver(
       });
     } else {
       const launchArgs = [
-        ...(options.entry ? [options.entry] : []),
-        ...(options.cdpPort ? [`--remote-debugging-port=${options.cdpPort}`] : []),
-        ...(options.args ?? []),
+        ...ifTruthyItems(options.entry, (entry) => [entry]),
+        ...whenItems(options.cdpPort, [`--remote-debugging-port=${options.cdpPort}`]),
+        ...optionalItems(options.args),
       ];
       if (!options.executablePath && launchArgs.length === 0) {
         return yield* new DriverError({
@@ -225,18 +226,16 @@ export function makeElectronDriver(
           const pw = options.launchElectron ? undefined : await loadPlaywrightCoreForElectron();
           const launcher = options.launchElectron ?? pw!._electron.launch.bind(pw!._electron);
           return launcher({
-            ...(options.executablePath ? { executablePath: options.executablePath } : {}),
-            ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
-            ...(options.cwd ? { cwd: options.cwd } : {}),
-            ...(options.env
-              ? {
+            ...ifTruthy(options.executablePath, (v) => ({ executablePath: v })),
+            ...whenObj(launchArgs.length > 0, { args: launchArgs }),
+            ...ifTruthy(options.cwd, (v) => ({ cwd: v })),
+            ...ifTruthy(options.env, (v) => ({
                   env: Object.fromEntries(
-                    Object.entries({ ...process.env, ...options.env }).filter(
+                    Object.entries({ ...process.env, ...v }).filter(
                       (entry): entry is [string, string] => typeof entry[1] === "string",
                     ),
                   ),
-                }
-              : {}),
+                })),
           });
         },
         catch: (e) =>

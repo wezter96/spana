@@ -1,4 +1,5 @@
-import { Context, Effect, type Predicate, References, Tracer } from "effect";
+import { ifDefined, whenObj } from "../core/compact.js";
+import { Context, Effect, Predicate, References, Tracer } from "effect";
 
 /**
  * Effect `Tracer` integration for driver operations.
@@ -55,8 +56,8 @@ export function urlAttributes(rawUrl: string): Record<string, unknown> {
   const port = url.port === "" ? undefined : Number(url.port);
   return {
     "url.scheme": scheme,
-    ...(hostname !== "" ? { "server.address": hostname } : {}),
-    ...(port !== undefined ? { "server.port": port } : {}),
+    ...whenObj(hostname !== "", { "server.address": hostname }),
+    ...ifDefined(port, (v) => ({ "server.port": v })),
   };
 }
 
@@ -65,7 +66,7 @@ function errorTag(error: unknown): string {
     const tag = error._tag;
     if (typeof tag === "string") return tag;
   }
-  return error instanceof Error ? error.name : "Unknown";
+  return Predicate.isError(error) ? error.name : "Unknown";
 }
 
 /** Wrap one Effect in a driver span, unless tracing is disabled for it. */

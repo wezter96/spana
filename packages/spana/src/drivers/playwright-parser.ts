@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Element } from "../schemas/element.js";
 
@@ -24,12 +25,10 @@ function rawNodeToElement(node: RawWebNode): Element {
     node.children && node.children.length > 0 ? node.children.map(rawNodeToElement) : undefined;
 
   return {
-    ...(node.id !== undefined ? { id: node.id } : {}),
-    ...(node.text !== undefined ? { text: node.text } : {}),
-    ...(node.value !== undefined ? { value: node.value } : {}),
-    ...(node.accessibilityLabel !== undefined
-      ? { accessibilityLabel: node.accessibilityLabel }
-      : {}),
+    ...ifDefined(node.id, (v) => ({ id: v })),
+    ...ifDefined(node.text, (v) => ({ text: v })),
+    ...ifDefined(node.value, (v) => ({ value: v })),
+    ...ifDefined(node.accessibilityLabel, (v) => ({ accessibilityLabel: v })),
     // Use role as elementType when present, otherwise fall back to HTML tag name
     ...(node.role !== undefined
       ? { elementType: node.role }
@@ -42,11 +41,11 @@ function rawNodeToElement(node: RawWebNode): Element {
       width: node.bounds.width,
       height: node.bounds.height,
     },
-    ...(node.enabled !== undefined ? { enabled: node.enabled } : {}),
-    ...(node.visible !== undefined ? { visible: node.visible } : {}),
-    ...(node.clickable !== undefined ? { clickable: node.clickable } : {}),
-    ...(node.attributes !== undefined ? { attributes: node.attributes } : {}),
-    ...(children !== undefined ? { children } : {}),
+    ...ifDefined(node.enabled, (v) => ({ enabled: v })),
+    ...ifDefined(node.visible, (v) => ({ visible: v })),
+    ...ifDefined(node.clickable, (v) => ({ clickable: v })),
+    ...ifDefined(node.attributes, (v) => ({ attributes: v })),
+    ...ifDefined(children, (v) => ({ children: v })),
   };
 }
 
@@ -97,18 +96,18 @@ function toRawWebNode(value: unknown): RawWebNode {
   const rawChildren = Array.isArray(value["children"]) ? value["children"] : undefined;
   const children = rawChildren ? rawChildren.map(toRawWebNode) : undefined;
   return {
-    ...(id !== undefined ? { id } : {}),
-    ...(text !== undefined ? { text } : {}),
-    ...(val !== undefined ? { value: val } : {}),
-    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
-    ...(role !== undefined ? { role } : {}),
-    ...(tag !== undefined ? { tag } : {}),
+    ...ifDefined(id, (v) => ({ id: v })),
+    ...ifDefined(text, (v) => ({ text: v })),
+    ...ifDefined(val, (v) => ({ value: v })),
+    ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+    ...ifDefined(role, (v) => ({ role: v })),
+    ...ifDefined(tag, (v) => ({ tag: v })),
     bounds: { x, y, width, height },
-    ...(enabled !== undefined ? { enabled } : {}),
-    ...(visible !== undefined ? { visible } : {}),
-    ...(clickable !== undefined ? { clickable } : {}),
-    ...(attributes !== undefined ? { attributes } : {}),
-    ...(children !== undefined ? { children } : {}),
+    ...ifDefined(enabled, (v) => ({ enabled: v })),
+    ...ifDefined(visible, (v) => ({ visible: v })),
+    ...ifDefined(clickable, (v) => ({ clickable: v })),
+    ...ifDefined(attributes, (v) => ({ attributes: v })),
+    ...ifDefined(children, (v) => ({ children: v })),
   };
 }
 

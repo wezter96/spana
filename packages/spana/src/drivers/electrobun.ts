@@ -1,3 +1,4 @@
+import { optionalItems } from "../core/compact.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Effect } from "effect";
 import { DriverError, formatError } from "../errors.js";
@@ -9,7 +10,7 @@ import {
   type TargetEngine,
 } from "../core/target-matrix.js";
 import type { DomChannel } from "../channels/dom-channel.js";
-import { CdpDomChannel, createCdpDomChannel } from "../channels/cdp-client.js";
+import { type CdpDomChannel, createCdpDomChannel } from "../channels/cdp-client.js";
 import { createWebKitInspectorChannel } from "../channels/webkit-inspector.js";
 import { createCompositeDomChannel } from "../channels/bridge-server.js";
 import type { LaunchOptions, RawDriverService, RawHierarchy } from "./raw-driver.js";
@@ -46,20 +47,15 @@ export interface ElectrobunLaunchPlan {
 export function resolveElectrobunLaunchPlan(
   config: ElectrobunAppConfig,
   hostOs: HostOS = (() => {
-    switch (process.platform) {
-      case "win32":
-        return "win32";
-      case "linux":
-        return "linux";
-      default:
-        return "darwin";
-    }
+    if (process.platform === "win32") return "win32";
+    if (process.platform === "linux") return "linux";
+    return "darwin";
   })(),
 ): ElectrobunLaunchPlan {
   const renderer: ElectrobunRenderer = config.renderer ?? "native";
   const { engine, channels } = resolveElectrobunEngine(renderer, hostOs);
   const env: Record<string, string> = { ...config.env };
-  const args: string[] = [...(config.args ?? [])];
+  const args: string[] = [...optionalItems(config.args)];
 
   const cdpPort = config.cdpPort ?? 9222;
   const inspectorPort = config.webkitInspectorPort ?? 9221;

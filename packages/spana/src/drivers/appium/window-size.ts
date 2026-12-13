@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import type { AppiumClient } from "./client.js";
 
 interface WindowSize {
@@ -14,7 +15,7 @@ export async function getAppiumWindowSize(client: AppiumClient): Promise<WindowS
   try {
     return await client.request<WindowSize>("GET", client.sessionPath("/window/size"));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = Predicate.isError(error) ? error.message : String(error);
     if (!message.includes("/window/size") || !message.includes("-> 404:")) {
       throw error;
     }

@@ -1,3 +1,4 @@
+import { ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, it } from "bun:test";
 import { CdpDomChannel, type MinimalWebSocket } from "../channels/cdp-client.js";
@@ -40,7 +41,7 @@ class MockCdpWebSocket implements MinimalWebSocket {
 
   emitCdpEvent(method: string, params: any, sessionId?: string): void {
     this.emit("message", {
-      data: JSON.stringify({ method, params, ...(sessionId ? { sessionId } : {}) }),
+      data: JSON.stringify({ method, params, ...ifTruthy(sessionId, (v) => ({ sessionId: v })) }),
     });
   }
 

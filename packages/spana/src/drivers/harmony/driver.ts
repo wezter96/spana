@@ -1,3 +1,4 @@
+import { ifTruthy } from "../../core/compact.js";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -246,7 +247,7 @@ export function createHarmonyDriver(
     };
 
     const service: RawDriverService = {
-      ...(domChannel ? { domChannel } : {}),
+      ...ifTruthy(domChannel, (v) => ({ domChannel: v })),
 
       dumpHierarchy: Effect.tryPromise({
         try: () => dumpLayoutRaw(),
