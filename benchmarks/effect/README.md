@@ -135,13 +135,15 @@ median of 16.66–16.67 ms per tap (range 16.64–16.70 ms): each tap waits for 
 which dwarfs the API layers, so **no browser-level speedup is claimed**. Neither number is a
 whole-E2E result.
 
-```sh
+```bash
 git worktree add /tmp/spana-before 17c791d3b3e76975f3ebd9f931887abcf29f3502
 ln -s "$PWD/node_modules" /tmp/spana-before/node_modules
 ln -s "$PWD/packages/spana/node_modules" /tmp/spana-before/packages/spana/node_modules
 cp packages/spana/scripts/benchmark-native-overhead.ts /tmp/spana-before/packages/spana/scripts/
 for round in 0 1 2 3 4 5 6; do
-  for dir in /tmp/spana-before "$PWD"; do # alternate the order on odd rounds
+  # Before first on even rounds, after first on odd rounds.
+  if ((round % 2 == 0)); then order=(/tmp/spana-before "$PWD"); else order=("$PWD" /tmp/spana-before); fi
+  for dir in "${order[@]}"; do
     (cd "$dir" && BENCH_MODE=fixture BENCH_ROUND=$round BENCH_LABEL="$dir" \
       bun packages/spana/scripts/benchmark-native-overhead.ts)
   done
