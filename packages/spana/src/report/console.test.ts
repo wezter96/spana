@@ -130,9 +130,10 @@ describe("console reporter", () => {
 
     const passLine = logs.find((line) => line.includes("Login flow") && line.includes("✓"));
     expect(passLine).toBeDefined();
-    expect(passLine!.includes("[Pixel 8]")).toBe(false);
+    if (!passLine) throw new Error("expected passLine");
+    expect(passLine.includes("[Pixel 8]")).toBe(false);
     // Should not have any bracket-prefixed device name between ✓ and flow name
-    expect(passLine!).not.toMatch(/✓.*\[(?!0|1|2|3|4|5|6|7|8|9)\w/);
+    expect(passLine).not.toMatch(/✓.*\[(?!0|1|2|3|4|5|6|7|8|9)\w/);
   });
 
   test("prints worker stats in summary when workerStats present", () => {

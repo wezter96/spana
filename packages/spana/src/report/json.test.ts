@@ -98,7 +98,9 @@ describe("json reporter: time sinks (0.29)", () => {
         },
       ],
     });
-    const event = JSON.parse(output[0]!);
+    const firstOutput = output[0];
+    if (!firstOutput) throw new Error("expected JSON output");
+    const event = JSON.parse(firstOutput);
     expect(event.timeSinks.sleepMs).toBe(60);
     expect(event.timeSinks.topFlows[0].hint).toContain("sleep(60) at f.flow.ts:3");
   });

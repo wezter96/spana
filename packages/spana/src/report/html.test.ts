@@ -127,9 +127,9 @@ describe("createHtmlReporter", () => {
     });
 
     const html = readFileSync(join(outputDir, "report.html"), "utf8");
-    const json = html.match(
-      /<script type="application\/json" class="pb-data">([^]*?)<\/script>/,
-    )![1]!;
+    const match = html.match(/<script type="application\/json" class="pb-data">([^]*?)<\/script>/);
+    const json = match?.[1];
+    if (!json) throw new Error("expected embedded pb-data JSON");
     expect(json).not.toMatch(/[<>&\u2028]/);
     expect(JSON.parse(json).steps[0].command).toBe(evil);
   });

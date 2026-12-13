@@ -242,14 +242,14 @@ export interface ChannelResolveOptions {
  *   3. Otherwise, or if step 2 finds nothing (out-of-process browser sheet or
  *      native chrome), fall back seamlessly to the native accessibility tree.
  */
-export function resolveElementAcrossChannels<T extends string = string, R extends string = string>(
-  driver: RawDriverService<T, R>,
-  selector: ExtendedSelector<T>,
-  parse: (raw: string) => Element,
-  cache?: HierarchyCache,
-  options: ChannelResolveOptions = {},
-): Effect.Effect<ResolvedElementResult | undefined, DriverError> {
-  return Effect.gen(function* () {
+export const resolveElementAcrossChannels = Effect.fn("Spana.resolveElementAcrossChannels")(
+  function* <T extends string = string, R extends string = string>(
+    driver: RawDriverService<T, R>,
+    selector: ExtendedSelector<T>,
+    parse: (raw: string) => Element,
+    cache?: HierarchyCache,
+    options: ChannelResolveOptions = {},
+  ): Effect.fn.Return<ResolvedElementResult | undefined, DriverError> {
     const domChannel: DomChannel | undefined = driver.domChannel;
     const isSystemUI = isSystemUISelector(selector);
     const forAction = options.forAction ?? false;
@@ -299,7 +299,7 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
         },
       }).pipe(
         Effect.catchIf(
-          (err): err is null => !(Schema.is(DriverError)(err)),
+          (err): err is null => !Schema.is(DriverError)(err),
           () => Effect.succeed([] as DomElementMatch[]),
         ),
       );
@@ -321,7 +321,9 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
           const scrolled = yield* Effect.tryPromise({
             try: () => domChannel.scrollIntoView!(selector as Selector),
             catch: (error) =>
-              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(
             Effect.tapError((error) =>
               Effect.logDebug(`channel-resolver scrollIntoView fallback: ${String(error)}`),
@@ -424,5 +426,5 @@ export function resolveElementAcrossChannels<T extends string = string, R extend
       element: nativeEl,
       channel: "native" as const,
     };
-  }).pipe(Effect.withSpan("Spana.resolveElementAcrossChannels"));
-}
+  },
+);

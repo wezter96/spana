@@ -111,9 +111,9 @@ describe("Playwright migration feedback — unit coverage", () => {
       s.fail("step 2 expected fail", async () => {});
     });
     expect(flows).toHaveLength(2);
-    expect(flows[0]!.config.serialGroup).toBeTruthy();
-    expect(flows[0]!.config.serialGroup).toBe(flows[1]!.config.serialGroup);
-    expect(flows[1]!.config.fail).toBe(true);
+    expect(flows[0]?.config.serialGroup).toBeTruthy();
+    expect(flows[0]?.config.serialGroup).toBe(flows[1]?.config.serialGroup);
+    expect(flows[1]?.config.fail).toBe(true);
 
     const standaloneFail = flow.fail("known bug", async () => {});
     expect(standaloneFail.config.fail).toBe(true);

@@ -31,16 +31,16 @@ const flow = (name: string, durationMs: number, s?: FlowTimeSinks): FlowResult =
   status: "passed",
   durationMs,
   ...ifTruthy(s, (val) => ({
-        timings: {
-          setupMs: 0,
-          hooksMs: 0,
-          bodyMs: durationMs,
-          artifactsMs: 0,
-          userCodeMs: 0,
-          calls: {},
-          sinks: val,
-        },
-      })),
+    timings: {
+      setupMs: 0,
+      hooksMs: 0,
+      bodyMs: durationMs,
+      artifactsMs: 0,
+      userCodeMs: 0,
+      calls: {},
+      sinks: val,
+    },
+  })),
 });
 
 describe("time-sink report", () => {
@@ -100,7 +100,8 @@ describe("time-sink report", () => {
   ];
 
   test("sums every bucket and ranks flows by idle time with a fix hint", () => {
-    const report = buildTimeSinkReport(results)!;
+    const report = buildTimeSinkReport(results);
+    if (!report) throw new Error("expected time sink report");
     expect(report.flowMs).toBe(3000 + 5700 + 6900 + 100);
     expect(report.sleepMs).toBe(2000);
     expect(report.timedOutMs).toBe(5000);
@@ -112,20 +113,21 @@ describe("time-sink report", () => {
       "deep scroll",
       "mobile menu",
     ]);
-    expect(report.topFlows[2]!.hint).toBe(
+    expect(report.topFlows[2]?.hint).toBe(
       "replace sleep(500) at flows/mobile.flow.ts:42 (×4) with an expect() on what it waits for",
     );
-    expect(report.topFlows[1]!.hint).toContain("app.waitForFunction at flows/scroll.flow.ts:31");
-    expect(report.topFlows[0]!.hint).toContain("app.waitForImages()");
+    expect(report.topFlows[1]?.hint).toContain("app.waitForFunction at flows/scroll.flow.ts:31");
+    expect(report.topFlows[0]?.hint).toContain("app.waitForImages()");
   });
 
   test("keeps at most 10 flows and none without idle time", () => {
     const many = Array.from({ length: 14 }, (_, i) =>
       flow(`f${i}`, 1000, sinks({ sleepMs: 100 + i, sites: [] })),
     );
-    const report = buildTimeSinkReport([...many, flow("busy", 500, sinks({ actionMs: 500 }))])!;
+    const report = buildTimeSinkReport([...many, flow("busy", 500, sinks({ actionMs: 500 }))]);
+    if (!report) throw new Error("expected time sink report");
     expect(report.topFlows).toHaveLength(10);
-    expect(report.topFlows[0]!.name).toBe("f13");
+    expect(report.topFlows[0]?.name).toBe("f13");
     expect(report.topFlows.some((f) => f.name === "busy")).toBe(false);
   });
 
@@ -134,7 +136,9 @@ describe("time-sink report", () => {
   });
 
   test("console lines: one breakdown line and the top flows", () => {
-    const lines = formatTimeSinkReport(buildTimeSinkReport(results)!);
+    const report = buildTimeSinkReport(results);
+    if (!report) throw new Error("expected time sink report");
+    const lines = formatTimeSinkReport(report);
     expect(lines[0]).toBe("--- Where flow time went (Σ 15.7s across flows) ---");
     expect(lines[1]).toContain("idle 12.4s (79%)");
     expect(lines[1]).toContain("fixed sleeps 2.0s");
@@ -164,27 +168,34 @@ describe("labeled waits in the time-sink report (0.30.1)", () => {
   ];
 
   test("sums labeled waits by label, apart from idle time", () => {
-    const report = buildTimeSinkReport(results)!;
+    const report = buildTimeSinkReport(results);
+    if (!report) throw new Error("expected time sink report");
     expect(report.idleMs).toBe(500);
     expect(report.labeledWaitMs).toBe(10_000);
     expect(report.waits).toEqual({
       lock: { count: 3, ms: 8000 },
       "backend job": { count: 1, ms: 2000 },
     });
-    expect(report.topFlows[0]!.labeledWaitMs).toBe(8000);
+    expect(report.topFlows[0]?.labeledWaitMs).toBe(8000);
   });
 
   test("console shows labeled waits on their own line, largest first", () => {
-    const lines = formatTimeSinkReport(buildTimeSinkReport(results)!);
+    const report = buildTimeSinkReport(results);
+    if (!report) throw new Error("expected time sink report");
+    const lines = formatTimeSinkReport(report);
     expect(lines[1]).toContain("fixed sleeps 0.5s");
     expect(lines[2]).toBe("  labeled waits 10.0s (77%): lock 8.0s (×3), backend job 2.0s");
   });
 
   test("the report prints for labeled waits even with no idle time", () => {
-    expect(shouldPrintTimeSinks(buildTimeSinkReport([results[1]!])!)).toBe(true);
-    expect(
-      shouldPrintTimeSinks(buildTimeSinkReport([flow("f", 100, sinks({ actionMs: 100 }))])!),
-    ).toBe(false);
+    const secondResult = results[1];
+    if (!secondResult) throw new Error("expected second result");
+    const waitReport = buildTimeSinkReport([secondResult]);
+    if (!waitReport) throw new Error("expected wait report");
+    expect(shouldPrintTimeSinks(waitReport)).toBe(true);
+    const busyReport = buildTimeSinkReport([flow("f", 100, sinks({ actionMs: 100 }))]);
+    if (!busyReport) throw new Error("expected busy report");
+    expect(shouldPrintTimeSinks(busyReport)).toBe(false);
   });
 });
 
