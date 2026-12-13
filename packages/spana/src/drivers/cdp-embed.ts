@@ -110,58 +110,64 @@ export interface DirectCdpAppHandle<T extends string = string, R extends string 
   readonly [Symbol.asyncDispose]: () => Promise<void>;
 }
 
-/**
- * Promise-only Direct CDP embedding helper for `bun:test`, `vitest`, Node scripts, and
- * standalone suites that do NOT depend on `effect` or Spana's flow runner.
- *
- * Launches (or attaches to) Chromium over Direct CDP with an isolated `BrowserContext`
- * and returns `{ app, expect, beginFlow, close }`.
- */
-export async function createCdpApp<T extends string = string, R extends string = string>(
-  options: CreateCdpAppOptions<R> = {},
-): Promise<DirectCdpAppHandle<T, R>> {
-  let ownedBrowser: DirectCdpBrowserHandle | undefined;
-  let cdpUrl = options.cdpUrl;
+interface ResolvedCdpConnection {
+  readonly cdpUrl: string;
+  readonly ownedBrowser?: DirectCdpBrowserHandle;
+}
 
-  if (!cdpUrl && options.browser) {
-    cdpUrl = typeof options.browser === "string" ? options.browser : options.browser.browserWsUrl;
-  }
+async function resolveCdpConnection<R extends string>(
+  options: CreateCdpAppOptions<R>,
+): Promise<ResolvedCdpConnection> {
+  const existingUrl =
+    options.cdpUrl ??
+    (typeof options.browser === "string" ? options.browser : options.browser?.browserWsUrl);
+  if (existingUrl) return { cdpUrl: existingUrl };
 
-  if (!cdpUrl) {
-    ownedBrowser = await launchDirectCdpBrowser({
-      executablePath: options.executablePath,
-      chromiumBinary: options.chromiumBinary,
-      headless: options.headless ?? true,
-      chromiumSandbox: options.chromiumSandbox,
-      gpu: options.gpu,
-      webgpu: options.webgpu,
-      args: options.args,
-      launchTimeout: options.launchTimeout,
-    });
-    cdpUrl = ownedBrowser.browserWsUrl;
-  }
+  const ownedBrowser = await launchDirectCdpBrowser({
+    executablePath: options.executablePath,
+    chromiumBinary: options.chromiumBinary,
+    headless: options.headless ?? true,
+    chromiumSandbox: options.chromiumSandbox,
+    gpu: options.gpu,
+    webgpu: options.webgpu,
+    args: options.args,
+    launchTimeout: options.launchTimeout,
+  });
+  return { cdpUrl: ownedBrowser.browserWsUrl, ownedBrowser };
+}
 
-  const emulation: BrowserEmulationOptions | undefined =
+function buildEmulationOptions<R extends string>(
+  options: CreateCdpAppOptions<R>,
+): BrowserEmulationOptions | undefined {
+  const hasAny =
     options.colorScheme !== undefined ||
     options.reducedMotion !== undefined ||
     options.locale !== undefined ||
     options.timezoneId !== undefined ||
-    options.userAgent !== undefined
-      ? {
-          colorScheme: options.colorScheme,
-          reducedMotion: options.reducedMotion,
-          locale: options.locale,
-          timezoneId: options.timezoneId,
-          userAgent: options.userAgent,
-        }
-      : undefined;
+    options.userAgent !== undefined;
+  if (!hasAny) return undefined;
+  return {
+    colorScheme: options.colorScheme,
+    reducedMotion: options.reducedMotion,
+    locale: options.locale,
+    timezoneId: options.timezoneId,
+    userAgent: options.userAgent,
+  };
+}
 
-  const baseUrl = options.baseUrl ?? "about:blank";
-  const cleanups: Array<() => Promise<void>> = [];
+function shouldSanitizeHeadlessUa<R extends string>(options: CreateCdpAppOptions<R>): boolean {
+  if (options.headless === false) return false;
+  return !options.args?.some((a) => /^--user-agent(?:=|$)/i.test(a));
+}
 
-  let driver: RawDriverService;
+async function createEmbeddedCdpDriver<R extends string>(
+  cdpUrl: string,
+  baseUrl: string,
+  options: CreateCdpAppOptions<R>,
+  ownedBrowser?: DirectCdpBrowserHandle,
+): Promise<RawDriverService> {
   try {
-    driver = await runEffectPromise(
+    return await runEffectPromise(
       createLightweightCdpDriver({
         cdpUrl,
         baseUrl,
@@ -181,10 +187,8 @@ export async function createCdpApp<T extends string = string, R extends string =
         blockResources: options.blockResources,
         virtualAuthenticator: options.virtualAuthenticator,
         storageState: options.storageState,
-        emulation,
-        sanitizeHeadlessUserAgent: !(
-          options.headless === false || options.args?.some((a) => /^--user-agent(?:=|$)/i.test(a))
-        ),
+        emulation: buildEmulationOptions(options),
+        sanitizeHeadlessUserAgent: shouldSanitizeHeadlessUa(options),
         readyExpression: options.readyExpression,
       }),
     );
@@ -194,8 +198,10 @@ export async function createCdpApp<T extends string = string, R extends string =
     }
     throw err;
   }
+}
 
-  const coordConfig: CoordinatorConfig = {
+function buildCoordConfig<R extends string>(options: CreateCdpAppOptions<R>): CoordinatorConfig {
+  return {
     parse: parseWebHierarchy,
     platform: "web",
     defaults: {
@@ -206,7 +212,48 @@ export async function createCdpApp<T extends string = string, R extends string =
     screenWidth: options.viewport?.width ?? 1280,
     screenHeight: options.viewport?.height ?? 720,
   };
+}
 
+function createCdpCloseHandler(
+  cleanups: Array<() => Promise<void>>,
+  driver: RawDriverService,
+  ownedBrowser?: DirectCdpBrowserHandle,
+): () => Promise<void> {
+  let closed = false;
+  return async () => {
+    if (closed) return;
+    closed = true;
+    await cleanups
+      .splice(0)
+      .toReversed()
+      .reduce<Promise<void>>(
+        (chain, fn) => chain.then(() => fn().catch(() => {})),
+        Promise.resolve(),
+      );
+    await runEffectPromise(driver.killApp("")).catch(() => {});
+    if (ownedBrowser) {
+      await ownedBrowser.close().catch(() => {});
+    }
+  };
+}
+
+/**
+ * Promise-only Direct CDP embedding helper for `bun:test`, `vitest`, Node scripts, and
+ * standalone suites that do NOT depend on `effect` or Spana's flow runner.
+ *
+ * Launches (or attaches to) Chromium over Direct CDP with an isolated `BrowserContext`
+ * and returns `{ app, expect, beginFlow, close }`.
+ */
+export async function createCdpApp<T extends string = string, R extends string = string>(
+  options: CreateCdpAppOptions<R> = {},
+): Promise<DirectCdpAppHandle<T, R>> {
+  const { cdpUrl, ownedBrowser } = await resolveCdpConnection(options);
+  const baseUrl = options.baseUrl ?? "about:blank";
+  const cleanups: Array<() => Promise<void>> = [];
+  const driver = await createEmbeddedCdpDriver(cdpUrl, baseUrl, options, ownedBrowser);
+  const coordConfig = buildCoordConfig(options);
+
+  // SAFETY: RawDriverService<T, R> only narrows phantom string-literal type brands on selector/route args; runtime driver operates on plain strings.
   const typedDriver = driver as RawDriverService<T, R>;
   const app = createPromiseApp<T, R>(typedDriver, baseUrl, coordConfig, undefined, {
     platform: "web",
@@ -217,19 +264,7 @@ export async function createCdpApp<T extends string = string, R extends string =
     },
   });
   const expect = createPromiseExpect<T, R>(typedDriver, coordConfig);
-
-  let closed = false;
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    for (const fn of cleanups.splice(0).toReversed()) {
-      await fn().catch(() => {});
-    }
-    await runEffectPromise(driver.killApp("")).catch(() => {});
-    if (ownedBrowser) {
-      await ownedBrowser.close().catch(() => {});
-    }
-  };
+  const close = createCdpCloseHandler(cleanups, driver, ownedBrowser);
 
   return {
     app,

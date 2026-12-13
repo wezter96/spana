@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Option, Stream, Predicate } from "effect";
+import { Effect, Option, Predicate, Schema, Stream } from "effect";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { DriverError, formatError } from "../errors.js";
 import { isRecord } from "../core/type-guards.js";
 import { fromListener } from "../channels/event-stream.js";
@@ -35,7 +36,7 @@ import type {
   VirtualCredential,
   VirtualCredentialInput,
 } from "./raw-driver.js";
-import { CdpDomChannel } from "../channels/cdp-client.js";
+import { CdpDomChannel, type CdpJsonObject, type CdpJsonValue } from "../channels/cdp-client.js";
 import { navigateWithStallRecovery } from "./cdp-navigate.js";
 import {
   buildDomAriaSnapshotScript,
@@ -135,6 +136,185 @@ interface CdpRouteRule {
 export const UPLOAD_ATTACH_TIMEOUT_MS = 30_000;
 /** How long uploadFile() waits for a clicked non-input target to open a file chooser. */
 export const FILE_CHOOSER_TIMEOUT_MS = 2_000;
+
+const CdpJsonFromString = Schema.fromJsonString(Schema.Json);
+
+const ParsedStorageStateSchema = Schema.fromJsonString(
+  Schema.Struct({
+    cookies: Schema.optional(Schema.Array(Schema.JsonObject)),
+    origins: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          origin: Schema.String,
+          localStorage: Schema.optional(
+            Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
+          ),
+        }),
+      ),
+    ),
+  }),
+);
+
+type ParsedStorageState = Schema.Schema.Type<typeof ParsedStorageStateSchema>;
+
+const BindingCalledPayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.optional(Schema.String),
+    name: Schema.optional(Schema.String),
+    args: Schema.optional(Schema.Array(Schema.Unknown)),
+  }),
+);
+
+interface FetchEnableParams {
+  readonly patterns: ReadonlyArray<{ readonly urlPattern: string }>;
+  readonly handleAuthRequests?: boolean;
+}
+
+type ExposedBrowserFunction = NonNullable<
+  Parameters<NonNullable<RawDriverService["exposeFunction"]>>[1]
+>;
+
+function recordScriptId(
+  map: Map<string | null, string[]>,
+  sessionId: string | null,
+  res: CdpJsonValue,
+): void {
+  const id = isRecord(res) ? res["identifier"] : undefined;
+  if (typeof id === "string" && id.length > 0) {
+    const list = map.get(sessionId) ?? [];
+    list.push(id);
+    map.set(sessionId, list);
+  }
+}
+
+interface VoidDeferred {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+}
+
+function noopVoid(): void {}
+
+function createVoidDeferred(): VoidDeferred {
+  let resolveFn: () => void = noopVoid;
+  const promise = new Promise<void>((r) => {
+    resolveFn = r;
+  });
+  return { promise, resolve: resolveFn };
+}
+
+function toDialogType(value: string | undefined): BrowserDialogInfo["type"] {
+  if (value === "confirm" || value === "prompt" || value === "beforeunload") {
+    return value;
+  }
+  return "alert";
+}
+
+function formatConsoleArg(arg: {
+  readonly value?: unknown;
+  readonly description?: string;
+}): string {
+  const raw = arg.value ?? arg.description ?? "";
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "number" || typeof raw === "boolean" || typeof raw === "bigint") {
+    return String(raw);
+  }
+  return Object.prototype.toString.call(raw);
+}
+
+function buildRequestInfo(
+  req: {
+    readonly url: string;
+    readonly method?: string;
+    readonly headers?: CdpJsonValue;
+    readonly postData?: CdpJsonValue;
+  },
+  resourceType: string | undefined,
+): BrowserRequestInfo {
+  const postDataStr = typeof req.postData === "string" ? req.postData : null;
+  return {
+    url: req.url,
+    method: req.method ?? "GET",
+    headers: normalizeCdpHeaders(req.headers),
+    resourceType: typeof resourceType === "string" ? resourceType.toLowerCase() : undefined,
+    postData: () => postDataStr,
+    postDataJSON: () => uncheckedCast(parseJsonOrNull(postDataStr)),
+  };
+}
+
+function makeHarRequestKey(sid: string | undefined, reqId: string): string {
+  return `${sid ?? ""}:${reqId}`;
+}
+
+function isNonBlankUrl(url: string): boolean {
+  return url.length > 0 && url !== "about:blank";
+}
+
+function resolveUploadAttachTimeout(): number {
+  const envTimeout = Number(process.env["SPANA_UPLOAD_TIMEOUT_MS"]);
+  return Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : UPLOAD_ATTACH_TIMEOUT_MS;
+}
+
+function dispatchCdpChar(cdpChannel: CdpDomChannel, ch: string): Array<Promise<CdpJsonObject>> {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp > 0x7e) {
+    // Non-ASCII characters (e.g. Swedish åäö, accented Latin, CJK, emoji) have no US
+    // virtual keyCode and can be dropped by raw Input.dispatchKeyEvent on Linux Chromium.
+    // Dispatch keyDown + Input.insertText + keyUp (matching Playwright CRKeyboard).
+    return [
+      cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: ch,
+        modifiers: 0,
+      }),
+      cdpChannel.sendCommand("Input.insertText", { text: ch }),
+      cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: ch,
+        modifiers: 0,
+      }),
+    ];
+  }
+  const desc = parseCdpKeyDescriptor(ch);
+  return [
+    cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: desc.key,
+      ...ifTruthy(desc.code, (v) => ({ code: v })),
+      ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+        windowsVirtualKeyCode: v,
+        nativeVirtualKeyCode: v,
+      })),
+      modifiers: desc.modifiers,
+      text: ch,
+      unmodifiedText: ch,
+    }),
+    cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: desc.key,
+      ...ifTruthy(desc.code, (v) => ({ code: v })),
+      ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+        windowsVirtualKeyCode: v,
+        nativeVirtualKeyCode: v,
+      })),
+      modifiers: desc.modifiers,
+    }),
+  ];
+}
+
+function matchersEqual(a: BrowserRouteMatcher, b: BrowserRouteMatcher): boolean {
+  return Predicate.isRegExp(a) && Predicate.isRegExp(b)
+    ? a.source === b.source && a.flags === b.flags
+    : a === b;
+}
+
+function getSlotSessions(slot: CdpContextSlot | undefined): Set<string> | null {
+  if (!slot) return null;
+  const set = new Set<string>([slot.sessionId]);
+  for (const t of slot.tabs) {
+    if (t.sessionId) set.add(t.sessionId);
+  }
+  return set;
+}
 
 /**
  * Direct CDP Chromium / Lightpanda driver speaking raw WebSocket CDP directly
@@ -307,7 +487,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   const flowInitScriptIds = new Map<string | null, string[]>();
   let clockInitScript: string | null = null;
   const clockInitScriptIds = new Map<string | null, string[]>();
-  const flowExposedFunctions = new Map<string, (...args: unknown[]) => unknown>();
+  const flowExposedFunctions = new Map<string, ExposedBrowserFunction>();
   const flowExposedBindingNames = new Map<string | null, Set<string>>();
   const flowExposedScriptIds = new Map<string | null, string[]>();
   const requestListeners = new Set<(req: BrowserRequestInfo) => void>();
@@ -315,19 +495,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   const observedOrigins = new Set<string>();
   const observedStorageKeys = new Set<string>();
   const uploadTempDirs: string[] = [];
-
-  const recordScriptId = (
-    map: Map<string | null, string[]>,
-    sessionId: string | null,
-    res: unknown,
-  ) => {
-    const id = isRecord(res) ? res["identifier"] : undefined;
-    if (typeof id === "string" && id.length > 0) {
-      const list = map.get(sessionId) ?? [];
-      list.push(id);
-      map.set(sessionId, list);
-    }
-  };
 
   const removeTrackedScripts = async (map: Map<string | null, string[]>) => {
     const ops: Array<Promise<unknown>> = [];
@@ -440,10 +607,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     }
   });
 
-  type ParsedStorageState = {
-    cookies?: Array<Record<string, unknown>>;
-    origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
-  };
   const storageStateCache = new Map<
     string,
     { mtimeMs: number; size: number; value: ParsedStorageState }
@@ -457,7 +620,11 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         return cached.value;
       }
       const raw = await readFile(path, "utf8");
-      const parsed: ParsedStorageState = JSON.parse(raw);
+      const parsed = Option.getOrNull(Schema.decodeOption(ParsedStorageStateSchema)(raw));
+      if (!parsed) {
+        storageStateCache.delete(path);
+        return null;
+      }
       storageStateCache.set(path, { mtimeMs: info.mtimeMs, size: info.size, value: parsed });
       return parsed;
     } catch {
@@ -532,7 +699,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       .catch(() => {});
   };
 
-  const buildFetchEnableParams = (): Record<string, unknown> => {
+  const buildFetchEnableParams = (): FetchEnableParams => {
     if (
       !activeHttpCredentials &&
       routeRules.length > 0 &&
@@ -1334,14 +1501,11 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       return;
     }
     handlingPopupTargets.add(targetId);
-    let resolveReady = () => {};
-    const ready = new Promise<void>((r) => {
-      resolveReady = r;
-    });
+    const { promise: ready, resolve: resolveReady } = createVoidDeferred();
     popupNetworkReady.set(targetId, { promise: ready, resolve: resolveReady });
     // Never hold a paused popup for long, whatever happens to the fallback attach.
     const readyTimer = setTimeout(() => resolveReady(), 2_000);
-    (readyTimer as { unref?: () => void }).unref?.();
+    readyTimer.unref();
     void (async () => {
       try {
         const attachRes = await cdpChannel.sendCommand<{ sessionId?: string }>(
@@ -1402,7 +1566,11 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     resumeWaitingDebugger(childSid);
   };
 
-  const handleAttachedWorkerTarget = (targetUrl: unknown, childSid: string, waiting: boolean) => {
+  const handleAttachedWorkerTarget = (
+    targetUrl: string | undefined,
+    childSid: string,
+    waiting: boolean,
+  ) => {
     workerSessions.set(childSid, typeof targetUrl === "string" ? targetUrl : "");
     void (async () => {
       // A worker of an offline / throttled page is offline / throttled too, like Playwright's
@@ -1440,16 +1608,14 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       ];
       if (frameTargetId) {
         initTasks.push(
-          cdpChannel
-            .sendCommand<{ storageKey?: string }>(
+          (async () => {
+            const res = await cdpChannel.sendCommand<{ storageKey?: string }>(
               "Storage.getStorageKeyForFrame",
               { frameId: frameTargetId },
               childSid,
-            )
-            .then((res) => {
-              if (res.storageKey) observedStorageKeys.add(res.storageKey);
-            })
-            .catch(() => {}),
+            );
+            if (res.storageKey) observedStorageKeys.add(res.storageKey);
+          })().catch(() => {}),
         );
       }
       if (useInjectedRuntime) {
@@ -1538,17 +1704,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
   // Handle JS dialogs (alert/confirm/prompt/beforeunload) via registered custom handler,
   // falling back to safe auto-handling so dialogs never freeze subsequent CDP commands.
-  const toDialogType = (value: unknown): BrowserDialogInfo["type"] => {
-    switch (value) {
-      case "confirm":
-      case "prompt":
-      case "beforeunload":
-      case "alert":
-        return value;
-      default:
-        return "alert";
-    }
-  };
   cdpChannel.onEvent("Page.javascriptDialogOpening", (params, sid) => {
     const targetSid = sid ?? null;
     const dialogType = toDialogType(params.type);
@@ -1684,9 +1839,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   cdpChannel.onEvent("Runtime.consoleAPICalled", (params, sid) => {
     const isWorker = typeof sid === "string" && workerSessions.has(sid);
     if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
-    const args = Array.isArray(params.args)
-      ? params.args.map((a) => String(a.value ?? a.description ?? "")).join(" ")
-      : "";
+    const args = params.args ? params.args.map(formatConsoleArg).join(" ") : "";
     consoleLogs.push({
       type: params.type ?? "log",
       text: isWorker ? `[worker] ${args}` : args,
@@ -1724,7 +1877,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   });
 
   // Track committed navigation URLs so waitForURL catches rapid redirects (2.13)
-  const recordNavUrl = (url: unknown, sid?: string) => {
+  const recordNavUrl = (url: string | undefined, sid?: string) => {
     if (activeSlot && sid && sid !== activeSlot.sessionId) return;
     if (typeof url === "string" && url.length > 0) {
       navigationUrls.push(url);
@@ -1752,7 +1905,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       return;
     }
     hasSubframeNavigation = true;
-    const subframeOrigin = parseHttpOrigin(params.frame?.url);
+    const subframeOrigin = parseHttpOrigin(params.frame.url);
     if (subframeOrigin) observedOrigins.add(subframeOrigin);
   });
   cdpChannel.onEvent("Page.navigatedWithinDocument", (params, sid) => {
@@ -1858,13 +2011,10 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   cdpChannel.onEvent("Runtime.bindingCalled", (params, sid) => {
     const payloadRaw = params.payload;
     if (typeof payloadRaw !== "string") return;
-    let parsed: { id?: string; name?: string; args?: unknown[] };
-    try {
-      parsed = JSON.parse(payloadRaw);
-    } catch {
-      return;
-    }
-    if (!parsed.id || !parsed.name) return;
+    const parsed = Option.getOrUndefined(
+      Schema.decodeOption(BindingCalledPayloadSchema)(payloadRaw),
+    );
+    if (!parsed?.id || !parsed.name) return;
     const fn = flowExposedFunctions.get(parsed.name);
     if (!fn) return;
     void (async () => {
@@ -1892,26 +2042,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   const isSessionInActiveSlot = (sid: string | undefined): boolean => {
     if (!activeSlot || !sid) return true;
     return sid === activeSlot.sessionId || activeSlot.tabs.some((t) => t.sessionId === sid);
-  };
-
-  const buildRequestInfo = (
-    req: {
-      readonly url: string;
-      readonly method?: string;
-      readonly headers?: unknown;
-      readonly postData?: unknown;
-    },
-    resourceType: unknown,
-  ): BrowserRequestInfo => {
-    const postDataStr = typeof req.postData === "string" ? req.postData : null;
-    return {
-      url: req.url,
-      method: req.method ?? "GET",
-      headers: normalizeCdpHeaders(req.headers),
-      resourceType: typeof resourceType === "string" ? resourceType.toLowerCase() : undefined,
-      postData: () => postDataStr,
-      postDataJSON: () => parseJsonOrNull(postDataStr),
-    };
   };
 
   cdpChannel.onEvent("Network.requestWillBeSent", (params, sid) => {
@@ -1943,14 +2073,15 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         ? (activeSlot.tabs[0]?.tabId ?? "page_1")
         : undefined;
     };
-    const key = (sid: string | undefined, reqId: string) => `${sid ?? ""}:${reqId}`;
     const on = (
       event: string,
-      fn: (k: string, p: Record<string, unknown>, sid: string | undefined) => void,
+      fn: (k: string, p: CdpJsonObject, sid: string | undefined) => void,
     ) =>
       cdpChannel.onEvent(event, (p, sid) => {
         const reqId = p["requestId"];
-        if (typeof reqId === "string" && reqId.length > 0) fn(key(sid, reqId), p, sid);
+        if (typeof reqId === "string" && reqId.length > 0) {
+          fn(makeHarRequestKey(sid, reqId), p, sid);
+        }
       });
     on("Network.requestWillBeSent", (k, p, sid) => {
       const page = harPage(sid);
@@ -2163,7 +2294,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       headers: parseFetchResponseHeaders(paused.responseHeaders),
       method: overrides?.method ?? state.curMethod,
       body: async () => text,
-      json: async () => JSON.parse(text),
+      json: async () => uncheckedCast(Schema.decodeSync(CdpJsonFromString)(text)),
       bodyBytes: async () => new Uint8Array(bytes),
     };
   };
@@ -2192,27 +2323,26 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       headers: { ...state.curHeaders },
       resourceType: state.resourceType,
       postData: () => postDataSnapshot,
-      postDataJSON: () => parseJsonOrNull(postDataSnapshot),
+      postDataJSON: () => uncheckedCast(parseJsonOrNull(postDataSnapshot)),
     };
-    let handled = false;
-    let fellBack = false;
+    const flags = { handled: false, fellBack: false };
     const routeObj: BrowserRoute = {
       request: () => reqInfo,
       continue: async (overrides) => {
-        if (handled) return;
-        handled = true;
+        if (flags.handled) return;
+        flags.handled = true;
         await continuePausedRequest(state, overrides);
       },
       fallback: async (overrides) => {
-        if (handled) return;
-        handled = true;
-        fellBack = true;
+        if (flags.handled) return;
+        flags.handled = true;
+        flags.fellBack = true;
         applyFallbackOverrides(state, overrides);
         await onFallback();
       },
       abort: async (errorCode) => {
-        if (handled) return;
-        handled = true;
+        if (flags.handled) return;
+        flags.handled = true;
         await cdpChannel.sendCommand(
           "Fetch.failRequest",
           { requestId: state.reqId, errorReason: cdpErrorReason(errorCode) },
@@ -2220,8 +2350,8 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         );
       },
       fulfill: async (response) => {
-        if (handled) return;
-        handled = true;
+        if (flags.handled) return;
+        flags.handled = true;
         await fulfillPausedRequest(state.reqId, state.sessionKey, response);
       },
       // Through the browser, as Playwright does: the request keeps the page's cookies, TLS
@@ -2234,8 +2364,8 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     } catch {
       // Fall through to continue if handler threw before resolving
     } finally {
-      if (!handled && !fellBack) {
-        handled = true;
+      if (!flags.handled && !flags.fellBack) {
+        flags.handled = true;
         await continuePausedRequest(state).catch(() => {});
       }
     }
@@ -2268,7 +2398,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       );
       return;
     }
-    if (rule.kind === "handler" && rule.handler) {
+    if (rule.handler) {
       await runRouteHandlerRule(state, rule.handler, () =>
         dispatchPausedRouteRules(state, matchingRules, idx + 1),
       );
@@ -2282,8 +2412,8 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       readonly request?: {
         readonly url?: string;
         readonly method?: string;
-        readonly headers?: unknown;
-        readonly postData?: unknown;
+        readonly headers?: CdpJsonValue;
+        readonly postData?: CdpJsonValue;
       };
       readonly resourceType?: string;
     },
@@ -2381,7 +2511,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
           // drivers so Network.enable, clean UA, routes, and init scripts install before byte 0.
           // Skip on ephemeral child contexts (`_markClosedOnKill`) so closing a child context's
           // WebSocket never detaches from the parent context's page (preserves WebAuthn — 2.14).
-          ...whenItemsLazy(!options._markClosedOnKill, () => [
+          ...whenItemsLazy(!options["_markClosedOnKill"], () => [
             cdpChannel
               .sendCommand(
                 "Target.setAutoAttach",
@@ -2490,7 +2620,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       const resolved = await cdpChannel.sendCommand<{
         object?: { objectId?: string };
       }>("DOM.resolveNode", { backendNodeId });
-      const inputObjectId = resolved?.object?.objectId;
+      const inputObjectId = resolved.object?.objectId;
       if (!inputObjectId) throw new Error("uploadFile(): the opened file chooser's input is gone");
       return inputObjectId;
     } finally {
@@ -2523,13 +2653,11 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     downloadConfiguredContexts.add(ctxKey);
   };
 
-  const warnNavigation = (message: string) => console.warn(message);
-
   const runStallRecoveredNavigation = async (target: string, targetSid: string | undefined) => {
     const navRes = await navigateWithStallRecovery(cdpChannel, target, {
       eventSessionId: targetSid,
       timeoutMs: navigationTimeoutMs,
-      log: warnNavigation,
+      log: console.warn,
     });
     if (navRes?.frameId) mainFrameId = navRes.frameId;
     if (navRes?.errorText && navRes.errorText !== "net::ERR_ABORTED") {
@@ -2542,7 +2670,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     let targetFrameCommitted = false;
     let expectedLoaderId: string | undefined;
     const seenLoaderIds = new Set<string>();
-    const isNonBlankUrl = (url: string) => url.length > 0 && url !== "about:blank";
     const matchesTargetSession = (sid: string | undefined) =>
       !targetSid || !sid || sid === targetSid;
     const recordFrameCommit = (loaderId: string | undefined, frameUrl: string) => {
@@ -2611,7 +2738,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       await cdpChannel.sendCommand("Page.enable").catch(() => {});
       const navRes = await navigateWithStallRecovery(cdpChannel, target, {
         timeoutMs: navigationTimeoutMs,
-        log: warnNavigation,
+        log: console.warn,
       });
       if (navRes?.frameId) mainFrameId = navRes.frameId;
       return;
@@ -2646,14 +2773,14 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   const ensureFetchIntercept = async () => {
     // Refresh every session where Spana enabled Fetch, not only the currently selected tab.
     // Otherwise removing a broad route can leave an already-enabled session over-intercepted.
-    const sessions: Array<string | null> = Array.from(
-      new Set([
-        ...fetchEnabledSessions,
-        ...(activeSlot
-          ? [activeSlot.sessionId, ...activeSlot.tabs.map((t) => t.sessionId)]
-          : [null]),
-      ]),
-    );
+    const sessionSet = new Set<string | null>(fetchEnabledSessions);
+    if (activeSlot) {
+      sessionSet.add(activeSlot.sessionId);
+      for (const tab of activeSlot.tabs) sessionSet.add(tab.sessionId);
+    } else {
+      sessionSet.add(null);
+    }
+    const sessions = Array.from(sessionSet);
     const enableParams = buildFetchEnableParams();
     for (const sid of sessions) fetchEnabledSessions.add(sid);
     await Promise.all(
@@ -2755,19 +2882,13 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     activeAuthenticatorId = slot.authenticatorId;
   };
 
-  const checkSessionAlive = async (sid: string): Promise<boolean> => {
-    try {
-      await cdpChannel.sendCommand(
-        "Runtime.evaluate",
-        { expression: "1", returnByValue: true },
-        sid,
-        2_000,
+  const checkSessionAlive = (sid: string): Promise<boolean> =>
+    cdpChannel
+      .sendCommand("Runtime.evaluate", { expression: "1", returnByValue: true }, sid, 2_000)
+      .then(
+        () => true,
+        () => false,
       );
-      return true;
-    } catch {
-      return false;
-    }
-  };
 
   const trySwitchToSurvivingTab = async (slot: CdpContextSlot): Promise<boolean> => {
     for (const tab of slot.tabs.slice()) {
@@ -2963,12 +3084,16 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     );
     blankWaiter.promise.catch(handledByLaterAwait);
     try {
-      await cdpChannel.sendCommand("Page.navigate", { url: "about:blank" }, undefined, 4_000);
+      const navigated = await cdpChannel
+        .sendCommand("Page.navigate", { url: "about:blank" }, undefined, 4_000)
+        .then(
+          () => true,
+          () => false,
+        );
+      if (!navigated) return false;
       await blankWaiter.promise.catch(() => {});
       isAtBlank = true;
       return true;
-    } catch {
-      return false;
     } finally {
       blankWaiter.cancel();
     }
@@ -2992,9 +3117,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     }
     if (!isAtBlank) {
       preResetOps.push(
-        clearInPageStorageAndNavigateToBlank().then((ok) => {
-          if (!ok) blankNavFailed = true;
-        }),
+        (async () => {
+          if (!(await clearInPageStorageAndNavigateToBlank())) blankNavFailed = true;
+        })(),
       );
     }
     if (preResetOps.length > 0) {
@@ -3083,7 +3208,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     const needsHealth = slotNeedsHealthCheck || activeSlot.tabs.length === 0;
     const slotWasHealthy = needsHealth ? await ensureActiveSlotHealthy() : true;
     slotNeedsHealthCheck = false;
-    if (slotWasHealthy && activeSlot) {
+    if (slotWasHealthy) {
       await resetHealthyHotCacheSlot(
         activeSlot,
         hadSubframeNavigation,
@@ -3192,34 +3317,26 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   const readNetworkResponseBodyWithRetry = async (
     requestId: string,
     responseSid: string | null,
+    attempt = 0,
   ): Promise<string> => {
-    let lastErr: unknown;
-    for (let attempt = 0; attempt < 60; attempt++) {
-      try {
-        const bodyRes = await cdpChannel.sendCommand<{ body?: string; base64Encoded?: boolean }>(
-          "Network.getResponseBody",
-          { requestId },
-          responseSid,
-        );
-        if (bodyRes?.base64Encoded && bodyRes.body) {
-          return Buffer.from(bodyRes.body, "base64").toString("utf8");
-        }
-        return bodyRes?.body ?? "";
-      } catch (err) {
-        lastErr = err;
-        const msg = formatError(err);
-        if (!/No resource with given identifier|No data found/i.test(msg) || attempt >= 59) {
-          throw err;
-        }
-        await new Promise((r) => setTimeout(r, 25));
+    try {
+      const bodyRes = await cdpChannel.sendCommand<{ body?: string; base64Encoded?: boolean }>(
+        "Network.getResponseBody",
+        { requestId },
+        responseSid,
+      );
+      if (bodyRes.base64Encoded && bodyRes.body) {
+        return Buffer.from(bodyRes.body, "base64").toString("utf8");
       }
+      return bodyRes.body ?? "";
+    } catch (err) {
+      const msg = formatError(err);
+      if (!/No resource with given identifier|No data found/i.test(msg) || attempt >= 59) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+      return readNetworkResponseBodyWithRetry(requestId, responseSid, attempt + 1);
     }
-    throw lastErr;
-  };
-
-  const resolveUploadAttachTimeout = (): number => {
-    const envTimeout = Number(process.env["SPANA_UPLOAD_TIMEOUT_MS"]);
-    return Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : UPLOAD_ATTACH_TIMEOUT_MS;
   };
 
   const waitForUploadTargetObjectId = async (
@@ -3233,7 +3350,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         "Runtime.evaluate",
         { expression: expr, returnByValue: false },
       );
-      if (evalRes?.result?.objectId) return evalRes.result.objectId;
+      if (evalRes.result?.objectId) return evalRes.result.objectId;
       await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error(
@@ -3255,7 +3372,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         returnByValue: true,
       },
     );
-    if (isFileInput?.result?.value === true) return objectId;
+    if (isFileInput.result?.value === true) return objectId;
     return objectIdOfFileChooserOpenedBy(
       objectId,
       selector,
@@ -3309,7 +3426,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     const nodeRes = await cdpChannel
       .sendCommand<{ nodeId?: number }>("DOM.requestNode", { objectId })
       .catch(() => ({ nodeId: undefined }));
-    if (nodeRes?.nodeId && nodeRes.nodeId > 0) {
+    if (nodeRes.nodeId && nodeRes.nodeId > 0) {
       await cdpChannel.sendCommand("DOM.setFileInputFiles", { nodeId: nodeRes.nodeId, files });
       return;
     }
@@ -3490,7 +3607,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
     dumpHierarchy: Effect.tryPromise({
       try: async () => {
-        const raw = await cdpChannel.evaluate<string>(CDP_DUMP_HIERARCHY_SCRIPT);
+        const raw = await cdpChannel.evaluate<string | undefined>(CDP_DUMP_HIERARCHY_SCRIPT);
         return raw ?? "{}";
       },
       catch: (e) => new DriverError({ message: `CDP dumpHierarchy failed: ${formatError(e)}` }),
@@ -3734,62 +3851,16 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         try: async () => {
           const delay = opts?.delay ?? 0;
           const chars = Array.from(text);
-          const dispatchChar = (ch: string): Array<Promise<unknown>> => {
-            const cp = ch.codePointAt(0) ?? 0;
-            if (cp > 0x7e) {
-              // Non-ASCII characters (e.g. Swedish åäö, accented Latin, CJK, emoji) have no US
-              // virtual keyCode and can be dropped by raw Input.dispatchKeyEvent on Linux Chromium.
-              // Dispatch keyDown + Input.insertText + keyUp (matching Playwright CRKeyboard).
-              return [
-                cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                  type: "keyDown",
-                  key: ch,
-                  modifiers: 0,
-                }),
-                cdpChannel.sendCommand("Input.insertText", { text: ch }),
-                cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                  type: "keyUp",
-                  key: ch,
-                  modifiers: 0,
-                }),
-              ];
-            }
-            const desc = parseCdpKeyDescriptor(ch);
-            return [
-              cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                type: "keyDown",
-                key: desc.key,
-                ...ifTruthy(desc.code, (v) => ({ code: v })),
-                ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
-                  windowsVirtualKeyCode: v,
-                  nativeVirtualKeyCode: v,
-                })),
-                modifiers: desc.modifiers,
-                text: ch,
-                unmodifiedText: ch,
-              }),
-              cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-                type: "keyUp",
-                key: desc.key,
-                ...ifTruthy(desc.code, (v) => ({ code: v })),
-                ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
-                  windowsVirtualKeyCode: v,
-                  nativeVirtualKeyCode: v,
-                })),
-                modifiers: desc.modifiers,
-              }),
-            ];
-          };
           if (delay <= 0) {
             // Pipeline all key events in FIFO order over the CDP WebSocket (~1 RTT total).
-            const pending: Array<Promise<unknown>> = [];
+            const pending: Array<Promise<CdpJsonObject>> = [];
             for (const ch of chars) {
-              pending.push(...dispatchChar(ch));
+              pending.push(...dispatchCdpChar(cdpChannel, ch));
             }
             await Promise.all(pending);
           } else {
             for (const ch of chars) {
-              await Promise.all(dispatchChar(ch));
+              await Promise.all(dispatchCdpChar(cdpChannel, ch));
               await new Promise((r) => setTimeout(r, delay));
             }
           }
@@ -3955,7 +4026,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
             .evaluate<WasmTrap[]>(
               `(() => (globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics().traps : []))()`,
             )
-            .catch(() => [] as WasmTrap[]);
+            .catch((): WasmTrap[] => []);
           const merged: WasmTrap[] = [...wasmTraps];
           const seen = new Set(merged.map((t) => `${t.source}:${t.name}:${t.message}`));
           for (const t of Array.isArray(pageTraps) ? pageTraps : []) {
@@ -4000,7 +4071,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
             }));
           const mergedTraps: WasmTrap[] = [...wasmTraps];
           const seen = new Set(mergedTraps.map((t) => `${t.source}:${t.name}:${t.message}`));
-          for (const t of raw.traps ?? []) {
+          for (const t of Array.isArray(raw.traps) ? raw.traps : []) {
             const key = `${t.source}:${t.name}:${t.message}`;
             if (!seen.has(key)) {
               seen.add(key);
@@ -4053,7 +4124,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
               await waiter.promise;
             } catch (waitErr) {
               throw new Error(
-                `Page reload timed out waiting for ${waitUntil} after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+                `Page reload timed out waiting for ${waitUntil} after ${navigationTimeoutMs}ms: ${formatError(waitErr)}`,
                 { cause: waitErr },
               );
             }
@@ -4067,7 +4138,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     getUrl: () =>
       Effect.tryPromise({
         try: async () => {
-          const url = await cdpChannel.evaluate<string>(
+          const url = await cdpChannel.evaluate<string | undefined>(
             "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
           );
           return url ?? "";
@@ -4135,7 +4206,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
               inflight += 1;
               if (idleTimer) clearTimeout(idleTimer);
             });
-            const onDone = (_p: unknown, sid?: string) => {
+            const onDone = (_p: CdpJsonObject, sid?: string) => {
               if (targetSid && sid && sid !== targetSid) return;
               inflight = Math.max(0, inflight - 1);
               armIdle();
@@ -4393,7 +4464,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
               // ignore temp dir cleanup errors
             }
           }
-          if (options._markClosedOnKill) {
+          if (options["_markClosedOnKill"]) {
             cdpChannel.markClosed("Browser context closed");
           }
           await cdpChannel.disconnect();
@@ -4468,7 +4539,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
               await waiter;
             } catch (waitErr) {
               throw new Error(
-                `History back navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+                `History back navigation timed out after ${navigationTimeoutMs}ms: ${formatError(waitErr)}`,
                 { cause: waitErr },
               );
             }
@@ -4537,7 +4608,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
                 await waiter;
               } catch (waitErr) {
                 throw new Error(
-                  `History forward navigation timed out after ${navigationTimeoutMs}ms: ${waitErr instanceof Error ? waitErr.message : String(waitErr)}`,
+                  `History forward navigation timed out after ${navigationTimeoutMs}ms: ${formatError(waitErr)}`,
                   { cause: waitErr },
                 );
               }
@@ -4555,7 +4626,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         catch: (e) => new DriverError({ message: `CDP forward failed: ${formatError(e)}` }),
       }),
 
-    evaluate: <T = unknown>(fn: string | ((...args: any[]) => T), ...args: unknown[]) =>
+    evaluate: <T = unknown>(fn: string | ((...args: never[]) => T), ...args: unknown[]) =>
       Effect.tryPromise({
         try: async () => {
           const expr =
@@ -4620,9 +4691,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       Effect.tryPromise({
         try: async () => {
           flowExposedFunctions.set(name, fn);
-          const sessions = activeSlot
+          const sessions: Array<string | null> = activeSlot
             ? activeSlot.tabs.map((t) => t.sessionId)
-            : [null as string | null];
+            : [null];
           await Promise.all(sessions.map((sid) => installExposeFunctionOnSession(sid, name)));
         },
         catch: (e) => new DriverError({ message: `CDP exposeFunction failed: ${formatError(e)}` }),
@@ -4643,12 +4714,12 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     }),
 
     getCdpSession: (): CdpSessionHandle => ({
-      send: <T = Record<string, unknown>>(method: string, params?: Record<string, unknown>) =>
+      send: <T = CdpJsonObject>(method: string, params?: object) =>
         cdpChannel.sendCommand<T>(method, params ?? {}),
-      on: (event: string, listener: (params: Record<string, unknown>) => void) =>
+      on: (event: string, listener: (params: object) => void) =>
         cdpChannel.onEvent(event, (params, sid) => {
           if (activeSlot && sid && sid !== activeSlot.sessionId) return;
-          listener(isRecord(params) ? params : {});
+          listener(params);
         }),
       get sessionId() {
         return activeSlot?.sessionId;
@@ -4670,10 +4741,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     unroute: (matcher, handler) =>
       Effect.tryPromise({
         try: async () => {
-          const matchersEqual = (a: BrowserRouteMatcher, b: BrowserRouteMatcher) =>
-            Predicate.isRegExp(a) && Predicate.isRegExp(b)
-              ? a.source === b.source && a.flags === b.flags
-              : a === b;
           const previousCount = routeRules.length;
           for (let i = routeRules.length - 1; i >= 0; i--) {
             const r = routeRules[i];
@@ -4747,7 +4814,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     loadCookies: (path) =>
       Effect.tryPromise({
         try: async () => {
-          const cookies = JSON.parse(await readFile(path, "utf8"));
+          const cookies = await Schema.decodePromise(CdpJsonFromString)(
+            await readFile(path, "utf8"),
+          );
           if (Array.isArray(cookies)) {
             await cdpChannel.sendCommand("Network.setCookies", { cookies });
           }
@@ -4808,21 +4877,13 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       Effect.tryPromise({
         try: async () => {
           const timeoutMs = waitOpts?.timeout ?? 15_000;
-          const slotSessions = (): Set<string> | null => {
-            if (!activeSlot) return null;
-            const set = new Set<string>([activeSlot.sessionId]);
-            for (const t of activeSlot.tabs) {
-              if (t.sessionId) set.add(t.sessionId);
-            }
-            return set;
-          };
           const matchesActiveSlot = (sid?: string): boolean => {
-            const allowed = slotSessions();
+            const allowed = getSlotSessions(activeSlot);
             if (!allowed || !sid) return true;
             return allowed.has(sid);
           };
           activeResponseWatchers += 1;
-          const initialSessions = slotSessions();
+          const initialSessions = getSlotSessions(activeSlot);
           if (initialSessions && initialSessions.size > 0) {
             await Promise.all(Array.from(initialSessions).map((sid) => ensureNetworkEnabled(sid)));
           } else {
@@ -4848,7 +4909,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
                 readonly url?: string;
                 readonly status?: number;
                 readonly statusText?: string;
-                readonly headers?: Record<string, unknown>;
+                readonly headers?: CdpJsonValue;
               },
               requestId: string,
               sid?: string,
@@ -4864,7 +4925,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
                 body: () => readNetworkResponseBodyWithRetry(requestId, responseSid),
                 json: async () => {
                   const text = info.body ? await info.body() : "";
-                  return JSON.parse(text);
+                  return uncheckedCast(Schema.decodeSync(CdpJsonFromString)(text));
                 },
               };
               const matched =
@@ -4901,9 +4962,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
     onRequest: (listener) => {
       requestListeners.add(listener);
-      const sessions = activeSlot
+      const sessions: Array<string | null> = activeSlot
         ? activeSlot.tabs.map((t) => t.sessionId)
-        : [null as string | null];
+        : [null];
       for (const sid of sessions) {
         void ensureNetworkEnabled(sid).catch(ignoreBestEffortFailure);
       }
@@ -4915,9 +4976,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     waitForRequest: (matcher, waitOpts) =>
       Effect.gen(function* () {
         const timeoutMs = waitOpts?.timeout ?? 15_000;
-        const sessions = activeSlot
+        const sessions: Array<string | null> = activeSlot
           ? activeSlot.tabs.map((t) => t.sessionId)
-          : [null as string | null];
+          : [null];
         yield* Effect.forEach(
           sessions,
           (sid) =>
@@ -4930,9 +4991,8 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
           },
         );
         const request = yield* fromListener<BrowserRequestInfo>((emit) => {
-          const listener = (req: BrowserRequestInfo) => emit(req);
-          requestListeners.add(listener);
-          return () => requestListeners.delete(listener);
+          requestListeners.add(emit);
+          return () => requestListeners.delete(emit);
         }).pipe(
           Stream.filter((req) =>
             typeof matcher === "function" ? matcher(req) : matchUrl(matcher, req.url),
@@ -5190,7 +5250,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
           currentNetworkConditions = { ...conditions };
           // Apply to ALL tabs in the active browser context (3.16), and to their dedicated and
           // service workers (0.30.1): a worker's fetch is not covered by its page's emulation.
-          const sessions = activeSlot
+          const sessions: Array<string | null> = activeSlot
             ? Array.from(
                 new Set([
                   activeSlot.sessionId,
@@ -5198,7 +5258,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
                   ...workerSessions.keys(),
                 ]),
               )
-            : [null as string | null, ...workerSessions.keys()];
+            : [null, ...workerSessions.keys()];
           await Promise.all(
             sessions.map((sid) => applyNetworkConditionsToSession(sid, conditions)),
           );
