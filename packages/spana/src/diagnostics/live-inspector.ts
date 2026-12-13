@@ -222,8 +222,8 @@ export function buildComponentTreeScript(opts?: { maxDepth?: number; maxNodes?: 
           nodes.push({
             framework: "react",
             name: String(name),
-            ...ifTruthy(testID, (val) => ({ testID: String(val) })),
-            ...whenObj(summarizeProps(props), { props: summarizeProps(props) }),
+            ...(testID ? { testID: String(testID) } : {}),
+            ...(summarizeProps(props) ? { props: summarizeProps(props) } : {}),
             children,
           });
         } else if (cur.child && depth < MAX_DEPTH) {
@@ -272,7 +272,7 @@ export function buildComponentTreeScript(opts?: { maxDepth?: number; maxNodes?: 
             return [{
               framework: "vue",
               name: String(name),
-              ...whenObj(summarizeProps(node.props), { props: summarizeProps(node.props) }),
+              ...(summarizeProps(node.props) ? { props: summarizeProps(node.props) } : {}),
               children,
             }];
           }
@@ -287,7 +287,7 @@ export function buildComponentTreeScript(opts?: { maxDepth?: number; maxNodes?: 
         roots.push({
           framework: "web-component",
           name: el.tagName.toLowerCase(),
-          ...whenObj(el.getAttribute("data-testid"), { testID: el.getAttribute("data-testid") }),
+          ...(el.getAttribute("data-testid") ? { testID: el.getAttribute("data-testid") } : {}),
           children: [],
         });
       }
@@ -343,17 +343,17 @@ export function buildPerformanceProfileScript(): string {
       return {
         url: s.url,
         timestamp: s.timestamp,
-        ...ifTruthy(s.navigation, (v) => ({ navigation: v })),
+        ...(s.navigation ? { navigation: s.navigation } : {}),
         vitals: {
-          ...ifDefined(s.vitals.fcpMs, (v) => ({ fcpMs: v })),
-          ...ifDefined(s.vitals.lcpMs, (v) => ({ lcpMs: v })),
+          ...(s.vitals.fcpMs !== undefined ? { fcpMs: s.vitals.fcpMs } : {}),
+          ...(s.vitals.lcpMs !== undefined ? { lcpMs: s.vitals.lcpMs } : {}),
           cls: s.vitals.cls,
         },
         longTaskCount: s.longTaskCount,
         longTaskTotalMs: s.longTaskTotalMs,
         resourceCount: s.resourceCount,
         slowestResources: s.slowestResources,
-        ...ifTruthy(s.jsHeap, (v) => ({ jsHeap: v })),
+        ...(s.jsHeap ? { jsHeap: s.jsHeap } : {}),
         domNodeCount: s.domNodeCount,
       };
     }
@@ -393,24 +393,24 @@ export function buildPerformanceProfileScript(): string {
     return {
       url: String(window.location.href || ""),
       timestamp: new Date().toISOString(),
-      ...ifTruthy(nav, (val) => ({
+      ...(nav ? {
         navigation: {
-          ttfbMs: Math.round(Number(val.responseStart || 0)),
-          domContentLoadedMs: Math.round(Number(val.domContentLoadedEventEnd || 0)),
-          loadEventMs: Math.round(Number(val.loadEventEnd || 0)),
-          transferSizeBytes: Number(val.transferSize || 0),
+          ttfbMs: Math.round(Number(nav.responseStart || 0)),
+          domContentLoadedMs: Math.round(Number(nav.domContentLoadedEventEnd || 0)),
+          loadEventMs: Math.round(Number(nav.loadEventEnd || 0)),
+          transferSizeBytes: Number(nav.transferSize || 0),
         },
-      })),
+      } : {}),
       vitals: {
-        ...ifTruthy(fcpEntry, (val) => ({ fcpMs: Math.round(Number(val.startTime || 0)) })),
-        ...ifTruthy(lcpEntry, (val) => ({ lcpMs: Math.round(Number(val.startTime || 0)) })),
+        ...(fcpEntry ? { fcpMs: Math.round(Number(fcpEntry.startTime || 0)) } : {}),
+        ...(lcpEntry ? { lcpMs: Math.round(Number(lcpEntry.startTime || 0)) } : {}),
         cls: Math.round(cls * 10000) / 10000,
       },
       longTaskCount: longTasks.length,
       longTaskTotalMs: Math.round(longTaskTotalMs),
       resourceCount: resources.length,
       slowestResources,
-      ...ifTruthy(mem, (val) => ({ jsHeap: val })),
+      ...(mem ? { jsHeap: mem } : {}),
       domNodeCount: document.querySelectorAll("*").length,
     };
   })()`;

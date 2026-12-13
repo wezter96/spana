@@ -1,4 +1,11 @@
-import { ifDefined, ifTruthy, optionalItems, whenItems, whenObj } from "../core/compact.js";
+import {
+  ifDefined,
+  ifTruthy,
+  optionalItems,
+  whenItems,
+  whenItemsLazy,
+  whenObj,
+} from "../core/compact.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
@@ -326,7 +333,7 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
       "AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,HttpsUpgrades," +
       "HttpsFirstBalancedModeAutoEnable,LensOverlay,PaintHolding,ThirdPartyStoragePartitioning," +
       "AvoidCorsURLLoaderRestartOnRedirect,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch",
-    ...whenItems(options.headlessShell, headlessShellParityArgs(extraArgs)),
+    ...whenItemsLazy(options.headlessShell, () => headlessShellParityArgs(extraArgs)),
     ...extraArgs,
     options.startupWindow === false ? "--no-startup-window" : "about:blank",
   ];
@@ -1715,7 +1722,7 @@ export function makeLightweightCdpDriver(
         cdpChannel
           .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId)
           .catch(() => {}),
-        ...whenItems(useInjectedRuntime, [
+        ...whenItemsLazy(useInjectedRuntime, () => [
           cdpChannel
             .sendCommand(
               "Page.addScriptToEvaluateOnNewDocument",
@@ -1724,7 +1731,7 @@ export function makeLightweightCdpDriver(
             )
             .catch(() => {}),
         ]),
-        ...whenItems(readyInitScript, [
+        ...whenItemsLazy(readyInitScript, () => [
           cdpChannel
             .sendCommand(
               "Page.addScriptToEvaluateOnNewDocument",
@@ -1752,7 +1759,7 @@ export function makeLightweightCdpDriver(
             sessionId,
           )
           .catch(() => {}),
-        ...whenItems(targetHasTouch, [
+        ...whenItemsLazy(targetHasTouch, () => [
           cdpChannel
             .sendCommand(
               "Emulation.setTouchEmulationEnabled",
@@ -1761,9 +1768,9 @@ export function makeLightweightCdpDriver(
             )
             .catch(() => {}),
         ]),
-        ...whenItems(
+        ...whenItemsLazy(
           !options.emulation?.userAgent && !options.emulation?.locale && defaultCleanUserAgent,
-          [
+          () => [
             cdpChannel
               .sendCommand(
                 "Emulation.setUserAgentOverride",
@@ -2355,7 +2362,7 @@ export function makeLightweightCdpDriver(
         cdpChannel
           .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, childSid)
           .catch(() => {}),
-        ...whenItems(popupUa, [
+        ...whenItemsLazy(popupUa, () => [
           cdpChannel
             .sendCommand(
               "Emulation.setUserAgentOverride",
@@ -3493,7 +3500,7 @@ export function makeLightweightCdpDriver(
             // drivers so Network.enable, clean UA, routes, and init scripts install before byte 0.
             // Skip on ephemeral child contexts (`_markClosedOnKill`) so closing a child context's
             // WebSocket never detaches from the parent context's page (preserves WebAuthn — 2.14).
-            ...whenItems(!options._markClosedOnKill, [
+            ...whenItemsLazy(!options._markClosedOnKill, () => [
               cdpChannel
                 .sendCommand(
                   "Target.setAutoAttach",

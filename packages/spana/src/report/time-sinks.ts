@@ -1,4 +1,4 @@
-import { ifTruthy, whenObj } from "../core/compact.js";
+import { ifTruthy } from "../core/compact.js";
 /**
  * Time-sink report (0.29): where the run's flow time went, summed over every flow that has
  * timings, and the flows that spent the most time idle, each with a one-line fix hint.
@@ -136,7 +136,7 @@ export function buildTimeSinkReport(results: readonly FlowResult[]): TimeSinkRep
       timedOutMs: s.timedOutMs,
       slowEvaluateMs: s.slowEvaluateMs,
       ...ifTruthy(s.labeledWaitMs, (v) => ({ labeledWaitMs: v, waits: s.waits })),
-      ...whenObj(s.sites[0], { hint: hintFor(s.sites[0]) }),
+      ...ifTruthy(s.sites[0], (first) => ({ hint: hintFor(first) })),
       sites: s.sites,
     });
   }

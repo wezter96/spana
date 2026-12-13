@@ -37,3 +37,8 @@ export function optionalItems<T>(items: Iterable<T> | undefined): readonly T[] {
   if (!items) return [];
   return Array.isArray(items) ? (items as readonly T[]) : Array.from(items);
 }
+
+/** Lazily compute `items` only when `condition` is truthy (safe for side-effecting calls). */
+export function whenItemsLazy<T>(condition: unknown, build: () => readonly T[]): readonly T[] {
+  return condition ? build() : [];
+}
