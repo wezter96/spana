@@ -28,12 +28,21 @@ const CACHEABLE_TYPES = new Set<string>(STATIC_CACHE_RESOURCE_TYPES);
 
 type HeaderBag = Record<string, string>;
 
-export function lowerHeaders(
-  headers: Record<string, unknown> | Array<{ name: string; value: string }> | undefined,
-): HeaderBag {
+interface HeaderEntry {
+  readonly name: string;
+  readonly value: string;
+}
+
+function isHeaderEntryList(
+  value: object | ReadonlyArray<HeaderEntry>,
+): value is ReadonlyArray<HeaderEntry> {
+  return Array.isArray(value);
+}
+
+export function lowerHeaders(headers: object | ReadonlyArray<HeaderEntry> | undefined) {
   const out: HeaderBag = {};
   if (!headers) return out;
-  const pairs = Array.isArray(headers)
+  const pairs = isHeaderEntryList(headers)
     ? headers.map((h) => [h.name, h.value] as const)
     : Object.entries(headers).map(([k, v]) => [k, String(v)] as const);
   for (const [k, v] of pairs) {
@@ -56,6 +65,13 @@ function parseCacheControl(value: string | undefined): Map<string, string | true
   return out;
 }
 
+function hasBypassRequestHeaders(h: HeaderBag): boolean {
+  if (h["authorization"] !== undefined || h["range"] !== undefined) return true;
+  const cc = parseCacheControl(h["cache-control"]);
+  if (cc.has("no-cache") || cc.has("no-store") || cc.has("max-age")) return true;
+  return /no-cache/i.test(h["pragma"] ?? "");
+}
+
 /** Can a cached response answer this request (and may its response be stored)? */
 export function isCacheableRequest(req: {
   method: string;
@@ -66,12 +82,42 @@ export function isCacheableRequest(req: {
   if (req.method.toUpperCase() !== "GET") return false;
   if (!req.resourceType || !CACHEABLE_TYPES.has(req.resourceType)) return false;
   if (!/^https?:\/\//i.test(req.url)) return false;
-  const h = req.headers;
-  if (h["authorization"] !== undefined || h["range"] !== undefined) return false;
-  const cc = parseCacheControl(h["cache-control"]);
-  if (cc.has("no-cache") || cc.has("no-store") || cc.has("max-age")) return false;
-  if (/no-cache/i.test(h["pragma"] ?? "")) return false;
-  return true;
+  return !hasBypassRequestHeaders(req.headers);
+}
+
+function hasDisallowedVary(vary: string | undefined): boolean {
+  if (vary === undefined) return false;
+  return vary
+    .split(",")
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean)
+    .some((v) => v !== "accept-encoding");
+}
+
+function hasUncacheableResponseHeaders(h: HeaderBag, cc: Map<string, string | true>): boolean {
+  if (h["set-cookie"] !== undefined || h["content-range"] !== undefined) return true;
+  if (hasDisallowedVary(h["vary"])) return true;
+  if (cc.has("no-store") || cc.has("no-cache") || cc.has("private")) return true;
+  return /no-cache/i.test(h["pragma"] ?? "");
+}
+
+function cacheControlLifetimeMs(cc: Map<string, string | true>, age: number): number | undefined {
+  const sMaxAge = Number(cc.get("s-maxage"));
+  const maxAge = Number(cc.get("max-age"));
+  if (cc.has("immutable") && !(cc.has("max-age") && !(maxAge > 0))) {
+    const ttl = maxAge > 0 ? maxAge : 365 * 24 * 3600;
+    return Math.max(0, ttl - age) * 1000;
+  }
+  if (sMaxAge > 0) return Math.max(0, sMaxAge - age) * 1000;
+  if (cc.has("max-age")) return maxAge > 0 ? Math.max(0, maxAge - age) * 1000 : 0;
+  return undefined;
+}
+
+function expiresLifetimeMs(h: HeaderBag, now: number): number {
+  if (h["expires"] === undefined) return 0;
+  const exp = Date.parse(h["expires"]);
+  const date = h["date"] ? Date.parse(h["date"]) : now;
+  return Number.isFinite(exp) && Number.isFinite(date) && exp > date ? exp - date : 0;
 }
 
 /**
@@ -84,32 +130,12 @@ export function cacheableLifetimeMs(
 ): number {
   if (res.status !== 200) return 0;
   const h = res.headers;
-  if (h["set-cookie"] !== undefined) return 0;
-  if (h["vary"] !== undefined) {
-    const varies = h["vary"]
-      .split(",")
-      .map((v) => v.trim().toLowerCase())
-      .filter(Boolean);
-    if (varies.some((v) => v !== "accept-encoding")) return 0;
-  }
-  if (h["content-range"] !== undefined) return 0;
   const cc = parseCacheControl(h["cache-control"]);
-  if (cc.has("no-store") || cc.has("no-cache") || cc.has("private")) return 0;
-  if (/no-cache/i.test(h["pragma"] ?? "")) return 0;
-  const sMaxAge = Number(cc.get("s-maxage"));
-  const maxAge = Number(cc.get("max-age"));
+  if (hasUncacheableResponseHeaders(h, cc)) return 0;
   const age = Number(h["age"]) || 0;
-  if (cc.has("immutable") && !(cc.has("max-age") && !(maxAge > 0))) {
-    return Math.max(0, (maxAge > 0 ? maxAge : 365 * 24 * 3600) - age) * 1000;
-  }
-  if (sMaxAge > 0) return Math.max(0, sMaxAge - age) * 1000;
-  if (cc.has("max-age")) return maxAge > 0 ? Math.max(0, maxAge - age) * 1000 : 0;
-  if (h["expires"] !== undefined) {
-    const exp = Date.parse(h["expires"]);
-    const date = h["date"] ? Date.parse(h["date"]) : now;
-    return Number.isFinite(exp) && Number.isFinite(date) && exp > date ? exp - date : 0;
-  }
-  return 0;
+  const ccLifetime = cacheControlLifetimeMs(cc, age);
+  if (ccLifetime !== undefined) return ccLifetime;
+  return expiresLifetimeMs(h, now);
 }
 
 export type WarmResourceType = (typeof STATIC_CACHE_RESOURCE_TYPES)[number];
@@ -207,7 +233,7 @@ export const WARM_DOCUMENT_PATH = "/__spana_cache_warm__";
  * `window.__spanaWarmDone` with the count. `identity` tells the caller it may ask for
  * uncompressed bodies: no asset varies on `Accept-Encoding`.
  */
-export function buildWarmDocument(assets: WarmAsset[]): { html: string; identity: boolean } {
+export function buildWarmDocument(assets: WarmAsset[]) {
   const list = JSON.stringify(assets.map((a) => a.url)).replaceAll("<", "\\u003c");
   const html = `<!doctype html><meta charset="utf-8"><script>
 window.__spanaWarmDone = (async () => {

@@ -5,10 +5,9 @@ import { ifTruthy, ifTruthyItems, optionalItems } from "../core/compact.js";
  * Direct CDP driver (the same engine as web runs).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { createRequire } from "node:module";
-import { join } from "node:path";
-import { Effect, Predicate } from "effect";
-import { isRecord } from "../core/type-guards.js";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { DriverError, formatError } from "../errors.js";
 import { createLightweightCdpDriver } from "./cdp-browser.js";
 import type { ElectronDriverOptions } from "./electron.js";
@@ -16,14 +15,39 @@ import type { LaunchOptions, RawDriverService } from "./raw-driver.js";
 
 const LAUNCH_TIMEOUT_MS = 30_000;
 
+const CdpTargetEntrySchema = Schema.Struct({
+  type: Schema.optional(Schema.String),
+});
+const CdpTargetListFromJson = Schema.fromJsonString(Schema.Array(CdpTargetEntrySchema));
+
+function readElectronExecutableAtDir(dir: string): string | undefined {
+  const electronPkgDir = join(dir, "node_modules", "electron");
+  const pathFile = join(electronPkgDir, "path.txt");
+  let relPath: string | undefined;
+  try {
+    relPath = readFileSync(pathFile, "utf-8").trim();
+  } catch {
+    relPath = undefined;
+  }
+  if (relPath === undefined) return undefined;
+  const overrideDist = process.env["ELECTRON_OVERRIDE_DIST_PATH"];
+  if (overrideDist) {
+    return join(overrideDist, relPath || "electron");
+  }
+  return relPath ? join(electronPkgDir, "dist", relPath) : undefined;
+}
+
+function searchElectronExecutableUpwards(dir: string): string | undefined {
+  const found = readElectronExecutableAtDir(dir);
+  if (found) return found;
+  const parent = dirname(dir);
+  if (parent === dir) return undefined;
+  return searchElectronExecutableUpwards(parent);
+}
+
 /** The `electron` package's binary, resolved from the app's folder (what `npx electron` runs). */
 export function resolveElectronExecutable(cwd: string = process.cwd()): string | undefined {
-  try {
-    const exe = createRequire(join(cwd, "package.json"))("electron") as unknown;
-    return typeof exe === "string" ? exe : undefined;
-  } catch {
-    return undefined;
-  }
+  return searchElectronExecutableUpwards(resolve(cwd));
 }
 
 export interface ElectronCdpProcess {
@@ -31,6 +55,67 @@ export interface ElectronCdpProcess {
   endpoint: string;
   pid?: number;
   close(): Promise<void>;
+}
+
+function waitForDevToolsWsUrl(child: ChildProcess): Promise<string> {
+  const stderrStream = child.stderr;
+  if (!stderrStream) {
+    return Promise.reject(new Error("Electron process did not attach stderr pipe"));
+  }
+  return new Promise<string>((resolveUrl, rejectUrl) => {
+    let stderr = "";
+    const timer = setTimeout(
+      () =>
+        rejectUrl(new Error(`Electron did not open a DevTools port in ${LAUNCH_TIMEOUT_MS} ms`)),
+      LAUNCH_TIMEOUT_MS,
+    );
+    stderrStream.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+      const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
+      if (m?.[1]) {
+        clearTimeout(timer);
+        resolveUrl(m[1]);
+      }
+    });
+    child.once("error", (e) => {
+      clearTimeout(timer);
+      rejectUrl(e);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      rejectUrl(
+        new Error(
+          `Electron exited (${signal ?? code}) before its DevTools port opened:\n${stderr.slice(-2000)}`,
+        ),
+      );
+    });
+  });
+}
+
+async function hasPageTarget(endpoint: string, fetchFn: typeof fetch): Promise<boolean> {
+  const text = await fetchFn(`${endpoint}/json/list`)
+    .then((res) => res.text())
+    .catch(() => "");
+  if (!text) return false;
+  const targets = Option.getOrElse(Schema.decodeOption(CdpTargetListFromJson)(text), () => []);
+  return targets.some((t) => t.type === "page");
+}
+
+async function waitForFirstElectronPage(
+  endpoint: string,
+  child: ChildProcess,
+  deadline: number,
+  fetchFn: typeof fetch,
+): Promise<void> {
+  if (await hasPageTarget(endpoint, fetchFn)) return;
+  if (child.exitCode !== null) {
+    throw new Error("Electron exited before it opened a window");
+  }
+  if (Date.now() > deadline) {
+    throw new Error(`Electron opened no window in ${LAUNCH_TIMEOUT_MS} ms`);
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  return waitForFirstElectronPage(endpoint, child, deadline, fetchFn);
 }
 
 /** Start Electron with remote debugging and wait until it has a page (its first window). */
@@ -55,7 +140,7 @@ export async function launchElectronForCdp(
     env: { ...process.env, ...options.env },
     stdio: ["ignore", "ignore", "pipe"],
   });
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const exited = new Promise<void>((resolveExit) => child.once("exit", () => resolveExit()));
   const close = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill("SIGTERM");
@@ -65,59 +150,40 @@ export async function launchElectronForCdp(
   };
 
   try {
-    const stderrStream = child.stderr;
-    if (!stderrStream) throw new Error("Electron process did not attach stderr pipe");
-    const wsUrl = await new Promise<string>((resolve, reject) => {
-      let stderr = "";
-      const timer = setTimeout(
-        () => reject(new Error(`Electron did not open a DevTools port in ${LAUNCH_TIMEOUT_MS} ms`)),
-        LAUNCH_TIMEOUT_MS,
-      );
-      stderrStream.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString();
-        const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
-        if (m?.[1]) {
-          clearTimeout(timer);
-          resolve(m[1]);
-        }
-      });
-      child.once("error", (e) => {
-        clearTimeout(timer);
-        reject(e);
-      });
-      child.once("exit", (code, signal) => {
-        clearTimeout(timer);
-        reject(
-          new Error(
-            `Electron exited (${signal ?? code}) before its DevTools port opened:\n${stderr.slice(-2000)}`,
-          ),
-        );
-      });
-    });
+    const wsUrl = await waitForDevToolsWsUrl(child);
     const endpoint = `http://${new URL(wsUrl).host}`;
     // The first BrowserWindow shows up as a "page" target shortly after start.
-    const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
-    for (;;) {
-      const rawTargets: unknown = await fetchFn(`${endpoint}/json/list`)
-        .then((r) => r.json())
-        .catch(() => []);
-      if (
-        Array.isArray(rawTargets) &&
-        rawTargets.some((t) => isRecord(t) && t["type"] === "page")
-      ) {
-        break;
-      }
-      if (child.exitCode !== null) throw new Error("Electron exited before it opened a window");
-      if (Date.now() > deadline)
-        throw new Error(`Electron opened no window in ${LAUNCH_TIMEOUT_MS} ms`);
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    stderrStream.resume();
+    await waitForFirstElectronPage(endpoint, child, Date.now() + LAUNCH_TIMEOUT_MS, fetchFn);
+    child.stderr?.resume();
     return { endpoint, pid: child.pid, close };
   } catch (e) {
     await close();
     throw e;
   }
+}
+
+function resolveElectronAttachUrl(options: ElectronDriverOptions): string | undefined {
+  if (options.cdpUrl) return options.cdpUrl;
+  if (options.cdpPort && !options.entry && !options.executablePath) {
+    return `http://127.0.0.1:${options.cdpPort}`;
+  }
+  return undefined;
+}
+
+function normalizeBrowserCdpEndpoint(rawEndpoint: string): string {
+  // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
+  // own window is wanted, so use the HTTP endpoint of that host instead.
+  return /^wss?:\/\/[^/]+\/devtools\/browser\//.test(rawEndpoint)
+    ? rawEndpoint.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
+    : rawEndpoint;
+}
+
+function runProcessCleanup(fn: () => Promise<void>): Effect.Effect<void> {
+  return Effect.tryPromise({
+    try: fn,
+    catch: (error) =>
+      new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+  }).pipe(Effect.orDie);
 }
 
 /**
@@ -128,11 +194,7 @@ export async function launchElectronForCdp(
 export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(function* (
   options: ElectronDriverOptions,
 ): Effect.fn.Return<RawDriverService, DriverError> {
-  const attachUrl =
-    options.cdpUrl ??
-    (options.cdpPort && !options.entry && !options.executablePath
-      ? `http://127.0.0.1:${options.cdpPort}`
-      : undefined);
+  const attachUrl = resolveElectronAttachUrl(options);
   if (!attachUrl && !options.entry && !options.executablePath) {
     return yield* new DriverError({
       message:
@@ -146,30 +208,16 @@ export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(fu
         catch: (e) =>
           new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
       });
-  // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
-  // own window is wanted, so use the HTTP endpoint of that host instead.
   const rawEndpoint = attachUrl ?? proc?.endpoint;
   if (!rawEndpoint) {
     return yield* new DriverError({ message: "Failed to resolve Electron CDP endpoint." });
   }
-  const endpoint = /^wss?:\/\/[^/]+\/devtools\/browser\//.test(rawEndpoint)
-    ? rawEndpoint.replace(/^ws(s?):\/\/([^/]+)\/.*$/, "http$1://$2")
-    : rawEndpoint;
   const base = yield* createLightweightCdpDriver({
-    cdpUrl: endpoint,
+    cdpUrl: normalizeBrowserCdpEndpoint(rawEndpoint),
     engineLabel: "electron",
     ...ifTruthy(options.url, (v) => ({ baseUrl: v })),
-  }).pipe(
-    Effect.tapError(() =>
-      Effect.tryPromise({
-        try: () => proc?.close() ?? Promise.resolve(),
-        catch: (error) =>
-          new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
-      }).pipe(Effect.orDie),
-    ),
-  );
+  }).pipe(Effect.tapError(() => runProcessCleanup(() => proc?.close() ?? Promise.resolve())));
   const domChannel = options.domChannel;
-
   const windowSize = base.evaluate<{ w: number; h: number }>("({ w: innerWidth, h: innerHeight })");
 
   return {
@@ -204,21 +252,12 @@ export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(fu
       }),
     killApp: (appRef: string) =>
       Effect.gen(function* () {
-        yield* Effect.tryPromise({
-          try: () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
-          catch: (error) =>
-            new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
-        }).pipe(Effect.orDie);
+        yield* runProcessCleanup(
+          () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
+        );
         yield* base.killApp(appRef).pipe(Effect.ignore);
         // Attached apps are not ours to stop.
-        if (proc)
-          yield* Effect.tryPromise({
-            try: () => proc.close(),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
+        if (proc) yield* runProcessCleanup(() => proc.close());
       }),
   } satisfies RawDriverService;
 });

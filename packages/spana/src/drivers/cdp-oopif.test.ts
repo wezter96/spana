@@ -3,23 +3,31 @@ import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-g
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, it } from "bun:test";
 import { CdpDomChannel, type MinimalWebSocket } from "../channels/cdp-client.js";
+import type { DomChannel } from "../channels/dom-channel.js";
 import { makeLightweightCdpDriver } from "./cdp-browser.js";
 import { resolveWebEngine } from "../runtime/local.js";
 import type { ProvConfig } from "../schemas/config.js";
 
 interface MockCdpParams {
-  readonly expression?: string;
-  readonly autoAttach?: boolean;
-  readonly flatten?: boolean;
-  readonly sessionId?: string;
-  readonly targetId?: string;
+  expression?: string;
+  autoAttach?: boolean;
+  flatten?: boolean;
+  sessionId?: string;
+  targetId?: string;
 }
 
 interface MockCdpMessage {
-  readonly id: number;
-  readonly method: string;
-  readonly params?: MockCdpParams;
-  readonly sessionId?: string;
+  id: number;
+  method: string;
+  params?: MockCdpParams;
+  sessionId?: string;
+}
+
+type MockWsListener = Parameters<MinimalWebSocket["addEventListener"]>[1];
+type MockWsEvent = { readonly data?: string };
+
+function isCdpDomChannel(channel: DomChannel | undefined): channel is CdpDomChannel {
+  return isRecord(channel) && typeof channel["getChildSessions"] === "function";
 }
 
 function parseMockCdpMessage(raw: string): MockCdpMessage {
@@ -27,40 +35,42 @@ function parseMockCdpMessage(raw: string): MockCdpMessage {
   if (!isRecord(parsed)) {
     return { id: 0, method: "" };
   }
-  const rawParams = parsed["params"];
-  let params: MockCdpParams | undefined;
-  if (isRecord(rawParams)) {
-    params = {
-      ...ifTruthy(asOptString(rawParams["expression"]), (v) => ({ expression: v })),
-      ...(asOptBoolean(rawParams["autoAttach"]) !== undefined
-        ? { autoAttach: asOptBoolean(rawParams["autoAttach"]) }
-        : {}),
-      ...(asOptBoolean(rawParams["flatten"]) !== undefined
-        ? { flatten: asOptBoolean(rawParams["flatten"]) }
-        : {}),
-      ...ifTruthy(asOptString(rawParams["sessionId"]), (v) => ({ sessionId: v })),
-      ...ifTruthy(asOptString(rawParams["targetId"]), (v) => ({ targetId: v })),
-    };
-  }
-  const sessionId = asOptString(parsed["sessionId"]);
-  return {
+  const msg: MockCdpMessage = {
     id: asOptNumber(parsed["id"]) ?? 0,
     method: asOptString(parsed["method"]) ?? "",
-    ...(params ? { params } : {}),
-    ...ifTruthy(sessionId, (v) => ({ sessionId: v })),
   };
+  const rawParams = parsed["params"];
+  if (isRecord(rawParams)) {
+    const params: MockCdpParams = {};
+    const expression = asOptString(rawParams["expression"]);
+    if (expression) params.expression = expression;
+    const autoAttach = asOptBoolean(rawParams["autoAttach"]);
+    if (autoAttach !== undefined) params.autoAttach = autoAttach;
+    const flatten = asOptBoolean(rawParams["flatten"]);
+    if (flatten !== undefined) params.flatten = flatten;
+    const sessionId = asOptString(rawParams["sessionId"]);
+    if (sessionId) params.sessionId = sessionId;
+    const targetId = asOptString(rawParams["targetId"]);
+    if (targetId) params.targetId = targetId;
+    msg.params = params;
+  }
+  const sessionId = asOptString(parsed["sessionId"]);
+  if (sessionId) {
+    msg.sessionId = sessionId;
+  }
+  return msg;
 }
 
 class MockCdpWebSocket implements MinimalWebSocket {
   readyState = 1;
-  private listeners = new Map<string, Set<(ev: unknown) => void>>();
+  private listeners = new Map<string, Set<MockWsListener>>();
   public sent: MockCdpMessage[] = [];
 
   constructor(private handler: (msg: MockCdpMessage, ws: MockCdpWebSocket) => object) {
     setImmediate(() => this.emit("open", {}));
   }
 
-  addEventListener(type: string, listener: (event: unknown) => void): void {
+  addEventListener(type: string, listener: MockWsListener): void {
     let set = this.listeners.get(type);
     if (!set) {
       set = new Set();
@@ -69,11 +79,11 @@ class MockCdpWebSocket implements MinimalWebSocket {
     set.add(listener);
   }
 
-  removeEventListener(type: string, listener: (event: unknown) => void): void {
+  removeEventListener(type: string, listener: MockWsListener): void {
     this.listeners.get(type)?.delete(listener);
   }
 
-  emit(type: string, event: unknown): void {
+  emit(type: string, event: MockWsEvent): void {
     for (const l of this.listeners.get(type) ?? []) {
       l(event);
     }
@@ -171,49 +181,47 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
         useBrowserContexts: true,
         createWebSocket: () => {
           wsRef = new MockCdpWebSocket((msg) => {
-            if (msg.method === "Target.createBrowserContext") {
-              return { browserContextId: "ctx-1" };
-            }
-            if (msg.method === "Target.createTarget") {
-              return { targetId: "page-1" };
-            }
-            if (msg.method === "Target.attachToTarget") {
-              return { sessionId: "sess-main" };
-            }
-            if (msg.method === "DOM.getFrameOwner") {
-              return { backendNodeId: 77 };
-            }
-            if (msg.method === "DOM.getBoxModel") {
-              // Content quad: [x1, y1, x2, y2, ...] -> top-left at (150, 250)
-              return { model: { content: [150, 250, 550, 250, 550, 450, 150, 450] } };
-            }
-            if (msg.method === "Runtime.evaluate") {
-              const expr = msg.params?.expression ?? "";
-              if (msg.sessionId === "sess-oopif") {
-                if (expr.includes("valueSetter") || expr.includes("dispatchEvent")) {
-                  return { result: { value: true } };
+            switch (msg.method) {
+              case "Target.createBrowserContext":
+                return { browserContextId: "ctx-1" };
+              case "Target.createTarget":
+                return { targetId: "page-1" };
+              case "Target.attachToTarget":
+                return { sessionId: "sess-main" };
+              case "DOM.getFrameOwner":
+                return { backendNodeId: 77 };
+              case "DOM.getBoxModel":
+                // Content quad: [x1, y1, x2, y2, ...] -> top-left at (150, 250)
+                return { model: { content: [150, 250, 550, 250, 550, 450, 150, 450] } };
+              case "Runtime.evaluate": {
+                const expr = msg.params?.expression ?? "";
+                if (msg.sessionId === "sess-oopif") {
+                  if (expr.includes("valueSetter") || expr.includes("dispatchEvent")) {
+                    return { result: { value: true } };
+                  }
+                  return {
+                    result: {
+                      value: [
+                        {
+                          tag: "input",
+                          text: "",
+                          testId: "card-number",
+                          rect: { x: 10, y: 15, width: 200, height: 32 },
+                          visible: true,
+                          enabled: true,
+                        },
+                      ],
+                    },
+                  };
                 }
-                return {
-                  result: {
-                    value: [
-                      {
-                        tag: "input",
-                        text: "",
-                        testId: "card-number",
-                        rect: { x: 10, y: 15, width: 200, height: 32 },
-                        visible: true,
-                        enabled: true,
-                      },
-                    ],
-                  },
-                };
+                if (expr.includes("valueSetter") || expr.includes("dispatchEvent")) {
+                  return { result: { value: false } };
+                }
+                return { result: { value: [] } };
               }
-              if (expr.includes("valueSetter") || expr.includes("dispatchEvent")) {
-                return { result: { value: false } };
-              }
-              return { result: { value: [] } };
+              default:
+                return {};
             }
-            return {};
           });
           return wsRef;
         },
@@ -226,7 +234,7 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
         (m) =>
           m.method === "Target.setAutoAttach" &&
           m.params?.autoAttach === true &&
-          m.params?.flatten === true,
+          m.params.flatten === true,
       ),
     ).toBe(true);
 
@@ -240,7 +248,7 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
       },
     });
 
-    if (!(driver.domChannel instanceof CdpDomChannel)) throw new Error("Expected CdpDomChannel");
+    if (!isCdpDomChannel(driver.domChannel)) throw new Error("Expected CdpDomChannel");
     const cdp = driver.domChannel;
     expect(cdp.getChildSessions()).toHaveLength(1);
 

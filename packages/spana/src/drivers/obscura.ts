@@ -3,7 +3,7 @@
  * headless browser that speaks CDP) itself and drives it over the Direct CDP path, like a Chromium
  * it launched. `spana install obscura` downloads a pinned release whose checksum is fixed here.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -17,15 +17,22 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
+import type { Readable } from "node:stream";
+import { Option, Schema } from "effect";
 import { isRecord } from "../core/type-guards.js";
+import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
 import { spanaBrowsersDir } from "./browser-install.js";
 
 const OBSCURA_VERSION = "0.2.8";
 
+interface ObscuraArchiveSpec {
+  readonly file: string;
+  readonly sha256: string;
+}
+
 // SHA-256 of the release archives (from the release's SHA256SUMS, checked by hand on 2026-12-01).
 // A download that does not match is refused, so a replaced release file never runs.
-const OBSCURA_ARCHIVES: Record<string, { file: string; sha256: string }> = {
+const OBSCURA_ARCHIVES = {
   "linux-x64": {
     file: "obscura-x86_64-linux.tar.gz",
     sha256: "f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec",
@@ -46,7 +53,18 @@ const OBSCURA_ARCHIVES: Record<string, { file: string; sha256: string }> = {
     file: "obscura-x86_64-windows.zip",
     sha256: "467bce9ce8b3c8dbc5759b0da3aa22737b6d2ceba50c819bb602093768a54417",
   },
-};
+} as const satisfies Record<string, ObscuraArchiveSpec>;
+
+const OBSCURA_ARCHIVE_MAP = new Map<string, ObscuraArchiveSpec>(Object.entries(OBSCURA_ARCHIVES));
+
+const ObscuraReadyRecordSchema = Schema.Struct({
+  pid: Schema.Finite,
+  host: Schema.String,
+  port: Schema.Finite,
+  websocket_path: Schema.String,
+});
+type ObscuraReadyRecord = typeof ObscuraReadyRecordSchema.Type;
+const ObscuraReadyRecordJsonSchema = Schema.fromJsonString(ObscuraReadyRecordSchema);
 
 const exeName = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
 
@@ -72,6 +90,47 @@ export interface ObscuraInstallResult {
   alreadyInstalled: boolean;
 }
 
+function extractObscuraArchive(archiveFile: string, archivePath: string, unpacked: string): void {
+  if (archiveFile.endsWith(".zip")) {
+    execFileSync("powershell", [
+      "-NoProfile",
+      "-Command",
+      `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${unpacked}' -Force`,
+    ]);
+    return;
+  }
+  execFileSync("tar", ["-xzf", archivePath, "-C", unpacked]);
+}
+
+function makeObscuraBinariesExecutable(unpacked: string): void {
+  if (process.platform === "win32") return;
+  for (const name of ["obscura", "obscura-worker"]) {
+    const p = join(unpacked, exeName(name));
+    if (existsSync(p)) chmodSync(p, 0o755);
+  }
+}
+
+function unpackObscuraArchive(archiveFile: string, bytes: Buffer, target: string): void {
+  const root = spanaBrowsersDir();
+  mkdirSync(root, { recursive: true });
+  const work = mkdtempSync(join(root, ".install-"));
+  try {
+    const archivePath = join(work, archiveFile);
+    writeFileSync(archivePath, bytes);
+    const unpacked = join(work, "unpacked");
+    mkdirSync(unpacked);
+    extractObscuraArchive(archiveFile, archivePath, unpacked);
+    if (!existsSync(join(unpacked, exeName("obscura")))) {
+      throw new Error(`obscura archive did not contain ${exeName("obscura")}`);
+    }
+    makeObscuraBinariesExecutable(unpacked);
+    rmSync(target, { recursive: true, force: true });
+    renameSync(unpacked, target);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 /**
  * Download the pinned obscura release for this platform, check its SHA-256, and unpack it into
  * Spana's browser cache. Nothing is left in the cache when the download or the check fails.
@@ -81,7 +140,7 @@ export async function installObscura(
 ): Promise<ObscuraInstallResult> {
   const fetchFn = opts.fetchFn ?? fetch;
   const log = opts.log ?? (() => {});
-  const archive = OBSCURA_ARCHIVES[`${process.platform}-${process.arch}`];
+  const archive = OBSCURA_ARCHIVE_MAP.get(`${process.platform}-${process.arch}`);
   if (!archive) {
     throw new Error(
       `obscura ${OBSCURA_VERSION} has no release build for ${process.platform}-${process.arch}`,
@@ -89,8 +148,9 @@ export async function installObscura(
   }
   const target = obscuraInstallDir();
   const exe = join(target, exeName("obscura"));
-  if (existsSync(exe))
+  if (existsSync(exe)) {
     return { version: OBSCURA_VERSION, executablePath: exe, alreadyInstalled: true };
+  }
 
   const url = `https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}/${archive.file}`;
   log(`Downloading obscura ${OBSCURA_VERSION} (${archive.file})…`);
@@ -103,44 +163,9 @@ export async function installObscura(
       `obscura download has SHA-256 ${sha256}, expected ${archive.sha256}: refusing to install it`,
     );
   }
-  const root = spanaBrowsersDir();
-  mkdirSync(root, { recursive: true });
-  const work = mkdtempSync(join(root, ".install-"));
-  try {
-    const archivePath = join(work, archive.file);
-    writeFileSync(archivePath, bytes);
-    const unpacked = join(work, "unpacked");
-    mkdirSync(unpacked);
-    if (archive.file.endsWith(".zip")) {
-      execFileSync("powershell", [
-        "-NoProfile",
-        "-Command",
-        `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${unpacked}' -Force`,
-      ]);
-    } else {
-      execFileSync("tar", ["-xzf", archivePath, "-C", unpacked]);
-    }
-    if (!existsSync(join(unpacked, exeName("obscura")))) {
-      throw new Error(`obscura archive did not contain ${exeName("obscura")}`);
-    }
-    for (const name of ["obscura", "obscura-worker"]) {
-      const p = join(unpacked, exeName(name));
-      if (existsSync(p) && process.platform !== "win32") chmodSync(p, 0o755);
-    }
-    rmSync(target, { recursive: true, force: true });
-    renameSync(unpacked, target);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+  unpackObscuraArchive(archive.file, bytes, target);
   log(`Installed obscura ${OBSCURA_VERSION} → ${target}`);
   return { version: OBSCURA_VERSION, executablePath: exe, alreadyInstalled: false };
-}
-
-interface ObscuraReadyRecord {
-  pid: number;
-  host: string;
-  port: number;
-  websocket_path: string;
 }
 
 /** Build the child-process env for obscura, forwarding `caCertPath` as `SSL_CERT_FILE` when set. */
@@ -149,6 +174,79 @@ export function buildObscuraSpawnEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   return caCertPath ? { ...baseEnv, SSL_CERT_FILE: caCertPath } : baseEnv;
+}
+
+function tryReadReadyFile(readyFile: string): string | undefined {
+  try {
+    return readFileSync(readyFile, "utf8");
+  } catch (err) {
+    if (isRecord(err) && err["code"] === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
+async function waitForObscuraReadyText(
+  readyFile: string,
+  deadline: number,
+  isExited: () => boolean,
+): Promise<string | undefined> {
+  if (isExited() || Date.now() >= deadline) return undefined;
+  const text = tryReadReadyFile(readyFile);
+  if (text !== undefined) return text;
+  await new Promise((r) => setTimeout(r, 2));
+  return waitForObscuraReadyText(readyFile, deadline, isExited);
+}
+
+function isValidObscuraRecord(
+  record: ObscuraReadyRecord,
+  expectedPid: number | undefined,
+): boolean {
+  return (
+    record.pid === expectedPid &&
+    record.host === "127.0.0.1" &&
+    Number.isInteger(record.port) &&
+    record.port > 0 &&
+    record.websocket_path.startsWith("/")
+  );
+}
+
+function createObscuraCloser(
+  child: ChildProcessByStdio<null, null, Readable>,
+  dir: string,
+  exitPromise: Promise<void>,
+  isExited: () => boolean,
+): () => Promise<void> {
+  // A run that dies (uncaught error, process.exit) must not leave obscura behind.
+  const killOnExit = () => {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  };
+  process.once("exit", killOnExit);
+  return async () => {
+    process.removeListener("exit", killOnExit);
+    if (!isExited()) {
+      child.kill("SIGTERM");
+      await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 500))]);
+      if (!isExited()) {
+        child.kill("SIGKILL");
+        await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 150))]);
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  };
+}
+
+function describeObscuraFailure(
+  stderr: string,
+  spawnError: string,
+  rawText: string | undefined,
+  exited: boolean,
+  timeoutMs: number,
+): string {
+  if (stderr.trim()) return stderr.trim();
+  if (spawnError) return spawnError;
+  if (rawText !== undefined) return `unexpected ready record ${rawText}`;
+  return exited ? "obscura exited" : `no ready file after ${timeoutMs} ms`;
 }
 
 /**
@@ -187,16 +285,11 @@ export async function launchObscura(
     { stdio: ["ignore", "ignore", "pipe"], env: buildObscuraSpawnEnv(options.caCertPath) },
   );
   let stderr = "";
-  child.stderr?.on("data", (d: Buffer) => {
+  child.stderr.on("data", (d: Buffer) => {
     stderr = (stderr + d.toString()).slice(-2000);
   });
   const state = { exited: false, spawnError: "" };
-  // A run that dies (uncaught error, process.exit) must not leave obscura behind.
-  const killOnExit = () => {
-    child.kill("SIGKILL");
-    rmSync(dir, { recursive: true, force: true });
-  };
-  process.once("exit", killOnExit);
+  const isExited = () => state.exited;
   const exitPromise = new Promise<void>((resolve) =>
     child.once("exit", () => {
       state.exited = true;
@@ -206,65 +299,24 @@ export async function launchObscura(
   child.once("error", (e) => {
     state.spawnError = String(e);
   });
-  const close = async () => {
-    process.removeListener("exit", killOnExit);
-    if (!state.exited) {
-      child.kill("SIGTERM");
-      await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 500))]);
-      if (!state.exited) {
-        child.kill("SIGKILL");
-        await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 150))]);
-      }
-    }
-    rmSync(dir, { recursive: true, force: true });
-  };
+  const close = createObscuraCloser(child, dir, exitPromise, isExited);
 
-  const deadline = Date.now() + timeoutMs;
-  let rawRecord: unknown;
-  let record: ObscuraReadyRecord | undefined;
-  while (!state.exited && Date.now() < deadline) {
-    if (existsSync(readyFile)) {
-      rawRecord = JSON.parse(readFileSync(readyFile, "utf8"));
-      if (
-        isRecord(rawRecord) &&
-        typeof rawRecord["pid"] === "number" &&
-        typeof rawRecord["host"] === "string" &&
-        typeof rawRecord["port"] === "number" &&
-        typeof rawRecord["websocket_path"] === "string"
-      ) {
-        record = {
-          pid: rawRecord["pid"],
-          host: rawRecord["host"],
-          port: rawRecord["port"],
-          websocket_path: rawRecord["websocket_path"],
-        };
-      }
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 2));
-  }
-  const fromOurChild =
-    record &&
-    record.pid === child.pid &&
-    record.host === "127.0.0.1" &&
-    Number.isInteger(record.port) &&
-    record.port > 0 &&
-    record.websocket_path.startsWith("/");
-  if (record && fromOurChild && !state.exited) {
-    const httpEndpoint = `http://127.0.0.1:${record.port}`;
+  const rawText = await waitForObscuraReadyText(readyFile, Date.now() + timeoutMs, isExited);
+  const decoded =
+    rawText !== undefined
+      ? Schema.decodeOption(ObscuraReadyRecordJsonSchema)(rawText)
+      : Option.none();
+  const record = Option.isSome(decoded) ? decoded.value : undefined;
+  if (record && isValidObscuraRecord(record, child.pid) && !isExited()) {
     return {
-      httpEndpoint,
+      httpEndpoint: `http://127.0.0.1:${record.port}`,
       browserWsUrl: `ws://127.0.0.1:${record.port}${record.websocket_path}`,
       reused: false,
       pid: child.pid,
       close,
     };
   }
-  const reason =
-    stderr.trim() ||
-    state.spawnError ||
-    (rawRecord !== undefined ? `unexpected ready record ${JSON.stringify(rawRecord)}` : "") ||
-    (state.exited ? "obscura exited" : `no ready file after ${timeoutMs} ms`);
+  const reason = describeObscuraFailure(stderr, state.spawnError, rawText, isExited(), timeoutMs);
   await close();
   throw new Error(`engine "obscura": obscura did not start (${bin}): ${reason}`);
 }

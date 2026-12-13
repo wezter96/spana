@@ -13,7 +13,22 @@ export interface RawNode {
   children: RawNode[];
 }
 
+interface XmlCursor {
+  readonly xml: string;
+  readonly len: number;
+  pos: number;
+}
+
+interface OpeningTagScan {
+  readonly bodyEnd: number;
+  readonly selfClosing: boolean;
+}
+
 const XML_ENTITY_RE = /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g;
+
+const NON_ASCII_WHITESPACE = new Set([
+  0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+]);
 
 function decodeXmlEntities(value: string): string {
   if (!value.includes("&")) return value;
@@ -44,18 +59,9 @@ function decodeXmlEntities(value: string): string {
 function isWhitespaceCode(code: number): boolean {
   // ASCII fast path: space, \t, \n, \v, \f, \r
   if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  if (code < 0xa0) return false;
   // Non-ASCII whitespace (NBSP, BOM, line/paragraph sep, etc.)
-  return (
-    code === 0xa0 ||
-    code === 0xfeff ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000
-  );
+  return (code >= 0x2000 && code <= 0x200a) || NON_ASCII_WHITESPACE.has(code);
 }
 
 function isTagNameStopCode(code: number): boolean {
@@ -113,6 +119,152 @@ export function parseAttributes(tagContent: string): ParsedAttr {
   return attrs;
 }
 
+function skipWhitespace(c: XmlCursor): void {
+  while (c.pos < c.len && isWhitespaceCode(c.xml.charCodeAt(c.pos))) c.pos++;
+}
+
+function skipToNextTag(c: XmlCursor): boolean {
+  const nextLt = c.xml.indexOf("<", c.pos);
+  if (nextLt === -1) {
+    c.pos = c.len;
+    return false;
+  }
+  c.pos = nextLt;
+  return true;
+}
+
+function skipPastClose(c: XmlCursor): boolean {
+  const close = c.xml.indexOf(">", c.pos);
+  if (close === -1) {
+    c.pos = c.len;
+    return false;
+  }
+  c.pos = close + 1;
+  return true;
+}
+
+function readTagName(c: XmlCursor): string {
+  const tagStart = c.pos;
+  while (c.pos < c.len && !isTagNameStopCode(c.xml.charCodeAt(c.pos))) c.pos++;
+  return c.xml.slice(tagStart, c.pos);
+}
+
+function isSelfClosingAt(xml: string, len: number, pos: number): boolean {
+  return pos + 1 < len && xml.charCodeAt(pos) === 47 /* '/' */ && xml.charCodeAt(pos + 1) === 62;
+}
+
+function isClosingTagAt(xml: string, len: number, pos: number): boolean {
+  return pos + 1 < len && xml.charCodeAt(pos) === 60 /* '<' */ && xml.charCodeAt(pos + 1) === 47;
+}
+
+function scanOpeningTagBody(c: XmlCursor): OpeningTagScan {
+  const { xml, len } = c;
+  let quoteCode = 0; // 0 = not in quote, 34 = '"', 39 = "'"
+  while (c.pos < len) {
+    const code = xml.charCodeAt(c.pos);
+    if (quoteCode !== 0) {
+      if (code === quoteCode) quoteCode = 0;
+    } else if (code === 34 || code === 39) {
+      quoteCode = code;
+    } else if (isSelfClosingAt(xml, len, c.pos)) {
+      const bodyEnd = c.pos;
+      c.pos += 2;
+      return { bodyEnd, selfClosing: true };
+    } else if (code === 62 /* '>' */) {
+      const bodyEnd = c.pos;
+      c.pos++;
+      return { bodyEnd, selfClosing: false };
+    }
+    c.pos++;
+  }
+  return { bodyEnd: len, selfClosing: false };
+}
+
+function parseChildren(c: XmlCursor, children: RawNode[]): void {
+  while (c.pos < c.len) {
+    skipWhitespace(c);
+    if (c.pos >= c.len) break;
+    if (isClosingTagAt(c.xml, c.len, c.pos)) {
+      skipPastClose(c);
+      break;
+    }
+    const child = parseNode(c);
+    if (child !== null) {
+      children.push(child);
+    }
+  }
+}
+
+function parseNode(c: XmlCursor): RawNode | null {
+  skipWhitespace(c);
+  if (c.pos >= c.len) return null;
+
+  // Text content: jump directly to the next '<' in O(1) via indexOf.
+  if (c.xml.charCodeAt(c.pos) !== 60 /* '<' */) {
+    skipToNextTag(c);
+    return null;
+  }
+  c.pos++; // consume '<'
+  if (c.pos >= c.len) return null;
+
+  const first = c.xml.charCodeAt(c.pos);
+  // Skip XML declaration, comments, processing instructions ('?' = 63, '!' = 33), or closing tag ('/' = 47)
+  if (first === 63 || first === 33 || first === 47) {
+    skipPastClose(c);
+    return null;
+  }
+
+  const tagName = readTagName(c);
+  const tagBodyStart = c.pos;
+  const { bodyEnd, selfClosing } = scanOpeningTagBody(c);
+  const attrs =
+    bodyEnd > tagBodyStart
+      ? parseAttributes(c.xml.slice(tagBodyStart, bodyEnd))
+      : createNullProtoAttrs();
+
+  const node: RawNode = { tagName, attrs, children: [] };
+  if (!selfClosing) {
+    parseChildren(c, node.children);
+  }
+  return node;
+}
+
+function peekTopLevelTagName(c: XmlCursor): string {
+  const peek = c.pos + 1;
+  let nameEnd = peek < c.len && c.xml.charCodeAt(peek) === 47 /* '/' */ ? peek + 1 : peek;
+  while (nameEnd < c.len && !isTagNameStopCode(c.xml.charCodeAt(nameEnd))) nameEnd++;
+  return c.xml.slice(peek, nameEnd);
+}
+
+function stepTopLevel(
+  c: XmlCursor,
+  wrapperTag: string,
+  closingWrapper: string,
+  roots: RawNode[],
+): boolean {
+  skipWhitespace(c);
+  if (c.pos >= c.len) return false;
+
+  if (c.xml.charCodeAt(c.pos) !== 60 /* '<' */) {
+    return skipToNextTag(c);
+  }
+
+  const peekName = peekTopLevelTagName(c);
+  if (peekName === closingWrapper) {
+    skipPastClose(c);
+    return false;
+  }
+  if (peekName === wrapperTag || peekName.startsWith("?") || peekName.startsWith("!")) {
+    return skipPastClose(c);
+  }
+
+  const node = parseNode(c);
+  if (node !== null) {
+    roots.push(node);
+  }
+  return true;
+}
+
 /**
  * Parses XML into a flat array of root-level RawNode trees using a
  * position-based tokenizer.
@@ -121,157 +273,11 @@ export function parseAttributes(tagContent: string): ParsedAttr {
  * @param wrapperTag  The top-level wrapper element to skip (e.g. "hierarchy" or "AppiumAUT")
  */
 export function tokenizeXML(xml: string, wrapperTag: string): RawNode[] {
-  const len = xml.length;
-  let pos = 0;
-
-  function skipWhitespace() {
-    while (pos < len && isWhitespaceCode(xml.charCodeAt(pos))) pos++;
-  }
-
-  function parseNode(): RawNode | null {
-    skipWhitespace();
-    if (pos >= len) return null;
-
-    // Text content: jump directly to the next '<' in O(1) via indexOf.
-    if (xml.charCodeAt(pos) !== 60 /* '<' */) {
-      const nextLt = xml.indexOf("<", pos);
-      pos = nextLt === -1 ? len : nextLt;
-      return null;
-    }
-    pos++; // consume '<'
-    if (pos >= len) return null;
-
-    const first = xml.charCodeAt(pos);
-    // Skip XML declaration, comments, processing instructions ('?' = 63, '!' = 33)
-    if (first === 63 || first === 33) {
-      const close = xml.indexOf(">", pos);
-      if (close === -1) {
-        pos = len;
-        return null;
-      }
-      pos = close + 1;
-      return null; // signal to caller to retry
-    }
-
-    // Closing tag ('/' = 47)?
-    if (first === 47) {
-      const close = xml.indexOf(">", pos);
-      if (close === -1) {
-        pos = len;
-        return null;
-      }
-      pos = close + 1;
-      return null; // signals end of current parent
-    }
-
-    // Read tag name
-    const tagStart = pos;
-    while (pos < len && !isTagNameStopCode(xml.charCodeAt(pos))) pos++;
-    const tagName = xml.slice(tagStart, pos);
-
-    // Read until end of opening tag
-    const tagBodyStart = pos;
-    let selfClosing = false;
-    let bodyEnd = len; // stays at the end when the tag is cut off
-    // Find the closing '>' (may span chars including quoted strings)
-    let quoteCode = 0; // 0 = not in quote, 34 = '"', 39 = "'"
-    while (pos < len) {
-      const code = xml.charCodeAt(pos);
-      if (quoteCode !== 0) {
-        if (code === quoteCode) quoteCode = 0;
-      } else if (code === 34 || code === 39) {
-        quoteCode = code;
-      } else if (
-        code === 47 /* '/' */ &&
-        pos + 1 < len &&
-        xml.charCodeAt(pos + 1) === 62 /* '>' */
-      ) {
-        selfClosing = true;
-        bodyEnd = pos;
-        pos += 2;
-        break;
-      } else if (code === 62 /* '>' */) {
-        bodyEnd = pos;
-        pos++;
-        break;
-      }
-      pos++;
-    }
-
-    const attrs =
-      bodyEnd > tagBodyStart
-        ? parseAttributes(xml.slice(tagBodyStart, bodyEnd))
-        : createNullProtoAttrs();
-
-    const node: RawNode = { tagName, attrs, children: [] };
-
-    if (!selfClosing) {
-      // Parse children until we get a closing tag signal
-      while (pos < len) {
-        skipWhitespace();
-        if (pos >= len) break;
-        if (xml.charCodeAt(pos) === 60 && pos + 1 < len && xml.charCodeAt(pos + 1) === 47) {
-          // Consume closing tag
-          const close = xml.indexOf(">", pos);
-          pos = close === -1 ? len : close + 1;
-          break;
-        }
-        const child = parseNode();
-        if (child !== null) {
-          node.children.push(child);
-        }
-      }
-    }
-
-    return node;
-  }
-
-  // Top-level: skip wrapper tag and collect root children
+  const c: XmlCursor = { xml, len: xml.length, pos: 0 };
   const roots: RawNode[] = [];
   const closingWrapper = `/${wrapperTag}`;
-  while (pos < len) {
-    skipWhitespace();
-    if (pos >= len) break;
-
-    if (xml.charCodeAt(pos) !== 60 /* '<' */) {
-      const nextLt = xml.indexOf("<", pos);
-      if (nextLt === -1) break;
-      pos = nextLt;
-      continue;
-    }
-
-    // Peek at tag name
-    const peek = pos + 1;
-    let nameEnd = peek < len && xml.charCodeAt(peek) === 47 /* '/' */ ? peek + 1 : peek;
-    while (nameEnd < len && !isTagNameStopCode(xml.charCodeAt(nameEnd))) nameEnd++;
-    const peekName = xml.slice(peek, nameEnd);
-
-    if (peekName === wrapperTag) {
-      // Skip the wrapper opening tag
-      const close = xml.indexOf(">", pos);
-      if (close === -1) break;
-      pos = close + 1;
-      continue;
-    }
-
-    if (peekName === closingWrapper) {
-      const close = xml.indexOf(">", pos);
-      if (close !== -1) pos = close + 1;
-      break;
-    }
-
-    if (peekName.startsWith("?") || peekName.startsWith("!")) {
-      const close = xml.indexOf(">", pos);
-      if (close === -1) break; // no ">" left: nothing more to parse
-      pos = close + 1;
-      continue;
-    }
-
-    const node = parseNode();
-    if (node !== null) {
-      roots.push(node);
-    }
+  while (c.pos < c.len && stepTopLevel(c, wrapperTag, closingWrapper, roots)) {
+    // advance
   }
-
   return roots;
 }
