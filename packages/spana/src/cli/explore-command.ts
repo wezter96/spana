@@ -47,7 +47,8 @@ export function parseExploreArgs(
   const out: ExploreArgs = { platform: "web", json: false, headed: false };
   let platformRaw: string | undefined = "web";
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
+    const arg = args[i];
+    if (arg === undefined) continue;
     const next = () => args[++i];
     if (arg === "--platform") platformRaw = next();
     else if (arg === "--device") out.device = next();

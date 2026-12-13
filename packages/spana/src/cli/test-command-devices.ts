@@ -1,12 +1,13 @@
-import type { createCloudProviderHelper as CreateCloudProviderHelper } from "../cloud/provider.js";
-import type { DiscoveredDevice } from "../device/discover.js";
+import { createCloudProviderHelper, detectProvider } from "../cloud/provider.js";
+import { type DiscoveredDevice, discoverDevices, findDeviceById } from "../device/discover.js";
 import { formatError } from "../errors.js";
+import { startLocalAppium } from "../runtime/appium-server.js";
 import type { RuntimeHandle } from "../runtime/types.js";
 import type { AppiumExecutionConfig, ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import type { TestCommandOptions } from "./test-command-types.js";
 
-export type CloudHelper = Awaited<ReturnType<typeof CreateCloudProviderHelper>>;
+export type CloudHelper = Awaited<ReturnType<typeof createCloudProviderHelper>>;
 
 export async function resolveTargetDevice(
   deviceId: string,
@@ -15,7 +16,6 @@ export async function resolveTargetDevice(
 ): Promise<
   { ok: true; device: DiscoveredDevice; platforms: Platform[] } | { ok: false; success: boolean }
 > {
-  const { discoverDevices, findDeviceById } = await import("../device/discover.js");
   const targetDevice = findDeviceById(deviceId);
   if (!targetDevice) {
     const available = discoverDevices(["web", "android", "ios"]);
@@ -41,7 +41,6 @@ export async function reportToCloudProvider(
   result: { failed: number },
   platforms: Platform[],
 ): Promise<void> {
-  const { detectProvider } = await import("../cloud/provider.js");
   await Promise.all(
     runtimes.map(async (rt) => {
       const { mode, provider: providerName, sessionId, sessionCaps } = rt.metadata;
@@ -78,7 +77,6 @@ async function resolveAppiumServerUrl(
       "Appium auto-start is enabled; ignoring --appium-url / SPANA_APPIUM_URL / execution.appium.serverUrl.",
     );
   }
-  const { startLocalAppium } = await import("../runtime/appium-server.js");
   const started = await startLocalAppium({
     binary: appiumConfig.autoStartBinary,
     extraArgs: appiumConfig.autoStartArgs,
@@ -105,9 +103,7 @@ export async function resolveAppiumSessionSetup(
     !opts.noProviderReporting && appiumConfig.reportToProvider !== false;
   const cloudHelper =
     executionMode === "appium" && appiumUrl
-      ? await (
-          await import("../cloud/provider.js")
-        ).createCloudProviderHelper(appiumUrl, appiumConfig)
+      ? await createCloudProviderHelper(appiumUrl, appiumConfig)
       : undefined;
   if (cloudHelper) {
     addCleanup(() => cloudHelper.cleanup());
