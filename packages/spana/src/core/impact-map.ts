@@ -63,8 +63,9 @@ export function decodeMappings(mappings: string): Array<Array<[number, number]>>
         }
       }
       column += fields[0] ?? 0;
-      if (fields.length >= 4) {
-        sourceIndex += fields[1]!;
+      const srcDelta = fields[1];
+      if (fields.length >= 4 && srcDelta !== undefined) {
+        sourceIndex += srcDelta;
         out.push([column, sourceIndex]);
       }
     }
@@ -92,15 +93,20 @@ export function executedSourceIndices(
   const segments: Array<[number, number]> = [];
   const lines = decodeMappings(map.mappings);
   for (let line = 0; line < lines.length && line < lineStarts.length; line++) {
-    for (const [column, sourceIndex] of lines[line]!)
-      segments.push([lineStarts[line]! + column, sourceIndex]);
+    const lineEntries = lines[line];
+    const lineStart = lineStarts[line];
+    if (!lineEntries || lineStart === undefined) continue;
+    for (const [column, sourceIndex] of lineEntries) {
+      segments.push([lineStart + column, sourceIndex]);
+    }
   }
   const firstAtOrAfter = (offset: number): number => {
     let lo = 0;
     let hi = segments.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (segments[mid]![0] < offset) lo = mid + 1;
+      const midSegment = segments[mid];
+      if (midSegment && midSegment[0] < offset) lo = mid + 1;
       else hi = mid;
     }
     return lo;
@@ -112,7 +118,9 @@ export function executedSourceIndices(
     let only: number | undefined;
     let mixed = false;
     for (let i = firstAtOrAfter(range.startOffset); i < segments.length; i++) {
-      const [offset, sourceIndex] = segments[i]!;
+      const seg = segments[i];
+      if (!seg) break;
+      const [offset, sourceIndex] = seg;
       if (offset >= range.endOffset) break;
       if (only === undefined) only = sourceIndex;
       else if (only !== sourceIndex) {
@@ -160,8 +168,13 @@ export function siteOf(hostname: string): string {
     return hostname;
   const labels = hostname.split(".");
   const secondLevel = ["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or"];
+  const lastLabel = labels.at(-1);
+  const secondLastLabel = labels.at(-2);
   const take =
-    labels.length >= 3 && labels.at(-1)!.length === 2 && secondLevel.includes(labels.at(-2)!)
+    labels.length >= 3 &&
+    lastLabel?.length === 2 &&
+    secondLastLabel !== undefined &&
+    secondLevel.includes(secondLastLabel)
       ? 3
       : 2;
   return labels.slice(-take).join(".");
@@ -212,7 +225,8 @@ export async function executedSourceFiles(
         if (!ref) return { text };
         let json: string | undefined;
         const inline = /^data:application\/json(?:;charset=[^;,]+)?;base64,(.*)$/.exec(ref);
-        if (inline) json = Buffer.from(inline[1]!, "base64").toString("utf8");
+        const inlineData = inline?.[1];
+        if (inlineData !== undefined) json = Buffer.from(inlineData, "base64").toString("utf8");
         else json = await fetchText(new URL(ref, entry.url).toString());
         try {
           if (!json) return { text, map: undefined };
@@ -239,7 +253,9 @@ export async function executedSourceFiles(
   }
   const resolvedScripts = await Promise.all(pendingEntries.map(({ pending }) => pending));
   for (let i = 0; i < pendingEntries.length; i++) {
-    const { entry } = pendingEntries[i]!;
+    const pendingEntry = pendingEntries[i];
+    if (!pendingEntry) continue;
+    const { entry } = pendingEntry;
     const script = resolvedScripts[i];
     if (!script) {
       // Fail open: without the script its sources are unknown. A url: entry matches no changed
@@ -382,12 +398,12 @@ export function coverageImpactFilter(options: CoverageImpactFilterOptions = {}):
       const merged: ImpactMap | undefined = recorded && {
         version: 1,
         flows: Object.fromEntries(
-          flows
-            .filter((c) => recorded.flows[c.file])
-            .map((c) => {
-              const imports = collectTransitiveImports(resolve(cwd, c.file), cwd, 12, fileCache);
-              return [c.file, { files: [...recorded.flows[c.file]!.files, c.file, ...imports] }];
-            }),
+          flows.flatMap((c) => {
+            const recordedEntry = recorded.flows[c.file];
+            if (!recordedEntry) return [];
+            const imports = collectTransitiveImports(resolve(cwd, c.file), cwd, 12, fileCache);
+            return [[c.file, { files: [...recordedEntry.files, c.file, ...imports] }]];
+          }),
         ),
       };
       const selection = selectImpactedFlows(

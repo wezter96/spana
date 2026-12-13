@@ -15,9 +15,8 @@ import {
 } from "./result-invariant.js";
 import { classifyError } from "../report/classify-error.js";
 import { formatError } from "../errors.js";
-import { runParallel, type DeviceWorkerConfig } from "./parallel.js";
+import { buildOrderedWorkUnits, runParallel, type DeviceWorkerConfig } from "./parallel.js";
 import { focusFlows, getFlowSkip } from "./runner.js";
-import { buildOrderedWorkUnits } from "./parallel.js";
 import {
   createWorkScheduler,
   unitClaim,
@@ -77,15 +76,429 @@ export interface OrchestratorResult {
   workerStats?: Map<string, { flowCount: number; totalMs: number }>;
 }
 
+interface SingleWorkerContext {
+  platform: Platform;
+  driver: RawDriverService;
+  singleEngineConfig: EngineConfig;
+  options: OrchestrateOptions | undefined;
+  retryDelay: number;
+  workerHooks: ReturnType<typeof createWorkerHooks>;
+  failedSerialGroups: Set<string>;
+  results: TestResult[];
+  expected: FlowDefinition[];
+  shouldBail: () => boolean;
+  noteFailure: (count?: number) => void;
+}
+
 async function sleep(ms: number): Promise<void> {
   if (ms <= 0) return;
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function wrapReporterOptions(
+  options: OrchestrateOptions | undefined,
+): OrchestrateOptions | undefined {
+  if (!options) return undefined;
+  const { onResult, onFlowStart } = options;
+  return {
+    ...options,
+    onResult: onResult && ((r) => notifySafely("onResult", () => onResult(r))),
+    onFlowStart:
+      onFlowStart && ((n, p, w) => notifySafely("onFlowStart", () => onFlowStart(n, p, w))),
+  };
+}
+
+function filterPlatformFlows(flows: FlowDefinition[], platform: Platform): FlowDefinition[] {
+  return flows.filter((f) => {
+    const fp = f.config.platforms;
+    return !fp || fp.includes(platform);
+  });
+}
+
+function pushAndNotify(
+  result: TestResult,
+  results: TestResult[],
+  onResult?: (result: TestResult) => void,
+): void {
+  results.push(result);
+  onResult?.(result);
+}
+
+function makeBailSkipResult(
+  flow: FlowDefinition,
+  platform: Platform,
+  includeTags: boolean,
+): TestResult {
+  const existing = getFlowSkip(flow, platform);
+  if (existing) return existing;
+  const base: TestResult = {
+    name: flow.name,
+    platform,
+    status: "skipped",
+    skipReason: "Skipped due to bail limit",
+    durationMs: 0,
+  };
+  if (includeTags && flow.config.tags) {
+    return { ...base, tags: flow.config.tags };
+  }
+  return base;
+}
+
+function emitBailSkips(
+  flows: FlowDefinition[],
+  platform: Platform,
+  includeTags: boolean,
+  results: TestResult[],
+  onResult?: (result: TestResult) => void,
+): void {
+  for (const flow of flows) {
+    pushAndNotify(makeBailSkipResult(flow, platform, includeTags), results, onResult);
+  }
+}
+
+function makeSerialGroupSkip(flow: FlowDefinition, platform: Platform): TestResult {
+  return {
+    name: flow.name,
+    platform,
+    status: "skipped",
+    skipReason: "Skipped because an earlier flow in this serial suite failed",
+    durationMs: 0,
+    ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+    ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
+  };
+}
+
+function buildHookContext(
+  driver: RawDriverService,
+  engineConfig: EngineConfig,
+  platform: Platform,
+  workerIndex: number,
+  parallelIndex: number,
+) {
+  const app = createPromiseApp(
+    driver,
+    engineConfig.appId,
+    engineConfig.coordinatorConfig,
+    undefined,
+    {
+      platform,
+      storybook: engineConfig.storybook,
+      launchOptions: engineConfig.launchOptions,
+      visualRegression: engineConfig.visualRegression,
+    },
+  );
+  const expect = createPromiseExpect(
+    driver,
+    engineConfig.coordinatorConfig,
+    undefined,
+    {
+      flowFilePath: "",
+      flowName: "beforeAll/afterAll",
+      platform,
+      updateBaselines: engineConfig.updateBaselines ?? false,
+    },
+    engineConfig.visualRegression,
+  );
+  return { app, expect, platform, workerIndex, parallelIndex };
+}
+
+async function runBeforeAllHook(params: {
+  hooks: EngineConfig["hooks"];
+  isChildWorkerProcess: boolean;
+  createHookContext: () => ReturnType<typeof buildHookContext>;
+  platformFlows: FlowDefinition[];
+  platform: Platform;
+  results: TestResult[];
+  options: OrchestrateOptions | undefined;
+  noteFailure: (count?: number) => void;
+}): Promise<boolean> {
+  const { hooks, isChildWorkerProcess } = params;
+  if (!hooks?.beforeAll || isChildWorkerProcess) return true;
+  try {
+    await hooks.beforeAll(params.createHookContext());
+    return true;
+  } catch (error) {
+    const classified = classifyError(Predicate.isError(error) ? error : new Error(String(error)));
+    for (const flow of params.platformFlows) {
+      const result: TestResult = getFlowSkip(flow, params.platform) ?? {
+        name: flow.name,
+        platform: params.platform,
+        status: "failed",
+        durationMs: 0,
+        error: classified,
+        ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+      };
+      pushAndNotify(result, params.results, params.options?.onResult);
+    }
+    params.noteFailure(params.results.filter((result) => result.status === "failed").length);
+    return false;
+  }
+}
+
+async function runAfterAllHook(
+  hooks: EngineConfig["hooks"],
+  isChildWorkerProcess: boolean,
+  createHookContext: () => ReturnType<typeof buildHookContext>,
+  summaryResults: TestResult[],
+): Promise<void> {
+  if (!hooks?.afterAll || isChildWorkerProcess) return;
+  try {
+    await hooks.afterAll({
+      ...createHookContext(),
+      summary: { results: summaryResults },
+    });
+  } catch (hookError) {
+    console.warn(`afterAll hook failed: ${formatError(hookError)}`);
+  }
+}
+
+async function runParallelPlatform(
+  platformConfig: PlatformConfig,
+  additionalWorkers: DeviceWorkerConfig[],
+  platformFlows: FlowDefinition[],
+  options: OrchestrateOptions | undefined,
+  noteFailure: (count?: number) => void,
+) {
+  const { platform, driver, engineConfig } = platformConfig;
+  const allWorkers: DeviceWorkerConfig[] = [
+    {
+      id: `${platform}-primary`,
+      name: platform,
+      driver,
+      engineConfig,
+    },
+    ...additionalWorkers,
+  ];
+  return runParallel({
+    workers: allWorkers,
+    flows: platformFlows,
+    retries: options?.retries ?? 0,
+    retryDelay: options?.retryDelay ?? 0,
+    bail: options?.bail,
+    durationHintsMs: options?.durationHintsMs,
+    claimNextFlow: options?.claimNextFlow,
+    claimNextWorkUnit: options?.claimNextWorkUnit,
+    releaseWorkUnit: options?.releaseWorkUnit,
+    scheduling: options?.scheduling,
+    scheduleLocks: options?.scheduleLocks,
+    extraClaim: options?.extraClaim,
+    project: options?.project,
+    onFlowStart: (name, workerName) => {
+      options?.onFlowStart?.(name, platform, workerName);
+    },
+    onFlowComplete: (result, workerName) => {
+      const resultWithWorker = { ...result, workerName };
+      options?.onResult?.(resultWithWorker);
+      if (result.status === "failed") noteFailure();
+    },
+  });
+}
+
+async function executeFlowWithRetries(
+  flow: FlowDefinition,
+  driver: RawDriverService,
+  singleEngineConfig: EngineConfig,
+  retries: number,
+  retryDelay: number,
+  shouldBail: () => boolean,
+): Promise<TestResult> {
+  let result = await executeFlowSafely(flow, driver, singleEngineConfig);
+  if (result.status !== "failed" || retries <= 0) return result;
+
+  let attempts = 1;
+  for (let retry = 0; retry < retries; retry++) {
+    if (shouldBail()) break;
+    await sleep(retryDelay);
+    const retryResult = await executeFlowSafely(flow, driver, singleEngineConfig);
+    attempts++;
+    if (retryResult.status === "passed") {
+      return { ...retryResult, flaky: true, attempts };
+    }
+    result = { ...retryResult, attempts };
+  }
+  return { ...result, attempts };
+}
+
+async function executeSingleFlow(ctx: SingleWorkerContext, flow: FlowDefinition): Promise<void> {
+  const sg = flow.config.serialGroup;
+  if (sg && ctx.failedSerialGroups.has(sg)) {
+    pushAndNotify(makeSerialGroupSkip(flow, ctx.platform), ctx.results, ctx.options?.onResult);
+    return;
+  }
+  const skip = getFlowSkip(flow, ctx.platform);
+  if (skip) {
+    pushAndNotify(skip, ctx.results, ctx.options?.onResult);
+    return;
+  }
+  await ctx.workerHooks.start();
+  const retries = flow.config.retries ?? ctx.options?.retries ?? 0;
+  ctx.options?.onFlowStart?.(flow.name, ctx.platform);
+  const result = await executeFlowWithRetries(
+    flow,
+    ctx.driver,
+    ctx.singleEngineConfig,
+    retries,
+    ctx.retryDelay,
+    ctx.shouldBail,
+  );
+  pushAndNotify(result, ctx.results, ctx.options?.onResult);
+  if (result.status === "failed") {
+    if (sg) ctx.failedSerialGroups.add(sg);
+    ctx.noteFailure();
+  }
+}
+
+async function runClaimedUnit(
+  ctx: SingleWorkerContext,
+  unit: FlowDefinition[],
+  track = true,
+): Promise<void> {
+  const own = filterPlatformFlows(unit, ctx.platform);
+  if (track) ctx.expected.push(...own);
+  for (const flow of own) {
+    if (ctx.shouldBail()) {
+      pushAndNotify(
+        makeBailSkipResult(flow, ctx.platform, true),
+        ctx.results,
+        ctx.options?.onResult,
+      );
+      continue;
+    }
+    await executeSingleFlow(ctx, flow);
+  }
+}
+
+async function runClaimNextWorkUnitMode(
+  ctx: SingleWorkerContext,
+  claimNextWorkUnit: NonNullable<OrchestrateOptions["claimNextWorkUnit"]>,
+): Promise<void> {
+  let held: FlowDefinition[] | undefined;
+  try {
+    while (!ctx.shouldBail()) {
+      const finished = held;
+      held = undefined;
+      const unit = await claimNextWorkUnit(finished);
+      if (!unit || unit.length === 0) break;
+      held = unit;
+      await runClaimedUnit(ctx, unit);
+    }
+  } finally {
+    if (held && ctx.options?.releaseWorkUnit) {
+      await ctx.options.releaseWorkUnit(held).catch(() => {});
+    }
+  }
+}
+
+async function runScheduledMode(
+  ctx: SingleWorkerContext,
+  platformFlows: FlowDefinition[],
+): Promise<void> {
+  ctx.expected.push(...platformFlows);
+  const scheduler = createWorkScheduler(buildOrderedWorkUnits(platformFlows), {
+    claimOf: (unit) => unitClaim(unit, ctx.options?.scheduling, ctx.options?.extraClaim?.slots),
+    locks: ctx.options?.scheduleLocks,
+  });
+  try {
+    while (!ctx.shouldBail()) {
+      const lease = await scheduler.next();
+      if (!lease) break;
+      try {
+        await runClaimedUnit(ctx, lease.unit, false);
+      } finally {
+        lease.release();
+      }
+    }
+    for (const unit of scheduler.takeRemaining()) {
+      await runClaimedUnit(ctx, unit, false);
+    }
+  } finally {
+    scheduler.close();
+  }
+}
+
+async function runClaimNextFlowMode(
+  ctx: SingleWorkerContext,
+  claimNextFlow: NonNullable<OrchestrateOptions["claimNextFlow"]>,
+): Promise<void> {
+  while (!ctx.shouldBail()) {
+    const flow = await claimNextFlow();
+    if (!flow) break;
+    await runClaimedUnit(ctx, [flow]);
+  }
+}
+
+async function runSerialFlowsMode(
+  ctx: SingleWorkerContext,
+  platformFlows: FlowDefinition[],
+): Promise<void> {
+  ctx.expected.push(...platformFlows);
+  for (const [index, flow] of platformFlows.entries()) {
+    if (ctx.shouldBail()) {
+      emitBailSkips(
+        platformFlows.slice(index),
+        ctx.platform,
+        true,
+        ctx.results,
+        ctx.options?.onResult,
+      );
+      break;
+    }
+    await executeSingleFlow(ctx, flow);
+  }
+}
+
+function isScheduledRun(
+  options: OrchestrateOptions | undefined,
+  platformFlows: FlowDefinition[],
+): boolean {
+  if (options?.claimNextWorkUnit || options?.claimNextFlow) return false;
+  if (options?.scheduleLocks !== undefined) return true;
+  return platformFlows.some((f) => Object.keys(unitClaim([f], options?.scheduling)).length > 0);
+}
+
+async function executeSingleWorkerLoop(
+  ctx: SingleWorkerContext,
+  platformFlows: FlowDefinition[],
+): Promise<string | undefined> {
+  try {
+    if (ctx.options?.claimNextWorkUnit) {
+      await runClaimNextWorkUnitMode(ctx, ctx.options.claimNextWorkUnit);
+    } else if (isScheduledRun(ctx.options, platformFlows)) {
+      await runScheduledMode(ctx, platformFlows);
+    } else if (ctx.options?.claimNextFlow) {
+      await runClaimNextFlowMode(ctx, ctx.options.claimNextFlow);
+    } else {
+      await runSerialFlowsMode(ctx, platformFlows);
+    }
+    return undefined;
+  } catch (error) {
+    return Predicate.isError(error) ? error.message : String(error);
+  }
+}
+
+function reconcilePlatformMissingResults(
+  ctx: SingleWorkerContext,
+  stopError: string | undefined,
+): void {
+  const missing = missingResults(
+    ctx.expected.map((flow) => ({ flow, platform: ctx.platform })),
+    ctx.results,
+    () =>
+      stopError
+        ? `the ${ctx.platform} worker stopped: ${stopError}`
+        : "the run finished without a result for it",
+  );
+  warnMissing(`${ctx.platform} run`, missing);
+  for (const m of missing) {
+    pushAndNotify(m, ctx.results, ctx.options?.onResult);
+  }
+  if (missing.length > 0) ctx.noteFailure(missing.length);
+}
+
 async function runPlatform(
   flows: FlowDefinition[],
   platformConfig: PlatformConfig,
-  options: OrchestrateOptions | undefined,
+  rawOptions: OrchestrateOptions | undefined,
   shouldBail: () => boolean,
   noteFailure: (count?: number) => void,
 ): Promise<{
@@ -93,37 +506,13 @@ async function runPlatform(
   workerStats?: Map<string, { flowCount: number; totalMs: number }>;
 }> {
   const { platform, driver, engineConfig } = platformConfig;
-  const retryDelay = options?.retryDelay ?? 0;
+  const options = wrapReporterOptions(rawOptions);
   const results: TestResult[] = [];
-  // Reporter callbacks must never stop a run: an exception there used to drop the flow.
-  if (options) {
-    const { onResult, onFlowStart } = options;
-    options = {
-      ...options,
-      onResult: onResult && ((r) => notifySafely("onResult", () => onResult(r))),
-      onFlowStart:
-        onFlowStart && ((n, p, w) => notifySafely("onFlowStart", () => onFlowStart(n, p, w))),
-    };
-  }
-
-  const platformFlows = flows.filter((f) => {
-    const fp = f.config.platforms;
-    return !fp || fp.includes(platform);
-  });
+  const platformFlows = filterPlatformFlows(flows, platform);
   reconcileSuiteAfterAllCounts(platformFlows);
 
   if (shouldBail()) {
-    for (const flow of platformFlows) {
-      const skipped: TestResult = getFlowSkip(flow, platform) ?? {
-        name: flow.name,
-        platform,
-        status: "skipped",
-        skipReason: "Skipped due to bail limit",
-        durationMs: 0,
-      };
-      results.push(skipped);
-      options?.onResult?.(skipped);
-    }
+    emitBailSkips(platformFlows, platform, false, results, options?.onResult);
     return { results };
   }
 
@@ -132,115 +521,37 @@ async function runPlatform(
   const workerOffset = Number.parseInt(process.env.SPANA_WORKER_INDEX_OFFSET ?? "0", 10) || 0;
   const workerIndex = engineConfig.workerIndex ?? workerOffset;
   const parallelIndex = engineConfig.parallelIndex ?? workerOffset;
+  const createHookContext = () =>
+    buildHookContext(driver, engineConfig, platform, workerIndex, parallelIndex);
 
-  const createHookContext = () => {
-    const app = createPromiseApp(
-      driver,
-      engineConfig.appId,
-      engineConfig.coordinatorConfig,
-      undefined,
-      {
-        platform,
-        storybook: engineConfig.storybook,
-        launchOptions: engineConfig.launchOptions,
-        visualRegression: engineConfig.visualRegression,
-      },
+  const beforeAllOk = await runBeforeAllHook({
+    hooks,
+    isChildWorkerProcess,
+    createHookContext,
+    platformFlows,
+    platform,
+    results,
+    options,
+    noteFailure,
+  });
+  if (!beforeAllOk) return { results };
+
+  const additionalWorkers = platformConfig.additionalWorkers;
+  if (additionalWorkers && additionalWorkers.length > 0) {
+    const parallelResult = await runParallelPlatform(
+      platformConfig,
+      additionalWorkers,
+      platformFlows,
+      options,
+      noteFailure,
     );
-    const expect = createPromiseExpect(
-      driver,
-      engineConfig.coordinatorConfig,
-      undefined,
-      {
-        flowFilePath: "",
-        flowName: "beforeAll/afterAll",
-        platform,
-        updateBaselines: engineConfig.updateBaselines ?? false,
-      },
-      engineConfig.visualRegression,
-    );
-    return { app, expect, platform, workerIndex, parallelIndex };
-  };
-
-  if (hooks?.beforeAll && !isChildWorkerProcess) {
-    try {
-      await hooks.beforeAll(createHookContext());
-    } catch (error) {
-      for (const flow of platformFlows) {
-        const result: TestResult = getFlowSkip(flow, platform) ?? {
-          name: flow.name,
-          platform,
-          status: "failed",
-          durationMs: 0,
-          error: classifyError(Predicate.isError(error) ? error : new Error(String(error))),
-          ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
-        };
-        results.push(result);
-        options?.onResult?.(result);
-      }
-      noteFailure(results.filter((result) => result.status === "failed").length);
-      return { results };
-    }
-  }
-
-  // If we have multiple workers, delegate to parallel runner
-  if (platformConfig.additionalWorkers && platformConfig.additionalWorkers.length > 0) {
-    const allWorkers: DeviceWorkerConfig[] = [
-      {
-        id: `${platform}-primary`,
-        name: platform,
-        driver,
-        engineConfig,
-      },
-      ...platformConfig.additionalWorkers,
-    ];
-
-    const parallelResult = await runParallel({
-      workers: allWorkers,
-      flows: platformFlows,
-      retries: options?.retries ?? 0,
-      retryDelay: options?.retryDelay ?? 0,
-      bail: options?.bail,
-      durationHintsMs: options?.durationHintsMs,
-      claimNextFlow: options?.claimNextFlow,
-      claimNextWorkUnit: options?.claimNextWorkUnit,
-      releaseWorkUnit: options?.releaseWorkUnit,
-      scheduling: options?.scheduling,
-      scheduleLocks: options?.scheduleLocks,
-      extraClaim: options?.extraClaim,
-      project: options?.project,
-      onFlowStart: (name, workerName) => {
-        options?.onFlowStart?.(name, platform, workerName);
-      },
-      onFlowComplete: (result, workerName) => {
-        const resultWithWorker = { ...result, workerName };
-        options?.onResult?.(resultWithWorker);
-        if (result.status === "failed") noteFailure();
-      },
-    });
-
-    // Run afterAll hook (once per run, skipped in child worker processes)
-    if (hooks?.afterAll && !isChildWorkerProcess) {
-      try {
-        await hooks.afterAll({
-          ...createHookContext(),
-          summary: { results: parallelResult.results },
-        });
-      } catch (hookError) {
-        console.warn(`afterAll hook failed: ${formatError(hookError)}`);
-      }
-    }
-
+    await runAfterAllHook(hooks, isChildWorkerProcess, createHookContext, parallelResult.results);
     return {
       results: parallelResult.results,
       workerStats: parallelResult.workerStats,
     };
   }
 
-  const singleEngineConfig: EngineConfig = {
-    ...engineConfig,
-    workerIndex,
-    parallelIndex,
-  };
   const workerHooks = createWorkerHooks(hooks, {
     workerIndex,
     parallelIndex,
@@ -248,190 +559,24 @@ async function runPlatform(
     platform,
     ...ifTruthy(options?.project, (project) => ({ project })),
   });
-  const failedSerialGroups = new Set<string>();
-
-  const runSingleFlow = async (flow: FlowDefinition) => {
-    const sg = flow.config.serialGroup;
-    if (sg && failedSerialGroups.has(sg)) {
-      const skipped: TestResult = {
-        name: flow.name,
-        platform,
-        status: "skipped",
-        skipReason: "Skipped because an earlier flow in this serial suite failed",
-        durationMs: 0,
-        ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
-        ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
-      };
-      results.push(skipped);
-      options?.onResult?.(skipped);
-      return;
-    }
-    const skip = getFlowSkip(flow, platform);
-    if (skip) {
-      results.push(skip);
-      options?.onResult?.(skip);
-      return;
-    }
-    await workerHooks.start();
-    const retries = flow.config.retries ?? options?.retries ?? 0;
-    options?.onFlowStart?.(flow.name, platform);
-    let result = await executeFlowSafely(flow, driver, singleEngineConfig);
-    let attempts = 1;
-
-    if (result.status === "failed" && retries > 0) {
-      for (let retry = 0; retry < retries; retry++) {
-        if (shouldBail()) break;
-        await sleep(retryDelay);
-        const retryResult = await executeFlowSafely(flow, driver, singleEngineConfig);
-        attempts++;
-        if (retryResult.status === "passed") {
-          result = { ...retryResult, flaky: true, attempts };
-          break;
-        }
-        result = { ...retryResult, attempts };
-      }
-      if (result.status === "failed") {
-        result = { ...result, attempts };
-      }
-    }
-
-    results.push(result);
-    options?.onResult?.(result);
-    if (result.status === "failed") {
-      if (sg) failedSerialGroups.add(sg);
-      noteFailure();
-    }
-  };
-
-  const bailSkip = (flow: FlowDefinition): TestResult =>
-    getFlowSkip(flow, platform) ?? {
-      name: flow.name,
-      platform,
-      status: "skipped",
-      skipReason: "Skipped due to bail limit",
-      durationMs: 0,
-      ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
-    };
-  // Flows this platform took on; each must end with a result (checked after the loop).
-  const expected: FlowDefinition[] = [];
-  let stopError: string | undefined;
-  const runClaimed = async (unit: FlowDefinition[], track = true) => {
-    const own = unit.filter((flow) => {
-      const fp = flow.config.platforms;
-      return !fp || fp.includes(platform);
-    });
-    if (track) expected.push(...own);
-    for (const flow of own) {
-      if (shouldBail()) {
-        const skipped = bailSkip(flow);
-        results.push(skipped);
-        options?.onResult?.(skipped);
-        continue;
-      }
-      await runSingleFlow(flow);
-    }
-  };
-
-  let held: FlowDefinition[] | undefined;
-  // One worker never overlaps itself, but exclusive flows still go first and, when other
-  // projects run at the same time, locks are shared with them.
-  const scheduled =
-    !options?.claimNextWorkUnit &&
-    !options?.claimNextFlow &&
-    (options?.scheduleLocks !== undefined ||
-      platformFlows.some((f) => Object.keys(unitClaim([f], options?.scheduling)).length > 0));
-  try {
-    if (options?.claimNextWorkUnit) {
-      while (!shouldBail()) {
-        const finished = held;
-        held = undefined;
-        const unit = await options.claimNextWorkUnit(finished);
-        if (!unit || unit.length === 0) break;
-        held = unit;
-        await runClaimed(unit);
-      }
-    } else if (scheduled) {
-      expected.push(...platformFlows);
-      const scheduler = createWorkScheduler(buildOrderedWorkUnits(platformFlows), {
-        claimOf: (unit) => unitClaim(unit, options?.scheduling, options?.extraClaim?.slots),
-        locks: options?.scheduleLocks,
-      });
-      try {
-        while (!shouldBail()) {
-          const lease = await scheduler.next();
-          if (!lease) break;
-          try {
-            await runClaimed(lease.unit, false);
-          } finally {
-            lease.release();
-          }
-        }
-        for (const unit of scheduler.takeRemaining()) await runClaimed(unit, false);
-      } finally {
-        scheduler.close();
-      }
-    } else if (options?.claimNextFlow) {
-      while (!shouldBail()) {
-        const flow = await options.claimNextFlow();
-        if (!flow) break;
-        await runClaimed([flow]);
-      }
-    } else {
-      expected.push(...platformFlows);
-      for (let index = 0; index < platformFlows.length; index++) {
-        const flow = platformFlows[index]!;
-        if (shouldBail()) {
-          for (const skippedFlow of platformFlows.slice(index)) {
-            const skipped: TestResult = getFlowSkip(skippedFlow, platform) ?? {
-              name: skippedFlow.name,
-              platform,
-              status: "skipped",
-              skipReason: "Skipped due to bail limit",
-              durationMs: 0,
-              ...ifTruthy(skippedFlow.config.tags, (v) => ({ tags: v })),
-            };
-            results.push(skipped);
-            options?.onResult?.(skipped);
-          }
-          break;
-        }
-        await runSingleFlow(flow);
-      }
-    }
-  } catch (error) {
-    stopError = Predicate.isError(error) ? error.message : String(error);
-  } finally {
-    if (held && options?.releaseWorkUnit) await options.releaseWorkUnit(held).catch(() => {});
-  }
-  await workerHooks.finish();
-
-  // Invariant: every flow this platform took on has a result; one without fails with a reason.
-  const missing = missingResults(
-    expected.map((flow) => ({ flow, platform })),
+  const ctx: SingleWorkerContext = {
+    platform,
+    driver,
+    singleEngineConfig: { ...engineConfig, workerIndex, parallelIndex },
+    options,
+    retryDelay: options?.retryDelay ?? 0,
+    workerHooks,
+    failedSerialGroups: new Set<string>(),
     results,
-    () =>
-      stopError
-        ? `the ${platform} worker stopped: ${stopError}`
-        : "the run finished without a result for it",
-  );
-  warnMissing(`${platform} run`, missing);
-  for (const m of missing) {
-    results.push(m);
-    options?.onResult?.(m);
-  }
-  if (missing.length > 0) noteFailure(missing.length);
+    expected: [],
+    shouldBail,
+    noteFailure,
+  };
 
-  if (hooks?.afterAll && !isChildWorkerProcess) {
-    try {
-      await hooks.afterAll({
-        ...createHookContext(),
-        summary: { results },
-      });
-    } catch (hookError) {
-      console.warn(`afterAll hook failed: ${formatError(hookError)}`);
-    }
-  }
-
+  const stopError = await executeSingleWorkerLoop(ctx, platformFlows);
+  await workerHooks.finish();
+  reconcilePlatformMissingResults(ctx, stopError);
+  await runAfterAllHook(hooks, isChildWorkerProcess, createHookContext, results);
   return { results };
 }
 
@@ -472,11 +617,8 @@ export async function orchestrate(
   };
 
   if (options?.parallelPlatforms && platforms.length > 1) {
-    // Run all platforms concurrently
     platformResults = await Promise.all(platforms.map((pc) => runTimedPlatform(pc)));
   } else {
-    // Run platforms serially so each runtime has exclusive access to its
-    // simulator/emulator/browser resources.
     platformResults = [];
     for (const pc of platforms) {
       const pr = await runTimedPlatform(pc);

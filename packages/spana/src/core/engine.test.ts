@@ -146,7 +146,8 @@ describe("engine", () => {
     expect(result.status).toBe("failed");
     expect(calls).toEqual(["start", "flow", "stop"]);
     const coverage = result.attachments?.find(({ name }) => name === "js-coverage");
-    expect(JSON.parse(readFileSync(coverage!.path, "utf8"))).toEqual([
+    if (!coverage) throw new Error("expected js-coverage attachment");
+    expect(JSON.parse(readFileSync(coverage.path, "utf8"))).toEqual([
       { url: "https://example.test/main.js" },
     ]);
   });

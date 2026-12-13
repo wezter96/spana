@@ -89,7 +89,9 @@ describe("artifacts", () => {
       "failed-screenshot",
       "failed-hierarchy",
     ]);
-    expect(readFileSync(attachments[1]!.path, "utf8")).toBe('{"tree":true}');
+    const hierarchyAttachment = attachments[1];
+    if (!hierarchyAttachment) throw new Error("expected hierarchy attachment");
+    expect(readFileSync(hierarchyAttachment.path, "utf8")).toBe('{"tree":true}');
   });
 
   test("captureStepScreenshot uses the provided bytes and names files safely", async () => {
@@ -129,10 +131,12 @@ describe("artifacts", () => {
       "failed-console-logs",
       "failed-js-errors",
     ]);
-    expect(JSON.parse(readFileSync(attachments[0]!.path, "utf8"))).toEqual([
+    const [logsAttachment, errorsAttachment] = attachments;
+    if (!logsAttachment || !errorsAttachment) throw new Error("expected log and error attachments");
+    expect(JSON.parse(readFileSync(logsAttachment.path, "utf8"))).toEqual([
       { type: "info", text: "ready" },
     ]);
-    expect(JSON.parse(readFileSync(attachments[1]!.path, "utf8"))).toEqual([
+    expect(JSON.parse(readFileSync(errorsAttachment.path, "utf8"))).toEqual([
       { name: "Error", message: "boom" },
     ]);
   });

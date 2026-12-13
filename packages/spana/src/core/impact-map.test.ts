@@ -94,7 +94,8 @@ describe("impact map: map-less third-party scripts (3.40)", () => {
   let port = 0;
   beforeAll(() => {
     server = Bun.serve({ port: 0, fetch: () => new Response("function f(){}; f();") });
-    port = server.port!;
+    if (server.port === undefined) throw new Error("expected server port");
+    port = server.port;
   });
   afterAll(() => server.stop(true));
   const ran = (url: string) => ({

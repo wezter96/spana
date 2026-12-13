@@ -75,8 +75,9 @@ export function buildOrderedWorkUnits(
     const sg = f.config.serialGroup;
     if (sg) {
       const existingIdx = serialIndexByGroup.get(sg);
-      if (existingIdx !== undefined) {
-        units[existingIdx]!.push(f);
+      const existingUnit = existingIdx !== undefined ? units[existingIdx] : undefined;
+      if (existingUnit) {
+        existingUnit.push(f);
       } else {
         serialIndexByGroup.set(sg, units.length);
         units.push([f]);
@@ -142,7 +143,9 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
     locks: config.scheduleLocks,
     weightOf: (unit) =>
       unit.reduce(
-        (sum, f) => sum + (knownHints.length > 0 ? (durationHintsMs![f.name] ?? defaultHint) : 1),
+        (sum, f) =>
+          sum +
+          (knownHints.length > 0 && durationHintsMs ? (durationHintsMs[f.name] ?? defaultHint) : 1),
         0,
       ),
   });
@@ -179,10 +182,12 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
   ): Effect.Effect<{ workerId: string; stats: { flowCount: number; totalMs: number } }> =>
     Effect.gen(function* () {
       const stats = { flowCount: 0, totalMs: 0 };
+      const workerIndex = worker.engineConfig.workerIndex ?? workerOffset + localIdx;
+      const parallelIndex = worker.engineConfig.parallelIndex ?? workerOffset + localIdx;
       const workerEngineConfig: EngineConfig = {
         ...worker.engineConfig,
-        workerIndex: worker.engineConfig.workerIndex ?? workerOffset + localIdx,
-        parallelIndex: worker.engineConfig.parallelIndex ?? workerOffset + localIdx,
+        workerIndex,
+        parallelIndex,
       };
 
       const runOne = (flow: FlowDefinition): Effect.Effect<TestResult> =>
@@ -198,7 +203,9 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           let result = yield* Effect.tryPromise({
             try: () => executeFlowSafely(flow, worker.driver, workerEngineConfig),
             catch: (error) =>
-              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           let attempts = 1;
           while (result.status === "failed" && attempts <= flowRetries) {
@@ -233,8 +240,8 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
         });
 
       const workerHooks = createWorkerHooks(workerEngineConfig.hooks, {
-        workerIndex: workerEngineConfig.workerIndex!,
-        parallelIndex: workerEngineConfig.parallelIndex!,
+        workerIndex,
+        parallelIndex,
         workerCount,
         platform: workerEngineConfig.platform,
         ...ifTruthy(config.project, (v) => ({ project: v })),
@@ -325,7 +332,9 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
           const lease = yield* Effect.tryPromise({
             try: () => scheduler.next(),
             catch: (error) =>
-              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie);
           if (!lease) break;
           yield* runWorkUnit(lease.unit).pipe(Effect.ensuring(Effect.sync(() => lease.release())));
@@ -348,7 +357,9 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
               }
             },
             catch: (error) =>
-              new DriverError({ message: Predicate.isError(error) ? error.message : String(error) }),
+              new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+              }),
           }).pipe(Effect.orDie),
         ),
       );
@@ -367,42 +378,47 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
     }).pipe(Effect.ensuring(Effect.sync(() => scheduler.close()))),
   );
 
+  const primaryWorker = workers[0];
+
   // Mark remaining un-processed flows as skipped if bailed out (local queue only)
   if (!hasRemoteQueue && bail !== undefined && failureCount >= bail) {
     bailedOut = true;
     for (const unit of scheduler.takeRemaining()) {
+      if (!primaryWorker) break;
       for (const flow of unit) {
-        const skipped: TestResult = getFlowSkip(flow, workers[0]!.engineConfig.platform) ?? {
+        const skipped: TestResult = getFlowSkip(flow, primaryWorker.engineConfig.platform) ?? {
           name: flow.name,
-          platform: workers[0]!.engineConfig.platform,
+          platform: primaryWorker.engineConfig.platform,
           status: "skipped",
           skipReason: "Skipped due to bail limit",
           durationMs: 0,
           attempts: 0,
           ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
         };
-        complete(skipped, workers[0]!.name);
+        complete(skipped, primaryWorker.name);
       }
     }
   }
 
   // Invariant: every flow a worker took on has a result. One without is a failure with a reason.
   const workerOf = new Map<object, string>(expected.map((e) => [e.flow, e.workerName]));
-  const missing = missingResults(
-    expected.map((e) => ({
-      flow: e.flow,
-      platform: workers[0]!.engineConfig.platform,
-    })),
-    results,
-    (flow) => {
-      const name = workerOf.get(flow);
-      const err = name ? workerErrors.get(name) : undefined;
-      return err
-        ? `worker "${name}" stopped: ${err}`
-        : `worker "${name ?? "?"}" finished without a result for it`;
-    },
-  );
-  if (!hasRemoteQueue) {
+  const missing = primaryWorker
+    ? missingResults(
+        expected.map((e) => ({
+          flow: e.flow,
+          platform: primaryWorker.engineConfig.platform,
+        })),
+        results,
+        (flow) => {
+          const name = workerOf.get(flow);
+          const err = name ? workerErrors.get(name) : undefined;
+          return err
+            ? `worker "${name}" stopped: ${err}`
+            : `worker "${name ?? "?"}" finished without a result for it`;
+        },
+      )
+    : [];
+  if (!hasRemoteQueue && primaryWorker) {
     // Local queue: every unit must have been taken, or skipped above on bail.
     const taken = new Set(expected.map((e) => e.flow));
     const untaken = workUnits.flat().filter((f) => !taken.has(f));
@@ -410,7 +426,7 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
       ...missingResults(
         untaken.map((flow) => ({
           flow,
-          platform: workers[0]!.engineConfig.platform,
+          platform: primaryWorker.engineConfig.platform,
         })),
         results,
         () => "no worker picked it up (every worker stopped)",
@@ -418,9 +434,11 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
     );
   }
   warnMissing("parallel run", missing);
-  for (const m of missing) {
-    failureCount++;
-    complete(m, workers[0]!.name);
+  if (primaryWorker) {
+    for (const m of missing) {
+      failureCount++;
+      complete(m, primaryWorker.name);
+    }
   }
 
   const workerStats = new Map<string, { flowCount: number; totalMs: number }>();

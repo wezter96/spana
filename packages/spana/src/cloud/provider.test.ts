@@ -5,25 +5,25 @@ describe("detectProvider", () => {
   test("returns BrowserStack for hub-cloud.browserstack.com URLs", () => {
     const provider = detectProvider("https://user:key@hub-cloud.browserstack.com/wd/hub");
     expect(provider).not.toBeNull();
-    expect(provider!.name()).toBe("BrowserStack");
+    expect(provider?.name()).toBe("BrowserStack");
   });
 
   test("returns BrowserStack for hub.browserstack.com URLs", () => {
     const provider = detectProvider("https://user:key@hub.browserstack.com/wd/hub");
     expect(provider).not.toBeNull();
-    expect(provider!.name()).toBe("BrowserStack");
+    expect(provider?.name()).toBe("BrowserStack");
   });
 
   test("returns Sauce Labs for ondemand.us-west-1.saucelabs.com URLs", () => {
     const provider = detectProvider("https://user:key@ondemand.us-west-1.saucelabs.com/wd/hub");
     expect(provider).not.toBeNull();
-    expect(provider!.name()).toBe("Sauce Labs");
+    expect(provider?.name()).toBe("Sauce Labs");
   });
 
   test("returns Sauce Labs for ondemand.eu-central-1.saucelabs.com URLs", () => {
     const provider = detectProvider("https://user:key@ondemand.eu-central-1.saucelabs.com/wd/hub");
     expect(provider).not.toBeNull();
-    expect(provider!.name()).toBe("Sauce Labs");
+    expect(provider?.name()).toBe("Sauce Labs");
   });
 
   test("returns null for unknown URLs", () => {
@@ -38,12 +38,12 @@ describe("detectProvider", () => {
   test("handles URLs with credentials", () => {
     const provider = detectProvider("https://myuser:mykey123@hub-cloud.browserstack.com/wd/hub");
     expect(provider).not.toBeNull();
-    expect(provider!.name()).toBe("BrowserStack");
+    expect(provider?.name()).toBe("BrowserStack");
   });
 
   test("handles URLs without credentials", () => {
     const provider = detectProvider("https://hub-cloud.browserstack.com/wd/hub");
     expect(provider).not.toBeNull();
-    expect(provider!.name()).toBe("BrowserStack");
+    expect(provider?.name()).toBe("BrowserStack");
   });
 });

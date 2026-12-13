@@ -79,8 +79,8 @@ describe("CI Filters API (--changed-since)", () => {
     );
     expect(res.kept.map((c) => c.name)).toEqual(["checkout", "login-smoke"]);
     expect(res.excluded).toHaveLength(1);
-    expect(res.excluded[0]!.candidate.name).toBe("avatar");
-    expect(res.excluded[0]!.reason).toContain("5%");
+    expect(res.excluded[0]?.candidate.name).toBe("avatar");
+    expect(res.excluded[0]?.reason).toContain("5%");
 
     const lines = formatFilterSummary(res.reports);
     expect(lines[0]).toContain("decision kept 2 of 3 flows, left out 1");
@@ -211,7 +211,7 @@ describe("CI Filters API (--changed-since)", () => {
     );
     expect(res.kept.map((c) => c.name)).toEqual(["checkout", "login-smoke"]);
     expect(res.excluded.map((e) => e.candidate.name)).toEqual(["avatar"]);
-    expect(res.reports[0]!.usage).toEqual({ calls: 1, tokens: 375, costUsd: 0 });
+    expect(res.reports[0]?.usage).toEqual({ calls: 1, tokens: 375, costUsd: 0 });
   });
 
   test("probabilityFromTopLogprobs computes exact normalized YES/(YES+NO) probability", async () => {
@@ -284,8 +284,8 @@ describe("CI Filters API (--changed-since)", () => {
     expect(res.excluded.map((e) => e.candidate.name)).toEqual(["avatar"]);
     // Shared diff prefix comes FIRST in both prompts for KV-cache reuse
     expect(promptsSeen).toHaveLength(2);
-    const prefix0 = promptsSeen[0]!.split("Flow file:")[0];
-    const prefix1 = promptsSeen[1]!.split("Flow file:")[0];
+    const prefix0 = promptsSeen[0]?.split("Flow file:")[0];
+    const prefix1 = promptsSeen[1]?.split("Flow file:")[0];
     expect(prefix0).toBe(prefix1);
     expect(prefix0).toContain("Changed files:");
   });

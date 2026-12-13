@@ -148,9 +148,9 @@ describe("runParallel", () => {
     });
 
     expect(result.results).toHaveLength(1);
-    expect(result.results[0]!.status).toBe("passed");
-    expect(result.results[0]!.flaky).toBe(true);
-    expect(result.results[0]!.attempts).toBe(2);
+    expect(result.results[0]?.status).toBe("passed");
+    expect(result.results[0]?.flaky).toBe(true);
+    expect(result.results[0]?.attempts).toBe(2);
     expect(result.flaky).toBe(1);
     expect(result.passed).toBe(1);
     expect(result.failed).toBe(0);
@@ -254,7 +254,9 @@ describe("runParallel", () => {
     });
 
     expect(timestamps).toHaveLength(2);
-    const gap = timestamps[1]! - timestamps[0]!;
+    const [t0, t1] = timestamps;
+    if (t0 === undefined || t1 === undefined) throw new Error("expected timestamps");
+    const gap = t1 - t0;
     expect(gap).toBeGreaterThanOrEqual(45); // allow small timing variance
   });
 
