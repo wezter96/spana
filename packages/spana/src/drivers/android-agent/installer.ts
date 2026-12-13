@@ -7,7 +7,7 @@ import { allocatePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 import { AndroidAgentClient } from "./client.js";
 
-const __dirname = fileURLToPath(new URL(".", import.meta.url));
+const MODULE_DIR = fileURLToPath(new URL(".", import.meta.url));
 const REMOTE_AGENT_PATH = "/data/local/tmp/spana-android-agent.jar";
 const DEFAULT_DEVICE_PORT = 6791;
 
@@ -30,15 +30,22 @@ export interface AndroidAgentSetupOptions {
   daemonStateFile?: string;
 }
 
+interface AndroidAgentSetupResult {
+  host: string;
+  port: number;
+  cleanup: () => Promise<void>;
+  reusedWarmDaemon?: boolean;
+}
+
 /** Locate the compiled `spana-android-agent.jar` DEX archive. */
 export function findAndroidAgentJar(explicitPath?: string): string | null {
   const override = explicitPath ?? process.env["SPANA_ANDROID_AGENT_JAR"];
   if (override && existsSync(override)) return override;
 
   const candidates = [
-    resolve(__dirname, "../../../../drivers/android/spana-android-agent.jar"),
-    resolve(__dirname, "../../../drivers/android/spana-android-agent.jar"),
-    resolve(__dirname, "../drivers/android/spana-android-agent.jar"),
+    resolve(MODULE_DIR, "../../../../drivers/android/spana-android-agent.jar"),
+    resolve(MODULE_DIR, "../../../drivers/android/spana-android-agent.jar"),
+    resolve(MODULE_DIR, "../drivers/android/spana-android-agent.jar"),
     resolve(process.cwd(), "drivers/android/spana-android-agent.jar"),
     resolve(process.cwd(), "packages/spana/drivers/android/spana-android-agent.jar"),
   ];
@@ -47,6 +54,30 @@ export function findAndroidAgentJar(explicitPath?: string): string | null {
     if (existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+function bestEffort(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Best-effort cleanup / device preparation
+  }
+}
+
+function removeAdbForward(adb: string, serial: string, port: number): void {
+  bestEffort(() => {
+    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], { stdio: "ignore" });
+  });
+}
+
+function setHiddenApiPolicies(serial: string, action: "put" | "delete"): void {
+  for (const key of HIDDEN_API_KEYS) {
+    bestEffort(() => {
+      const cmd =
+        action === "put" ? `settings put global ${key} 1` : `settings delete global ${key}`;
+      adbShell(serial, cmd);
+    });
+  }
 }
 
 function pushAgentIfNeeded(adb: string, serial: string, localJar: string): void {
@@ -68,6 +99,111 @@ function pushAgentIfNeeded(adb: string, serial: string, localJar: string): void 
   });
 }
 
+async function tryReuseWarmAndroidAgent(
+  serial: string,
+  options: AndroidAgentSetupOptions,
+): Promise<AndroidAgentSetupResult | null> {
+  const existing = await getHealthyWarmDaemon("android-agent", serial, {
+    stateFile: options.daemonStateFile,
+    probeHealth: async (rec) => {
+      const probeClient = new AndroidAgentClient(rec.host, rec.port, { timeoutMs: 400 });
+      try {
+        return await probeClient.ping(350);
+      } finally {
+        probeClient.close();
+      }
+    },
+  });
+  if (!existing) return null;
+  console.log(`Reusing warm Spana Android agent on ${existing.host}:${existing.port}`);
+  return {
+    host: existing.host,
+    port: existing.port,
+    reusedWarmDaemon: true,
+    cleanup: async () => {
+      // Keep warm agent alive between runs
+    },
+  };
+}
+
+function spawnAndroidAgentProcess(adb: string, serial: string, devicePort: number): ChildProcess {
+  const agentProc = spawn(
+    adb,
+    [
+      "-s",
+      serial,
+      "shell",
+      `CLASSPATH=${REMOTE_AGENT_PATH}`,
+      "app_process",
+      "/",
+      "com.spana.agent.SpanaAgent",
+      String(devicePort),
+    ],
+    { detached: true, stdio: "ignore" },
+  );
+  agentProc.unref();
+  return agentProc;
+}
+
+async function pollAndroidAgentReady(
+  probe: AndroidAgentClient,
+  deadline: number,
+): Promise<boolean> {
+  if (await probe.ping(300)) return true;
+  if (Date.now() >= deadline) return false;
+  await new Promise((r) => setTimeout(r, 50));
+  return pollAndroidAgentReady(probe, deadline);
+}
+
+function createAndroidAgentCleanup(
+  adb: string,
+  serial: string,
+  port: number,
+  agentProc: ChildProcess,
+  warm: boolean,
+): () => Promise<void> {
+  return async () => {
+    if (warm) {
+      console.log(
+        `ℹ Android warm daemon kept alive on ${serial} (holds the device's single UiAutomation connection; stop with \`adb -s ${serial} shell pkill -f com.spana.agent.SpanaAgent\`).`,
+      );
+      return;
+    }
+    const shutdownClient = new AndroidAgentClient("127.0.0.1", port, { timeoutMs: 1000 });
+    await shutdownClient.shutdown().catch(() => {});
+    bestEffort(() => {
+      agentProc.kill();
+    });
+    bestEffort(() => {
+      adbShell(serial, "pkill -f com.spana.agent.SpanaAgent 2>/dev/null || true");
+    });
+    setHiddenApiPolicies(serial, "delete");
+    removeAdbForward(adb, serial, port);
+    releasePort(port);
+  };
+}
+
+function registerWarmAndroidAgentIfRequested(
+  warm: boolean,
+  serial: string,
+  port: number,
+  pid: number | undefined,
+  daemonStateFile?: string,
+): void {
+  if (!warm) return;
+  registerWarmDaemon(
+    {
+      kind: "android-agent",
+      deviceId: serial,
+      host: "127.0.0.1",
+      port,
+      pid,
+      startedAt: new Date().toISOString(),
+    },
+    daemonStateFile,
+  );
+}
+
 /**
  * Push and launch Spana's lean on-device Android agent via `app_process`.
  * Typically ready in ~150–300 ms (zero APK install, zero JUnit runner).
@@ -76,37 +212,12 @@ export async function setupAndroidAgent(
   serial: string,
   hostPort?: number,
   options: AndroidAgentSetupOptions = {},
-): Promise<{
-  host: string;
-  port: number;
-  cleanup: () => Promise<void>;
-  reusedWarmDaemon?: boolean;
-}> {
+): Promise<AndroidAgentSetupResult> {
   const warm = options.warm ?? process.env["SPANA_WARM_DAEMON"] === "1";
 
   if (warm) {
-    const existing = await getHealthyWarmDaemon("android-agent", serial, {
-      stateFile: options.daemonStateFile,
-      probeHealth: async (rec) => {
-        const probeClient = new AndroidAgentClient(rec.host, rec.port, { timeoutMs: 400 });
-        try {
-          return await probeClient.ping(350);
-        } finally {
-          probeClient.close();
-        }
-      },
-    });
-    if (existing) {
-      console.log(`Reusing warm Spana Android agent on ${existing.host}:${existing.port}`);
-      return {
-        host: existing.host,
-        port: existing.port,
-        reusedWarmDaemon: true,
-        cleanup: async () => {
-          // Keep warm agent alive between runs
-        },
-      };
-    }
+    const reused = await tryReuseWarmAndroidAgent(serial, options);
+    if (reused) return reused;
   }
 
   const adb = findADB();
@@ -124,121 +235,34 @@ export async function setupAndroidAgent(
   const port = hostPort ?? allocatePort(8300);
   const devicePort = options.devicePort ?? DEFAULT_DEVICE_PORT;
 
-  try {
-    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], { stdio: "ignore" });
-  } catch {
-    /* ignore */
-  }
-
+  removeAdbForward(adb, serial, port);
   // Ensure hidden APIs are accessible for UiAutomationConnection reflection on Android 9-16+
-  for (const key of HIDDEN_API_KEYS) {
-    try {
-      adbShell(serial, `settings put global ${key} 1`);
-    } catch {
-      /* best-effort */
-    }
-  }
-
+  setHiddenApiPolicies(serial, "put");
   // Stop any stale agent or UiAutomator2 server holding the UiAutomation slot
-  try {
+  bestEffort(() => {
     adbShell(serial, "pkill -f com.spana.agent.SpanaAgent 2>/dev/null || true");
-  } catch {
-    /* ignore */
-  }
+  });
 
   pushAgentIfNeeded(adb, serial, jarPath);
-
-  let agentProc: ChildProcess | null = null;
-  agentProc = spawn(
-    adb,
-    [
-      "-s",
-      serial,
-      "shell",
-      `CLASSPATH=${REMOTE_AGENT_PATH}`,
-      "app_process",
-      "/",
-      "com.spana.agent.SpanaAgent",
-      String(devicePort),
-    ],
-    { detached: true, stdio: "ignore" },
-  );
-  agentProc.unref();
-
+  const agentProc = spawnAndroidAgentProcess(adb, serial, devicePort);
   adbForward(serial, port, devicePort);
 
   const probe = new AndroidAgentClient("127.0.0.1", port, { timeoutMs: 500 });
   const timeoutMs = options.timeoutMs ?? 5000;
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() < deadline) {
-    if (await probe.ping(300)) {
-      probe.close();
-      console.log(`Spana Android agent ready on port ${port}`);
-      if (warm) {
-        registerWarmDaemon(
-          {
-            kind: "android-agent",
-            deviceId: serial,
-            host: "127.0.0.1",
-            port,
-            pid: agentProc?.pid,
-            startedAt: new Date().toISOString(),
-          },
-          options.daemonStateFile,
-        );
-      }
-      const cleanup = async () => {
-        if (warm) {
-          console.log(
-            `ℹ Android warm daemon kept alive on ${serial} (holds the device's single UiAutomation connection; stop with \`adb -s ${serial} shell pkill -f com.spana.agent.SpanaAgent\`).`,
-          );
-          return;
-        }
-        const shutdownClient = new AndroidAgentClient("127.0.0.1", port, { timeoutMs: 1000 });
-        await shutdownClient.shutdown().catch(() => {});
-        try {
-          agentProc?.kill();
-        } catch {
-          /* ignore */
-        }
-        try {
-          adbShell(serial, "pkill -f com.spana.agent.SpanaAgent 2>/dev/null || true");
-        } catch {
-          /* ignore */
-        }
-        for (const key of HIDDEN_API_KEYS) {
-          try {
-            adbShell(serial, `settings delete global ${key}`);
-          } catch {
-            /* ignore */
-          }
-        }
-        try {
-          execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], {
-            stdio: "ignore",
-          });
-        } catch {
-          /* ignore */
-        }
-        releasePort(port);
-      };
-      return { host: "127.0.0.1", port, cleanup, reusedWarmDaemon: false };
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
-
+  const ready = await pollAndroidAgentReady(probe, Date.now() + timeoutMs);
   probe.close();
-  try {
-    agentProc?.kill();
-  } catch {
-    /* ignore */
+
+  if (ready) {
+    console.log(`Spana Android agent ready on port ${port}`);
+    registerWarmAndroidAgentIfRequested(warm, serial, port, agentProc.pid, options.daemonStateFile);
+    const cleanup = createAndroidAgentCleanup(adb, serial, port, agentProc, warm);
+    return { host: "127.0.0.1", port, cleanup, reusedWarmDaemon: false };
   }
-  try {
-    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], { stdio: "ignore" });
-  } catch {
-    /* ignore */
-  }
+
+  bestEffort(() => {
+    agentProc.kill();
+  });
+  removeAdbForward(adb, serial, port);
   releasePort(port);
   throw new Error(`Spana Android agent did not start within ${timeoutMs}ms`);
 }

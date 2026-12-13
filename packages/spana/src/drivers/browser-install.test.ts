@@ -14,6 +14,34 @@ import { spawnSync } from "node:child_process";
 
 const plat = cftPlatform();
 
+function versionList(url: string) {
+  return {
+    channels: {
+      Stable: {
+        version: "200.0.1.2",
+        downloads: { "chrome-headless-shell": [{ platform: plat, url }] },
+      },
+    },
+  } as const;
+}
+
+function fetchJson(body: object): typeof fetch {
+  return Object.assign(async () => new Response(JSON.stringify(body)), {
+    preconnect: fetch.preconnect,
+  });
+}
+
+function installError(body: object): Promise<string> {
+  return installBrowser("headless-shell", { fetchFn: fetchJson(body) }).then(
+    () => "",
+    (cause: unknown) => String(cause),
+  );
+}
+
+function flatDeps(k: "chrome" | "headless-shell"): string[] {
+  return LINUX_DEPS[k].map((n) => n.join("|"));
+}
+
 describe("cftPlatform", () => {
   test("maps OS and arch to Chrome for Testing names", () => {
     expect(cftPlatform("darwin", "arm64")).toBe("mac-arm64");
@@ -47,19 +75,6 @@ describe.skipIf(!plat)("spana browser cache", () => {
     chmodSync(exe, 0o755);
     return exe;
   };
-  const versionList = (url: string) =>
-    ({
-      channels: {
-        Stable: {
-          version: "200.0.1.2",
-          downloads: { "chrome-headless-shell": [{ platform: plat, url }] },
-        },
-      },
-    }) as const;
-  const fetchJson = (body: unknown): typeof fetch =>
-    Object.assign(async () => new Response(JSON.stringify(body)), {
-      preconnect: fetch.preconnect,
-    });
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "spana-browsers-"));
@@ -91,7 +106,7 @@ describe.skipIf(!plat)("spana browser cache", () => {
     const fetchFn: typeof fetch = Object.assign(
       async (input: string | URL | Request) => {
         urls.push(
-          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+          typeof input === "string" ? input : "url" in input ? input.url : input.toString(),
         );
         return new Response(JSON.stringify(list));
       },
@@ -108,37 +123,24 @@ describe.skipIf(!plat)("spana browser cache", () => {
   });
 
   test("refuses an archive from a host other than Google storage", async () => {
-    const fetchFn = fetchJson(versionList("https://evil.example.com/x.zip"));
-    const err = await installBrowser("headless-shell", { fetchFn }).then(
-      () => "",
-      (e: unknown) => String(e),
-    );
+    const err = await installError(versionList("https://evil.example.com/x.zip"));
     expect(err).toContain("Unexpected Chrome for Testing download host");
   });
 
   test("refuses other paths on the Google host and a version that is not numbers", async () => {
-    const fail = (body: unknown) =>
-      installBrowser("headless-shell", { fetchFn: fetchJson(body) }).then(
-        () => "",
-        (e: unknown) => String(e),
-      );
-    expect(await fail(versionList("https://storage.googleapis.com/other-bucket/x.zip"))).toContain(
-      "Unexpected Chrome for Testing download host",
-    );
+    expect(
+      await installError(versionList("https://storage.googleapis.com/other-bucket/x.zip")),
+    ).toContain("Unexpected Chrome for Testing download host");
     const bad = versionList("https://storage.googleapis.com/chrome-for-testing-public/x.zip");
     expect(
-      await fail({
+      await installError({
         channels: { Stable: { ...bad.channels.Stable, version: "../../etc" } },
       }),
     ).toContain("Unexpected Chrome for Testing version");
   });
 
   test("fails clearly when the list has no build for this platform", async () => {
-    const fetchFn = fetchJson({ channels: { Stable: { version: "1", downloads: {} } } });
-    const err = await installBrowser("headless-shell", { fetchFn }).then(
-      () => "",
-      (e: unknown) => String(e),
-    );
+    const err = await installError({ channels: { Stable: { version: "1", downloads: {} } } });
     expect(err).toContain("lists no Stable chrome-headless-shell");
   });
 });
@@ -175,7 +177,6 @@ describe("installLinuxDeps", () => {
   );
 
   test("the chrome list covers the headless-shell list", () => {
-    const flat = (k: "chrome" | "headless-shell") => LINUX_DEPS[k].map((n) => n.join("|"));
-    expect(flat("chrome")).toEqual(expect.arrayContaining(flat("headless-shell")));
+    expect(flatDeps("chrome")).toEqual(expect.arrayContaining(flatDeps("headless-shell")));
   });
 });

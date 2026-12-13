@@ -1,4 +1,3 @@
-import { ifTruthy } from "../../core/compact.js";
 /**
  * Generic W3C WebDriver / Appium HTTP client.
  *
@@ -7,10 +6,18 @@ import { ifTruthy } from "../../core/compact.js";
  * WebDriver protocol with Appium extensions.
  */
 
+import { Option, Schema } from "effect";
 import { asOptString, isRecord } from "../../core/type-guards.js";
 import { uncheckedCast } from "../../core/unchecked-generic.js";
 
-function extractW3CErrorMessage(value: unknown): string | undefined {
+type AppiumScriptArg =
+  | Schema.Json
+  | { readonly [key: string]: Schema.Json | undefined }
+  | undefined;
+
+const JsonValueFromString = Schema.fromJsonString(Schema.Json);
+
+function extractW3CErrorMessage(value: Schema.Json | undefined): string | undefined {
   if (!isRecord(value)) return undefined;
   return asOptString(value["message"]) ?? asOptString(value["error"]);
 }
@@ -19,7 +26,7 @@ export class AppiumClient {
   private baseUrl: string;
   private authHeader: string | null = null;
   private sessionId: string | null = null;
-  private sessionCaps: Record<string, unknown> = {};
+  private sessionCaps: Schema.JsonObject = {};
 
   constructor(serverUrl: string) {
     const parsed = new URL(serverUrl);
@@ -35,16 +42,21 @@ export class AppiumClient {
     this.baseUrl = parsed.toString().replace(/\/+$/, "");
   }
 
-  private createHeaders(): Record<string, string> {
-    return {
-      "Content-Type": "application/json",
-      ...ifTruthy(this.authHeader, (v) => ({ Authorization: v })),
-    };
+  private createHeaders(): Headers {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (this.authHeader) {
+      headers.set("Authorization", this.authHeader);
+    }
+    return headers;
   }
 
   // HTTP helpers
 
-  async request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  async request<T = Schema.Json | undefined>(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
       method,
@@ -57,13 +69,14 @@ export class AppiumClient {
     const res = await fetch(url, init);
     const text = await res.text();
 
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(text);
-    } catch {
+    const decoded = Schema.decodeOption(JsonValueFromString)(text);
+    if (Option.isNone(decoded)) {
       throw new Error(`Appium: failed to parse response: ${text}`);
     }
-    const parsedValue = isRecord(rawParsed) ? rawParsed["value"] : undefined;
+    const rawParsed = decoded.value;
+    const parsedValue: Schema.Json | undefined = isRecord(rawParsed)
+      ? rawParsed["value"]
+      : undefined;
 
     if (!res.ok) {
       const msg = extractW3CErrorMessage(parsedValue) ?? text;
@@ -72,9 +85,8 @@ export class AppiumClient {
 
     // Surface W3C error values embedded in a 200 response
     if (isRecord(parsedValue) && "error" in parsedValue) {
-      throw new Error(
-        `Appium error: ${extractW3CErrorMessage(parsedValue) ?? String(parsedValue["error"])}`,
-      );
+      const detail = extractW3CErrorMessage(parsedValue) ?? JSON.stringify(parsedValue["error"]);
+      throw new Error(`Appium error: ${detail}`);
     }
 
     return uncheckedCast<T>(parsedValue);
@@ -103,13 +115,12 @@ export class AppiumClient {
     });
 
     const text = await res.text();
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(text);
-    } catch {
+    const decoded = Schema.decodeOption(JsonValueFromString)(text);
+    if (Option.isNone(decoded)) {
       throw new Error(`Appium: failed to parse session response: ${text}`);
     }
-    const parsed = isRecord(rawParsed) ? rawParsed : {};
+    const rawParsed = decoded.value;
+    const parsed: Schema.JsonObject = isRecord(rawParsed) ? rawParsed : {};
 
     if (!res.ok) {
       const val = parsed["value"];
@@ -128,7 +139,8 @@ export class AppiumClient {
 
     this.sessionId = sessionId;
     const rawCaps = value?.["capabilities"];
-    this.sessionCaps = isRecord(rawCaps) ? rawCaps : {};
+    const decodedCaps = Schema.decodeUnknownOption(Schema.JsonObject)(rawCaps);
+    this.sessionCaps = Option.isSome(decodedCaps) ? decodedCaps.value : {};
     return sessionId;
   }
 
@@ -144,7 +156,7 @@ export class AppiumClient {
     return this.sessionId;
   }
 
-  getSessionCaps(): Record<string, unknown> {
+  getSessionCaps(): Schema.JsonObject {
     return this.sessionCaps;
   }
 
@@ -164,7 +176,10 @@ export class AppiumClient {
 
   // Scripting (execute in current context — works in WebView contexts)
 
-  async executeScript(script: string, args: unknown[] = []): Promise<unknown> {
+  async executeScript(
+    script: string,
+    args: readonly AppiumScriptArg[] = [],
+  ): Promise<Schema.Json | undefined> {
     return this.request("POST", this.sessionPath("/execute/sync"), { script, args });
   }
 }
