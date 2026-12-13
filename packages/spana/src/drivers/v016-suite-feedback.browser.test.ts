@@ -1,7 +1,7 @@
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import {
   buildDirectChromiumLaunchArgs,
@@ -403,14 +403,14 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       try {
         await childCtx.app.openLink(`${baseUrl}/home`);
       } catch (e) {
-        closedErr = e instanceof Error ? e.message : String(e);
+        closedErr = Predicate.isError(e) ? e.message : String(e);
       }
       expect(closedErr.toLowerCase()).toContain("context closed");
       let closedCookieErr = "";
       try {
         await childCtx.app.getCookies();
       } catch (e) {
-        closedCookieErr = e instanceof Error ? e.message : String(e);
+        closedCookieErr = Predicate.isError(e) ? e.message : String(e);
       }
       expect(closedCookieErr.toLowerCase()).toContain("context closed");
 
@@ -647,7 +647,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
           timeout: 300,
         });
       } catch (e) {
-        missingIframeErr = e instanceof Error ? e.message : String(e);
+        missingIframeErr = Predicate.isError(e) ? e.message : String(e);
       }
       expect(missingIframeErr).toContain("Iframe matching");
 
@@ -703,7 +703,7 @@ describe("v0.16.0 migration audit fixes — live Direct CDP Chromium E2E", () =>
       try {
         await app.check({ testID: "locked-cb" }, { timeout: 600 });
       } catch (e) {
-        checkFailErr = e instanceof Error ? e.message : String(e);
+        checkFailErr = Predicate.isError(e) ? e.message : String(e);
       }
       expect(checkFailErr).toContain("did not become checked");
 

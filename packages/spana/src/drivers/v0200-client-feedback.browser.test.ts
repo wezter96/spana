@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -204,7 +206,7 @@ function startServer() {
 function rejectionOf(promise: Promise<unknown>): Promise<string> {
   return promise.then(
     () => "",
-    (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    (e: unknown) => (Predicate.isError(e) ? e.message : String(e)),
   );
 }
 
@@ -266,7 +268,7 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
       baselinesDir: join(dir, "baselines"),
       threshold: 0,
       maxDiffPixelRatio: 0,
-      ...(opts.missingBaseline ? { missingBaseline: opts.missingBaseline } : {}),
+      ...ifTruthy(opts.missingBaseline, (v) => ({ missingBaseline: v })),
     };
     const app = createPromiseApp(driver, server.url, coordConfig, undefined, {
       platform: "web",
@@ -443,7 +445,7 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
       )
       .then(
         () => null,
-        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+        (e: unknown) => (Predicate.isError(e) ? e.message : String(e)),
       );
     bunExpect(err).toMatch(/navigated while the function was running/);
     bunExpect(err).toMatch(/not re-run/);

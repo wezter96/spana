@@ -1,7 +1,7 @@
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { DriverError } from "../errors.js";
 import { PNG } from "pngjs";
 import { createPromiseApp } from "../api/app.js";
@@ -235,7 +235,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       try {
         await spanaExpect({ testID: "never-exists" }).toBeVisible({ timeout: 5_000 });
       } catch (e) {
-        errMsg = e instanceof Error ? e.message : String(e);
+        errMsg = Predicate.isError(e) ? e.message : String(e);
       }
       const elapsed = Date.now() - t0;
       bunExpect(errMsg.length).toBeGreaterThan(0);
@@ -282,7 +282,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       try {
         await runEffectPromise(driverTimeout.openLink(`${baseUrl}/slow-ssr?delay=1500`));
       } catch (e) {
-        errMsg = e instanceof Error ? e.message : String(e);
+        errMsg = Predicate.isError(e) ? e.message : String(e);
       }
       bunExpect(errMsg.toLowerCase()).toContain("timed out");
     } finally {
@@ -378,7 +378,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       try {
         await app.tap({ testID: "pe-none-btn" }, { timeout: 500 });
       } catch (e) {
-        peErr = e instanceof Error ? e.message : String(e);
+        peErr = Predicate.isError(e) ? e.message : String(e);
       }
       bunExpect(peErr).toContain("pointer-events: none");
 
@@ -386,7 +386,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       try {
         await app.tap({ testID: "hidden-btn" }, { timeout: 500 });
       } catch (e) {
-        hiddenErr = e instanceof Error ? e.message : String(e);
+        hiddenErr = Predicate.isError(e) ? e.message : String(e);
       }
       bunExpect(hiddenErr).toContain("display: none");
 
@@ -394,7 +394,7 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       try {
         await app.tap({ testID: "disabled-btn" }, { timeout: 500 });
       } catch (e) {
-        disabledErr = e instanceof Error ? e.message : String(e);
+        disabledErr = Predicate.isError(e) ? e.message : String(e);
       }
       bunExpect(disabledErr).toContain("disabled");
 
@@ -536,7 +536,7 @@ describe("v0.18.0 unit checks (2.32, 3.29, 3.30)", () => {
         }),
       );
     } catch (e) {
-      errMsg = e instanceof Error ? e.message : String(e);
+      errMsg = Predicate.isError(e) ? e.message : String(e);
     }
     bunExpect(errMsg).toContain("Last DOM channel error:");
     bunExpect(errMsg).toContain("Execution context was destroyed");

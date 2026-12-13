@@ -1,3 +1,4 @@
+import { whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
@@ -83,7 +84,7 @@ async function newApp(
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
       useBrowserContexts: true,
-      ...(contextIsolation === "hot-cache" ? { contextIsolation } : {}),
+      ...whenObj(contextIsolation === "hot-cache", { contextIsolation: "hot-cache" as const }),
     }),
   );
   drivers.push(driver);

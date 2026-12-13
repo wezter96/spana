@@ -22,9 +22,7 @@ export class UiAutomator2Client {
     this.baseUrl = `http://${host}:${port}`;
   }
 
-  // ---------------------------------------------------------------------------
   // HTTP helpers
-  // ---------------------------------------------------------------------------
 
   private async request(method: string, path: string, body?: unknown): Promise<unknown> {
     const url = `${this.baseUrl}${path}`;
@@ -70,9 +68,7 @@ export class UiAutomator2Client {
     return `/session/${this.sessionId}${path}`;
   }
 
-  // ---------------------------------------------------------------------------
   // Session management
-  // ---------------------------------------------------------------------------
 
   async createSession(appPackage?: string): Promise<string> {
     const capabilities: Record<string, unknown> = {
@@ -124,9 +120,7 @@ export class UiAutomator2Client {
     await fetch(`${this.baseUrl}${path}`, { method: "DELETE" });
   }
 
-  // ---------------------------------------------------------------------------
   // Screen queries
-  // ---------------------------------------------------------------------------
 
   async getSource(): Promise<string> {
     const value = await this.request("GET", this.sessionPath("/source"));
@@ -162,10 +156,8 @@ export class UiAutomator2Client {
     await this.request("POST", this.sessionPath("/orientation"), { orientation });
   }
 
-  // ---------------------------------------------------------------------------
   // Gestures — Appium gesture extensions
   // These match the endpoints used by maestro-runner's uiautomator2 client.
-  // ---------------------------------------------------------------------------
 
   async performTap(x: number, y: number): Promise<void> {
     await this.request("POST", this.sessionPath("/appium/gestures/click"), {
@@ -335,9 +327,7 @@ export class UiAutomator2Client {
     await this.request("POST", this.sessionPath("/actions"), { actions });
   }
 
-  // ---------------------------------------------------------------------------
   // Text / keyboard
-  // ---------------------------------------------------------------------------
 
   /**
    * Replace the focused element's text in a single UiAutomator2 call
@@ -414,9 +404,7 @@ export class UiAutomator2Client {
     await this.request("POST", this.sessionPath("/appium/device/hide_keyboard"), undefined);
   }
 
-  // ---------------------------------------------------------------------------
   // App lifecycle
-  // ---------------------------------------------------------------------------
 
   async activateApp(appPackage: string): Promise<void> {
     await this.request("POST", this.sessionPath("/appium/device/activate_app"), {
@@ -430,9 +418,7 @@ export class UiAutomator2Client {
     });
   }
 
-  // ---------------------------------------------------------------------------
   // WebView / hybrid context switching
-  // ---------------------------------------------------------------------------
 
   async getContexts(): Promise<string[]> {
     const value = await this.request("GET", this.sessionPath("/contexts"));

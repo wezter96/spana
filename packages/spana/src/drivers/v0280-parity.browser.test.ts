@@ -1,4 +1,5 @@
 import { runEffectPromise } from "../effect/runtime.js";
+import type { Page as PlaywrightPage } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
 import { chromium, type Browser as PwBrowser } from "playwright-core";
@@ -173,7 +174,7 @@ const appFor = (driver: RawDriverService): PromiseApp =>
 /** Runs `fn` on a fresh Playwright page in its own context of the shared browser. */
 async function withOraclePage<T>(
   path: string,
-  fn: (page: import("playwright-core").Page) => Promise<T>,
+  fn: (page: PlaywrightPage) => Promise<T>,
 ): Promise<T> {
   const context = await oracle.newContext();
   try {

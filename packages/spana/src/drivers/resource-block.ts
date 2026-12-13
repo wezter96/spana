@@ -14,7 +14,7 @@ const EXTENSIONS: Record<ResourceBlockType, string[]> = {
 };
 
 function isResourceBlockType(type: string): type is ResourceBlockType {
-  return type === "image" || type === "font" || type === "media" || type === "stylesheet";
+  return new Set(["image", "font", "media", "stylesheet"]).has(type);
 }
 
 /** `Network.setBlockedURLs` patterns for the given resource types. */

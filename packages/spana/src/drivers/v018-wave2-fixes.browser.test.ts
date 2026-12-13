@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
@@ -206,8 +207,8 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
             isNaN: Number.isNaN(special.nan),
             isInf: special.inf === Infinity,
             isNegZero: Object.is(special.negZero, -0),
-            dateMs: special.date instanceof Date ? special.date.getTime() : -1,
-            reMatch: special.re instanceof RegExp && special.re.test("Wave2"),
+            dateMs: Predicate.isDate(special.date) ? special.date.getTime() : -1,
+            reMatch: Predicate.isRegExp(special.re) && special.re.test("Wave2"),
           }),
           ["GET", "/api/items", undefined],
           { a: 1, b: undefined, nested: [10, undefined, 30] },

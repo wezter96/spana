@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { Socket } from "node:net";
 import { Effect } from "effect";
+import { z } from "zod";
 import {
   AppleWebInspectorClient,
   decodeWebInspectorFrames,
@@ -12,6 +13,7 @@ import {
   parseWebInspectorXmlFrame,
   parseWebInspectorSocketFromLsof,
 } from "../channels/apple-webinspector.js";
+import type { MinimalWebSocket } from "../channels/cdp-client.js";
 import { WebKitInspectorChannel } from "../channels/webkit-inspector.js";
 import { AndroidWebViewCdpChannel, selectAndroidWebViewSocket } from "../channels/android-cdp.js";
 import { parseDevicectlPhysicalDevices } from "../device/ios.js";
@@ -32,6 +34,47 @@ import { suite } from "../api/suite.js";
 import { orchestrate } from "../core/orchestrator.js";
 import type { RawDriverService } from "./raw-driver.js";
 import { DriverError } from "../errors.js";
+
+type WsListener = Parameters<MinimalWebSocket["addEventListener"]>[1];
+
+const OuterSocketDataSchema = z.object({
+  method: z.string(),
+  params: z.object({ targetId: z.string().optional() }).optional(),
+});
+
+const WebKitRpcSchema = z.object({
+  id: z.number(),
+  method: z.string(),
+  params: z
+    .object({
+      returnByValue: z.boolean().optional(),
+      expression: z.string().optional(),
+    })
+    .optional(),
+});
+
+function buildWebKitRpcResult(msg: z.infer<typeof WebKitRpcSchema>) {
+  switch (msg.method) {
+    case "Runtime.evaluate":
+      if (msg.params?.returnByValue) {
+        if ((msg.params.expression ?? "").includes("asyncValue")) {
+          return {
+            result: { type: "object", value: { __spanaAsync: true, token: "t1" } },
+          };
+        }
+        return {
+          result: { type: "object", value: { __spanaAsync: false, value: 42 } },
+        };
+      }
+      return { result: { type: "object", objectId: "promise-obj-1" } };
+    case "Runtime.awaitPromise":
+      return { result: { type: "string", value: "resolved-async" } };
+    case "Runtime.releaseObject":
+      return {};
+    default:
+      return undefined;
+  }
+}
 
 function makeBinaryPlistFrame(xmlPacket: Buffer): Buffer {
   // Strip 4-byte length prefix, convert XML to binary1 via plutil, re-prefix
@@ -246,7 +289,8 @@ describe("v0.34 native iOS & Android field report fixes", () => {
   test.if(hasPlutil)(
     "0001 + 0004: AppleWebInspectorClient handles binary plist, PID:<n>, Target model, and detachPage across relaunches",
     async () => {
-      const fx = bplistFixtures!;
+      if (!bplistFixtures) throw new Error("Expected bplistFixtures to be initialized");
+      const fx = bplistFixtures;
       let phase: 1 | 2 = 1;
       let socketDestroyed = false;
       const receivedOuters: Array<{ method: string; targetId?: string }> = [];
@@ -269,7 +313,12 @@ describe("v0.34 native iOS & Android field report fixes", () => {
               const rawMatch = frame.match(
                 /<key>WIRSocketDataKey<\/key>\s*<data>([\s\S]*?)<\/data>/,
               );
-              const outer = JSON.parse(Buffer.from(rawMatch![1]!, "base64").toString("utf-8"));
+              const encoded = rawMatch?.[1];
+              if (!encoded) throw new Error("Expected WIRSocketDataKey payload");
+              const outerRaw: unknown = JSON.parse(
+                Buffer.from(encoded, "base64").toString("utf-8"),
+              );
+              const outer = OuterSocketDataSchema.parse(outerRaw);
               receivedOuters.push({ method: outer.method, targetId: outer.params?.targetId });
               queueMicrotask(() => this.emit("data", phase === 1 ? fx.reply1 : fx.reply2));
             }
@@ -330,37 +379,19 @@ describe("v0.34 native iOS & Android field report fixes", () => {
     const channel = new WebKitInspectorChannel({
       webSocketUrl: "ws://fake",
       createWebSocket: () => {
-        const listeners = new Map<string, Array<(ev: any) => void>>();
+        const listeners = new Map<string, Array<WsListener>>();
         const ws = {
           readyState: 1,
-          addEventListener(type: string, fn: (ev: any) => void) {
+          addEventListener(type: string, fn: WsListener) {
             const list = listeners.get(type) ?? [];
             list.push(fn);
             listeners.set(type, list);
           },
           send(raw: string) {
-            const msg = JSON.parse(raw);
+            const parsed: unknown = JSON.parse(raw);
+            const msg = WebKitRpcSchema.parse(parsed);
             sentMethods.push(msg.method);
-            let result: unknown;
-            if (msg.method === "Runtime.evaluate") {
-              if (msg.params.returnByValue) {
-                if (String(msg.params.expression).includes("asyncValue")) {
-                  result = {
-                    result: { type: "object", value: { __spanaAsync: true, token: "t1" } },
-                  };
-                } else {
-                  result = {
-                    result: { type: "object", value: { __spanaAsync: false, value: 42 } },
-                  };
-                }
-              } else {
-                result = { result: { type: "object", objectId: "promise-obj-1" } };
-              }
-            } else if (msg.method === "Runtime.awaitPromise") {
-              result = { result: { type: "string", value: "resolved-async" } };
-            } else if (msg.method === "Runtime.releaseObject") {
-              result = {};
-            }
+            const result = buildWebKitRpcResult(msg);
             queueMicrotask(() => {
               for (const fn of listeners.get("message") ?? []) {
                 fn({ data: JSON.stringify({ id: msg.id, result }) });
@@ -451,16 +482,17 @@ describe("v0.34 native iOS & Android field report fixes", () => {
   });
 
   test("0006: UiAutomator2Client.setFocusedText sends POST /keys with replace: true", async () => {
-    const requests: Array<{ url: string; method?: string; body?: any }> = [];
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = [];
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (c) => chunks.push(c));
       req.on("end", () => {
         const raw = Buffer.concat(chunks).toString("utf-8");
+        const body: unknown = raw ? JSON.parse(raw) : undefined;
         requests.push({
           url: req.url ?? "",
           method: req.method,
-          body: raw ? JSON.parse(raw) : undefined,
+          body,
         });
         res.setHeader("Content-Type", "application/json");
         if (req.url === "/session") {
@@ -482,8 +514,8 @@ describe("v0.34 native iOS & Android field report fixes", () => {
 
       const keysReq = requests.find((r) => r.url === "/session/ua2-1/keys");
       expect(keysReq).toBeDefined();
-      expect(keysReq!.method).toBe("POST");
-      expect(keysReq!.body).toEqual({
+      expect(keysReq?.method).toBe("POST");
+      expect(keysReq?.body).toEqual({
         text: "user@example.com",
         value: ["user@example.com"],
         replace: true,
@@ -679,7 +711,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
 
     const secondField = findElements(androidTree, systemUI({ type: "textField", nth: 1 }));
     expect(secondField).toHaveLength(1);
-    expect(secondField[0]!.bounds.y).toBe(240);
+    expect(secondField[0]?.bounds.y).toBe(240);
   });
 
   test("Section 4: suite.afterAll runs when flows are filtered (e.g. --grep)", async () => {

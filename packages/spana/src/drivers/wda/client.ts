@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { splitGraphemes } from "../../core/graphemes.js";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../../core/type-guards.js";
 import { formatError } from "../../errors.js";
@@ -34,16 +35,16 @@ function toWdaInlineElement(value: unknown): WdaInlineElement | undefined {
       ? { x: rx, y: ry, width: rw, height: rh }
       : undefined;
   return {
-    ...(element !== undefined ? { ELEMENT: element } : {}),
-    ...(w3cElement !== undefined ? { "element-6066-11e4-a52e-4f735466cecf": w3cElement } : {}),
-    ...(type !== undefined ? { type } : {}),
-    ...(label !== undefined ? { label } : {}),
-    ...(name !== undefined ? { name } : {}),
-    ...(val !== undefined ? { value: val } : {}),
-    ...(attrVal !== undefined ? { "attribute/value": attrVal } : {}),
-    ...(enabled !== undefined ? { enabled } : {}),
-    ...(visible !== undefined ? { visible } : {}),
-    ...(rect !== undefined ? { rect } : {}),
+    ...ifDefined(element, (v) => ({ ELEMENT: v })),
+    ...ifDefined(w3cElement, (v) => ({ "element-6066-11e4-a52e-4f735466cecf": v })),
+    ...ifDefined(type, (v) => ({ type: v })),
+    ...ifDefined(label, (v) => ({ label: v })),
+    ...ifDefined(name, (v) => ({ name: v })),
+    ...ifDefined(val, (v) => ({ value: v })),
+    ...ifDefined(attrVal, (v) => ({ "attribute/value": v })),
+    ...ifDefined(enabled, (v) => ({ enabled: v })),
+    ...ifDefined(visible, (v) => ({ visible: v })),
+    ...ifDefined(rect, (v) => ({ rect: v })),
   };
 }
 
@@ -99,9 +100,7 @@ export class WDAClient {
     this.screenshotFormat = options?.screenshotFormat ?? "png";
   }
 
-  // ---------------------------------------------------------------------------
   // HTTP helpers
-  // ---------------------------------------------------------------------------
 
   private async request(method: string, path: string, body?: unknown): Promise<unknown> {
     const url = `${this.baseUrl}${path}`;
@@ -147,9 +146,7 @@ export class WDAClient {
     return `/session/${this.sessionId}${path}`;
   }
 
-  // ---------------------------------------------------------------------------
   // Session management
-  // ---------------------------------------------------------------------------
 
   /**
    * Creates a new WDA session.
@@ -249,9 +246,7 @@ export class WDAClient {
     }
   }
 
-  // ---------------------------------------------------------------------------
   // Settings
-  // ---------------------------------------------------------------------------
 
   async updateSettings(settings: Record<string, unknown>): Promise<void> {
     await this.request("POST", this.sessionPath("/appium/settings"), {
@@ -340,9 +335,7 @@ export class WDAClient {
     return out;
   }
 
-  // ---------------------------------------------------------------------------
   // Screen queries
-  // ---------------------------------------------------------------------------
 
   /** Returns the UI hierarchy as XML. */
   async getSource(): Promise<string> {
@@ -400,9 +393,7 @@ export class WDAClient {
     await this.request("POST", this.sessionPath("/orientation"), { orientation });
   }
 
-  // ---------------------------------------------------------------------------
   // Touch actions — W3C Actions & WDA endpoints
-  // ---------------------------------------------------------------------------
 
   async tap(x: number, y: number): Promise<void> {
     if (this.tapStrategy === "actions" && !this.actionsTapUnsupported) {
@@ -632,9 +623,7 @@ export class WDAClient {
     await this.request("POST", this.sessionPath("/actions"), { actions });
   }
 
-  // ---------------------------------------------------------------------------
   // Text / keyboard
-  // ---------------------------------------------------------------------------
 
   /**
    * Return the WDA element ID of the currently focused element (`GET /element/active`),
@@ -687,9 +676,7 @@ export class WDAClient {
     await this.pressButton("home");
   }
 
-  // ---------------------------------------------------------------------------
   // App lifecycle
-  // ---------------------------------------------------------------------------
 
   async launchApp(bundleId: string, args?: string[]): Promise<void> {
     const body: Record<string, unknown> = { bundleId };
@@ -728,18 +715,14 @@ export class WDAClient {
     return typeof value === "number" ? value : 0;
   }
 
-  // ---------------------------------------------------------------------------
   // Deep link / URL
-  // ---------------------------------------------------------------------------
 
   /** Opens a URL or deep link. Works for both simulator and real device. */
   async openUrl(url: string): Promise<void> {
     await this.request("POST", this.sessionPath("/url"), { url });
   }
 
-  // ---------------------------------------------------------------------------
   // Alerts
-  // ---------------------------------------------------------------------------
 
   async getAlertText(): Promise<string> {
     const value = await this.request("GET", this.sessionPath("/alert/text"));
@@ -754,9 +737,7 @@ export class WDAClient {
     await this.request("POST", this.sessionPath("/alert/dismiss"), undefined);
   }
 
-  // ---------------------------------------------------------------------------
   // Device status
-  // ---------------------------------------------------------------------------
 
   async getStatus(): Promise<Record<string, unknown>> {
     const value = await this.request("GET", "/status");

@@ -1,3 +1,5 @@
+import { ifDefined, ifTruthy, ifTruthyItems, whenObj } from "../core/compact.js";
+import type { Frame as PlaywrightFrame, Response as PlaywrightResponse } from "playwright-core";
 import { spawn } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
@@ -7,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { Effect, Option, Stream } from "effect";
+import { Effect, Option, Stream, Predicate, Schema } from "effect";
 import {
   buildDomFillScript,
   buildDomFrameEvaluateScript,
@@ -26,6 +28,7 @@ import {
 import { allocateFreePort } from "../core/port-allocator.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
 import { isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../runtime/daemon-manager.js";
 import type {
   Browser,
@@ -171,24 +174,28 @@ export interface PlaywrightConfig {
  * for 2+ args we serialize a CSP-safe call expression evaluated via the browser protocol
  * (avoiding runtime `(0, eval)` which strict page CSP blocks).
  */
+function isCallable(value: unknown): value is (this: unknown, ...args: unknown[]) => unknown {
+  return typeof value === "function";
+}
+
 async function evaluateOnPage<T = unknown>(
   activePage: Page,
-  script: string | ((...args: any[]) => T),
+  script: string | ((...args: never[]) => T),
   args: unknown[],
 ): Promise<T> {
   if (typeof script === "string") {
-    return (await activePage.evaluate(script)) as T;
+    return uncheckedCast<T>(await activePage.evaluate(script));
   }
   if (args.length === 0) {
-    const zeroArgFn: () => T = script;
+    const zeroArgFn = uncheckedCast<() => T>(script);
     return await activePage.evaluate<T>(zeroArgFn);
   }
   if (args.length === 1) {
-    const oneArgFn: (arg: unknown) => T = script;
+    const oneArgFn = uncheckedCast<(arg: unknown) => T>(script);
     return await activePage.evaluate<T, unknown>(oneArgFn, args[0]);
   }
   const serializedArgs = args.map((arg) => serializeEvaluateArg(arg)).join(", ");
-  return (await activePage.evaluate(`(${script.toString()})(${serializedArgs})`)) as T;
+  return uncheckedCast<T>(await activePage.evaluate(`(${script.toString()})(${serializedArgs})`));
 }
 
 function resolveWarmBrowserKey(scope?: string): string {
@@ -225,8 +232,8 @@ export function resolvePlaywrightChromiumLaunch(
   >,
 ): { channel?: string; executablePath?: string } {
   const passthrough = {
-    ...(config.channel ? { channel: config.channel } : {}),
-    ...(config.executablePath ? { executablePath: config.executablePath } : {}),
+    ...ifTruthy(config.channel, (v) => ({ channel: v })),
+    ...ifTruthy(config.executablePath, (v) => ({ executablePath: v })),
   };
   if ((config.browser ?? "chromium") !== "chromium") return passthrough;
   if (config.channel || config.executablePath) return passthrough;
@@ -291,7 +298,7 @@ export async function ensureWarmBrowserDaemon(
     {
       detached: true,
       stdio: "ignore",
-      ...(safeTmpDir !== rawTmp ? { env: { ...process.env, TMPDIR: safeTmpDir } } : {}),
+      ...whenObj(safeTmpDir !== rawTmp, { env: { ...process.env, TMPDIR: safeTmpDir } }),
     },
   );
   child.unref();
@@ -359,7 +366,7 @@ export async function launchPlaywrightBrowser(
   return launcher.launch({
     headless: config.headless ?? true,
     ...resolvePlaywrightChromiumLaunch(config),
-    ...(config.args && config.args.length > 0 ? { args: config.args } : {}),
+    ...whenObj(config.args && config.args.length > 0, { args: config.args }),
   });
 }
 
@@ -470,7 +477,7 @@ function totalHarTime(timing: RequestTiming): number {
 
 function selectorToFrameCss(frameSel: Selector): string {
   if (typeof frameSel === "string") return frameSel;
-  if (typeof frameSel === "object" && frameSel !== null) {
+  if (typeof frameSel === "object") {
     if ("css" in frameSel && frameSel.css) return frameSel.css;
     if ("testID" in frameSel && frameSel.testID) return `[data-testid="${frameSel.testID}"]`;
     if ("accessibilityLabel" in frameSel && frameSel.accessibilityLabel) {
@@ -590,12 +597,7 @@ type PlaywrightInputFiles =
   | ReadonlyArray<{ name: string; mimeType: string; buffer: Buffer }>;
 
 function splitFrameSelector(selector: Selector): { frame: Selector; inner: Selector } | null {
-  if (
-    typeof selector !== "object" ||
-    selector === null ||
-    !("frame" in selector) ||
-    !selector.frame
-  ) {
+  if (typeof selector !== "object" || !("frame" in selector) || !selector.frame) {
     return null;
   }
   return { frame: selector.frame, inner: { ...selector, frame: undefined } };
@@ -658,15 +660,15 @@ function resolvePlaywrightLocator(
   } else if ("role" in selector) {
     if (isPlaywrightAriaRole(selector.role)) {
       locator = scope.getByRole(selector.role, {
-        ...(selector.name !== undefined ? { name: selector.name } : {}),
-        ...(selector.exact !== undefined ? { exact: selector.exact } : {}),
-        ...(selector.level !== undefined ? { level: selector.level } : {}),
-        ...(selector.pressed !== undefined ? { pressed: selector.pressed } : {}),
-        ...(selector.checked !== undefined ? { checked: selector.checked } : {}),
-        ...(selector.selected !== undefined ? { selected: selector.selected } : {}),
-        ...(selector.expanded !== undefined ? { expanded: selector.expanded } : {}),
-        ...(selector.disabled !== undefined ? { disabled: selector.disabled } : {}),
-        ...(selector.includeHidden !== undefined ? { includeHidden: selector.includeHidden } : {}),
+        ...ifDefined(selector.name, (v) => ({ name: v })),
+        ...ifDefined(selector.exact, (v) => ({ exact: v })),
+        ...ifDefined(selector.level, (v) => ({ level: v })),
+        ...ifDefined(selector.pressed, (v) => ({ pressed: v })),
+        ...ifDefined(selector.checked, (v) => ({ checked: v })),
+        ...ifDefined(selector.selected, (v) => ({ selected: v })),
+        ...ifDefined(selector.expanded, (v) => ({ expanded: v })),
+        ...ifDefined(selector.disabled, (v) => ({ disabled: v })),
+        ...ifDefined(selector.includeHidden, (v) => ({ includeHidden: v })),
       });
     } else {
       locator = scope.locator(`[role="${selector.role.replaceAll('"', '\\"')}"]`);
@@ -739,23 +741,23 @@ export function makePlaywrightDriver(
     const browserName = config.browser ?? "chromium";
     const ownsBrowser =
       !config.sharedBrowser && !config.cdpEndpoint && !config.wsEndpoint && !config.warmBrowser;
+    const { wsEndpoint, cdpEndpoint } = config;
     const browser = config.sharedBrowser
       ? config.sharedBrowser
-      : config.wsEndpoint
+      : wsEndpoint
         ? yield* Effect.tryPromise({
-            try: async () => (await getBrowserLauncher(browserName)).connect(config.wsEndpoint!),
+            try: async () => (await getBrowserLauncher(browserName)).connect(wsEndpoint),
             catch: (e) =>
               new DriverError({
-                message: `Failed to connect to remote Playwright server (${config.wsEndpoint}): ${formatError(e)}`,
+                message: `Failed to connect to remote Playwright server (${wsEndpoint}): ${formatError(e)}`,
               }),
           })
-        : config.cdpEndpoint
+        : cdpEndpoint
           ? yield* Effect.tryPromise({
-              try: async () =>
-                (await loadPlaywrightCore()).chromium.connectOverCDP(config.cdpEndpoint!),
+              try: async () => (await loadPlaywrightCore()).chromium.connectOverCDP(cdpEndpoint),
               catch: (e) =>
                 new DriverError({
-                  message: `Failed to connect to browser over CDP (${config.cdpEndpoint}): ${formatError(e)}`,
+                  message: `Failed to connect to browser over CDP (${cdpEndpoint}): ${formatError(e)}`,
                 }),
             })
           : config.warmBrowser && browserName === "chromium"
@@ -771,7 +773,7 @@ export function makePlaywrightDriver(
                   (await getBrowserLauncher(browserName)).launch({
                     headless: config.headless ?? true,
                     ...resolvePlaywrightChromiumLaunch(config),
-                    ...(config.args && config.args.length > 0 ? { args: config.args } : {}),
+                    ...whenObj(config.args && config.args.length > 0, { args: config.args }),
                   }),
                 catch: (e) =>
                   new DriverError({ message: `Failed to launch browser: ${formatError(e)}` }),
@@ -821,7 +823,7 @@ export function makePlaywrightDriver(
       postData: () => request.postData(),
       postDataJSON: () => {
         try {
-          return request.postDataJSON();
+          return uncheckedCast(request.postDataJSON());
         } catch {
           return null;
         }
@@ -934,14 +936,12 @@ export function makePlaywrightDriver(
           queryString: toHarQueryString(request.url()),
           headersSize: sizes.requestHeadersSize,
           bodySize: sizes.requestBodySize,
-          ...(postData
-            ? {
-                postData: {
-                  mimeType: requestContentType || "application/octet-stream",
-                  text: postData,
-                },
-              }
-            : {}),
+          ...ifTruthy(postData, (val) => ({
+            postData: {
+              mimeType: requestContentType || "application/octet-stream",
+              text: val,
+            },
+          })),
         },
         response: {
           status: response.status(),
@@ -966,7 +966,7 @@ export function makePlaywrightDriver(
           wait: timingDuration(timing.requestStart, timing.responseStart),
           receive: timingDuration(timing.responseStart, timing.responseEnd),
         },
-        ...(serverAddr?.ipAddress ? { serverIPAddress: serverAddr.ipAddress } : {}),
+        ...ifTruthy(serverAddr?.ipAddress, (serverIPAddress) => ({ serverIPAddress })),
         _resourceType: request.resourceType(),
       });
 
@@ -998,14 +998,12 @@ export function makePlaywrightDriver(
           queryString: toHarQueryString(request.url()),
           headersSize: -1,
           bodySize: postData ? Buffer.byteLength(postData) : 0,
-          ...(postData
-            ? {
-                postData: {
-                  mimeType: requestContentType || "application/octet-stream",
-                  text: postData,
-                },
-              }
-            : {}),
+          ...ifTruthy(postData, (val) => ({
+            postData: {
+              mimeType: requestContentType || "application/octet-stream",
+              text: val,
+            },
+          })),
         },
         response: {
           status: 0,
@@ -1049,17 +1047,17 @@ export function makePlaywrightDriver(
           if (browserName === "chromium") {
             try {
               const s = await activePage.context().newCDPSession(activePage);
-              s.on("Network.requestWillBeSent", (e: any) =>
-                tracker.start(e.requestId, String(e.type ?? ""), String(e.request?.url ?? "")),
+              s.on("Network.requestWillBeSent", (e) =>
+                tracker.start(e.requestId, e.type ?? "", e.request.url),
               );
-              s.on("Network.loadingFinished", (e: any) => tracker.end(e.requestId));
-              s.on("Network.loadingFailed", (e: any) => tracker.end(e.requestId));
-              s.on("Network.eventSourceMessageReceived", (e: any) => tracker.message(e.requestId));
-              s.on("Network.webSocketCreated", (e: any) =>
-                tracker.start(e.requestId, "websocket", String(e.url ?? "")),
+              s.on("Network.loadingFinished", (e) => tracker.end(e.requestId));
+              s.on("Network.loadingFailed", (e) => tracker.end(e.requestId));
+              s.on("Network.eventSourceMessageReceived", (e) => tracker.message(e.requestId));
+              s.on("Network.webSocketCreated", (e) =>
+                tracker.start(e.requestId, "websocket", e.url),
               );
-              s.on("Network.webSocketFrameReceived", (e: any) => tracker.message(e.requestId));
-              s.on("Network.webSocketClosed", (e: any) => tracker.end(e.requestId));
+              s.on("Network.webSocketFrameReceived", (e) => tracker.message(e.requestId));
+              s.on("Network.webSocketClosed", (e) => tracker.end(e.requestId));
               await s.send("Network.enable");
               return tracker;
             } catch {
@@ -1097,17 +1095,11 @@ export function makePlaywrightDriver(
           text: message.text(),
         };
 
-        if (
-          location.url ||
-          location.lineNumber !== undefined ||
-          location.columnNumber !== undefined
-        ) {
-          entry.location = {
-            url: location.url || undefined,
-            lineNumber: location.lineNumber,
-            columnNumber: location.columnNumber,
-          };
-        }
+        entry.location = {
+          url: location.url || undefined,
+          lineNumber: location.lineNumber,
+          columnNumber: location.columnNumber,
+        };
 
         consoleLogs.push(entry);
         debugLog("console", entry.type, entry.text);
@@ -1261,28 +1253,28 @@ export function makePlaywrightDriver(
           };
         }
         return async (route: Route) => {
-          let handled = false;
+          const state = { handled: false };
           const reqInfo = toBrowserRequestInfo(route.request());
           const wrapped: BrowserRoute = {
             request: () => reqInfo,
             continue: async (overrides) => {
-              if (handled) return;
-              handled = true;
+              if (state.handled) return;
+              state.handled = true;
               await route.continue(overrides);
             },
             fallback: async (overrides) => {
-              if (handled) return;
-              handled = true;
+              if (state.handled) return;
+              state.handled = true;
               await route.fallback(overrides);
             },
             abort: async (errorCode) => {
-              if (handled) return;
-              handled = true;
+              if (state.handled) return;
+              state.handled = true;
               await route.abort(errorCode);
             },
             fulfill: async (response) => {
-              if (handled) return;
-              handled = true;
+              if (state.handled) return;
+              state.handled = true;
               await route.fulfill(buildMockResponse(response));
             },
             fetch: async (overrides) => {
@@ -1301,8 +1293,8 @@ export function makePlaywrightDriver(
           try {
             await definition.handler(wrapped);
           } finally {
-            if (!handled) {
-              handled = true;
+            if (!state.handled) {
+              state.handled = true;
               await route.continue().catch(() => {});
             }
           }
@@ -1516,14 +1508,16 @@ export function makePlaywrightDriver(
           automaticPresenceSimulation: opts?.automaticPresenceSimulation ?? true,
         },
       })) as { authenticatorId?: string };
-      return { session, authenticatorId: res?.authenticatorId ?? "virtual-auth-1" };
+      return { session, authenticatorId: res.authenticatorId ?? "virtual-auth-1" };
     };
 
     const closeContextInBackground = (oldContext: BrowserContext, oldPage?: Page, delayMs = 0) => {
       const trigger =
         delayMs > 0 ? new Promise<void>((r) => setTimeout(r, delayMs)) : Promise.resolve();
       const p = trigger
-        .then(() => Promise.allSettled([...(oldPage ? [oldPage.close()] : []), oldContext.close()]))
+        .then(() =>
+          Promise.allSettled([...ifTruthyItems(oldPage, (pg) => [pg.close()]), oldContext.close()]),
+        )
         .catch(() => {})
         .finally(() => {
           const idx = backgroundCloses.indexOf(p);
@@ -1539,19 +1533,17 @@ export function makePlaywrightDriver(
       const effectiveHasTouch = config.hasTouch ?? config.viewport?.hasTouch;
       const nextCtx = await browser.newContext({
         acceptDownloads: true,
-        ...(storageStatePath ? { storageState: storageStatePath } : {}),
-        ...(config.viewport
-          ? { viewport: { width: config.viewport.width, height: config.viewport.height } }
-          : {}),
-        ...(effectiveDpr !== undefined ? { deviceScaleFactor: effectiveDpr } : {}),
-        ...(effectiveIsMobile !== undefined ? { isMobile: effectiveIsMobile } : {}),
-        ...(effectiveHasTouch !== undefined ? { hasTouch: effectiveHasTouch } : {}),
-        ...(config.httpCredentials ? { httpCredentials: config.httpCredentials } : {}),
-        ...(config.locale ? { locale: config.locale } : {}),
-        ...(config.userAgent ? { userAgent: config.userAgent } : {}),
-        ...(config.timezoneId ? { timezoneId: config.timezoneId } : {}),
-        ...(config.colorScheme ? { colorScheme: config.colorScheme } : {}),
-        ...(config.reducedMotion ? { reducedMotion: config.reducedMotion } : {}),
+        ...ifTruthy(storageStatePath, (val) => ({ storageState: val })),
+        ...ifTruthy(config.viewport, (v) => ({ viewport: { width: v.width, height: v.height } })),
+        ...ifDefined(effectiveDpr, (v) => ({ deviceScaleFactor: v })),
+        ...ifDefined(effectiveIsMobile, (v) => ({ isMobile: v })),
+        ...ifDefined(effectiveHasTouch, (v) => ({ hasTouch: v })),
+        ...ifTruthy(config.httpCredentials, (v) => ({ httpCredentials: v })),
+        ...ifTruthy(config.locale, (v) => ({ locale: v })),
+        ...ifTruthy(config.userAgent, (v) => ({ userAgent: v })),
+        ...ifTruthy(config.timezoneId, (v) => ({ timezoneId: v })),
+        ...ifTruthy(config.colorScheme, (v) => ({ colorScheme: v })),
+        ...ifTruthy(config.reducedMotion, (v) => ({ reducedMotion: v })),
       });
       await applyContextSpeedOptions(nextCtx);
       const nextPage = await nextCtx.newPage();
@@ -1648,13 +1640,12 @@ export function makePlaywrightDriver(
         // Close old context asynchronously after navigation settles (avoids colliding with next page load)
         closeContextInBackground(previousContext, undefined, 120);
       } else {
-        const openPages = context.pages();
-        if (openPages.length === 0) {
+        const [firstPage, ...extraPages] = context.pages();
+        if (!firstPage) {
           page = await context.newPage();
           await pageBlockReady.get(page);
         } else {
-          const [firstPage, ...extraPages] = openPages;
-          page = firstPage!;
+          page = firstPage;
           await Promise.all(extraPages.map((extraPage) => extraPage.close()));
         }
       }
@@ -1728,18 +1719,22 @@ export function makePlaywrightDriver(
             connect: async () => {},
             disconnect: async () => {},
             evaluate: async <T = unknown>(
-              script: string | ((...args: any[]) => T),
-              ...args: any[]
+              script: string | ((...args: never[]) => T),
+              ...args: unknown[]
             ): Promise<T> => evaluateOnPage<T>(page, script, args),
             evaluateInFrame: async <T = unknown>(
               frameSelector: Selector,
-              script: string | ((doc: any, win: any, ...args: any[]) => T),
-              ...args: any[]
+              script: string | ((doc: never, win: never, ...args: never[]) => T),
+              ...args: unknown[]
             ): Promise<T> => {
+              const rawScript =
+                typeof script === "string"
+                  ? script
+                  : uncheckedCast<Parameters<typeof buildDomFrameEvaluateScript>[1]>(script);
               const parentRes = await page
                 .evaluate<
                   { __spanaFrameEvalOk: true; value: T } | { __spanaFrameEvalOk?: false } | null
-                >(buildDomFrameEvaluateScript(frameSelector, script, args))
+                >(buildDomFrameEvaluateScript(frameSelector, rawScript, args))
                 .catch(() => null);
               if (
                 parentRes !== null &&
@@ -1770,12 +1765,7 @@ export function makePlaywrightDriver(
               return queryCrossOriginPlaywrightFrames(selector);
             },
             waitForSelector: async (selector, opts) => {
-              if (
-                typeof selector === "object" &&
-                selector !== null &&
-                "frame" in selector &&
-                selector.frame
-              ) {
+              if (typeof selector === "object" && "frame" in selector && selector.frame) {
                 const start = Date.now();
                 const timeoutMs = opts?.timeoutMs ?? 5000;
                 while (Date.now() - start < timeoutMs) {
@@ -1848,9 +1838,9 @@ export function makePlaywrightDriver(
               if (split) {
                 const { frame: frameSel, inner: innerSel } = split;
                 const frameCss = selectorToFrameCss(frameSel);
-                const timeoutMs = opts?.timeoutMs ?? 5000;
+                const timeoutMs = opts.timeoutMs ?? 5000;
                 const deadline = Date.now() + timeoutMs;
-                let cf: import("playwright-core").Frame | null = null;
+                let cf: PlaywrightFrame | null = null;
                 while (Date.now() < deadline) {
                   const iframeHandle = await page
                     .locator(frameCss)
@@ -1880,7 +1870,7 @@ export function makePlaywrightDriver(
                 }
                 return { matched: false };
               }
-              const callExpr = buildInjectedCallScript("waitForMatch", selector, opts ?? {});
+              const callExpr = buildInjectedCallScript("waitForMatch", selector, opts);
               let res: unknown = await page.evaluate(callExpr);
               if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
                 await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
@@ -1955,7 +1945,7 @@ export function makePlaywrightDriver(
 
     let coveragePage: Page | undefined;
     const service: RawDriverService = {
-      ...(domChannel ? { domChannel } : {}),
+      ...ifTruthy(domChannel, (v) => ({ domChannel: v })),
       beginFlow: (flowName) =>
         Effect.tryPromise({
           try: () => beginFlow(flowName),
@@ -2102,7 +2092,7 @@ export function makePlaywrightDriver(
       mouseDown: (x, y, opts) =>
         Effect.tryPromise({
           try: async () => {
-            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
+            const resolvedOpts = typeof x === "object" ? x : opts;
             if (typeof x === "number" && typeof y === "number") {
               await page.mouse.move(x, y);
             }
@@ -2117,7 +2107,7 @@ export function makePlaywrightDriver(
       mouseUp: (x, y, opts) =>
         Effect.tryPromise({
           try: async () => {
-            const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
+            const resolvedOpts = typeof x === "object" ? x : opts;
             if (typeof x === "number" && typeof y === "number") {
               await page.mouse.move(x, y);
             }
@@ -2458,23 +2448,21 @@ export function makePlaywrightDriver(
           ).ariaSnapshot({ timeout });
         }),
 
-      ...(browserName === "chromium"
-        ? {
-            startJSCoverage: () =>
-              deviceEffect("startJSCoverage", async () => {
-                const target = page;
-                await target.coverage.startJSCoverage({ resetOnNavigation: false });
-                coveragePage = target;
-              }),
-            stopJSCoverage: () =>
-              deviceEffect("stopJSCoverage", async () => {
-                const target = coveragePage;
-                coveragePage = undefined;
-                if (!target) throw new Error("JavaScript coverage was not started");
-                return target.coverage.stopJSCoverage();
-              }),
-          }
-        : {}),
+      ...whenObj(browserName === "chromium", {
+        startJSCoverage: () =>
+          deviceEffect("startJSCoverage", async () => {
+            const target = page;
+            await target.coverage.startJSCoverage({ resetOnNavigation: false });
+            coveragePage = target;
+          }),
+        stopJSCoverage: () =>
+          deviceEffect("stopJSCoverage", async () => {
+            const target = coveragePage;
+            coveragePage = undefined;
+            if (!target) throw new Error("JavaScript coverage was not started");
+            return target.coverage.stopJSCoverage();
+          }),
+      }),
 
       setGeolocation: (point) =>
         deviceEffect("setGeolocation", () => context.setGeolocation(point)),
@@ -2499,7 +2487,7 @@ export function makePlaywrightDriver(
           await session.send("Browser.setPermission", {
             permission: descriptor,
             setting: "denied",
-            ...(options?.origin ? { origin: options.origin } : {}),
+            ...ifTruthy(options?.origin, (origin) => ({ origin })),
             browserContextId,
           });
         }),
@@ -2526,16 +2514,16 @@ export function makePlaywrightDriver(
           send: async (method, params) => {
             const session = await ensureCdpSession();
             const sendFn: unknown = Reflect.get(session, "send");
-            if (typeof sendFn !== "function") {
+            if (!isCallable(sendFn)) {
               throw new Error("CDP session does not support send()");
             }
-            return await Reflect.apply(
-              sendFn,
+            const result = await sendFn.apply(
               session,
               params !== undefined ? [method, params] : [method],
             );
+            return uncheckedCast(result);
           },
-          on: (event: string, listener: (params: Record<string, unknown>) => void) => {
+          on: (event, listener) => {
             let unsubscribed = false;
             let attachedSession: CDPSession | undefined;
             const wrapped = (params: unknown) => {
@@ -2575,7 +2563,7 @@ export function makePlaywrightDriver(
             return attached.authenticatorId;
           },
           catch: (e) =>
-            e instanceof DriverError
+            Schema.is(DriverError)(e)
               ? e
               : new DriverError({
                   message: `Failed to enable virtual authenticator: ${formatError(e)}`,
@@ -2607,7 +2595,7 @@ export function makePlaywrightDriver(
             const res = (await session.send("WebAuthn.getCredentials", {
               authenticatorId: id,
             })) as { credentials?: VirtualCredential[] };
-            return Array.isArray(res?.credentials) ? res.credentials : [];
+            return Array.isArray(res.credentials) ? res.credentials : [];
           },
           catch: (e) =>
             new DriverError({ message: `Failed to read virtual credentials: ${formatError(e)}` }),
@@ -2635,17 +2623,15 @@ export function makePlaywrightDriver(
                 isResidentCredential: credential.isResidentCredential,
                 privateKey: credential.privateKey,
                 signCount: credential.signCount ?? 0,
-                ...(credential.rpId !== undefined ? { rpId: credential.rpId } : {}),
-                ...(credential.userHandle !== undefined
-                  ? { userHandle: credential.userHandle }
-                  : {}),
-                ...(credential.userName !== undefined ? { userName: credential.userName } : {}),
+                ...ifDefined(credential.rpId, (v) => ({ rpId: v })),
+                ...ifDefined(credential.userHandle, (v) => ({ userHandle: v })),
+                ...ifDefined(credential.userName, (v) => ({ userName: v })),
               },
             });
             debugLog("addVirtualCredential", id, credential.credentialId);
           },
           catch: (e) =>
-            e instanceof DriverError
+            Schema.is(DriverError)(e)
               ? e
               : new DriverError({
                   message: `Failed to import virtual credential: ${formatError(e)}`,
@@ -2681,7 +2667,7 @@ export function makePlaywrightDriver(
           try: async () => {
             const matchesSame = (a: BrowserRouteMatcher, b: BrowserRouteMatcher): boolean => {
               if (a === b) return true;
-              if (a instanceof RegExp && b instanceof RegExp) {
+              if (Predicate.isRegExp(a) && Predicate.isRegExp(b)) {
                 return a.source === b.source && a.flags === b.flags;
               }
               return false;
@@ -2706,7 +2692,8 @@ export function makePlaywrightDriver(
             );
             appliedRoutes = remainingApplied;
             for (let i = routeDefinitions.length - 1; i >= 0; i--) {
-              if (removedDefs.has(routeDefinitions[i]!)) {
+              const def = routeDefinitions[i];
+              if (def && removedDefs.has(def)) {
                 routeDefinitions.splice(i, 1);
               }
             }
@@ -2782,11 +2769,13 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const contents = await readFile(path, "utf8");
-            const cookies = JSON.parse(contents);
+            const cookies: unknown = JSON.parse(contents);
             if (!Array.isArray(cookies)) {
               throw new Error("Cookie file must contain an array of cookies.");
             }
-            await context.addCookies(cookies);
+            await context.addCookies(
+              uncheckedCast<Parameters<BrowserContext["addCookies"]>[0]>(cookies),
+            );
             debugLog("loadCookies", path);
           },
           catch: (e) =>
@@ -2825,9 +2814,7 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const timeout = waitOpts?.timeout ?? 15_000;
-            const matches = (
-              res: import("playwright-core").Response,
-            ): BrowserResponseInfo | null => {
+            const matches = (res: PlaywrightResponse): BrowserResponseInfo | null => {
               const info: BrowserResponseInfo = {
                 url: res.url(),
                 status: res.status(),
@@ -2840,7 +2827,7 @@ export function makePlaywrightDriver(
               const ok =
                 typeof matcher === "function"
                   ? matcher(info)
-                  : matcher instanceof RegExp
+                  : Predicate.isRegExp(matcher)
                     ? matcher.test(info.url)
                     : info.url.includes(matcher);
               return ok ? info : null;
@@ -2849,7 +2836,7 @@ export function makePlaywrightDriver(
             return await new Promise<BrowserResponseInfo>((resolve, reject) => {
               const watchedPages = new Set<Page>();
               let settled = false;
-              const onResponse = (res: import("playwright-core").Response) => {
+              const onResponse = (res: PlaywrightResponse) => {
                 if (settled) return;
                 const hit = matches(res);
                 if (hit) {
@@ -2908,7 +2895,7 @@ export function makePlaywrightDriver(
             Stream.filter((req) =>
               typeof matcher === "function"
                 ? matcher(req)
-                : matcher instanceof RegExp
+                : Predicate.isRegExp(matcher)
                   ? matcher.test(req.url)
                   : req.url.includes(matcher),
             ),
@@ -2934,16 +2921,16 @@ export function makePlaywrightDriver(
             warmBrowser: false,
             cdpEndpoint: undefined,
             wsEndpoint: undefined,
-            ...(ctxOpts?.viewport ? { viewport: ctxOpts.viewport } : {}),
-            ...(ctxOpts?.deviceScaleFactor !== undefined
-              ? { deviceScaleFactor: ctxOpts.deviceScaleFactor }
-              : {}),
-            ...(ctxOpts?.mobile !== undefined ? { mobile: ctxOpts.mobile } : {}),
-            ...(ctxOpts?.isMobile !== undefined ? { isMobile: ctxOpts.isMobile } : {}),
-            ...(ctxOpts?.hasTouch !== undefined ? { hasTouch: ctxOpts.hasTouch } : {}),
-            ...(ctxOpts?.httpCredentials ? { httpCredentials: ctxOpts.httpCredentials } : {}),
-            ...(ctxOpts?.locale ? { locale: ctxOpts.locale } : {}),
-            ...(ctxOpts?.userAgent ? { userAgent: ctxOpts.userAgent } : {}),
+            ...ifTruthy(ctxOpts?.viewport, (viewport) => ({ viewport })),
+            ...ifDefined(ctxOpts?.deviceScaleFactor, (deviceScaleFactor) => ({
+              deviceScaleFactor,
+            })),
+            ...ifDefined(ctxOpts?.mobile, (mobile) => ({ mobile })),
+            ...ifDefined(ctxOpts?.isMobile, (isMobile) => ({ isMobile })),
+            ...ifDefined(ctxOpts?.hasTouch, (hasTouch) => ({ hasTouch })),
+            ...ifTruthy(ctxOpts?.httpCredentials, (httpCredentials) => ({ httpCredentials })),
+            ...ifTruthy(ctxOpts?.locale, (locale) => ({ locale })),
+            ...ifTruthy(ctxOpts?.userAgent, (userAgent) => ({ userAgent })),
           });
           if (ctxOpts?.url) {
             yield* childDriver.openLink(ctxOpts.url);
@@ -3034,7 +3021,7 @@ export function makePlaywrightDriver(
                 await session
                   .send("Emulation.setTouchEmulationEnabled", {
                     enabled: viewport.hasTouch,
-                    ...(viewport.hasTouch ? { maxTouchPoints: 5 } : {}),
+                    ...whenObj(viewport.hasTouch, { maxTouchPoints: 5 }),
                   })
                   .catch(() => {});
               }
@@ -3051,12 +3038,8 @@ export function makePlaywrightDriver(
               emulationOpts.reducedMotion !== undefined
             ) {
               await page.emulateMedia({
-                ...(emulationOpts.colorScheme !== undefined
-                  ? { colorScheme: emulationOpts.colorScheme }
-                  : {}),
-                ...(emulationOpts.reducedMotion !== undefined
-                  ? { reducedMotion: emulationOpts.reducedMotion }
-                  : {}),
+                ...ifDefined(emulationOpts.colorScheme, (v) => ({ colorScheme: v })),
+                ...ifDefined(emulationOpts.reducedMotion, (v) => ({ reducedMotion: v })),
               });
             }
             if (emulationOpts.locale !== undefined) {
@@ -3091,7 +3074,7 @@ export function makePlaywrightDriver(
                 await session
                   .send("Emulation.setUserAgentOverride", {
                     userAgent: uaToUse,
-                    ...(activeLocale ? { acceptLanguage: activeLocale } : {}),
+                    ...ifTruthy(activeLocale, (val) => ({ acceptLanguage: val })),
                   })
                   .catch(() => {});
               }
@@ -3148,7 +3131,7 @@ export function makePlaywrightDriver(
             await triggerFn();
             const download = await downloadPromise;
             const filePath =
-              (await download.path()) ?? join(tmpdir(), download.suggestedFilename());
+              (await download.path()) || join(tmpdir(), download.suggestedFilename());
             return {
               suggestedFilename: download.suggestedFilename(),
               path: filePath,
@@ -3245,7 +3228,10 @@ export function makePlaywrightDriver(
             const currentIndex = openPages.indexOf(page);
             const fallbackIndex =
               currentIndex <= 0 ? 1 : Math.min(currentIndex - 1, openPages.length - 1);
-            const fallbackPage = openPages[fallbackIndex]!;
+            const fallbackPage = openPages[fallbackIndex];
+            if (!fallbackPage) {
+              throw new Error("Unable to locate fallback tab after closing current tab.");
+            }
             const closingTabId = getTabId(page);
             await page.close();
             page = fallbackPage;
