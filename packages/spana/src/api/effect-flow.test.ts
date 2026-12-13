@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ManagedRuntime,
   Duration,
   Cause,
   Clock,
@@ -13,6 +12,8 @@ import {
   Effect,
   Exit,
   Fiber,
+  Option,
+  Predicate,
   Schema,
   Scope,
   Tracer,
@@ -31,6 +32,7 @@ import {
   WaitTimeoutError,
 } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
+import { parseAndroidAgentHierarchy } from "../drivers/android-agent/driver.js";
 import type { Element } from "../schemas/element.js";
 import { createPromiseApp, type PromiseApp } from "./app.js";
 import { createPromiseExpect } from "./expect.js";
@@ -38,8 +40,36 @@ import { FlowSkippedError, type FlowContext } from "./flow.js";
 import { effectFlow, effectify } from "./effect-flow.js";
 import { registerNativeFlowRuntime } from "./native-runtime.js";
 
+const unsupported = () => Effect.fail(new DriverError({ message: "not implemented" }));
+
+const parseFakeRoot = () => ({
+  id: "root",
+  bounds: { x: 0, y: 0, width: 1280, height: 720 },
+  visible: true,
+  enabled: true,
+  children: [],
+});
+
+function skipImpl(reason?: string): never;
+function skipImpl(condition: boolean, reason?: string): void;
+function skipImpl(conditionOrReason?: boolean | string): void {
+  if (typeof conditionOrReason === "boolean") return;
+  throw new Error(conditionOrReason ?? "skipped");
+}
+
+function skipFlowUnused(reason?: string): never;
+function skipFlowUnused(condition: boolean, reason?: string): void;
+function skipFlowUnused(): void {
+  throw new FlowSkippedError("unused");
+}
+
+const settle = (promise: Promise<unknown>) =>
+  promise.then(
+    () => undefined,
+    (cause: unknown) => cause,
+  );
+
 function createStubDriver(): RawDriverService {
-  const unsupported = () => Effect.fail(new DriverError({ message: "not implemented" }));
   return {
     dumpHierarchy: Effect.succeed("{}"),
     tapAtCoordinate: () => Effect.void,
@@ -74,26 +104,13 @@ function fakeContext(
   driverOverrides: Partial<RawDriverService> = {},
 ): FlowContext {
   const driver = { ...createStubDriver(), ...driverOverrides };
-  const parse = () => ({
-    id: "root",
-    bounds: { x: 0, y: 0, width: 1280, height: 720 },
-    visible: true,
-    enabled: true,
-    children: [],
-  });
   const app: PromiseApp = {
-    ...createPromiseApp(driver, "http://localhost", { parse }),
+    ...createPromiseApp(driver, "http://localhost", { parse: parseFakeRoot }),
     ...overrides,
   };
-  function skipImpl(reason?: string): never;
-  function skipImpl(condition: boolean, reason?: string): void;
-  function skipImpl(conditionOrReason?: boolean | string): void {
-    if (typeof conditionOrReason === "boolean") return;
-    throw new Error(conditionOrReason ?? "skipped");
-  }
   return {
     app,
-    expect: createPromiseExpect(driver, { parse }),
+    expect: createPromiseExpect(driver, { parse: parseFakeRoot }),
     platform: "web",
     sessions: {
       open: async () => {
@@ -106,13 +123,10 @@ function fakeContext(
   };
 }
 
-async function runWithTestClock<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
-  const runtime = ManagedRuntime.make(TestClock.layer());
-  try {
-    return await runtime.runPromise(effect);
-  } finally {
-    await runtime.dispose();
-  }
+function runWithTestClock<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
+  return runEffectPromise(
+    Effect.scoped(Effect.provideServiceEffect(effect, Clock.Clock, TestClock.make())),
+  );
 }
 
 describe("effectify", () => {
@@ -241,8 +255,12 @@ describe("effectify", () => {
     const contract = { nested: { get: "async" }, read: "sync" } as const;
     const app = effectify(target, contract);
     expect(effectify(target, contract)).toBe(app);
-    expect(app.nested).toBe(app.nested);
-    expect(app.nested.get).toBe(app.nested.get);
+    const firstNested = app.nested;
+    const secondNested = app.nested;
+    expect(secondNested).toBe(firstNested);
+    const firstGet = firstNested.get;
+    const secondGet = secondNested.get;
+    expect(secondGet).toBe(firstGet);
     expect(await runEffectPromise(app.nested.get())).toBe(7);
     expect(await Promise.resolve(app)).toBe(app);
     const other = effectify(target, { nested: { get: "async" }, read: "sync" });
@@ -372,11 +390,6 @@ const deviceInfo: DeviceInfo = {
   driverType: "playwright",
 };
 
-const parse = (raw: string): Element => {
-  const el: Element = JSON.parse(raw);
-  return el;
-};
-
 function element(overrides: Partial<Element>): Element {
   return {
     bounds: { x: 10, y: 20, width: 30, height: 40 },
@@ -430,10 +443,10 @@ function fakeDriver(options: { tapDelayMs?: number; extra?: Partial<RawDriverSer
     openLink: (url) => Effect.sync(() => void events.push(`open:${url}`)),
     back: Effect.void,
     // JSON round trip: the page returns untyped JSON, as a real driver does.
-    evaluate: (script) =>
-      Effect.sync(() =>
-        JSON.parse(typeof script === "string" && script.includes("count") ? '{"count":3}' : '"x"'),
-      ),
+    evaluate: <T>(script: string | ((...args: never[]) => T)): Effect.Effect<T, DriverError> =>
+      Schema.decodeUnknownEffect(Schema.declare((_input): _input is T => true))(
+        typeof script === "string" && script.includes("count") ? { count: 3 } : "x",
+      ).pipe(Effect.mapError((cause) => new DriverError({ message: String(cause) }))),
     ...options.extra,
   };
   const fake: FakeDriver = { driver, events, maxInFlight: () => max };
@@ -441,7 +454,7 @@ function fakeDriver(options: { tapDelayMs?: number; extra?: Partial<RawDriverSer
 }
 
 const quick = { timeout: 60, pollInterval: 10, initialPollInterval: 10 };
-const coordinator = { parse, defaults: quick };
+const coordinator = { parse: parseAndroidAgentHierarchy, defaults: quick };
 
 /** Provide a session over `driver` (tests are their own composition root). */
 const withDriver =
@@ -492,7 +505,7 @@ describe("spana-test/effect operations", () => {
   test("assertions fail with the precise tagged errors of the coordinator", async () => {
     const { driver } = fakeDriver();
     const missing = await run(Effect.flip(Spana.expectVisible({ testID: "nope" }, quick)), driver);
-    expect(Schema.is(ElementNotFoundError)(missing) || missing instanceof WaitTimeoutError).toBe(
+    expect(Schema.is(ElementNotFoundError)(missing) || Schema.is(WaitTimeoutError)(missing)).toBe(
       true,
     );
     const mismatch = await run(Effect.flip(Spana.expectText({ testID: "title" }, "Bye")), driver);
@@ -506,7 +519,7 @@ describe("spana-test/effect operations", () => {
     const Count = Schema.Struct({ count: Schema.Finite });
     expect(await run(Spana.evaluateSchema(Count, "count()"), driver)).toEqual({ count: 3 });
     const error = await run(Effect.flip(Spana.evaluateSchema(Count, "other()")), driver);
-    expect(error._tag).toBe("SchemaError");
+    expect(Predicate.isTagged(error, "SchemaError")).toBe(true);
   });
 
   test("records the same report steps as the Promise app", async () => {
@@ -565,7 +578,7 @@ describe("spana-test/effect operations", () => {
     const tap = spans.find((span) => span.name === "Spana.tap");
     expect(tap?.attributes.get("spana.service")).toBe("App");
     const parent = spans.find((span) => span.name === "user-flow");
-    const parentId = tap?.parent._tag === "Some" ? tap.parent.value.spanId : undefined;
+    const parentId = tap ? Option.getOrUndefined(tap.parent)?.spanId : undefined;
     expect(parentId).toBe(parent?.spanId);
   });
 
@@ -620,29 +633,29 @@ describe("spana-test/effect operations", () => {
   });
 });
 
-describe("spana-test/effect scoped sessions", () => {
-  function contextDriver(failOn: number[] = []) {
-    const parent = fakeDriver();
-    const closed: number[] = [];
-    let created = 0;
-    const createIsolatedContext: RawDriverService["createIsolatedContext"] = () =>
-      Effect.suspend(() => {
-        created += 1;
-        const id = created;
-        if (failOn.includes(id)) {
-          return Effect.fail(new DriverError({ message: `context ${id} failed` }));
-        }
-        return Effect.succeed({
-          driver: fakeDriver().driver,
-          close: async () => {
-            closed.push(id);
-          },
-        });
+function contextDriver(failOn: number[] = []) {
+  const parent = fakeDriver();
+  const closed: number[] = [];
+  let created = 0;
+  const createIsolatedContext: RawDriverService["createIsolatedContext"] = () =>
+    Effect.suspend(() => {
+      created += 1;
+      const id = created;
+      if (failOn.includes(id)) {
+        return Effect.fail(new DriverError({ message: `context ${id} failed` }));
+      }
+      return Effect.succeed({
+        driver: fakeDriver().driver,
+        close: async () => {
+          closed.push(id);
+        },
       });
-    const driver: RawDriverService = { ...parent.driver, createIsolatedContext };
-    return { driver, closed };
-  }
+    });
+  const driver: RawDriverService = { ...parent.driver, createIsolatedContext };
+  return { driver, closed };
+}
 
+describe("spana-test/effect scoped sessions", () => {
   test("closes isolated contexts with the scope and rejects later use", async () => {
     const { driver, closed } = contextDriver();
     const leaked = await run(
@@ -720,7 +733,7 @@ describe("spana-test/effect scoped sessions", () => {
       setup.driver,
     );
     expect(
-      Schema.is(ElementNotFoundError)(setupError) || setupError instanceof WaitTimeoutError,
+      Schema.is(ElementNotFoundError)(setupError) || Schema.is(WaitTimeoutError)(setupError),
     ).toBe(true);
     expect(setup.closed).toEqual([1]);
   });
@@ -817,43 +830,31 @@ describe("spana-test/effect scoped sessions", () => {
   });
 });
 
+function flowContext(driver: RawDriverService, signal?: AbortSignal): FlowContext {
+  const ctx: FlowContext = {
+    app: createPromiseApp(driver, "https://app.test", coordinator),
+    expect: createPromiseExpect(driver, coordinator),
+    platform: "web",
+    sessions: { open: () => Promise.reject(new Error("unused")) },
+    workerIndex: 2,
+    parallelIndex: 1,
+    skip: skipFlowUnused,
+    signal,
+  };
+  registerNativeFlowRuntime(ctx, {
+    driver,
+    appId: "https://app.test",
+    platform: "web",
+    coordinatorConfig: coordinator,
+    flowBaseUrl: "https://base.test/app/",
+  });
+  return ctx;
+}
+
 describe("spana-test/effect flow", () => {
   class Greeter extends Context.Service<Greeter, { readonly target: Spana.Locator }>()(
     "test/Greeter",
   ) {}
-
-  function skip(reason?: string): never;
-  function skip(condition: boolean, reason?: string): void;
-  function skip(): void {
-    throw new FlowSkippedError("unused");
-  }
-
-  function flowContext(driver: RawDriverService, signal?: AbortSignal): FlowContext {
-    const ctx: FlowContext = {
-      app: createPromiseApp(driver, "https://app.test", coordinator),
-      expect: createPromiseExpect(driver, coordinator),
-      platform: "web",
-      sessions: { open: () => Promise.reject(new Error("unused")) },
-      workerIndex: 2,
-      parallelIndex: 1,
-      skip,
-      signal,
-    };
-    registerNativeFlowRuntime(ctx, {
-      driver,
-      appId: "https://app.test",
-      platform: "web",
-      coordinatorConfig: coordinator,
-      flowBaseUrl: "https://base.test/app/",
-    });
-    return ctx;
-  }
-
-  const settle = (promise: Promise<unknown>) =>
-    promise.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
 
   test("provides the session, flow info and injected services", async () => {
     const { driver, events } = fakeDriver();
@@ -902,21 +903,21 @@ describe("spana-test/effect flow", () => {
   });
 });
 
-describe("flow runner timeout with Effect bodies", () => {
-  const engineConfig = (outputDir: string): EngineConfig => ({
-    appId: "https://app.test",
-    platform: "web",
-    coordinatorConfig: coordinator,
-    autoLaunch: false,
-    flowTimeout: 40,
-    artifactConfig: {
-      outputDir,
-      captureOnFailure: false,
-      captureOnSuccess: false,
-      captureSteps: false,
-    },
-  });
+const engineConfig = (outputDir: string): EngineConfig => ({
+  appId: "https://app.test",
+  platform: "web",
+  coordinatorConfig: coordinator,
+  autoLaunch: false,
+  flowTimeout: 40,
+  artifactConfig: {
+    outputDir,
+    captureOnFailure: false,
+    captureOnSuccess: false,
+    captureSteps: false,
+  },
+});
 
+describe("flow runner timeout with Effect bodies", () => {
   test("waits for the interrupted body's finalizers before reporting, then runs the next flow", async () => {
     const outputDir = mkdtempSync(join(tmpdir(), "spana-effect-timeout-"));
     try {
@@ -1126,11 +1127,16 @@ describe("shared waitForFunction polling", () => {
     const args: unknown[][] = [];
     const { driver } = fakeDriver({
       extra: {
-        evaluate: (_script, ...passed) =>
-          Effect.sync(() => {
+        evaluate: <T>(
+          _script: string | ((...args: never[]) => T),
+          ...passed: unknown[]
+        ): Effect.Effect<T, DriverError> =>
+          Effect.suspend(() => {
             args.push(passed);
-            return JSON.parse('{"ready":true}');
-          }),
+            return Schema.decodeUnknownEffect(Schema.declare((_input): _input is T => true))({
+              ready: true,
+            });
+          }).pipe(Effect.mapError((cause) => new DriverError({ message: String(cause) }))),
       },
     });
     const app = createPromiseApp(driver, "https://app.test", coordinator);

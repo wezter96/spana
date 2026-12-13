@@ -1,6 +1,6 @@
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
-import { Effect, Result, Predicate, Schema } from "effect";
+import { Effect, Option, Result, Predicate, Schema } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
 import {
   AppCrashedError,
@@ -106,6 +106,19 @@ export type {
 export type { BrowserConsoleLog, BrowserCookie, BrowserJSError } from "../drivers/raw-driver.js";
 export type { StorybookOpenOptions } from "./storybook.js";
 
+type BrowserCallbackReturn =
+  | void
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | object
+  | null
+  | undefined;
+
+type BrowserSerializableArg = string | number | boolean | bigint | object | null | undefined;
+
 export interface BrowserRequestOptions {
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean | undefined>;
@@ -192,17 +205,17 @@ export interface BrowserRequestClient {
   get<T = unknown>(url: string, opts?: BrowserRequestOptions): Promise<BrowserRequestResponse<T>>;
   post<T = unknown>(
     url: string,
-    body?: unknown,
+    body?: BrowserRequestOptions["body"],
     opts?: BrowserRequestOptions,
   ): Promise<BrowserRequestResponse<T>>;
   put<T = unknown>(
     url: string,
-    body?: unknown,
+    body?: BrowserRequestOptions["body"],
     opts?: BrowserRequestOptions,
   ): Promise<BrowserRequestResponse<T>>;
   patch<T = unknown>(
     url: string,
-    body?: unknown,
+    body?: BrowserRequestOptions["body"],
     opts?: BrowserRequestOptions,
   ): Promise<BrowserRequestResponse<T>>;
   delete<T = unknown>(
@@ -362,7 +375,7 @@ export interface PromiseApp<T extends string = string, R extends string = string
   setClipboard(text: string): Promise<void>;
   /** Wait for a file download triggered by `triggerFn` and return rich download metadata & helpers. */
   waitForDownload(
-    triggerFn: () => Promise<unknown>,
+    triggerFn: () => Promise<BrowserCallbackReturn>,
     opts?: { timeout?: number },
   ): Promise<BrowserDownloadInfo>;
   pressKey(key: string): Promise<void>;
@@ -431,18 +444,21 @@ export interface PromiseApp<T extends string = string, R extends string = string
   /** Poll until a truthy value: adaptive 25–100 ms by default, or an explicit fixed pollInterval. */
   waitForFunction<Result = unknown>(
     fn: ((...args: never[]) => Result | Promise<Result>) | string,
-    arg?: unknown,
+    arg?: BrowserSerializableArg,
     opts?: { timeout?: number; pollInterval?: number },
   ): Promise<Awaited<Result>>;
   /** Wait for a popup tab opened by `triggerFn` and return its tab ID. */
-  waitForPopup(triggerFn: () => Promise<unknown>, opts?: { timeout?: number }): Promise<string>;
+  waitForPopup(
+    triggerFn: () => Promise<BrowserCallbackReturn>,
+    opts?: { timeout?: number },
+  ): Promise<string>;
   /** Inject a script to run before every new document load in the context. */
   addInitScript(
-    script: string | ((...args: never[]) => unknown),
+    script: string | ((...args: never[]) => BrowserCallbackReturn),
     ...args: unknown[]
   ): Promise<void>;
   /** Expose a Node/Bun callback function onto `window[name]` in the browser page. */
-  exposeFunction(name: string, fn: (...args: never[]) => unknown): Promise<void>;
+  exposeFunction(name: string, fn: (...args: never[]) => BrowserCallbackReturn): Promise<void>;
   takeScreenshot(name?: string, options?: { fullPage?: boolean }): Promise<Uint8Array>;
   /** Return the visible bounding box `{ x, y, width, height }` of an element (or `null` if not found). */
   boundingBox(
@@ -755,18 +771,18 @@ export function resolveFlowUrl(url: string, flowBaseUrl: string | undefined): st
   }
 }
 
-export function formatEvaluateCommand(fn: ((...args: never[]) => unknown) | string): string {
+export function formatEvaluateCommand(fn: { toString(): string } | string): string {
   const raw = typeof fn === "string" ? fn : fn.toString();
   const compact = raw.replaceAll(/\s+/g, " ").trim();
   const snippet = compact.length > 72 ? `${compact.slice(0, 69)}...` : compact;
   return `evaluate(${snippet})`;
 }
 
-const SAME_SITE_MAP: Record<string, BrowserCookie["sameSite"]> = {
-  strict: "Strict",
-  lax: "Lax",
-  none: "None",
-};
+const SAME_SITE_MAP = new Map<string, BrowserCookie["sameSite"]>([
+  ["strict", "Strict"],
+  ["lax", "Lax"],
+  ["none", "None"],
+]);
 
 function applyCookieDomain(cookie: BrowserCookie, value: string): void {
   // RFC 6265: any explicit Domain= attribute creates a domain-matching cookie across subdomains.
@@ -777,39 +793,58 @@ function applyCookieDomain(cookie: BrowserCookie, value: string): void {
   delete cookie.url;
 }
 
-const SET_COOKIE_ATTR_HANDLERS: Record<string, (cookie: BrowserCookie, value: string) => void> = {
-  path: (cookie, v) => {
-    if (v) cookie.path = v;
-  },
-  domain: (cookie, v) => {
-    if (v) applyCookieDomain(cookie, v);
-  },
-  httponly: (cookie) => {
-    cookie.httpOnly = true;
-  },
-  secure: (cookie) => {
-    cookie.secure = true;
-  },
-  samesite: (cookie, v) => {
-    const sameSite = SAME_SITE_MAP[v.toLowerCase()];
-    if (sameSite) cookie.sameSite = sameSite;
-  },
-  "max-age": (cookie, v) => {
-    const sec = Number.parseInt(v, 10);
-    if (Number.isFinite(sec)) cookie.expires = Math.floor(Date.now() / 1000) + sec;
-  },
-  expires: (cookie, v) => {
-    const ts = Date.parse(v);
-    if (Number.isFinite(ts)) cookie.expires = Math.floor(ts / 1000);
-  },
-};
+const SET_COOKIE_ATTR_HANDLERS = new Map<string, (cookie: BrowserCookie, value: string) => void>([
+  [
+    "path",
+    (cookie, v) => {
+      if (v) cookie.path = v;
+    },
+  ],
+  [
+    "domain",
+    (cookie, v) => {
+      if (v) applyCookieDomain(cookie, v);
+    },
+  ],
+  [
+    "httponly",
+    (cookie) => {
+      cookie.httpOnly = true;
+    },
+  ],
+  [
+    "secure",
+    (cookie) => {
+      cookie.secure = true;
+    },
+  ],
+  [
+    "samesite",
+    (cookie, v) => {
+      const sameSite = SAME_SITE_MAP.get(v.toLowerCase());
+      if (sameSite) cookie.sameSite = sameSite;
+    },
+  ],
+  [
+    "max-age",
+    (cookie, v) => {
+      const sec = Number.parseInt(v, 10);
+      if (Number.isFinite(sec)) cookie.expires = Math.floor(Date.now() / 1000) + sec;
+    },
+  ],
+  [
+    "expires",
+    (cookie, v) => {
+      const ts = Date.parse(v);
+      if (Number.isFinite(ts)) cookie.expires = Math.floor(ts / 1000);
+    },
+  ],
+]);
 
 function applySetCookieAttribute(cookie: BrowserCookie, attr: string): void {
   const [rawK, ...rest] = attr.split("=");
   const k = (rawK ?? "").trim().toLowerCase();
-  const handler = Object.hasOwn(SET_COOKIE_ATTR_HANDLERS, k)
-    ? SET_COOKIE_ATTR_HANDLERS[k]
-    : undefined;
+  const handler = SET_COOKIE_ATTR_HANDLERS.get(k);
   if (handler) handler(cookie, rest.join("=").trim());
 }
 
@@ -836,8 +871,16 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 type MultipartFieldValue = NonNullable<BrowserRequestOptions["multipart"]>[string];
 type MultipartFilePart = { name: string; mimeType?: string; buffer: Buffer | Uint8Array };
 
+function isBlobValue(val: unknown): val is Blob {
+  return Object.prototype.toString.call(val) === "[object Blob]";
+}
+
+function isFormDataValue(val: unknown): val is FormData {
+  return Object.prototype.toString.call(val) === "[object FormData]";
+}
+
 function isMultipartFilePart(val: MultipartFieldValue): val is MultipartFilePart {
-  return typeof val === "object" && val !== null && "buffer" in val && "name" in val;
+  return typeof val === "object" && "buffer" in val && "name" in val;
 }
 
 function hasHeaderIgnoreCase(headers: Record<string, string>, lowerName: string): boolean {
@@ -862,7 +905,7 @@ function buildMultipartFormData(
 ): FormData {
   const form = new FormData();
   for (const [fieldName, fieldVal] of Object.entries(multipart)) {
-    if (fieldVal instanceof Blob) {
+    if (isBlobValue(fieldVal)) {
       form.append(fieldName, fieldVal);
     } else if (isMultipartFilePart(fieldVal)) {
       const blob = new Blob([new Uint8Array(fieldVal.buffer)], {
@@ -887,7 +930,7 @@ function prepareBrowserRequestBody(
   }
   const body = init?.body;
   if (body === undefined) return undefined;
-  if (typeof body === "string" || body instanceof FormData || body instanceof Blob) {
+  if (typeof body === "string" || isFormDataValue(body) || isBlobValue(body)) {
     return body;
   }
   if (Predicate.isUint8Array(body)) {
@@ -927,7 +970,7 @@ async function buildRequestHopHeaders<T extends string, R extends string>(
   hasExplicitCookie: boolean,
   currentUrl: URL,
 ): Promise<Record<string, string>> {
-  const hopHeaders: Record<string, string> = { ...baseHeaders };
+  const hopHeaders = { ...baseHeaders };
   if (hasExplicitCookie || !driver.getCookies) return hopHeaders;
   const cookies = await runEffectPromise(driver.getCookies([currentUrl.toString()])).catch(
     () => [],
@@ -942,15 +985,13 @@ function shouldSwitchRedirectToGet(status: number, method: string): boolean {
   return status === 303 || ((status === 301 || status === 302) && method === "POST");
 }
 
-function tryParseJsonOrFallback(rawText: string): unknown {
-  try {
-    return JSON.parse(rawText);
-  } catch {
-    return rawText;
-  }
+const BrowserJsonFromString = Schema.fromJsonString(Schema.Json);
+
+function tryParseJsonOrFallback(rawText: string): Schema.Json {
+  return Option.getOrElse(Schema.decodeOption(BrowserJsonFromString)(rawText), () => rawText);
 }
 
-function parseBrowserResponseData(rawText: string, contentType: string): unknown {
+function parseBrowserResponseData(rawText: string, contentType: string): Schema.Json {
   if (contentType.includes("application/json")) {
     return tryParseJsonOrFallback(rawText);
   }
@@ -971,11 +1012,13 @@ async function executeBrowserRequestHops<T extends string, R extends string>(
 ): Promise<{ res: Response; finalUrl: URL }> {
   const hasExplicitCookie = hasHeaderIgnoreCase(baseHeaders, "cookie");
   const maxRedirects = Math.max(0, init?.maxRedirects ?? 10);
-  let currentUrl = startUrl;
-  let currentMethod = startMethod;
-  let requestBody = initialBody;
 
-  for (let hop = 0; hop <= maxRedirects; hop++) {
+  const runHop = async (
+    hop: number,
+    currentUrl: URL,
+    currentMethod: string,
+    requestBody: RequestInit["body"],
+  ): Promise<{ res: Response; finalUrl: URL }> => {
     const hopHeaders = await buildRequestHopHeaders(
       driver,
       baseHeaders,
@@ -994,18 +1037,19 @@ async function executeBrowserRequestHops<T extends string, R extends string>(
     await syncBrowserResponseCookies(driver, res.headers, currentUrl);
 
     const location = res.headers.get("location");
-    if (!REDIRECT_STATUSES.has(res.status) || !location || hop === maxRedirects) {
+    if (!REDIRECT_STATUSES.has(res.status) || !location || hop >= maxRedirects) {
       return { res, finalUrl: currentUrl };
     }
 
-    currentUrl = new URL(location, currentUrl);
+    const nextUrl = new URL(location, currentUrl);
     if (shouldSwitchRedirectToGet(res.status, currentMethod)) {
-      currentMethod = "GET";
-      requestBody = undefined;
       stripHeaderIgnoreCase(baseHeaders, "content-type");
+      return runHop(hop + 1, nextUrl, "GET", undefined);
     }
-  }
-  throw new DriverError({ message: "Browser request redirect loop exited without a response" });
+    return runHop(hop + 1, nextUrl, currentMethod, requestBody);
+  };
+
+  return runHop(0, startUrl, startMethod, initialBody);
 }
 
 async function openSnapshotBlankPage<T extends string, R extends string>(
@@ -1083,9 +1127,13 @@ async function restoreStateSnapshot<T extends string, R extends string>(
   if (saved.cookies.length > 0 && driver.setCookies) {
     await runEffectPromise(driver.setCookies(saved.cookies));
   }
-  for (const c of saved.credentials) {
-    if (!c.privateKey || !driver.addVirtualCredential) continue;
-    await runEffectPromise(driver.addVirtualCredential({ ...c, privateKey: c.privateKey }));
+  const addCred = driver.addVirtualCredential;
+  if (addCred) {
+    await saved.credentials.reduce<Promise<void>>((chain, c) => {
+      const privateKey = c.privateKey;
+      if (!privateKey) return chain;
+      return chain.then(() => runEffectPromise(addCred({ ...c, privateKey })));
+    }, Promise.resolve());
   }
   // Storage can only be written on its own origin: write it on an empty page there, then
   // open the page setup ended on once, so the app boots with its state.
@@ -1166,9 +1214,12 @@ async function pollCanvasUntilStable(
   cfg: CanvasStableConfig,
 ): Promise<void> {
   const deadline = Date.now() + cfg.timeout;
-  let prev = await capture();
-  let stableSince = Date.now();
-  while (Date.now() < deadline) {
+  const pollCanvas = async (prev: Uint8Array, stableSince: number): Promise<void> => {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Canvas did not stabilize within ${cfg.timeout}ms (quietMs=${cfg.quietMs}, maxDiffPixelRatio=${cfg.maxDiffPixelRatio})`,
+      );
+    }
     await new Promise((r) => setTimeout(r, cfg.intervalMs));
     const next = await capture();
     if (prev.byteLength === 0 || next.byteLength === 0) return;
@@ -1177,12 +1228,9 @@ async function pollCanvasUntilStable(
       maxDiffPixelRatio: cfg.maxDiffPixelRatio,
     });
     if (diff.match && Date.now() - stableSince >= cfg.quietMs) return;
-    if (!diff.match) stableSince = Date.now();
-    prev = next;
-  }
-  throw new Error(
-    `Canvas did not stabilize within ${cfg.timeout}ms (quietMs=${cfg.quietMs}, maxDiffPixelRatio=${cfg.maxDiffPixelRatio})`,
-  );
+    return pollCanvas(next, diff.match ? stableSince : Date.now());
+  };
+  return pollCanvas(await capture(), Date.now());
 }
 
 const RECORDED_RAW_PAGE_METHODS = new Set([
@@ -1204,8 +1252,19 @@ const RECORDED_RAW_PAGE_METHODS = new Set([
   "evaluate",
 ]);
 
-function isCallable(value: unknown): value is (this: unknown, ...args: unknown[]) => unknown {
+type ProxyMethodFn = (this: object, ...args: unknown[]) => BrowserCallbackReturn;
+
+function isCallableMethod(value: unknown): value is ProxyMethodFn {
   return typeof value === "function";
+}
+
+function hasPageNavigationMethods(rawPage: object): boolean {
+  return (
+    "goto" in rawPage &&
+    typeof rawPage.goto === "function" &&
+    "click" in rawPage &&
+    typeof rawPage.click === "function"
+  );
 }
 
 function wrapRawPageWithStepRecording<PageType>(
@@ -1214,17 +1273,14 @@ function wrapRawPageWithStepRecording<PageType>(
 ): PageType {
   if (!recorder || !rawPage || typeof rawPage !== "object") return rawPage;
   // Only proxy Playwright-like Page objects (leave direct CDP descriptor objects untouched)
-  if (
-    typeof Reflect.get(rawPage, "goto") !== "function" ||
-    typeof Reflect.get(rawPage, "click") !== "function"
-  ) {
+  if (!hasPageNavigationMethods(rawPage)) {
     return rawPage;
   }
   return new Proxy(rawPage, {
-    get(target, prop, receiver): unknown {
+    get(target, prop, receiver) {
       if (prop === "then") return undefined;
       const value: unknown = Reflect.get(target, prop, receiver);
-      if (!isCallable(value)) return value;
+      if (!isCallableMethod(value)) return value;
       if (typeof prop === "string" && RECORDED_RAW_PAGE_METHODS.has(prop)) {
         return (...callArgs: unknown[]) => {
           const argHint =
@@ -1244,35 +1300,33 @@ function wrapRawPageWithStepRecording<PageType>(
   });
 }
 
-/** Steps that change the app when they run: retrying one inside `toPass` can apply it twice. */
-const toSpanaStepError = (
-  error: unknown,
-):
-  | ElementNotFoundError
-  | TextMismatchError
-  | WaitTimeoutError
-  | DriverError
-  | DeviceDisconnectedError
-  | AppCrashedError
-  | AppNotInstalledError
-  | ConfigError => {
-  if (
-    Schema.is(ElementNotFoundError)(error) ||
-    Schema.is(TextMismatchError)(error) ||
-    Schema.is(WaitTimeoutError)(error) ||
-    Schema.is(DriverError)(error) ||
-    Schema.is(DeviceDisconnectedError)(error) ||
-    Schema.is(AppCrashedError)(error) ||
-    Schema.is(AppNotInstalledError)(error) ||
-    Schema.is(ConfigError)(error)
-  ) {
-    return error;
-  }
-  return new DriverError({
-    message: Predicate.isError(error) ? error.message : String(error),
-    cause: error,
-  });
-};
+function unsupportedWebFeature(feature: string) {
+  return Effect.fail(
+    new DriverError({ message: `${feature}() is only supported on the web platform` }),
+  );
+}
+
+function optionalMethod<A extends unknown[], Ret>(
+  name: string,
+  method: ((...args: A) => Effect.Effect<Ret, DriverError>) | undefined,
+): (...args: A) => Effect.Effect<Ret, DriverError> {
+  return method ?? ((..._args: A) => unsupportedWebFeature(name));
+}
+
+function parseClockTime(time?: Date | number | string): number {
+  if (time === undefined) return Date.now();
+  if (Predicate.isDate(time)) return time.getTime();
+  if (typeof time === "number") return time;
+  const parsed = Date.parse(time);
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+function makeClosedContextError(): DriverError {
+  return new DriverError({ message: "Browser context closed" });
+}
+
+const CLOSED_PROXY_SUBOBJECTS = new Set<PropertyKey>(["request", "clock", "keyboard", "mouse"]);
+const CLOSED_PROXY_SYNC_METHODS = new Set<PropertyKey>(["getPage", "cdp", "onRequest", "frame"]);
 
 const TAP_LIKE_STEP = /^(tap|tapXY|doubleTap|longPress|longPressXY|mouse\.click)\b/;
 
@@ -1288,18 +1342,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
     options.platform ??
     (appId.startsWith("http://") || appId.startsWith("https://") ? "web" : undefined);
 
-  const run = <A, E>(effect: Effect.Effect<A, E>) => runEffectPromise(effect);
-  const unsupportedWebFeature = (feature: string) =>
-    Effect.fail(new DriverError({ message: `${feature}() is only supported on the web platform` }));
-
-  const optionalMethod = <A extends unknown[], Ret>(
-    name: string,
-    method: ((...args: A) => Effect.Effect<Ret, DriverError>) | undefined,
-  ): ((...args: A) => Effect.Effect<Ret, DriverError>) =>
-    method ?? ((..._args: A) => unsupportedWebFeature(name));
-
   const unsupportedNetworkFeature = async (name: string): Promise<never> => {
-    const target = platform ?? (await run(driver.getDeviceInfo)).platform;
+    const target = platform ?? (await runEffectPromise(driver.getDeviceInfo)).platform;
     throw new DriverError({
       message: `${name}() is not supported on ${target} with the current driver`,
     });
@@ -1318,7 +1362,24 @@ export function createPromiseApp<T extends string = string, R extends string = s
         withDriverSpan(
           Effect.tryPromise({
             try: action,
-            catch: toSpanaStepError,
+            catch: (error) => {
+              if (
+                Schema.is(ElementNotFoundError)(error) ||
+                Schema.is(TextMismatchError)(error) ||
+                Schema.is(WaitTimeoutError)(error) ||
+                Schema.is(DriverError)(error) ||
+                Schema.is(DeviceDisconnectedError)(error) ||
+                Schema.is(AppCrashedError)(error) ||
+                Schema.is(AppNotInstalledError)(error) ||
+                Schema.is(ConfigError)(error)
+              ) {
+                return error;
+              }
+              return new DriverError({
+                message: Predicate.isError(error) ? error.message : String(error),
+                cause: error,
+              });
+            },
           }),
           {
             service: "App",
@@ -1336,10 +1397,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
   ) =>
     runStep(name, async () => {
       if (!method) {
-        const target = platform ?? (await run(driver.getDeviceInfo)).platform;
+        const target = platform ?? (await runEffectPromise(driver.getDeviceInfo)).platform;
         throw new DriverError({ message: `${name}() is not supported on ${target}` });
       }
-      await run(method(...args));
+      await runEffectPromise(method(...args));
     });
 
   const runScreenshotStep = (
@@ -1350,9 +1411,9 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
   const getCurrentUrl = async (): Promise<string> => {
     if (driver.getUrl) {
-      return run(driver.getUrl());
+      return runEffectPromise(driver.getUrl());
     }
-    return run(
+    return runEffectPromise(
       driver
         .evaluate<string>(
           "typeof window !== 'undefined' && window.location ? String(window.location.href || '') : ''",
@@ -1386,7 +1447,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     const startUrl = await resolveRequestUrl(rawUrl);
     applyQueryParams(startUrl, init?.query);
 
-    const baseHeaders: Record<string, string> = { ...init?.headers };
+    const baseHeaders = { ...init?.headers };
     const requestBody = prepareBrowserRequestBody(init, baseHeaders);
     const { res, finalUrl } = await executeBrowserRequestHops(
       driver,
@@ -1408,7 +1469,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
       headers: res.headers,
       data: uncheckedCast<Res>(data),
       text: async () => rawText,
-      json: async <U = Res>() => uncheckedCast<U>(JSON.parse(rawText)),
+      json: async <U = Res>() =>
+        uncheckedCast<U>(Schema.decodeSync(BrowserJsonFromString)(rawText)),
     };
   };
 
@@ -1421,15 +1483,27 @@ export function createPromiseApp<T extends string = string, R extends string = s
     },
     get: <Res = unknown>(url: string, opts?: BrowserRequestOptions) =>
       runStep(`request.GET(${url})`, () => performBrowserRequest<Res>("GET", url, opts)),
-    post: <Res = unknown>(url: string, body?: unknown, opts?: BrowserRequestOptions) =>
+    post: <Res = unknown>(
+      url: string,
+      body?: BrowserRequestOptions["body"],
+      opts?: BrowserRequestOptions,
+    ) =>
       runStep(`request.POST(${url})`, () =>
         performBrowserRequest<Res>("POST", url, { ...opts, body }),
       ),
-    put: <Res = unknown>(url: string, body?: unknown, opts?: BrowserRequestOptions) =>
+    put: <Res = unknown>(
+      url: string,
+      body?: BrowserRequestOptions["body"],
+      opts?: BrowserRequestOptions,
+    ) =>
       runStep(`request.PUT(${url})`, () =>
         performBrowserRequest<Res>("PUT", url, { ...opts, body }),
       ),
-    patch: <Res = unknown>(url: string, body?: unknown, opts?: BrowserRequestOptions) =>
+    patch: <Res = unknown>(
+      url: string,
+      body?: BrowserRequestOptions["body"],
+      opts?: BrowserRequestOptions,
+    ) =>
       runStep(`request.PATCH(${url})`, () =>
         performBrowserRequest<Res>("PATCH", url, { ...opts, body }),
       ),
@@ -1701,20 +1775,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
     };
   })();`;
 
-  const parseClockTime = (time?: Date | number | string): number => {
-    if (time === undefined) return Date.now();
-    if (Predicate.isDate(time)) return time.getTime();
-    if (typeof time === "number") return time;
-    const parsed = Date.parse(time);
-    return Number.isFinite(parsed) ? parsed : Date.now();
-  };
-
   const persistClockInitScript = async (ms: number, mode: ClockMode | null) => {
     const script = mode === null ? null : buildFakeClockScript(ms, mode, ++clockInitVersion);
     if (driver.setClockInitScript) {
-      await run(driver.setClockInitScript(script));
+      await runEffectPromise(driver.setClockInitScript(script));
     } else if (script && driver.addInitScript) {
-      await run(driver.addInitScript(script));
+      await runEffectPromise(driver.addInitScript(script));
     }
     return script;
   };
@@ -1724,7 +1790,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("clock.install", async () => {
         const initialMs = parseClockTime(opts?.time);
         const script = await persistClockInitScript(initialMs, "running");
-        await run(
+        await runEffectPromise(
           driver.evaluate(script ?? buildFakeClockScript(initialMs, "running", ++clockInitVersion)),
         ).catch(() => {});
       }),
@@ -1732,7 +1798,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("clock.setFixedTime", async () => {
         const ms = parseClockTime(time);
         const script = await persistClockInitScript(ms, "fixed");
-        await run(
+        await runEffectPromise(
           driver.evaluate(script ?? buildFakeClockScript(ms, "fixed", ++clockInitVersion)),
         ).catch(() => {});
       }),
@@ -1740,13 +1806,13 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("clock.pauseAt", async () => {
         const ms = parseClockTime(time);
         const script = await persistClockInitScript(ms, "paused");
-        await run(
+        await runEffectPromise(
           driver.evaluate(script ?? buildFakeClockScript(ms, "paused", ++clockInitVersion)),
         ).catch(() => {});
       }),
     fastForward: (ticks) =>
       runStep(`clock.fastForward(${ticks})`, async () => {
-        const nextState = await run(
+        const nextState = await runEffectPromise(
           driver.evaluate<{ now: number; mode: ClockMode } | null | undefined>(
             `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.fastForward()"); const now = window.__spanaClock.fastForward(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
           ),
@@ -1757,7 +1823,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       }),
     runFor: (ticks) =>
       runStep(`clock.runFor(${ticks})`, async () => {
-        const nextState = await run(
+        const nextState = await runEffectPromise(
           driver.evaluate<{ now: number; mode: ClockMode } | null | undefined>(
             `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.runFor()"); const now = window.__spanaClock.runFor(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
           ),
@@ -1769,7 +1835,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     nextFrame: (count = 1) =>
       runStep(`clock.nextFrame(${count})`, async () => {
         const frames = Math.max(1, Math.round(count));
-        const nextState = await run(
+        const nextState = await runEffectPromise(
           driver.evaluate<{ now: number; mode: ClockMode } | null>(
             `(async () => {
               if (window.__spanaClock) {
@@ -1793,7 +1859,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       }),
     resume: () =>
       runStep("clock.resume", async () => {
-        const res = await run(
+        const res = await runEffectPromise(
           driver.evaluate<{ restored: boolean; now: number } | null>(
             `(() => { if (!window.__spanaClock) return null; return window.__spanaClock.resume(); })()`,
           ),
@@ -1809,31 +1875,39 @@ export function createPromiseApp<T extends string = string, R extends string = s
   const keyboardClient: BrowserKeyboard = {
     down: (key) =>
       runStep(`keyboard.down(${key})`, () =>
-        run(optionalMethod("keyboard.down", driver.keyDown)(key)),
+        runEffectPromise(optionalMethod("keyboard.down", driver.keyDown)(key)),
       ),
     up: (key) =>
-      runStep(`keyboard.up(${key})`, () => run(optionalMethod("keyboard.up", driver.keyUp)(key))),
-    press: (key) => runStep(`keyboard.press(${key})`, () => run(coord.pressKey(key))),
+      runStep(`keyboard.up(${key})`, () =>
+        runEffectPromise(optionalMethod("keyboard.up", driver.keyUp)(key)),
+      ),
+    press: (key) => runStep(`keyboard.press(${key})`, () => runEffectPromise(coord.pressKey(key))),
     type: (text, opts) =>
       runStep("keyboard.type", async () => {
         if (driver.typeText) {
-          await run(driver.typeText(text, opts));
+          await runEffectPromise(driver.typeText(text, opts));
           return;
         }
-        for (const ch of Array.from(text)) {
-          await run(driver.pressKey(ch));
+        const chars = Array.from(text);
+        const typeAt = async (index: number): Promise<void> => {
+          const ch = chars[index];
+          if (ch === undefined) return;
+          await runEffectPromise(driver.pressKey(ch));
           if (opts?.delay && opts.delay > 0) {
             await new Promise((r) => setTimeout(r, opts.delay));
           }
-        }
+          return typeAt(index + 1);
+        };
+        await typeAt(0);
       }),
-    insertText: (text) => runStep("keyboard.insertText", () => run(coord.inputText(text))),
+    insertText: (text) =>
+      runStep("keyboard.insertText", () => runEffectPromise(coord.inputText(text))),
   };
 
   const mouseClient: BrowserMouse = {
     move: (x, y, opts) =>
       runStep(`mouse.move(${x},${y})`, () =>
-        run(optionalMethod("mouse.move", driver.hoverAtCoordinate)(x, y, opts)),
+        runEffectPromise(optionalMethod("mouse.move", driver.hoverAtCoordinate)(x, y, opts)),
       ),
     down: (
       x?: number | { button?: "left" | "right" | "middle" },
@@ -1841,7 +1915,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       opts?: { button?: "left" | "right" | "middle" },
     ) =>
       runStep(typeof x === "number" ? `mouse.down(${x},${y})` : "mouse.down()", () =>
-        run(optionalMethod("mouse.down", driver.mouseDown)(x, y, opts)),
+        runEffectPromise(optionalMethod("mouse.down", driver.mouseDown)(x, y, opts)),
       ),
     up: (
       x?: number | { button?: "left" | "right" | "middle" },
@@ -1849,18 +1923,18 @@ export function createPromiseApp<T extends string = string, R extends string = s
       opts?: { button?: "left" | "right" | "middle" },
     ) =>
       runStep(typeof x === "number" ? `mouse.up(${x},${y})` : "mouse.up()", () =>
-        run(optionalMethod("mouse.up", driver.mouseUp)(x, y, opts)),
+        runEffectPromise(optionalMethod("mouse.up", driver.mouseUp)(x, y, opts)),
       ),
-    click: (x, y) => runStep(`mouse.click(${x},${y})`, () => run(coord.tapXY(x, y))),
+    click: (x, y) => runStep(`mouse.click(${x},${y})`, () => runEffectPromise(coord.tapXY(x, y))),
     wheel: (deltaX, deltaY, opts) =>
       runStep(`mouse.wheel(${deltaX},${deltaY})`, async () => {
         const x = opts?.x ?? 0;
         const y = opts?.y ?? 0;
         if (driver.mouseWheel) {
-          await run(driver.mouseWheel(x, y, deltaX, deltaY));
+          await runEffectPromise(driver.mouseWheel(x, y, deltaX, deltaY));
           return;
         }
-        await run(
+        await runEffectPromise(
           driver.evaluate(
             `(() => {
               const target = (typeof document !== "undefined" && document.elementFromPoint(${x}, ${y})) || document.body || window;
@@ -1882,17 +1956,21 @@ export function createPromiseApp<T extends string = string, R extends string = s
   );
 
   const openResolvedLink = (url: string): Promise<void> =>
-    runStep("openLink", () => run(driver.openLink(resolveFlowUrl(url, options.flowBaseUrl))), {
-      selector: { url },
-      captureScreenshot: true,
-    });
+    runStep(
+      "openLink",
+      () => runEffectPromise(driver.openLink(resolveFlowUrl(url, options.flowBaseUrl))),
+      {
+        selector: { url },
+        captureScreenshot: true,
+      },
+    );
 
   // The existing unchecked generic Promise API has one type boundary. Keep it at the raw
   // evaluation edge; the native API returns unknown / decodes a Schema instead.
   const evalEffect = <V>(
-    script: ((...args: never[]) => unknown) | string,
+    script: ((...args: never[]) => V | Promise<V>) | string,
     ...args: unknown[]
-  ): Effect.Effect<V, DriverError> =>
+  ): Effect.Effect<Awaited<V>, DriverError> =>
     driver
       .evaluate(
         typeof script === "string"
@@ -1900,11 +1978,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
           : uncheckedCast<Parameters<typeof driver.evaluate>[0]>(script),
         ...args,
       )
-      .pipe(Effect.map((value) => uncheckedCast<V>(value)));
+      .pipe(Effect.map((value) => uncheckedCast<Awaited<V>>(value)));
   const evalDriver = <V>(
-    script: ((...args: never[]) => unknown) | string,
+    script: ((...args: never[]) => V | Promise<V>) | string,
     ...args: unknown[]
-  ): Promise<V> => run(evalEffect<V>(script, ...args));
+  ): Promise<Awaited<V>> => runEffectPromise(evalEffect<V>(script, ...args));
 
   const appObj: PromiseApp<T, R> = {
     setGeolocation: (point) => runDeviceStep("setGeolocation", driver.setGeolocation, point),
@@ -1916,12 +1994,15 @@ export function createPromiseApp<T extends string = string, R extends string = s
     grantPermission: (permission, opts) =>
       runStep("grantPermission", async () => {
         if (!driver.setPermission) {
-          const target = platform ?? (await run(driver.getDeviceInfo)).platform;
+          const target = platform ?? (await runEffectPromise(driver.getDeviceInfo)).platform;
           throw new DriverError({ message: `grantPermission() is not supported on ${target}` });
         }
-        for (const p of Array.isArray(permission) ? permission : [permission]) {
-          await run(driver.setPermission(appId, p, "grant", opts));
-        }
+        const setPerm = driver.setPermission;
+        const perms = Array.isArray(permission) ? permission : [permission];
+        await perms.reduce<Promise<void>>(
+          (chain, perm) => chain.then(() => runEffectPromise(setPerm(appId, perm, "grant", opts))),
+          Promise.resolve(),
+        );
       }),
     denyPermission: (permission, opts) =>
       runDeviceStep("denyPermission", driver.setPermission, appId, permission, "deny", opts),
@@ -1939,41 +2020,50 @@ export function createPromiseApp<T extends string = string, R extends string = s
     sendPushNotification: (payload) =>
       runDeviceStep("sendPushNotification", driver.sendPushNotification, appId, payload),
     tap: (selector, opts) =>
-      runStep("tap", () => run(coord.tap(selector, opts)), { selector, captureScreenshot: true }),
+      runStep("tap", () => runEffectPromise(coord.tap(selector, opts)), {
+        selector,
+        captureScreenshot: true,
+      }),
     tapXY: (x, y) =>
-      runStep("tapXY", () => run(coord.tapXY(x, y)), {
+      runStep("tapXY", () => runEffectPromise(coord.tapXY(x, y)), {
         selector: { point: { x, y } },
         captureScreenshot: true,
       }),
     doubleTap: (selector, opts) =>
-      runStep("doubleTap", () => run(coord.doubleTap(selector, opts)), {
+      runStep("doubleTap", () => runEffectPromise(coord.doubleTap(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     longPress: (selector, opts) =>
-      runStep("longPress", () => run(coord.longPress(selector, opts?.duration, opts)), {
-        selector,
-        captureScreenshot: true,
-      }),
+      runStep(
+        "longPress",
+        () => runEffectPromise(coord.longPress(selector, opts?.duration, opts)),
+        {
+          selector,
+          captureScreenshot: true,
+        },
+      ),
     longPressXY: (x, y, opts) =>
-      runStep("longPressXY", () => run(coord.longPressXY(x, y, opts?.duration)), {
+      runStep("longPressXY", () => runEffectPromise(coord.longPressXY(x, y, opts?.duration)), {
         selector: { point: { x, y } },
         captureScreenshot: true,
       }),
     hover: (selector, opts) =>
-      runStep("hover", () => run(coord.hover(selector, opts)), {
+      runStep("hover", () => runEffectPromise(coord.hover(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     inputText: (text) =>
-      runStep("inputText", () => run(coord.inputText(text)), { captureScreenshot: true }),
+      runStep("inputText", () => runEffectPromise(coord.inputText(text)), {
+        captureScreenshot: true,
+      }),
     type: (text, opts) => keyboardClient.type(text, opts),
     keyboard: keyboardClient,
     mouse: mouseClient,
     clock: clockClient,
     accessibilityAudit: (auditOpts) =>
       runStep("accessibilityAudit", () =>
-        run(
+        runEffectPromise(
           coord.runAccessibilityAudit(platform ?? "web", {
             rules: auditOpts?.rules,
             disableRules: auditOpts?.disableRules,
@@ -1985,118 +2075,130 @@ export function createPromiseApp<T extends string = string, R extends string = s
         ),
       ),
     fill: (selector, value, opts) =>
-      runStep("fill", () => run(coord.fill(selector, value, opts)), {
+      runStep("fill", () => runEffectPromise(coord.fill(selector, value, opts)), {
         selector,
         captureScreenshot: true,
       }),
     clear: (selector, opts) =>
-      runStep("clear", () => run(coord.fill(selector, "", opts)), {
+      runStep("clear", () => runEffectPromise(coord.fill(selector, "", opts)), {
         selector,
         captureScreenshot: true,
       }),
     check: (selector, opts) =>
-      runStep("check", () => run(coord.check(selector, opts)), {
+      runStep("check", () => runEffectPromise(coord.check(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     uncheck: (selector, opts) =>
-      runStep("uncheck", () => run(coord.uncheck(selector, opts)), {
+      runStep("uncheck", () => runEffectPromise(coord.uncheck(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     selectOption: (selector, option, opts) =>
-      runStep("selectOption", () => run(coord.selectOption(selector, option, opts)), {
+      runStep("selectOption", () => runEffectPromise(coord.selectOption(selector, option, opts)), {
         selector: { target: selector, option },
         captureScreenshot: true,
       }),
     focus: (selector, opts) =>
-      runStep("focus", () => run(coord.focus(selector, opts)), {
+      runStep("focus", () => runEffectPromise(coord.focus(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     blur: (selector, opts) =>
-      runStep("blur", () => run(coord.blur(selector, opts)), {
+      runStep("blur", () => runEffectPromise(coord.blur(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     dragTo: (source, target, opts) =>
-      runStep("dragTo", () => run(coord.dragTo(source, target, opts)), {
+      runStep("dragTo", () => runEffectPromise(coord.dragTo(source, target, opts)), {
         selector: { source, target },
         captureScreenshot: true,
       }),
     setViewport: (viewport) =>
       runStep(`setViewport(${viewport.width}x${viewport.height})`, () =>
-        run(optionalMethod("setViewport", driver.setViewport)(viewport)),
+        runEffectPromise(optionalMethod("setViewport", driver.setViewport)(viewport)),
       ),
     setEmulation: (emulationOpts) =>
       runStep(
         "setEmulation",
-        () => run(optionalMethod("setEmulation", driver.setEmulation)(emulationOpts)),
+        () => runEffectPromise(optionalMethod("setEmulation", driver.setEmulation)(emulationOpts)),
         { selector: emulationOpts },
       ),
     onDialog: (handler) =>
-      runStep("onDialog", () => run(optionalMethod("onDialog", driver.setDialogHandler)(handler))),
+      runStep("onDialog", () =>
+        runEffectPromise(optionalMethod("onDialog", driver.setDialogHandler)(handler)),
+      ),
     acceptNextDialog: (promptText) =>
       runStep("acceptNextDialog", () =>
-        run(
+        runEffectPromise(
           optionalMethod(
             "acceptNextDialog",
             driver.setDialogHandler,
           )(async (dialog) => {
             await dialog.accept(promptText);
             if (driver.setDialogHandler) {
-              await run(driver.setDialogHandler(null)).catch(() => {});
+              await runEffectPromise(driver.setDialogHandler(null)).catch(() => {});
             }
           }),
         ),
       ),
     dismissNextDialog: () =>
       runStep("dismissNextDialog", () =>
-        run(
+        runEffectPromise(
           optionalMethod(
             "dismissNextDialog",
             driver.setDialogHandler,
           )(async (dialog) => {
             await dialog.dismiss();
             if (driver.setDialogHandler) {
-              await run(driver.setDialogHandler(null)).catch(() => {});
+              await runEffectPromise(driver.setDialogHandler(null)).catch(() => {});
             }
           }),
         ),
       ),
     getClipboard: () =>
-      runStep("getClipboard", () => run(optionalMethod("getClipboard", driver.getClipboard)())),
+      runStep("getClipboard", () =>
+        runEffectPromise(optionalMethod("getClipboard", driver.getClipboard)()),
+      ),
     setClipboard: (text) =>
-      runStep("setClipboard", () => run(optionalMethod("setClipboard", driver.setClipboard)(text))),
+      runStep("setClipboard", () =>
+        runEffectPromise(optionalMethod("setClipboard", driver.setClipboard)(text)),
+      ),
     waitForDownload: (triggerFn, opts) =>
       runStep("waitForDownload", () =>
-        run(optionalMethod("waitForDownload", driver.waitForDownload)(triggerFn, opts)),
+        runEffectPromise(
+          optionalMethod("waitForDownload", driver.waitForDownload)(triggerFn, opts),
+        ),
       ),
     pressKey: (key) =>
-      runStep(`pressKey(${key})`, () => run(coord.pressKey(key)), { captureScreenshot: true }),
+      runStep(`pressKey(${key})`, () => runEffectPromise(coord.pressKey(key)), {
+        captureScreenshot: true,
+      }),
     hideKeyboard: () =>
-      runStep("hideKeyboard", () => run(coord.hideKeyboard()), { captureScreenshot: true }),
+      runStep("hideKeyboard", () => runEffectPromise(coord.hideKeyboard()), {
+        captureScreenshot: true,
+      }),
     dismissKeyboard: (opts) =>
       runStep(
         `dismissKeyboard(${opts?.strategy ?? "auto"})`,
-        () => run(coord.dismissKeyboard(opts)),
+        () => runEffectPromise(coord.dismissKeyboard(opts)),
         {
           selector: { strategy: opts?.strategy ?? "auto" },
           captureScreenshot: true,
         },
       ),
     swipe: (direction, opts) =>
-      runStep(`swipe(${direction})`, () => run(coord.swipe(direction, opts)), {
+      runStep(`swipe(${direction})`, () => runEffectPromise(coord.swipe(direction, opts)), {
         captureScreenshot: true,
       }),
     scroll: (direction) =>
-      runStep(`scroll(${direction})`, () => run(coord.scroll(direction)), {
+      runStep(`scroll(${direction})`, () => runEffectPromise(coord.scroll(direction)), {
         captureScreenshot: true,
       }),
     scrollUntilVisible: (selector, opts) =>
       runStep(
         `scrollUntilVisible(${opts?.direction ?? "down"})`,
-        () => run(coord.scrollUntilVisible(selector, opts)),
+        () => runEffectPromise(coord.scrollUntilVisible(selector, opts)),
         {
           selector: {
             target: selector,
@@ -2110,7 +2212,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     backUntilVisible: (selector, opts) =>
       runStep(
         `backUntilVisible(${opts?.maxBacks ?? 3})`,
-        () => run(coord.backUntilVisible(selector, opts)),
+        () => runEffectPromise(coord.backUntilVisible(selector, opts)),
         {
           selector: {
             target: selector,
@@ -2122,21 +2224,29 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
     launch: (opts) => {
       const mergedLaunchOptions = mergeLaunchOptions(options.launchOptions, opts);
-      return runStep("launch", () => run(driver.launchApp(appId, mergedLaunchOptions)), {
-        selector: mergedLaunchOptions,
-        captureScreenshot: true,
-      });
+      return runStep(
+        "launch",
+        () => runEffectPromise(driver.launchApp(appId, mergedLaunchOptions)),
+        {
+          selector: mergedLaunchOptions,
+          captureScreenshot: true,
+        },
+      );
     },
-    stop: () => runStep("stop", () => run(driver.stopApp(appId)), { captureScreenshot: true }),
-    kill: () => runStep("kill", () => run(driver.killApp(appId)), { captureScreenshot: true }),
+    stop: () =>
+      runStep("stop", () => runEffectPromise(driver.stopApp(appId)), { captureScreenshot: true }),
+    kill: () =>
+      runStep("kill", () => runEffectPromise(driver.killApp(appId)), { captureScreenshot: true }),
     clearState: () =>
-      runStep("clearState", () => run(driver.clearAppState(appId)), { captureScreenshot: true }),
+      runStep("clearState", () => runEffectPromise(driver.clearAppState(appId)), {
+        captureScreenshot: true,
+      }),
     background: (durationSec) =>
       runStep(
         "background",
         () =>
           driver.backgroundApp
-            ? run(driver.backgroundApp(durationSec))
+            ? runEffectPromise(driver.backgroundApp(durationSec))
             : unsupportedNetworkFeature("backgroundApp"),
         { captureScreenshot: false },
       ),
@@ -2145,7 +2255,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         "activate",
         () =>
           driver.activateApp
-            ? run(driver.activateApp(bundleId ?? appId))
+            ? runEffectPromise(driver.activateApp(bundleId ?? appId))
             : unsupportedNetworkFeature("activateApp"),
         { captureScreenshot: true },
       ),
@@ -2154,21 +2264,26 @@ export function createPromiseApp<T extends string = string, R extends string = s
         "state",
         () =>
           driver.getAppState
-            ? run(driver.getAppState(bundleId ?? appId))
+            ? runEffectPromise(driver.getAppState(bundleId ?? appId))
             : unsupportedNetworkFeature("getAppState"),
         { captureScreenshot: false },
       ),
     acceptSystemAlert: () =>
       runStep(
         "acceptSystemAlert",
-        () => (driver.acceptSystemAlert ? run(driver.acceptSystemAlert()) : Promise.resolve(false)),
+        () =>
+          driver.acceptSystemAlert
+            ? runEffectPromise(driver.acceptSystemAlert())
+            : Promise.resolve(false),
         { captureScreenshot: true },
       ),
     dismissSystemAlert: () =>
       runStep(
         "dismissSystemAlert",
         () =>
-          driver.dismissSystemAlert ? run(driver.dismissSystemAlert()) : Promise.resolve(false),
+          driver.dismissSystemAlert
+            ? runEffectPromise(driver.dismissSystemAlert())
+            : Promise.resolve(false),
         { captureScreenshot: true },
       ),
     openLink: (url) => openResolvedLink(url),
@@ -2178,7 +2293,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         `openStory(${storyId})`,
         async () => {
           if (platform !== "web") {
-            await run(unsupportedWebFeature("openStory"));
+            await runEffectPromise(unsupportedWebFeature("openStory"));
             return;
           }
 
@@ -2186,7 +2301,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             appBaseUrl: appId,
             storybook: options.storybook,
           });
-          await run(driver.openLink(url));
+          await runEffectPromise(driver.openLink(url));
         },
         {
           selector: {
@@ -2199,16 +2314,16 @@ export function createPromiseApp<T extends string = string, R extends string = s
           captureScreenshot: true,
         },
       ),
-    back: () => runStep("back", () => run(driver.back), { captureScreenshot: true }),
+    back: () => runStep("back", () => runEffectPromise(driver.back), { captureScreenshot: true }),
     forward: () =>
       runStep(
         "forward",
         async () => {
           if (driver.forward) {
-            await run(driver.forward());
+            await runEffectPromise(driver.forward());
             return;
           }
-          await run(driver.evaluate("window.history.forward()"));
+          await runEffectPromise(driver.evaluate("window.history.forward()"));
         },
         { captureScreenshot: true },
       ),
@@ -2217,26 +2332,26 @@ export function createPromiseApp<T extends string = string, R extends string = s
         "reload",
         async () => {
           if (driver.reload) {
-            await run(driver.reload(opts));
+            await runEffectPromise(driver.reload(opts));
             return;
           }
           if (driver.domChannel?.reload) {
             await driver.domChannel.reload();
             return;
           }
-          await run(driver.evaluate("window.location.reload()"));
+          await runEffectPromise(driver.evaluate("window.location.reload()"));
         },
         { captureScreenshot: true },
       ),
     url: () => runStep("url", () => getCurrentUrl()),
     waitForURL: (expected, opts) =>
       runStep(
-        `waitForURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        () => run(coord.waitForURL(expected, opts)),
+        `waitForURL(${typeof expected === "function" ? "<predicate>" : Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)})`,
+        () => runEffectPromise(coord.waitForURL(expected, opts)),
       ),
     waitForLoadState: (state = "load", opts) =>
       runStep(`waitForLoadState(${state})`, () =>
-        run(optionalMethod("waitForLoadState", driver.waitForLoadState)(state, opts)),
+        runEffectPromise(optionalMethod("waitForLoadState", driver.waitForLoadState)(state, opts)),
       ),
     onRequest: (listener) => {
       if (!driver.onRequest) {
@@ -2247,27 +2362,28 @@ export function createPromiseApp<T extends string = string, R extends string = s
     waitForRequest: (matcher, opts) =>
       runStep(
         `waitForRequest(${typeof matcher === "function" ? "<predicate>" : describeMatcher(matcher)})`,
-        () => run(optionalMethod("waitForRequest", driver.waitForRequest)(matcher, opts)),
+        () =>
+          runEffectPromise(optionalMethod("waitForRequest", driver.waitForRequest)(matcher, opts)),
       ),
     waitForResponse: (matcher, opts) =>
       runStep(
         `waitForResponse(${typeof matcher === "function" ? "<predicate>" : describeMatcher(matcher)})`,
-        () => run(optionalMethod("waitForResponse", driver.waitForResponse)(matcher, opts)),
+        () =>
+          runEffectPromise(
+            optionalMethod("waitForResponse", driver.waitForResponse)(matcher, opts),
+          ),
       ),
     waitForFunction: <Result = unknown>(
       fn: ((...args: never[]) => Result | Promise<Result>) | string,
-      arg?: unknown,
+      arg?: BrowserSerializableArg,
       opts?: { timeout?: number; pollInterval?: number },
     ): Promise<Awaited<Result>> =>
       runStep(
         "waitForFunction",
         async (): Promise<Awaited<Result>> =>
-          await run(
+          await runEffectPromise(
             waitForTruthy(
-              () =>
-                arg === undefined
-                  ? evalEffect<Awaited<Result>>(fn)
-                  : evalEffect<Awaited<Result>>(fn, arg),
+              () => (arg === undefined ? evalEffect<Result>(fn) : evalEffect<Result>(fn, arg)),
               {
                 timeout: opts?.timeout ?? config.defaults?.timeout ?? 5000,
                 pollInterval: opts?.pollInterval,
@@ -2277,11 +2393,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
     waitForPopup: (triggerFn, opts) =>
       runStep("waitForPopup", () =>
-        run(optionalMethod("waitForPopup", driver.waitForPopup)(triggerFn, opts)),
+        runEffectPromise(optionalMethod("waitForPopup", driver.waitForPopup)(triggerFn, opts)),
       ),
     addInitScript: (script, ...args) =>
       runStep("addInitScript", () =>
-        run(
+        runEffectPromise(
           driver.addInitScript
             ? driver.addInitScript(
                 typeof script === "string"
@@ -2294,7 +2410,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
     exposeFunction: (name, fn) =>
       runStep(`exposeFunction(${name})`, () =>
-        run(
+        runEffectPromise(
           driver.exposeFunction
             ? driver.exposeFunction(
                 name,
@@ -2307,7 +2423,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runScreenshotStep(
         name ? `takeScreenshot(${name})` : "takeScreenshot",
         () =>
-          run(
+          runEffectPromise(
             opts?.fullPage && driver.takeFullPageScreenshot
               ? driver.takeFullPageScreenshot()
               : driver.takeScreenshot,
@@ -2317,36 +2433,38 @@ export function createPromiseApp<T extends string = string, R extends string = s
     boundingBox: (selector, opts) =>
       runStep(
         "boundingBox",
-        async () => {
-          try {
-            const el = await run(
-              coord.assertVisible(selector, {
+        () =>
+          runEffectPromise(
+            coord
+              .assertVisible(selector, {
                 timeout: opts?.timeout ?? 5_000,
                 platform: config.platform,
-              }),
-            );
-            return {
-              x: el.bounds.x,
-              y: el.bounds.y,
-              width: el.bounds.width,
-              height: el.bounds.height,
-            };
-          } catch {
-            return null;
-          }
-        },
+              })
+              .pipe(
+                Effect.map((el) => ({
+                  x: el.bounds.x,
+                  y: el.bounds.y,
+                  width: el.bounds.width,
+                  height: el.bounds.height,
+                })),
+                Effect.tapError((error) => Effect.logDebug(`boundingBox miss: ${String(error)}`)),
+                Effect.orElseSucceed(() => null),
+              ),
+          ),
         { selector },
       ),
     evaluate: <Result = unknown>(
       fn: ((...args: never[]) => Result | Promise<Result>) | string,
       ...args: unknown[]
     ): Promise<Awaited<Result>> =>
-      runStep(formatEvaluateCommand(fn), () => evalDriver<Awaited<Result>>(fn, ...args)),
+      runStep(formatEvaluateCommand(fn), () => evalDriver<Result>(fn, ...args)),
     route: (matcher, handler) =>
       runStep(
         "route",
         () =>
-          driver.route ? run(driver.route(matcher, handler)) : unsupportedNetworkFeature("route"),
+          driver.route
+            ? runEffectPromise(driver.route(matcher, handler))
+            : unsupportedNetworkFeature("route"),
         { selector: { matcher: describeMatcher(matcher) } },
       ),
     unroute: (matcher, handler) =>
@@ -2354,7 +2472,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         "unroute",
         () =>
           driver.unroute
-            ? run(driver.unroute(matcher, handler))
+            ? runEffectPromise(driver.unroute(matcher, handler))
             : unsupportedNetworkFeature("unroute"),
         { selector: { matcher: describeMatcher(matcher) } },
       ),
@@ -2363,7 +2481,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         "mockNetwork",
         () =>
           driver.mockNetwork
-            ? run(driver.mockNetwork(matcher, response))
+            ? runEffectPromise(driver.mockNetwork(matcher, response))
             : unsupportedNetworkFeature("mockNetwork"),
         {
           selector: { matcher: describeMatcher(matcher), response },
@@ -2374,7 +2492,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         "blockNetwork",
         () =>
           driver.blockNetwork
-            ? run(driver.blockNetwork(matcher))
+            ? runEffectPromise(driver.blockNetwork(matcher))
             : unsupportedNetworkFeature("blockNetwork"),
         {
           selector: { matcher: describeMatcher(matcher) },
@@ -2383,37 +2501,57 @@ export function createPromiseApp<T extends string = string, R extends string = s
     clearNetworkMocks: () =>
       runStep("clearNetworkMocks", () =>
         driver.clearNetworkMocks
-          ? run(driver.clearNetworkMocks())
+          ? runEffectPromise(driver.clearNetworkMocks())
           : unsupportedNetworkFeature("clearNetworkMocks"),
       ),
     setNetworkConditions: (conditions) =>
       runStep(
         "setNetworkConditions",
-        () => run(optionalMethod("setNetworkConditions", driver.setNetworkConditions)(conditions)),
+        () =>
+          runEffectPromise(
+            optionalMethod("setNetworkConditions", driver.setNetworkConditions)(conditions),
+          ),
         { selector: conditions },
       ),
     setOffline: (offline) =>
       runStep(
         `setOffline(${offline})`,
-        () => run(optionalMethod("setOffline", driver.setNetworkConditions)({ offline })),
+        () =>
+          runEffectPromise(optionalMethod("setOffline", driver.setNetworkConditions)({ offline })),
         { selector: { offline } },
       ),
     saveCookies: (path) =>
-      runStep("saveCookies", () => run(optionalMethod("saveCookies", driver.saveCookies)(path)), {
-        selector: { path },
-      }),
+      runStep(
+        "saveCookies",
+        () => runEffectPromise(optionalMethod("saveCookies", driver.saveCookies)(path)),
+        {
+          selector: { path },
+        },
+      ),
     loadCookies: (path) =>
-      runStep("loadCookies", () => run(optionalMethod("loadCookies", driver.loadCookies)(path)), {
-        selector: { path },
-      }),
+      runStep(
+        "loadCookies",
+        () => runEffectPromise(optionalMethod("loadCookies", driver.loadCookies)(path)),
+        {
+          selector: { path },
+        },
+      ),
     getCookies: (urls) =>
-      runStep("getCookies", () => run(optionalMethod("getCookies", driver.getCookies)(urls))),
+      runStep("getCookies", () =>
+        runEffectPromise(optionalMethod("getCookies", driver.getCookies)(urls)),
+      ),
     setCookies: (cookies) =>
-      runStep("setCookies", () => run(optionalMethod("setCookies", driver.setCookies)(cookies)), {
-        selector: { count: cookies.length },
-      }),
+      runStep(
+        "setCookies",
+        () => runEffectPromise(optionalMethod("setCookies", driver.setCookies)(cookies)),
+        {
+          selector: { count: cookies.length },
+        },
+      ),
     clearCookies: () =>
-      runStep("clearCookies", () => run(optionalMethod("clearCookies", driver.clearCookies)())),
+      runStep("clearCookies", () =>
+        runEffectPromise(optionalMethod("clearCookies", driver.clearCookies)()),
+      ),
     snapshot: (name, setup, opts) =>
       runStep(`snapshot(${name})`, async () => {
         // Per name and base URL unless asked to share: two workers on their own origins must not
@@ -2435,100 +2573,102 @@ export function createPromiseApp<T extends string = string, R extends string = s
     saveAuthState: (path) =>
       runStep(
         "saveAuthState",
-        () => run(optionalMethod("saveAuthState", driver.saveAuthState)(path)),
+        () => runEffectPromise(optionalMethod("saveAuthState", driver.saveAuthState)(path)),
         { selector: { path } },
       ),
     loadAuthState: (path) =>
       runStep(
         "loadAuthState",
-        () => run(optionalMethod("loadAuthState", driver.loadAuthState)(path)),
+        () => runEffectPromise(optionalMethod("loadAuthState", driver.loadAuthState)(path)),
         { selector: { path } },
       ),
     downloadFile: (path) =>
       runStep(
         "downloadFile",
-        () => run(optionalMethod("downloadFile", driver.downloadFile)(path)),
+        () => runEffectPromise(optionalMethod("downloadFile", driver.downloadFile)(path)),
         { selector: { path } },
       ),
     uploadFile: (selector, path) =>
       runStep(
         "uploadFile",
-        () => run(optionalMethod("uploadFile", driver.uploadFile)(selector, path)),
+        () => runEffectPromise(optionalMethod("uploadFile", driver.uploadFile)(selector, path)),
         {
           selector: { target: selector, path },
           captureScreenshot: true,
         },
       ),
     newTab: (url) =>
-      runStep("newTab", () => run(optionalMethod("newTab", driver.newTab)(url)), {
+      runStep("newTab", () => runEffectPromise(optionalMethod("newTab", driver.newTab)(url)), {
         selector: url ? { url } : undefined,
         captureScreenshot: true,
       }),
     switchToTab: (index) =>
       runStep(
         `switchToTab(${index})`,
-        () => run(optionalMethod("switchToTab", driver.switchToTab)(index)),
+        () => runEffectPromise(optionalMethod("switchToTab", driver.switchToTab)(index)),
         {
           selector: { index },
           captureScreenshot: true,
         },
       ),
     closeTab: () =>
-      runStep("closeTab", () => run(optionalMethod("closeTab", driver.closeTab)()), {
+      runStep("closeTab", () => runEffectPromise(optionalMethod("closeTab", driver.closeTab)()), {
         captureScreenshot: true,
       }),
     getTabIds: () =>
-      runStep("getTabIds", () => run(optionalMethod("getTabIds", driver.getTabIds)())),
+      runStep("getTabIds", () => runEffectPromise(optionalMethod("getTabIds", driver.getTabIds)())),
     getConsoleLogs: () =>
       runStep("getConsoleLogs", () =>
-        run(optionalMethod("getConsoleLogs", driver.getConsoleLogs)()),
+        runEffectPromise(optionalMethod("getConsoleLogs", driver.getConsoleLogs)()),
       ),
     getJSErrors: () =>
-      runStep("getJSErrors", () => run(optionalMethod("getJSErrors", driver.getJSErrors)())),
-    getHAR: () => runStep("getHAR", () => run(optionalMethod("getHAR", driver.getHAR)())),
+      runStep("getJSErrors", () =>
+        runEffectPromise(optionalMethod("getJSErrors", driver.getJSErrors)()),
+      ),
+    getHAR: () =>
+      runStep("getHAR", () => runEffectPromise(optionalMethod("getHAR", driver.getHAR)())),
     request: requestClient,
     newContext: (ctxOpts) =>
       runStep(
         "newContext",
         async (): Promise<IsolatedBrowserContext<T, R>> => {
-          const created = await run(
+          const created = await runEffectPromise(
             optionalMethod("newContext", driver.createIsolatedContext)(ctxOpts),
           );
           let closed = false;
-          const closedError = () => new DriverError({ message: "Browser context closed" });
           const safeClose = async () => {
             if (closed) return;
             closed = true;
             await created.close();
           };
           options.onRegisterCleanup?.(safeClose);
-          const rawChildDriver = created.driver as RawDriverService<T, R>;
+          const rawChildDriver = uncheckedCast<RawDriverService<T, R>>(created.driver);
           // Guard every driver & DOM channel call so a closed context rejects immediately (2.27)
           const guardedDomChannel = rawChildDriver.domChannel
             ? new Proxy(rawChildDriver.domChannel, {
-                get(target, prop, receiver): unknown {
+                get(target, prop, receiver) {
                   if (prop === "isConnected") return () => !closed && target.isConnected();
                   const val: unknown = Reflect.get(target, prop, receiver);
-                  if (!isCallable(val)) return val;
-                  return (...args: unknown[]): unknown => {
-                    if (closed) return Promise.reject(closedError());
+                  if (!isCallableMethod(val)) return val;
+                  return (...args: unknown[]) => {
+                    if (closed) return Promise.reject(makeClosedContextError());
                     return val.apply(target, args);
                   };
                 },
               })
             : undefined;
           const childDriver = new Proxy(rawChildDriver, {
-            get(target, prop, receiver): unknown {
+            get(target, prop, receiver) {
               if (prop === "domChannel") return guardedDomChannel;
               const val: unknown = Reflect.get(target, prop, receiver);
-              if (!isCallable(val)) return val;
-              return (...args: unknown[]): unknown => {
+              if (!isCallableMethod(val)) return val;
+              return (...args: unknown[]) => {
                 if (closed) {
                   if (prop === "getRawPage" || prop === "getCdpSession" || prop === "onRequest") {
-                    throw closedError();
+                    throw makeClosedContextError();
                   }
                   if (prop === "getNavigationUrls") return [];
-                  return Effect.fail(closedError());
+                  return Effect.fail(makeClosedContextError());
                 }
                 return val.apply(target, args);
               };
@@ -2537,31 +2677,19 @@ export function createPromiseApp<T extends string = string, R extends string = s
           const rawChildApp = createPromiseApp<T, R>(childDriver, appId, config, recorder, options);
           const wrapClosedProxy = <Obj extends object>(obj: Obj): Obj =>
             new Proxy(obj, {
-              get(target, prop, receiver): unknown {
+              get(target, prop, receiver) {
                 if (prop === "then") return undefined;
                 const val: unknown = Reflect.get(target, prop, receiver);
-                if (
-                  val &&
-                  typeof val === "object" &&
-                  (prop === "request" ||
-                    prop === "clock" ||
-                    prop === "keyboard" ||
-                    prop === "mouse")
-                ) {
+                if (val && typeof val === "object" && CLOSED_PROXY_SUBOBJECTS.has(prop)) {
                   return wrapClosedProxy(val);
                 }
-                if (!isCallable(val)) return val;
-                return (...args: unknown[]): unknown => {
+                if (!isCallableMethod(val)) return val;
+                return (...args: unknown[]) => {
                   if (closed) {
-                    if (
-                      prop === "getPage" ||
-                      prop === "cdp" ||
-                      prop === "onRequest" ||
-                      prop === "frame"
-                    ) {
-                      throw closedError();
+                    if (CLOSED_PROXY_SYNC_METHODS.has(prop)) {
+                      throw makeClosedContextError();
                     }
-                    return Promise.reject(closedError());
+                    return Promise.reject(makeClosedContextError());
                   }
                   return val.apply(target, args);
                 };
@@ -2577,10 +2705,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
           );
           const childExpect = new Proxy(rawChildExpect, {
             apply(target, _thisArg, argArray) {
-              if (closed) throw closedError();
+              if (closed) throw makeClosedContextError();
               const arg: unknown = argArray[0];
               return typeof arg === "function"
-                ? target(uncheckedCast<() => unknown>(arg))
+                ? target(uncheckedCast<() => BrowserCallbackReturn>(arg))
                 : target(uncheckedCast<ExtendedSelector<T>>(arg));
             },
           });
@@ -2641,7 +2769,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
                 | null
                 | undefined
               >(expr);
-              if (res?.__spanaFrameEvalOk) {
+              if (res?.["__spanaFrameEvalOk"]) {
                 return res.value;
               }
               throw new DriverError({
@@ -2695,14 +2823,14 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep(
         "enableVirtualAuthenticator",
         () =>
-          run(
+          runEffectPromise(
             optionalMethod("enableVirtualAuthenticator", driver.enableVirtualAuthenticator)(opts),
           ),
         { selector: opts },
       ),
     removeVirtualAuthenticator: (authenticatorId) =>
       runStep("removeVirtualAuthenticator", () =>
-        run(
+        runEffectPromise(
           optionalMethod(
             "removeVirtualAuthenticator",
             driver.removeVirtualAuthenticator,
@@ -2711,13 +2839,15 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
     getVirtualCredentials: (authenticatorId) =>
       runStep("getVirtualCredentials", () =>
-        run(optionalMethod("getVirtualCredentials", driver.getVirtualCredentials)(authenticatorId)),
+        runEffectPromise(
+          optionalMethod("getVirtualCredentials", driver.getVirtualCredentials)(authenticatorId),
+        ),
       ),
     addVirtualCredential: (credential, authenticatorId) =>
       runStep(
         "addVirtualCredential",
         () =>
-          run(
+          runEffectPromise(
             optionalMethod("addVirtualCredential", driver.addVirtualCredential)(
               credential,
               authenticatorId,
@@ -2727,7 +2857,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
     clearVirtualCredentials: (authenticatorId) =>
       runStep("clearVirtualCredentials", () =>
-        run(
+        runEffectPromise(
           optionalMethod(
             "clearVirtualCredentials",
             driver.clearVirtualCredentials,
@@ -2736,20 +2866,22 @@ export function createPromiseApp<T extends string = string, R extends string = s
       ),
 
     pinch: (selector, opts) =>
-      runStep("pinch", () => run(coord.pinch(selector, opts)), {
+      runStep("pinch", () => runEffectPromise(coord.pinch(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     zoom: (selector, opts) =>
-      runStep("zoom", () => run(coord.zoom(selector, opts)), {
+      runStep("zoom", () => runEffectPromise(coord.zoom(selector, opts)), {
         selector,
         captureScreenshot: true,
       }),
     multiTouch: (sequences) =>
-      runStep("multiTouch", () => run(coord.multiTouch(sequences)), { captureScreenshot: true }),
+      runStep("multiTouch", () => runEffectPromise(coord.multiTouch(sequences)), {
+        captureScreenshot: true,
+      }),
 
     getText: (selector, opts) =>
-      runStep("getText", () => run(coord.getText(selector, opts)), { selector }),
+      runStep("getText", () => runEffectPromise(coord.getText(selector, opts)), { selector }),
     $eval: <Result = unknown, Arg = unknown>(
       selector: Selector<T>,
       fn: (element: never, arg: Arg) => Result | Promise<Result>,
@@ -2762,8 +2894,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
           const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
           const deadline = Date.now() + timeout;
           const script = buildDomEvalOnSelectorScript(selector, String(fn), arg, false);
-          for (;;) {
-            const res = await run(
+          const pollEval = async (): Promise<Awaited<Result>> => {
+            const res = await runEffectPromise(
               driver.evaluate<
                 { missing: false; value: Awaited<Result> } | { missing: true } | null | undefined
               >(script),
@@ -2777,7 +2909,9 @@ export function createPromiseApp<T extends string = string, R extends string = s
               });
             }
             await new Promise((r) => setTimeout(r, 50));
-          }
+            return pollEval();
+          };
+          return pollEval();
         },
         { selector },
       ),
@@ -2789,7 +2923,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep(
         "$$eval",
         async (): Promise<Awaited<Result>> => {
-          const res = await run(
+          const res = await runEffectPromise(
             driver.evaluate<{ value: Awaited<Result> }>(
               buildDomEvalOnSelectorScript(selector, String(fn), arg, true),
             ),
@@ -2799,12 +2933,16 @@ export function createPromiseApp<T extends string = string, R extends string = s
         { selector },
       ),
     getAttribute: (selector, name, opts) =>
-      runStep(`getAttribute(${name})`, () => run(coord.getAttribute(selector, name, opts)), {
-        selector,
-      }),
+      runStep(
+        `getAttribute(${name})`,
+        () => runEffectPromise(coord.getAttribute(selector, name, opts)),
+        {
+          selector,
+        },
+      ),
     isVisible: (selector, opts) => {
       const timeout = opts?.timeout ?? 0;
-      return run(
+      return runEffectPromise(
         Effect.gen(function* () {
           if (timeout <= 0) {
             const resolved = yield* Effect.result(
@@ -2834,11 +2972,13 @@ export function createPromiseApp<T extends string = string, R extends string = s
       );
     },
     isEnabled: (selector, opts) =>
-      runStep("isEnabled", () => run(coord.isElementEnabled(selector, opts)), { selector }),
+      runStep("isEnabled", () => runEffectPromise(coord.isElementEnabled(selector, opts)), {
+        selector,
+      }),
     isChecked: (selector, opts) =>
-      runStep("isChecked", () => run(coord.isChecked(selector, opts)), { selector }),
+      runStep("isChecked", () => runEffectPromise(coord.isChecked(selector, opts)), { selector }),
     count: (selector, opts) =>
-      runStep("count", () => run(coord.count(selector, opts)), { selector }),
+      runStep("count", () => runEffectPromise(coord.count(selector, opts)), { selector }),
 
     // Web-first bridge & fast state helpers
     waitForIdle: (opts) =>
@@ -2855,7 +2995,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
           return;
         }
         const serialized = JSON.stringify(entries);
-        await run(
+        await runEffectPromise(
           driver.evaluate(
             `((payload) => {
               if (payload.localStorage) {
@@ -2887,7 +3027,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
           return;
         }
         const serialized = JSON.stringify(opts ?? {});
-        await run(
+        await runEffectPromise(
           driver.evaluate(
             `((clearOpts) => {
               if (clearOpts.localStorage !== false) {
@@ -2904,7 +3044,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     resetFast: () =>
       runStep("resetFast", async () => {
         if (driver.resetFast) {
-          await run(driver.resetFast());
+          await runEffectPromise(driver.resetFast());
           return;
         }
         if (driver.domChannel?.clearStorage) {
@@ -2920,27 +3060,27 @@ export function createPromiseApp<T extends string = string, R extends string = s
           }
           return;
         }
-        await run(driver.clearAppState(appId));
+        await runEffectPromise(driver.clearAppState(appId));
       }),
 
     dragXY: (fromX, fromY, toX, toY, opts) =>
       runStep(`dragXY(${fromX},${fromY}->${toX},${toY})`, async () => {
         const steps = opts?.steps ?? 10;
         if (driver.dragAndDrop) {
-          await run(driver.dragAndDrop(fromX, fromY, toX, toY, steps));
+          await runEffectPromise(driver.dragAndDrop(fromX, fromY, toX, toY, steps));
           return;
         }
-        await run(driver.swipe(fromX, fromY, toX, toY, Math.max(100, steps * 16)));
+        await runEffectPromise(driver.swipe(fromX, fromY, toX, toY, Math.max(100, steps * 16)));
       }),
 
     tapOffset: (selector, dx, dy, opts) =>
       runStep(
         `tapOffset(${dx},${dy})`,
         async () => {
-          const el = await run(coord.assertVisible(selector, opts));
+          const el = await runEffectPromise(coord.assertVisible(selector, opts));
           const x = Math.round(el.bounds.x + dx);
           const y = Math.round(el.bounds.y + dy);
-          await run(driver.tapAtCoordinate(x, y));
+          await runEffectPromise(driver.tapAtCoordinate(x, y));
         },
         { selector, captureScreenshot: true },
       ),
@@ -2949,7 +3089,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("waitForCanvasStable", async () => {
         const cfg = resolveCanvasStableConfig(opts);
         const bounds = selector
-          ? (await run(coord.assertVisible(selector, { timeout: cfg.timeout }))).bounds
+          ? (await runEffectPromise(coord.assertVisible(selector, { timeout: cfg.timeout }))).bounds
           : undefined;
         await pollCanvasUntilStable(() => captureCanvasFrame(driver, bounds), cfg);
       }),
@@ -2959,21 +3099,24 @@ export function createPromiseApp<T extends string = string, R extends string = s
         const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5000;
         const deadline = Date.now() + timeout;
         const script = pendingImagesScript(opts?.includeLazy ?? false);
-        let pending: string[] = [];
-        for (;;) {
-          pending =
-            (await run(driver.evaluate<string[] | null | undefined>(script)).catch(() => [])) ?? [];
-          if (pending.length === 0) break;
+        const pollImages = async (): Promise<void> => {
+          const pending =
+            (await runEffectPromise(driver.evaluate<string[] | null | undefined>(script)).catch(
+              () => [],
+            )) ?? [];
+          if (pending.length === 0) return;
           if (Date.now() >= deadline) {
             throw new Error(
               `waitForImages timed out after ${timeout}ms: ${pending.length} image(s) still loading: ${pending.slice(0, 5).join(", ")}`,
             );
           }
           await new Promise((r) => setTimeout(r, 40));
-        }
+          return pollImages();
+        };
+        await pollImages();
         // Loaded images in the viewport: decode them so the next screenshot or audit sees pixels.
         const left = Math.max(0, deadline - Date.now());
-        await run(driver.evaluate(decodeImagesScript(left))).catch(() => {});
+        await runEffectPromise(driver.evaluate(decodeImagesScript(left))).catch(() => {});
       }),
 
     waitForWasmReady: (opts) =>
@@ -2981,14 +3124,19 @@ export function createPromiseApp<T extends string = string, R extends string = s
         const minModules = opts?.minModules ?? 1;
         const timeout = opts?.timeout ?? 15_000;
         const deadline = Date.now() + timeout;
-        while (Date.now() < deadline) {
+        const pollWasm = async (): Promise<void> => {
+          if (Date.now() >= deadline) {
+            throw new Error(
+              `Timed out waiting for WebAssembly readiness after ${timeout}ms (expected at least ${minModules} instantiated module(s))`,
+            );
+          }
           if (driver.getWasmMetrics) {
-            const m = await run(driver.getWasmMetrics());
+            const m = await runEffectPromise(driver.getWasmMetrics());
             if (m.pendingCount === 0 && m.moduleCount >= minModules) {
               return;
             }
           }
-          const ready = await run(
+          const ready = await runEffectPromise(
             driver.evaluate<boolean>(
               `(() => {
                 if (globalThis.__spanaWasm) return globalThis.__spanaWasm.isReady(${minModules});
@@ -2999,19 +3147,18 @@ export function createPromiseApp<T extends string = string, R extends string = s
           ).catch(() => false);
           if (ready) return;
           await new Promise((r) => setTimeout(r, 40));
-        }
-        throw new Error(
-          `Timed out waiting for WebAssembly readiness after ${timeout}ms (expected at least ${minModules} instantiated module(s))`,
-        );
+          return pollWasm();
+        };
+        await pollWasm();
       }),
 
     getWasmMetrics: (opts) =>
       runStep("getWasmMetrics", async () => {
         let metrics: WasmMetrics;
         if (driver.getWasmMetrics) {
-          metrics = await run(driver.getWasmMetrics());
+          metrics = await runEffectPromise(driver.getWasmMetrics());
         } else {
-          metrics = await run(
+          metrics = await runEffectPromise(
             driver.evaluate<WasmMetrics>(
               `(() => globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics() : {
                 moduleCount: 0,
@@ -3029,7 +3176,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         }
         if (opts?.sampleFpsMs && opts.sampleFpsMs > 0) {
           const sampleMs = Math.max(50, Math.round(opts.sampleFpsMs));
-          const fps = await run(
+          const fps = await runEffectPromise(
             driver.evaluate<number>(
               `(() => new Promise((resolve) => {
                 if (typeof requestAnimationFrame !== "function") { resolve(0); return; }
@@ -3058,9 +3205,9 @@ export function createPromiseApp<T extends string = string, R extends string = s
     getWasmTraps: () =>
       runStep("getWasmTraps", async () => {
         if (driver.getWasmTraps) {
-          return await run(driver.getWasmTraps());
+          return await runEffectPromise(driver.getWasmTraps());
         }
-        const jsErrors = driver.getJSErrors ? await run(driver.getJSErrors()) : [];
+        const jsErrors = driver.getJSErrors ? await runEffectPromise(driver.getJSErrors()) : [];
         return jsErrors
           .filter((e) => isWasmTrapError(e))
           .map((e) => ({
@@ -3074,7 +3221,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
     checkCrossOriginIsolation: () =>
       runStep("checkCrossOriginIsolation", async () => {
-        const res = await run(
+        const res = await runEffectPromise(
           driver.evaluate<CrossOriginIsolationReport>(
             `(() => {
               const isolated = Boolean(globalThis.crossOriginIsolated);
@@ -3094,7 +3241,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
 
     enableFlutterSemantics: () =>
       runStep("enableFlutterSemantics", async () => {
-        return await run(
+        return await runEffectPromise(
           driver.evaluate<boolean>(
             `(() => {
               if (typeof document === "undefined") return false;
@@ -3112,23 +3259,25 @@ export function createPromiseApp<T extends string = string, R extends string = s
     // WebView / hybrid context switching (low-level escape hatches)
     getContexts: () =>
       runStep("getContexts", () =>
-        run((driver.getContexts ?? (() => Effect.succeed(["NATIVE_APP"] as string[])))()),
+        runEffectPromise(
+          (driver.getContexts ?? (() => Effect.succeed<string[]>(["NATIVE_APP"])))(),
+        ),
       ),
 
     getCurrentContext: () =>
       runStep("getCurrentContext", () =>
-        run((driver.getCurrentContext ?? (() => Effect.succeed("NATIVE_APP")))()),
+        runEffectPromise((driver.getCurrentContext ?? (() => Effect.succeed("NATIVE_APP")))()),
       ),
 
     switchToContext: (contextId) =>
       runStep(`switchToContext(${contextId})`, () =>
-        run((driver.setContext ?? ((_id) => Effect.void))(contextId)),
+        runEffectPromise((driver.setContext ?? ((_id) => Effect.void))(contextId)),
       ),
 
     switchToWebView: () =>
       runStep("switchToWebView", async () => {
-        const contexts = await run(
-          (driver.getContexts ?? (() => Effect.succeed(["NATIVE_APP"] as string[])))(),
+        const contexts = await runEffectPromise(
+          (driver.getContexts ?? (() => Effect.succeed<string[]>(["NATIVE_APP"])))(),
         );
         const webview = contexts.find((c) => c.startsWith("WEBVIEW_"));
         if (!webview) {
@@ -3136,12 +3285,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
             message: `No WebView context found. Available contexts: ${contexts.join(", ")}`,
           });
         }
-        await run((driver.setContext ?? ((_id) => Effect.void))(webview));
+        await runEffectPromise((driver.setContext ?? ((_id) => Effect.void))(webview));
       }),
 
     switchToNativeApp: () =>
       runStep("switchToNativeApp", () =>
-        run((driver.setContext ?? ((_id) => Effect.void))("NATIVE_APP")),
+        runEffectPromise((driver.setContext ?? ((_id) => Effect.void))("NATIVE_APP")),
       ),
   };
 

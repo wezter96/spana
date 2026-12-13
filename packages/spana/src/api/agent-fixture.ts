@@ -1,7 +1,7 @@
-import { Predicate } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { ifDefined, whenObj } from "../core/compact.js";
 import { randomBytes } from "node:crypto";
-import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { PromiseApp } from "./app.js";
 import {
@@ -85,7 +85,7 @@ export type AgentChatFn = (
   systemPrompt: string,
   userPrompt: string,
   signal?: AbortSignal,
-) => Promise<{ json: Record<string, unknown>; usage?: AgentChatUsage }>;
+) => Promise<{ json: object; usage?: AgentChatUsage }>;
 
 export interface FlowAgent {
   /**
@@ -104,7 +104,7 @@ export interface FlowAgent {
   /**
    * Extract structured data from the current screen using a natural-language prompt.
    */
-  extract<T = Record<string, unknown>>(instruction: string): Promise<T>;
+  extract<T = Schema.JsonObject>(instruction: string): Promise<T>;
   /** Flush pending replay-cache writes once a real assertion succeeds. */
   markVerified(verifierName?: string): number;
   /** Called automatically by Spana's engine at the end of a flow run. */
@@ -129,11 +129,66 @@ export interface CreateFlowAgentOptions {
     kind: "verify" | "extract";
     prompt: string;
     screenSummary: string;
-  }) => Promise<unknown>;
+  }) => Promise<Schema.Json | object>;
 }
 
-interface ParsedActionPayload {
-  actions?: RecordedAction[];
+const JsonObjectFromString = Schema.fromJsonString(Schema.JsonObject);
+
+const OpenAIUsageSchema = Schema.Struct({
+  prompt_tokens: Schema.optional(Schema.NullOr(Schema.Finite)),
+  completion_tokens: Schema.optional(Schema.NullOr(Schema.Finite)),
+  total_tokens: Schema.optional(Schema.NullOr(Schema.Finite)),
+  cost: Schema.optional(Schema.NullOr(Schema.Finite)),
+});
+
+const OpenAICompletionSchema = Schema.Struct({
+  choices: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        message: Schema.optional(
+          Schema.Struct({ content: Schema.optional(Schema.NullOr(Schema.String)) }),
+        ),
+      }),
+    ),
+  ),
+  usage: Schema.optional(Schema.NullOr(OpenAIUsageSchema)),
+});
+
+const OpenAICompletionFromJson = Schema.fromJsonString(OpenAICompletionSchema);
+
+const JsonSelectorSchema = Schema.Union([
+  Schema.String,
+  Schema.Struct({ testID: Schema.String }),
+  Schema.Struct({ text: Schema.String }),
+  Schema.Struct({ accessibilityLabel: Schema.String }),
+  Schema.Struct({ label: Schema.String }),
+  Schema.Struct({ placeholder: Schema.String }),
+  Schema.Struct({ role: Schema.String, name: Schema.optional(Schema.String) }),
+  Schema.Struct({ css: Schema.String }),
+]);
+
+const RecordedActionSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("tap"), selector: JsonSelectorSchema }),
+  Schema.Struct({ kind: Schema.Literal("doubleTap"), selector: JsonSelectorSchema }),
+  Schema.Struct({ kind: Schema.Literal("longPress"), selector: JsonSelectorSchema }),
+  Schema.Struct({ kind: Schema.Literal("scrollUntilVisible"), selector: JsonSelectorSchema }),
+  Schema.Struct({ kind: Schema.Literal("inputText"), text: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("pressKey"), key: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("scroll"),
+    direction: Schema.Literals(["up", "down", "left", "right"]),
+  }),
+  Schema.Struct({ kind: Schema.Literal("openLink"), url: Schema.String }),
+]);
+
+function parseRecordedActions(raw: Schema.Json | undefined): RecordedAction[] {
+  if (!Array.isArray(raw)) return [];
+  const actions: RecordedAction[] = [];
+  for (const item of raw) {
+    const parsed = Schema.decodeUnknownOption(RecordedActionSchema)(item);
+    if (Option.isSome(parsed)) actions.push(parsed.value);
+  }
+  return actions;
 }
 
 function maskSecretsInString(text: string, secrets?: Record<string, SecretValue | string>): string {
@@ -148,15 +203,52 @@ function maskSecretsInString(text: string, secrets?: Record<string, SecretValue 
   return masked;
 }
 
-function parseJsonObject(raw: string): Record<string, unknown> {
+function parseJsonObject(raw: string): Schema.JsonObject {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced?.[1]?.trim() ?? trimmed;
-  const parsed: unknown = JSON.parse(candidate);
-  if (!isRecord(parsed)) {
+  const decoded = Schema.decodeOption(JsonObjectFromString)(candidate);
+  if (Option.isNone(decoded)) {
     throw new Error("Expected JSON object in agent response");
   }
-  return parsed;
+  return decoded.value;
+}
+
+function extractUsage(
+  rawUsage: Schema.Schema.Type<typeof OpenAIUsageSchema> | null | undefined,
+): AgentChatUsage | undefined {
+  if (!rawUsage) return undefined;
+  const promptTokens = rawUsage.prompt_tokens ?? 0;
+  const completionTokens = rawUsage.completion_tokens ?? 0;
+  const totalTokens = rawUsage.total_tokens ?? promptTokens + completionTokens;
+  const cost = rawUsage.cost ?? undefined;
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    // Only some providers (e.g. OpenRouter) report cost; never estimate it.
+    ...ifDefined(cost, (v) => ({ cost: v })),
+  };
+}
+
+function parseCompletionPayload(rawBody: string) {
+  const decoded = Schema.decodeOption(OpenAICompletionFromJson)(rawBody);
+  if (Option.isNone(decoded)) {
+    return { content: "{}", usage: undefined };
+  }
+  const payload = decoded.value;
+  const content = payload.choices?.[0]?.message?.content ?? "{}";
+  return { content, usage: extractUsage(payload.usage) };
+}
+
+function parseJsonReplyWithUsage(content: string, usage: AgentChatUsage | undefined) {
+  try {
+    return { json: parseJsonObject(content), ...ifDefined(usage, (u) => ({ usage: u })) };
+  } catch (err) {
+    // The tokens were spent even when the reply is not JSON; let the caller count them.
+    const errorObj = Predicate.isError(err) ? err : new Error(String(err));
+    throw Object.assign(errorObj, { usage });
+  }
 }
 
 export async function captureCompactScreenSummary(app: PromiseApp): Promise<string> {
@@ -192,16 +284,7 @@ export async function captureCompactScreenSummary(app: PromiseApp): Promise<stri
  * Create an OpenAI-compatible Chat Completions `AgentActExecutor` + verify/extract adapter.
  * Works with OpenAI, Anthropic OpenAI-compat proxies, OpenRouter, Gemini OpenAI-compat, and Ollama.
  */
-export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig = {}): {
-  executor: AgentActExecutor;
-  /** Raw JSON chat call with token usage (used by `spana explore`). */
-  chat: AgentChatFn;
-  ask: (input: {
-    kind: "verify" | "extract";
-    prompt: string;
-    screenSummary: string;
-  }) => Promise<unknown>;
-} {
+export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig = {}) {
   const fetchFn = config.fetchFn ?? fetch;
   const model = config.model ?? process.env["SPANA_AGENT_MODEL"] ?? "gpt-4o-mini";
   const baseUrl = (
@@ -228,7 +311,7 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     systemPrompt: string,
     userPrompt: string,
     signal?: AbortSignal,
-  ): Promise<{ json: Record<string, unknown>; usage?: AgentChatUsage }> => {
+  ): Promise<{ json: Schema.JsonObject; usage?: AgentChatUsage }> => {
     const apiKey = resolveApiKey();
     const res = await fetchFn(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -250,37 +333,12 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
       const body = await res.text().catch(() => "");
       throw new Error(`Agent provider HTTP ${res.status}: ${body.slice(0, 300)}`);
     }
-    const rawPayload: unknown = await res.json();
-    const payload = isRecord(rawPayload) ? rawPayload : undefined;
-    const firstChoice = Array.isArray(payload?.["choices"]) ? payload["choices"][0] : undefined;
-    const message =
-      isRecord(firstChoice) && isRecord(firstChoice["message"])
-        ? firstChoice["message"]
-        : undefined;
-    const content = asOptString(message?.["content"]) ?? "{}";
-    const u = isRecord(payload?.["usage"]) ? payload["usage"] : undefined;
-    const promptTokens = asOptNumber(u?.["prompt_tokens"]) ?? 0;
-    const completionTokens = asOptNumber(u?.["completion_tokens"]) ?? 0;
-    const totalTokens = asOptNumber(u?.["total_tokens"]) ?? promptTokens + completionTokens;
-    const cost = asOptNumber(u?.["cost"]);
-    const usage: AgentChatUsage | undefined = u
-      ? {
-          promptTokens,
-          completionTokens,
-          totalTokens,
-          // Only some providers (e.g. OpenRouter) report cost; never estimate it.
-          ...ifDefined(cost, (v) => ({ cost: v })),
-        }
-      : undefined;
-    try {
-      return { json: parseJsonObject(content), usage };
-    } catch (err) {
-      // The tokens were spent even when the reply is not JSON; let the caller count them.
-      const errorObj = Predicate.isError(err) ? err : new Error(String(err));
-      throw Object.assign(errorObj, { usage });
-    }
+    const rawBody = await res.text();
+    const { content, usage } = parseCompletionPayload(rawBody);
+    return parseJsonReplyWithUsage(content, usage);
   };
-  const chatJson = async (systemPrompt: string, userPrompt: string) =>
+
+  const chatJson = async (systemPrompt: string, userPrompt: string): Promise<Schema.JsonObject> =>
     (await chatWithUsage(systemPrompt, userPrompt)).json;
 
   const executor: AgentActExecutor = {
@@ -300,11 +358,12 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
         .filter(Boolean)
         .join("\n\n");
 
-      const parsed = (await chatJson(system, user)) as ParsedActionPayload;
-      const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
-      for (const action of actions) {
-        await executeSingleAction(app, action);
-      }
+      const parsed = await chatJson(system, user);
+      const actions = parseRecordedActions(parsed["actions"]);
+      await actions.reduce<Promise<void>>(
+        (chain, action) => chain.then(() => executeSingleAction(app, action)),
+        Promise.resolve(),
+      );
       return { actions };
     },
   };
@@ -313,7 +372,7 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     kind: "verify" | "extract";
     prompt: string;
     screenSummary: string;
-  }): Promise<unknown> => {
+  }): Promise<Schema.Json> => {
     if (input.kind === "verify") {
       const parsed = await chatJson(
         'You are Spana test verifier. Return JSON {"passed": boolean, "reason": string}.',
@@ -330,7 +389,8 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     );
   };
 
-  return { executor, ask, chat: chatWithUsage };
+  const chat: AgentChatFn = chatWithUsage;
+  return { executor, ask, chat };
 }
 
 export async function executeSingleAction(app: PromiseApp, action: RecordedAction): Promise<void> {
@@ -438,7 +498,7 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
       return { passed: true, reason };
     },
 
-    async extract<T = Record<string, unknown>>(instruction: string): Promise<T> {
+    async extract<T = Schema.JsonObject>(instruction: string): Promise<T> {
       if (!askFn) {
         throw new Error(`agent.extract("${instruction}") requires an agent provider or askFn.`);
       }
