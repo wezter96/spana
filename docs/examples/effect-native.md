@@ -38,7 +38,7 @@ export default Spana.flow(
   `Effect.provideService` / `Effect.provide(layer)`; such layers may require `AppSession`.
 - **Errors.** Operations fail with the tagged errors of `spana-test`: `ElementNotFoundError`,
   `WaitTimeoutError`, `TextMismatchError`, `DriverError` (and `Schema.SchemaError` for
-  `evaluateSchema`). Use `Effect.catchTag`.
+  `evaluateSchema`, reported as that step's failure). Use `Effect.catchTag`.
 - **Concurrency.** Each session runs at most `maxConcurrentActions` operations at once (default 1),
   so `Effect.all(..., { concurrency: "unbounded" })` bounds active operation fibers.
   A driver call backed by a non-cancellable Promise may continue after interruption; its permit
@@ -60,6 +60,38 @@ export default Spana.flow(
   uses the same interruptible two-stage host polling as the Promise API (25 ms startup slots,
   then 100 ms). Set a positive `pollInterval` to keep a fixed interval. The result is `unknown`;
   decode it with a Schema. This does not make Promise-backed driver evaluation cancellable.
+- **Route and dialog handlers (web drivers).** `Spana.route(matcher, handler, options?)` and
+  `Spana.onDialog(handler, options?)` register an Effect handler for the current scope and remove
+  it when the scope closes. The handler runs with the services of the fiber that registered it.
+
+  ```ts
+  yield *
+    Spana.route("**/api/user", (req) =>
+      Effect.gen(function* () {
+        const fixtures = yield* Fixtures; // your own service
+        if (req.request.method !== "GET") return yield* req.continue();
+        yield* req.fulfill({ status: 200, json: { name: fixtures.user } });
+      }),
+    );
+  yield *
+    Spana.onDialog((dialog) => (dialog.type === "prompt" ? dialog.accept("yes") : dialog.dismiss));
+  ```
+
+  Each event is resolved once: by the handler (`continue`, `fallback`, `abort`, `fulfill`;
+  `accept`, `dismiss`), otherwise by the driver's fallback (route: continue to the network;
+  dialog: dismiss) when the handler leaves it unresolved, fails, times out or is interrupted. An
+  event the handler already resolved is **not rolled back** if the handler fails afterwards. A
+  failure (`RouteHandlerError` with `matcher` and `method`, or `DialogHandlerError`) fails the
+  running native flow; outside a flow it is the registration's `failures` effect.
+  `options.timeoutMs` (route 30 s, dialog 10 s by default) is a per-event budget that includes
+  waiting for one of `options.concurrency` slots; interruption only takes effect at
+  interruptible points, and a request method already sent to the browser is abandoned, not
+  cancelled. Native operations (`tap`, `navigate`, ...) fail fast inside any handler: the page
+  action that triggered the event holds its session's permit until the event is resolved. One
+  scoped dialog handler per session; it shares the driver's single dialog slot with the Promise
+  `app.onDialog` (last one set wins), and a reset that fails or times out leaves the session's
+  slot unusable for further scoped dialog handlers rather than racing a late reset.
+
 - **Skipping.** `yield* Spana.skipFlow("reason")` reports the flow as skipped.
 
 ## With `@effect/vitest` (outside the flow runner)

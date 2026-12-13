@@ -1,0 +1,906 @@
+{
+ "description": "Native vs Promise per-tap overhead; before = 17c791d3b3e76975f3ebd9f931887abcf29f3502, after = wip/effect-handlers. Seven rounds, alternating before/after processes, rotating variant order. Not whole-E2E.",
+ "environment": {
+  "bun": "1.4.5",
+  "chromium": "HeadlessChrome 159.0.8154.6 (playwright revision 1255)",
+  "os": "Linux x64 cloud sandbox"
+ },
+ "samples": [
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.18,
+   "perOpUs": 16661.8
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.09,
+   "perOpUs": 16670.9
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666.68,
+   "perOpUs": 16666.8
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1665.32,
+   "perOpUs": 16653.2
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.83,
+   "perOpUs": 16668.3
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1667.22,
+   "perOpUs": 16672.2
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1668,
+   "perOpUs": 16680
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1664.38,
+   "perOpUs": 16643.8
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1667.46,
+   "perOpUs": 16674.6
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1666.02,
+   "perOpUs": 16660.2
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.3,
+   "perOpUs": 16673
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.95,
+   "perOpUs": 16669.5
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1665.57,
+   "perOpUs": 16655.7
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1669.68,
+   "perOpUs": 16696.8
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1664.7,
+   "perOpUs": 16647
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666.37,
+   "perOpUs": 16663.7
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.82,
+   "perOpUs": 16678.2
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.3,
+   "perOpUs": 16663
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1667.36,
+   "perOpUs": 16673.6
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1665.68,
+   "perOpUs": 16656.8
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.2,
+   "perOpUs": 16672
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666,
+   "perOpUs": 16660
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1666.61,
+   "perOpUs": 16666.1
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.45,
+   "perOpUs": 16664.5
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666.36,
+   "perOpUs": 16663.6
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1666.53,
+   "perOpUs": 16665.3
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.05,
+   "perOpUs": 16670.5
+  },
+  {
+   "label": "after",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.43,
+   "perOpUs": 16664.3
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1665.65,
+   "perOpUs": 16656.5
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.47,
+   "perOpUs": 16674.7
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666.22,
+   "perOpUs": 16662.2
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1667.25,
+   "perOpUs": 16672.5
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.6,
+   "perOpUs": 16676
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1665.9,
+   "perOpUs": 16659
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1666.68,
+   "perOpUs": 16666.8
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.04,
+   "perOpUs": 16670.4
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666.39,
+   "perOpUs": 16663.9
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1665.62,
+   "perOpUs": 16656.2
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.3,
+   "perOpUs": 16673
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.93,
+   "perOpUs": 16669.3
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1667.2,
+   "perOpUs": 16672
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1665.9,
+   "perOpUs": 16659
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.07,
+   "perOpUs": 16670.7
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666.2,
+   "perOpUs": 16662
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.4,
+   "perOpUs": 16664
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1666.39,
+   "perOpUs": 16663.9
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1667.71,
+   "perOpUs": 16677.1
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1665.26,
+   "perOpUs": 16652.6
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.28,
+   "perOpUs": 16672.8
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1666.14,
+   "perOpUs": 16661.4
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1668.46,
+   "perOpUs": 16684.6
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1665.84,
+   "perOpUs": 16658.4
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-bare",
+   "ops": 100,
+   "elapsedMs": 1667.41,
+   "perOpUs": 16674.1
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-bare",
+   "ops": 100,
+   "elapsedMs": 1667.51,
+   "perOpUs": 16675.1
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "promise-recorded",
+   "ops": 100,
+   "elapsedMs": 1667.09,
+   "perOpUs": 16670.9
+  },
+  {
+   "label": "before",
+   "mode": "browser",
+   "variant": "native-recorded",
+   "ops": 100,
+   "elapsedMs": 1665.75,
+   "perOpUs": 16657.5
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 140.51,
+   "perOpUs": 70.3
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 133.46,
+   "perOpUs": 66.7
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 106.71,
+   "perOpUs": 53.4
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 122,
+   "perOpUs": 61
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 126.27,
+   "perOpUs": 63.1
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 100.39,
+   "perOpUs": 50.2
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 100.16,
+   "perOpUs": 50.1
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 113.15,
+   "perOpUs": 56.6
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 94.21,
+   "perOpUs": 47.1
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 96.94,
+   "perOpUs": 48.5
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 121.38,
+   "perOpUs": 60.7
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 109.54,
+   "perOpUs": 54.8
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 104.45,
+   "perOpUs": 52.2
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 126.34,
+   "perOpUs": 63.2
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 124.17,
+   "perOpUs": 62.1
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 100.35,
+   "perOpUs": 50.2
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 127.91,
+   "perOpUs": 64
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 141.22,
+   "perOpUs": 70.6
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 137.05,
+   "perOpUs": 68.5
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 126.12,
+   "perOpUs": 63.1
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 131.89,
+   "perOpUs": 65.9
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 107.04,
+   "perOpUs": 53.5
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 93.98,
+   "perOpUs": 47
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 119.71,
+   "perOpUs": 59.9
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 99.86,
+   "perOpUs": 49.9
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 106.78,
+   "perOpUs": 53.4
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 129.38,
+   "perOpUs": 64.7
+  },
+  {
+   "label": "after",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 128.59,
+   "perOpUs": 64.3
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 134.92,
+   "perOpUs": 67.5
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 158.29,
+   "perOpUs": 79.1
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 109.95,
+   "perOpUs": 55
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 133.18,
+   "perOpUs": 66.6
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 136.52,
+   "perOpUs": 68.3
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 98.42,
+   "perOpUs": 49.2
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 117.12,
+   "perOpUs": 58.6
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 118.49,
+   "perOpUs": 59.2
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 98.5,
+   "perOpUs": 49.2
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 127.93,
+   "perOpUs": 64
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 120.42,
+   "perOpUs": 60.2
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 144.55,
+   "perOpUs": 72.3
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 119.14,
+   "perOpUs": 59.6
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 119.4,
+   "perOpUs": 59.7
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 143.01,
+   "perOpUs": 71.5
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 94.87,
+   "perOpUs": 47.4
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 125.9,
+   "perOpUs": 63
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 157.6,
+   "perOpUs": 78.8
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 102.84,
+   "perOpUs": 51.4
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 132,
+   "perOpUs": 66
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 153.12,
+   "perOpUs": 76.6
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 107.18,
+   "perOpUs": 53.6
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 128.46,
+   "perOpUs": 64.2
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 127.52,
+   "perOpUs": 63.8
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-bare",
+   "ops": 2000,
+   "elapsedMs": 107.85,
+   "perOpUs": 53.9
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-bare",
+   "ops": 2000,
+   "elapsedMs": 129.5,
+   "perOpUs": 64.7
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "promise-recorded",
+   "ops": 2000,
+   "elapsedMs": 124.49,
+   "perOpUs": 62.2
+  },
+  {
+   "label": "before",
+   "mode": "fixture",
+   "variant": "native-recorded",
+   "ops": 2000,
+   "elapsedMs": 148.21,
+   "perOpUs": 74.1
+  }
+ ]
+}
