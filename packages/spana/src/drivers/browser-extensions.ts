@@ -147,9 +147,10 @@ export async function runOAuthPopupFlow(
   while (Date.now() < deadline) {
     const currentTabs = await app.getTabIds();
     const foundIdx = currentTabs.findIndex((id) => !beforeSet.has(id));
-    if (foundIdx >= 0) {
+    const foundTabId = foundIdx >= 0 ? currentTabs[foundIdx] : undefined;
+    if (foundTabId !== undefined) {
       popupIndex = foundIdx;
-      popupTabId = currentTabs[foundIdx]!;
+      popupTabId = foundTabId;
       break;
     }
     await new Promise((r) => setTimeout(r, pollIntervalMs));

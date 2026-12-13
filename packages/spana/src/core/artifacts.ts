@@ -103,144 +103,226 @@ export function resolveArtifactConfig(
   return resolved;
 }
 
+type CaptureStatus = "passed" | "failed";
+
+function shouldCaptureForStatus(config: ResolvedArtifactConfig, status: CaptureStatus): boolean {
+  return (
+    (status === "failed" && config.captureOnFailure) ||
+    (status === "passed" && config.captureOnSuccess)
+  );
+}
+
+async function captureScreenshotArtifact(
+  driver: RawDriverService,
+  config: ResolvedArtifactConfig,
+  dir: string,
+  status: CaptureStatus,
+): Promise<Attachment | undefined> {
+  if (!config.screenshot) return undefined;
+  try {
+    const screenshot = await runEffectPromise(Effect.orDie(driver.takeScreenshot));
+    const path = join(dir, "screenshot.png");
+    writeFileSync(path, screenshot);
+    return createAttachment(`${status}-screenshot`, "image/png", path);
+  } catch {
+    // Screenshot capture failed — don't block test execution
+    return undefined;
+  }
+}
+
+async function captureDomSnapshotArtifact(
+  driver: RawDriverService,
+  dir: string,
+  platform: string,
+  status: CaptureStatus,
+): Promise<Attachment | undefined> {
+  if (status !== "failed") return undefined;
+  if (platform !== "web" && !driver.domChannel?.isConnected()) return undefined;
+  try {
+    const html = await runEffectPromise(
+      Effect.orDie(
+        driver.evaluate<string>(
+          "typeof document !== 'undefined' && document.documentElement ? document.documentElement.outerHTML : ''",
+        ),
+      ),
+    );
+    if (typeof html === "string" && html.length > 0) {
+      const domPath = join(dir, "dom-snapshot.html");
+      writeFileSync(domPath, html, "utf-8");
+      return createAttachment(`${status}-dom-snapshot`, "text/html", domPath);
+    }
+  } catch {
+    // Best-effort DOM snapshot on failure
+  }
+  return undefined;
+}
+
+async function captureHierarchyArtifacts(
+  driver: RawDriverService,
+  config: ResolvedArtifactConfig,
+  dir: string,
+  platform: string,
+  status: CaptureStatus,
+): Promise<Attachment[]> {
+  if (!config.uiHierarchy) return [];
+  const results: Attachment[] = [];
+  try {
+    const hierarchy = await runEffectPromise(Effect.orDie(driver.dumpHierarchy));
+    const path = join(dir, "hierarchy.json");
+    writeFileSync(path, hierarchy, "utf-8");
+    results.push(createAttachment(`${status}-hierarchy`, "application/json", path));
+  } catch {
+    // Hierarchy capture failed — don't block test execution
+  }
+  const domSnapshot = await captureDomSnapshotArtifact(driver, dir, platform, status);
+  if (domSnapshot) results.push(domSnapshot);
+  return results;
+}
+
+async function captureConsoleLogsArtifact(
+  driver: RawDriverService,
+  config: ResolvedArtifactConfig,
+  dir: string,
+  status: CaptureStatus,
+): Promise<Attachment | undefined> {
+  if (!config.consoleLogs || !driver.getConsoleLogs) return undefined;
+  try {
+    const consoleLogs = await runEffectPromise(Effect.orDie(driver.getConsoleLogs()));
+    if (consoleLogs.length > 0) {
+      return writeJsonAttachment(dir, "console-logs.json", `${status}-console-logs`, consoleLogs);
+    }
+  } catch {
+    // Console log capture failed — don't block test execution
+  }
+  return undefined;
+}
+
+async function captureJsErrorsArtifact(
+  driver: RawDriverService,
+  config: ResolvedArtifactConfig,
+  dir: string,
+  status: CaptureStatus,
+): Promise<Attachment | undefined> {
+  if (!config.jsErrors || !driver.getJSErrors) return undefined;
+  try {
+    const jsErrors = await runEffectPromise(Effect.orDie(driver.getJSErrors()));
+    if (jsErrors.length > 0) {
+      return writeJsonAttachment(dir, "js-errors.json", `${status}-js-errors`, jsErrors);
+    }
+  } catch {
+    // JS error capture failed — don't block test execution
+  }
+  return undefined;
+}
+
+async function captureHarArtifact(
+  driver: RawDriverService,
+  config: ResolvedArtifactConfig,
+  dir: string,
+  status: CaptureStatus,
+): Promise<Attachment | undefined> {
+  if (!config.har || !driver.getHAR) return undefined;
+  try {
+    const har = await runEffectPromise(Effect.orDie(driver.getHAR()));
+    if (har.log.entries.length > 0) {
+      return writeJsonAttachment(dir, "network.har", `${status}-network-har`, har);
+    }
+  } catch {
+    // HAR capture failed — don't block test execution
+  }
+  return undefined;
+}
+
+async function captureDriverLogsArtifact(
+  driver: RawDriverService,
+  dir: string,
+  status: CaptureStatus,
+): Promise<Attachment | undefined> {
+  if (status !== "failed" || !driver.getDriverLogs) return undefined;
+  try {
+    const driverLogs = await runEffectPromise(Effect.orDie(driver.getDriverLogs()));
+    if (driverLogs.length > 0) {
+      return writeTextAttachment(
+        dir,
+        "driver-logs.txt",
+        `${status}-driver-logs`,
+        driverLogs.join("\n"),
+      );
+    }
+  } catch {
+    // Driver log capture failed — don't block test execution
+  }
+  return undefined;
+}
+
+async function captureAndroidLogcatArtifact(
+  driver: RawDriverService,
+  dir: string,
+): Promise<Attachment | undefined> {
+  try {
+    const info = await runEffectPromise(Effect.orDie(driver.getDeviceInfo)).catch(() => null);
+    const logcat = await captureAndroidLogcat(info?.deviceId);
+    if (logcat) {
+      return writeTextAttachment(dir, "android-logcat.txt", "android-logcat", logcat);
+    }
+  } catch {
+    // Best-effort logcat collection
+  }
+  return undefined;
+}
+
+function captureIosCrashLogsArtifact(dir: string): Attachment | undefined {
+  try {
+    const crashes = captureIosSimulatorCrashLogs({ maxFiles: 3 });
+    if (crashes.length > 0) {
+      return writeJsonAttachment(dir, "ios-crash-logs.json", "ios-crash-logs", crashes);
+    }
+  } catch {
+    // Best-effort crash log collection
+  }
+  return undefined;
+}
+
+async function captureNativeLogsArtifact(
+  driver: RawDriverService,
+  config: ResolvedArtifactConfig,
+  dir: string,
+  platform: string,
+  status: CaptureStatus,
+): Promise<Attachment | undefined> {
+  if (status !== "failed" || !config.nativeLogs) return undefined;
+  if (platform === "android") return captureAndroidLogcatArtifact(driver, dir);
+  if (platform === "ios") return captureIosCrashLogsArtifact(dir);
+  return undefined;
+}
+
+function appendIfDefined(attachments: Attachment[], item: Attachment | undefined): void {
+  if (item) attachments.push(item);
+}
+
 /** Capture artifacts (screenshot + hierarchy) from the current driver state */
 export async function captureArtifacts(
   driver: RawDriverService,
   config: ResolvedArtifactConfig,
   flowName: string,
   platform: string,
-  status: "passed" | "failed",
+  status: CaptureStatus,
 ): Promise<Attachment[]> {
-  const shouldCapture =
-    (status === "failed" && config.captureOnFailure) ||
-    (status === "passed" && config.captureOnSuccess);
-
-  if (!shouldCapture) return [];
+  if (!shouldCaptureForStatus(config, status)) return [];
 
   const attachments: Attachment[] = [];
   const dir = flowArtifactDir(config, flowName, platform);
 
-  if (config.screenshot) {
-    try {
-      const screenshot = await runEffectPromise(Effect.orDie(driver.takeScreenshot));
-      const path = join(dir, "screenshot.png");
-      writeFileSync(path, screenshot);
-      attachments.push(createAttachment(`${status}-screenshot`, "image/png", path));
-    } catch {
-      // Screenshot capture failed — don't block test execution
-    }
-  }
-
-  if (config.uiHierarchy) {
-    try {
-      const hierarchy = await runEffectPromise(Effect.orDie(driver.dumpHierarchy));
-      const path = join(dir, "hierarchy.json");
-      writeFileSync(path, hierarchy, "utf-8");
-      attachments.push(createAttachment(`${status}-hierarchy`, "application/json", path));
-    } catch {
-      // Hierarchy capture failed — don't block test execution
-    }
-    if (status === "failed" && (platform === "web" || driver.domChannel?.isConnected())) {
-      try {
-        const html = await runEffectPromise(
-          Effect.orDie(
-            driver.evaluate<string>(
-              "typeof document !== 'undefined' && document.documentElement ? document.documentElement.outerHTML : ''",
-            ),
-          ),
-        );
-        if (typeof html === "string" && html.length > 0) {
-          const domPath = join(dir, "dom-snapshot.html");
-          writeFileSync(domPath, html, "utf-8");
-          attachments.push(createAttachment(`${status}-dom-snapshot`, "text/html", domPath));
-        }
-      } catch {
-        // Best-effort DOM snapshot on failure
-      }
-    }
-  }
-
-  if (config.consoleLogs && driver.getConsoleLogs) {
-    try {
-      const consoleLogs = await runEffectPromise(Effect.orDie(driver.getConsoleLogs()));
-      if (consoleLogs.length > 0) {
-        attachments.push(
-          writeJsonAttachment(dir, "console-logs.json", `${status}-console-logs`, consoleLogs),
-        );
-      }
-    } catch {
-      // Console log capture failed — don't block test execution
-    }
-  }
-
-  if (config.jsErrors && driver.getJSErrors) {
-    try {
-      const jsErrors = await runEffectPromise(Effect.orDie(driver.getJSErrors()));
-      if (jsErrors.length > 0) {
-        attachments.push(
-          writeJsonAttachment(dir, "js-errors.json", `${status}-js-errors`, jsErrors),
-        );
-      }
-    } catch {
-      // JS error capture failed — don't block test execution
-    }
-  }
-
-  if (config.har && driver.getHAR) {
-    try {
-      const har = await runEffectPromise(Effect.orDie(driver.getHAR()));
-      if (har.log.entries.length > 0) {
-        attachments.push(writeJsonAttachment(dir, "network.har", `${status}-network-har`, har));
-      }
-    } catch {
-      // HAR capture failed — don't block test execution
-    }
-  }
-
-  if (status === "failed" && driver.getDriverLogs) {
-    try {
-      const driverLogs = await runEffectPromise(Effect.orDie(driver.getDriverLogs()));
-      if (driverLogs.length > 0) {
-        attachments.push(
-          writeTextAttachment(
-            dir,
-            "driver-logs.txt",
-            `${status}-driver-logs`,
-            driverLogs.join("\n"),
-          ),
-        );
-      }
-    } catch {
-      // Driver log capture failed — don't block test execution
-    }
-  }
-
-  if (status === "failed" && config.nativeLogs) {
-    if (platform === "android") {
-      try {
-        const info = await runEffectPromise(Effect.orDie(driver.getDeviceInfo)).catch(() => null);
-        const logcat = await captureAndroidLogcat(info?.deviceId);
-        if (logcat) {
-          attachments.push(
-            writeTextAttachment(dir, "android-logcat.txt", "android-logcat", logcat),
-          );
-        }
-      } catch {
-        // Best-effort logcat collection
-      }
-    } else if (platform === "ios") {
-      try {
-        const crashes = captureIosSimulatorCrashLogs({ maxFiles: 3 });
-        if (crashes.length > 0) {
-          attachments.push(
-            writeJsonAttachment(dir, "ios-crash-logs.json", "ios-crash-logs", crashes),
-          );
-        }
-      } catch {
-        // Best-effort crash log collection
-      }
-    }
-  }
+  appendIfDefined(attachments, await captureScreenshotArtifact(driver, config, dir, status));
+  attachments.push(...(await captureHierarchyArtifacts(driver, config, dir, platform, status)));
+  appendIfDefined(attachments, await captureConsoleLogsArtifact(driver, config, dir, status));
+  appendIfDefined(attachments, await captureJsErrorsArtifact(driver, config, dir, status));
+  appendIfDefined(attachments, await captureHarArtifact(driver, config, dir, status));
+  appendIfDefined(attachments, await captureDriverLogsArtifact(driver, dir, status));
+  appendIfDefined(
+    attachments,
+    await captureNativeLogsArtifact(driver, config, dir, platform, status),
+  );
 
   return attachments;
 }

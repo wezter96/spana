@@ -294,9 +294,9 @@ async function runSignInJourneyBenchmark(
   screenState = "login";
   nativeDumpCount = 0;
   const bridgeStart = performance.now();
-  await domChannel.setStorage!({ localStorage: { auth_token: "bench-jwt-token" } });
-  await domChannel.reload!();
-  await domChannel.waitForIdle!();
+  await domChannel.setStorage?.({ localStorage: { auth_token: "bench-jwt-token" } });
+  await domChannel.reload?.();
+  await domChannel.waitForIdle?.();
   await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
   const bridgeSignInMs = Math.max(1, Math.round(performance.now() - bridgeStart));
   const nativeDumpsBridge = nativeDumpCount;
@@ -338,7 +338,7 @@ export function formatSignInBenchmarkTable(rows: SignInBenchmarkRow[]): string {
     `${r.speedup}×`,
     `${r.nativeDumpsUI} → ${r.nativeDumpsBridge}`,
   ]);
-  const widths = header.map((h, i) => Math.max(h.length, ...body.map((b) => b[i]!.length)));
-  const pad = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i]!)).join("  ");
+  const widths = header.map((h, i) => Math.max(h.length, ...body.map((b) => (b[i] ?? "").length)));
+  const pad = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join("  ");
   return [pad(header), widths.map((w) => "-".repeat(w)).join("  "), ...body.map(pad)].join("\n");
 }

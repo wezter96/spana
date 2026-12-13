@@ -52,7 +52,8 @@ export class AndroidAgentClient {
     }
     if (this.connecting) {
       await this.connecting;
-      return this.socket!;
+      if (!this.socket) throw new Error("AndroidAgent socket unavailable after connect");
+      return this.socket;
     }
 
     this.connecting = new Promise<void>((resolve, reject) => {
@@ -115,7 +116,8 @@ export class AndroidAgentClient {
     } finally {
       this.connecting = null;
     }
-    return this.socket!;
+    if (!this.socket) throw new Error("AndroidAgent socket unavailable after connect");
+    return this.socket;
   }
 
   private handleLine(line: string): void {

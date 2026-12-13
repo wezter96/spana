@@ -110,14 +110,16 @@ export async function exportFramesToMp4(
   outputPath: string,
   spawnFn: typeof spawn = spawn,
 ): Promise<string | undefined> {
-  if (frames.length === 0 || !hasFfmpegOnPath()) return undefined;
+  const firstFrame = frames[0];
+  if (!firstFrame || !hasFfmpegOnPath()) return undefined;
 
   const tempDir = mkdtempSync(join(tmpdir(), "spana-vid-"));
   try {
-    const ext = frames[0]!.mimeType === "image/png" ? "png" : "jpg";
+    const ext = firstFrame.mimeType === "image/png" ? "png" : "jpg";
     const listLines: string[] = [];
     for (let i = 0; i < frames.length; i++) {
-      const f = frames[i]!;
+      const f = frames[i];
+      if (!f) continue;
       const framePath = join(tempDir, `frame-${String(i).padStart(5, "0")}.${ext}`);
       writeFileSync(framePath, Buffer.from(f.dataBase64, "base64"));
       const nextTs = frames[i + 1]?.timestampMs ?? f.timestampMs + 250;
@@ -429,7 +431,8 @@ export function buildPlaybackTraceFromSteps(input: {
   let cursorMs = 0;
 
   for (let i = 0; i < input.steps.length; i++) {
-    const step = input.steps[i]!;
+    const step = input.steps[i];
+    if (!step) continue;
     const tapPoint = extractTapPointFromStep(step);
     markers.push({
       index: i,

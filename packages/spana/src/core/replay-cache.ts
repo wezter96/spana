@@ -301,7 +301,8 @@ export class ReplaySession {
     for (const pending of this.pendingWrites) {
       pending.entry.verifiedBy = verifierName;
       this.store.set(pending.entry);
-      this.outcomes[pending.outcomeIndex]!.writeStatus = "saved";
+      const outcome = this.outcomes[pending.outcomeIndex];
+      if (outcome) outcome.writeStatus = "saved";
       saved += 1;
     }
     this.pendingWrites = [];
@@ -318,13 +319,15 @@ export class ReplaySession {
     if (this.mode === "read-write") {
       for (const replayed of this.replayedKeys) {
         if (this.store.delete(replayed.key)) {
-          this.outcomes[replayed.outcomeIndex]!.writeStatus = "evicted";
+          const outcome = this.outcomes[replayed.outcomeIndex];
+          if (outcome) outcome.writeStatus = "evicted";
           evicted += 1;
         }
       }
       for (const pending of this.pendingWrites) {
         if (pending.wasExisting && this.store.delete(pending.entry.key)) {
-          this.outcomes[pending.outcomeIndex]!.writeStatus = "evicted";
+          const outcome = this.outcomes[pending.outcomeIndex];
+          if (outcome) outcome.writeStatus = "evicted";
           evicted += 1;
         }
       }

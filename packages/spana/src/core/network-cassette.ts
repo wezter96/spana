@@ -71,7 +71,9 @@ function parseCassetteEntries(raw: unknown): CassetteEntry[] {
       status: item["status"],
       headers,
       body: item["body"],
-      ...ifDefined(typeof item["base64"] === "boolean" ? item["base64"] : undefined, (base64) => ({ base64 })),
+      ...ifDefined(typeof item["base64"] === "boolean" ? item["base64"] : undefined, (base64) => ({
+        base64,
+      })),
     });
   }
   return out;
@@ -168,11 +170,12 @@ export async function attachNetworkCassette(
     const res = await route.fetch();
     const contentType = res.headers["content-type"] ?? "";
     const isText = TEXT_TYPE.test(contentType) || !res.bodyBytes;
-    const resBody = isText
-      ? res.body
-        ? await res.body()
-        : ""
-      : Buffer.from(await res.bodyBytes!()).toString("base64");
+    const resBody =
+      !isText && res.bodyBytes
+        ? Buffer.from(await res.bodyBytes()).toString("base64")
+        : res.body
+          ? await res.body()
+          : "";
     recorded.push({
       key,
       n,

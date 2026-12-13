@@ -106,7 +106,8 @@ export function normalizeRole(
     case "web":
     case "electron":
     case "electrobun": {
-      if (attributes["role"]) return attributes["role"].trim().split(/\s+/)[0]!.toLowerCase();
+      if (attributes["role"])
+        return (attributes["role"].trim().split(/\s+/)[0] ?? "").toLowerCase();
       const tag = elementType.toLowerCase();
       if (tag === "input") return resolveHtmlInputRole(attributes);
       if (tag === "a" && !("href" in attributes) && Object.keys(attributes).length > 0) {

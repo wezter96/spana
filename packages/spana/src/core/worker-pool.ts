@@ -116,13 +116,16 @@ export async function startSharedFlowQueueServer(
           body = { flowName: null, flowNames: null };
         } else {
           const leaseId = String(nextLease++);
-          leases.set(leaseId, { release: () => r.release(), ...ifTruthy(claimant, (v) => ({ claimant: v })) });
+          leases.set(leaseId, {
+            release: () => r.release(),
+            ...ifTruthy(claimant, (v) => ({ claimant: v })),
+          });
           if (claimant) {
             const list = claimsByClaimant.get(claimant) ?? [];
             list.push(...r.unit);
             claimsByClaimant.set(claimant, list);
           }
-          body = { flowName: r.unit[0]!, flowNames: r.unit, leaseId };
+          body = { flowName: r.unit[0] ?? null, flowNames: r.unit, leaseId };
         }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
@@ -175,7 +178,7 @@ export function createRemoteFlowClaimer(queueUrl: string): () => Promise<string 
   return async () => {
     const names = await claim(previous);
     previous = names ?? undefined;
-    return names ? names[0]! : null;
+    return names?.[0] ?? null;
   };
 }
 
@@ -316,10 +319,10 @@ export function partitionFlowsAcrossProcesses<T>(
   for (const entry of ordered) {
     let best = 0;
     for (let i = 1; i < count; i++) {
-      if (loads[i]! < loads[best]!) best = i;
+      if ((loads[i] ?? 0) < (loads[best] ?? 0)) best = i;
     }
-    loads[best] = loads[best]! + entry.weight;
-    buckets[best]!.push({ item: entry.item, idx: entry.idx });
+    loads[best] = (loads[best] ?? 0) + entry.weight;
+    buckets[best]?.push({ item: entry.item, idx: entry.idx });
   }
 
   return buckets
