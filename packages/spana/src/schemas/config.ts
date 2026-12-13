@@ -8,6 +8,7 @@ import type {
 import type { WebServerConfig } from "../runtime/web-server.js";
 import type { ProjectConfig } from "../core/projects.js";
 import type { SchedulingConfig } from "../core/scheduling.js";
+import type { TestFilter } from "../core/filters.js";
 import type { AgentProviderConfig } from "../api/agent-fixture.js";
 import type { PromiseApp } from "../api/app.js";
 import type { PromiseExpectFn } from "../api/expect.js";
@@ -390,10 +391,21 @@ interface BrowserStackLocalConfig {
   args?: string[];
 }
 
+type CapabilityValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | readonly CapabilityValue[]
+  | { readonly [key: string]: CapabilityValue };
+
+type CapabilityRecord = Record<string, CapabilityValue>;
+
 export interface BrowserStackHelperConfig {
   app?: BrowserStackAppConfig;
   local?: BrowserStackLocalConfig;
-  options?: Record<string, unknown>;
+  options?: CapabilityRecord;
 }
 
 interface SauceConnectConfig {
@@ -406,20 +418,20 @@ interface SauceConnectConfig {
 export interface SauceLabsHelperConfig {
   app?: CloudAppReferenceConfig;
   connect?: SauceConnectConfig;
-  options?: Record<string, unknown>;
+  options?: CapabilityRecord;
 }
 
 export interface AppiumExecutionConfig {
   serverUrl?: string;
-  capabilities?: Record<string, unknown>;
+  capabilities?: CapabilityRecord;
   /**
    * Platform-specific capabilities merged on top of `capabilities` when the
    * matching platform runs. Useful when you want different `appium:deviceName`
    * or `appium:platformVersion` for Android vs iOS.
    */
   platformCapabilities?: {
-    android?: Record<string, unknown>;
-    ios?: Record<string, unknown>;
+    android?: CapabilityRecord;
+    ios?: CapabilityRecord;
   };
   capabilitiesFile?: string;
   reportToProvider?: boolean;
@@ -666,10 +678,7 @@ export interface ProvConfig {
     missingBaseline?: "write" | "fail";
   };
   /** Pluggable CI filters evaluated when `--changed-since <ref>` is passed. */
-  filters?: Array<{
-    name: string;
-    filter: (flows: any[], context: any) => any;
-  }>;
+  filters?: TestFilter[];
   /** Verified replay cache settings for optional agentic steps (`.spana/cache/`). */
   replayCache?: {
     mode?: "read-write" | "strict" | "off";
@@ -824,11 +833,25 @@ const browserStackLocalSchema = z
   })
   .strict();
 
+const capabilityValueSchema: z.ZodType<CapabilityValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.undefined(),
+    z.array(capabilityValueSchema),
+    z.record(z.string(), capabilityValueSchema),
+  ]),
+);
+
+const capabilityRecordSchema = z.record(z.string(), capabilityValueSchema);
+
 const browserStackHelperSchema = z
   .object({
     app: browserStackAppSchema.optional(),
     local: browserStackLocalSchema.optional(),
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: capabilityRecordSchema.optional(),
   })
   .strict();
 
@@ -845,7 +868,7 @@ const sauceLabsHelperSchema = z
   .object({
     app: cloudAppReferenceSchema.optional(),
     connect: sauceConnectSchema.optional(),
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: capabilityRecordSchema.optional(),
   })
   .strict();
 
@@ -859,11 +882,11 @@ const storybookConfigSchema = z
 const appiumExecutionConfigSchema = z
   .object({
     serverUrl: z.string().url().optional(),
-    capabilities: z.record(z.string(), z.unknown()).optional(),
+    capabilities: capabilityRecordSchema.optional(),
     platformCapabilities: z
       .object({
-        android: z.record(z.string(), z.unknown()).optional(),
-        ios: z.record(z.string(), z.unknown()).optional(),
+        android: capabilityRecordSchema.optional(),
+        ios: capabilityRecordSchema.optional(),
       })
       .strict()
       .optional(),
@@ -1109,7 +1132,7 @@ const provConfigZodSchema = z
       .optional(),
     filters: z
       .array(
-        z.custom<{ name: string; filter: (...args: unknown[]) => unknown }>(
+        z.custom<TestFilter>(
           (value) =>
             isRecord(value) &&
             typeof value["name"] === "string" &&
@@ -1228,7 +1251,11 @@ const provConfigZodSchema = z
  * Runtime validator for `ProvConfig`. Typed without zod so the published declarations do not
  * need zod (it is bundled into dist, not a dependency).
  */
-export const provConfigSchema: { parse(config: unknown): ProvConfig } = {
+interface ProvConfigValidator {
+  parse(config: unknown): ProvConfig;
+}
+
+export const provConfigSchema: ProvConfigValidator = {
   parse: (config) => provConfigZodSchema.parse(config),
 };
 

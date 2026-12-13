@@ -1,75 +1,25 @@
-import { ifDefined, ifTruthy } from "../core/compact.js";
-import { execFileSync, spawn } from "node:child_process";
+import { Option, Schema } from "effect";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
-  existsSync,
   lstatSync,
-  openSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
+import { ifTruthy } from "../core/compact.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
 
 export type WarmDaemonKind = "wda" | "uiautomator2" | "android-agent" | "iproxy" | "chromium";
-
-function isWarmDaemonKind(value: unknown): value is WarmDaemonKind {
-  return (
-    value === "wda" ||
-    value === "uiautomator2" ||
-    value === "android-agent" ||
-    value === "iproxy" ||
-    value === "chromium"
-  );
-}
-
-function parseWarmDaemonRecord(value: unknown): WarmDaemonRecord | undefined {
-  if (!isRecord(value)) return undefined;
-  const kind = value["kind"];
-  const deviceId = asOptString(value["deviceId"]);
-  const host = asOptString(value["host"]);
-  const port = asOptNumber(value["port"]);
-  const startedAt = asOptString(value["startedAt"]);
-  if (
-    !isWarmDaemonKind(kind) ||
-    deviceId === undefined ||
-    host === undefined ||
-    port === undefined ||
-    startedAt === undefined
-  ) {
-    return undefined;
-  }
-  const pid = asOptNumber(value["pid"]);
-  const tunnelPid = asOptNumber(value["tunnelPid"]);
-  const xctestrunPath = asOptString(value["xctestrunPath"]);
-  const userDataDir = asOptString(value["userDataDir"]);
-  const sessionId = asOptString(value["sessionId"]);
-  const bundleId = asOptString(value["bundleId"]);
-  const lastUsedAt = asOptString(value["lastUsedAt"]);
-  return {
-    kind,
-    deviceId,
-    host,
-    port,
-    ...ifDefined(pid, (v) => ({ pid: v })),
-    ...ifDefined(tunnelPid, (v) => ({ tunnelPid: v })),
-    ...ifDefined(xctestrunPath, (v) => ({ xctestrunPath: v })),
-    ...ifDefined(userDataDir, (v) => ({ userDataDir: v })),
-    ...ifDefined(sessionId, (v) => ({ sessionId: v })),
-    ...ifDefined(bundleId, (v) => ({ bundleId: v })),
-    startedAt,
-    ...ifDefined(lastUsedAt, (v) => ({ lastUsedAt: v })),
-  };
-}
 
 export const DEFAULT_WARM_DAEMON_IDLE_TTL_MS = 30 * 60 * 1000;
 
@@ -96,6 +46,38 @@ interface DaemonRegistryFile {
   daemons: Record<string, WarmDaemonRecord>;
 }
 
+const WarmDaemonKindSchema = Schema.Literals([
+  "wda",
+  "uiautomator2",
+  "android-agent",
+  "iproxy",
+  "chromium",
+]);
+
+const WarmDaemonRecordSchema = Schema.Struct({
+  kind: WarmDaemonKindSchema,
+  deviceId: Schema.String,
+  host: Schema.String,
+  port: Schema.Finite,
+  pid: Schema.optional(Schema.Finite),
+  tunnelPid: Schema.optional(Schema.Finite),
+  xctestrunPath: Schema.optional(Schema.String),
+  userDataDir: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  bundleId: Schema.optional(Schema.String),
+  startedAt: Schema.String,
+  lastUsedAt: Schema.optional(Schema.String),
+});
+
+const WarmDaemonRecordJsonSchema = Schema.fromJsonString(WarmDaemonRecordSchema);
+
+const DaemonRegistryJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    daemons: Schema.Record(Schema.String, Schema.Unknown),
+  }),
+);
+
 // Daemon records tell spana which port to connect to, which pid to kill and which profile to
 // delete, so they live in a per-user directory (mode 0700) that other users cannot write; the
 // shared tmp dir on Linux is not safe for that.
@@ -113,15 +95,17 @@ export function defaultDaemonStateDir(): string {
 /** Create the per-user state dir (0700) and refuse one that another user owns or can write. */
 function ensurePrivateStateDir(): boolean {
   const dir = defaultDaemonStateDir();
+  let ok = false;
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const st = lstatSync(dir);
-    if (!st.isDirectory() || st.isSymbolicLink()) return false;
-    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return false;
-    return process.platform === "win32" || (st.mode & 0o022) === 0;
+    const sameOwner = typeof process.getuid !== "function" || st.uid === process.getuid();
+    const safeMode = process.platform === "win32" || (st.mode & 0o022) === 0;
+    ok = st.isDirectory() && !st.isSymbolicLink() && sameOwner && safeMode;
   } catch {
-    return false;
+    ok = false;
   }
+  return ok;
 }
 
 /** Only a profile dir spana created (mkdtemp "spana-…") is ever deleted from a daemon record. */
@@ -148,7 +132,17 @@ function isUsingDefaultStateFile(stateFile?: string): boolean {
   return !stateFile || stateFile === defaultDaemonStatePath();
 }
 
-function atomicWriteJson(filePath: string, data: unknown): void {
+function readUtf8IfPresent(filePath: string): string | null {
+  let content: string | null = null;
+  try {
+    content = readFileSync(filePath, "utf-8");
+  } catch {
+    // missing or unreadable
+  }
+  return content;
+}
+
+function atomicWriteJson(filePath: string, data: WarmDaemonRecord | DaemonRegistryFile): void {
   if (dirname(filePath) === defaultDaemonStateDir() && !ensurePrivateStateDir()) {
     throw new Error(`Unsafe warm daemon state dir: ${defaultDaemonStateDir()}`);
   }
@@ -158,44 +152,50 @@ function atomicWriteJson(filePath: string, data: unknown): void {
   renameSync(tmpPath, filePath);
 }
 
-function loadScopeRecords(): Record<string, WarmDaemonRecord> {
+function loadScopeRecords(): Map<string, WarmDaemonRecord> {
   const dir = defaultDaemonStateDir();
-  const out: Record<string, WarmDaemonRecord> = {};
-  if (!existsSync(dir) || !ensurePrivateStateDir()) return out;
+  const out = new Map<string, WarmDaemonRecord>();
+  if (!ensurePrivateStateDir()) return out;
+  let files: string[];
   try {
-    for (const file of readdirSync(dir)) {
-      if (!file.endsWith(".json")) continue;
-      try {
-        const parsed = parseWarmDaemonRecord(JSON.parse(readFileSync(join(dir, file), "utf-8")));
-        if (parsed) {
-          out[daemonKey(parsed.kind, parsed.deviceId)] = parsed;
-        }
-      } catch {
-        // skip corrupted scope file
-      }
-    }
+    files = readdirSync(dir);
   } catch {
-    // ignore unreadable dir
+    return out;
+  }
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue;
+    const raw = readUtf8IfPresent(join(dir, file));
+    if (raw === null) continue;
+    const decoded = Schema.decodeOption(WarmDaemonRecordJsonSchema)(raw);
+    if (Option.isSome(decoded)) {
+      out.set(daemonKey(decoded.value.kind, decoded.value.deviceId), { ...decoded.value });
+    }
   }
   return out;
 }
 
 function readScopeRecord(kind: WarmDaemonKind, deviceId: string): WarmDaemonRecord | undefined {
-  const filePath = scopeRecordPath(kind, deviceId);
-  if (!existsSync(filePath) || !ensurePrivateStateDir()) return undefined;
-  try {
-    return parseWarmDaemonRecord(JSON.parse(readFileSync(filePath, "utf-8")));
-  } catch {
-    return undefined;
-  }
+  if (!ensurePrivateStateDir()) return undefined;
+  const raw = readUtf8IfPresent(scopeRecordPath(kind, deviceId));
+  if (raw === null) return undefined;
+  const decoded = Schema.decodeOption(WarmDaemonRecordJsonSchema)(raw);
+  return Option.isSome(decoded) ? { ...decoded.value } : undefined;
 }
 
 function deleteScopeRecord(kind: WarmDaemonKind, deviceId: string): void {
-  const filePath = scopeRecordPath(kind, deviceId);
   try {
-    if (existsSync(filePath)) unlinkSync(filePath);
+    rmSync(scopeRecordPath(kind, deviceId), { force: true });
   } catch {
     // already removed
+  }
+}
+
+function removeProfileDirQuietly(dir: string | undefined): void {
+  if (!dir) return;
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // ignore temp profile cleanup error
   }
 }
 
@@ -221,28 +221,34 @@ function killPidTree(pid: number | undefined): void {
   }
 }
 
+function readRegistryFileEntries(stateFile: string): Map<string, WarmDaemonRecord> {
+  const entries = new Map<string, WarmDaemonRecord>();
+  const raw = readUtf8IfPresent(stateFile);
+  if (raw === null) return entries;
+  const decoded = Schema.decodeOption(DaemonRegistryJsonSchema)(raw);
+  if (Option.isNone(decoded)) return entries;
+  for (const [key, value] of Object.entries(decoded.value.daemons)) {
+    const rec = Schema.decodeUnknownOption(WarmDaemonRecordSchema)(value);
+    if (Option.isSome(rec)) {
+      entries.set(key, { ...rec.value });
+    }
+  }
+  return entries;
+}
+
 function loadDaemonRegistry(stateFile = defaultDaemonStatePath()): DaemonRegistryFile {
   const merged: Record<string, WarmDaemonRecord> = {};
   // The default registry is trusted only inside the private per-user dir.
   if (dirname(stateFile) === defaultDaemonStateDir() && !ensurePrivateStateDir()) {
     return { version: 1, daemons: merged };
   }
-  if (existsSync(stateFile)) {
-    try {
-      const raw = readFileSync(stateFile, "utf-8");
-      const parsed: unknown = JSON.parse(raw);
-      if (isRecord(parsed) && parsed["version"] === 1 && isRecord(parsed["daemons"])) {
-        for (const [key, entry] of Object.entries(parsed["daemons"])) {
-          const rec = parseWarmDaemonRecord(entry);
-          if (rec) merged[key] = rec;
-        }
-      }
-    } catch {
-      // corrupted state file — reset cleanly
-    }
+  for (const [key, rec] of readRegistryFileEntries(stateFile)) {
+    merged[key] = rec;
   }
   if (isUsingDefaultStateFile(stateFile)) {
-    Object.assign(merged, loadScopeRecords());
+    for (const [key, rec] of loadScopeRecords()) {
+      merged[key] = rec;
+    }
   }
   return { version: 1, daemons: merged };
 }
@@ -264,6 +270,60 @@ function resolveIdleTtlMs(explicit?: number): number {
   return DEFAULT_WARM_DAEMON_IDLE_TTL_MS;
 }
 
+function resolveLaunchLockPath(
+  kind: WarmDaemonKind,
+  deviceId: string,
+  stateFile: string | undefined,
+): string {
+  if (isUsingDefaultStateFile(stateFile)) {
+    return `${scopeRecordPath(kind, deviceId)}.lock`;
+  }
+  const safeKey = daemonKey(kind, deviceId).replaceAll(/[^a-zA-Z0-9._-]/g, "_");
+  return `${stateFile}.${safeKey}.lock`;
+}
+
+function tryCreateLockFile(lockPath: string): "acquired" | "exists" | "error" {
+  try {
+    const fd = openSync(lockPath, "wx", 0o600);
+    writeSync(fd, String(process.pid));
+    closeSync(fd);
+    return "acquired";
+  } catch (e) {
+    const errCode = isRecord(e) ? asOptString(e["code"]) : undefined;
+    return errCode === "EEXIST" ? "exists" : "error";
+  }
+}
+
+function isLockFileStale(lockPath: string, timeoutMs: number): boolean {
+  let stale = false;
+  try {
+    const holder = Number(readFileSync(lockPath, "utf8"));
+    // Empty: the holder created the file and has not written its pid yet; stale only by age.
+    stale =
+      (holder > 0 && !isPidAlive(holder)) || Date.now() - statSync(lockPath).mtimeMs > timeoutMs;
+  } catch {
+    // released meanwhile: try again
+  }
+  return stale;
+}
+
+async function acquireLaunchLock(
+  lockPath: string,
+  timeoutMs: number,
+  deadline: number,
+): Promise<boolean> {
+  const attempt = tryCreateLockFile(lockPath);
+  if (attempt === "acquired") return true;
+  if (attempt === "error") return false;
+  if (isLockFileStale(lockPath, timeoutMs)) {
+    rmSync(lockPath, { force: true });
+    return acquireLaunchLock(lockPath, timeoutMs, deadline);
+  }
+  if (Date.now() >= deadline) return false;
+  await new Promise((r) => setTimeout(r, 50));
+  return acquireLaunchLock(lockPath, timeoutMs, deadline);
+}
+
 /**
  * Runs `fn` (look for a healthy warm daemon, else launch and register one) while holding a
  * per-scope lock file, so processes that start together share one warm browser. Without it each
@@ -279,33 +339,9 @@ export async function withWarmDaemonLaunchLock<T>(
   stateFile?: string,
 ): Promise<T> {
   if (isUsingDefaultStateFile(stateFile) && !ensurePrivateStateDir()) return fn();
-  const lockPath = `${isUsingDefaultStateFile(stateFile) ? scopeRecordPath(kind, deviceId) : `${stateFile}.${daemonKey(kind, deviceId).replaceAll(/[^a-zA-Z0-9._-]/g, "_")}`}.lock`;
-  const deadline = Date.now() + timeoutMs;
-  let held = false;
-  while (!held) {
-    try {
-      const fd = openSync(lockPath, "wx", 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      held = true;
-    } catch (e) {
-      const errCode = isRecord(e) ? asOptString(e["code"]) : undefined;
-      if (errCode !== "EEXIST") return fn();
-      let stale = false;
-      try {
-        const holder = Number(readFileSync(lockPath, "utf8"));
-        // Empty: the holder created the file and has not written its pid yet; stale only by age.
-        stale =
-          (holder > 0 && !isPidAlive(holder)) ||
-          Date.now() - statSync(lockPath).mtimeMs > timeoutMs;
-      } catch {
-        // released meanwhile: try again
-      }
-      if (stale) rmSync(lockPath, { force: true });
-      else if (Date.now() >= deadline) return fn();
-      else await new Promise((r) => setTimeout(r, 50));
-    }
-  }
+  const lockPath = resolveLaunchLockPath(kind, deviceId, stateFile);
+  const acquired = await acquireLaunchLock(lockPath, timeoutMs, Date.now() + timeoutMs);
+  if (!acquired) return fn();
   try {
     return await fn();
   } finally {
@@ -313,14 +349,12 @@ export async function withWarmDaemonLaunchLock<T>(
   }
 }
 
-export function registerWarmDaemon(
+function assertNoPortClash(
+  daemons: Record<string, WarmDaemonRecord>,
+  key: string,
   record: WarmDaemonRecord,
-  stateFile = defaultDaemonStatePath(),
 ): void {
-  const key = daemonKey(record.kind, record.deviceId);
-  const existing = loadDaemonRegistry(stateFile);
-  // Fail loudly if another live daemon with a DIFFERENT scope already owns this exact host:port
-  for (const [otherKey, other] of Object.entries(existing.daemons)) {
+  for (const [otherKey, other] of Object.entries(daemons)) {
     if (
       otherKey !== key &&
       other.host === record.host &&
@@ -332,29 +366,34 @@ export function registerWarmDaemon(
       );
     }
   }
+}
 
-  // If this exact scope already had a previous live daemon PID, terminate & clean it up
-  // before overwriting the scope record so we never orphan a running browser/daemon process.
-  const prev = existing.daemons[key];
-  if (prev) {
-    if (prev.pid && prev.pid !== record.pid && isPidAlive(prev.pid)) {
-      killPidTree(prev.pid);
-    }
-    if (prev.tunnelPid && prev.tunnelPid !== record.tunnelPid && isPidAlive(prev.tunnelPid)) {
-      killPidTree(prev.tunnelPid);
-    }
-    if (isSpanaProfileDir(prev.userDataDir) && prev.userDataDir !== record.userDataDir) {
-      try {
-        rmSync(prev.userDataDir, { recursive: true, force: true });
-      } catch {
-        // ignore temp profile cleanup error
-      }
-    }
+function cleanupReplacedDaemon(prev: WarmDaemonRecord, next: WarmDaemonRecord): void {
+  if (prev.pid && prev.pid !== next.pid && isPidAlive(prev.pid)) {
+    killPidTree(prev.pid);
   }
+  if (prev.tunnelPid && prev.tunnelPid !== next.tunnelPid && isPidAlive(prev.tunnelPid)) {
+    killPidTree(prev.tunnelPid);
+  }
+  if (isSpanaProfileDir(prev.userDataDir) && prev.userDataDir !== next.userDataDir) {
+    removeProfileDirQuietly(prev.userDataDir);
+  }
+}
+
+export function registerWarmDaemon(
+  record: WarmDaemonRecord,
+  stateFile = defaultDaemonStatePath(),
+): void {
+  const key = daemonKey(record.kind, record.deviceId);
+  const existing = loadDaemonRegistry(stateFile);
+  assertNoPortClash(existing.daemons, key, record);
+
+  const prev = existing.daemons[key];
+  if (prev) cleanupReplacedDaemon(prev, record);
 
   const stamped: WarmDaemonRecord = {
     ...record,
-    lastUsedAt: record.lastUsedAt ?? record.startedAt ?? new Date().toISOString(),
+    lastUsedAt: record.lastUsedAt ?? record.startedAt,
   };
 
   if (isUsingDefaultStateFile(stateFile)) {
@@ -405,12 +444,13 @@ export function unregisterWarmDaemon(
   if (isUsingDefaultStateFile(stateFile)) {
     deleteScopeRecord(kind, deviceId);
   }
-  if (existsSync(stateFile)) {
-    const raw = loadDaemonRegistry(stateFile);
-    if (daemonKey(kind, deviceId) in raw.daemons) {
-      delete raw.daemons[daemonKey(kind, deviceId)];
-      saveDaemonRegistry(raw, stateFile);
-    }
+  const raw = readUtf8IfPresent(stateFile);
+  if (raw === null) return;
+  const registry = loadDaemonRegistry(stateFile);
+  const key = daemonKey(kind, deviceId);
+  if (key in registry.daemons) {
+    delete registry.daemons[key];
+    saveDaemonRegistry(registry, stateFile);
   }
 }
 
@@ -423,8 +463,68 @@ export function isPidAlive(pid: number | undefined): boolean {
   try {
     process.kill(pid, 0);
     return true;
+  } catch (err) {
+    const code = isRecord(err) ? err["code"] : undefined;
+    return code === "EPERM";
+  }
+}
+
+function findDaemonRecord(
+  kind: WarmDaemonKind,
+  deviceId: string,
+  stateFile: string,
+): WarmDaemonRecord | undefined {
+  const key = daemonKey(kind, deviceId);
+  if (isUsingDefaultStateFile(stateFile)) {
+    return readScopeRecord(kind, deviceId) ?? loadDaemonRegistry(stateFile).daemons[key];
+  }
+  return loadDaemonRegistry(stateFile).daemons[key];
+}
+
+function isDaemonIdleExpired(record: WarmDaemonRecord, idleTtlMs: number, nowMs: number): boolean {
+  if (idleTtlMs <= 0) return false;
+  const lastTs = Date.parse(record.lastUsedAt ?? record.startedAt);
+  return Number.isFinite(lastTs) && nowMs - lastTs > idleTtlMs;
+}
+
+async function probeDaemonEndpoint(
+  record: WarmDaemonRecord,
+  statusPath: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  customProbe: ((record: WarmDaemonRecord) => Promise<boolean>) | undefined,
+): Promise<boolean> {
+  if (customProbe) {
+    return customProbe(record).catch(() => false);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetchFn(`http://${record.host}:${record.port}${statusPath}`, {
+    signal: controller.signal,
+  })
+    .then(
+      (res) => res.ok,
+      () => false,
+    )
+    .finally(() => clearTimeout(timer));
+}
+
+function persistTouchedDaemon(
+  kind: WarmDaemonKind,
+  deviceId: string,
+  touched: WarmDaemonRecord,
+  stateFile: string,
+): void {
+  try {
+    if (isUsingDefaultStateFile(stateFile)) {
+      atomicWriteJson(scopeRecordPath(kind, deviceId), touched);
+      return;
+    }
+    const registry = loadDaemonRegistry(stateFile);
+    registry.daemons[daemonKey(kind, deviceId)] = touched;
+    saveDaemonRegistry(registry, stateFile);
   } catch {
-    return false;
+    // ignore touch errors
   }
 }
 
@@ -432,88 +532,60 @@ export function isPidAlive(pid: number | undefined): boolean {
  * Probe whether a recorded warm WDA / UiAutomator2 / Chromium daemon is still healthy.
  * Removes stale or idle-expired records automatically.
  */
+interface HealthyDaemonProbeOptions {
+  stateFile?: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  /** HTTP health endpoint path (default: "/status", use "/json/version" for chromium). */
+  statusPath?: string;
+  /** Optional custom health probe (e.g. TCP NDJSON ping for `android-agent`). */
+  probeHealth?: (record: WarmDaemonRecord) => Promise<boolean>;
+  /** Idle TTL in ms (default: 30 minutes or `SPANA_DAEMON_IDLE_TTL_MS`). Pass 0 to disable. */
+  idleTtlMs?: number;
+  /** Current wall-clock time in ms (for deterministic testing). */
+  nowMs?: number;
+}
+
+function resolveHealthyProbeConfig(kind: WarmDaemonKind, options: HealthyDaemonProbeOptions) {
+  return {
+    stateFile: options.stateFile ?? defaultDaemonStatePath(),
+    statusPath: options.statusPath ?? (kind === "chromium" ? "/json/version" : "/status"),
+    fetchFn: options.fetchFn ?? fetch,
+    timeoutMs: options.timeoutMs ?? 1500,
+    idleTtlMs: resolveIdleTtlMs(options.idleTtlMs),
+    nowMs: options.nowMs ?? Date.now(),
+    probeHealth: options.probeHealth,
+  };
+}
+
 export async function getHealthyWarmDaemon(
   kind: WarmDaemonKind,
   deviceId: string,
-  options: {
-    stateFile?: string;
-    fetchFn?: typeof fetch;
-    timeoutMs?: number;
-    /** HTTP health endpoint path (default: "/status", use "/json/version" for chromium). */
-    statusPath?: string;
-    /** Optional custom health probe (e.g. TCP NDJSON ping for `android-agent`). */
-    probeHealth?: (record: WarmDaemonRecord) => Promise<boolean>;
-    /** Idle TTL in ms (default: 30 minutes or `SPANA_DAEMON_IDLE_TTL_MS`). Pass 0 to disable. */
-    idleTtlMs?: number;
-    /** Current wall-clock time in ms (for deterministic testing). */
-    nowMs?: number;
-  } = {},
+  options: HealthyDaemonProbeOptions = {},
 ): Promise<WarmDaemonRecord | null> {
-  const stateFile = options.stateFile ?? defaultDaemonStatePath();
-  const fetchFn = options.fetchFn ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 1500;
-  const statusPath = options.statusPath ?? (kind === "chromium" ? "/json/version" : "/status");
-  const idleTtlMs = resolveIdleTtlMs(options.idleTtlMs);
-  const nowMs = options.nowMs ?? Date.now();
+  const cfg = resolveHealthyProbeConfig(kind, options);
+  const record = findDaemonRecord(kind, deviceId, cfg.stateFile);
+  if (!record || (kind === "chromium" && !isLoopbackHost(record.host))) return null;
 
-  const record = isUsingDefaultStateFile(stateFile)
-    ? (readScopeRecord(kind, deviceId) ??
-      loadDaemonRegistry(stateFile).daemons[daemonKey(kind, deviceId)])
-    : loadDaemonRegistry(stateFile).daemons[daemonKey(kind, deviceId)];
-  if (!record) return null;
-  if (kind === "chromium" && !isLoopbackHost(record.host)) return null;
-
-  if (idleTtlMs > 0) {
-    const lastTs = Date.parse(record.lastUsedAt ?? record.startedAt);
-    if (Number.isFinite(lastTs) && nowMs - lastTs > idleTtlMs) {
-      stopWarmDaemon(kind, deviceId, stateFile);
-      return null;
-    }
+  if (isDaemonIdleExpired(record, cfg.idleTtlMs, cfg.nowMs)) {
+    stopWarmDaemon(kind, deviceId, cfg.stateFile);
+    return null;
   }
 
-  try {
-    let ok = false;
-    if (options.probeHealth) {
-      ok = await options.probeHealth(record);
-    } else {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const res = await fetchFn(`http://${record.host}:${record.port}${statusPath}`, {
-          signal: controller.signal,
-        });
-        ok = res.ok;
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    if (ok) {
-      const touched: WarmDaemonRecord = {
-        ...record,
-        lastUsedAt: new Date(nowMs).toISOString(),
-      };
-      if (isUsingDefaultStateFile(stateFile)) {
-        try {
-          atomicWriteJson(scopeRecordPath(kind, deviceId), touched);
-        } catch {
-          // ignore touch errors
-        }
-      } else {
-        try {
-          const registry = loadDaemonRegistry(stateFile);
-          registry.daemons[daemonKey(kind, deviceId)] = touched;
-          saveDaemonRegistry(registry, stateFile);
-        } catch {
-          // ignore touch errors
-        }
-      }
-      return touched;
-    }
-  } catch {
-    // unreachable — prune stale entry
+  const healthy = await probeDaemonEndpoint(
+    record,
+    cfg.statusPath,
+    cfg.fetchFn,
+    cfg.timeoutMs,
+    cfg.probeHealth,
+  );
+  if (healthy) {
+    const touched: WarmDaemonRecord = { ...record, lastUsedAt: new Date(cfg.nowMs).toISOString() };
+    persistTouchedDaemon(kind, deviceId, touched, cfg.stateFile);
+    return touched;
   }
 
-  stopWarmDaemon(kind, deviceId, stateFile);
+  stopWarmDaemon(kind, deviceId, cfg.stateFile);
   return null;
 }
 
@@ -595,14 +667,13 @@ export function reapIdleWarmDaemons(
   const idleTtlMs = resolveIdleTtlMs(options.idleTtlMs);
   if (idleTtlMs <= 0) return 0;
   const nowMs = options.nowMs ?? Date.now();
-  const records = listWarmDaemons(stateFile);
   let reaped = 0;
-  for (const record of records) {
-    const lastTs = Date.parse(record.lastUsedAt ?? record.startedAt);
-    if (Number.isFinite(lastTs) && nowMs - lastTs > idleTtlMs) {
-      if (stopWarmDaemon(record.kind, record.deviceId, stateFile)) {
-        reaped++;
-      }
+  for (const record of listWarmDaemons(stateFile)) {
+    if (
+      isDaemonIdleExpired(record, idleTtlMs, nowMs) &&
+      stopWarmDaemon(record.kind, record.deviceId, stateFile)
+    ) {
+      reaped++;
     }
   }
   return reaped;
@@ -615,6 +686,40 @@ const SPANA_BROWSER_PROFILE_MARKERS = [
   "spana-browser-profile-",
 ];
 
+interface ParsedPsProcess {
+  pid: number;
+  cmd: string;
+  userDataDir: string | undefined;
+}
+
+function parsePsProcessLine(rawLine: string, exclude: ReadonlySet<number>): ParsedPsProcess | null {
+  const line = rawLine.trim();
+  if (!line) return null;
+  const match = /^(\d+)\s+(.*)$/.exec(line);
+  if (!match?.[1]) return null;
+  const pid = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(pid) || pid <= 0 || pid === process.pid || exclude.has(pid)) return null;
+  const cmd = match[2] ?? "";
+  const userDataDir = /--user-data-dir=([^\s]+)/.exec(cmd)?.[1];
+  return { pid, cmd, userDataDir };
+}
+
+function matchesSweepCriteria(
+  proc: ParsedPsProcess,
+  allowedDirs: ReadonlySet<string>,
+  scopeMarker: string | undefined,
+  sweepAllHost: boolean,
+): boolean {
+  if (sweepAllHost) {
+    return SPANA_BROWSER_PROFILE_MARKERS.some((marker) => proc.cmd.includes(marker));
+  }
+  if (!proc.userDataDir) return false;
+  return (
+    allowedDirs.has(proc.userDataDir) ||
+    (scopeMarker !== undefined && proc.userDataDir.includes(scopeMarker))
+  );
+}
+
 /**
  * Sweep orphaned Chromium processes launched by Spana whose `--user-data-dir` matches
  * the explicitly supplied `profileDirs` (or `scopeMarker`).
@@ -622,80 +727,63 @@ const SPANA_BROWSER_PROFILE_MARKERS = [
  * By default, this NEVER kills unrelated Spana browsers belonging to other worktrees,
  * runs, or CI jobs on the same host unless `sweepAllHost: true` is explicitly passed.
  */
-export function sweepOrphanedSpanaBrowsers(
-  options: {
-    excludePids?: Set<number>;
-    /** Only kill processes whose `--user-data-dir` matches one of these profile directories. */
-    profileDirs?: Iterable<string>;
-    /** Only kill processes whose `--user-data-dir` contains this scope marker. */
-    scopeMarker?: string;
-    /** Opt-in host-wide sweep of all Spana profile markers (default: false). */
-    sweepAllHost?: boolean;
-  } = {},
-): number {
-  if (process.platform === "win32") return 0;
+function listPosixProcessLines(): string[] {
+  const ps = spawnSync("ps", ["-ax", "-o", "pid=,command="], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (ps.error || ps.status !== 0 || !ps.stdout) return [];
+  return ps.stdout.split("\n");
+}
+
+function hasSpanaProfileMarker(userDataDir: string | undefined): userDataDir is string {
+  return (
+    userDataDir !== undefined &&
+    SPANA_BROWSER_PROFILE_MARKERS.some((marker) => userDataDir.includes(marker))
+  );
+}
+
+interface SweepOptions {
+  excludePids?: Set<number>;
+  /** Only kill processes whose `--user-data-dir` matches one of these profile directories. */
+  profileDirs?: Iterable<string>;
+  /** Only kill processes whose `--user-data-dir` contains this scope marker. */
+  scopeMarker?: string;
+  /** Opt-in host-wide sweep of all Spana profile markers (default: false). */
+  sweepAllHost?: boolean;
+}
+
+function resolveSweepConfig(options: SweepOptions) {
+  if (process.platform === "win32") return null;
   const allowedDirs = new Set(options.profileDirs ?? []);
-  const scopeMarker = options.scopeMarker;
   const sweepAllHost = options.sweepAllHost === true;
-  if (!sweepAllHost && allowedDirs.size === 0 && !scopeMarker) {
-    return 0;
-  }
+  if (!sweepAllHost && allowedDirs.size === 0 && !options.scopeMarker) return null;
+  return {
+    allowedDirs,
+    scopeMarker: options.scopeMarker,
+    sweepAllHost,
+    exclude: options.excludePids ?? new Set<number>(),
+  };
+}
 
-  let psOut = "";
-  try {
-    psOut = execFileSync("ps", ["-ax", "-o", "pid=,command="], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    return 0;
-  }
+export function sweepOrphanedSpanaBrowsers(options: SweepOptions = {}): number {
+  const cfg = resolveSweepConfig(options);
+  if (!cfg) return 0;
 
-  const exclude = options.excludePids ?? new Set<number>();
-  let killed = 0;
   const profileDirsToClean = new Set<string>();
+  let killed = 0;
 
-  for (const rawLine of psOut.split("\n")) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const match = /^(\d+)\s+(.*)$/.exec(line);
-    if (!match?.[1]) continue;
-    const pid = Number.parseInt(match[1], 10);
-    const cmd = match[2] ?? "";
-    if (!Number.isFinite(pid) || pid <= 0 || pid === process.pid || exclude.has(pid)) continue;
-
-    // Extract --user-data-dir=<path>
-    const dirMatch = /--user-data-dir=([^\s]+)/.exec(cmd);
-    const userDataDir = dirMatch?.[1];
-
-    let matchesTarget = false;
-    if (sweepAllHost) {
-      matchesTarget = SPANA_BROWSER_PROFILE_MARKERS.some((marker) => cmd.includes(marker));
-    } else {
-      if (userDataDir && allowedDirs.has(userDataDir)) {
-        matchesTarget = true;
-      } else if (scopeMarker && userDataDir && userDataDir.includes(scopeMarker)) {
-        matchesTarget = true;
-      }
+  for (const rawLine of listPosixProcessLines()) {
+    const proc = parsePsProcessLine(rawLine, cfg.exclude);
+    if (!proc || !matchesSweepCriteria(proc, cfg.allowedDirs, cfg.scopeMarker, cfg.sweepAllHost)) {
+      continue;
     }
-    if (!matchesTarget) continue;
-
-    if (userDataDir && SPANA_BROWSER_PROFILE_MARKERS.some((m) => userDataDir.includes(m))) {
-      profileDirsToClean.add(userDataDir);
-    }
-
-    killPidTree(pid);
+    if (hasSpanaProfileMarker(proc.userDataDir)) profileDirsToClean.add(proc.userDataDir);
+    killPidTree(proc.pid);
     killed++;
   }
 
-  for (const dir of profileDirsToClean) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // ignore temp profile cleanup errors
-    }
-  }
-
+  for (const dir of profileDirsToClean) removeProfileDirQuietly(dir);
   return killed;
 }
 
@@ -707,10 +795,7 @@ export function stopWarmDaemon(
   deviceId: string,
   stateFile = defaultDaemonStatePath(),
 ): boolean {
-  const key = daemonKey(kind, deviceId);
-  const record = isUsingDefaultStateFile(stateFile)
-    ? (readScopeRecord(kind, deviceId) ?? loadDaemonRegistry(stateFile).daemons[key])
-    : loadDaemonRegistry(stateFile).daemons[key];
+  const record = findDaemonRecord(kind, deviceId, stateFile);
   if (!record) return false;
 
   killPidTree(record.pid);
@@ -719,11 +804,7 @@ export function stopWarmDaemon(
   if (isSpanaProfileDir(record.userDataDir)) {
     // Also clean up any child/orphan helper processes still referencing this exact profile dir
     sweepOrphanedSpanaBrowsers({ profileDirs: [record.userDataDir] });
-    try {
-      rmSync(record.userDataDir, { recursive: true, force: true });
-    } catch {
-      // ignore temp profile cleanup error
-    }
+    removeProfileDirQuietly(record.userDataDir);
   }
 
   unregisterWarmDaemon(kind, deviceId, stateFile);

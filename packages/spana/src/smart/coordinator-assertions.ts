@@ -36,7 +36,7 @@ const HIDDEN_DOM_MATCH_KINDS = new Set([
 ]);
 
 export function isRelativeSelectorLike(selector: ExtendedSelector): selector is RelativeSelector {
-  if (typeof selector !== "object" || selector === null) return false;
+  if (typeof selector !== "object") return false;
   return (
     "selector" in selector ||
     "below" in selector ||
@@ -56,12 +56,7 @@ export function isDomSelector(selector: ExtendedSelector): selector is Selector 
 }
 
 export function hasFrameSelector(selector: ExtendedSelector): boolean {
-  return (
-    typeof selector === "object" &&
-    selector !== null &&
-    "frame" in selector &&
-    Boolean(selector.frame)
-  );
+  return typeof selector === "object" && "frame" in selector && Boolean(selector.frame);
 }
 
 export function getConnectedDomChannel<T extends string, R extends string>(
@@ -166,7 +161,7 @@ function resolveTiming(
   opts: WaitOptions | undefined,
   defaults: WaitOptions | undefined,
   defaultPollInterval: number,
-): { timeout: number; pollInterval: number; start: number; deadline: number } {
+) {
   const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
   const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? defaultPollInterval;
   const start = Date.now();
@@ -228,11 +223,11 @@ function pollDomMatchFallback(params: {
   pollInterval: number;
   pickMatch: (matches: DomElementMatch[]) => DomElementMatch | undefined;
 }): Effect.Effect<DomElementMatch, ElementNotFoundError> {
-  return Effect.gen(function* () {
-    const { domChannel, effectiveSelector, originalSelector, timeout, pollInterval, pickMatch } =
-      params;
-    const start = Date.now();
-    while (true) {
+  const { domChannel, effectiveSelector, originalSelector, timeout, pollInterval, pickMatch } =
+    params;
+  const start = Date.now();
+  const poll = (): Effect.Effect<DomElementMatch, ElementNotFoundError> =>
+    Effect.gen(function* () {
       const matches = yield* tryDomQueryQuiet(domChannel, effectiveSelector);
       const target = matches && matches.length > 0 ? pickMatch(matches) : undefined;
       if (target) return target;
@@ -240,8 +235,9 @@ function pollDomMatchFallback(params: {
         return yield* makeDomNotFoundError(originalSelector, timeout);
       }
       yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
-    }
-  });
+      return yield* poll();
+    });
+  return poll();
 }
 
 export const waitForDomMatch = Effect.fn("Spana.waitForDomMatch")(function* (params: {
@@ -546,7 +542,7 @@ export function formatAttributeMismatchError(
   actual: string | undefined,
   timeout: number,
   negate: boolean,
-): { message: string; expected: string } {
+) {
   if (expectedValue === undefined) {
     if (negate) {
       return {
@@ -633,19 +629,27 @@ function runReactiveOrPollLoop(params: {
   tryReactive: () => Effect.Effect<ReactiveStepOutcome, DriverError>;
   pollOnce: () => Effect.Effect<boolean, DriverError>;
 }): Effect.Effect<boolean, DriverError> {
-  return Effect.gen(function* () {
-    const { deadline, pollInterval, tryReactive, pollOnce } = params;
-    while (true) {
+  const { deadline, pollInterval, tryReactive, pollOnce } = params;
+  const step = (): Effect.Effect<boolean, DriverError> =>
+    Effect.gen(function* () {
       const outcome = yield* tryReactive();
-      if (outcome === "matched") return true;
-      if (outcome === "deadline") return false;
-      if (outcome === "retry") continue;
+      switch (outcome) {
+        case "matched":
+          return true;
+        case "deadline":
+          return false;
+        case "retry":
+          return yield* step();
+        case "fallback":
+          break;
+      }
 
       if (yield* pollOnce()) return true;
       if (Date.now() >= deadline) return false;
       yield* sleepUntilDeadline(pollInterval, deadline);
-    }
-  });
+      return yield* step();
+    });
+  return step();
 }
 
 function probeElementAttached<T extends string, R extends string>(
@@ -782,14 +786,11 @@ export const waitForTitleEffect = Effect.fn("Spana.waitForTitleEffect")(function
       const reactiveDom = getWebReactiveDomChannel(driver, configPlatform);
       if (!reactiveDom) return Effect.succeed("fallback" as const);
       return runReactiveWaitStep(
-        tryDomWaitForMatchQuiet(reactiveDom, "", {
-          kind: "title",
-          ...(Predicate.isRegExp(expected)
-            ? { patternSource: expected.source, patternFlags: expected.flags }
-            : { expected }),
-          ...whenObj(negate, { negate: true }),
-          timeoutMs: Math.max(50, deadline - Date.now()),
-        }),
+        tryDomWaitForMatchQuiet(
+          reactiveDom,
+          "",
+          buildPatternMatchOptions("title", expected, negate, Math.max(50, deadline - Date.now())),
+        ),
         deadline,
         (actual) => {
           lastTitle = actual;
@@ -919,15 +920,31 @@ export const assertCountEffect = Effect.fn("Spana.assertCountEffect")(function* 
   );
 });
 
+function buildPatternMatchOptions(
+  kind: "title" | "url",
+  expected: string | RegExp,
+  negate: boolean,
+  timeoutMs: number,
+): DomWaitForMatchOptions {
+  const opts: DomWaitForMatchOptions = { kind, timeoutMs };
+  if (Predicate.isRegExp(expected)) {
+    opts.patternSource = expected.source;
+    opts.patternFlags = expected.flags;
+  } else {
+    opts.expected = expected;
+  }
+  if (negate) {
+    opts.negate = true;
+  }
+  return opts;
+}
+
 function createUrlMatcher(expected: UrlExpectation): (url: string) => boolean {
   if (typeof expected === "function") {
     return (url: string) => {
       // Playwright passes the predicate a URL; an unparsable one (about:blank aside) never matches.
-      try {
-        return expected(new URL(url));
-      } catch {
-        return false;
-      }
+      if (!URL.canParse(url)) return false;
+      return expected(new URL(url));
     };
   }
   if (Predicate.isRegExp(expected)) {
@@ -981,14 +998,11 @@ function tryReactiveUrlStep(
   deadline: number,
 ): Effect.Effect<DomWaitForMatchResult | null> {
   const remaining = Math.max(50, deadline - Date.now());
-  return tryDomWaitForMatchQuiet(reactiveDom, "", {
-    kind: "url",
-    ...(Predicate.isRegExp(staticExpected)
-      ? { patternSource: staticExpected.source, patternFlags: staticExpected.flags }
-      : { expected: staticExpected }),
-    ...whenObj(negate, { negate: true }),
-    timeoutMs: Math.min(remaining, 300),
-  });
+  return tryDomWaitForMatchQuiet(
+    reactiveDom,
+    "",
+    buildPatternMatchOptions("url", staticExpected, negate, Math.min(remaining, 300)),
+  );
 }
 
 function isUrlSatisfied(

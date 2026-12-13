@@ -1,4 +1,11 @@
 import { Effect, Predicate, Schema } from "effect";
+import {
+  domMatchToElement,
+  type DomChannel,
+  type DomElementMatch,
+} from "../channels/dom-channel.js";
+import type { RawDriverService } from "../drivers/raw-driver.js";
+import { DriverError } from "../errors.js";
 import type { Bounds, Element } from "../schemas/element.js";
 import {
   isComposableDomSelector,
@@ -10,44 +17,37 @@ import {
   type Selector,
   type TapMode,
 } from "../schemas/selector.js";
-import type { RawDriverService } from "../drivers/raw-driver.js";
-import { DriverError } from "../errors.js";
-
-/** Returns true if `err` is an explicit invalid CSS / unsupported selector error that must never be swallowed. */
-function isInvalidSelectorError(err: unknown): boolean {
-  const msg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
-  return msg.includes("Invalid CSS selector") || msg.includes("Unsupported selector");
-}
-
-/** The page's renderer crashed (`PageCrashedError`): no retry can succeed until it navigates. */
-function isPageCrashedError(err: unknown): boolean {
-  const msg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
-  return msg.startsWith("Page crashed:") || msg.includes("CDP error: Target crashed");
-}
-
-/** The browser's CDP connection is gone: nothing on this browser can succeed again. */
-function isBrowserConnectionLostError(err: unknown): boolean {
-  const msg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
-  return msg.includes("Browser connection lost:");
-}
-
-/** Errors a wait loop must fail on at once instead of retrying until its timeout. */
-export function isNonRetryableDomError(err: unknown): boolean {
-  return (
-    isInvalidSelectorError(err) || isPageCrashedError(err) || isBrowserConnectionLostError(err)
-  );
-}
-import {
-  domMatchToElement,
-  type DomChannel,
-  type DomElementMatch,
-} from "../channels/dom-channel.js";
 import {
   findActionElementExtended,
   findElementExtended,
   flattenElements,
 } from "./element-matcher.js";
 import type { HierarchyCache } from "./hierarchy-cache.js";
+
+/** Returns true if `msg` is an explicit invalid CSS / unsupported selector error that must never be swallowed. */
+function isInvalidSelectorMessage(msg: string): boolean {
+  return msg.includes("Invalid CSS selector") || msg.includes("Unsupported selector");
+}
+
+/** The page's renderer crashed (`PageCrashedError`): no retry can succeed until it navigates. */
+function isPageCrashedMessage(msg: string): boolean {
+  return msg.startsWith("Page crashed:") || msg.includes("CDP error: Target crashed");
+}
+
+/** The browser's CDP connection is gone: nothing on this browser can succeed again. */
+function isBrowserConnectionLostMessage(msg: string): boolean {
+  return msg.includes("Browser connection lost:");
+}
+
+/** Errors a wait loop must fail on at once instead of retrying until its timeout. */
+export function isNonRetryableDomError(err: unknown): boolean {
+  const msg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
+  return (
+    isInvalidSelectorMessage(msg) ||
+    isPageCrashedMessage(msg) ||
+    isBrowserConnectionLostMessage(msg)
+  );
+}
 
 type ResolvedChannel = "dom" | "native";
 
@@ -58,6 +58,11 @@ export interface ResolvedElementResult {
   domMatch?: DomElementMatch;
   /** Resolved WebView frame in native coordinates (when mapped to native coords) */
   webViewFrame?: Bounds;
+}
+
+interface DomQueryOutcome {
+  readonly matches: DomElementMatch[];
+  readonly answered: boolean;
 }
 
 const WEBVIEW_TYPES = new Set([
@@ -79,8 +84,10 @@ interface CachedWebViewFrame {
 const webViewFrameCache = new WeakMap<object, CachedWebViewFrame>();
 
 /** Explicitly invalidate the cached WebView frame for a driver (e.g. after navigation or rotation). */
-export function invalidateWebViewFrameCache(driver: RawDriverService<any, any>): void {
-  webViewFrameCache.delete(driver as object);
+export function invalidateWebViewFrameCache<T extends string = string, R extends string = string>(
+  driver: RawDriverService<T, R>,
+): void {
+  webViewFrameCache.delete(driver);
 }
 
 /**
@@ -127,6 +134,23 @@ export interface CoordinateMappingOptions {
   subtractScrollOffset?: boolean;
 }
 
+function resolveCoordinateScale(
+  match: DomElementMatch,
+  webViewFrame: Bounds | undefined,
+  options: CoordinateMappingOptions,
+): number {
+  if (options.scaleOverride !== undefined) {
+    return options.scaleOverride;
+  }
+  if (webViewFrame && webViewFrame.width > 0 && match.viewportWidth > 0) {
+    return webViewFrame.width / match.viewportWidth;
+  }
+  if (options.platform === "android") {
+    return match.devicePixelRatio || 1;
+  }
+  return 1;
+}
+
 /**
  * Convert a DOM element's `getBoundingClientRect()` into native screen
  * coordinates using the WebView's native frame, viewport/DPR scale, and
@@ -146,18 +170,7 @@ export function domRectToScreenBounds(
 ): Bounds {
   const frameX = webViewFrame?.x ?? 0;
   const frameY = webViewFrame?.y ?? 0;
-
-  let scale = options.scaleOverride;
-  if (scale === undefined) {
-    if (webViewFrame && webViewFrame.width > 0 && match.viewportWidth > 0) {
-      scale = webViewFrame.width / match.viewportWidth;
-    } else if (options.platform === "android") {
-      scale = match.devicePixelRatio || 1;
-    } else {
-      scale = 1;
-    }
-  }
-
+  const scale = resolveCoordinateScale(match, webViewFrame, options);
   const relX = options.subtractScrollOffset ? match.rect.x - match.scrollX : match.rect.x;
   const relY = options.subtractScrollOffset ? match.rect.y - match.scrollY : match.rect.y;
 
@@ -228,189 +241,183 @@ export interface ChannelResolveOptions {
   diagnostics?: { lastDomError?: string };
 }
 
-/**
- * Channel-hiding resolver — core of Spana's web-first architecture:
- *
- *   1. If selector is explicitly marked `systemUI` (e.g. SFSafariViewController,
- *      Chrome Custom Tabs, OS permission dialogs), query the native tree directly.
- *   2. If selector is `{ testID }` (or a simple non-relative selector when the
- *      DOM channel is already connected) and a `domChannel` exists on the driver,
- *      query the DOM first (~1ms, locale-independent).
- *      - For assertions/reads or `tapMode: "dom"`, return immediately without
- *        fetching the native page source.
- *      - For real native taps (`tapMode: "native"`), fetch/cache the native
- *        hierarchy once to locate the WebView frame, convert the DOM rect into
- *        screen coordinates, and return the screen-positioned element.
- *   3. Otherwise, or if step 2 finds nothing (out-of-process browser sheet or
- *      native chrome), fall back seamlessly to the native accessibility tree.
- */
-export const resolveElementAcrossChannels = Effect.fn("Spana.resolveElementAcrossChannels")(
-  function* <T extends string = string, R extends string = string>(
-    driver: RawDriverService<T, R>,
-    selector: ExtendedSelector<T>,
-    parse: (raw: string) => Element,
-    cache?: HierarchyCache,
-    options: ChannelResolveOptions = {},
-  ): Effect.fn.Return<ResolvedElementResult | undefined, DriverError> {
-    const domChannel: DomChannel | undefined = driver.domChannel;
-    const isSystemUI = isSystemUISelector(selector);
-    const forAction = options.forAction ?? false;
-    const tapMode: TapMode = options.tapMode ?? "native";
+function canAttemptDomChannel<T extends string>(
+  selector: Selector<T>,
+  domChannel: DomChannel,
+): boolean {
+  return (
+    isTestIDSelector(selector) || isComposableDomSelector(selector) || domChannel.isConnected()
+  );
+}
 
-    // Step 1 & 2: Try DOM channel first for testID selectors (and simple
-    // selectors when a DOM channel is already connected), unless explicitly systemUI.
-    const canTryDom =
-      !isSystemUI &&
-      !isRelativeSelector(selector) &&
-      domChannel !== undefined &&
-      (isTestIDSelector(selector) || isComposableDomSelector(selector) || domChannel.isConnected());
-
-    // Set when the DOM query ran without error (an empty answer is a real "no match").
-    let domQueryAnswered = false;
-    if (canTryDom) {
-      const domMatches = yield* Effect.tryPromise({
-        try: async () => {
-          if (!domChannel.isConnected()) {
-            // Only attempt lazy connect for DOM-targeted queries so non-webview
-            // native apps don't stall on every text query.
-            if (!isTestIDSelector(selector) && !isComposableDomSelector(selector)) return [];
-            try {
-              await domChannel.connect();
-            } catch (connectErr) {
-              if (options.diagnostics) {
-                options.diagnostics.lastDomError = `DOM channel connect failed: ${connectErr instanceof Error ? connectErr.message : String(connectErr)}`;
-              }
-              return [];
-            }
-          }
-          const res = await domChannel.query(selector);
-          domQueryAnswered = true;
-          return res;
-        },
-        catch: (err) => {
-          const msg = Predicate.isError(err) ? err.message : String(err);
-          if (options.diagnostics) {
-            options.diagnostics.lastDomError = `DOM channel query failed: ${msg}`;
-          }
-          if (isInvalidSelectorError(err)) {
-            return new DriverError({
-              message: msg,
-            });
-          }
-          return null;
-        },
-      }).pipe(
-        Effect.catchIf(
-          (err): err is null => !Schema.is(DriverError)(err),
-          () => Effect.succeed([] as DomElementMatch[]),
-        ),
-      );
-
-      const best = pickBestDomMatch(domMatches);
-      if (best) {
-        if (!forAction || tapMode === "dom") {
-          return {
-            element: domMatchToElement(best),
-            channel: "dom" as const,
-            domMatch: best,
-          };
-        }
-
-        // Auto-scroll offscreen DOM elements into the viewport before mapping
-        // coordinates for a native touch so taps never miss below the fold.
-        let targetMatch = best;
-        if (isOffscreenInViewport(best) && domChannel.scrollIntoView) {
-          const scrolled = yield* Effect.tryPromise({
-            try: () =>
-              domChannel.scrollIntoView
-                ? domChannel.scrollIntoView(selector as Selector)
-                : Promise.resolve(null),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(
-            Effect.tapError((error) =>
-              Effect.logDebug(`channel-resolver scrollIntoView fallback: ${String(error)}`),
-            ),
-            Effect.orElseSucceed(() => null),
-          );
-          if (scrolled) {
-            targetMatch = scrolled;
-          }
-        }
-
-        // On pure web targets, the viewport IS the screen frame (0 native dumps!).
-        if (options.platform === "web") {
-          const webFrame: Bounds = {
-            x: 0,
-            y: 0,
-            width: targetMatch.viewportWidth,
-            height: targetMatch.viewportHeight,
-          };
-          const screenBounds = domRectToScreenBounds(targetMatch, webFrame, {
-            platform: "web",
-          });
-          return {
-            element: domMatchToElement(targetMatch, screenBounds),
-            channel: "dom" as const,
-            domMatch: targetMatch,
-            webViewFrame: webFrame,
-          };
-        }
-
-        // Convert DOM rect -> native screen coordinates using cached WebView frame
-        // (eliminates ~90% of native WDA/UiAutomator2 XML dumps across consecutive WebView taps;
-        // auto-invalidates if viewport dimensions change, e.g. on orientation rotation).
-        const now = Date.now();
-        const cachedFrame = webViewFrameCache.get(driver);
-        let webViewFrame: Bounds | undefined;
-        if (
-          cachedFrame &&
-          cachedFrame.viewportWidth === targetMatch.viewportWidth &&
-          cachedFrame.viewportHeight === targetMatch.viewportHeight &&
-          now - cachedFrame.cachedAt < WEBVIEW_FRAME_CACHE_TTL_MS
-        ) {
-          webViewFrame = cachedFrame.frame;
-        } else {
-          const nativeRoot = yield* getNativeHierarchy(driver, parse, cache);
-          webViewFrame = findWebViewFrame(nativeRoot);
-          webViewFrameCache.set(driver, {
-            frame: webViewFrame,
-            viewportWidth: targetMatch.viewportWidth,
-            viewportHeight: targetMatch.viewportHeight,
-            cachedAt: now,
-          });
-        }
-
-        const screenBounds = domRectToScreenBounds(targetMatch, webViewFrame, {
-          platform: options.platform,
-        });
-        return {
-          element: domMatchToElement(targetMatch, screenBounds),
-          channel: "dom" as const,
-          domMatch: targetMatch,
-          webViewFrame,
-        };
+async function runDomQuery<T extends string>(
+  domChannel: DomChannel,
+  selector: Selector<T>,
+  diagnostics?: { lastDomError?: string },
+): Promise<DomQueryOutcome> {
+  if (!domChannel.isConnected()) {
+    // Only attempt lazy connect for DOM-targeted queries so non-webview
+    // native apps don't stall on every text query.
+    if (!isTestIDSelector(selector) && !isComposableDomSelector(selector)) {
+      return { matches: [], answered: false };
+    }
+    try {
+      await domChannel.connect();
+    } catch (connectErr) {
+      if (diagnostics) {
+        diagnostics.lastDomError = `DOM channel connect failed: ${Predicate.isError(connectErr) ? connectErr.message : String(connectErr)}`;
       }
+      return { matches: [], answered: false };
+    }
+  }
+  const matches = await domChannel.query(selector);
+  return { matches, answered: true };
+}
+
+function queryDomChannel<T extends string>(
+  domChannel: DomChannel,
+  selector: Selector<T>,
+  diagnostics?: { lastDomError?: string },
+): Effect.Effect<DomQueryOutcome, DriverError> {
+  const emptyOutcome: DomQueryOutcome = { matches: [], answered: false };
+  return Effect.tryPromise({
+    try: () => runDomQuery(domChannel, selector, diagnostics),
+    catch: (err) => {
+      const msg = Predicate.isError(err) ? err.message : String(err);
+      if (diagnostics) {
+        diagnostics.lastDomError = `DOM channel query failed: ${msg}`;
+      }
+      const typedMsg = Predicate.isError(err) ? err.message : typeof err === "string" ? err : "";
+      if (isInvalidSelectorMessage(typedMsg)) {
+        return new DriverError({ message: msg });
+      }
+      return null;
+    },
+  }).pipe(
+    Effect.catchIf(
+      (err): err is null => !Schema.is(DriverError)(err),
+      () => Effect.succeed(emptyOutcome),
+    ),
+  );
+}
+
+function maybeScrollDomMatchIntoView<T extends string>(
+  domChannel: DomChannel,
+  selector: Selector<T>,
+  best: DomElementMatch,
+): Effect.Effect<DomElementMatch> {
+  if (!isOffscreenInViewport(best) || typeof domChannel.scrollIntoView !== "function") {
+    return Effect.succeed(best);
+  }
+  return Effect.tryPromise({
+    try: () => domChannel.scrollIntoView?.(selector) ?? Promise.resolve(null),
+    catch: (error) =>
+      new DriverError({
+        message: Predicate.isError(error) ? error.message : String(error),
+      }),
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.logDebug(`channel-resolver scrollIntoView fallback: ${String(error)}`),
+    ),
+    Effect.orElseSucceed(() => null),
+    Effect.map((scrolled) => scrolled ?? best),
+  );
+}
+
+function getCachedWebViewFrame<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  targetMatch: DomElementMatch,
+  parse: (raw: string) => Element,
+  cache?: HierarchyCache,
+): Effect.Effect<Bounds | undefined, DriverError> {
+  const now = Date.now();
+  const cachedFrame = webViewFrameCache.get(driver);
+  if (
+    cachedFrame &&
+    cachedFrame.viewportWidth === targetMatch.viewportWidth &&
+    cachedFrame.viewportHeight === targetMatch.viewportHeight &&
+    now - cachedFrame.cachedAt < WEBVIEW_FRAME_CACHE_TTL_MS
+  ) {
+    return Effect.succeed(cachedFrame.frame);
+  }
+
+  return Effect.gen(function* () {
+    const nativeRoot = yield* getNativeHierarchy(driver, parse, cache);
+    const webViewFrame = findWebViewFrame(nativeRoot);
+    webViewFrameCache.set(driver, {
+      frame: webViewFrame,
+      viewportWidth: targetMatch.viewportWidth,
+      viewportHeight: targetMatch.viewportHeight,
+      cachedAt: now,
+    });
+    return webViewFrame;
+  });
+}
+
+function resolveDomMatchForAction<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  domChannel: DomChannel,
+  selector: Selector<T>,
+  best: DomElementMatch,
+  parse: (raw: string) => Element,
+  cache: HierarchyCache | undefined,
+  options: ChannelResolveOptions,
+): Effect.Effect<ResolvedElementResult, DriverError> {
+  return Effect.gen(function* () {
+    // Auto-scroll offscreen DOM elements into the viewport before mapping
+    // coordinates for a native touch so taps never miss below the fold.
+    const targetMatch = yield* maybeScrollDomMatchIntoView(domChannel, selector, best);
+
+    // On pure web targets, the viewport IS the screen frame (0 native dumps!).
+    if (options.platform === "web") {
+      const webFrame: Bounds = {
+        x: 0,
+        y: 0,
+        width: targetMatch.viewportWidth,
+        height: targetMatch.viewportHeight,
+      };
+      const screenBounds = domRectToScreenBounds(targetMatch, webFrame, { platform: "web" });
+      return {
+        element: domMatchToElement(targetMatch, screenBounds),
+        channel: "dom" as const,
+        domMatch: targetMatch,
+        webViewFrame: webFrame,
+      };
     }
 
-    // On the web the "native" tree is a dump of the same DOM: after a DOM query that answered
-    // "no match" it cannot find more, and the dump costs ~50 ms on a 9k-node page.
-    if (domQueryAnswered && options.platform === "web") return undefined;
+    // Convert DOM rect -> native screen coordinates using cached WebView frame
+    // (eliminates ~90% of native WDA/UiAutomator2 XML dumps across consecutive WebView taps;
+    // auto-invalidates if viewport dimensions change, e.g. on orientation rotation).
+    const webViewFrame = yield* getCachedWebViewFrame(driver, targetMatch, parse, cache);
+    const screenBounds = domRectToScreenBounds(targetMatch, webViewFrame, {
+      platform: options.platform,
+    });
+    return {
+      element: domMatchToElement(targetMatch, screenBounds),
+      channel: "dom" as const,
+      domMatch: targetMatch,
+      webViewFrame,
+    };
+  });
+}
 
-    // Query the native accessibility tree (handles system sheets,
-    // SFSafariViewController, ASWebAuthenticationSession, Chrome Custom Tabs,
-    // permission dialogs, and native chrome).
+function resolveFromNativeTree<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  selector: ExtendedSelector<T>,
+  parse: (raw: string) => Element,
+  cache: HierarchyCache | undefined,
+  forAction: boolean,
+): Effect.Effect<ResolvedElementResult | undefined, DriverError> {
+  return Effect.gen(function* () {
     // Fast path: let native drivers (e.g. WDA predicate find with inline
     // attributes) resolve simple systemUI selectors in 1 round trip without
     // dumping the entire /source XML tree.
     if (!isRelativeSelector(selector) && driver.findNativeElement) {
       const fastMatch = yield* driver.findNativeElement(selector);
+      if (fastMatch === null) {
+        return undefined;
+      }
       if (fastMatch !== undefined) {
-        if (fastMatch === null) {
-          return undefined;
-        }
         return {
           element: fastMatch,
           channel: "native" as const,
@@ -431,5 +438,96 @@ export const resolveElementAcrossChannels = Effect.fn("Spana.resolveElementAcros
       element: nativeEl,
       channel: "native" as const,
     };
+  });
+}
+
+/**
+ * Channel-hiding resolver — core of Spana's web-first architecture:
+ *
+ *   1. If selector is explicitly marked `systemUI` (e.g. SFSafariViewController,
+ *      Chrome Custom Tabs, OS permission dialogs), query the native tree directly.
+ *   2. If selector is `{ testID }` (or a simple non-relative selector when the
+ *      DOM channel is already connected) and a `domChannel` exists on the driver,
+ *      query the DOM first (~1ms, locale-independent).
+ *      - For assertions/reads or `tapMode: "dom"`, return immediately without
+ *        fetching the native page source.
+ *      - For real native taps (`tapMode: "native"`), fetch/cache the native
+ *        hierarchy once to locate the WebView frame, convert the DOM rect into
+ *        screen coordinates, and return the screen-positioned element.
+ *   3. Otherwise, or if step 2 finds nothing (out-of-process browser sheet or
+ *      native chrome), fall back seamlessly to the native accessibility tree.
+ */
+type DomResolutionAttempt =
+  | { readonly kind: "matched"; readonly result: ResolvedElementResult }
+  | { readonly kind: "definitive-miss" }
+  | { readonly kind: "fallback" };
+
+function tryResolveViaDom<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  domChannel: DomChannel,
+  selector: Selector<T>,
+  parse: (raw: string) => Element,
+  cache: HierarchyCache | undefined,
+  options: ChannelResolveOptions,
+): Effect.Effect<DomResolutionAttempt, DriverError> {
+  return Effect.gen(function* () {
+    const { matches, answered } = yield* queryDomChannel(domChannel, selector, options.diagnostics);
+    const best = pickBestDomMatch(matches);
+    if (best) {
+      const forAction = options.forAction ?? false;
+      const tapMode: TapMode = options.tapMode ?? "native";
+      const result =
+        !forAction || tapMode === "dom"
+          ? { element: domMatchToElement(best), channel: "dom" as const, domMatch: best }
+          : yield* resolveDomMatchForAction(
+              driver,
+              domChannel,
+              selector,
+              best,
+              parse,
+              cache,
+              options,
+            );
+      return { kind: "matched", result } as const;
+    }
+
+    // On the web the "native" tree is a dump of the same DOM: after a DOM query that answered
+    // "no match" it cannot find more, and the dump costs ~50 ms on a 9k-node page.
+    return answered && options.platform === "web"
+      ? ({ kind: "definitive-miss" } as const)
+      : ({ kind: "fallback" } as const);
+  });
+}
+
+export const resolveElementAcrossChannels = Effect.fn("Spana.resolveElementAcrossChannels")(
+  function* <T extends string = string, R extends string = string>(
+    driver: RawDriverService<T, R>,
+    selector: ExtendedSelector<T>,
+    parse: (raw: string) => Element,
+    cache?: HierarchyCache,
+    options: ChannelResolveOptions = {},
+  ): Effect.fn.Return<ResolvedElementResult | undefined, DriverError> {
+    const domChannel: DomChannel | undefined = driver.domChannel;
+    if (
+      !isSystemUISelector(selector) &&
+      !isRelativeSelector(selector) &&
+      domChannel !== undefined &&
+      canAttemptDomChannel(selector, domChannel)
+    ) {
+      const domAttempt = yield* tryResolveViaDom(
+        driver,
+        domChannel,
+        selector,
+        parse,
+        cache,
+        options,
+      );
+      if (domAttempt.kind === "matched") return domAttempt.result;
+      if (domAttempt.kind === "definitive-miss") return undefined;
+    }
+
+    // Fall back to the native accessibility tree for system sheets, SFSafariViewController,
+    // ASWebAuthenticationSession, Chrome Custom Tabs, permission dialogs, and native chrome.
+    return yield* resolveFromNativeTree(driver, selector, parse, cache, options.forAction ?? false);
   },
 );

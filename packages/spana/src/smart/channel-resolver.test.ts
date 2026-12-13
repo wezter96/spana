@@ -6,7 +6,7 @@ import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
 import { parseAndroidHierarchy } from "../drivers/uiautomator2/pagesource.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DomChannel, DomElementMatch } from "../channels/dom-channel.js";
-import { systemUI } from "../schemas/selector.js";
+import { isTestIDSelector, systemUI, type Selector } from "../schemas/selector.js";
 import {
   domRectToScreenBounds,
   findWebViewFrame,
@@ -71,9 +71,15 @@ const ANDROID_CAPACITOR_WEBVIEW_XML = `<?xml version="1.0" encoding="UTF-8"?>
   </android.widget.FrameLayout>
 </hierarchy>`;
 
+interface FakeDriverHandle {
+  driver: RawDriverService;
+  taps: Array<{ x: number; y: number }>;
+  readonly dumps: number;
+}
+
 function createStubDomChannel(
   matchesByTestId: Record<string, DomElementMatch[]>,
-  opts: { connected?: boolean; onTapDom?: (sel: unknown) => void } = {},
+  opts: { connected?: boolean; onTapDom?: (sel: Selector) => void } = {},
 ): DomChannel & { queryCount: number; tapDomCount: number; idleCount: number } {
   let connected = opts.connected ?? true;
   const ch = {
@@ -91,14 +97,14 @@ function createStubDomChannel(
     evaluate: async () => {
       throw new Error("not implemented");
     },
-    query: async (selector: any) => {
+    query: async (selector: Selector) => {
       ch.queryCount += 1;
-      if (typeof selector === "object" && selector && "testID" in selector) {
+      if (isTestIDSelector(selector)) {
         return matchesByTestId[selector.testID] ?? [];
       }
       return [];
     },
-    tapDom: async (selector: any) => {
+    tapDom: async (selector: Selector) => {
       ch.tapDomCount += 1;
       opts.onTapDom?.(selector);
       return true;
@@ -113,21 +119,19 @@ function createStubDomChannel(
 function createFakeDriver(
   hierarchyRef: { xml: string },
   domChannel?: DomChannel,
-): { driver: RawDriverService; taps: Array<{ x: number; y: number }>; dumps: number } {
-  const state = {
-    taps: [] as Array<{ x: number; y: number }>,
-    dumps: 0,
-  };
+): FakeDriverHandle {
+  const taps: Array<{ x: number; y: number }> = [];
+  let dumps = 0;
 
   const driver: RawDriverService = {
     domChannel,
     dumpHierarchy: Effect.sync(() => {
-      state.dumps += 1;
+      dumps += 1;
       return hierarchyRef.xml;
     }),
     tapAtCoordinate: (x, y) =>
       Effect.sync(() => {
-        state.taps.push({ x, y });
+        taps.push({ x, y });
       }),
     doubleTapAtCoordinate: () => Effect.void,
     longPressAtCoordinate: () => Effect.void,
@@ -156,9 +160,9 @@ function createFakeDriver(
 
   return {
     driver,
-    taps: state.taps,
+    taps,
     get dumps() {
-      return state.dumps;
+      return dumps;
     },
   };
 }

@@ -99,7 +99,7 @@ export type ExtendedSelector<T extends string = string> = Selector<T> | Relative
 export function isRelativeSelector<T extends string = string>(
   sel: ExtendedSelector<T>,
 ): sel is RelativeSelector<T> {
-  return typeof sel === "object" && sel !== null && "selector" in sel;
+  return typeof sel === "object" && "selector" in sel;
 }
 
 function toObjectSelector<T extends string = string>(sel: Selector<T>): ObjectSelector<T> {
@@ -107,6 +107,40 @@ function toObjectSelector<T extends string = string>(sel: Selector<T>): ObjectSe
     return { text: sel };
   }
   return sel;
+}
+
+const TRUTHY_MODIFIER_KEYS = ["within", "frame", "first", "last"] as const;
+const DEFINED_MODIFIER_KEYS = ["hasText", "hasNotText", "has", "hasNot", "nth"] as const;
+
+function hasSelectorModifiers<T extends string>(sel: ObjectSelector<T>): boolean {
+  if ("point" in sel) return false;
+  const modifiers: SelectorModifiers<T> = sel;
+  return (
+    TRUTHY_MODIFIER_KEYS.some((key) => Boolean(modifiers[key])) ||
+    DEFINED_MODIFIER_KEYS.some((key) => modifiers[key] !== undefined)
+  );
+}
+
+function isUnmodifiedAllOf<T extends string>(
+  sel: Selector<T>,
+): sel is { allOf: Selector<T>[] } & SelectorModifiers<T> {
+  return (
+    typeof sel === "object" &&
+    "allOf" in sel &&
+    Array.isArray(sel.allOf) &&
+    !hasSelectorModifiers(sel)
+  );
+}
+
+function isUnmodifiedAnyOf<T extends string>(
+  sel: Selector<T>,
+): sel is { anyOf: Selector<T>[] } & SelectorModifiers<T> {
+  return (
+    typeof sel === "object" &&
+    "anyOf" in sel &&
+    Array.isArray(sel.anyOf) &&
+    !hasSelectorModifiers(sel)
+  );
 }
 
 /**
@@ -219,56 +253,16 @@ export function byTitle<T extends string = string>(
 
 /** Match elements satisfying ALL of the provided selectors (Playwright `locatorA.and(locatorB)`). */
 export function and<T extends string = string>(...selectors: Selector<T>[]): ObjectSelector<T> {
-  const flat: Selector<T>[] = [];
-  for (const s of selectors) {
-    if (
-      typeof s === "object" &&
-      s !== null &&
-      "allOf" in s &&
-      Array.isArray(s.allOf) &&
-      !("within" in s && s.within) &&
-      !("frame" in s && s.frame) &&
-      !("hasText" in s && s.hasText !== undefined) &&
-      !("hasNotText" in s && s.hasNotText !== undefined) &&
-      !("has" in s && s.has !== undefined) &&
-      !("hasNot" in s && s.hasNot !== undefined) &&
-      !("first" in s && s.first) &&
-      !("last" in s && s.last) &&
-      !("nth" in s && s.nth !== undefined)
-    ) {
-      flat.push(...s.allOf);
-    } else {
-      flat.push(s);
-    }
-  }
-  return { allOf: flat };
+  return {
+    allOf: selectors.flatMap((s) => (isUnmodifiedAllOf(s) ? s.allOf : [s])),
+  };
 }
 
 /** Match elements satisfying ANY of the provided selectors (Playwright `locatorA.or(locatorB)`). */
 export function or<T extends string = string>(...selectors: Selector<T>[]): ObjectSelector<T> {
-  const flat: Selector<T>[] = [];
-  for (const s of selectors) {
-    if (
-      typeof s === "object" &&
-      s !== null &&
-      "anyOf" in s &&
-      Array.isArray(s.anyOf) &&
-      !("within" in s && s.within) &&
-      !("frame" in s && s.frame) &&
-      !("hasText" in s && s.hasText !== undefined) &&
-      !("hasNotText" in s && s.hasNotText !== undefined) &&
-      !("has" in s && s.has !== undefined) &&
-      !("hasNot" in s && s.hasNot !== undefined) &&
-      !("first" in s && s.first) &&
-      !("last" in s && s.last) &&
-      !("nth" in s && s.nth !== undefined)
-    ) {
-      flat.push(...s.anyOf);
-    } else {
-      flat.push(s);
-    }
-  }
-  return { anyOf: flat };
+  return {
+    anyOf: selectors.flatMap((s) => (isUnmodifiedAnyOf(s) ? s.anyOf : [s])),
+  };
 }
 
 /** Scope `child` inside elements matching `parent` (`locator(parent).locator(child)`). */
@@ -343,7 +337,7 @@ export function systemUI<T extends string = string>(
 }
 
 export function isSystemUISelector<T extends string = string>(sel: ExtendedSelector<T>): boolean {
-  if (typeof sel !== "object" || sel === null) return false;
+  if (typeof sel !== "object") return false;
   if (isRelativeSelector(sel)) {
     return isSystemUISelector(sel.selector);
   }
@@ -353,31 +347,33 @@ export function isSystemUISelector<T extends string = string>(sel: ExtendedSelec
 export function isTestIDSelector<T extends string = string>(
   sel: ExtendedSelector<T>,
 ): sel is { testID: T } {
-  return typeof sel === "object" && sel !== null && "testID" in sel && !isRelativeSelector(sel);
+  return typeof sel === "object" && "testID" in sel && !isRelativeSelector(sel);
 }
+
+const COMPOSABLE_DOM_SELECTOR_KEYS = [
+  "role",
+  "css",
+  "label",
+  "placeholder",
+  "altText",
+  "title",
+  "anyOf",
+  "allOf",
+  "within",
+  "frame",
+  "hasText",
+  "hasNotText",
+  "has",
+  "hasNot",
+  "nth",
+  "first",
+  "last",
+] as const;
 
 /** True when a selector uses web/DOM-specific composition (role, css, anyOf, within, frame, nth, filter). */
 export function isComposableDomSelector<T extends string = string>(
   sel: ExtendedSelector<T>,
 ): boolean {
-  if (typeof sel !== "object" || sel === null || isRelativeSelector(sel)) return false;
-  return (
-    "role" in sel ||
-    "css" in sel ||
-    "label" in sel ||
-    "placeholder" in sel ||
-    "altText" in sel ||
-    "title" in sel ||
-    "anyOf" in sel ||
-    "allOf" in sel ||
-    "within" in sel ||
-    "frame" in sel ||
-    "hasText" in sel ||
-    "hasNotText" in sel ||
-    "has" in sel ||
-    "hasNot" in sel ||
-    "nth" in sel ||
-    "first" in sel ||
-    "last" in sel
-  );
+  if (typeof sel !== "object" || isRelativeSelector(sel)) return false;
+  return COMPOSABLE_DOM_SELECTOR_KEYS.some((key) => key in sel);
 }

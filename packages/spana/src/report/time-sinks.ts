@@ -69,6 +69,14 @@ export function shouldPrintTimeSinks(report: TimeSinkReport): boolean {
 const idleOf = (s: FlowTimeSinks) => s.sleepMs + s.timedOutMs + s.slowEvaluateMs;
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
+function formatTimeoutHint(site: IdleSite, where: string, times: string): string {
+  if (site.call?.endsWith(".isVisible")) {
+    // Playwright's isVisible() ignores its timeout and answers at once; spana's waits for it.
+    return `${site.call}${where}${times} waited its whole timeout (${secs(site.ms)}) for an element that never showed: drop the timeout to check at once (Playwright's isVisible ignores it), or expect() what should be there`;
+  }
+  return `${site.call ?? "a wait"}${where}${times} ran to its timeout (${secs(site.ms)}): wait for a condition that comes true, or drop it`;
+}
+
 export function hintFor(site: IdleSite | undefined): string | undefined {
   if (!site) return undefined;
   const where = site.site ? ` at ${site.site}` : "";
@@ -77,17 +85,65 @@ export function hintFor(site: IdleSite | undefined): string | undefined {
     case "sleep":
       return `replace sleep(${site.delayMs ?? "?"})${where}${times} with an expect() on what it waits for`;
     case "timeout":
-      if (site.call?.endsWith(".isVisible")) {
-        // Playwright's isVisible() ignores its timeout and answers at once; spana's waits for it.
-        return `${site.call}${where}${times} waited its whole timeout (${secs(site.ms)}) for an element that never showed: drop the timeout to check at once (Playwright's isVisible ignores it), or expect() what should be there`;
-      }
-      return `${site.call ?? "a wait"}${where}${times} ran to its timeout (${secs(site.ms)}): wait for a condition that comes true, or drop it`;
+      return formatTimeoutHint(site, where, times);
     case "evaluate":
       return `${site.call ?? "app.evaluate"}${where}${times} took ${secs(site.ms)}: a wait inside the page? For images use app.waitForImages() (skips lazy offscreen ones), else wait on a condition`;
     default:
       return undefined;
   }
 }
+
+function accumulateFlowSinks(
+  report: TimeSinkReport,
+  waits: Record<string, { count: number; ms: number }>,
+  ranked: TimeSinkFlow[],
+  result: FlowResult,
+): void {
+  const s = result.timings?.sinks;
+  if (!s || result.status === "skipped") return;
+  report.flows++;
+  report.flowMs += result.durationMs;
+  report.sleepMs += s.sleepMs;
+  report.timedOutMs += s.timedOutMs;
+  report.slowEvaluateMs += s.slowEvaluateMs;
+  report.navigationMs += s.navigationMs;
+  report.actionMs += s.actionMs;
+  report.assertionMs += s.assertionMs;
+  report.otherMs += s.otherMs;
+  report.labeledWaitMs += s.labeledWaitMs ?? 0;
+  for (const [label, w] of Object.entries(s.waits ?? {})) {
+    const entry = (waits[label] ??= { count: 0, ms: 0 });
+    entry.count += w.count;
+    entry.ms += w.ms;
+  }
+  const idleMs = idleOf(s);
+  if (idleMs <= 0) return;
+  ranked.push({
+    name: result.name,
+    platform: result.platform,
+    durationMs: result.durationMs,
+    idleMs: round(idleMs),
+    sleepMs: s.sleepMs,
+    timedOutMs: s.timedOutMs,
+    slowEvaluateMs: s.slowEvaluateMs,
+    ...ifTruthy(s.labeledWaitMs, (v) => ({ labeledWaitMs: v, waits: s.waits })),
+    ...ifTruthy(s.sites[0], (first) => ({ hint: hintFor(first) })),
+    sites: s.sites,
+  });
+}
+
+const ROUNDED_REPORT_KEYS = [
+  "flowMs",
+  "idleMs",
+  "sleepMs",
+  "timedOutMs",
+  "slowEvaluateMs",
+  "navigationMs",
+  "actionMs",
+  "assertionMs",
+  "otherMs",
+  "labeledWaitMs",
+] as const;
 
 export function buildTimeSinkReport(results: readonly FlowResult[]): TimeSinkReport | undefined {
   const report: TimeSinkReport = {
@@ -108,52 +164,11 @@ export function buildTimeSinkReport(results: readonly FlowResult[]): TimeSinkRep
   const waits: Record<string, { count: number; ms: number }> = {};
   const ranked: TimeSinkFlow[] = [];
   for (const result of results) {
-    const s = result.timings?.sinks;
-    if (!s || result.status === "skipped") continue;
-    report.flows++;
-    report.flowMs += result.durationMs;
-    report.sleepMs += s.sleepMs;
-    report.timedOutMs += s.timedOutMs;
-    report.slowEvaluateMs += s.slowEvaluateMs;
-    report.navigationMs += s.navigationMs;
-    report.actionMs += s.actionMs;
-    report.assertionMs += s.assertionMs;
-    report.otherMs += s.otherMs;
-    report.labeledWaitMs += s.labeledWaitMs ?? 0;
-    for (const [label, w] of Object.entries(s.waits ?? {})) {
-      const entry = (waits[label] ??= { count: 0, ms: 0 });
-      entry.count += w.count;
-      entry.ms += w.ms;
-    }
-    const idleMs = idleOf(s);
-    if (idleMs <= 0) continue;
-    ranked.push({
-      name: result.name,
-      platform: result.platform,
-      durationMs: result.durationMs,
-      idleMs: round(idleMs),
-      sleepMs: s.sleepMs,
-      timedOutMs: s.timedOutMs,
-      slowEvaluateMs: s.slowEvaluateMs,
-      ...ifTruthy(s.labeledWaitMs, (v) => ({ labeledWaitMs: v, waits: s.waits })),
-      ...ifTruthy(s.sites[0], (first) => ({ hint: hintFor(first) })),
-      sites: s.sites,
-    });
+    accumulateFlowSinks(report, waits, ranked, result);
   }
   if (report.flows === 0) return undefined;
   report.idleMs = report.sleepMs + report.timedOutMs + report.slowEvaluateMs;
-  for (const key of [
-    "flowMs",
-    "idleMs",
-    "sleepMs",
-    "timedOutMs",
-    "slowEvaluateMs",
-    "navigationMs",
-    "actionMs",
-    "assertionMs",
-    "otherMs",
-    "labeledWaitMs",
-  ] as const) {
+  for (const key of ROUNDED_REPORT_KEYS) {
     report[key] = round(report[key]);
   }
   for (const [label, w] of Object.entries(waits).toSorted((a, b) => b[1].ms - a[1].ms)) {
@@ -179,7 +194,7 @@ export function formatTimeSinkReport(report: TimeSinkReport): string[] {
   ];
   const lines = [`--- Where flow time went (Σ ${secs(report.flowMs)} across flows) ---`];
   lines.push(`  ${parts.join(" ")}`);
-  const labels = Object.entries(report.waits ?? {});
+  const labels = Object.entries(report.waits);
   if (labels.length > 0) {
     const each = labels
       .map(([label, w]) => `${label} ${secs(w.ms)}${w.count > 1 ? ` (×${w.count})` : ""}`)
