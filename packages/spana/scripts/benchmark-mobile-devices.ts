@@ -25,12 +25,15 @@ import { parseIOSHierarchy } from "../src/drivers/wda/pagesource.js";
 import { createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { allocateFreePort } from "../src/core/port-allocator.js";
+import { asOptString, isRecord } from "../src/core/type-guards.js";
 
 function median(values: number[]): number {
   if (values.length === 0) return 0;
   const sorted = [...values].toSorted((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+  const midVal = sorted[mid] ?? 0;
+  const prevVal = sorted[mid - 1] ?? midVal;
+  return sorted.length % 2 === 1 ? midVal : Math.round((prevVal + midVal) / 2);
 }
 
 function countNodes(node: unknown): number {
@@ -204,8 +207,7 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
     const perFlowMs: number[] = [];
     let passed = 0;
     const suiteT0 = performance.now();
-    for (let i = 0; i < targetSections.length; i++) {
-      const sec = targetSections[i]!;
+    for (const [i, sec] of targetSections.entries()) {
       const f = flow(`Android Settings flow ${i + 1}: ${sec.menu}`, async ({ app, expect }) => {
         await app.launch();
         await expect({ text: sec.menu }).toBeVisible({ timeout: 8000 });
@@ -465,10 +467,16 @@ async function runIOSBenchmark(opts: {
       const tree = parseIOSHierarchy(xml);
       totalNodes += countNodes(tree);
       if (i === 0) {
-        const walk = (n: any) => {
-          if (n.text) sampleLabels.push(n.text);
-          else if (n.accessibilityLabel) sampleLabels.push(n.accessibilityLabel);
-          for (const c of n.children ?? []) walk(c);
+        const walk = (n: unknown) => {
+          if (!isRecord(n)) return;
+          const text = asOptString(n["text"]);
+          const label = asOptString(n["accessibilityLabel"]);
+          if (text) sampleLabels.push(text);
+          else if (label) sampleLabels.push(label);
+          const children = n["children"];
+          if (Array.isArray(children)) {
+            for (const c of children) walk(c);
+          }
         };
         walk(tree);
       }
@@ -514,8 +522,7 @@ async function runIOSBenchmark(opts: {
     const perFlowMs: number[] = [];
     let passed = 0;
     const suiteT0 = performance.now();
-    for (let i = 0; i < sections.length; i++) {
-      const sec = sections[i]!;
+    for (const [i, sec] of sections.entries()) {
       const f = flow(
         `iOS Settings flow ${i + 1}: ${sec.menu} > ${sec.verify}`,
         async ({ app, expect }) => {
@@ -591,7 +598,8 @@ async function runIOSBenchmark(opts: {
 async function main() {
   const androidSerial = parseArg("--android");
   const iosHost = parseArg("--ios-host");
-  const iosPort = parseArg("--ios-port") ? Number.parseInt(parseArg("--ios-port")!, 10) : 8100;
+  const iosPortArg = parseArg("--ios-port");
+  const iosPort = iosPortArg ? Number.parseInt(iosPortArg, 10) : 8100;
   const iosModel = parseArg("--ios-model") ?? "iPhone";
   const iosOs = parseArg("--ios-os") ?? "unknown";
   const iosUdid = parseArg("--ios-udid") ?? "unknown";
@@ -603,14 +611,21 @@ async function main() {
     "../../../benchmarks/framework-comparison/mobile-devices.json",
   );
   mkdirSync(resolve(outPath, ".."), { recursive: true });
-  const existing = existsSync(outPath) ? JSON.parse(readFileSync(outPath, "utf8")) : {};
+  const rawExisting: unknown = existsSync(outPath) ? JSON.parse(readFileSync(outPath, "utf8")) : {};
+  const existing: {
+    android?: AndroidDeviceBenchmarkResult;
+    ios?: IOSDeviceBenchmarkResult;
+    iosSimulator?: IOSDeviceBenchmarkResult;
+  } = {};
+  if (isRecord(rawExisting)) {
+    Object.assign(existing, rawExisting);
+  }
 
   if (androidSerial) {
     existing.android = await runAndroidBenchmark(androidSerial);
   }
   if (iosHost) {
-    const key = iosType === "simulator" ? "iosSimulator" : "ios";
-    existing[key] = await runIOSBenchmark({
+    const iosRes = await runIOSBenchmark({
       wdaHost: iosHost,
       wdaPort: iosPort,
       model: iosModel,
@@ -618,6 +633,11 @@ async function main() {
       udid: iosUdid,
       deviceType: iosType,
     });
+    if (iosType === "simulator") {
+      existing.iosSimulator = iosRes;
+    } else {
+      existing.ios = iosRes;
+    }
   }
 
   writeFileSync(outPath, JSON.stringify(existing, null, 2) + "\n", "utf8");

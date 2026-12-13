@@ -67,7 +67,8 @@ function scripted(
   let i = 0;
   return async (_system, user) => {
     prompts.push(user);
-    const r = replies[Math.min(i++, replies.length - 1)]!;
+    const r = replies[Math.min(i++, replies.length - 1)];
+    if (r === undefined) throw new Error("expected mock reply");
     if (Predicate.isError(r)) throw r;
     return {
       json: r,
@@ -151,8 +152,10 @@ describe("runExploreLoop", () => {
       expect(calls).toEqual(['tap:{"testID":"buy"}', "input:4242"]);
       expect(res.actions).toHaveLength(2);
       expect(res.findings.map((f) => f.severity)).toEqual(["issue", "warning"]);
-      expect(res.findings[0]!.url).toBe("http://localhost:3000/cart");
-      expect(existsSync(res.findings[0]!.screenshot!)).toBe(true);
+      const firstFinding = res.findings[0];
+      if (!firstFinding?.screenshot) throw new Error("expected finding screenshot");
+      expect(firstFinding.url).toBe("http://localhost:3000/cart");
+      expect(existsSync(firstFinding.screenshot)).toBe(true);
       expect(res.usage).toEqual({
         promptTokens: 20,
         completionTokens: 10,

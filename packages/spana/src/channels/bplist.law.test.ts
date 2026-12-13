@@ -36,7 +36,7 @@ const isSpecial = (v: unknown): v is Special =>
 function decoded(v: Plist): unknown {
   if (isSpecial(v)) return v.v;
   if (Array.isArray(v)) return v.map(decoded);
-  if (v && typeof v === "object" && !Buffer.isBuffer(v) && !(Predicate.isDate(v))) {
+  if (v && typeof v === "object" && !Buffer.isBuffer(v) && !Predicate.isDate(v)) {
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v)) {
       Object.defineProperty(out, k, {
@@ -140,7 +140,10 @@ function encode(
   }
 
   function add(v: Plist): number {
-    if (share && typeof v === "string" && shared.has(v)) return shared.get(v)!;
+    if (share && typeof v === "string") {
+      const existing = shared.get(v);
+      if (existing !== undefined) return existing;
+    }
     const idx = objects.length;
     objects.push(Buffer.alloc(0));
     if (share && typeof v === "string") shared.set(v, idx);
@@ -152,7 +155,7 @@ function encode(
       v &&
       typeof v === "object" &&
       !Buffer.isBuffer(v) &&
-      !(Predicate.isDate(v)) &&
+      !Predicate.isDate(v) &&
       !isSpecial(v)
     ) {
       const entries = Object.entries(v);
@@ -175,8 +178,10 @@ function encode(
   let pos = 8;
   for (const i of order) {
     offsets[i] = pos;
-    body.push(objects[i]!);
-    pos += objects[i]!.length;
+    const obj = objects[i];
+    if (!obj) throw new Error(`missing object at index ${i}`);
+    body.push(obj);
+    pos += obj.length;
   }
   const table = Buffer.concat(offsets.map((o) => uintBE(o, offsetSize)));
   const trailer = Buffer.alloc(32);

@@ -68,7 +68,8 @@ describe("bplist00 zero-dependency decoder", () => {
     "decodes real plutil-generated binary plists with dicts, arrays, data, numbers, booleans, and UTF-16 strings",
     () => {
       expect(sampleBinaryPlist).not.toBeNull();
-      const bin = sampleBinaryPlist!;
+      if (!sampleBinaryPlist) throw new Error("expected sampleBinaryPlist");
+      const bin = sampleBinaryPlist;
       expect(isBinaryPlist(bin)).toBe(true);
 
       const decoded = parseBinaryPlist(bin);

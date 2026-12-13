@@ -28,11 +28,23 @@ export interface WasmSemanticNode {
 
 export type WasmSemanticTreeProvider = WasmSemanticNode[] | (() => WasmSemanticNode[]);
 
+export interface FlutterSemanticsElementLike {
+  readonly shadowRoot?: {
+    querySelector(selector: string): FlutterSemanticsElementLike | null;
+  } | null;
+  click?: () => void;
+  dispatchEvent?: (event: Event) => boolean;
+}
+
+export interface FlutterSemanticsDocumentLike {
+  querySelector(selector: string): FlutterSemanticsElementLike | null;
+}
+
 export interface RegisterWasmSemanticTreeOptions {
   /** Default CSS selector for the `<canvas>` host (automatically offsets canvas-local bounds to viewport coordinates). */
   canvasSelector?: string;
   /** Optional window object override for unit tests. */
-  win?: Record<string, any>;
+  win?: object;
 }
 
 /**
@@ -90,7 +102,9 @@ export function setWasmReady(
  * Returns `true` if the semantics placeholder was found and activated.
  */
 export function enableFlutterSemantics(
-  doc: any = typeof document !== "undefined" ? document : undefined,
+  doc: FlutterSemanticsDocumentLike | undefined = typeof document !== "undefined"
+    ? document
+    : undefined,
 ): boolean {
   if (!doc || typeof doc.querySelector !== "function") return false;
   const placeholder =

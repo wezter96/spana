@@ -60,25 +60,35 @@ function parseCliArgs(argv: string[]) {
   let outPath = DEFAULT_OUT_PATH;
 
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === "--model" && argv[i + 1]) {
-      models.push(argv[++i]!);
-    } else if (arg === "--models" && argv[i + 1]) {
+    const arg = argv[i];
+    const nextArg = argv[i + 1];
+    if (!arg || !nextArg) continue;
+    if (arg === "--model") {
+      models.push(nextArg);
+      i++;
+    } else if (arg === "--models") {
       models.push(
-        ...argv[++i]!.split(",")
+        ...nextArg
+          .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
       );
-    } else if (arg === "--ollama-url" && argv[i + 1]) {
-      ollamaBaseUrl = argv[++i]!;
-    } else if (arg === "--base-url" && argv[i + 1]) {
-      openaiBaseUrl = argv[++i]!;
-    } else if (arg === "--api-key-env" && argv[i + 1]) {
-      apiKeyEnv = argv[++i]!;
-    } else if (arg === "--max-turns" && argv[i + 1]) {
-      maxTurns = Number.parseInt(argv[++i]!, 10) || 12;
-    } else if (arg === "--out" && argv[i + 1]) {
-      outPath = resolve(argv[++i]!);
+      i++;
+    } else if (arg === "--ollama-url") {
+      ollamaBaseUrl = nextArg;
+      i++;
+    } else if (arg === "--base-url") {
+      openaiBaseUrl = nextArg;
+      i++;
+    } else if (arg === "--api-key-env") {
+      apiKeyEnv = nextArg;
+      i++;
+    } else if (arg === "--max-turns") {
+      maxTurns = Number.parseInt(nextArg, 10) || 12;
+      i++;
+    } else if (arg === "--out") {
+      outPath = resolve(nextArg);
+      i++;
     }
   }
 
@@ -183,7 +193,7 @@ async function startBenchApp(): Promise<{ server: Server; url: string }> {
   return { server, url: `http://127.0.0.1:${port}` };
 }
 
-async function timed(label: string, fn: () => Promise<any>) {
+async function timed<T>(label: string, fn: () => Promise<T>) {
   const t0 = performance.now();
   const res = await fn();
   const ms = Number((performance.now() - t0).toFixed(2));
@@ -268,9 +278,42 @@ async function runProtocolMicroBench(mcp: SpanaMcpServer, appUrl: string) {
 }
 
 // ── Phase 2: Model-Agnostic Agentic Loop Over Spana MCP ──────────────────────
+type McpJsonValue = string | number | boolean | null | readonly McpJsonValue[] | McpToolArgs;
+
+interface McpToolArgs {
+  [key: string]: McpJsonValue;
+}
+
+function toMcpJsonValue(value: unknown): McpJsonValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => toMcpJsonValue(item));
+  }
+  if (isRecord(value)) {
+    return toMcpToolArgs(value);
+  }
+  return null;
+}
+
+function toMcpToolArgs(value: unknown): McpToolArgs {
+  const out: McpToolArgs = {};
+  if (!isRecord(value)) return out;
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = toMcpJsonValue(v);
+  }
+  return out;
+}
+
 interface ModelActionDecision {
   tool: "spana_tap" | "spana_input_text" | "spana_assert_visible" | "done";
-  args: Record<string, unknown>;
+  args: McpToolArgs;
   promptTokens: number;
   completionTokens: number;
   llmMs: number;
@@ -327,7 +370,7 @@ async function askModelNextAction(opts: {
     const parsedArgs = parsed["args"];
     return {
       tool: parseModelActionTool(parsed["tool"]),
-      args: isRecord(parsedArgs) ? parsedArgs : {},
+      args: toMcpToolArgs(parsedArgs),
       promptTokens: asOptNumber(data["prompt_eval_count"]) ?? 0,
       completionTokens: asOptNumber(data["eval_count"]) ?? 0,
       llmMs: Math.round(performance.now() - t0),
@@ -353,7 +396,7 @@ async function askModelNextAction(opts: {
   if (!res.ok) throw new Error(`OpenAI-compatible API HTTP ${res.status}: ${await res.text()}`);
   const rawData: unknown = await res.json();
   const data = isRecord(rawData) ? rawData : {};
-  const choices = Array.isArray(data["choices"]) ? data["choices"] : [];
+  const choices: readonly unknown[] = Array.isArray(data["choices"]) ? data["choices"] : [];
   const firstChoice = choices[0];
   const message = isRecord(firstChoice) ? firstChoice["message"] : undefined;
   const content = (isRecord(message) ? asOptString(message["content"]) : undefined) ?? "{}";
@@ -363,7 +406,7 @@ async function askModelNextAction(opts: {
   const usage = isRecord(data["usage"]) ? data["usage"] : undefined;
   return {
     tool: parseModelActionTool(parsed["tool"]),
-    args: isRecord(parsedArgs) ? parsedArgs : {},
+    args: toMcpToolArgs(parsedArgs),
     promptTokens: asOptNumber(usage?.["prompt_tokens"]) ?? 0,
     completionTokens: asOptNumber(usage?.["completion_tokens"]) ?? 0,
     llmMs: Math.round(performance.now() - t0),
@@ -401,13 +444,18 @@ async function runModelAgentBench(opts: {
       const obs0 = performance.now();
       const obsRes = await opts.mcp.callTool("spana_observe", { maxElements: 20 });
       totalMcpMs += performance.now() - obs0;
-      const obsData = JSON.parse(obsRes.content[0]!.text!);
+      const obsRaw: unknown = JSON.parse(obsRes.content[0]?.text ?? "{}");
+      const obsElements: readonly unknown[] =
+        isRecord(obsRaw) && Array.isArray(obsRaw["elements"]) ? obsRaw["elements"] : [];
       const compactObs = JSON.stringify(
-        (obsData.elements ?? []).map((e: any) => ({
-          testID: e.id,
-          tag: e.elementType,
-          text: e.text,
-        })),
+        obsElements.map((e) => {
+          const rec = isRecord(e) ? e : {};
+          return {
+            testID: rec["id"],
+            tag: rec["elementType"],
+            text: rec["text"],
+          };
+        }),
       );
 
       const decision = await askModelNextAction({
@@ -437,9 +485,10 @@ async function runModelAgentBench(opts: {
           `Turn ${turns}: ${decision.tool}(${JSON.stringify(decision.args)}) -> ERROR: ${actRes.content[0]?.text}`,
         );
       } else {
-        const parsed = JSON.parse(actRes.content[0]!.text!);
-        history.push(`Turn ${turns}: ${parsed.codeLine ?? decision.tool}`);
-        const selectorArg = decision.args?.["selector"];
+        const parsedRaw: unknown = JSON.parse(actRes.content[0]?.text ?? "{}");
+        const codeLine = isRecord(parsedRaw) ? asOptString(parsedRaw["codeLine"]) : undefined;
+        history.push(`Turn ${turns}: ${codeLine ?? decision.tool}`);
+        const selectorArg = decision.args["selector"];
         if (
           decision.tool === "spana_assert_visible" &&
           isRecord(selectorArg) &&
@@ -458,7 +507,12 @@ async function runModelAgentBench(opts: {
   const stopped = await opts.mcp.callTool("spana_session_stop", { flowName: "MCP Agent Upgrade" });
   totalMcpMs += performance.now() - stop0;
   const totalMs = Math.round(performance.now() - start);
-  const exported = stopped.isError ? null : JSON.parse(stopped.content[0]!.text!);
+  const exportedRaw: unknown = stopped.isError
+    ? null
+    : JSON.parse(stopped.content[0]?.text ?? "{}");
+  const verifiedStepsExported = isRecord(exportedRaw)
+    ? (asOptNumber(exportedRaw["stepCount"]) ?? 0)
+    : 0;
 
   return {
     model: opts.modelSpec,
@@ -471,7 +525,7 @@ async function runModelAgentBench(opts: {
     promptTokens,
     completionTokens,
     totalTokens: promptTokens + completionTokens,
-    verifiedStepsExported: exported?.stepCount ?? 0,
+    verifiedStepsExported,
     ...ifTruthy(error, (v) => ({ error: v })),
   };
 }
@@ -547,7 +601,7 @@ try {
     environment: {
       os: process.platform,
       arch: process.arch,
-      runtime: `Bun ${Bun.version}`,
+      runtime: `Bun ${process.versions["bun"] ?? process.version}`,
     },
     protocolMicroBench: protocolBench,
     modelAgentRuns: modelRuns,
