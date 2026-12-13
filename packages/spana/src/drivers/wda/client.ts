@@ -1,6 +1,7 @@
-import { ifDefined } from "../../core/compact.js";
+import { Option, Schema } from "effect";
+import { ifDefined, whenObj } from "../../core/compact.js";
 import { splitGraphemes } from "../../core/graphemes.js";
-import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../../core/type-guards.js";
+import { asOptBoolean, asOptNumber, asOptString } from "../../core/type-guards.js";
 import { formatError } from "../../errors.js";
 
 /**
@@ -14,8 +15,46 @@ import { formatError } from "../../errors.js";
  * Reference: /Users/anton/.superset/projects/maestro-runner/pkg/driver/wda/client.go
  */
 
-function toWdaInlineElement(value: unknown): WdaInlineElement | undefined {
-  if (!isRecord(value)) return undefined;
+const WdaJsonFromString = Schema.fromJsonString(Schema.Json);
+
+function isJsonObject(value: Schema.Json | undefined): value is Schema.JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseWdaJson(text: string, label: string): Schema.Json {
+  const decoded = Schema.decodeOption(WdaJsonFromString)(text);
+  if (Option.isNone(decoded)) {
+    throw new Error(`WDA: failed to parse ${label}: ${text}`);
+  }
+  return decoded.value;
+}
+
+function extractWdaHttpErrorMessage(value: Schema.Json | undefined, fallbackText: string): string {
+  if (!isJsonObject(value)) return fallbackText;
+  const rawMsg = value["message"] ?? value["error"];
+  return typeof rawMsg === "string" ? rawMsg : fallbackText;
+}
+
+function validateWdaResponse(
+  res: Response,
+  method: string,
+  path: string,
+  text: string,
+  value: Schema.Json | undefined,
+): void {
+  if (!res.ok) {
+    const msg = extractWdaHttpErrorMessage(value, text);
+    throw new Error(`WDA ${method} ${path} → ${res.status}: ${msg}`);
+  }
+
+  // Surface WDA error values embedded in a 200 response ({"value":{"error":...}})
+  if (isJsonObject(value) && "error" in value) {
+    throw new Error(`WDA error: ${formatError(value["message"] ?? value["error"])}`);
+  }
+}
+
+function toWdaInlineElement(value: Schema.Json): WdaInlineElement | undefined {
+  if (!isJsonObject(value)) return undefined;
   const element = asOptString(value["ELEMENT"]);
   const w3cElement = asOptString(value["element-6066-11e4-a52e-4f735466cecf"]);
   const type = asOptString(value["type"]);
@@ -25,7 +64,7 @@ function toWdaInlineElement(value: unknown): WdaInlineElement | undefined {
   const attrVal = asOptString(value["attribute/value"]);
   const enabled = asOptBoolean(value["enabled"]);
   const visible = asOptBoolean(value["visible"]);
-  const rectRaw = isRecord(value["rect"]) ? value["rect"] : undefined;
+  const rectRaw = isJsonObject(value["rect"]) ? value["rect"] : undefined;
   const rx = asOptNumber(rectRaw?.["x"]);
   const ry = asOptNumber(rectRaw?.["y"]);
   const rw = asOptNumber(rectRaw?.["width"]);
@@ -73,7 +112,18 @@ export interface WdaStatus {
   [key: string]: WdaJsonValue;
 }
 
-function toWdaJsonValue(value: unknown): WdaJsonValue {
+type WdaRequestValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | readonly WdaRequestValue[]
+  | { readonly [key: string]: WdaRequestValue };
+
+type WdaRequestBody = { readonly [key: string]: WdaRequestValue | WdaSettings };
+
+function toWdaJsonValue(value: Schema.Json): WdaJsonValue {
   if (
     value === null ||
     typeof value === "string" ||
@@ -85,15 +135,15 @@ function toWdaJsonValue(value: unknown): WdaJsonValue {
   if (Array.isArray(value)) {
     return value.map((item) => toWdaJsonValue(item));
   }
-  if (isRecord(value)) {
+  if (isJsonObject(value)) {
     return toWdaStatus(value);
   }
   return null;
 }
 
-function toWdaStatus(value: unknown): WdaStatus {
+function toWdaStatus(value: Schema.Json | undefined): WdaStatus {
   const out: WdaStatus = {};
-  if (!isRecord(value)) return out;
+  if (!isJsonObject(value)) return out;
   for (const [k, v] of Object.entries(value)) {
     out[k] = toWdaJsonValue(v);
   }
@@ -120,8 +170,8 @@ export interface WDAClientOptions {
   screenshotFormat?: "png" | "jpeg";
 }
 
-function isUnsupportedActionsError(error: unknown): boolean {
-  const msg = String(error).toLowerCase();
+function isUnsupportedActionsError(errorMessage: string): boolean {
+  const msg = errorMessage.toLowerCase();
   return (
     msg.includes("unknown command") ||
     msg.includes("unimplemented") ||
@@ -149,7 +199,11 @@ export class WDAClient {
 
   // HTTP helpers
 
-  private async request(method: string, path: string, body?: unknown): Promise<unknown> {
+  private async request(
+    method: string,
+    path: string,
+    body?: WdaRequestBody,
+  ): Promise<Schema.Json | undefined> {
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
       method,
@@ -161,28 +215,10 @@ export class WDAClient {
 
     const res = await fetch(url, init);
     const text = await res.text();
+    const rawParsed = parseWdaJson(text, "response");
+    const value = isJsonObject(rawParsed) ? rawParsed["value"] : undefined;
 
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(text);
-    } catch {
-      throw new Error(`WDA: failed to parse response: ${text}`);
-    }
-
-    const value = isRecord(rawParsed) ? rawParsed["value"] : undefined;
-
-    if (!res.ok) {
-      const val = isRecord(value) ? value : undefined;
-      const rawMsg = val?.["message"] ?? val?.["error"];
-      const msg = typeof rawMsg === "string" ? rawMsg : text;
-      throw new Error(`WDA ${method} ${path} → ${res.status}: ${msg}`);
-    }
-
-    // Surface WDA error values embedded in a 200 response ({"value":{"error":...}})
-    if (isRecord(value) && "error" in value) {
-      throw new Error(`WDA error: ${formatError(value["message"] ?? value["error"])}`);
-    }
-
+    validateWdaResponse(res, method, path, text, value);
     return value;
   }
 
@@ -223,14 +259,9 @@ export class WDAClient {
     });
 
     const text = await res.text();
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(text);
-    } catch {
-      throw new Error(`WDA: failed to parse session response: ${text}`);
-    }
-    const parsed = isRecord(rawParsed) ? rawParsed : {};
-    const val = isRecord(parsed["value"]) ? parsed["value"] : undefined;
+    const rawParsed = parseWdaJson(text, "session response");
+    const parsed = isJsonObject(rawParsed) ? rawParsed : {};
+    const val = isJsonObject(parsed["value"]) ? parsed["value"] : undefined;
 
     if (!res.ok) {
       const errMsg = asOptString(val?.["message"]);
@@ -238,7 +269,7 @@ export class WDAClient {
     }
 
     // Session ID may be at root or nested under value
-    let sessionId = asOptString(parsed["sessionId"]) ?? asOptString(val?.["sessionId"]);
+    const sessionId = asOptString(parsed["sessionId"]) ?? asOptString(val?.["sessionId"]);
 
     if (!sessionId) {
       throw new Error("WDA: no sessionId in session response");
@@ -426,8 +457,8 @@ export class WDAClient {
     }
     const raw = await this.request("GET", this.sessionPath("/window/size"));
     const size = {
-      width: isRecord(raw) ? (asOptNumber(raw["width"]) ?? 0) : 0,
-      height: isRecord(raw) ? (asOptNumber(raw["height"]) ?? 0) : 0,
+      width: isJsonObject(raw) ? (asOptNumber(raw["width"]) ?? 0) : 0,
+      height: isJsonObject(raw) ? (asOptNumber(raw["height"]) ?? 0) : 0,
     };
     if (this.sessionId !== null) {
       this.cachedWindowSize = { sessionId: this.sessionId, size };
@@ -463,7 +494,7 @@ export class WDAClient {
         });
         return;
       } catch (err) {
-        if (!isUnsupportedActionsError(err)) {
+        if (!isUnsupportedActionsError(formatError(err))) {
           throw err;
         }
         this.actionsTapUnsupported = true;
@@ -473,11 +504,6 @@ export class WDAClient {
   }
 
   async doubleTap(x: number, y: number): Promise<void> {
-    // Two SEPARATE W3C Action requests. Each uses XCSynthesizedEventRecord
-    // (lower-level than /wda/tap's [XCUICoordinate tap]) and includes a
-    // quiescence wait after completion. Splitting into two requests ensures
-    // iOS treats them as independent gestures — a single request with both
-    // taps gets interpreted as a scroll/pan by the ScrollView.
     const rx = Math.round(x);
     const ry = Math.round(y);
     const singleTap = [
@@ -492,7 +518,6 @@ export class WDAClient {
         ],
       },
     ];
-    // Two taps within iOS's ~300 ms double-tap window (50 ms avoids the old 200 ms fixed stall).
     await this.request("POST", this.sessionPath("/actions"), { actions: singleTap });
     await new Promise((resolve) => setTimeout(resolve, 50));
     await this.request("POST", this.sessionPath("/actions"), { actions: singleTap });
@@ -677,15 +702,16 @@ export class WDAClient {
    * or `null` if no element is focused or WDA reports no such element.
    */
   async getActiveElement(): Promise<string | null> {
+    let value: Schema.Json | undefined;
     try {
-      const value = await this.request("GET", this.sessionPath("/element/active"));
-      if (!isRecord(value)) return null;
-      const id =
-        asOptString(value["element-6066-11e4-a52e-4f735466cecf"]) ?? asOptString(value["ELEMENT"]);
-      return id || null;
+      value = await this.request("GET", this.sessionPath("/element/active"));
     } catch {
-      return null;
+      value = undefined;
     }
+    if (!isJsonObject(value)) return null;
+    const id =
+      asOptString(value["element-6066-11e4-a52e-4f735466cecf"]) ?? asOptString(value["ELEMENT"]);
+    return id || null;
   }
 
   /** Clear the contents of a WDA element (`POST /element/{id}/clear`). */
@@ -699,12 +725,10 @@ export class WDAClient {
    * @param frequency - typing speed in keys/sec (0 = WDA default ~60/s)
    */
   async sendKeys(text: string, frequency = 25): Promise<void> {
-    const body: { value: string[]; frequency?: number } = {
+    const body = {
       value: splitGraphemes(text),
+      ...whenObj(frequency > 0, { frequency }),
     };
-    if (frequency > 0) {
-      body.frequency = frequency;
-    }
     await this.request("POST", this.sessionPath("/wda/keys"), body);
   }
 
@@ -726,10 +750,10 @@ export class WDAClient {
   // App lifecycle
 
   async launchApp(bundleId: string, args?: string[]): Promise<void> {
-    const body: { bundleId: string; arguments?: string[] } = { bundleId };
-    if (args && args.length > 0) {
-      body.arguments = args;
-    }
+    const body = {
+      bundleId,
+      ...whenObj(Boolean(args && args.length > 0), { arguments: args }),
+    };
     await this.request("POST", this.sessionPath("/wda/apps/launch"), body);
   }
 

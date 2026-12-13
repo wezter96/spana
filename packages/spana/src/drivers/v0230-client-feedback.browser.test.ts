@@ -5,10 +5,12 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  byCss,
   flow,
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
   type DirectCdpBrowserHandle,
+  type FlowContext,
   type RawDriverService,
 } from "../index.js";
 import { executeFlow } from "../core/engine.js";
@@ -67,11 +69,18 @@ function startServer() {
   });
 }
 
+const signUpPasskey =
+  (base: string, app: FlowContext["app"], flowExpect: FlowContext["expect"]) => async () => {
+    await app.openLink(`${base}/login`);
+    await app.tap({ testID: "register" });
+    await flowExpect({ testID: "state" }).toHaveText("signed in /dash");
+  };
+
 describe("0.23 client feedback", () => {
-  let server: { url: string; close: () => void };
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
-  let dir: string;
+  let server: { url: string; close: () => void } | undefined;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
+  let dir = "";
 
   beforeAll(async () => {
     server = await startServer();
@@ -95,8 +104,9 @@ describe("0.23 client feedback", () => {
   const run = (
     f: ReturnType<typeof flow>,
     extra: { networkCassette?: NetworkCassetteConfig } = {},
-  ) =>
-    executeFlow(f, driver, {
+  ) => {
+    if (!driver || !server) throw new Error("expected initialized driver and server");
+    return executeFlow(f, driver, {
       appId: server.url,
       platform: "web",
       coordinatorConfig: {
@@ -107,11 +117,12 @@ describe("0.23 client feedback", () => {
       artifactConfig: { outputDir: join(dir, "out"), captureOnFailure: false },
       ...extra,
     });
+  };
 
   test("a cassette records through the browser: cookies, Set-Cookie and bytes reach the page (2.40)", async () => {
-    const session = flow("cassette session", async ({ expect }) => {
-      await expect({ testID: "me" }).toHaveText("200 ada");
-      await expect({ testID: "bin" }).toHaveText("ff0080");
+    const session = flow("cassette session", async ({ expect: flowExpect }) => {
+      await flowExpect({ testID: "me" }).toHaveText("200 ada");
+      await flowExpect({ testID: "bin" }).toHaveText("ff0080");
     });
     const cassette: NetworkCassetteConfig = {
       mode: "record",
@@ -135,14 +146,14 @@ describe("0.23 client feedback", () => {
   });
 
   test("route.fetch() goes through the browser: it keeps the page's cookies (2.40)", async () => {
-    const edited = flow("route fetch edit", async ({ app, expect }) => {
+    const edited = flow("route fetch edit", async ({ app, expect: flowExpect }) => {
       await app.route("**/api/me", async (route) => {
         const res = await route.fetch();
         if (!res.body) throw new Error("expected res.body");
         await route.fulfill({ status: res.status, body: `${await res.body()}!` });
       });
       await app.reload();
-      await expect({ testID: "me" }).toHaveText("200 ada!");
+      await flowExpect({ testID: "me" }).toHaveText("200 ada!");
       await app.unroute("**/api/me");
     });
     const res = await run(edited);
@@ -174,18 +185,19 @@ const PASSKEY_PAGE = `<!doctype html><body><p data-testid="state">-</p>
 </script></body>`;
 
 describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let base = "";
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   let dir = "";
   beforeAll(async () => {
-    server = http.createServer((_req, res) => {
+    const created = http.createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(PASSKEY_PAGE);
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://localhost:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-023-pk-"));
@@ -206,8 +218,9 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  const exec = (f: ReturnType<typeof flow>) =>
-    executeFlow(f, driver, {
+  const exec = (f: ReturnType<typeof flow>) => {
+    if (!driver) throw new Error("expected initialized driver");
+    return executeFlow(f, driver, {
       appId: base,
       platform: "web",
       autoLaunch: false,
@@ -218,24 +231,18 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
       },
       artifactConfig: { outputDir: join(dir, "out"), captureOnFailure: false },
     });
-  const signUp =
-    (app: { openLink(u: string): Promise<void>; tap(s: unknown): Promise<void> }, expect: any) =>
-    async () => {
-      await app.openLink(`${base}/login`);
-      await app.tap({ testID: "register" });
-      await expect({ testID: "state" }).toHaveText("signed in /dash");
-    };
+  };
 
   test("a flow that starts on about:blank restores onto the end page, passkey included", async () => {
     const outcomes: string[] = [];
-    const first = flow("pk first", { autoLaunch: false }, async ({ app, expect }) => {
-      outcomes.push(await app.snapshot("passkey-user", signUp(app, expect)));
+    const first = flow("pk first", { autoLaunch: false }, async ({ app, expect: flowExpect }) => {
+      outcomes.push(await app.snapshot("passkey-user", signUpPasskey(base, app, flowExpect)));
     });
-    const second = flow("pk second", { autoLaunch: false }, async ({ app, expect }) => {
-      outcomes.push(await app.snapshot("passkey-user", signUp(app, expect)));
-      await expect({ testID: "state" }).toHaveText("signed in /dash");
+    const second = flow("pk second", { autoLaunch: false }, async ({ app, expect: flowExpect }) => {
+      outcomes.push(await app.snapshot("passkey-user", signUpPasskey(base, app, flowExpect)));
+      await flowExpect({ testID: "state" }).toHaveText("signed in /dash");
       await app.tap({ testID: "stepup" });
-      await expect({ testID: "state" }).toHaveText("step-up ok");
+      await flowExpect({ testID: "state" }).toHaveText("step-up ok");
     });
     bunExpect((await exec(first)).error?.message ?? "").toBe("");
     bunExpect((await exec(second)).error?.message ?? "").toBe("");
@@ -245,26 +252,30 @@ describe("0.23 app.snapshot with passkeys and blank start pages (2.41)", () => {
   test("a failing validate step sets up again and replaces the snapshot", async () => {
     let validations = 0;
     let outcome = "";
-    const again = flow("pk validate", { autoLaunch: false }, async ({ app, expect }) => {
-      outcome = await app.snapshot("passkey-user", signUp(app, expect), {
-        validate: async () => {
-          validations++;
-          throw new Error("session revoked");
-        },
-      });
-    });
+    const again = flow(
+      "pk validate",
+      { autoLaunch: false },
+      async ({ app, expect: flowExpect }) => {
+        outcome = await app.snapshot("passkey-user", signUpPasskey(base, app, flowExpect), {
+          validate: async () => {
+            validations++;
+            throw new Error("session revoked");
+          },
+        });
+      },
+    );
     bunExpect((await exec(again)).error?.message ?? "").toBe("");
     bunExpect([validations, outcome]).toEqual([1, "created"]);
   });
 });
 
 describe("0.23 the main frame answers first while it still loads (2.39)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let p = 0;
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   beforeAll(async () => {
-    server = http.createServer((req, res) => {
+    const created = http.createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://x").pathname;
       if (path === "/slow") {
         setTimeout(() => res.end("ok"), 2500);
@@ -283,8 +294,9 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
           document.getElementById("main").innerHTML = '<h1 data-testid="title">Main title</h1><input data-testid="name">';
         });</script></body>`);
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     p = addr.port;
     browser = await launchDirectCdpBrowser({ headless: true });
@@ -303,16 +315,17 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
   });
 
   test("a fill waits for a main page that renders after a 2.5 s fetch, not the iframe's copy", async () => {
-    const f = flow("main first", async ({ app, expect }) => {
+    const f = flow("main first", async ({ app, expect: flowExpect }) => {
       // Only in the iframe: found there once the main page has settled without it.
-      await expect({ testID: "only-inner" }).toHaveText("inner");
+      await flowExpect({ testID: "only-inner" }).toHaveText("inner");
       // In both: the main page, still fetching, must get it, not the iframe's copy.
-      await app.fill({ testID: "name" }, "typed");
+      await app.fill(byCss('[data-testid="name"]'), "typed");
       bunExpect(
         await app.evaluate<string>(`document.querySelector("#main input")?.value ?? ""`),
       ).toBe("typed");
-      await expect({ testID: "title" }).toHaveText("Main title");
+      await flowExpect({ testID: "title" }).toHaveText("Main title");
     });
+    if (!driver) throw new Error("expected initialized driver");
     const res = await executeFlow(f, driver, {
       appId: `http://127.0.0.1:${p}`,
       platform: "web",
@@ -331,18 +344,19 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
 
   test("failFastWhenIdle still ends early with a cross-site iframe on the page", async () => {
     // The iframe's document request starts in the page's session and never ends there.
-    const f = flow("fail fast with iframe", async ({ expect }) => {
-      await expect({ testID: "title" }).toHaveText("Main title");
+    const f = flow("fail fast with iframe", async ({ expect: flowExpect }) => {
+      await flowExpect({ testID: "title" }).toHaveText("Main title");
       const started = Date.now();
-      const err = await expect({ testID: "missing" })
+      const err = await flowExpect({ testID: "missing" })
         .toBeVisible({ timeout: 4_000, failFastWhenIdle: true })
         .then(
           () => "",
-          (e: unknown) => String(e),
+          (cause: unknown) => String(cause),
         );
       bunExpect(err).not.toBe("");
       bunExpect(Date.now() - started).toBeLessThan(2_500);
     });
+    if (!driver) throw new Error("expected initialized driver");
     const res = await executeFlow(f, driver, {
       appId: `http://127.0.0.1:${p}`,
       platform: "web",
@@ -361,11 +375,11 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
 });
 
 describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let base = "";
-  let driver: RawDriverService;
+  let driver: RawDriverService | undefined;
   beforeAll(async () => {
-    server = http.createServer((req, res) => {
+    const created = http.createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://x").pathname;
       if (path === "/events") {
         // One message at once, the UI-bearing one 900 ms later, then the stream stays open.
@@ -382,8 +396,9 @@ describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", (
         };
       </script></body>`);
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
     driver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
@@ -393,8 +408,9 @@ describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", (
     server?.close();
   });
 
-  const exec = (f: ReturnType<typeof flow>, idleStreams?: "busy" | "quiet-after-message") =>
-    executeFlow(f, driver, {
+  const exec = (f: ReturnType<typeof flow>, idleStreams?: "busy" | "quiet-after-message") => {
+    if (!driver) throw new Error("expected initialized driver");
+    return executeFlow(f, driver, {
       appId: base,
       platform: "web",
       coordinatorConfig: {
@@ -407,22 +423,23 @@ describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", (
         captureOnFailure: false,
       },
     });
+  };
 
   test("an open stream keeps the wait going: the pushed UI is found (default busy)", async () => {
-    const f = flow("pw stream busy", async ({ expect }) => {
-      await expect({ testID: "pushed" }).toBeVisible();
+    const f = flow("pw stream busy", async ({ expect: flowExpect }) => {
+      await flowExpect({ testID: "pushed" }).toBeVisible();
     });
     bunExpect((await exec(f)).error?.message ?? "").toBe("");
   });
 
   test("quiet-after-message ends the wait once the stream went quiet", async () => {
-    const f = flow("pw stream quiet", async ({ expect }) => {
+    const f = flow("pw stream quiet", async ({ expect: flowExpect }) => {
       const started = Date.now();
-      const err = await expect({ testID: "never" })
+      const err = await flowExpect({ testID: "never" })
         .toBeVisible()
         .then(
           () => "",
-          (e: unknown) => String(e),
+          (cause: unknown) => String(cause),
         );
       bunExpect(err).not.toBe("");
       bunExpect(Date.now() - started).toBeLessThan(2_500);

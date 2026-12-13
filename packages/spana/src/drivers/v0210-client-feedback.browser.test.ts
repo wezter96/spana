@@ -17,6 +17,7 @@ import {
 } from "../index.js";
 import { mapPermissionToCdpGrantNames } from "./cdp-browser.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
+import type { CoordinatorConfig } from "../smart/coordinator.js";
 
 let port = 0;
 
@@ -24,20 +25,21 @@ let port = 0;
 const WATCH_GLOBALS = `window.probeLeft = () =>
   Object.getOwnPropertyNames(window).some((n) => n.startsWith("__spanaEvalStarted"));`;
 
-const PAGES: Record<string, () => string> = {
-  // A same-origin iframe below the fold whose button sets a flag (1.32).
-  "/frame-below": () => `<!doctype html><html><body style="margin:0">
+const PAGES = new Map<string, () => string>(
+  Object.entries({
+    // A same-origin iframe below the fold whose button sets a flag (1.32).
+    "/frame-below": () => `<!doctype html><html><body style="margin:0">
     <div style="height:200vh"></div>
     <iframe src="/frame-button" style="width:300px;height:120px"></iframe>
   </body></html>`,
-  // Same site, other origin: an in-process frame that SOP keeps out of contentDocument.
-  "/frame-below-xo": () => `<!doctype html><html><body style="margin:0">
+    // Same site, other origin: an in-process frame that SOP keeps out of contentDocument.
+    "/frame-below-xo": () => `<!doctype html><html><body style="margin:0">
     <div style="height:200vh"></div>
     <iframe src="http://b.localhost:${port}/frame-button" style="width:300px;height:120px"></iframe>
   </body></html>`,
-  // The first press lands on the parent page (a cover it then removes), like a stale hit test
-  // that has not yet moved the frame to where spana scrolled it (1.32).
-  "/frame-first-press-parent-xo": () => `<!doctype html><html><body style="margin:0">
+    // The first press lands on the parent page (a cover it then removes), like a stale hit test
+    // that has not yet moved the frame to where spana scrolled it (1.32).
+    "/frame-first-press-parent-xo": () => `<!doctype html><html><body style="margin:0">
     <iframe src="http://b.localhost:${port}/frame-button" style="width:300px;height:120px"></iframe>
     <div id="cover" style="position:absolute;left:0;top:0;width:300px;height:120px"></div>
     <script>
@@ -45,25 +47,25 @@ const PAGES: Record<string, () => string> = {
       addEventListener("pointerdown", () => { parentPresses++; document.getElementById("cover").remove(); }, true);
     </script>
   </body></html>`,
-  // An iframe taller than the viewport with its button near the bottom (1.32).
-  "/frame-tall-xo": () => `<!doctype html><html><body style="margin:0">
+    // An iframe taller than the viewport with its button near the bottom (1.32).
+    "/frame-tall-xo": () => `<!doctype html><html><body style="margin:0">
     <div style="height:300px"></div>
     <iframe src="http://b.localhost:${port}/frame-button-low" style="width:300px;height:1500px"></iframe>
     <div style="height:600px"></div>
     <script>scrollTo(0, 200)</script>
   </body></html>`,
-  "/frame-button-low": () => `<!doctype html><html><body style="margin:0">
+    "/frame-button-low": () => `<!doctype html><html><body style="margin:0">
     <div style="height:1400px"></div>
     <button data-testid="b" onclick="window.clicked = (window.clicked || 0) + 1">Press</button>
     <input data-testid="f">
   </body></html>`,
-  "/frame-button": () => `<!doctype html><html><body>
+    "/frame-button": () => `<!doctype html><html><body>
     <button data-testid="b" onclick="window.clicked = (window.clicked || 0) + 1">Press</button>
     <input data-testid="f" onfocus="window.focused = true">
   </body></html>`,
 
-  // A banner is inserted above the button at ?d= ms after load: a tap must still reach the button (2.38).
-  "/late-banner": () => `<!doctype html><html><body style="margin:0">
+    // A banner is inserted above the button at ?d= ms after load: a tap must still reach the button (2.38).
+    "/late-banner": () => `<!doctype html><html><body style="margin:0">
     <div id="slot"></div>
     <button id="target" style="display:block;width:200px;height:40px">Dismiss</button>
     <script>
@@ -80,10 +82,10 @@ const PAGES: Record<string, () => string> = {
     </script>
   </body></html>`,
 
-  // Inline children keep their own leading space in the accessible name (2.37).
-  // The first press inserts a banner above the button before the release (2.38): the release
-  // and the click then go elsewhere, and the button's handler never runs.
-  "/banner-on-press": () => `<!doctype html><html><body style="margin:0">
+    // Inline children keep their own leading space in the accessible name (2.37).
+    // The first press inserts a banner above the button before the release (2.38): the release
+    // and the click then go elsewhere, and the button's handler never runs.
+    "/banner-on-press": () => `<!doctype html><html><body style="margin:0">
     <div id="slot"></div>
     <button id="target" style="display:block;width:200px;height:40px">Dismiss</button>
     <script>
@@ -101,15 +103,15 @@ const PAGES: Record<string, () => string> = {
     </script>
   </body></html>`,
 
-  // A display:contents wrapper has an empty box; the tap lands on its child (2.38).
-  "/contents-target": () => `<!doctype html><html><body>
+    // A display:contents wrapper has an empty box; the tap lands on its child (2.38).
+    "/contents-target": () => `<!doctype html><html><body>
     <div id="wrap" style="display:contents" onclick="window.hits = (window.hits || 0) + 1">
       <button style="width:200px;height:40px">Inside</button>
     </div>
   </body></html>`,
 
-  // Controls that change the page on press: one removes itself, one opens an overlay over itself.
-  "/press-changes": () => `<!doctype html><html><body style="margin:0">
+    // Controls that change the page on press: one removes itself, one opens an overlay over itself.
+    "/press-changes": () => `<!doctype html><html><body style="margin:0">
     <div id="list"><button id="opt" style="display:block;width:200px;height:40px">Pick</button></div>
     <button id="menu" style="display:block;width:200px;height:40px;margin-top:20px">Menu</button>
     <script>
@@ -128,13 +130,13 @@ const PAGES: Record<string, () => string> = {
     </script>
   </body></html>`,
 
-  "/accname-inline": () => `<!doctype html><html><body>
+    "/accname-inline": () => `<!doctype html><html><body>
     <button id="filters">Filters<span> (1)</span></button>
     <a href="#d" id="open">Open<b> details</b></a>
   </body></html>`,
 
-  // Main page renders its title 500 ms after load; a cross-site iframe shows the same test id (2.39).
-  "/oopif-host": () => `<!doctype html><html><body>
+    // Main page renders its title 500 ms after load; a cross-site iframe shows the same test id (2.39).
+    "/oopif-host": () => `<!doctype html><html><body>
     <div id="main"></div>
     <iframe src="http://localhost:${port}/oopif-inner" style="width:300px;height:150px"></iframe>
     <script>
@@ -144,10 +146,10 @@ const PAGES: Record<string, () => string> = {
       }, 500));
     </script>
   </body></html>`,
-  // A client-side route: the title renders 500 ms after a click, long after the load (2.39).
-  // A new click cancels the pending render, as a router does: else an older render replaces the
-  // input after the fill typed into it.
-  "/oopif-spa": () => `<!doctype html><html><body>
+    // A client-side route: the title renders 500 ms after a click, long after the load (2.39).
+    // A new click cancels the pending render, as a router does: else an older render replaces the
+    // input after the fill typed into it.
+    "/oopif-spa": () => `<!doctype html><html><body>
     <button id="go">Go</button><div id="main"></div>
     <iframe src="http://localhost:${port}/oopif-inner" style="width:300px;height:150px"></iframe>
     <script>
@@ -161,31 +163,31 @@ const PAGES: Record<string, () => string> = {
       });
     </script>
   </body></html>`,
-  "/oopif-inner": () => `<!doctype html><html><body>
+    "/oopif-inner": () => `<!doctype html><html><body>
     <h1 data-testid="title">Iframe title</h1><input data-testid="name">
   </body></html>`,
 
-  // The page and its iframes watch for spana's eval-start binding (3.35).
-  "/globals": () => `<!doctype html><html><body>
+    // The page and its iframes watch for spana's eval-start binding (3.35).
+    "/globals": () => `<!doctype html><html><body>
     <iframe src="/globals-frame"></iframe>
     <iframe src="http://b.localhost:${port}/globals-frame"></iframe>
     <script>${WATCH_GLOBALS}</script></body></html>`,
-  "/globals-frame": () =>
-    `<!doctype html><html><body><script>${WATCH_GLOBALS}</script></body></html>`,
+    "/globals-frame": () =>
+      `<!doctype html><html><body><script>${WATCH_GLOBALS}</script></body></html>`,
 
-  // Half of the box is below the bottom of a 390x400 viewport (3.36).
-  "/viewport-small": () => `<!doctype html><html><body style="margin:0">
+    // Half of the box is below the bottom of a 390x400 viewport (3.36).
+    "/viewport-small": () => `<!doctype html><html><body style="margin:0">
     <div id="half" style="position:absolute;top:350px;left:0;width:100px;height:100px;background:#c00"></div>
   </body></html>`,
 
-  // One server-sent event, then the stream stays open and silent; nothing else renders (1.22).
-  "/sse-once": () => `<!doctype html><html><body><script>
+    // One server-sent event, then the stream stays open and silent; nothing else renders (1.22).
+    "/sse-once": () => `<!doctype html><html><body><script>
     const es = new EventSource("/events-once");
     es.onmessage = () => {};
   </script></body></html>`,
 
-  // A listbox that closes on any scroll, partly covered by a sticky toast for 100 ms (1.18).
-  "/popover-briefly-covered": () => `<!doctype html><html><head><style>
+    // A listbox that closes on any scroll, partly covered by a sticky toast for 100 ms (1.18).
+    "/popover-briefly-covered": () => `<!doctype html><html><head><style>
     body { margin: 0; height: 3000px; }
     #pop { position: absolute; top: 200px; left: 50px; }
     #opt { display: block; width: 200px; height: 40px; }
@@ -199,8 +201,9 @@ const PAGES: Record<string, () => string> = {
     </script>
   </body></html>`,
 
-  "/plain": () => `<!doctype html><html><body><p>Plain</p></body></html>`,
-};
+    "/plain": () => `<!doctype html><html><body><p>Plain</p></body></html>`,
+  }),
+);
 
 function startServer() {
   return new Promise<{ url: string; close: () => Promise<void> }>((resolveServer) => {
@@ -212,7 +215,7 @@ function startServer() {
         return;
       }
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(PAGES[path]?.() ?? "<html><body>Not found</body></html>");
+      res.end(PAGES.get(path)?.() ?? "<html><body>Not found</body></html>");
     });
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
@@ -232,11 +235,13 @@ function startServer() {
   });
 }
 
-function rejectionOf(promise: Promise<unknown>): Promise<string> {
-  return promise.then(
-    () => "",
-    (e: unknown) => (Predicate.isError(e) ? e.message : String(e)),
-  );
+async function rejectionOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+    return "";
+  } catch (e) {
+    return Predicate.isError(e) ? e.message : String(e);
+  }
 }
 
 describe("0.21.0 client feedback — frames, taps, permissions, accessible names", () => {
@@ -244,11 +249,16 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
   let browser: DirectCdpBrowserHandle;
   let driver: RawDriverService;
   let dir: string;
+  let cleanupServer: (() => Promise<void>) | undefined;
+  let cleanupBrowser: (() => Promise<void>) | undefined;
+  let cleanupDriver: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
     server = await startServer();
+    cleanupServer = () => server.close().catch(() => {});
     dir = mkdtempSync(join(tmpdir(), "spana-021-"));
     browser = await launchDirectCdpBrowser({ headless: true });
+    cleanupBrowser = () => browser.close().catch(() => {});
     driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
@@ -257,17 +267,18 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
         useBrowserContexts: true,
       }),
     );
+    cleanupDriver = () => runEffectPromise(driver.killApp("")).catch(() => {});
     await runEffectPromise(driver.launchApp(`${server.url}/plain`));
   }, 30_000);
 
   afterAll(async () => {
-    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
-    if (browser) await browser.close().catch(() => {});
-    if (server) await server.close().catch(() => {});
+    await cleanupDriver?.();
+    await cleanupBrowser?.();
+    await cleanupServer?.();
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  const makeAppAndExpect = (defaults: Record<string, unknown> = {}) => {
+  const makeAppAndExpect = (defaults: CoordinatorConfig["defaults"] = {}) => {
     const coordConfig = {
       parse: parseWebHierarchy,
       platform: "web" as const,
@@ -316,12 +327,17 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
 
   test("a tap lands on its target when a banner is inserted above it just before (2.38)", async () => {
     const { app } = makeAppAndExpect();
-    for (const d of [0, 5, 10, 20, 30, 40, 60, 80]) {
+    const delays = [0, 5, 10, 20, 30, 40, 60, 80];
+    const checkDelay = async (index: number): Promise<void> => {
+      const d = delays[index];
+      if (d === undefined) return;
       await app.openLink(`${server.url}/late-banner?d=${d}`);
       await app.tap(byCss("#target"));
       const hits = await app.evaluate<{ target: number; banner: number }>(`window.hits`);
       bunExpect({ d, ...hits }).toEqual({ d, target: 1, banner: 0 });
-    }
+      return checkDelay(index + 1);
+    };
+    await checkDelay(0);
   });
 
   test("a tap whose release lands on content inserted during the press is retried (2.38)", async () => {
@@ -392,33 +408,37 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
   });
 
   test("a selector without a frame waits in the main frame before a cross-site iframe (2.39)", async () => {
-    const { app, expect } = makeAppAndExpect();
+    const { app, expect: expectEl } = makeAppAndExpect();
+    const titleSelector = { testID: "title" };
+    const fillInput = app.fill.bind(app);
     await app.openLink(`${server.url}/oopif-host`);
-    await expect({ testID: "title" }).toHaveText("Main title");
-    await app.fill({ testID: "name" }, "typed");
+    await expectEl(titleSelector).toHaveText("Main title");
+    await fillInput({ testID: "name" }, "typed");
     bunExpect(await app.evaluate<string>(`document.querySelector("input").value`)).toBe("typed");
 
     // Main still shows "Main title": the iframe's other title must not satisfy the negation.
     bunExpect(
-      await rejectionOf(expect({ testID: "title" }).not.toHaveText("Main title", { timeout: 500 })),
+      await rejectionOf(expectEl(titleSelector).not.toHaveText("Main title", { timeout: 500 })),
     ).not.toBe("");
 
     await app.evaluate(`document.getElementById("main").innerHTML = ""`);
-    await expect({ testID: "title" }).toHaveCount(0);
-    await expect({ testID: "title" }).not.toHaveText("Main title");
+    await expectEl(titleSelector).toHaveCount(0);
+    await expectEl(titleSelector).not.toHaveText("Main title");
   });
 
   test("after a client-side route change the main frame still answers first (2.39)", async () => {
-    const { app, expect } = makeAppAndExpect();
+    const { app, expect: expectEl } = makeAppAndExpect();
+    const titleSelector = { testID: "title" };
+    const fillInput = app.fill.bind(app);
     await app.openLink(`${server.url}/oopif-spa`);
     await app.evaluate("new Promise((r) => setTimeout(r, 1200))");
     await app.tap(byCss("#go"));
-    await expect({ testID: "title" }).toHaveText("Main title");
+    await expectEl(titleSelector).toHaveText("Main title");
     // Route change: the main view empties and renders again 500 ms after the tap. One tap only:
     // each tap starts its own re-render timer, and a second one replaced the filled input.
     await app.evaluate(`document.getElementById("main").innerHTML = ""`);
     await app.tap(byCss("#go"));
-    await app.fill({ testID: "name" }, "typed");
+    await fillInput({ testID: "name" }, "typed");
     bunExpect(await app.evaluate<string>(`document.querySelector("input").value`)).toBe("typed");
     // The cross-site iframe with the same test id was not used.
     const inner = app.frame(byCss("iframe"));
@@ -430,7 +450,10 @@ describe("0.21.0 client feedback — frames, taps, permissions, accessible names
     await app.openLink(`http://a.localhost:${port}/globals`);
     // openLink returns at DOMContentLoaded; the probes below need the iframes' documents.
     await app.waitForLoadState("load");
-    for (let i = 0; i < 5; i++) await app.evaluate("1 + 1");
+    await Array.from({ length: 5 }).reduce<Promise<unknown>>(
+      (chain) => chain.then(() => app.evaluate("1 + 1")),
+      Promise.resolve(),
+    );
     // Concurrent calls each get their own probe.
     bunExpect(await Promise.all([app.evaluate("1"), app.evaluate("2"), app.evaluate("3")])).toEqual(
       [1, 2, 3],

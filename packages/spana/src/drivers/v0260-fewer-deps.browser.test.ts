@@ -5,7 +5,6 @@ import http from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { asOptString, isRecord } from "../core/type-guards.js";
-import type { Effect } from "effect";
 import {
   byCss,
   createPromiseApp,
@@ -13,6 +12,7 @@ import {
   makeLightweightCdpDriver,
   type RawDriverService,
 } from "../index.js";
+import { isPidAlive } from "../runtime/daemon-manager.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { launchDirectCdpBrowser, type DirectCdpBrowserHandle } from "./cdp-browser.js";
 import { findHeadlessShellExecutable } from "./chromium-binary.js";
@@ -34,14 +34,41 @@ const PAGE = `<!doctype html><title>har</title><body><p>har</p><script>
     .then(() => 1);
 </script></body>`;
 
-let server: http.Server;
+let server: http.Server | undefined;
 let base = "";
-let browser: DirectCdpBrowserHandle;
-let cdp: RawDriverService;
-let pw: RawDriverService;
+let browser: DirectCdpBrowserHandle | undefined;
+let cdp: RawDriverService | undefined;
+let pw: RawDriverService | undefined;
+
+function requireDriver(driver: RawDriverService | undefined, label: string): RawDriverService {
+  if (!driver) throw new Error(`expected initialized ${label} driver`);
+  return driver;
+}
+
+async function snapAria(driver: RawDriverService, url: string): Promise<string> {
+  await runEffectPromise(driver.launchApp(url));
+  await runEffectPromise(
+    driver.evaluate(
+      `new Promise(r => document.readyState === "complete" ? r(1) : addEventListener("load", () => r(1)))`,
+    ),
+  );
+  if (!driver.getAriaSnapshot) throw new Error("expected d.getAriaSnapshot");
+  return await runEffectPromise(driver.getAriaSnapshot({ css: "body" }));
+}
+
+async function verifyElectronAttach(cdpUrl: string): Promise<void> {
+  const attached = await runEffectPromise(makeElectronCdpDriver({ cdpUrl }));
+  const title = `new Promise(r => document.readyState === "complete" ? r(document.title) : addEventListener("load", () => r(document.title)))`;
+  expect(await runEffectPromise(attached.evaluate(title))).toBe("Electron fixture");
+  await runEffectPromise(attached.killApp(""));
+}
+
+function argsOfPid(pid?: number): string {
+  return spawnSync("ps", ["-o", "args=", "-p", String(pid)]).stdout.toString();
+}
 
 beforeAll(async () => {
-  server = http.createServer((req, res) => {
+  const created = http.createServer((req, res) => {
     const fixture = /^\/fixtures\/(aria-[a-z]+\.html)$/.exec(req.url ?? "")?.[1];
     if (fixture) {
       const html = readFileSync(join(import.meta.dir, "fixtures", fixture));
@@ -62,8 +89,9 @@ beforeAll(async () => {
     }
     res.writeHead(404, { "content-type": "text/plain" }).end("nope");
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const addr = server.address();
+  server = created;
+  await new Promise<void>((r) => created.listen(0, "127.0.0.1", r));
+  const addr = created.address();
   if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
   base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true });
@@ -78,18 +106,17 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  for (const d of [cdp, pw]) if (d) await runEffectPromise(d.killApp("")).catch(() => {});
+  if (cdp) await runEffectPromise(cdp.killApp("")).catch(() => {});
+  if (pw) await runEffectPromise(pw.killApp("")).catch(() => {});
   if (browser) await browser.close().catch(() => {});
   server?.close();
 });
 
-const run = <A, E>(e: Effect.Effect<A, E>) => runEffectPromise(e);
-
 async function harOf(driver: RawDriverService): Promise<BrowserHAR> {
-  await run(driver.launchApp(`${base}/old`));
-  await run(driver.evaluate("window.__done"));
+  await runEffectPromise(driver.launchApp(`${base}/old`));
+  await runEffectPromise(driver.evaluate("window.__done"));
   if (!driver.getHAR) throw new Error("expected driver.getHAR");
-  return await run(driver.getHAR());
+  return await runEffectPromise(driver.getHAR());
 }
 
 const summary = (har: BrowserHAR) =>
@@ -100,8 +127,8 @@ const summary = (har: BrowserHAR) =>
 
 describe("0.26 HAR on Direct CDP", () => {
   test("records redirect, POST body, 404 and a refused request like Playwright does", async () => {
-    const cdpHar = await harOf(cdp);
-    const pwHar = await harOf(pw);
+    const cdpHar = await harOf(requireDriver(cdp, "cdp"));
+    const pwHar = await harOf(requireDriver(pw, "playwright"));
     expect(summary(cdpHar)).toEqual([
       "GET /missing 404",
       "GET /old 302",
@@ -126,9 +153,12 @@ describe("0.26 HAR on Direct CDP", () => {
   });
 
   test("a new flow starts with an empty HAR", async () => {
-    if (!cdp.beginFlow || !cdp.getHAR) throw new Error("expected cdp.beginFlow and cdp.getHAR");
-    await run(cdp.beginFlow("second"));
-    expect((await run(cdp.getHAR())).log.entries).toHaveLength(0);
+    const activeCdp = requireDriver(cdp, "cdp");
+    if (!activeCdp.beginFlow || !activeCdp.getHAR) {
+      throw new Error("expected cdp.beginFlow and cdp.getHAR");
+    }
+    await runEffectPromise(activeCdp.beginFlow("second"));
+    expect((await runEffectPromise(activeCdp.getHAR())).log.entries).toHaveLength(0);
   });
 });
 
@@ -136,25 +166,17 @@ describe("0.26 ARIA snapshot on Direct CDP", () => {
   // Byte-identical to Playwright 1.65's locator.ariaSnapshot() (also checked on 25 public sites).
   for (const fixture of ["aria-basic.html", "aria-names.html", "aria-shadow.html"]) {
     test(`${fixture} matches the Playwright engine exactly`, async () => {
-      const snap = async (d: RawDriverService) => {
-        await run(d.launchApp(`${base}/fixtures/${fixture}`));
-        await run(
-          d.evaluate(
-            `new Promise(r => document.readyState === "complete" ? r(1) : addEventListener("load", () => r(1)))`,
-          ),
-        );
-        if (!d.getAriaSnapshot) throw new Error("expected d.getAriaSnapshot");
-        return await run(d.getAriaSnapshot({ css: "body" }));
-      };
-      const mine = await snap(cdp);
+      const url = `${base}/fixtures/${fixture}`;
+      const mine = await snapAria(requireDriver(cdp, "cdp"), url);
       expect(mine.split("\n").length).toBeGreaterThan(10);
-      expect(mine).toBe(await snap(pw));
+      expect(mine).toBe(await snapAria(requireDriver(pw, "playwright"), url));
     });
   }
 
   test("toMatchAriaSnapshot passes and fails on Direct CDP", async () => {
-    await run(cdp.launchApp(`${base}/fixtures/aria-basic.html`));
-    const expectCdp = createPromiseExpect(cdp, {
+    const activeCdp = requireDriver(cdp, "cdp");
+    await runEffectPromise(activeCdp.launchApp(`${base}/fixtures/aria-basic.html`));
+    const expectCdp = createPromiseExpect(activeCdp, {
       parse: parseWebHierarchy,
       platform: "web",
       defaults: { timeout: 300 },
@@ -173,25 +195,26 @@ describe("0.26 ARIA snapshot on Direct CDP", () => {
       .toMatchAriaSnapshot('- navigation "Other"')
       .then(
         () => "",
-        (e: unknown) => String(e),
+        (cause: unknown) => String(cause),
       );
     expect(err).toContain("ARIA snapshot did not match");
   });
 
   test("waits for the element, then fails clearly when it never comes", async () => {
-    await run(cdp.launchApp(`${base}/fixtures/aria-basic.html`));
-    await run(
-      cdp.evaluate(
+    const activeCdp = requireDriver(cdp, "cdp");
+    await runEffectPromise(activeCdp.launchApp(`${base}/fixtures/aria-basic.html`));
+    await runEffectPromise(
+      activeCdp.evaluate(
         `setTimeout(() => document.body.insertAdjacentHTML("beforeend", "<h4 id=late>Late</h4>"), 100), 1`,
       ),
     );
-    if (!cdp.getAriaSnapshot) throw new Error("expected cdp.getAriaSnapshot");
-    expect(await run(cdp.getAriaSnapshot({ css: "#late" }, 3_000))).toBe(
+    if (!activeCdp.getAriaSnapshot) throw new Error("expected cdp.getAriaSnapshot");
+    expect(await runEffectPromise(activeCdp.getAriaSnapshot({ css: "#late" }, 3_000))).toBe(
       '- heading "Late" [level=4]',
     );
-    const err = await run(cdp.getAriaSnapshot({ css: "#never" }, 100)).then(
+    const err = await runEffectPromise(activeCdp.getAriaSnapshot({ css: "#never" }, 100)).then(
       () => "",
-      (e: unknown) => String(e),
+      (cause: unknown) => String(cause),
     );
     expect(err).toContain("no element matches");
   });
@@ -201,17 +224,9 @@ describe("0.26 ARIA snapshot on Direct CDP", () => {
 // "electron" package where this repo can resolve it; skipped otherwise.
 const electronExe = process.env["SPANA_TEST_ELECTRON"] || resolveElectronExecutable();
 describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
-  let electron: RawDriverService;
+  let electron: RawDriverService | undefined;
   const appDir = join(import.meta.dir, "fixtures", "electron-app");
   let pids: number[] = [];
-  const alive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
   beforeAll(async () => {
     electron = await runEffectPromise(
       makeElectronCdpDriver({
@@ -227,17 +242,18 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
       .map(Number);
   });
   afterAll(async () => {
-    if (electron) await run(electron.killApp("")).catch(() => {});
+    if (electron) await runEffectPromise(electron.killApp("")).catch(() => {});
   });
 
   test("drives the app window: tap, fill, assert, ARIA snapshot", async () => {
+    const activeElectron = requireDriver(electron, "electron");
     const cfg = {
       parse: parseWebHierarchy,
       platform: "electron" as const,
       defaults: { timeout: 3_000 },
     };
-    const app = createPromiseApp(electron, "", cfg, undefined, { platform: "electron" });
-    const expectApp = createPromiseExpect(electron, cfg);
+    const app = createPromiseApp(activeElectron, "", cfg, undefined, { platform: "electron" });
+    const expectApp = createPromiseExpect(activeElectron, cfg);
     await app.launch();
     await app.fill(byCss("#name"), "Ada");
     await app.tap({ text: "Greet" });
@@ -246,7 +262,7 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
   });
 
   test("reports Electron and the real window size (no viewport override)", async () => {
-    const info = await run(electron.getDeviceInfo);
+    const info = await runEffectPromise(requireDriver(electron, "electron").getDeviceInfo);
     expect(info).toMatchObject({
       platform: "electron",
       driverType: "electron",
@@ -256,19 +272,25 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
   });
 
   test("resetFast clears storage and reloads the app page", async () => {
-    expect(await run(electron.evaluate("localStorage.getItem('k')"))).toBe("1");
-    if (!electron.resetFast) throw new Error("expected electron.resetFast");
-    await run(electron.resetFast());
-    expect(await run(electron.evaluate("localStorage.getItem('k')"))).toBeNull();
-    expect(await run(electron.evaluate("document.title"))).toBe("Electron fixture");
+    const activeElectron = requireDriver(electron, "electron");
+    expect(await runEffectPromise(activeElectron.evaluate("localStorage.getItem('k')"))).toBe("1");
+    if (!activeElectron.resetFast) throw new Error("expected electron.resetFast");
+    await runEffectPromise(activeElectron.resetFast());
+    expect(await runEffectPromise(activeElectron.evaluate("localStorage.getItem('k')"))).toBeNull();
+    expect(await runEffectPromise(activeElectron.evaluate("document.title"))).toBe(
+      "Electron fixture",
+    );
   });
 
   test("a second flow keeps the app window and its state reset rules", async () => {
-    if (!electron.beginFlow) throw new Error("expected electron.beginFlow");
-    await run(electron.beginFlow("second flow"));
-    expect(await run(electron.evaluate("document.title"))).toBe("Electron fixture");
+    const activeElectron = requireDriver(electron, "electron");
+    if (!activeElectron.beginFlow) throw new Error("expected electron.beginFlow");
+    await runEffectPromise(activeElectron.beginFlow("second flow"));
+    expect(await runEffectPromise(activeElectron.evaluate("document.title"))).toBe(
+      "Electron fixture",
+    );
     const app = createPromiseApp(
-      electron,
+      activeElectron,
       "",
       { parse: parseWebHierarchy, platform: "electron" as const, defaults: { timeout: 3_000 } },
       undefined,
@@ -277,21 +299,21 @@ describe.skipIf(!electronExe)("0.26 Electron over Direct CDP", () => {
     await app.launch();
     await app.fill(byCss("#name"), "Bo");
     await app.tap({ text: "Greet" });
-    expect(await run(electron.evaluate("document.getElementById('out').textContent"))).toBe(
-      "Hello Bo",
-    );
+    expect(
+      await runEffectPromise(activeElectron.evaluate("document.getElementById('out').textContent")),
+    ).toBe("Hello Bo");
   });
 
   test("killApp stops the Electron process", async () => {
     expect(pids.length).toBeGreaterThan(0);
-    expect(pids.some(alive)).toBe(true);
-    await run(electron.killApp(""));
-    expect(pids.filter(alive)).toEqual([]);
+    expect(pids.some(isPidAlive)).toBe(true);
+    await runEffectPromise(requireDriver(electron, "electron").killApp(""));
+    expect(pids.filter(isPidAlive)).toEqual([]);
   });
 });
 
 describe.skipIf(!electronExe)("0.26 Electron attach over Direct CDP", () => {
-  let proc: ElectronCdpProcess;
+  let proc: ElectronCdpProcess | undefined;
   beforeAll(async () => {
     proc = await launchElectronForCdp({
       executablePath: electronExe,
@@ -303,17 +325,14 @@ describe.skipIf(!electronExe)("0.26 Electron attach over Direct CDP", () => {
   });
 
   test("attaches by http endpoint and by browser ws URL, and leaves the app running", async () => {
+    if (!proc) throw new Error("expected Electron process");
     const rawVersion: unknown = await (await fetch(`${proc.endpoint}/json/version`)).json();
     const wsUrl = isRecord(rawVersion)
       ? asOptString(rawVersion["webSocketDebuggerUrl"])
       : undefined;
     if (!wsUrl) throw new Error("Expected webSocketDebuggerUrl in /json/version response");
-    for (const cdpUrl of [proc.endpoint, wsUrl]) {
-      const attached = await runEffectPromise(makeElectronCdpDriver({ cdpUrl }));
-      const title = `new Promise(r => document.readyState === "complete" ? r(document.title) : addEventListener("load", () => r(document.title)))`;
-      expect(await run(attached.evaluate(title))).toBe("Electron fixture");
-      await run(attached.killApp(""));
-    }
+    await verifyElectronAttach(proc.endpoint);
+    await verifyElectronAttach(wsUrl);
     // Not ours to stop: the app still answers after both detaches.
     expect((await fetch(`${proc.endpoint}/json/version`)).ok).toBe(true);
   });
@@ -323,16 +342,14 @@ describe("3.39 a pinned shell launches as given", () => {
   const shell = findHeadlessShellExecutable();
   let pinned: DirectCdpBrowserHandle | undefined;
   let picked: DirectCdpBrowserHandle | undefined;
-  const argsOf = (pid?: number) =>
-    spawnSync("ps", ["-o", "args=", "-p", String(pid)]).stdout.toString();
   let pinnedArgs = "";
   let pickedArgs = "";
   beforeAll(async () => {
     if (!shell) return;
     pinned = await launchDirectCdpBrowser({ headless: true, executablePath: shell });
     picked = await launchDirectCdpBrowser({ headless: true });
-    pinnedArgs = argsOf(pinned.pid);
-    pickedArgs = argsOf(picked.pid);
+    pinnedArgs = argsOfPid(pinned.pid);
+    pickedArgs = argsOfPid(picked.pid);
   });
   afterAll(async () => {
     await pinned?.close().catch(() => {});

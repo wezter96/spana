@@ -81,17 +81,25 @@ let cdpDriver: RawDriverService;
 let pwDriver: RawDriverService;
 let cdpPlainDriver: RawDriverService;
 let pwPlainDriver: RawDriverService;
+let cleanupServer: (() => void) | undefined;
+let cleanupBrowser: (() => Promise<void>) | undefined;
+const driverCleanups: Array<() => Promise<void>> = [];
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(req.url?.startsWith("/stall") ? STALL_PAGE : PAGE);
   });
+  cleanupServer = () => {
+    server.closeAllConnections();
+    server.close();
+  };
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const addr = server.address();
   if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
   base = `http://127.0.0.1:${addr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
+  cleanupBrowser = () => browser.close().catch(() => {});
   cdpDriver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
@@ -100,9 +108,11 @@ beforeAll(async () => {
       instantAnimations: true,
     }),
   );
+  driverCleanups.push(() => runEffectPromise(cdpDriver.killApp("")).catch(() => {}));
   pwDriver = await runEffectPromise(
     makePlaywrightDriver({ headless: true, baseUrl: base, instantAnimations: true }),
   );
+  driverCleanups.push(() => runEffectPromise(pwDriver.killApp("")).catch(() => {}));
   cdpPlainDriver = await runEffectPromise(
     makeLightweightCdpDriver({
       cdpUrl: browser.browserWsUrl,
@@ -110,18 +120,18 @@ beforeAll(async () => {
       useBrowserContexts: true,
     }),
   );
+  driverCleanups.push(() => runEffectPromise(cdpPlainDriver.killApp("")).catch(() => {}));
   pwPlainDriver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+  driverCleanups.push(() => runEffectPromise(pwPlainDriver.killApp("")).catch(() => {}));
 }, 30_000);
 
 afterAll(async () => {
-  if (cdpDriver) await runEffectPromise(cdpDriver.killApp("")).catch(() => {});
-  if (pwDriver) await runEffectPromise(pwDriver.killApp("")).catch(() => {});
-  for (const d of [cdpPlainDriver, pwPlainDriver]) {
-    if (d) await runEffectPromise(d.killApp("")).catch(() => {});
-  }
-  if (browser) await browser.close().catch(() => {});
-  server?.closeAllConnections();
-  server?.close();
+  await driverCleanups.reduce<Promise<void>>(
+    (chain, cleanup) => chain.then(() => cleanup()),
+    Promise.resolve(),
+  );
+  await cleanupBrowser?.();
+  cleanupServer?.();
 }, 20_000);
 
 const appFor = (driver: RawDriverService): PromiseApp =>
@@ -132,6 +142,13 @@ const appFor = (driver: RawDriverService): PromiseApp =>
     undefined,
     { platform: "web" },
   );
+
+const triggerTransitions = async (app: PromiseApp, remaining: number): Promise<void> => {
+  if (remaining <= 0) return;
+  await app.tap(byCss("#go"));
+  await app.evaluate(`document.getElementById("title").textContent`);
+  return triggerTransitions(app, remaining - 1);
+};
 
 // Starts the frozen transition and returns once its animations are frozen.
 const freezeTransition = async (app: PromiseApp) => {
@@ -194,10 +211,7 @@ for (const [engine, driver, plainDriver] of engines) {
     test("a view transition finishes at once, CSS and Web Animations alike", async () => {
       const app = appFor(driver());
       await app.openLink(`${base}/`);
-      for (let i = 1; i <= 3; i++) {
-        await app.tap(byCss("#go"));
-        await app.evaluate(`document.getElementById("title").textContent`);
-      }
+      await triggerTransitions(app, 3);
       const times = await app.evaluate<number[]>(`Promise.all(window.__vtDone)`);
       expect(times).toHaveLength(3);
       for (const ms of times) expect(ms).toBeLessThan(500); // 2–3 s without the override

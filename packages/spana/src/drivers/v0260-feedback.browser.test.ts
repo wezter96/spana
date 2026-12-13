@@ -8,6 +8,7 @@ import {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
   type DirectCdpBrowserHandle,
+  type FlowContext,
   type RawDriverService,
 } from "../index.js";
 import { executeFlow } from "../core/engine.js";
@@ -54,13 +55,42 @@ const keyedPage = (delay: number) => `<!doctype html><body><ul id="list"></ul><s
   setTimeout(() => list.insertBefore(item("B"), list.firstChild), ${delay});
 </script></body>`;
 
+async function dismissKeyedSequence(
+  app: FlowContext["app"],
+  base: string,
+  index: number,
+  total: number,
+  outcomes: string[],
+): Promise<void> {
+  if (index >= total) return;
+  await app.openLink(`${base}/keyed?d=${50 + ((index * 37) % 100)}`);
+  await app.tap({ testID: "dismiss-A" });
+  outcomes.push(await app.evaluate<string>('window.dismissed.join(",")'));
+  await dismissKeyedSequence(app, base, index + 1, total, outcomes);
+}
+
+const signIn =
+  (
+    base: string,
+    app: FlowContext["app"],
+    flowExpect: FlowContext["expect"],
+    seen?: string[],
+    to = "/app",
+  ) =>
+  async () => {
+    await app.openLink(`${base}/login?to=${to}`);
+    seen?.push(await app.getText({ css: "#before" }));
+    await app.tap({ testID: "login" });
+    await flowExpect({ testID: "state" }).toHaveText("signed in ada");
+  };
+
 describe("0.26 tap guard (2.38)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let base = "";
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   beforeAll(async () => {
-    server = http.createServer((req, res) => {
+    const created = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://x");
       const html = (() => {
         switch (url.pathname) {
@@ -77,8 +107,9 @@ describe("0.26 tap guard (2.38)", () => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(html);
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
@@ -92,8 +123,9 @@ describe("0.26 tap guard (2.38)", () => {
     server?.close();
   });
 
-  const run = (f: ReturnType<typeof flow>) =>
-    executeFlow(f, driver, {
+  const run = (f: ReturnType<typeof flow>) => {
+    if (!driver) throw new Error("expected initialized driver");
+    return executeFlow(f, driver, {
       appId: base,
       platform: "web",
       autoLaunch: false,
@@ -107,6 +139,7 @@ describe("0.26 tap guard (2.38)", () => {
         captureOnFailure: false,
       },
     });
+  };
 
   for (const path of ["/replace", "/replace-stop"]) {
     test(`a button replaced during the press is retried, not passed (${path})`, async () => {
@@ -127,11 +160,7 @@ describe("0.26 tap guard (2.38)", () => {
   test("a tap right after the target is stable dismisses it when a banner is inserted above", async () => {
     const outcomes: string[] = [];
     const f = flow("keyed", { autoLaunch: false }, async ({ app }) => {
-      for (let i = 0; i < 24; i++) {
-        await app.openLink(`${base}/keyed?d=${50 + ((i * 37) % 100)}`);
-        await app.tap({ testID: "dismiss-A" });
-        outcomes.push(await app.evaluate<string>('window.dismissed.join(",")'));
-      }
+      await dismissKeyedSequence(app, base, 0, 24, outcomes);
     });
     bunExpect((await run(f)).error?.message ?? "").toBe("");
     bunExpect(outcomes.filter((o) => o !== "A")).toEqual([]);
@@ -140,8 +169,10 @@ describe("0.26 tap guard (2.38)", () => {
 
 // An app that keeps sign-in state in a cookie and localStorage, and signs out on boot when the
 // stored profile is missing (2.42).
-const APP_PAGES = {
-  "/login": `<!doctype html><body><p id="before"></p><button data-testid="login">Sign in</button><script>
+const APP_PAGES = new Map<string, string>([
+  [
+    "/login",
+    `<!doctype html><body><p id="before"></p><button data-testid="login">Sign in</button><script>
     document.getElementById("before").textContent = document.cookie.includes("sid=") ? "had-session" : "no-session";
     document.querySelector("[data-testid=login]").onclick = () => {
       document.cookie = "sid=abc; path=/";
@@ -149,34 +180,42 @@ const APP_PAGES = {
       location.href = new URLSearchParams(location.search).get("to") || "/app";
     };
   </script></body>`,
+  ],
   // The same app without the sign-out on boot.
-  "/app-keep": `<!doctype html><body><p data-testid="state"></p><script>
+  [
+    "/app-keep",
+    `<!doctype html><body><p data-testid="state"></p><script>
     document.querySelector("[data-testid=state]").textContent =
       document.cookie.includes("sid=abc") ? "signed in " + localStorage.getItem("profile") : "signed out";
   </script></body>`,
-  "/app": `<!doctype html><body><p data-testid="state"></p><script>
+  ],
+  [
+    "/app",
+    `<!doctype html><body><p data-testid="state"></p><script>
     if (!localStorage.getItem("profile")) document.cookie = "sid=; path=/; max-age=0";
     document.querySelector("[data-testid=state]").textContent =
       document.cookie.includes("sid=abc") ? "signed in " + localStorage.getItem("profile") : "signed out";
   </script></body>`,
-} as Record<string, string>;
+  ],
+]);
 
 describe("0.26 app.snapshot restore (2.42)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let port = 0;
   let appHits: string[] = [];
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
-  let pw: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
+  let pw: RawDriverService | undefined;
   beforeAll(async () => {
-    server = http.createServer((req, res) => {
+    const created = http.createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://x").pathname;
       if (path === "/app") appHits.push(req.headers.cookie ?? "");
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(APP_PAGES[path] ?? "<p>none</p>");
+      res.end(APP_PAGES.get(path) ?? "<p>none</p>");
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     port = addr.port;
     browser = await launchDirectCdpBrowser({ headless: true });
@@ -190,13 +229,16 @@ describe("0.26 app.snapshot restore (2.42)", () => {
     pw = await runEffectPromise(makePlaywrightDriver({ headless: true }));
   });
   afterAll(async () => {
-    for (const d of [driver, pw]) if (d) await runEffectPromise(d.killApp("")).catch(() => {});
+    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
+    if (pw) await runEffectPromise(pw.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     server?.close();
   });
 
-  const exec = (f: ReturnType<typeof flow>, appId: string, on: RawDriverService = driver) =>
-    executeFlow(f, on, {
+  const exec = (f: ReturnType<typeof flow>, appId: string, on?: RawDriverService) => {
+    const target = on ?? driver;
+    if (!target) throw new Error("expected initialized driver");
+    return executeFlow(f, target, {
       appId,
       platform: "web",
       autoLaunch: false,
@@ -210,25 +252,18 @@ describe("0.26 app.snapshot restore (2.42)", () => {
         captureOnFailure: false,
       },
     });
-  const signIn =
-    (base: string, app: any, expect: any, seen?: string[], to = "/app") =>
-    async () => {
-      await app.openLink(`${base}/login?to=${to}`);
-      seen?.push(await app.getText({ css: "#before" }));
-      await app.tap({ testID: "login" });
-      await expect({ testID: "state" }).toHaveText("signed in ada");
-    };
+  };
 
   test("a restore boots the app once, with its storage", async () => {
     const base = `http://127.0.0.1:${port}`;
     const outcomes: string[] = [];
-    const first = flow("snap 1", { autoLaunch: false }, async ({ app, expect }) => {
-      outcomes.push(await app.snapshot("user", signIn(base, app, expect)));
+    const first = flow("snap 1", { autoLaunch: false }, async ({ app, expect: flowExpect }) => {
+      outcomes.push(await app.snapshot("user", signIn(base, app, flowExpect)));
     });
-    const second = flow("snap 2", { autoLaunch: false }, async ({ app, expect }) => {
+    const second = flow("snap 2", { autoLaunch: false }, async ({ app, expect: flowExpect }) => {
       appHits = [];
-      outcomes.push(await app.snapshot("user", signIn(base, app, expect)));
-      await expect({ testID: "state" }).toHaveText("signed in ada");
+      outcomes.push(await app.snapshot("user", signIn(base, app, flowExpect)));
+      await flowExpect({ testID: "state" }).toHaveText("signed in ada");
     });
     bunExpect((await exec(first, base)).error?.message ?? "").toBe("");
     bunExpect((await exec(second, base)).error?.message ?? "").toBe("");
@@ -241,13 +276,14 @@ describe("0.26 app.snapshot restore (2.42)", () => {
     const base = `http://127.0.0.1:${port}`;
     const outcomes: string[] = [];
     const step = (name: string) =>
-      flow(name, { autoLaunch: false }, async ({ app, expect }) => {
+      flow(name, { autoLaunch: false }, async ({ app, expect: flowExpect }) => {
         appHits = [];
         await app.openLink("about:blank");
         await app.clearCookies();
-        outcomes.push(await app.snapshot("pw-user", signIn(base, app, expect)));
-        await expect({ testID: "state" }).toHaveText("signed in ada");
+        outcomes.push(await app.snapshot("pw-user", signIn(base, app, flowExpect)));
+        await flowExpect({ testID: "state" }).toHaveText("signed in ada");
       });
+    if (!pw) throw new Error("expected initialized Playwright driver");
     bunExpect((await exec(step("pw 1"), base, pw)).error?.message ?? "").toBe("");
     bunExpect((await exec(step("pw 2"), base, pw)).error?.message ?? "").toBe("");
     bunExpect(outcomes).toEqual(["created", "restored"]);
@@ -258,15 +294,23 @@ describe("0.26 app.snapshot restore (2.42)", () => {
     const base = `http://127.0.0.1:${port}`;
     const seen: string[] = [];
     let outcome = "";
-    const again = flow("snap validate", { autoLaunch: false }, async ({ app, expect }) => {
-      // Created first, so the failing validate below restores a real session.
-      await app.snapshot("keep-user", signIn(base, app, expect, [], "/app-keep"));
-      outcome = await app.snapshot("keep-user", signIn(base, app, expect, seen, "/app-keep"), {
-        validate: async () => {
-          throw new Error("session revoked");
-        },
-      });
-    });
+    const again = flow(
+      "snap validate",
+      { autoLaunch: false },
+      async ({ app, expect: flowExpect }) => {
+        // Created first, so the failing validate below restores a real session.
+        await app.snapshot("keep-user", signIn(base, app, flowExpect, [], "/app-keep"));
+        outcome = await app.snapshot(
+          "keep-user",
+          signIn(base, app, flowExpect, seen, "/app-keep"),
+          {
+            validate: async () => {
+              throw new Error("session revoked");
+            },
+          },
+        );
+      },
+    );
     bunExpect((await exec(again, base)).error?.message ?? "").toBe("");
     bunExpect([outcome, seen]).toEqual(["created", ["no-session"]]);
   });
@@ -276,8 +320,8 @@ describe("0.26 app.snapshot restore (2.42)", () => {
     const w2 = `http://localhost:${port}`;
     const outcomes: string[] = [];
     const on = (base: string) =>
-      flow(`snap ${base}`, { autoLaunch: false }, async ({ app, expect }) => {
-        outcomes.push(await app.snapshot("worker-user", signIn(base, app, expect)));
+      flow(`snap ${base}`, { autoLaunch: false }, async ({ app, expect: flowExpect }) => {
+        outcomes.push(await app.snapshot("worker-user", signIn(base, app, flowExpect)));
         bunExpect(await app.evaluate<string>("location.origin")).toBe(base);
       });
     bunExpect((await exec(on(w1), w1)).error?.message ?? "").toBe("");
