@@ -2,6 +2,8 @@
 
 ## Working agreement (2026-12-12)
 
+Iterations 1–4 ran under the agreement below; iteration 5 (2026-12-12/13, in a cloud sandbox independent of the user's machine) continued the finite backlog under the same constraints: no npm release, no engine rewrite, one implementation writer, review checkpoints on a named branch before main.
+
 - Start: `cc3f9330654fa2f9c6e0718f1ff4b4eec8d97eee`; one implementation writer.
 - Stop starting changes by 15:30 UTC; hard stop 15:48:40 UTC (16:48:40 Europe/Rome).
 - Preserve the Promise API, optimized engine, flow runner, tracing, reports, capability boundaries and debt/security gates. No npm publishing or force pushes.
@@ -22,10 +24,11 @@ Fresh sandbox initially lacked Git, Chromium libraries and `ps`; installed via H
 - [x] Experimental entry export/build/type wiring and supported runner example (`docs/examples/effect-native.md`).
 - [x] Refresh Fetch patterns on partial unroute.
 - [x] Measure and improve waitForFunction polling, retaining explicit interval semantics and navigation retry behavior.
-- [ ] Schema-validated evaluation; Effect-capable network/dialog handlers where supported.
-- [ ] Reproducible semantic/overhead samples (microbenchmarks explicitly not whole-E2E results).
-- [ ] Full gates per landed iteration: focused tests, lint, lint:debt, knip (record warning backlog), workspace check-types, complete tests.
-- [ ] Reconcile fresh remote main; land only validated work, otherwise checkpoint a named branch with blockers.
+- [x] Schema-validated evaluation (decode inside the recorded step); scoped Effect-native route and dialog handlers on web drivers (iteration 5).
+- [x] Reproducible semantic/overhead samples (microbenchmarks explicitly not whole-E2E results): `benchmarks/effect/README.md`.
+- [x] Full gates per landed iteration: focused tests, lint, lint:debt, knip, workspace check-types, complete tests, package build, packed consumer, browser smoke.
+- [x] Reconcile fresh remote main; land only validated work, checkpointing a named branch first (`wip/effect-handlers`).
+- [x] Finite cancellation audit with documented external limits (below). No further backlog items in this plan.
 
 ## Architecture decisions
 
@@ -53,7 +56,7 @@ Verification (actual):
 - Consumer (packed tarball, real copies, separately installed `effect@4.1.7`, `vitest@5.0.0`, `@effect/vitest@4.1.7`, `/tmp/spana-i2-consumer2`): strict `tsc` (TypeScript 7, `skipLibCheck: false`, no paths) exit 0 incl. caller-implemented `RawDriverService`, `yield* new Spana.DriverError(...)`, `Effect<void, LocateError>` via `Effect.provide(SessionLive)`; vitest 2 pass with `it.live`.
 - Gates: lint 0/0; lint:debt ok 1,160/7 rules; Knip exit 0 (backlog 65 exports / 67 types, no new); workspace check-types 8/8; package build ok; complete suite `bun test --isolate packages` **1,249 pass, 19 skip, 0 fail** (153.86 s; `/tmp/spana-i2-fulltest.log`). An earlier full run caught one scheduling-dependent assertion (remaining-ms text in the parity test), now normalized; 3 focused reruns stable.
 
-Known limits: `it.effect`'s TestClock freezes coordinator polling (use `it.live` or `TestClock.adjust`). Pre-existing: main-entry vendored declarations are not assignable from a caller's own `effect` (distinct `NodeInspectSymbol` unique symbols), e.g. a caller-written driver typed via `spana-test`; the `./effect` entry avoids it. Running `vendor-effect-types.ts` twice without a rebuild empties `dist/vendor` (pre-existing non-idempotency; the new closure step itself is idempotent). Promise-backed driver calls still run to completion after interruption (no AbortSignal plumbing into drivers).
+Known limits: `it.effect`'s TestClock freezes coordinator polling (use `it.live` or `TestClock.adjust`). Pre-existing: main-entry vendored declarations are not assignable from a caller's own `effect` (distinct `NodeInspectSymbol` unique symbols), e.g. a caller-written driver typed via `spana-test`; the `./effect` entry avoids it. Running `vendor-effect-types.ts` twice without a rebuild empties `dist/vendor` (pre-existing non-idempotency; the new closure step itself is idempotent; fixed in iteration 5). Promise-backed driver calls still run to completion after interruption (no AbortSignal plumbing into drivers).
 
 ### Reconciliation before iteration 2 landing
 
@@ -67,7 +70,9 @@ Compatibility limitation: known DriverError identity is preserved; other tagged 
 
 ## Remaining gaps / blockers
 
-No product blocker identified. Platform/opt-in skips are not verified platforms. Complete gates and measurements are required before landing.
+No product blocker. Platform/opt-in skips are not verified platforms. The limits listed under
+iteration 5 are external constraints (Promise-backed driver calls cannot be cancelled), not open
+work items in this plan.
 
 ## Iteration 3 — partial unroute (validated, pending commit)
 
@@ -83,3 +88,87 @@ No product blocker identified. Platform/opt-in skips are not verified platforms.
 Seven new deterministic regressions (Effect TestClock) cover timing policy, non-overlap, drift, explicit cadence, transient/nontransient errors, hanging predicate, interruption, zero/invalid timing, generic arguments and Promise/native semantic parity. Focused API suite **35 pass**. Complete suite **1,259 pass, 19 skip, 0 fail** (155.00 s); lint0/0, debt237/6, Knip0, workspace types8/8.
 
 Measured final-policy browser samples: 5/25 ms predicates **~103 → ~26.7 ms** (~74% less), 70ms **103.34 →76.68ms**, 250ms **306.88→302.11ms**,750ms **817.18→802.24ms**. Counts2→2,2→2,2→4,4→7,9→12 respectively; explicit100ms control remains near old behavior. Initial continuously-ramped design regressed the750ms case and was rejected; raw prototype/final samples and caveats retained under `benchmarks/effect`. Not whole-E2E results. Interception iteration landed [ef777aa](https://github.com/wezter96/spana/commit/ef777aacde1c4cffd88fed16db08e84bff17fb1f).
+
+## Iteration 5 — scoped handlers, overhead, cancellation audit
+
+Base: [`17c791d`](https://github.com/wezter96/spana/commit/17c791d3b3e76975f3ebd9f931887abcf29f3502)
+(main after #16 lazy driver Effects and #17 ManagedRuntime boundary/spans; both retained). Review
+checkpoints on branch [`wip/effect-handlers`](https://github.com/wezter96/spana/tree/wip/effect-handlers).
+An earlier, uncommitted attempt was lost with its sandbox; this is a reimplementation on current
+main from its recorded design plus review fixes, not a copy of pre-refactor files.
+
+### Handlers (`src/effect/handlers.ts`, `src/effect/handler-context.ts`)
+
+- `route(matcher, handler, { concurrency?, timeoutMs? })` and `onDialog(handler, options?)`:
+  scoped registrations whose handlers are Effects run with the registering fiber's services
+  (`FiberSet.runtimePromise`); the driver gets a callback that never rejects.
+- Resolution: an event is resolved once, by the handler or the driver's fallback (route continue,
+  dialog dismiss) when the handler leaves it unresolved, fails, times out or is interrupted.
+  Already-resolved events are not rolled back (fulfill-then-fail stays fulfilled).
+- Failures: `RouteHandlerError` (`matcher`, `method` or `"unknown"`, original `cause`) and
+  `DialogHandlerError`. A native flow races its body against the first handler failure (failing
+  the flow, interrupting the body, running finalizers); elsewhere `registration.failures`.
+- `timeoutMs` (route 30 s, dialog 10 s, positive finite) is a per-event budget that wraps the
+  wait for a `concurrency` slot as well as the run, using a private timeout marker (a handler's
+  own `TimeoutError` is not misreported). Interruption waits for uninterruptible regions; a
+  request method already sent is abandoned, not cancelled. Queued events are in-memory fibers,
+  one per paused browser event, each bounded by the budget.
+- `request()` is read exactly once (a throwing getter is reported, not re-invoked). Response
+  `body`/`json` are called with the response as receiver.
+- Native operations fail fast inside any handler (`InHandler`), on every session: the paused
+  page action holds its session permit.
+- Registration: waiting for the session permit stays interruptible; the dispatched driver call is
+  uninterruptible so rollback never races it. Route removal is the exact `unroute(matcher, raw)`;
+  a failed registration rolls back only what it added and keeps the original error.
+- Dialog slot: claim + reset finalizer are one `acquireRelease`; the slot stays held until the
+  driver confirms the `null` reset (a pending reset cannot clobber a newer handler); a failed or
+  timed-out reset leaves the slot `stuck` and later scoped `onDialog` calls on that session are
+  refused. A registration interrupted before dispatch resets nothing on the driver.
+- Playwright: route/mock/block registration removes its definition if applying it fails, so a
+  later reapply does not resurrect it. CDP already dropped unapplied rules on `unroute`.
+
+### Other changes
+
+- `operation` reads the call-site stack only when a recorded step fails (`callSite` object).
+- `evaluateSchema` decodes inside the recorded `evaluate(...)` step (keeps #17's
+  `Spana.evaluateSchema` span); a mismatch is that step's failure, pointing at the call site.
+- `releaseTimeoutMs` must be a positive finite number (defect otherwise).
+- `vendor-effect-types.ts`: rerunning without a fresh declaration emit is byte-identical (it
+  re-collects already-vendored modules; an empty set fails instead of deleting the vendor dir).
+
+### Cancellation audit (finite)
+
+| Boundary                                | Behavior                                                                      | Limit                                                                                                                                                                               |
+| --------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session permit (`maxConcurrentActions`) | Bounds active operation fibers; closed sessions reject queued operations      | An interrupted Promise-backed driver call keeps running and can overlap the next operation; no AbortSignal reaches drivers. Prefer a fresh scoped session after interrupting input. |
+| `scopedAppSession` acquire              | Uninterruptible: an interruption cannot strand a returned driver              | A hanging acquire delays interruption; `Effect.timeout` inside it cannot help. Use transport-native deadlines or an explicitly interruptible step with its own cleanup.             |
+| Session/handler release                 | Interruptible, bounded (`releaseTimeoutMs`, handler 5 s), logged              | An abandoned Promise-backed close/unroute may still complete later. A timed-out dialog reset quarantines the slot.                                                                  |
+| Handler runs                            | Interrupted on timeout and scope close; driver fallback for unresolved events | Uninterruptible regions finish first; dispatched request methods are not cancelled.                                                                                                 |
+| Flow timeout                            | Interrupts native bodies; runner waits (bounded) for finalizers               | Promise bodies are abandoned as before.                                                                                                                                             |
+
+### Verification (actual, on the branch)
+
+- Focused: `src/effect/handlers.test.ts` **21 pass** (services, fetch/text/json receiver,
+  postData, typed fail/throw/die/reject causes, fulfill-then-fail, throwing `request()` getter,
+  timeout, close interrupts in-flight runs and late events, queued-wait timeout,
+  uninterruptible-region timeout, concurrency bound and invalid options, failed-registration
+  rollback order, in-handler fail-fast, unsupported drivers, report steps and `Handler` spans,
+  dialog slot reuse/pending reset/stuck reset/interruption stress with `MaxOpsBeforeYield=1`,
+  accepted-then-failed dialog, native flow failure, `evaluateSchema` step + stack); the stress
+  test fails against a claim-then-`addFinalizer` implementation. `api/effect-flow.test.ts` 35 pass.
+- Browser smoke `src/effect/handlers.browser.test.ts` (pinned headless shell 1255, Direct CDP and
+  Playwright Chromium): mock, fetch-and-edit, fail → network, fulfill-then-fail kept, fail-fast
+  operation, dialog accept, runner flow failing with `RouteHandlerError` and steps
+  `launch, openLink, route, tap`: **3/3, three consecutive runs**.
+- Complete suite `bun test --isolate packages` on the final tree: **1,283 pass, 19 skip, 0 fail**
+  (171 s; 1,279 at an earlier checkpoint).
+- Gates: lint **0/0 (302 rules)**, lint:debt **3 hits/1 rule** (unchanged), Knip **0**, workspace
+  types **8/8**, lint-plugin tests **20/20**, package build ok (Studio embed skipped: no Studio
+  build in the sandbox); vendor rerun byte-identical (369 declaration files, 118 vendored).
+- Consumer: packed tarball (real copy) with separately installed `effect@4.1.7`, `vitest@5.0.0`,
+  `@effect/vitest@4.1.7`, TypeScript 7.0.2 strict + `exactOptionalPropertyTypes`,
+  `skipLibCheck: false`: `tsc` exit 0 for route/onDialog/flow/error types and the main entry (with
+  the optional `playwright-core` peer installed, as before); Vitest `it.live` **1/1**.
+- Overhead: native tap in a no-I/O fixture **74.1 → 64.3 µs** recorded and **64.2 → 52.2 µs**
+  without a recorder (Promise controls 62.2/63.2 and 51.4/50.2 µs); real browser taps unchanged at
+  ~16.67 ms. Details and caveats in `benchmarks/effect/README.md`.
