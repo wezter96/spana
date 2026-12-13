@@ -181,7 +181,7 @@ const SOKHEM_SMOKE_FLOWS: SokhemFlow[] = [
       await waitForJs(
         `(() => { const h = document.querySelector("h1"); return !!h && h.getBoundingClientRect().height > 0; })()`,
       );
-      const jsErrors = await runEffectPromise(driver.getJSErrors!());
+      const jsErrors = driver.getJSErrors ? await runEffectPromise(driver.getJSErrors()) : [];
       const nonHydration = jsErrors.filter(
         (e) => !e.message.includes("Hydration") && !e.message.includes("hydrating"),
       );
@@ -335,7 +335,8 @@ async function runSpanaSokhem(
       };
 
       while (queue.length > 0) {
-        const flow = queue.shift()!;
+        const flow = queue.shift();
+        if (!flow) break;
         const fStart = performance.now();
         try {
           await flow.run({ driver, coord, goto, waitForJs });

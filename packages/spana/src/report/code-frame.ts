@@ -47,9 +47,11 @@ function parseStackFrames(stack: string): ParsedStackFrame[] {
     // Matches both "at fn (/path/file.ts:12:5)" and "at /path/file.ts:12:5"
     const match = line.match(/\((.+):(\d+):(\d+)\)$/) ?? line.match(/^at\s+(.+):(\d+):(\d+)$/);
     if (!match) continue;
-    const file = normalizeStackFile(match[1]!);
-    const lineNum = Number.parseInt(match[2]!, 10);
-    const colNum = Number.parseInt(match[3]!, 10);
+    const [, rawFile, rawLineNum, rawColNum] = match;
+    if (!rawFile || !rawLineNum || !rawColNum) continue;
+    const file = normalizeStackFile(rawFile);
+    const lineNum = Number.parseInt(rawLineNum, 10);
+    const colNum = Number.parseInt(rawColNum, 10);
     if (!file || !Number.isFinite(lineNum) || lineNum < 1) continue;
     frames.push({
       file,

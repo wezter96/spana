@@ -12,10 +12,12 @@ export function parseHarmonyBounds(raw?: string): {
   if (!raw) return { x: 0, y: 0, width: 0, height: 0 };
   const match = raw.match(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/);
   if (!match) return { x: 0, y: 0, width: 0, height: 0 };
-  const x1 = Number.parseInt(match[1]!, 10);
-  const y1 = Number.parseInt(match[2]!, 10);
-  const x2 = Number.parseInt(match[3]!, 10);
-  const y2 = Number.parseInt(match[4]!, 10);
+  const [, sx1, sy1, sx2, sy2] = match;
+  if (!sx1 || !sy1 || !sx2 || !sy2) return { x: 0, y: 0, width: 0, height: 0 };
+  const x1 = Number.parseInt(sx1, 10);
+  const y1 = Number.parseInt(sy1, 10);
+  const x2 = Number.parseInt(sx2, 10);
+  const y2 = Number.parseInt(sy2, 10);
   return {
     x: x1,
     y: y1,

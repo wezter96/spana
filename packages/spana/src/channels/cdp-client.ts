@@ -59,6 +59,32 @@ interface CdpTargetInfo {
   readonly browserContextId?: string;
 }
 
+type EvalCallback<T> = { bivariance(...args: readonly unknown[]): T }["bivariance"];
+
+type CdpJsonPrimitive = string | number | boolean | null | undefined;
+type CdpJsonValue = CdpJsonPrimitive | readonly CdpJsonValue[] | CdpJsonObject;
+interface CdpJsonObject {
+  [key: string]: CdpJsonValue;
+}
+
+interface CdpCommandPayload {
+  id: number;
+  method: string;
+  params: object;
+  sessionId?: string;
+}
+
+interface CdpRuntimeEvaluateParams {
+  expression: string;
+  returnByValue: boolean;
+  awaitPromise?: boolean;
+  contextId?: number;
+}
+
+function isCdpJsonObject(value: unknown): value is CdpJsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 interface CdpFrameInfo {
   readonly id?: string;
   readonly parentId?: string;
@@ -70,7 +96,7 @@ interface CdpFrameInfo {
 interface CdpRequestInfo {
   readonly url?: string;
   readonly method?: string;
-  readonly headers?: Record<string, unknown>;
+  readonly headers?: CdpJsonObject;
   readonly postData?: string;
 }
 
@@ -78,7 +104,7 @@ interface CdpResponseInfo {
   readonly url?: string;
   readonly status?: number;
   readonly statusText?: string;
-  readonly headers?: Record<string, unknown>;
+  readonly headers?: CdpJsonObject;
   readonly mimeType?: string;
   readonly fromDiskCache?: boolean;
   readonly fromServiceWorker?: boolean;
@@ -176,7 +202,7 @@ interface CdpEventMap {
   };
   "Network.requestWillBeSentExtraInfo": {
     readonly requestId?: string;
-    readonly headers?: Record<string, unknown>;
+    readonly headers?: CdpJsonObject;
   };
   "Network.responseReceived": {
     readonly requestId?: string;
@@ -188,7 +214,7 @@ interface CdpEventMap {
   };
   "Network.responseReceivedExtraInfo": {
     readonly requestId?: string;
-    readonly headers?: Record<string, unknown>;
+    readonly headers?: CdpJsonObject;
     readonly statusCode?: number;
   };
   "Network.loadingFinished": {
@@ -234,7 +260,7 @@ export interface MinimalWebSocket {
   readonly readyState: number;
   send(data: string): void;
   /** Optional zero-copy fast path used by `CdpWebSocketMultiplexer` to avoid double JSON parse/stringify. */
-  sendParsed?(payload: Record<string, unknown>): void;
+  sendParsed?(payload: object): void;
   close(): void;
   addEventListener(type: string, listener: (event: unknown) => void): void;
   removeEventListener?(type: string, listener: (event: unknown) => void): void;
@@ -316,17 +342,17 @@ function decodeWsEventData(event: unknown): string {
   return Buffer.isBuffer(evData) ? evData.toString("utf8") : "";
 }
 
-function parseJsonRecord(raw: string): Record<string, unknown> | null {
+function parseJsonRecord(raw: string): CdpJsonObject | null {
   try {
     const rawParsed: unknown = JSON.parse(raw);
-    return isRecord(rawParsed) ? rawParsed : null;
+    return isCdpJsonObject(rawParsed) ? rawParsed : null;
   } catch {
     return null;
   }
 }
 
-function extractParsedWsMessage(event: unknown): Record<string, unknown> | null {
-  if (isRecord(event) && isRecord(event["parsed"])) {
+function extractParsedWsMessage(event: unknown): CdpJsonObject | null {
+  if (isRecord(event) && isCdpJsonObject(event["parsed"])) {
     return event["parsed"];
   }
   return parseJsonRecord(decodeWsEventData(event));
@@ -373,7 +399,7 @@ class VirtualCdpWebSocket implements MinimalWebSocket {
     this.mux.handleClientSend(this, data);
   }
 
-  sendParsed(payload: Record<string, unknown>): void {
+  sendParsed(payload: object): void {
     this.mux.handleClientSendParsed(this, payload);
   }
 
@@ -532,10 +558,7 @@ export class CdpWebSocketMultiplexer {
     }
   }
 
-  private recordMultiplexerOwnership(
-    entry: MultiplexerInFlight,
-    parsed: Record<string, unknown>,
-  ): void {
+  private recordMultiplexerOwnership(entry: MultiplexerInFlight, parsed: CdpJsonObject): void {
     const res = isRecord(parsed["result"]) ? parsed["result"] : undefined;
     const resBcid = res ? asOptString(res["browserContextId"]) : undefined;
     const resSid = res ? asOptString(res["sessionId"]) : undefined;
@@ -551,7 +574,7 @@ export class CdpWebSocketMultiplexer {
     }
   }
 
-  private handleMultiplexerResponse(globalId: number, parsed: Record<string, unknown>): void {
+  private handleMultiplexerResponse(globalId: number, parsed: CdpJsonObject): void {
     const entry = this.inFlight.get(globalId);
     if (!entry) return;
     this.inFlight.delete(globalId);
@@ -563,9 +586,7 @@ export class CdpWebSocketMultiplexer {
     entry.client.emit("message", { parsed });
   }
 
-  private extractEventBrowserContextId(
-    params: Record<string, unknown> | undefined,
-  ): string | undefined {
+  private extractEventBrowserContextId(params: CdpJsonObject | undefined): string | undefined {
     if (!params) return undefined;
     const targetInfo = isRecord(params["targetInfo"]) ? params["targetInfo"] : undefined;
     const fromTarget = targetInfo ? asOptString(targetInfo["browserContextId"]) : undefined;
@@ -585,10 +606,10 @@ export class CdpWebSocketMultiplexer {
 
   private resolveEventOwner(
     method: string,
-    parsed: Record<string, unknown>,
+    parsed: CdpJsonObject,
   ): VirtualCdpWebSocket | undefined {
     const sid = asOptString(parsed["sessionId"]);
-    const params = isRecord(parsed["params"]) ? parsed["params"] : undefined;
+    const params = isCdpJsonObject(parsed["params"]) ? parsed["params"] : undefined;
     const bcid = this.extractEventBrowserContextId(params);
     let owner = this.lookupEventOwner(sid, bcid);
     const paramSid = params ? asOptString(params["sessionId"]) : undefined;
@@ -602,11 +623,7 @@ export class CdpWebSocketMultiplexer {
     return owner;
   }
 
-  private handleMultiplexerEvent(
-    method: string,
-    parsed: Record<string, unknown>,
-    raw: string,
-  ): void {
+  private handleMultiplexerEvent(method: string, parsed: CdpJsonObject, raw: string): void {
     const owner = this.resolveEventOwner(method, parsed);
     if (owner) {
       if (owner.readyState !== WS_CLOSED) {
@@ -624,19 +641,15 @@ export class CdpWebSocketMultiplexer {
 
   /** @internal */
   handleClientSend(client: VirtualCdpWebSocket, data: string): void {
-    let parsed: Record<string, any>;
-    try {
-      const rawParsed: unknown = JSON.parse(data);
-      if (!isRecord(rawParsed)) return;
-      parsed = rawParsed;
-    } catch {
-      return;
-    }
+    const parsed = parseJsonRecord(data);
+    if (!parsed) return;
     this.handleClientSendParsed(client, parsed);
   }
 
   /** @internal */
-  handleClientSendParsed(client: VirtualCdpWebSocket, parsed: Record<string, any>): void {
+  handleClientSendParsed(client: VirtualCdpWebSocket, payload: object): void {
+    if (!isCdpJsonObject(payload)) return;
+    const parsed = payload;
     const localId = parsed["id"];
     if (typeof localId !== "number") return;
 
@@ -888,7 +901,7 @@ function filterChildSessionsBySpecs(
 }
 
 function buildFrameScriptExpression(
-  script: string | ((...args: unknown[]) => unknown),
+  script: string | EvalCallback<unknown>,
   args: unknown[],
 ): string {
   if (typeof script !== "function") return buildEvaluateExpression(script, args);
@@ -1065,7 +1078,7 @@ export class CdpDomChannel implements DomChannel {
   private pendingEventCancels = new Set<(err: Error) => void>();
   private eventListeners = new Map<
     string,
-    Set<(params: Record<string, unknown>, sessionId?: string) => void>
+    Set<(params: CdpJsonObject, sessionId?: string) => void>
   >();
   private currentTargetId: string | null = null;
   private activeSessionId: string | null = null;
@@ -1301,7 +1314,7 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  private handleRpcResponse(id: number, parsed: Record<string, unknown>): void {
+  private handleRpcResponse(id: number, parsed: CdpJsonObject): void {
     const entry = this.pending.get(id);
     if (!entry) return;
     this.pending.delete(id);
@@ -1318,8 +1331,8 @@ export class CdpDomChannel implements DomChannel {
     entry.resolve(parsed["result"]);
   }
 
-  private handleCdpEvent(method: string, parsed: Record<string, unknown>): void {
-    const eventParams = isRecord(parsed["params"]) ? parsed["params"] : {};
+  private handleCdpEvent(method: string, parsed: CdpJsonObject): void {
+    const eventParams: CdpJsonObject = isCdpJsonObject(parsed["params"]) ? parsed["params"] : {};
     const sessionId = asOptString(parsed["sessionId"]);
     const ctxSidKey = sessionId ?? this.activeSessionId ?? "";
     this.handleLifecycleEvent(method, eventParams, ctxSidKey);
@@ -1347,7 +1360,7 @@ export class CdpDomChannel implements DomChannel {
 
   private handleFrameNavigatedOrDetached(
     method: "Page.frameNavigated" | "Page.frameDetached",
-    eventParams: Record<string, unknown>,
+    eventParams: CdpJsonObject,
     ctxSidKey: string,
   ): void {
     const frame = isRecord(eventParams["frame"]) ? eventParams["frame"] : undefined;
@@ -1368,7 +1381,7 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private parseDefaultExecutionContext(
-    eventParams: Record<string, unknown>,
+    eventParams: CdpJsonObject,
   ): { ctxId: number; frameId: string | undefined } | null {
     const ctx = isRecord(eventParams["context"]) ? eventParams["context"] : undefined;
     if (!ctx || typeof ctx["id"] !== "number") return null;
@@ -1378,10 +1391,7 @@ export class CdpDomChannel implements DomChannel {
     return { ctxId: ctx["id"], frameId: asOptString(aux["frameId"]) };
   }
 
-  private handleExecutionContextCreated(
-    eventParams: Record<string, unknown>,
-    ctxSidKey: string,
-  ): void {
+  private handleExecutionContextCreated(eventParams: CdpJsonObject, ctxSidKey: string): void {
     const info = this.parseDefaultExecutionContext(eventParams);
     if (!info) return;
     const knownMain = this.mainFrameIds.get(ctxSidKey);
@@ -1399,10 +1409,7 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  private handleExecutionContextDestroyed(
-    eventParams: Record<string, unknown>,
-    ctxSidKey: string,
-  ): void {
+  private handleExecutionContextDestroyed(eventParams: CdpJsonObject, ctxSidKey: string): void {
     const destroyedId =
       typeof eventParams["executionContextId"] === "number"
         ? eventParams["executionContextId"]
@@ -1414,7 +1421,7 @@ export class CdpDomChannel implements DomChannel {
 
   private handleLifecycleEvent(
     method: string,
-    eventParams: Record<string, unknown>,
+    eventParams: CdpJsonObject,
     ctxSidKey: string,
   ): void {
     if (method === "Page.frameNavigated" || method === "Page.frameDetached") {
@@ -1437,7 +1444,7 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  private recordEvalStartBinding(method: string, eventParams: Record<string, unknown>): void {
+  private recordEvalStartBinding(method: string, eventParams: CdpJsonObject): void {
     if (method !== "Runtime.bindingCalled") return;
     const name = asOptString(eventParams["name"]);
     const payload = asOptString(eventParams["payload"]);
@@ -1448,7 +1455,7 @@ export class CdpDomChannel implements DomChannel {
 
   private dispatchEventListeners(
     method: string,
-    eventParams: Record<string, unknown>,
+    eventParams: CdpJsonObject,
     sessionId: string | undefined,
   ): void {
     const listeners = this.eventListeners.get(method);
@@ -1476,7 +1483,7 @@ export class CdpDomChannel implements DomChannel {
 
   private trackCrashEvent(
     method: string,
-    params: Record<string, unknown>,
+    params: CdpJsonObject,
     sessionId: string | undefined,
   ): void {
     if (method === "Inspector.targetCrashed") {
@@ -1560,7 +1567,7 @@ export class CdpDomChannel implements DomChannel {
     this.hostNetworkTracking = enabled;
   }
 
-  private trackRequestWillBeSent(key: string, params: Record<string, unknown>): void {
+  private trackRequestWillBeSent(key: string, params: CdpJsonObject): void {
     // Document loads are waited for through readyState; an OOPIF document request starts here
     // and ends in the iframe's session (or never), which would keep the page "busy" forever.
     const reqType = params["type"];
@@ -1573,14 +1580,14 @@ export class CdpDomChannel implements DomChannel {
     if (reqType === "EventSource") this.openStreams.set(key, false);
   }
 
-  private trackWebSocketCreated(key: string, params: Record<string, unknown>): void {
+  private trackWebSocketCreated(key: string, params: CdpJsonObject): void {
     const wsUrl = asOptString(params["url"]);
     if (isDevServerReloadChannel(wsUrl)) return;
     this.inflightRequests.set(key, undefined);
     this.openStreams.set(key, false);
   }
 
-  private trackWebSocketHandshake(key: string, params: Record<string, unknown>): void {
+  private trackWebSocketHandshake(key: string, params: CdpJsonObject): void {
     const rawReq: unknown = params["request"];
     const rawHeaders: unknown = isRecord(rawReq) ? rawReq["headers"] : undefined;
     if (!isRecord(rawHeaders)) return;
@@ -1601,7 +1608,7 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  private trackFrameNavigatedNetwork(params: Record<string, unknown>, sessionId?: string): void {
+  private trackFrameNavigatedNetwork(params: CdpJsonObject, sessionId?: string): void {
     // A new document: what the old one had open (an EventSource, a pending fetch) is gone,
     // and Chrome does not always report it as failed.
     const frame = isRecord(params["frame"]) ? params["frame"] : undefined;
@@ -1616,11 +1623,7 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  private handleNetworkActivityEvent(
-    method: string,
-    key: string,
-    params: Record<string, unknown>,
-  ): boolean {
+  private handleNetworkActivityEvent(method: string, key: string, params: CdpJsonObject): boolean {
     if (method === "Network.requestWillBeSent") {
       this.trackRequestWillBeSent(key, params);
       return true;
@@ -1656,11 +1659,7 @@ export class CdpDomChannel implements DomChannel {
     return method === "Network.webSocketFrameSent" || method === "Network.dataReceived";
   }
 
-  private trackNetworkEvent(
-    method: string,
-    params: Record<string, unknown>,
-    sessionId?: string,
-  ): void {
+  private trackNetworkEvent(method: string, params: CdpJsonObject, sessionId?: string): void {
     if (method === "Target.detachedFromTarget") {
       const detachedSid = asOptString(params["sessionId"]) ?? "";
       this.clearSessionNetworkState(`${detachedSid}:`);
@@ -1736,12 +1735,12 @@ export class CdpDomChannel implements DomChannel {
   ): () => void;
   onEvent(
     method: string,
-    listener: (params: Record<string, unknown>, sessionId?: string) => void,
+    listener: (params: CdpJsonObject, sessionId?: string) => void,
   ): () => void;
   onEvent(
     method: string,
     listener: {
-      bivariance(params: Record<string, unknown>, sessionId?: string): void;
+      bivariance(params: CdpJsonObject, sessionId?: string): void;
     }["bivariance"],
   ): () => void {
     return this.addRawEventListener(method, listener);
@@ -1769,12 +1768,12 @@ export class CdpDomChannel implements DomChannel {
     timeoutMs?: number,
     predicate?: (params: CdpEventMap[K], sessionId?: string) => boolean,
   ): { promise: Promise<CdpEventMap[K]>; cancel: () => void };
-  waitForEventCancellable<T = Record<string, unknown>>(
+  waitForEventCancellable<T = CdpJsonObject>(
     method: string,
     timeoutMs?: number,
     predicate?: (params: T, sessionId?: string) => boolean,
   ): { promise: Promise<T>; cancel: () => void };
-  waitForEventCancellable<T = Record<string, unknown>>(
+  waitForEventCancellable<T = CdpJsonObject>(
     method: string,
     timeoutMs: number = this.timeoutMs,
     predicate?: (params: T, sessionId?: string) => boolean,
@@ -1839,7 +1838,7 @@ export class CdpDomChannel implements DomChannel {
     return { promise, cancel };
   }
 
-  waitForEvent<T = Record<string, unknown>>(
+  waitForEvent<T = CdpJsonObject>(
     method: string,
     timeoutMs: number = this.timeoutMs,
     predicate?: (params: T, sessionId?: string) => boolean,
@@ -1847,7 +1846,7 @@ export class CdpDomChannel implements DomChannel {
     return this.waitForEventCancellable<T>(method, timeoutMs, predicate).promise;
   }
 
-  private deviceMetrics = new Map<string, Record<string, unknown>>();
+  private deviceMetrics = new Map<string, object>();
 
   /**
    * Re-send a page's last viewport override. An out-of-process iframe that attaches after the
@@ -1865,7 +1864,7 @@ export class CdpDomChannel implements DomChannel {
 
   private prepareCommandSession(
     method: string,
-    params: Record<string, unknown>,
+    params: object,
     sessionId: string | null | undefined,
   ): string | null {
     const resolvedSessionId = sessionId === undefined ? this.activeSessionId : sessionId;
@@ -1882,7 +1881,7 @@ export class CdpDomChannel implements DomChannel {
     return resolvedSessionId;
   }
 
-  private transmitCommandPayload(ws: MinimalWebSocket, payload: Record<string, unknown>): void {
+  private transmitCommandPayload(ws: MinimalWebSocket, payload: CdpCommandPayload): void {
     logCdp("send", payload);
     if (ws.sendParsed) {
       ws.sendParsed(payload);
@@ -1891,9 +1890,9 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  async sendCommand<T = Record<string, unknown>>(
+  async sendCommand<T = CdpJsonObject>(
     method: string,
-    params: Record<string, unknown> = {},
+    params: object = {},
     sessionId?: string | null,
     timeoutMs?: number,
   ): Promise<T> {
@@ -1923,9 +1922,9 @@ export class CdpDomChannel implements DomChannel {
         method,
         sessionId: resolvedSessionId,
       });
-      const payload: Record<string, unknown> = { id, method, params };
+      const payload: CdpCommandPayload = { id, method, params };
       if (resolvedSessionId) {
-        payload["sessionId"] = resolvedSessionId;
+        payload.sessionId = resolvedSessionId;
       }
       this.transmitCommandPayload(ws, payload);
     });
@@ -1993,13 +1992,13 @@ export class CdpDomChannel implements DomChannel {
     contextId: number | undefined,
     startToken: string | undefined,
   ): Promise<T> {
-    const evalParams: Record<string, unknown> = {
+    const evalParams: CdpRuntimeEvaluateParams = {
       expression,
       returnByValue: true,
       awaitPromise: true,
     };
     if (contextId !== undefined) {
-      evalParams["contextId"] = contextId;
+      evalParams.contextId = contextId;
     }
     const evalPromise = this.sendCommand<CdpEvalResponse<T>>(
       "Runtime.evaluate",
@@ -2017,8 +2016,8 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private buildProbedEvalExpression<T>(
-    script: string | ((...args: any[]) => T),
-    args: any[],
+    script: string | EvalCallback<T>,
+    args: unknown[],
     contextId: number | undefined,
     startToken: string | undefined,
   ): string {
@@ -2036,9 +2035,9 @@ export class CdpDomChannel implements DomChannel {
 
   private async evaluateOnSessionWithTimeout<T = unknown>(
     sessionId: string | null | undefined,
-    script: string | ((...args: any[]) => T),
+    script: string | EvalCallback<T>,
     timeoutMs?: number,
-    args: any[] = [],
+    args: unknown[] = [],
     contextId?: number,
     maxAttempts = 3,
     startToken?: string,
@@ -2080,8 +2079,8 @@ export class CdpDomChannel implements DomChannel {
 
   /** Single-attempt evaluate that fails immediately on navigation instead of sleeping/retrying. */
   async evaluateFast<T = unknown>(
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
+    script: string | EvalCallback<T>,
+    ...args: unknown[]
   ): Promise<T> {
     return this.evaluateOnSessionWithTimeout<T>(undefined, script, 2_000, args, undefined, 1);
   }
@@ -2111,8 +2110,8 @@ export class CdpDomChannel implements DomChannel {
   }
 
   async evaluateOnce<T = unknown>(
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
+    script: string | EvalCallback<T>,
+    ...args: unknown[]
   ): Promise<T> {
     const sid = this.activeSessionId;
     const sidKey = sid ?? "";
@@ -2157,16 +2156,13 @@ export class CdpDomChannel implements DomChannel {
 
   async evaluateOnSession<T = unknown>(
     sessionId: string | null | undefined,
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
+    script: string | EvalCallback<T>,
+    ...args: unknown[]
   ): Promise<T> {
     return this.evaluateOnSessionWithTimeout<T>(sessionId, script, undefined, args, undefined, 3);
   }
 
-  async evaluate<T = unknown>(
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
-  ): Promise<T> {
+  async evaluate<T = unknown>(script: string | EvalCallback<T>, ...args: unknown[]): Promise<T> {
     return this.evaluateOnSession<T>(undefined, script, ...args);
   }
 
@@ -2376,11 +2372,11 @@ export class CdpDomChannel implements DomChannel {
       metaList.map(async (info, idx) => {
         let frameId: string | undefined;
         try {
-          const evalParams: Record<string, unknown> = {
+          const evalParams: CdpRuntimeEvaluateParams = {
             expression: `((fSel, idx) => { ${matcherFn} return __matchIframes(fSel)[idx] || null; })(${JSON.stringify(frameSel)}, ${idx})`,
             returnByValue: false,
           };
-          if (contextId !== undefined) evalParams["contextId"] = contextId;
+          if (contextId !== undefined) evalParams.contextId = contextId;
           const evalRes = await this.sendCommand<{ result?: { objectId?: string } }>(
             "Runtime.evaluate",
             evalParams,
@@ -2657,7 +2653,7 @@ export class CdpDomChannel implements DomChannel {
 
   private async tryEvaluateFrameInParent<T>(
     frameSelector: Selector,
-    script: string | ((doc: any, win: any, ...args: any[]) => T),
+    script: string | ((doc: never, win: never, ...args: never[]) => T),
     args: unknown[],
   ): Promise<{ ok: true; value: T } | { ok: false }> {
     const parentExpr = buildDomFrameEvaluateScript(frameSelector, script, args);
@@ -2669,8 +2665,8 @@ export class CdpDomChannel implements DomChannel {
 
   async evaluateInFrame<T = unknown>(
     frameSelector: Selector,
-    script: string | ((doc: any, win: any, ...args: any[]) => T),
-    ...args: any[]
+    script: string | ((doc: never, win: never, ...args: never[]) => T),
+    ...args: unknown[]
   ): Promise<T> {
     // 1. Same-origin accessible iframes: evaluate in the parent realm bound to (contentDocument, contentWindow).
     const inspected = await this.inspectMatchingIframes(frameSelector);

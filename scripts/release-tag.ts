@@ -47,7 +47,7 @@ if (behind !== "0")
   fail(`main is ${behind} commit(s) behind origin/main — rebase and re-run the canary`);
 
 const outcome = await verifyCanary({ rev: "HEAD" });
-if (!outcome.ok) {
+if (!outcome.ok || !outcome.result) {
   console.error(
     "release:tag: refusing to tag — the client canary has not passed for these sources:",
   );
@@ -55,7 +55,7 @@ if (!outcome.ok) {
   console.error("Run `bun run canary` on this commit first (see RELEASING.md).");
   process.exit(1);
 }
-const r = outcome.result!;
+const r = outcome.result;
 console.log(
   `canary OK: ${r.clients.map((c) => `${c.name} ${c.status}`).join(", ")} (${r.finishedAt})`,
 );

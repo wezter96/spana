@@ -214,7 +214,8 @@ export async function writeDurationHintsFile(
   }
   const sorted: Record<string, number> = {};
   for (const key of Object.keys(merged).toSorted()) {
-    sorted[key] = merged[key]!;
+    const duration = merged[key];
+    if (duration !== undefined) sorted[key] = duration;
   }
   const dir = dirname(filePath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });

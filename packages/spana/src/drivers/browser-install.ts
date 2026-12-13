@@ -181,7 +181,8 @@ export function installLinuxDeps(
   const sudo = process.getuid?.() === 0 ? [] : ["sudo"];
   const exec = (args: string[]) => {
     const [cmd, ...rest] = [...sudo, ...args];
-    const r = run(cmd!, rest);
+    if (!cmd) throw new Error("Empty command");
+    const r = run(cmd, rest);
     if (r.status !== 0) throw new Error(`${[cmd, ...rest].join(" ")} failed (exit ${r.status})`);
   };
   exec(["apt-get", "update"]);
@@ -198,7 +199,8 @@ export function installLinuxDeps(
   const wanted = new Set<string>();
   for (const kind of kinds) {
     for (const names of LINUX_DEPS[kind]) {
-      wanted.add(names.find((n) => known.has(n)) ?? names[names.length - 1]!);
+      const pkg = names.find((n) => known.has(n)) ?? names.at(-1);
+      if (pkg) wanted.add(pkg);
     }
   }
   log(`Installing ${wanted.size} system packages for Chrome…`);

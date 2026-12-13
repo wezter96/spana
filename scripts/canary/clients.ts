@@ -49,7 +49,7 @@ const home = homedir();
 
 const lastMatch = (log: string, re: RegExp): string => {
   const all = [...log.matchAll(re)];
-  return all.length > 0 ? all.at(-1)![0].trim() : "";
+  return all.at(-1)?.[0]?.trim() ?? "";
 };
 
 /** Spana's own console reporter: "12/12 passed, 0 failed (3.4s)". */

@@ -38,7 +38,7 @@ interface FlowSample {
 
 const median = (xs: number[]) => {
   const s = xs.toSorted((a, b) => a - b);
-  return s.length === 0 ? 0 : s[Math.floor(s.length / 2)]!;
+  return s[Math.floor(s.length / 2)] ?? 0;
 };
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
@@ -55,13 +55,15 @@ async function runMode(mode: string, wsUrl: string): Promise<FlowSample[]> {
       freshCacheWarm: mode === "fresh-warm",
     }),
   );
-  const cdp = driver.getCdpSession!();
+  const cdp = driver.getCdpSession?.();
+  if (!cdp) throw new Error("CDP session unavailable");
   const samples: FlowSample[] = [];
   try {
     for (let i = 0; i < FLOWS; i++) {
-      const route = ROUTES[i % ROUTES.length]!;
+      const route = ROUTES[i % ROUTES.length] ?? "/";
       const t0 = performance.now();
-      await runEffectPromise(driver.beginFlow!(`flow-${i}`));
+      if (!driver.beginFlow) throw new Error("driver.beginFlow unavailable");
+      await runEffectPromise(driver.beginFlow(`flow-${i}`));
       const t1 = performance.now();
       await cdp.send("Performance.enable", { timeDomain: "timeTicks" }).catch(() => {});
       await runEffectPromise(driver.launchApp(`${BASE_URL}${route}`));

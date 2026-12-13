@@ -55,11 +55,8 @@ function parseDeviceList(output: string): AndroidDevice[] {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("List of")) continue;
 
-    const parts = trimmed.split(/\s+/);
-    if (parts.length < 2) continue;
-
-    const serial = parts[0]!;
-    const state = parts[1]!;
+    const [serial, state] = trimmed.split(/\s+/);
+    if (!serial || !state) continue;
 
     devices.push({
       serial,
@@ -194,11 +191,11 @@ export function ensureAndroidDevice(timeoutMs = 60_000): AndroidDevice | null {
   const existing = firstAndroidDevice();
   if (existing) return existing;
 
-  const avds = listAVDs();
-  if (avds.length === 0) return null;
+  const firstAvd = listAVDs()[0];
+  if (!firstAvd) return null;
 
-  console.log(`No Android device connected. Starting emulator "${avds[0]}"...`);
-  const serial = startEmulator(avds[0]!, timeoutMs);
+  console.log(`No Android device connected. Starting emulator "${firstAvd}"...`);
+  const serial = startEmulator(firstAvd, timeoutMs);
   return { serial, state: "device", type: "emulator" };
 }
 

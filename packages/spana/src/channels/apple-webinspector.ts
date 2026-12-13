@@ -109,6 +109,15 @@ function parseJsonRpcMessage(value: unknown): WebInspectorJsonRpcMessage | undef
   return msg;
 }
 
+function parseJsonRpcText(text: string): WebInspectorJsonRpcMessage | undefined {
+  try {
+    const parsedMsg: unknown = JSON.parse(text);
+    return parseJsonRpcMessage(parsedMsg);
+  } catch {
+    return undefined;
+  }
+}
+
 function formatRpcError(err: unknown): string {
   if (isRecord(err) && typeof err["message"] === "string") {
     return err["message"];
@@ -235,6 +244,71 @@ function parseConnectedAppEntry(
   };
 }
 
+function extractBinaryConnectedApps(
+  selector: string | null,
+  appId: string | undefined,
+  arg: Record<string, unknown>,
+): WebInspectorConnectedApp[] | undefined {
+  const appDict = arg["WIRApplicationDictionaryKey"];
+  if (selector === "_rpc_reportConnectedApplicationList:" && isRecord(appDict)) {
+    const connectedApps: WebInspectorConnectedApp[] = [];
+    for (const [key, val] of Object.entries(appDict)) {
+      const entry = parseConnectedAppEntry(key, val);
+      if (entry) connectedApps.push(entry);
+    }
+    return connectedApps;
+  }
+
+  if (selector === "_rpc_applicationConnected:" || selector === "_rpc_applicationUpdated:") {
+    const entry = parseConnectedAppEntry(appId, arg);
+    return entry ? [entry] : undefined;
+  }
+
+  return undefined;
+}
+
+function extractBinaryMessageData(msgData: unknown): WebInspectorJsonRpcMessage | undefined {
+  if (Buffer.isBuffer(msgData) || Predicate.isUint8Array(msgData)) {
+    return parseJsonRpcText(Buffer.from(msgData).toString("utf-8"));
+  }
+  if (typeof msgData === "string") {
+    return parseJsonRpcText(msgData);
+  }
+  return undefined;
+}
+
+function parseBinaryListingPage(appId: string, value: unknown): WebInspectorListingPage | null {
+  if (!isRecord(value)) return null;
+  const pageId = value["WIRPageIdentifierKey"];
+  if (typeof pageId !== "number") return null;
+  return {
+    appId,
+    pageId,
+    url: asOptString(value["WIRURLKey"]),
+    title: asOptString(value["WIRTitleKey"]),
+    type: asOptString(value["WIRTypeKey"]) ?? "WIRTypeWebPage",
+  };
+}
+
+function extractBinaryListingPages(
+  selector: string | null,
+  appId: string | undefined,
+  arg: Record<string, unknown>,
+): WebInspectorListingPage[] | undefined {
+  if (selector !== "_rpc_applicationSentListing:" || !appId) {
+    return undefined;
+  }
+  const pages: WebInspectorListingPage[] = [];
+  const listing = arg["WIRListingKey"];
+  if (!isRecord(listing)) return pages;
+
+  for (const value of Object.values(listing)) {
+    const page = parseBinaryListingPage(appId, value);
+    if (page) pages.push(page);
+  }
+  return pages;
+}
+
 /**
  * Extract fields from a decoded binary plist dictionary (`__selector` + `__argument`).
  */
@@ -243,73 +317,89 @@ export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWe
   if (!isRecord(decoded)) {
     return { selector: null };
   }
-  const root = decoded;
-  const selector = typeof root["__selector"] === "string" ? root["__selector"] : null;
-  const arg = isRecord(root["__argument"]) ? root["__argument"] : {};
+  const selector = asOptString(decoded["__selector"]) ?? null;
+  const arg = isRecord(decoded["__argument"]) ? decoded["__argument"] : {};
+  const appId = asOptString(arg["WIRApplicationIdentifierKey"]);
+  const bundleId = asOptString(arg["WIRApplicationBundleIdentifierKey"]);
 
-  const appId =
-    typeof arg["WIRApplicationIdentifierKey"] === "string"
-      ? arg["WIRApplicationIdentifierKey"]
-      : undefined;
-  const bundleId =
-    typeof arg["WIRApplicationBundleIdentifierKey"] === "string"
-      ? arg["WIRApplicationBundleIdentifierKey"]
-      : undefined;
+  return {
+    selector,
+    appId,
+    bundleId,
+    connectedApps: extractBinaryConnectedApps(selector, appId, arg),
+    messageDataJson: extractBinaryMessageData(arg["WIRMessageDataKey"]),
+    pages: extractBinaryListingPages(selector, appId, arg),
+  };
+}
 
-  let connectedApps: WebInspectorConnectedApp[] | undefined;
-  const appDict = arg["WIRApplicationDictionaryKey"];
-  if (selector === "_rpc_reportConnectedApplicationList:" && isRecord(appDict)) {
-    connectedApps = [];
-    for (const [key, val] of Object.entries(appDict)) {
-      const entry = parseConnectedAppEntry(key, val);
-      if (entry) connectedApps.push(entry);
+function extractXmlConnectedApps(
+  xml: string,
+  selector: string | null,
+  appId: string | undefined,
+  bundleId: string | undefined,
+): WebInspectorConnectedApp[] | undefined {
+  if (selector === "_rpc_reportConnectedApplicationList:") {
+    const connectedApps: WebInspectorConnectedApp[] = [];
+    const appIds = [
+      ...xml.matchAll(/<key>WIRApplicationIdentifierKey<\/key>\s*<string>([^<]+)<\/string>/g),
+    ];
+    const bundleIds = [
+      ...xml.matchAll(/<key>WIRApplicationBundleIdentifierKey<\/key>\s*<string>([^<]*)<\/string>/g),
+    ];
+    for (let i = 0; i < appIds.length; i++) {
+      const matchedAppId = appIds[i]?.[1];
+      if (!matchedAppId) continue;
+      connectedApps.push({
+        appId: matchedAppId,
+        bundleId: bundleIds[i]?.[1] || undefined,
+      });
     }
-  } else if (selector === "_rpc_applicationConnected:" || selector === "_rpc_applicationUpdated:") {
-    const entry = parseConnectedAppEntry(appId, arg);
-    if (entry) connectedApps = [entry];
+    return connectedApps;
   }
 
-  let messageDataJson: WebInspectorJsonRpcMessage | undefined;
-  const msgData = arg["WIRMessageDataKey"];
-  if (Buffer.isBuffer(msgData) || Predicate.isUint8Array(msgData)) {
-    try {
-      const parsedMsg: unknown = JSON.parse(Buffer.from(msgData).toString("utf-8"));
-      messageDataJson = parseJsonRpcMessage(parsedMsg);
-    } catch {
-      // malformed JSON inside data block
-    }
-  } else if (typeof msgData === "string") {
-    try {
-      const parsedMsg: unknown = JSON.parse(msgData);
-      messageDataJson = parseJsonRpcMessage(parsedMsg);
-    } catch {
-      // malformed JSON
-    }
+  if (
+    (selector === "_rpc_applicationConnected:" || selector === "_rpc_applicationUpdated:") &&
+    appId
+  ) {
+    return [{ appId, bundleId }];
   }
 
-  let pages: WebInspectorListingPage[] | undefined;
-  if (selector === "_rpc_applicationSentListing:" && appId) {
-    pages = [];
-    const listing = arg["WIRListingKey"];
-    if (isRecord(listing)) {
-      for (const value of Object.values(listing)) {
-        if (!isRecord(value)) continue;
-        const pageObj = value;
-        const pageId = pageObj["WIRPageIdentifierKey"];
-        if (typeof pageId !== "number") continue;
-        pages.push({
-          appId,
-          pageId,
-          url: typeof pageObj["WIRURLKey"] === "string" ? pageObj["WIRURLKey"] : undefined,
-          title: typeof pageObj["WIRTitleKey"] === "string" ? pageObj["WIRTitleKey"] : undefined,
-          type:
-            typeof pageObj["WIRTypeKey"] === "string" ? pageObj["WIRTypeKey"] : "WIRTypeWebPage",
-        });
-      }
-    }
-  }
+  return undefined;
+}
 
-  return { selector, appId, bundleId, connectedApps, messageDataJson, pages };
+function extractXmlMessageData(xml: string): WebInspectorJsonRpcMessage | undefined {
+  const dataMatch = xml.match(/<key>WIRMessageDataKey<\/key>\s*<data>([\s\S]*?)<\/data>/);
+  if (!dataMatch?.[1]) return undefined;
+  const decoded = Buffer.from(dataMatch[1].replaceAll(/\s+/g, ""), "base64").toString("utf-8");
+  return parseJsonRpcText(decoded);
+}
+
+function extractXmlListingPages(
+  xml: string,
+  selector: string | null,
+  appId: string | undefined,
+): WebInspectorListingPage[] | undefined {
+  if (selector !== "_rpc_applicationSentListing:" || !appId) {
+    return undefined;
+  }
+  const pages: WebInspectorListingPage[] = [];
+  const pageIdMatches = [
+    ...xml.matchAll(/<key>WIRPageIdentifierKey<\/key>\s*<integer>(\d+)<\/integer>/g),
+  ];
+  const urlMatches = [...xml.matchAll(/<key>WIRURLKey<\/key>\s*<string>([^<]*)<\/string>/g)];
+  const titleMatches = [...xml.matchAll(/<key>WIRTitleKey<\/key>\s*<string>([^<]*)<\/string>/g)];
+  for (let i = 0; i < pageIdMatches.length; i++) {
+    const rawPageId = pageIdMatches[i]?.[1];
+    if (!rawPageId) continue;
+    pages.push({
+      appId,
+      pageId: Number.parseInt(rawPageId, 10),
+      url: urlMatches[i]?.[1],
+      title: titleMatches[i]?.[1],
+      type: "WIRTypeWebPage",
+    });
+  }
+  return pages;
 }
 
 /**
@@ -330,64 +420,14 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
   );
   const bundleId = bundleIdMatch?.[1];
 
-  let connectedApps: WebInspectorConnectedApp[] | undefined;
-  if (selector === "_rpc_reportConnectedApplicationList:") {
-    connectedApps = [];
-    const appIds = [
-      ...xml.matchAll(/<key>WIRApplicationIdentifierKey<\/key>\s*<string>([^<]+)<\/string>/g),
-    ];
-    const bundleIds = [
-      ...xml.matchAll(/<key>WIRApplicationBundleIdentifierKey<\/key>\s*<string>([^<]*)<\/string>/g),
-    ];
-    for (let i = 0; i < appIds.length; i++) {
-      const matchedAppId = appIds[i]?.[1];
-      if (!matchedAppId) continue;
-      connectedApps.push({
-        appId: matchedAppId,
-        bundleId: bundleIds[i]?.[1] || undefined,
-      });
-    }
-  } else if (
-    (selector === "_rpc_applicationConnected:" || selector === "_rpc_applicationUpdated:") &&
-    appId
-  ) {
-    connectedApps = [{ appId, bundleId }];
-  }
-
-  let messageDataJson: WebInspectorJsonRpcMessage | undefined;
-  const dataMatch = xml.match(/<key>WIRMessageDataKey<\/key>\s*<data>([\s\S]*?)<\/data>/);
-  if (dataMatch?.[1]) {
-    try {
-      const decoded = Buffer.from(dataMatch[1].replaceAll(/\s+/g, ""), "base64").toString("utf-8");
-      const parsedMsg: unknown = JSON.parse(decoded);
-      messageDataJson = parseJsonRpcMessage(parsedMsg);
-    } catch {
-      // malformed JSON inside data block
-    }
-  }
-
-  let pages: WebInspectorListingPage[] | undefined;
-  if (selector === "_rpc_applicationSentListing:" && appId) {
-    pages = [];
-    const pageIdMatches = [
-      ...xml.matchAll(/<key>WIRPageIdentifierKey<\/key>\s*<integer>(\d+)<\/integer>/g),
-    ];
-    const urlMatches = [...xml.matchAll(/<key>WIRURLKey<\/key>\s*<string>([^<]*)<\/string>/g)];
-    const titleMatches = [...xml.matchAll(/<key>WIRTitleKey<\/key>\s*<string>([^<]*)<\/string>/g)];
-    for (let i = 0; i < pageIdMatches.length; i++) {
-      const rawPageId = pageIdMatches[i]?.[1];
-      if (!rawPageId) continue;
-      pages.push({
-        appId,
-        pageId: Number.parseInt(rawPageId, 10),
-        url: urlMatches[i]?.[1],
-        title: titleMatches[i]?.[1],
-        type: "WIRTypeWebPage",
-      });
-    }
-  }
-
-  return { selector, appId, bundleId, connectedApps, messageDataJson, pages };
+  return {
+    selector,
+    appId,
+    bundleId,
+    connectedApps: extractXmlConnectedApps(xml, selector, appId, bundleId),
+    messageDataJson: extractXmlMessageData(xml),
+    pages: extractXmlListingPages(xml, selector, appId),
+  };
 }
 
 /** Parse either a binary (`bplist00`) or XML Apple WebInspector frame. */
@@ -399,6 +439,15 @@ export function parseWebInspectorFrame(frame: Buffer | string): ParsedWebInspect
   return parseWebInspectorXmlFrame(xml);
 }
 
+function parseLaunchdSimLine(rawLine: string): { pid: number; args: string } | null {
+  const line = rawLine.trim();
+  if (!line.includes("launchd_sim")) return null;
+  const match = line.match(/^(\d+)\s+(.+)$/);
+  if (!match || !match[1] || !match[2]) return null;
+  const pid = Number.parseInt(match[1], 10);
+  return Number.isFinite(pid) ? { pid, args: match[2] } : null;
+}
+
 /**
  * Parse `ps -axo pid=,args=` output to find the `launchd_sim` PID belonging to
  * a booted iOS simulator (matching `udid` when provided).
@@ -406,20 +455,12 @@ export function parseWebInspectorFrame(frame: Buffer | string): ParsedWebInspect
 export function parseLaunchdSimPid(psOutput: string, udid?: string): number | null {
   let fallbackPid: number | null = null;
   for (const rawLine of psOutput.split("\n")) {
-    const line = rawLine.trim();
-    if (!line || !line.includes("launchd_sim")) continue;
-    const match = line.match(/^(\d+)\s+(.+)$/);
-    const rawPid = match?.[1];
-    const args = match?.[2];
-    if (!rawPid || !args) continue;
-    const pid = Number.parseInt(rawPid, 10);
-    if (!Number.isFinite(pid)) continue;
-    if (udid && args.includes(udid)) {
-      return pid;
+    const entry = parseLaunchdSimLine(rawLine);
+    if (!entry) continue;
+    if (udid && entry.args.includes(udid)) {
+      return entry.pid;
     }
-    if (fallbackPid === null) {
-      fallbackPid = pid;
-    }
+    fallbackPid ??= entry.pid;
   }
   return udid ? null : fallbackPid;
 }
@@ -444,45 +485,39 @@ export function parseWebInspectorSocketFromLsof(lsofOutput: string): string | nu
   return fallback;
 }
 
-/**
- * Discover a running iOS Simulator's `com.apple.webinspector` Unix domain
- * socket path (no external binaries required).
- */
-export function findSimulatorWebInspectorSocket(udid?: string): string | null {
-  if (process.env["SIMULATOR_WEBINSPECTOR_SOCKET"]) {
-    const envSock = process.env["SIMULATOR_WEBINSPECTOR_SOCKET"];
-    if (existsSync(envSock)) return envSock;
-  }
+function findSocketFromEnv(): string | null {
+  const envSock = process.env["SIMULATOR_WEBINSPECTOR_SOCKET"];
+  return envSock && existsSync(envSock) ? envSock : null;
+}
 
+function findSocketFromLaunchctl(): string | null {
   // Ask launchctl for CoreSimulator webinspector socket path
   try {
     const out = execSync("launchctl getenv SIMULATOR_WEBINSPECTOR_SOCKET 2>/dev/null || true", {
       encoding: "utf-8",
       timeout: 2000,
     }).trim();
-    if (out && existsSync(out)) return out;
+    return out && existsSync(out) ? out : null;
   } catch {
-    // ignore
+    return null;
   }
+}
 
+function findSocketFromDeviceTmpDir(udid: string | undefined): string | null {
   // Check CoreSimulator device tmp directory
-  if (udid && process.env["HOME"]) {
-    const tmpDir = join(
-      process.env["HOME"],
-      "Library/Developer/CoreSimulator/Devices",
-      udid,
-      "data/tmp",
-    );
-    if (existsSync(tmpDir)) {
-      try {
-        const entry = readdirSync(tmpDir).find((f) => f.includes("webinspector"));
-        if (entry) return join(tmpDir, entry);
-      } catch {
-        // ignore
-      }
-    }
+  const home = process.env["HOME"];
+  if (!udid || !home) return null;
+  const tmpDir = join(home, "Library/Developer/CoreSimulator/Devices", udid, "data/tmp");
+  if (!existsSync(tmpDir)) return null;
+  try {
+    const entry = readdirSync(tmpDir).find((f) => f.includes("webinspector"));
+    return entry ? join(tmpDir, entry) : null;
+  } catch {
+    return null;
   }
+}
 
+function findSocketFromLaunchdSim(udid: string | undefined): string | null {
   // Modern Xcode (Xcode 16+/26+/27+): each booted simulator's `launchd_sim`
   // (whose argv names the device's CoreSimulator data directory) listens on
   // `/private/var/tmp/com.apple.launchd.<rand>/com.apple.webinspectord_sim.socket`.
@@ -493,22 +528,31 @@ export function findSimulatorWebInspectorSocket(udid?: string): string | null {
       stdio: ["ignore", "pipe", "ignore"],
     });
     const launchdPid = parseLaunchdSimPid(psOut, udid);
-    if (launchdPid !== null) {
-      const lsofOut = execFileSync("lsof", ["-a", "-U", "-p", String(launchdPid), "-Fn"], {
-        encoding: "utf-8",
-        timeout: 2000,
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      const sockPath = parseWebInspectorSocketFromLsof(lsofOut);
-      if (sockPath && existsSync(sockPath)) {
-        return sockPath;
-      }
-    }
-  } catch {
-    // ignore
-  }
+    if (launchdPid === null) return null;
 
-  return null;
+    const lsofOut = execFileSync("lsof", ["-a", "-U", "-p", String(launchdPid), "-Fn"], {
+      encoding: "utf-8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const sockPath = parseWebInspectorSocketFromLsof(lsofOut);
+    return sockPath && existsSync(sockPath) ? sockPath : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Discover a running iOS Simulator's `com.apple.webinspector` Unix domain
+ * socket path (no external binaries required).
+ */
+export function findSimulatorWebInspectorSocket(udid?: string): string | null {
+  return (
+    findSocketFromEnv() ??
+    findSocketFromLaunchctl() ??
+    findSocketFromDeviceTmpDir(udid) ??
+    findSocketFromLaunchdSim(udid)
+  );
 }
 
 export interface AppleWebInspectorClientOptions {
@@ -709,6 +753,129 @@ export class AppleWebInspectorClient {
     }
   }
 
+  private maybeRequestListingForConnectedApp(app: WebInspectorConnectedApp): void {
+    // If this is our target app and someone is waiting for its listing, request it now
+    if (
+      !this.bundleId ||
+      app.bundleId !== this.bundleId ||
+      this.listingWaiters.length === 0 ||
+      !this.isConnected() ||
+      !this.socket
+    ) {
+      return;
+    }
+    this.socket.write(
+      encodeWebInspectorPacket("_rpc_forwardGetListing:", {
+        WIRConnectionIdentifierKey: this.connectionId,
+        WIRApplicationIdentifierKey: app.appId,
+      }),
+    );
+  }
+
+  private handleConnectedApps(connectedApps: WebInspectorConnectedApp[]): void {
+    // Track PID:<n> <-> bundleId mappings
+    for (const app of connectedApps) {
+      if (!app.bundleId) continue;
+      this.appIdByBundleId.set(app.bundleId, app.appId);
+      this.bundleIdByAppId.set(app.appId, app.bundleId);
+      this.maybeRequestListingForConnectedApp(app);
+    }
+  }
+
+  private handleApplicationDisconnected(disconnectedAppId: string): void {
+    // Handle app termination / disconnect without closing the webinspectord socket
+    const prevBundle = this.bundleIdByAppId.get(disconnectedAppId);
+    if (prevBundle && this.appIdByBundleId.get(prevBundle) === disconnectedAppId) {
+      this.appIdByBundleId.delete(prevBundle);
+    }
+    this.bundleIdByAppId.delete(disconnectedAppId);
+    this.pagesByAppId.delete(disconnectedAppId);
+    if (this.activePage?.appId === disconnectedAppId) {
+      this.activePage = null;
+      this.activeTargetId = null;
+      this.rejectAllPending(
+        new Error(`WebInspector application ${disconnectedAppId} disconnected`),
+      );
+    }
+  }
+
+  private isTargetApplication(appId: string): boolean {
+    if (!this.bundleId) return true;
+    const appBundle = this.bundleIdByAppId.get(appId);
+    return (
+      appId === this.bundleId ||
+      appBundle === this.bundleId ||
+      this.appIdByBundleId.get(this.bundleId) === appId
+    );
+  }
+
+  private notifyListingWaiters(): void {
+    const matching = this.getMatchingPages();
+    if (matching.length === 0) return;
+    while (this.listingWaiters.length > 0) {
+      this.listingWaiters.shift()?.(matching);
+    }
+  }
+
+  private handleApplicationListing(appId: string, pages: WebInspectorListingPage[]): void {
+    if (pages.length === 0) {
+      this.pagesByAppId.delete(appId);
+      return;
+    }
+    this.pagesByAppId.set(appId, pages);
+    // Ignore stale listing for an app we know is not our target bundleId
+    if (this.isTargetApplication(appId)) {
+      this.notifyListingWaiters();
+    }
+  }
+
+  private handleTargetCreated(msg: WebInspectorJsonRpcMessage): void {
+    const info = msg.params?.targetInfo;
+    const targetId = info?.targetId;
+    if (!targetId) return;
+    const targetType = info?.type;
+    const isPage = targetType === "page" || targetType === "web-page" || !targetType;
+    if (this.activeTargetId && !isPage) return;
+
+    this.activeTargetId = targetId;
+    while (this.targetWaiters.length > 0) {
+      this.targetWaiters.shift()?.(targetId);
+    }
+  }
+
+  private handleTargetDestroyed(msg: WebInspectorJsonRpcMessage): void {
+    const destroyedId = msg.params?.targetId;
+    if (typeof destroyedId === "string" && destroyedId === this.activeTargetId) {
+      this.activeTargetId = null;
+    }
+  }
+
+  private handleDispatchMessageFromTarget(msg: WebInspectorJsonRpcMessage): void {
+    const rawInner = msg.params?.message;
+    if (typeof rawInner !== "string") return;
+    const inner = parseJsonRpcText(rawInner);
+    if (inner) {
+      this.resolvePendingRpc(inner);
+    }
+  }
+
+  private handleInspectorJsonRpcMessage(msg: WebInspectorJsonRpcMessage): void {
+    // Modern WebKit Target model events
+    if (msg.method === "Target.targetCreated") {
+      this.handleTargetCreated(msg);
+      return;
+    }
+    if (msg.method === "Target.targetDestroyed") {
+      this.handleTargetDestroyed(msg);
+      return;
+    }
+    if (msg.method === "Target.dispatchMessageFromTarget") {
+      this.handleDispatchMessageFromTarget(msg);
+      return;
+    }
+    this.resolvePendingRpc(msg);
+  }
+
   private handleFrame(raw: Buffer): void {
     let parsed: ParsedWebInspectorFrame;
     try {
@@ -717,123 +884,24 @@ export class AppleWebInspectorClient {
       return;
     }
 
-    // Track PID:<n> <-> bundleId mappings
     if (parsed.connectedApps && parsed.connectedApps.length > 0) {
-      for (const app of parsed.connectedApps) {
-        if (app.bundleId) {
-          this.appIdByBundleId.set(app.bundleId, app.appId);
-          this.bundleIdByAppId.set(app.appId, app.bundleId);
-          // If this is our target app and someone is waiting for its listing, request it now
-          if (
-            this.bundleId &&
-            app.bundleId === this.bundleId &&
-            this.listingWaiters.length > 0 &&
-            this.isConnected() &&
-            this.socket
-          ) {
-            this.socket.write(
-              encodeWebInspectorPacket("_rpc_forwardGetListing:", {
-                WIRConnectionIdentifierKey: this.connectionId,
-                WIRApplicationIdentifierKey: app.appId,
-              }),
-            );
-          }
-        }
-      }
+      this.handleConnectedApps(parsed.connectedApps);
       return;
     }
 
-    // Handle app termination / disconnect without closing the webinspectord socket
     if (parsed.selector === "_rpc_applicationDisconnected:" && parsed.appId) {
-      const disconnectedAppId = parsed.appId;
-      const prevBundle = this.bundleIdByAppId.get(disconnectedAppId);
-      if (prevBundle && this.appIdByBundleId.get(prevBundle) === disconnectedAppId) {
-        this.appIdByBundleId.delete(prevBundle);
-      }
-      this.bundleIdByAppId.delete(disconnectedAppId);
-      this.pagesByAppId.delete(disconnectedAppId);
-      if (this.activePage?.appId === disconnectedAppId) {
-        this.activePage = null;
-        this.activeTargetId = null;
-        this.rejectAllPending(
-          new Error(`WebInspector application ${disconnectedAppId} disconnected`),
-        );
-      }
+      this.handleApplicationDisconnected(parsed.appId);
       return;
     }
 
     if (parsed.selector === "_rpc_applicationSentListing:" && parsed.appId && parsed.pages) {
-      // Ignore stale listing for an app we know is not our target bundleId
-      const appBundle = this.bundleIdByAppId.get(parsed.appId);
-      const isTargetApp =
-        !this.bundleId ||
-        parsed.appId === this.bundleId ||
-        appBundle === this.bundleId ||
-        this.appIdByBundleId.get(this.bundleId) === parsed.appId;
-
-      if (parsed.pages.length === 0) {
-        this.pagesByAppId.delete(parsed.appId);
-      } else {
-        this.pagesByAppId.set(parsed.appId, parsed.pages);
-      }
-
-      if (isTargetApp && parsed.pages.length > 0) {
-        const matching = this.getMatchingPages();
-        if (matching.length > 0) {
-          while (this.listingWaiters.length > 0) {
-            this.listingWaiters.shift()?.(matching);
-          }
-        }
-      }
+      this.handleApplicationListing(parsed.appId, parsed.pages);
       return;
     }
 
-    const msg = parsed.messageDataJson;
-    if (!msg) return;
-
-    // Modern WebKit Target model events
-    if (msg.method === "Target.targetCreated") {
-      const info = msg.params?.targetInfo;
-      if (info) {
-        const targetId = info.targetId;
-        const targetType = info.type;
-        if (targetId) {
-          const isPage = targetType === "page" || targetType === "web-page" || !targetType;
-          if (!this.activeTargetId || isPage) {
-            this.activeTargetId = targetId;
-            while (this.targetWaiters.length > 0) {
-              this.targetWaiters.shift()?.(targetId);
-            }
-          }
-        }
-      }
-      return;
+    if (parsed.messageDataJson) {
+      this.handleInspectorJsonRpcMessage(parsed.messageDataJson);
     }
-
-    if (msg.method === "Target.targetDestroyed") {
-      const destroyedId = msg.params?.targetId;
-      if (typeof destroyedId === "string" && destroyedId === this.activeTargetId) {
-        this.activeTargetId = null;
-      }
-      return;
-    }
-
-    if (msg.method === "Target.dispatchMessageFromTarget") {
-      const rawInner = msg.params?.message;
-      if (typeof rawInner === "string") {
-        try {
-          const inner = parseJsonRpcMessage(JSON.parse(rawInner));
-          if (inner) {
-            this.resolvePendingRpc(inner);
-          }
-        } catch {
-          // ignore malformed inner JSON
-        }
-      }
-      return;
-    }
-
-    this.resolvePendingRpc(msg);
   }
 
   async listPages(): Promise<WebInspectorListingPage[]> {

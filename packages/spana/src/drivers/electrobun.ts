@@ -187,8 +187,8 @@ export const makeElectrobunDriver = Effect.fn("Spana.makeElectrobunDriver")(func
     });
   }
 
-  const domChannel: DomChannel =
-    channels.length === 1 ? channels[0]! : createCompositeDomChannel(channels);
+  const singleChannel = channels.length === 1 ? channels[0] : undefined;
+  const domChannel: DomChannel = singleChannel ?? createCompositeDomChannel(channels);
 
   const clickViaDomPoint = async (x: number, y: number, doubleClick = false) => {
     if (cdpChannel?.isConnected()) {

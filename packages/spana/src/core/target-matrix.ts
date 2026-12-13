@@ -184,8 +184,10 @@ export function formatTargetMatrixTable(
     ];
   });
 
-  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i]!.length)));
-  const pad = (cells: string[]) => cells.map((cell, i) => cell.padEnd(widths[i]!)).join("  ");
+  const widths = header.map((h, i) =>
+    Math.max(h.length, ...rows.map((row) => (row[i] ?? "").length)),
+  );
+  const pad = (cells: string[]) => cells.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join("  ");
 
   const sep = widths.map((w) => "-".repeat(w)).join("  ");
   return [pad(header), sep, ...rows.map(pad)].join("\n");

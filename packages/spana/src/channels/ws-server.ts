@@ -57,8 +57,8 @@ function createConnection(id: string, socket: Duplex): WsConnection {
 
   const processBuffer = () => {
     while (buffer.length >= 2) {
-      const firstByte = buffer[0]!;
-      const secondByte = buffer[1]!;
+      const firstByte = buffer.readUInt8(0);
+      const secondByte = buffer.readUInt8(1);
       const fin = (firstByte & 0x80) !== 0;
       const opcode = firstByte & 0x0f;
       const masked = (secondByte & 0x80) !== 0;
@@ -86,7 +86,7 @@ function createConnection(id: string, socket: Duplex): WsConnection {
 
       if (maskKey) {
         for (let i = 0; i < payload.length; i++) {
-          payload[i] = payload[i]! ^ maskKey[i % 4]!;
+          payload[i] = (payload[i] ?? 0) ^ (maskKey[i % 4] ?? 0);
         }
       }
 

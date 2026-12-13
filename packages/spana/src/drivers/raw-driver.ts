@@ -27,6 +27,19 @@ export interface DeviceStateConfig {
   timeZone?: string;
 }
 
+type CdpProtocolValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | readonly CdpProtocolValue[]
+  | CdpProtocolObject;
+
+interface CdpProtocolObject {
+  [key: string]: CdpProtocolValue;
+}
+
 export interface LaunchOptions<R extends string = string> {
   clearState?: boolean;
   clearKeychain?: boolean;
@@ -273,9 +286,9 @@ export interface BrowserResponseInfo {
 /** Raw Chrome DevTools Protocol session handle (available on both Direct CDP and Chromium Playwright engines). */
 export interface CdpSessionHandle {
   /** Send any CDP command (e.g. `WebAuthn.addCredential`, `Network.setExtraHTTPHeaders`). */
-  send<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T>;
+  send<T = CdpProtocolObject>(method: string, params?: CdpProtocolObject): Promise<T>;
   /** Subscribe to a CDP event. Returns an unsubscribe function. */
-  on(event: string, listener: (params: Record<string, unknown>) => void): () => void;
+  on(event: string, listener: (params: object) => void): () => void;
   /** Target session ID when attached to a flat CDP target session. */
   readonly sessionId?: string;
   /** Browser context ID when running in an isolated CDP Target.createBrowserContext. */
@@ -498,20 +511,20 @@ export interface RawDriverService<_T extends string = string, R extends string =
   ) => Effect.Effect<string, DriverError>;
 
   // Scripting
-  readonly evaluate: <T = unknown>(
-    script: string | ((...args: any[]) => T),
+  evaluate<T = unknown>(
+    script: string | ((...args: never[]) => T),
     ...args: unknown[]
-  ) => Effect.Effect<T, DriverError>;
-  readonly addInitScript?: (
-    script: string | ((...args: any[]) => unknown),
+  ): Effect.Effect<T, DriverError>;
+  addInitScript?(
+    script: string | ((...args: never[]) => unknown),
     ...args: unknown[]
-  ) => Effect.Effect<void, DriverError>;
+  ): Effect.Effect<void, DriverError>;
   /** Replace or clear the flow-scoped fake clock init script so clock state persists across reloads and cleans up on beginFlow. */
   readonly setClockInitScript?: (script: string | null) => Effect.Effect<void, DriverError>;
-  readonly exposeFunction?: (
+  exposeFunction?(
     name: string,
-    fn: (...args: any[]) => any,
-  ) => Effect.Effect<void, DriverError>;
+    fn: (...args: unknown[]) => unknown,
+  ): Effect.Effect<void, DriverError>;
 
   // WebView / hybrid context switching (low-level escape hatch)
   readonly getContexts?: () => Effect.Effect<string[], DriverError>;

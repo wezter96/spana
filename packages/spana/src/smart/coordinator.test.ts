@@ -288,26 +288,11 @@ function createCountingDriver(hierarchies: Element[]) {
   const originalDump = inner.driver.dumpHierarchy;
 
   const countingDriver: RawDriverService = {
+    ...inner.driver,
     dumpHierarchy: Effect.suspend(() => {
       dumpCount++;
       return originalDump;
     }),
-    tapAtCoordinate: inner.driver.tapAtCoordinate,
-    doubleTapAtCoordinate: inner.driver.doubleTapAtCoordinate,
-    longPressAtCoordinate: inner.driver.longPressAtCoordinate,
-    swipe: inner.driver.swipe,
-    inputText: inner.driver.inputText,
-    pressKey: inner.driver.pressKey,
-    hideKeyboard: inner.driver.hideKeyboard,
-    takeScreenshot: inner.driver.takeScreenshot,
-    getDeviceInfo: inner.driver.getDeviceInfo,
-    launchApp: inner.driver.launchApp,
-    stopApp: inner.driver.stopApp,
-    killApp: inner.driver.killApp,
-    clearAppState: inner.driver.clearAppState,
-    openLink: inner.driver.openLink,
-    back: inner.driver.back,
-    evaluate: inner.driver.evaluate,
   };
 
   return {

@@ -10,7 +10,7 @@ import { Predicate } from "effect";
  * part of that one), scoped with AsyncLocalStorage so parallel flows do not mix their numbers.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createRequire } from "node:module";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "./type-guards.js";
@@ -87,22 +87,25 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 
 const SCOPES_KEY = Symbol.for("spana.timeSinks.scopes");
 
-function getOrCreateScopes(): {
+interface TimerScopes {
   inCall: AsyncLocalStorage<true>;
   userScope: AsyncLocalStorage<FlowTimer>;
-} {
+}
+
+function isTimerScopes(value: unknown): value is TimerScopes {
+  return (
+    isRecord(value) &&
+    value["inCall"] instanceof AsyncLocalStorage &&
+    value["userScope"] instanceof AsyncLocalStorage
+  );
+}
+
+function getOrCreateScopes(): TimerScopes {
   const existing: unknown = Reflect.get(globalThis, SCOPES_KEY);
-  if (
-    isRecord(existing) &&
-    existing["inCall"] instanceof AsyncLocalStorage &&
-    existing["userScope"] instanceof AsyncLocalStorage
-  ) {
-    return {
-      inCall: existing["inCall"],
-      userScope: existing["userScope"],
-    };
+  if (isTimerScopes(existing)) {
+    return existing;
   }
-  const created = {
+  const created: TimerScopes = {
     inCall: new AsyncLocalStorage<true>(),
     userScope: new AsyncLocalStorage<FlowTimer>(),
   };
@@ -193,8 +196,9 @@ function userFrame(stack: string | undefined, preferPath?: string): string | und
   let first: string | undefined;
   for (const line of stack.split("\n").slice(1)) {
     const m = FRAME_RE.exec(line.trim());
-    if (!m) continue;
-    let file = m[1]!;
+    const rawFile = m?.[1];
+    if (!m || !rawFile) continue;
+    let file = rawFile;
     if (file.startsWith("file://")) {
       try {
         file = fileURLToPath(file);
@@ -237,36 +241,48 @@ function installTimerTracking() {
   if (Reflect.get(globalThis, PATCHED) || process.env.SPANA_TIME_SINKS === "0") return;
   Reflect.set(globalThis, PATCHED, true);
 
+  type TimerCallback = (...cbArgs: unknown[]) => unknown;
+  type PromiseSleepFn = (ms?: number, ...rest: unknown[]) => unknown;
+  const isTimerCallback = (value: unknown): value is TimerCallback => typeof value === "function";
+  const isPromiseSleepFn = (value: unknown): value is PromiseSleepFn => typeof value === "function";
+
   const origSetTimeout = globalThis.setTimeout;
-  const wrappedSetTimeout = function (this: unknown, fn: unknown, ms?: number, ...args: unknown[]) {
-    const timer = typeof fn === "function" ? trackedTimer() : undefined;
+  const wrappedSetTimeout = function (
+    this: unknown,
+    fn: unknown,
+    ms?: number,
+    ...args: unknown[]
+  ): unknown {
+    const timer = isTimerCallback(fn) ? trackedTimer() : undefined;
     const delay = Number(ms) || 0;
-    if (!timer || delay < MIN_SLEEP_MS || typeof fn !== "function") {
-      return Reflect.apply(origSetTimeout, this, [fn, ms, ...args]);
+    if (!timer || delay < MIN_SLEEP_MS || !isTimerCallback(fn)) {
+      const result: unknown = Reflect.apply(origSetTimeout, this, [fn, ms, ...args]);
+      return result;
     }
     const started = performance.now();
     const stack = captureStack();
-    return Reflect.apply(origSetTimeout, this, [
-      function (this: unknown, ...cbArgs: unknown[]) {
+    const result: unknown = Reflect.apply(origSetTimeout, this, [
+      function (this: unknown, ...cbArgs: unknown[]): unknown {
         timer.recordSleep(started, performance.now(), delay, stack);
-        return Reflect.apply(fn, this, cbArgs);
+        return fn.apply(this, cbArgs);
       },
       ms,
       ...args,
     ]);
+    return result;
   };
   copyProps(origSetTimeout, wrappedSetTimeout);
   Reflect.set(globalThis, "setTimeout", wrappedSetTimeout);
 
-  const wrapPromiseSleep = (orig: Function) => {
-    const wrapped = function (this: unknown, ms?: number, ...rest: unknown[]) {
+  const wrapPromiseSleep = (orig: PromiseSleepFn) => {
+    const wrapped = function (this: unknown, ms?: number, ...rest: unknown[]): unknown {
       const timer = trackedTimer();
       const delay = Number(ms) || 0;
       // Outside the flow's scope: Bun's timers/promises sleep calls the global setTimeout, which
       // would count the same sleep a second time.
       const result: unknown = timer
-        ? inCall.run(true, () => Reflect.apply(orig, this, [ms, ...rest]))
-        : Reflect.apply(orig, this, [ms, ...rest]);
+        ? inCall.run(true, () => orig.apply(this, [ms, ...rest]))
+        : orig.apply(this, [ms, ...rest]);
       if (timer && delay >= MIN_SLEEP_MS && isPromiseLike(result)) {
         const started = performance.now();
         const stack = captureStack();
@@ -283,21 +299,17 @@ function installTimerTracking() {
   };
 
   try {
-    // Patched on the CommonJS object, before flow files are imported: an ESM named import of
+    // Patched on the builtin module object, before flow files are imported: an ESM named import of
     // `node:timers/promises` reads this object (Bun) or is synced from it (Node).
-    const req = createRequire(import.meta.url);
-    const timersPromises: unknown = req("node:timers/promises");
-    if (isRecord(timersPromises) && typeof timersPromises["setTimeout"] === "function") {
+    const timersPromises: unknown = process.getBuiltinModule?.("node:timers/promises");
+    if (isRecord(timersPromises) && isPromiseSleepFn(timersPromises["setTimeout"])) {
       Reflect.set(timersPromises, "setTimeout", wrapPromiseSleep(timersPromises["setTimeout"]));
     }
-    const nodeModule: unknown = req("node:module");
-    if (isRecord(nodeModule) && typeof nodeModule["syncBuiltinESMExports"] === "function") {
-      Reflect.apply(nodeModule["syncBuiltinESMExports"], nodeModule, []);
-    }
+    syncBuiltinESMExports();
   } catch {}
 
   const bun: unknown = Reflect.get(globalThis, "Bun");
-  if (isRecord(bun) && typeof bun["sleep"] === "function") {
+  if (isRecord(bun) && isPromiseSleepFn(bun["sleep"])) {
     try {
       Reflect.set(bun, "sleep", wrapPromiseSleep(bun["sleep"]));
     } catch {}
@@ -519,7 +531,7 @@ export class FlowTimer {
     }
     this.record(name, performance.now() - started);
     // `app.frame(sel)`, `expect(sel)`: count the calls made on what they return, by name.
-    const shortName = name.split(".").pop()!;
+    const shortName = name.split(".").pop() ?? name;
     return this.wrap(
       result,
       name === "expect" ? "expect" : shortName === "frame" ? "frame" : name,
@@ -594,8 +606,10 @@ function optionTimeout(args: unknown[]): number | undefined {
 function mergedLength(intervals: Array<[number, number]>): number {
   if (intervals.length === 0) return 0;
   const sorted = intervals.toSorted((a, b) => a[0] - b[0]);
+  const firstInterval = sorted[0];
+  if (!firstInterval) return 0;
   let total = 0;
-  let [start, end] = sorted[0]!;
+  let [start, end] = firstInterval;
   for (const [s, e] of sorted.slice(1)) {
     if (s > end) {
       total += end - start;

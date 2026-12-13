@@ -253,7 +253,8 @@ function normalizeAriaSnapshot(snapshot: string): string {
   const lines = snapshot.replaceAll("\r\n", "\n").trimEnd().split("\n");
   while (lines[0]?.trim() === "" && lines.length > 1) lines.shift();
   const indentation = lines.reduce(
-    (minimum, line) => (line.trim() ? Math.min(minimum, /^ */.exec(line)![0].length) : minimum),
+    (minimum, line) =>
+      line.trim() ? Math.min(minimum, (/^ */.exec(line)?.[0] ?? "").length) : minimum,
     Infinity,
   );
   return lines.map((line) => line.slice(indentation)).join("\n");
@@ -297,7 +298,8 @@ async function retryAssertion(
       } catch (error) {
         if (expired) return;
         lastFailure = error;
-        const interval = intervals[Math.min(attempt, intervals.length - 1)]!;
+        const interval =
+          intervals[Math.min(attempt, intervals.length - 1)] ?? defaultRetryIntervals[0];
         await new Promise<void>((resolve) => {
           delayTimer = setTimeout(resolve, interval);
         });
@@ -756,23 +758,27 @@ export function createPromiseExpect<T extends string = string, R extends string 
         if (isRelativeSelector(selector))
           throw new Error("ARIA snapshots require a locator, not a relative selector");
         const timeout = opts?.timeout ?? defaultTimeout;
-        const path =
-          typeof expected === "string"
-            ? undefined
-            : resolvePath(dirname(ctx.flowFilePath), expected.path);
-        if (path && ctx.updateBaselines) {
-          const actual = await run(driver.getAriaSnapshot(selector, timeout));
-          await mkdir(dirname(path), { recursive: true });
-          await writeFile(path, `${normalizeAriaSnapshot(actual)}\n`, "utf8");
-          return;
+        let baselineRaw: string;
+        if (typeof expected === "string") {
+          baselineRaw = expected;
+        } else {
+          const snapshotPath = resolvePath(dirname(ctx.flowFilePath), expected.path);
+          if (ctx.updateBaselines) {
+            const actual = await run(driver.getAriaSnapshot(selector, timeout));
+            await mkdir(dirname(snapshotPath), { recursive: true });
+            await writeFile(snapshotPath, `${normalizeAriaSnapshot(actual)}\n`, "utf8");
+            return;
+          }
+          baselineRaw = await readFile(snapshotPath, "utf8");
         }
-        const baseline = normalizeAriaSnapshot(
-          typeof expected === "string" ? expected : await readFile(path!, "utf8"),
-        );
+        const baseline = normalizeAriaSnapshot(baselineRaw);
         await retryAssertion(
           async () => {
+            if (!driver.getAriaSnapshot) {
+              throw new Error("getAriaSnapshot() is not supported by the current driver");
+            }
             const actual = normalizeAriaSnapshot(
-              await run(driver.getAriaSnapshot!(selector, timeout)),
+              await run(driver.getAriaSnapshot(selector, timeout)),
             );
             if (actual !== baseline)
               throw new Error(

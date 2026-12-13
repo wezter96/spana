@@ -1,45 +1,60 @@
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
-import { makeElectronDriver } from "./electron.js";
+import {
+  makeElectronDriver,
+  type ElectronDriverOptions,
+  type ElectronPageLike,
+} from "./electron.js";
 import { makeElectrobunDriver, resolveElectrobunLaunchPlan } from "./electrobun.js";
 import type { DomChannel } from "../channels/dom-channel.js";
 import { resolveTargetDescriptor, formatTargetMatrixTable } from "../core/target-matrix.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 
 function createFakePage() {
   const events: Array<[string, ...unknown[]]> = [];
-  const listeners = new Map<string, Array<(...a: any[]) => void>>();
-  const page: any = {
-    on: (ev: string, fn: (...a: any[]) => void) => {
-      const list = listeners.get(ev) ?? [];
-      list.push(fn);
-      listeners.set(ev, list);
-    },
+  const listeners = new Map<string, Array<(...a: unknown[]) => void>>();
+  const on = uncheckedCast<ElectronPageLike["on"]>((ev: string, fn: (...a: unknown[]) => void) => {
+    const list = listeners.get(ev) ?? [];
+    list.push(fn);
+    listeners.set(ev, list);
+  });
+  const evaluate = uncheckedCast<ElectronPageLike["evaluate"]>(async (script: unknown) => {
+    events.push(["evaluate", typeof script === "string" ? script.slice(0, 30) : "fn"]);
+    if (typeof script === "string" && script.includes("getBoundingClientRect")) {
+      return {
+        tag: "body",
+        bounds: { x: 0, y: 0, width: 1280, height: 800 },
+        visible: true,
+        enabled: true,
+        clickable: false,
+        children: [],
+      };
+    }
+    return "ok";
+  });
+  const page: ElectronPageLike = {
+    on,
     viewportSize: () => ({ width: 1280, height: 800 }),
-    evaluate: async (script: any) => {
-      events.push(["evaluate", typeof script === "string" ? script.slice(0, 30) : "fn"]);
-      if (typeof script === "string" && script.includes("getBoundingClientRect")) {
-        return {
-          tag: "body",
-          bounds: { x: 0, y: 0, width: 1280, height: 800 },
-          visible: true,
-          enabled: true,
-          clickable: false,
-          children: [],
-        };
-      }
-      return "ok";
-    },
+    evaluate,
     mouse: {
-      click: async (x: number, y: number) => events.push(["click", x, y]),
-      dblclick: async (x: number, y: number) => events.push(["dblclick", x, y]),
+      click: async (x: number, y: number) => {
+        events.push(["click", x, y]);
+      },
+      dblclick: async (x: number, y: number) => {
+        events.push(["dblclick", x, y]);
+      },
       move: async () => {},
       down: async () => {},
       up: async () => {},
       wheel: async () => {},
     },
     keyboard: {
-      insertText: async (text: string) => events.push(["insertText", text]),
-      press: async (key: string) => events.push(["press", key]),
+      insertText: async (text: string) => {
+        events.push(["insertText", text]);
+      },
+      press: async (key: string) => {
+        events.push(["press", key]);
+      },
     },
     screenshot: async () => Buffer.from([137, 80, 78, 71]),
     goto: async (url: string) => events.push(["goto", url]),
@@ -53,7 +68,7 @@ describe("Electron target driver", () => {
   test("launches via Playwright _electron.launch and performs actions + resetFast", async () => {
     const { page, events } = createFakePage();
     let closed = false;
-    let launchOpts: any;
+    let launchOpts: Parameters<NonNullable<ElectronDriverOptions["launchElectron"]>>[0];
 
     const driver = await runEffectPromise(
       makeElectronDriver({
@@ -78,8 +93,8 @@ describe("Electron target driver", () => {
       }),
     );
 
-    expect(launchOpts.args).toContain("./dist/main.js");
-    expect(launchOpts.args).toContain("--remote-debugging-port=9229");
+    expect(launchOpts?.args).toContain("./dist/main.js");
+    expect(launchOpts?.args).toContain("--remote-debugging-port=9229");
 
     const info = await runEffectPromise(driver.getDeviceInfo);
     expect(info.platform).toBe("electron");
@@ -164,13 +179,11 @@ describe("Electrobun target driver & engine flag verification", () => {
       isConnected: () => true,
       connect: async () => {},
       disconnect: async () => {},
-      evaluate: async (script) =>
-        JSON.parse(
-          JSON.stringify(
-            typeof script === "string" && script.includes("innerWidth")
-              ? { width: 1024, height: 768 }
-              : "electrobun-ok",
-          ),
+      evaluate: async <T = unknown>(script: string | ((...args: never[]) => T)) =>
+        uncheckedCast<T>(
+          typeof script === "string" && script.includes("innerWidth")
+            ? { width: 1024, height: 768 }
+            : "electrobun-ok",
         ),
       query: async () => [],
       tapDom: async () => true,

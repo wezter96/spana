@@ -1,6 +1,6 @@
 import { ifTruthy, optionalItems, whenObj } from "../core/compact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { FlowConfig, FlowContext, FlowDefinition, FlowFn } from "./flow.js";
+import type { FlowConfig, FlowContext, FlowDefinition, FlowFn, FlowSkipCondition } from "./flow.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 
 const activeStepRecorderStorage = new AsyncLocalStorage<StepRecorder>();
@@ -25,17 +25,20 @@ export async function step<A>(name: string, fn: () => Promise<A>): Promise<A> {
   return recorder.runStep(`step(${name})`, fn, { captureScreenshot: false });
 }
 
-export interface SuiteConfig<R extends string = string> extends FlowConfig<R> {
+export interface SuiteConfig<
+  R extends string = string,
+  T extends string = string,
+> extends FlowConfig<R> {
   /** Execution mode: `"serial"` runs flows in order on one worker and skips remaining flows after a failure. */
   mode?: "default" | "serial";
   /** Hook executed once before the first flow in this suite runs. */
-  beforeAll?: (ctx: FlowContext<any, R>) => Promise<void>;
+  beforeAll?: (ctx: FlowContext<T, R>) => Promise<void>;
   /** Hook executed before every flow in this suite. */
-  beforeEach?: (ctx: FlowContext<any, R>) => Promise<void>;
+  beforeEach?: (ctx: FlowContext<T, R>) => Promise<void>;
   /** Hook executed after every flow in this suite (even on failure). */
-  afterEach?: (ctx: FlowContext<any, R>) => Promise<void>;
+  afterEach?: (ctx: FlowContext<T, R>) => Promise<void>;
   /** Hook executed once after the last flow in this suite finishes. */
-  afterAll?: (ctx: FlowContext<any, R>) => Promise<void>;
+  afterAll?: (ctx: FlowContext<T, R>) => Promise<void>;
 }
 
 export interface SuiteBuilder<T extends string = string, R extends string = string> {
@@ -54,7 +57,11 @@ export interface SuiteBuilder<T extends string = string, R extends string = stri
   afterEach(fn: (ctx: FlowContext<T, R>) => Promise<void>): void;
   afterAll(fn: (ctx: FlowContext<T, R>) => Promise<void>): void;
   suite(name: string, define: (nested: SuiteBuilder<T, R>) => void): void;
-  suite(name: string, config: SuiteConfig<R>, define: (nested: SuiteBuilder<T, R>) => void): void;
+  suite(
+    name: string,
+    config: SuiteConfig<R, T>,
+    define: (nested: SuiteBuilder<T, R>) => void,
+  ): void;
 }
 
 function mergeFlowConfigs<R extends string>(
@@ -69,8 +76,12 @@ function mergeFlowConfigs<R extends string>(
     ...parent,
     ...child,
     ...ifTruthy(mergedTags, (val) => ({ tags: val })),
-    ...whenObj(parent.defaults || child.defaults, { defaults: { ...parent.defaults, ...child.defaults } }),
-    ...whenObj(parent.artifacts || child.artifacts, { artifacts: { ...parent.artifacts, ...child.artifacts } }),
+    ...whenObj(parent.defaults || child.defaults, {
+      defaults: { ...parent.defaults, ...child.defaults },
+    }),
+    ...whenObj(parent.artifacts || child.artifacts, {
+      artifacts: { ...parent.artifacts, ...child.artifacts },
+    }),
   };
 }
 
@@ -97,7 +108,14 @@ const suiteAfterAllControllers = new WeakMap<object, SuiteAfterAllController>();
  * flows selected to run (after `--grep`, `--tag`, `--shard`, `.only`, or
  * platform filtering) so `suite.afterAll` fires on the last selected flow.
  */
-export function reconcileSuiteAfterAllCounts(flows: readonly FlowDefinition<any, any>[]): void {
+interface ReconcilableSuiteFlow {
+  readonly config: {
+    readonly skip?: FlowSkipCondition;
+    readonly fixme?: FlowSkipCondition;
+  };
+}
+
+export function reconcileSuiteAfterAllCounts(flows: readonly ReconcilableSuiteFlow[]): void {
   const counts = new Map<SuiteAfterAllController, number>();
   for (const flow of flows) {
     const ctrl = suiteAfterAllControllers.get(flow);
@@ -120,16 +138,19 @@ export function suite<T extends string = string, R extends string = string>(
 ): FlowDefinition<T, R>[];
 export function suite<T extends string = string, R extends string = string>(
   name: string,
-  config: SuiteConfig<R>,
+  config: SuiteConfig<R, T>,
   define: (s: SuiteBuilder<T, R>) => void,
 ): FlowDefinition<T, R>[];
 export function suite<T extends string = string, R extends string = string>(
   name: string,
-  configOrDefine: SuiteConfig<R> | ((s: SuiteBuilder<T, R>) => void),
+  configOrDefine: SuiteConfig<R, T> | ((s: SuiteBuilder<T, R>) => void),
   maybeDefine?: (s: SuiteBuilder<T, R>) => void,
 ): FlowDefinition<T, R>[] {
-  const suiteConfig: SuiteConfig<R> = typeof configOrDefine === "function" ? {} : configOrDefine;
-  const define = typeof configOrDefine === "function" ? configOrDefine : maybeDefine!;
+  const suiteConfig: SuiteConfig<R, T> = typeof configOrDefine === "function" ? {} : configOrDefine;
+  const define = typeof configOrDefine === "function" ? configOrDefine : maybeDefine;
+  if (!define) {
+    throw new TypeError(`suite("${name}") requires a definition callback.`);
+  }
 
   const {
     mode,
@@ -170,7 +191,10 @@ export function suite<T extends string = string, R extends string = string>(
     modifier?: "skip" | "only" | "fixme" | "fail",
   ) => {
     const childCfg: FlowConfig<R> = typeof configOrFn === "function" ? {} : configOrFn;
-    const fn = typeof configOrFn === "function" ? configOrFn : maybeFn!;
+    const fn = typeof configOrFn === "function" ? configOrFn : maybeFn;
+    if (!fn) {
+      throw new TypeError(`suite flow("${flowName}") requires a flow callback.`);
+    }
     const mergedCfg = mergeFlowConfigs(baseFlowConfig, {
       ...childCfg,
       ...ifTruthy(modifier, (val) => ({ [val]: childCfg[val] ?? true })),
@@ -212,11 +236,18 @@ export function suite<T extends string = string, R extends string = string>(
     },
     suite(
       nestedName: string,
-      a: SuiteConfig<R> | ((s: SuiteBuilder<T, R>) => void),
+      a: SuiteConfig<R, T> | ((s: SuiteBuilder<T, R>) => void),
       b?: (s: SuiteBuilder<T, R>) => void,
     ) {
-      const nestedFlows =
-        typeof a === "function" ? suite<T, R>(nestedName, a) : suite<T, R>(nestedName, a, b!);
+      let nestedFlows: FlowDefinition<T, R>[];
+      if (typeof a === "function") {
+        nestedFlows = suite<T, R>(nestedName, a);
+      } else {
+        if (!b) {
+          throw new TypeError(`suite("${nestedName}") requires a definition callback.`);
+        }
+        nestedFlows = suite<T, R>(nestedName, a, b);
+      }
       for (const nf of nestedFlows) {
         rawFlows.push({
           ...nf,
@@ -286,17 +317,20 @@ export namespace suite {
   ): FlowDefinition<T, R>[];
   export function serial<T extends string = string, R extends string = string>(
     name: string,
-    config: Omit<SuiteConfig<R>, "mode">,
+    config: Omit<SuiteConfig<R, T>, "mode">,
     define: (s: SuiteBuilder<T, R>) => void,
   ): FlowDefinition<T, R>[];
   export function serial<T extends string = string, R extends string = string>(
     name: string,
-    configOrDefine: Omit<SuiteConfig<R>, "mode"> | ((s: SuiteBuilder<T, R>) => void),
+    configOrDefine: Omit<SuiteConfig<R, T>, "mode"> | ((s: SuiteBuilder<T, R>) => void),
     maybeDefine?: (s: SuiteBuilder<T, R>) => void,
   ): FlowDefinition<T, R>[] {
     if (typeof configOrDefine === "function") {
       return suite<T, R>(name, { mode: "serial" }, configOrDefine);
     }
-    return suite<T, R>(name, { ...configOrDefine, mode: "serial" }, maybeDefine!);
+    if (!maybeDefine) {
+      throw new TypeError(`suite.serial("${name}") requires a definition callback.`);
+    }
+    return suite<T, R>(name, { ...configOrDefine, mode: "serial" }, maybeDefine);
   }
 }

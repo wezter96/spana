@@ -122,7 +122,8 @@ function mapKeyToUitest(key: string): string {
 function findMatchingButton(root: Element, labels: Set<string>): Element | null {
   const queue: Element[] = [root];
   while (queue.length > 0) {
-    const node = queue.shift()!;
+    const node = queue.shift();
+    if (!node) continue;
     const candidates = [node.text, node.accessibilityLabel]
       .filter((s): s is string => Boolean(s))
       .map((s) => s.trim().toLowerCase());

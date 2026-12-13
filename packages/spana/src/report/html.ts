@@ -31,37 +31,27 @@ function formatDuration(ms: number): string {
   return (ms / 1000).toFixed(1) + "s";
 }
 
+const DRIVER_TYPE_NAMES = new Map<string, string>([
+  ["android-agent", "Spana Android Agent"],
+  ["uiautomator2", "UiAutomator2"],
+  ["wda", "WebDriverAgent"],
+  ["appium", "Appium"],
+  ["cdp", "Direct CDP"],
+  ["playwright", "Playwright"],
+  ["electron", "Electron"],
+  ["electrobun", "Electrobun"],
+  ["wasm", "WASM"],
+]);
+
+const PLATFORM_DRIVER_NAMES = new Map<string, string>([
+  ["web", "Playwright"],
+  ["android", "UiAutomator2"],
+  ["ios", "WebDriverAgent"],
+]);
+
 export function driverName(platform: string, driverType?: string): string {
-  switch (driverType) {
-    case "android-agent":
-      return "Spana Android Agent";
-    case "uiautomator2":
-      return "UiAutomator2";
-    case "wda":
-      return "WebDriverAgent";
-    case "appium":
-      return "Appium";
-    case "cdp":
-      return "Direct CDP";
-    case "playwright":
-      return "Playwright";
-    case "electron":
-      return "Electron";
-    case "electrobun":
-      return "Electrobun";
-    case "wasm":
-      return "WASM";
-  }
-  switch (platform) {
-    case "web":
-      return "Playwright";
-    case "android":
-      return "UiAutomator2";
-    case "ios":
-      return "WebDriverAgent";
-    default:
-      return platform;
-  }
+  const fromDriver = driverType ? DRIVER_TYPE_NAMES.get(driverType) : undefined;
+  return fromDriver ?? PLATFORM_DRIVER_NAMES.get(platform) ?? platform;
 }
 
 function statusBadge(status: string): string {
@@ -148,26 +138,21 @@ const A11Y_SEVERITY_COLORS: Record<string, string> = {
   minor: "#3b82f6",
 };
 
-function renderA11yViolations(steps: StepResult[]): string {
-  const a11ySteps = steps.filter(
-    (s) => s.status === "failed" && s.command.includes("AccessibilityAudit") && s.error,
-  );
-  if (a11ySteps.length === 0) return "";
+interface ViolationRow {
+  rule: string;
+  severity: string;
+  elements: string;
+  wcag: string;
+}
 
-  // Parse violations from error text: lines like "  [critical] rule-id (n elements) [WCAG X.X.X]"
-  interface ViolationRow {
-    rule: string;
-    severity: string;
-    elements: string;
-    wcag: string;
-  }
+const VIOLATION_LINE_RE =
+  /^\s+\[(\w+)\]\s+([^\s(]+(?:\s+[^\s([]+)*?)\s+\((\d+)\s+element[s]?\)\s*(?:\[([^\]]+)\])?/;
+
+function parseA11yViolationRows(a11ySteps: StepResult[]): ViolationRow[] {
   const rows: ViolationRow[] = [];
-  const violationLineRe =
-    /^\s+\[(\w+)\]\s+([^\s(]+(?:\s+[^\s([]+)*?)\s+\((\d+)\s+element[s]?\)\s*(?:\[([^\]]+)\])?/;
-
   for (const step of a11ySteps) {
     for (const line of (step.error ?? "").split("\n")) {
-      const m = violationLineRe.exec(line);
+      const m = VIOLATION_LINE_RE.exec(line);
       if (m) {
         rows.push({
           severity: m[1] ?? "",
@@ -178,28 +163,38 @@ function renderA11yViolations(steps: StepResult[]): string {
       }
     }
   }
+  return rows;
+}
 
-  if (rows.length === 0) {
-    // Fallback: just show the raw error text
-    const rawRows = a11ySteps
-      .map(
-        (s) =>
-          `<tr><td colspan="4" style="padding:.5rem 1rem;font-family:'SF Mono',Menlo,monospace;font-size:.72rem;white-space:pre-wrap;color:#fca5a5">${escapeHtml(s.error ?? "")}</td></tr>`,
-      )
-      .join("");
-    return `<div class="diagnostics"><h3>Accessibility violations</h3><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.8rem">${rawRows}</table></div></div>`;
-  }
+function renderRawA11yFallback(a11ySteps: StepResult[]): string {
+  const rawRows = a11ySteps
+    .map(
+      (s) =>
+        `<tr><td colspan="4" style="padding:.5rem 1rem;font-family:'SF Mono',Menlo,monospace;font-size:.72rem;white-space:pre-wrap;color:#fca5a5">${escapeHtml(s.error ?? "")}</td></tr>`,
+    )
+    .join("");
+  return `<div class="diagnostics"><h3>Accessibility violations</h3><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.8rem">${rawRows}</table></div></div>`;
+}
+
+function renderA11yViolationRow(row: ViolationRow): string {
+  const color = A11Y_SEVERITY_COLORS[row.severity] ?? "#e5e5e5";
+  const cellStyle = `padding:.45rem 1rem;border-bottom:1px solid #1a1a1a;color:#d4d4d4;font-size:.78rem`;
+  const severityBadge = `<span style="color:${color};font-weight:600">${escapeHtml(row.severity)}</span>`;
+  return `<tr><td style="${cellStyle};font-family:'SF Mono',Menlo,monospace">${escapeHtml(row.rule)}</td><td style="${cellStyle}">${severityBadge}</td><td style="${cellStyle};text-align:center">${escapeHtml(row.elements)}</td><td style="${cellStyle};font-size:.72rem;color:#737373">${escapeHtml(row.wcag)}</td></tr>`;
+}
+
+function renderA11yViolations(steps: StepResult[]): string {
+  const a11ySteps = steps.filter(
+    (s) => s.status === "failed" && s.command.includes("AccessibilityAudit") && s.error,
+  );
+  if (a11ySteps.length === 0) return "";
+
+  const rows = parseA11yViolationRows(a11ySteps);
+  if (rows.length === 0) return renderRawA11yFallback(a11ySteps);
 
   const headerStyle = `padding:.5rem 1rem;text-align:left;font-size:.7rem;text-transform:uppercase;letter-spacing:.05em;color:#525252;border-bottom:1px solid #262626`;
   const header = `<tr><th style="${headerStyle}">Rule</th><th style="${headerStyle}">Severity</th><th style="${headerStyle}">Elements</th><th style="${headerStyle}">WCAG</th></tr>`;
-  const tableRows = rows
-    .map((row) => {
-      const color = A11Y_SEVERITY_COLORS[row.severity] ?? "#e5e5e5";
-      const cellStyle = `padding:.45rem 1rem;border-bottom:1px solid #1a1a1a;color:#d4d4d4;font-size:.78rem`;
-      const severityBadge = `<span style="color:${color};font-weight:600">${escapeHtml(row.severity)}</span>`;
-      return `<tr><td style="${cellStyle};font-family:'SF Mono',Menlo,monospace">${escapeHtml(row.rule)}</td><td style="${cellStyle}">${severityBadge}</td><td style="${cellStyle};text-align:center">${escapeHtml(row.elements)}</td><td style="${cellStyle};font-size:.72rem;color:#737373">${escapeHtml(row.wcag)}</td></tr>`;
-    })
-    .join("\n");
+  const tableRows = rows.map(renderA11yViolationRow).join("\n");
 
   return `<div class="diagnostics"><h3>Accessibility violations</h3><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">${header}${tableRows}</table></div></div>`;
 }
@@ -230,120 +225,158 @@ function renderScenarioStep(step: ScenarioStepResult): string {
   return `<div class="step"><span class="step-num" style="color:${{ pass: "#22c55e", fail: "#ef4444" }[statusClass] ?? "#525252"}">${icon}</span><span class="step-action"><strong>${escapeHtml(step.keyword)}</strong> ${escapeHtml(step.text)}</span>${duration}</div>${error}`;
 }
 
-function parseFlowPlaybackTrace(raw: unknown): FlowPlaybackTrace | null {
+function parsePlaybackFrame(raw: unknown): PlaybackFrame | null {
+  if (!isRecord(raw)) return null;
+  const timestampMs = raw["timestampMs"];
+  const dataBase64 = raw["dataBase64"];
+  const mimeType = raw["mimeType"];
+  if (typeof timestampMs !== "number" || typeof dataBase64 !== "string") return null;
+  if (mimeType !== "image/jpeg" && mimeType !== "image/png") return null;
+  return { timestampMs, dataBase64, mimeType };
+}
+
+function parseTapPoint(raw: unknown): { x: number; y: number } | undefined {
+  if (!isRecord(raw)) return undefined;
+  const x = raw["x"];
+  const y = raw["y"];
+  return typeof x === "number" && typeof y === "number" ? { x, y } : undefined;
+}
+
+function parsePlaybackStepMarker(raw: unknown): PlaybackStepMarker | null {
+  if (!isRecord(raw)) return null;
+  const index = raw["index"];
+  const command = raw["command"];
+  const startedAtMs = raw["startedAtMs"];
+  const durationMs = raw["durationMs"];
+  const status = raw["status"];
   if (
-    !isRecord(raw) ||
-    raw["version"] !== 1 ||
-    typeof raw["flowName"] !== "string" ||
-    typeof raw["platform"] !== "string" ||
-    typeof raw["startedAtIso"] !== "string" ||
-    typeof raw["durationMs"] !== "number" ||
-    !Array.isArray(raw["frames"]) ||
-    !Array.isArray(raw["steps"])
+    typeof index !== "number" ||
+    typeof command !== "string" ||
+    typeof startedAtMs !== "number" ||
+    typeof durationMs !== "number"
   ) {
     return null;
   }
+  if (status !== "passed" && status !== "failed") return null;
+  const tapPoint = parseTapPoint(raw["tapPoint"]);
+  const errStr = typeof raw["error"] === "string" ? raw["error"] : undefined;
+  return {
+    index,
+    command,
+    startedAtMs,
+    durationMs,
+    status,
+    ...whenObj("selector" in raw, { selector: raw["selector"] }),
+    ...ifDefined(errStr, (error) => ({ error })),
+    ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
+  };
+}
+
+function parsePlaybackViewport(raw: unknown): { width: number; height: number } | undefined {
+  if (!isRecord(raw)) return undefined;
+  const width = raw["width"];
+  const height = raw["height"];
+  return typeof width === "number" && typeof height === "number" ? { width, height } : undefined;
+}
+
+function parsePlaybackHeader(raw: unknown): {
+  flowName: string;
+  platform: string;
+  startedAtIso: string;
+  durationMs: number;
+  rawFrames: unknown[];
+  rawSteps: unknown[];
+  record: Record<string, unknown>;
+} | null {
+  if (!isRecord(raw) || raw["version"] !== 1) return null;
+  const flowName = raw["flowName"];
+  const platform = raw["platform"];
+  const startedAtIso = raw["startedAtIso"];
+  const durationMs = raw["durationMs"];
+  const rawFrames = raw["frames"];
+  const rawSteps = raw["steps"];
+  if (
+    typeof flowName !== "string" ||
+    typeof platform !== "string" ||
+    typeof startedAtIso !== "string" ||
+    typeof durationMs !== "number"
+  ) {
+    return null;
+  }
+  if (!Array.isArray(rawFrames) || !Array.isArray(rawSteps)) return null;
+  return { flowName, platform, startedAtIso, durationMs, rawFrames, rawSteps, record: raw };
+}
+
+function parseFlowPlaybackTrace(raw: unknown): FlowPlaybackTrace | null {
+  const header = parsePlaybackHeader(raw);
+  if (!header) return null;
+
   const frames: PlaybackFrame[] = [];
-  for (const f of raw["frames"]) {
-    if (
-      isRecord(f) &&
-      typeof f["timestampMs"] === "number" &&
-      typeof f["dataBase64"] === "string" &&
-      (f["mimeType"] === "image/jpeg" || f["mimeType"] === "image/png")
-    ) {
-      frames.push({
-        timestampMs: f["timestampMs"],
-        dataBase64: f["dataBase64"],
-        mimeType: f["mimeType"],
-      });
-    }
+  for (const f of header.rawFrames) {
+    const parsed = parsePlaybackFrame(f);
+    if (parsed) frames.push(parsed);
   }
   const steps: PlaybackStepMarker[] = [];
-  for (const s of raw["steps"]) {
-    if (
-      isRecord(s) &&
-      typeof s["index"] === "number" &&
-      typeof s["command"] === "string" &&
-      typeof s["startedAtMs"] === "number" &&
-      typeof s["durationMs"] === "number" &&
-      (s["status"] === "passed" || s["status"] === "failed")
-    ) {
-      const tapRaw = s["tapPoint"];
-      const tapPoint =
-        isRecord(tapRaw) && typeof tapRaw["x"] === "number" && typeof tapRaw["y"] === "number"
-          ? { x: tapRaw["x"], y: tapRaw["y"] }
-          : undefined;
-      steps.push({
-        index: s["index"],
-        command: s["command"],
-        startedAtMs: s["startedAtMs"],
-        durationMs: s["durationMs"],
-        status: s["status"],
-        ...whenObj("selector" in s, { selector: s["selector"] }),
-        ...ifDefined(typeof s["error"] === "string" ? s["error"] : undefined, (error) => ({ error })),
-        ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
-      });
-    }
+  for (const s of header.rawSteps) {
+    const parsed = parsePlaybackStepMarker(s);
+    if (parsed) steps.push(parsed);
   }
-  const vpRaw = raw["viewport"];
-  const viewport =
-    isRecord(vpRaw) && typeof vpRaw["width"] === "number" && typeof vpRaw["height"] === "number"
-      ? { width: vpRaw["width"], height: vpRaw["height"] }
-      : undefined;
+  const viewport = parsePlaybackViewport(header.record["viewport"]);
+  const rawVideoPath = header.record["videoPath"];
+  const videoPath = typeof rawVideoPath === "string" ? rawVideoPath : undefined;
   return {
     version: 1,
-    flowName: raw["flowName"],
-    platform: raw["platform"],
-    startedAtIso: raw["startedAtIso"],
-    durationMs: raw["durationMs"],
+    flowName: header.flowName,
+    platform: header.platform,
+    startedAtIso: header.startedAtIso,
+    durationMs: header.durationMs,
     frames,
     steps,
     ...ifTruthy(viewport, (v) => ({ viewport: v })),
-    ...ifDefined(typeof raw["videoPath"] === "string" ? raw["videoPath"] : undefined, (videoPath) => ({ videoPath })),
+    ...ifDefined(videoPath, (v) => ({ videoPath: v })),
   };
 }
 
 let playbackWidgetCounter = 0;
 
-function renderVideoPlayback(result: FlowResult, outputDir: string): string {
+function loadPlaybackTrace(result: FlowResult): FlowPlaybackTrace | null {
   const playbackAtt = result.attachments?.find(
     (a) => a.name === "playback" || a.path.endsWith("-playback.json"),
   );
-  const videoAtt = result.attachments?.find((a) => a.contentType.startsWith("video/"));
+  if (!playbackAtt) return null;
+  try {
+    return parseFlowPlaybackTrace(JSON.parse(readFileSync(playbackAtt.path, "utf8")));
+  } catch {
+    return null;
+  }
+}
 
-  let trace: FlowPlaybackTrace | null = null;
-  if (playbackAtt) {
-    try {
-      trace = parseFlowPlaybackTrace(JSON.parse(readFileSync(playbackAtt.path, "utf8")));
-    } catch {
-      trace = null;
+function resolveVideoSrc(videoPath: string, mime: string, outputDir: string): string {
+  const fallback = relative(outputDir, videoPath).replaceAll("\\", "/");
+  try {
+    const size = statSync(videoPath).size;
+    if (size > 0 && size <= 8 * 1024 * 1024) {
+      return `data:${mime};base64,${readFileSync(videoPath).toString("base64")}`;
     }
+  } catch {
+    // fall back to relative link
   }
+  return fallback;
+}
 
-  let videoSection = "";
-  const videoPath = videoAtt?.path ?? trace?.videoPath;
-  if (videoPath) {
-    const mime =
-      videoAtt?.contentType ?? (videoPath.endsWith(".webm") ? "video/webm" : "video/mp4");
-    let src = relative(outputDir, videoPath).replaceAll("\\", "/");
-    try {
-      const size = statSync(videoPath).size;
-      if (size > 0 && size <= 8 * 1024 * 1024) {
-        src = `data:${mime};base64,${readFileSync(videoPath).toString("base64")}`;
-      }
-    } catch {
-      // fall back to relative link
-    }
-    videoSection = `<div class="playback-video"><video controls playsinline preload="metadata" src="${escapeHtml(src)}"></video></div>`;
-  }
+function renderVideoSection(
+  videoPath: string | undefined,
+  contentType: string | undefined,
+  outputDir: string,
+): string {
+  if (!videoPath) return "";
+  const mime = contentType ?? (videoPath.endsWith(".webm") ? "video/webm" : "video/mp4");
+  const src = resolveVideoSrc(videoPath, mime, outputDir);
+  return `<div class="playback-video"><video controls playsinline preload="metadata" src="${escapeHtml(src)}"></video></div>`;
+}
 
-  if (!trace || trace.frames.length === 0) {
-    if (!videoSection) return "";
-    return `<div class="playback"><h3>Video recording</h3>${videoSection}</div>`;
-  }
-
-  const widgetId = `spana-pb-${++playbackWidgetCounter}`;
-  const safeJson = JSON.stringify({
+function serializePlaybackData(trace: FlowPlaybackTrace): string {
+  return JSON.stringify({
     frames: trace.frames,
     steps: trace.steps,
     durationMs: trace.durationMs,
@@ -355,14 +388,34 @@ function renderVideoPlayback(result: FlowResult, outputDir: string): string {
     .replaceAll("&", "\\u0026")
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
+}
 
-  const firstFrame = trace.frames[0]!;
-  const stepButtons = trace.steps
+function renderPlaybackStepButtons(steps: PlaybackStepMarker[]): string {
+  return steps
     .map(
       (s, idx) =>
         `<button type="button" class="pb-step ${s.status === "failed" ? "fail" : ""}" data-step-idx="${idx}"><span class="pb-step-i">${idx + 1}</span><span class="pb-step-cmd">${escapeHtml(s.command)}</span><span class="pb-step-ms">${s.durationMs}ms</span></button>`,
     )
     .join("");
+}
+
+function renderVideoPlayback(result: FlowResult, outputDir: string): string {
+  const videoAtt = result.attachments?.find((a) => a.contentType.startsWith("video/"));
+  const trace = loadPlaybackTrace(result);
+  const videoSection = renderVideoSection(
+    videoAtt?.path ?? trace?.videoPath,
+    videoAtt?.contentType,
+    outputDir,
+  );
+
+  const firstFrame = trace?.frames[0];
+  if (!trace || !firstFrame) {
+    return videoSection ? `<div class="playback"><h3>Video recording</h3>${videoSection}</div>` : "";
+  }
+
+  const widgetId = `spana-pb-${++playbackWidgetCounter}`;
+  const safeJson = serializePlaybackData(trace);
+  const stepButtons = renderPlaybackStepButtons(trace.steps);
 
   return `<div class="playback" id="${widgetId}">
   <div class="pb-head">
@@ -390,30 +443,35 @@ function renderVideoPlayback(result: FlowResult, outputDir: string): string {
 </div>`;
 }
 
+function renderPlatformError(result: FlowResult): string {
+  if (result.status !== "failed" || !result.error) return "";
+  const err = result.error;
+  const locationHtml = err.location
+    ? `<div class="error-location" style="margin-top:.35rem;font-family:'SF Mono',Menlo,monospace;font-size:.72rem;color:#a3a3a3">${escapeHtml(err.location.file)}:${err.location.line}:${err.location.column}</div>`
+    : "";
+  const codeFrameHtml = err.codeFrame
+    ? `<pre class="error-code-frame" style="margin:.45rem 0;padding:.55rem .75rem;border-radius:.375rem;background:#0a0a0a;border:1px solid #262626;overflow-x:auto;font-family:'SF Mono',Menlo,monospace;font-size:.72rem;line-height:1.45;color:#e5e5e5">${escapeHtml(err.codeFrame)}</pre>`
+    : "";
+  const suggestionHtml = err.suggestion
+    ? `<pre class="error-suggestion">${escapeHtml(err.suggestion)}</pre>`
+    : "";
+  return `<div class="error-msg"><strong>${escapeHtml(err.category)}</strong>: ${escapeHtml(err.message)}${locationHtml}${codeFrameHtml}${suggestionHtml}</div>`;
+}
+
+function renderModifierLine(result: FlowResult): string {
+  if (!result.modifier) return "";
+  const reason = result.skipReason ? `: ${escapeHtml(result.skipReason)}` : "";
+  return `<div>${escapeHtml(result.modifier)}${reason}</div>`;
+}
+
 function renderPlatform(result: FlowResult, outputDir: string): string {
+  const steps = result.steps ?? [];
   const scenarioStepsHtml = result.scenarioSteps
     ? `<div class="steps">${result.scenarioSteps.map(renderScenarioStep).join("\n")}</div>`
     : "";
   const driverStepsHtml =
-    (result.steps ?? []).length > 0
-      ? `<div class="steps">${(result.steps ?? []).map(renderStep).join("\n")}</div>`
-      : "";
-  const errorHtml =
-    result.status === "failed" && result.error
-      ? `<div class="error-msg"><strong>${escapeHtml(result.error.category)}</strong>: ${escapeHtml(result.error.message)}${
-          result.error.location
-            ? `<div class="error-location" style="margin-top:.35rem;font-family:'SF Mono',Menlo,monospace;font-size:.72rem;color:#a3a3a3">${escapeHtml(result.error.location.file)}:${result.error.location.line}:${result.error.location.column}</div>`
-            : ""
-        }${
-          result.error.codeFrame
-            ? `<pre class="error-code-frame" style="margin:.45rem 0;padding:.55rem .75rem;border-radius:.375rem;background:#0a0a0a;border:1px solid #262626;overflow-x:auto;font-family:'SF Mono',Menlo,monospace;font-size:.72rem;line-height:1.45;color:#e5e5e5">${escapeHtml(result.error.codeFrame)}</pre>`
-            : ""
-        }${
-          result.error.suggestion
-            ? `<pre class="error-suggestion">${escapeHtml(result.error.suggestion)}</pre>`
-            : ""
-        }</div>`
-      : "";
+    steps.length > 0 ? `<div class="steps">${steps.map(renderStep).join("\n")}</div>` : "";
+  const errorHtml = renderPlatformError(result);
 
   return `
 <div class="platform">
@@ -424,13 +482,13 @@ function renderPlatform(result: FlowResult, outputDir: string): string {
       ${statusBadge(result.status)}
     </div>
   </div>
-  ${result.modifier ? `<div>${escapeHtml(result.modifier)}${result.skipReason ? `: ${escapeHtml(result.skipReason)}` : ""}</div>` : ""}
+  ${renderModifierLine(result)}
   ${renderVideoPlayback(result, outputDir)}
   ${scenarioStepsHtml}
   ${driverStepsHtml}
-  ${renderScreenshots(result.steps ?? [])}
+  ${renderScreenshots(steps)}
   ${renderDiffTriptych(result.name, result.platform, outputDir)}
-  ${renderA11yViolations(result.steps ?? [])}
+  ${renderA11yViolations(steps)}
   ${renderDiagnosticSections(result)}
   ${errorHtml}
 </div>`;
@@ -442,7 +500,8 @@ function buildHTML(summary: RunSummary, outputDir: string): string {
     .replace("T", " ")
     .replace(/\.\d+Z$/, " UTC");
   const flowNames = [...new Set(summary.results.map((r) => r.name))];
-  const title = flowNames.length === 1 ? flowNames[0]! : `${summary.total} flows`;
+  const singleFlowName = flowNames.length === 1 ? flowNames[0] : undefined;
+  const title = singleFlowName ?? `${summary.total} flows`;
 
   const finalScreenshots = summary.results.map(renderFinalScreenshot).filter(Boolean).join("\n");
 

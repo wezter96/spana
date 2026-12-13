@@ -111,35 +111,31 @@ export function isConfigOrLockfile(filePath: string, configPath?: string): boole
   return false;
 }
 
-/**
- * Collect changed files and unified diff relative to `baseRef` using `git merge-base`.
- * Fails cleanly if git is unavailable or `baseRef` does not exist (shallow checkout).
- */
-export function collectGitChanges(
+function defaultExecGit(args: string[], workdir: string): string {
+  return execFileSync("git", args, {
+    cwd: workdir,
+    encoding: "utf-8",
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function resolveGitMergeBase(
+  execGit: (args: string[], workdir: string) => string,
   baseRef: string,
-  cwd: string = process.cwd(),
-  maxDiffBytes: number = DEFAULT_MAX_DIFF_BYTES,
-  runGit?: (args: string[], workdir: string) => string,
-): GitChanges {
-  const execGit =
-    runGit ??
-    ((args: string[], workdir: string) =>
-      execFileSync("git", args, {
-        cwd: workdir,
-        encoding: "utf-8",
-        maxBuffer: 16 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "pipe"],
-      }));
-
-  let mergeBase: string | undefined;
+  cwd: string,
+): string | undefined {
   try {
-    mergeBase = execGit(["merge-base", baseRef, "HEAD"], cwd).trim() || undefined;
+    return execGit(["merge-base", baseRef, "HEAD"], cwd).trim() || undefined;
   } catch {
-    mergeBase = undefined;
+    return undefined;
   }
+}
 
-  const diffRange = mergeBase ? `${mergeBase}...HEAD` : baseRef;
-  const nameStatusRaw = execGit(["diff", "--name-status", diffRange], cwd);
+function parseGitNameStatus(nameStatusRaw: string): {
+  entries: ChangedFile[];
+  files: string[];
+} {
   const entries: ChangedFile[] = [];
   const files: string[] = [];
 
@@ -154,6 +150,25 @@ export function collectGitChanges(
     entries.push({ path: filePath, status });
     files.push(filePath);
   }
+
+  return { entries, files };
+}
+
+/**
+ * Collect changed files and unified diff relative to `baseRef` using `git merge-base`.
+ * Fails cleanly if git is unavailable or `baseRef` does not exist (shallow checkout).
+ */
+export function collectGitChanges(
+  baseRef: string,
+  cwd: string = process.cwd(),
+  maxDiffBytes: number = DEFAULT_MAX_DIFF_BYTES,
+  runGit?: (args: string[], workdir: string) => string,
+): GitChanges {
+  const execGit = runGit ?? defaultExecGit;
+  const mergeBase = resolveGitMergeBase(execGit, baseRef, cwd);
+  const diffRange = mergeBase ? `${mergeBase}...HEAD` : baseRef;
+  const nameStatusRaw = execGit(["diff", "--name-status", diffRange], cwd);
+  const { entries, files } = parseGitNameStatus(nameStatusRaw);
 
   const rawDiff = execGit(["diff", "--unified=3", diffRange], cwd);
   const diffBytes = Buffer.byteLength(rawDiff, "utf-8");
@@ -199,6 +214,32 @@ export function buildFilterCandidates(
       source: sourceCache.get(entry.sourcePath),
     };
   });
+}
+
+function checkGlobalFailOpen(
+  changes: GitChanges,
+  configPath: string | undefined,
+  runAllOnPaths: string[],
+): FilterDecisionOutput | null {
+  if (changes.files.length === 0) {
+    return { exclude: {}, note: "no git changes detected" };
+  }
+
+  if (changes.files.some((f) => isConfigOrLockfile(f, configPath))) {
+    return { exclude: {}, note: "config or lockfile changed — running all flows" };
+  }
+
+  const matchedGlobalPath = changes.files.find((f) =>
+    runAllOnPaths.some((prefix) => normalizePath(f).startsWith(prefix)),
+  );
+  if (matchedGlobalPath) {
+    return {
+      exclude: {},
+      note: `global path changed (${matchedGlobalPath}) — running all flows`,
+    };
+  }
+
+  return null;
 }
 
 // ── Built-in Decision-Model Filter ──────────────────────────────────────────
@@ -259,6 +300,109 @@ export interface DecisionFilterOptions {
   runAllOnPaths?: string[];
 }
 
+function selectEligibleDecisionFlows(
+  flows: FilterCandidate[],
+  changedSet: Set<string>,
+  alwaysRunTags: Set<string>,
+  maxFileBytes: number,
+): FilterCandidate[] {
+  const eligible: FilterCandidate[] = [];
+  for (const candidate of flows) {
+    if (changedSet.has(normalizePath(candidate.file))) continue;
+    if (candidate.tags.some((t) => alwaysRunTags.has(t))) continue;
+    if (candidate.source && Buffer.byteLength(candidate.source, "utf-8") > maxFileBytes) {
+      continue;
+    }
+    eligible.push(candidate);
+  }
+  return eligible;
+}
+
+function isBelowDecisionThreshold(prob: unknown, threshold: number): prob is number {
+  return typeof prob === "number" && !Number.isNaN(prob) && prob >= 0 && prob < threshold;
+}
+
+function recordDecisionExclusion(
+  exclude: Record<string, string>,
+  candidateId: string,
+  prob: unknown,
+  threshold: number,
+  reason?: string,
+): void {
+  if (!isBelowDecisionThreshold(prob, threshold)) return;
+  const pct = Math.round(prob * 100);
+  exclude[candidateId] =
+    reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`;
+}
+
+async function runBatchDecisionJudge(
+  batchJudge: DecisionBatchJudge,
+  eligible: FilterCandidate[],
+  changes: GitChanges,
+  threshold: number,
+): Promise<FilterDecisionOutput> {
+  const exclude: Record<string, string> = {};
+  try {
+    const batch = await batchJudge({ candidates: eligible, changes });
+    const calls = batch.usage?.calls ?? 1;
+    const tokens = batch.usage?.tokens ?? 0;
+    const costUsd = batch.usage?.costUsd ?? 0;
+    for (const candidate of eligible) {
+      recordDecisionExclusion(
+        exclude,
+        candidate.id,
+        batch.probabilities[candidate.id],
+        threshold,
+        batch.reasons?.[candidate.id],
+      );
+    }
+    return {
+      exclude,
+      usage: calls > 0 ? { calls, tokens, costUsd } : undefined,
+    };
+  } catch {
+    // Fail open on batch judge error
+    return { exclude: {}, note: "decision model error — failed open" };
+  }
+}
+
+async function runPerFlowDecisionJudge(
+  judge: DecisionModelJudge,
+  eligible: FilterCandidate[],
+  changes: GitChanges,
+  threshold: number,
+): Promise<FilterDecisionOutput> {
+  const verdicts = await Promise.all(
+    eligible.map(async (candidate) => {
+      try {
+        return { candidate, verdict: await judge({ candidate, changes }) };
+      } catch {
+        // Fail open on any model/network error
+        return null;
+      }
+    }),
+  );
+
+  const exclude: Record<string, string> = {};
+  let calls = 0;
+  let tokens = 0;
+  let costUsd = 0;
+
+  for (const entry of verdicts) {
+    if (!entry) continue;
+    const { candidate, verdict } = entry;
+    calls += verdict.usage?.calls ?? 1;
+    tokens += verdict.usage?.tokens ?? 0;
+    costUsd += verdict.usage?.costUsd ?? 0;
+    recordDecisionExclusion(exclude, candidate.id, verdict.probability, threshold, verdict.reason);
+  }
+
+  return {
+    exclude,
+    usage: calls > 0 ? { calls, tokens, costUsd } : undefined,
+  };
+}
+
 /**
  * Create a fail-open decision-model filter for `--changed-since`:
  *
@@ -283,23 +427,8 @@ export function decisionFilter(options: DecisionFilterOptions): TestFilter {
     async filter(flows, context): Promise<FilterDecisionOutput> {
       const { changes, configPath } = context;
 
-      if (changes.files.length === 0) {
-        return { exclude: {}, note: "no git changes detected" };
-      }
-
-      if (changes.files.some((f) => isConfigOrLockfile(f, configPath))) {
-        return { exclude: {}, note: "config or lockfile changed — running all flows" };
-      }
-
-      const matchedGlobalPath = changes.files.find((f) =>
-        runAllOnPaths.some((prefix) => normalizePath(f).startsWith(prefix)),
-      );
-      if (matchedGlobalPath) {
-        return {
-          exclude: {},
-          note: `global path changed (${matchedGlobalPath}) — running all flows`,
-        };
-      }
+      const globalFailOpen = checkGlobalFailOpen(changes, configPath, runAllOnPaths);
+      if (globalFailOpen) return globalFailOpen;
 
       if (changes.truncated || changes.diffBytes > maxDiffBytes) {
         return {
@@ -309,91 +438,21 @@ export function decisionFilter(options: DecisionFilterOptions): TestFilter {
       }
 
       const changedSet = new Set(changes.files.map(normalizePath));
-      const exclude: Record<string, string> = {};
-      let calls = 0;
-      let tokens = 0;
-      let costUsd = 0;
-
-      // Filter down to flows eligible for model judgment (safety rules always keep the rest)
-      const eligible: FilterCandidate[] = [];
-      for (const candidate of flows) {
-        if (changedSet.has(normalizePath(candidate.file))) continue;
-        if (candidate.tags.some((t) => alwaysRunTags.has(t))) continue;
-        if (candidate.source && Buffer.byteLength(candidate.source, "utf-8") > maxFileBytes) {
-          continue;
-        }
-        eligible.push(candidate);
-      }
-
+      const eligible = selectEligibleDecisionFlows(flows, changedSet, alwaysRunTags, maxFileBytes);
       if (eligible.length === 0) {
-        return { exclude };
+        return { exclude: {} };
       }
 
       // Fast path: evaluate all eligible flows in ONE batched model call
       if (options.batchJudge) {
-        try {
-          const batch = await options.batchJudge({ candidates: eligible, changes });
-          calls += batch.usage?.calls ?? 1;
-          tokens += batch.usage?.tokens ?? 0;
-          costUsd += batch.usage?.costUsd ?? 0;
-          for (const candidate of eligible) {
-            const prob = batch.probabilities[candidate.id];
-            if (typeof prob === "number" && !Number.isNaN(prob) && prob >= 0 && prob < threshold) {
-              const pct = Math.round(prob * 100);
-              exclude[candidate.id] =
-                batch.reasons?.[candidate.id] ??
-                `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`;
-            }
-          }
-        } catch {
-          // Fail open on batch judge error
-          return { exclude: {}, note: "decision model error — failed open" };
-        }
-        return {
-          exclude,
-          usage: calls > 0 ? { calls, tokens, costUsd } : undefined,
-        };
+        return runBatchDecisionJudge(options.batchJudge, eligible, changes, threshold);
       }
 
-      const judge = options.judge;
-      if (!judge) {
+      if (!options.judge) {
         return { exclude: {}, note: "no judge configured — failed open" };
       }
 
-      const verdicts = await Promise.all(
-        eligible.map(async (candidate) => {
-          try {
-            return { candidate, verdict: await judge({ candidate, changes }) };
-          } catch {
-            // Fail open on any model/network error
-            return null;
-          }
-        }),
-      );
-
-      for (const entry of verdicts) {
-        if (!entry) continue;
-        const { candidate, verdict } = entry;
-        calls += verdict.usage?.calls ?? 1;
-        tokens += verdict.usage?.tokens ?? 0;
-        costUsd += verdict.usage?.costUsd ?? 0;
-
-        if (
-          typeof verdict.probability === "number" &&
-          !Number.isNaN(verdict.probability) &&
-          verdict.probability >= 0 &&
-          verdict.probability < threshold
-        ) {
-          const pct = Math.round(verdict.probability * 100);
-          exclude[candidate.id] =
-            verdict.reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`;
-        }
-      }
-
-      return {
-        exclude,
-        usage: calls > 0 ? { calls, tokens, costUsd } : undefined,
-      };
+      return runPerFlowDecisionJudge(options.judge, eligible, changes, threshold);
     },
   };
 }
@@ -409,6 +468,50 @@ export interface OllamaDecisionJudgeOptions {
   fetchFn?: typeof fetch;
 }
 
+function buildOllamaBatchPrompt(candidates: FilterCandidate[], changes: GitChanges): string {
+  const flowList = candidates
+    .map((c, i) => `${i}: file="${c.file}", name="${c.name}", tags=[${c.tags.join(",")}]`)
+    .join("\n");
+
+  return [
+    "You are a conservative CI test-impact classifier. Err on the side of RUNNING tests (high recall).",
+    "For each E2E flow below, output a probability from 0.0 to 1.0 that the git diff could affect it.",
+    "Rules:",
+    "- If a flow's file path, name, or tags share the same feature/module/domain as ANY changed file, rate it 0.9.",
+    "- If unsure or possibly connected via shared UI/state/API, rate it 0.5.",
+    "- Rate 0.05 ONLY if the flow is clearly in a completely unrelated module.",
+    `Changed files: ${changes.files.join(", ")}`,
+    `Diff:\n${changes.diff.slice(0, 3000)}`,
+    `Flows:\n${flowList}`,
+    'Output compact single-line JSON mapping each index string to a number, e.g. {"0":0.9,"1":0.05}',
+  ].join("\n");
+}
+
+function parseOllamaBatchProbabilities(
+  candidates: FilterCandidate[],
+  parsed: Record<string, unknown>,
+): Record<string, number> {
+  const probabilities: Record<string, number> = {};
+  for (const [i, cand] of candidates.entries()) {
+    const val = parsed[String(i)] ?? parsed[cand.id] ?? parsed[cand.name];
+    if (typeof val === "number" && !Number.isNaN(val)) {
+      probabilities[cand.id] = Math.max(0, Math.min(1, val));
+    } else {
+      // Missing index -> fail open (1.0)
+      probabilities[cand.id] = 1;
+    }
+  }
+  return probabilities;
+}
+
+function sumTokenFields(
+  record: Record<string, unknown> | undefined,
+  promptKey: string,
+  completionKey: string,
+): number {
+  return (asOptNumber(record?.[promptKey]) ?? 0) + (asOptNumber(record?.[completionKey]) ?? 0);
+}
+
 /**
  * Built-in local batched decision judge for Ollama (Apple Silicon / local GPU).
  * Evaluates all candidate flows against a PR diff in ONE structured JSON call
@@ -420,23 +523,7 @@ export function createOllamaDecisionJudge(options: OllamaDecisionJudgeOptions): 
   const fetchFn = options.fetchFn ?? fetch;
 
   return async ({ candidates, changes }): Promise<DecisionBatchJudgeResult> => {
-    const flowList = candidates
-      .map((c, i) => `${i}: file="${c.file}", name="${c.name}", tags=[${c.tags.join(",")}]`)
-      .join("\n");
-
-    const prompt = [
-      "You are a conservative CI test-impact classifier. Err on the side of RUNNING tests (high recall).",
-      "For each E2E flow below, output a probability from 0.0 to 1.0 that the git diff could affect it.",
-      "Rules:",
-      "- If a flow's file path, name, or tags share the same feature/module/domain as ANY changed file, rate it 0.9.",
-      "- If unsure or possibly connected via shared UI/state/API, rate it 0.5.",
-      "- Rate 0.05 ONLY if the flow is clearly in a completely unrelated module.",
-      `Changed files: ${changes.files.join(", ")}`,
-      `Diff:\n${changes.diff.slice(0, 3000)}`,
-      `Flows:\n${flowList}`,
-      'Output compact single-line JSON mapping each index string to a number, e.g. {"0":0.9,"1":0.05}',
-    ].join("\n");
-
+    const prompt = buildOllamaBatchPrompt(candidates, changes);
     const res = await fetchFn(`${baseUrl}/api/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -456,30 +543,15 @@ export function createOllamaDecisionJudge(options: OllamaDecisionJudgeOptions): 
 
     const rawPayload: unknown = await res.json();
     const payload = isRecord(rawPayload) ? rawPayload : undefined;
-
     const rawJson = (asOptString(payload?.["response"]) ?? "{}").trim();
     const parsedRaw: unknown = JSON.parse(rawJson);
     const parsed = isRecord(parsedRaw) ? parsedRaw : {};
-    const probabilities: Record<string, number> = {};
-
-    for (let i = 0; i < candidates.length; i++) {
-      const cand = candidates[i]!;
-      const val = parsed[String(i)] ?? parsed[cand.id] ?? parsed[cand.name];
-      if (typeof val === "number" && !Number.isNaN(val)) {
-        probabilities[cand.id] = Math.max(0, Math.min(1, val));
-      } else {
-        // Missing index -> fail open (1.0)
-        probabilities[cand.id] = 1;
-      }
-    }
 
     return {
-      probabilities,
+      probabilities: parseOllamaBatchProbabilities(candidates, parsed),
       usage: {
         calls: 1,
-        tokens:
-          (asOptNumber(payload?.["prompt_eval_count"]) ?? 0) +
-          (asOptNumber(payload?.["eval_count"]) ?? 0),
+        tokens: sumTokenFields(payload, "prompt_eval_count", "eval_count"),
         costUsd: 0,
       },
     };
@@ -527,6 +599,135 @@ export function probabilityFromTopLogprobs(
   return Math.max(0, Math.min(1, yesProb / total));
 }
 
+function buildLogprobPrompt(candidate: FilterCandidate, changes: GitChanges): string {
+  // Shared prefix FIRST to maximize automatic KV-cache prefix hits across flows
+  return [
+    "You are a binary CI test-impact classifier. Answer strictly YES or NO.",
+    `Changed files: ${changes.files.join(", ")}`,
+    `Git diff:\n${changes.diff.slice(0, 3500)}`,
+    `Question: Could this change affect or break the E2E flow below?`,
+    `Flow file: ${candidate.file}`,
+    `Flow name: ${candidate.name}`,
+    `Flow tags: ${candidate.tags.join(", ") || "(none)"}`,
+    "Answer (YES or NO):",
+  ].join("\n");
+}
+
+function isTopLogprobEntry(entry: unknown): entry is { token: string; logprob: number } {
+  return (
+    isRecord(entry) && typeof entry["token"] === "string" && typeof entry["logprob"] === "number"
+  );
+}
+
+function fallbackProbabilityFromToken(rawResponse: string | undefined): number {
+  const tok = (rawResponse ?? "").trim().toLowerCase();
+  if (tok.startsWith("n") || tok === "0" || tok === "false") return 0.05;
+  return 0.95; // fail open on ambiguous token
+}
+
+function resolveLogprobProbability(rawTop: unknown, fallbackToken: string | undefined): number {
+  const top = Array.isArray(rawTop) ? rawTop.filter(isTopLogprobEntry) : undefined;
+  const prob = top ? probabilityFromTopLogprobs(top) : null;
+  return prob ?? fallbackProbabilityFromToken(fallbackToken);
+}
+
+interface LogprobRequestConfig {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  timeoutMs: number;
+  fetchFn: typeof fetch;
+}
+
+async function judgeWithOllamaLogprobs(
+  config: LogprobRequestConfig,
+  prompt: string,
+): Promise<DecisionJudgeResult> {
+  const res = await config.fetchFn(`${config.baseUrl}/api/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: config.model,
+      prompt,
+      stream: false,
+      logprobs: true,
+      top_logprobs: 10,
+      options: { temperature: 0, num_predict: 1 },
+    }),
+    signal: AbortSignal.timeout(config.timeoutMs),
+  });
+  if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
+
+  const rawData: unknown = await res.json();
+  const data = isRecord(rawData) ? rawData : undefined;
+  const firstLogprob = Array.isArray(data?.["logprobs"]) ? data["logprobs"][0] : undefined;
+  const rawTop = isRecord(firstLogprob) ? firstLogprob["top_logprobs"] : undefined;
+
+  return {
+    probability: resolveLogprobProbability(rawTop, asOptString(data?.["response"])),
+    usage: {
+      calls: 1,
+      tokens: sumTokenFields(data, "prompt_eval_count", "eval_count"),
+      costUsd: 0,
+    },
+  };
+}
+
+function extractOpenAiChoice(
+  data: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const firstChoice = Array.isArray(data?.["choices"]) ? data["choices"][0] : undefined;
+  return isRecord(firstChoice) ? firstChoice : undefined;
+}
+
+function extractOpenAiTopLogprobs(choiceRec: Record<string, unknown> | undefined): unknown {
+  const logprobs = isRecord(choiceRec?.["logprobs"]) ? choiceRec["logprobs"] : undefined;
+  const firstContent = Array.isArray(logprobs?.["content"]) ? logprobs["content"][0] : undefined;
+  return isRecord(firstContent) ? firstContent["top_logprobs"] : undefined;
+}
+
+async function judgeWithOpenAiLogprobs(
+  config: LogprobRequestConfig,
+  prompt: string,
+): Promise<DecisionJudgeResult> {
+  // OpenAI-compatible 1-token logprob endpoint (vLLM / SGLang / llama-server / Typesafe AI / OpenRouter)
+  const res = await config.fetchFn(`${config.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...ifTruthy(config.apiKey, (v) => ({ Authorization: `Bearer ${v}` })),
+    },
+    body: JSON.stringify({
+      model: config.model,
+      temperature: 0,
+      max_tokens: 1,
+      logprobs: true,
+      top_logprobs: 10,
+      messages: [{ role: "user", content: prompt }],
+    }),
+    signal: AbortSignal.timeout(config.timeoutMs),
+  });
+  if (!res.ok) throw new Error(`Decision endpoint returned HTTP ${res.status}`);
+
+  const rawData: unknown = await res.json();
+  const data = isRecord(rawData) ? rawData : undefined;
+  const choiceRec = extractOpenAiChoice(data);
+  const message = isRecord(choiceRec?.["message"]) ? choiceRec["message"] : undefined;
+  const usageRec = isRecord(data?.["usage"]) ? data["usage"] : undefined;
+
+  return {
+    probability: resolveLogprobProbability(
+      extractOpenAiTopLogprobs(choiceRec),
+      asOptString(message?.["content"]),
+    ),
+    usage: {
+      calls: 1,
+      tokens: sumTokenFields(usageRec, "prompt_tokens", "completion_tokens"),
+      costUsd: 0,
+    },
+  };
+}
+
 /**
  * Native 1-Token Logprob Decision Judge for System-1 decision models
  * (OpenJev, JevK5, Decider-4B, Plumb-4B, Winnow-12B, Typesafe AI Jev).
@@ -538,126 +739,22 @@ export function probabilityFromTopLogprobs(
 export function createLogprobDecisionJudge(
   options: LogprobDecisionJudgeOptions,
 ): DecisionModelJudge {
-  const baseUrl = (
-    options.baseUrl ??
-    (options.provider === "ollama" ? "http://127.0.0.1:11434" : "http://127.0.0.1:8000/v1")
-  ).replace(/\/$/, "");
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  const fetchFn = options.fetchFn ?? fetch;
+  const defaultBaseUrl =
+    options.provider === "ollama" ? "http://127.0.0.1:11434" : "http://127.0.0.1:8000/v1";
+  const config: LogprobRequestConfig = {
+    baseUrl: (options.baseUrl ?? defaultBaseUrl).replace(/\/$/, ""),
+    model: options.model,
+    apiKey: options.apiKey,
+    timeoutMs: options.timeoutMs ?? 15_000,
+    fetchFn: options.fetchFn ?? fetch,
+  };
 
   return async ({ candidate, changes }): Promise<DecisionJudgeResult> => {
-    // Shared prefix FIRST to maximize automatic KV-cache prefix hits across flows
-    const prompt = [
-      "You are a binary CI test-impact classifier. Answer strictly YES or NO.",
-      `Changed files: ${changes.files.join(", ")}`,
-      `Git diff:\n${changes.diff.slice(0, 3500)}`,
-      `Question: Could this change affect or break the E2E flow below?`,
-      `Flow file: ${candidate.file}`,
-      `Flow name: ${candidate.name}`,
-      `Flow tags: ${candidate.tags.join(", ") || "(none)"}`,
-      "Answer (YES or NO):",
-    ].join("\n");
-
+    const prompt = buildLogprobPrompt(candidate, changes);
     if (options.provider === "ollama") {
-      const res = await fetchFn(`${baseUrl}/api/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: options.model,
-          prompt,
-          stream: false,
-          logprobs: true,
-          top_logprobs: 10,
-          options: { temperature: 0, num_predict: 1 },
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
-      const rawData: unknown = await res.json();
-      const data = isRecord(rawData) ? rawData : undefined;
-      const firstLogprob = Array.isArray(data?.["logprobs"]) ? data["logprobs"][0] : undefined;
-      const rawTop =
-        isRecord(firstLogprob) && Array.isArray(firstLogprob["top_logprobs"])
-          ? firstLogprob["top_logprobs"]
-          : undefined;
-      const top = rawTop?.filter(
-        (entry): entry is { token: string; logprob: number } =>
-          isRecord(entry) &&
-          typeof entry["token"] === "string" &&
-          typeof entry["logprob"] === "number",
-      );
-      let probability = top ? probabilityFromTopLogprobs(top) : null;
-      if (probability === null) {
-        const tok = (asOptString(data?.["response"]) ?? "").trim().toLowerCase();
-        if (tok.startsWith("n") || tok === "0" || tok === "false") probability = 0.05;
-        else probability = 0.95; // fail open on ambiguous token
-      }
-
-      return {
-        probability,
-        usage: {
-          calls: 1,
-          tokens:
-            (asOptNumber(data?.["prompt_eval_count"]) ?? 0) +
-            (asOptNumber(data?.["eval_count"]) ?? 0),
-          costUsd: 0,
-        },
-      };
+      return judgeWithOllamaLogprobs(config, prompt);
     }
-
-    // OpenAI-compatible 1-token logprob endpoint (vLLM / SGLang / llama-server / Typesafe AI / OpenRouter)
-    const res = await fetchFn(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...ifTruthy(options.apiKey, (v) => ({ Authorization: `Bearer ${v}` })),
-      },
-      body: JSON.stringify({
-        model: options.model,
-        temperature: 0,
-        max_tokens: 1,
-        logprobs: true,
-        top_logprobs: 10,
-        messages: [{ role: "user", content: prompt }],
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) throw new Error(`Decision endpoint returned HTTP ${res.status}`);
-    const rawData: unknown = await res.json();
-    const data = isRecord(rawData) ? rawData : undefined;
-    const firstChoice = Array.isArray(data?.["choices"]) ? data["choices"][0] : undefined;
-    const choiceRec = isRecord(firstChoice) ? firstChoice : undefined;
-    const logprobs = isRecord(choiceRec?.["logprobs"]) ? choiceRec["logprobs"] : undefined;
-    const firstContent = Array.isArray(logprobs?.["content"]) ? logprobs["content"][0] : undefined;
-    const rawTop =
-      isRecord(firstContent) && Array.isArray(firstContent["top_logprobs"])
-        ? firstContent["top_logprobs"]
-        : undefined;
-    const top = rawTop?.filter(
-      (entry): entry is { token: string; logprob: number } =>
-        isRecord(entry) &&
-        typeof entry["token"] === "string" &&
-        typeof entry["logprob"] === "number",
-    );
-    let probability = top ? probabilityFromTopLogprobs(top) : null;
-    if (probability === null) {
-      const message = isRecord(choiceRec?.["message"]) ? choiceRec["message"] : undefined;
-      const tok = (asOptString(message?.["content"]) ?? "").trim().toLowerCase();
-      if (tok.startsWith("n") || tok === "0" || tok === "false") probability = 0.05;
-      else probability = 0.95;
-    }
-
-    const usageRec = isRecord(data?.["usage"]) ? data["usage"] : undefined;
-    return {
-      probability,
-      usage: {
-        calls: 1,
-        tokens:
-          (asOptNumber(usageRec?.["prompt_tokens"]) ?? 0) +
-          (asOptNumber(usageRec?.["completion_tokens"]) ?? 0),
-        costUsd: 0,
-      },
-    };
+    return judgeWithOpenAiLogprobs(config, prompt);
   };
 }
 
@@ -677,6 +774,16 @@ export interface PathRuleFilterOptions {
   runAllOnPaths?: string[];
 }
 
+function matchesPathRule(candidate: FilterCandidate, rule: PathRule): boolean {
+  const { tag, filePrefix } = rule.matchFlow;
+  if (!tag && !filePrefix) return false;
+  const tagOk = tag ? candidate.tags.includes(tag) : true;
+  const fileOk = filePrefix
+    ? normalizePath(candidate.file).startsWith(normalizePath(filePrefix))
+    : true;
+  return tagOk && fileOk;
+}
+
 /**
  * 100% deterministic zero-LLM filter mapping repo path prefixes to flow tags/files.
  * Flows not matched by any rule fail open and run automatically.
@@ -691,20 +798,8 @@ export function pathRuleFilter(options: PathRuleFilterOptions): TestFilter {
     filter(flows, context): FilterDecisionOutput {
       const { changes, configPath } = context;
 
-      if (changes.files.length === 0) {
-        return { exclude: {}, note: "no git changes detected" };
-      }
-
-      if (changes.files.some((f) => isConfigOrLockfile(f, configPath))) {
-        return { exclude: {}, note: "config or lockfile changed — running all flows" };
-      }
-
-      const matchedGlobal = changes.files.find((f) =>
-        runAllOnPaths.some((prefix) => normalizePath(f).startsWith(prefix)),
-      );
-      if (matchedGlobal) {
-        return { exclude: {}, note: `global path changed (${matchedGlobal}) — running all flows` };
-      }
+      const globalFailOpen = checkGlobalFailOpen(changes, configPath, runAllOnPaths);
+      if (globalFailOpen) return globalFailOpen;
 
       const changedFiles = changes.files.map(normalizePath);
       const changedSet = new Set(changedFiles);
@@ -714,13 +809,7 @@ export function pathRuleFilter(options: PathRuleFilterOptions): TestFilter {
         if (changedSet.has(normalizePath(candidate.file))) continue;
         if (candidate.tags.some((t) => alwaysRunTags.has(t))) continue;
 
-        const matchedRules = options.rules.filter((rule) => {
-          const tagOk = rule.matchFlow.tag ? candidate.tags.includes(rule.matchFlow.tag) : true;
-          const fileOk = rule.matchFlow.filePrefix
-            ? normalizePath(candidate.file).startsWith(normalizePath(rule.matchFlow.filePrefix))
-            : true;
-          return (rule.matchFlow.tag || rule.matchFlow.filePrefix) && tagOk && fileOk;
-        });
+        const matchedRules = options.rules.filter((rule) => matchesPathRule(candidate, rule));
 
         // No rule owns this flow -> fail open (keep it)
         if (matchedRules.length === 0) continue;
@@ -803,6 +892,29 @@ function resolveLocalImport(fromFileAbs: string, specifier: string): string | nu
   return null;
 }
 
+function readCachedImportSpecifiers(abs: string, fileCache: Map<string, string[]>): string[] {
+  const cached = fileCache.get(abs);
+  if (cached) return cached;
+
+  const specs: string[] = [];
+  try {
+    if (existsSync(abs) && statSync(abs).isFile()) {
+      const content = readFileSync(abs, "utf-8");
+      IMPORT_SPECIFIER_RE.lastIndex = 0;
+      let match = IMPORT_SPECIFIER_RE.exec(content);
+      while (match !== null) {
+        const spec = match[1] ?? match[2] ?? match[3];
+        if (spec) specs.push(spec);
+        match = IMPORT_SPECIFIER_RE.exec(content);
+      }
+    }
+  } catch {
+    // ignore unreadable
+  }
+  fileCache.set(abs, specs);
+  return specs;
+}
+
 export function collectTransitiveImports(
   entryAbs: string,
   cwd: string,
@@ -812,32 +924,16 @@ export function collectTransitiveImports(
   const visited = new Set<string>();
   const queue: Array<{ abs: string; depth: number }> = [{ abs: entryAbs, depth: 0 }];
 
-  while (queue.length > 0) {
-    const { abs, depth } = queue.shift()!;
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i];
+    if (!current) continue;
+    const { abs, depth } = current;
     const normRel = normalizePath(relative(cwd, abs));
     if (visited.has(normRel)) continue;
     visited.add(normRel);
     if (depth >= maxDepth) continue;
 
-    let specs = fileCache.get(abs);
-    if (!specs) {
-      specs = [];
-      try {
-        if (existsSync(abs) && statSync(abs).isFile()) {
-          const content = readFileSync(abs, "utf-8");
-          IMPORT_SPECIFIER_RE.lastIndex = 0;
-          let match: RegExpExecArray | null;
-          while ((match = IMPORT_SPECIFIER_RE.exec(content)) !== null) {
-            const spec = match[1] ?? match[2] ?? match[3];
-            if (spec) specs.push(spec);
-          }
-        }
-      } catch {
-        // ignore unreadable
-      }
-      fileCache.set(abs, specs);
-    }
-
+    const specs = readCachedImportSpecifiers(abs, fileCache);
     for (const spec of specs) {
       const resolved = resolveLocalImport(abs, spec);
       if (resolved) {
@@ -847,6 +943,56 @@ export function collectTransitiveImports(
   }
 
   return visited;
+}
+
+function buildFlowImportGraph(
+  flows: FilterCandidate[],
+  cwd: string,
+  maxDepth: number,
+): { flowDeps: Map<string, Set<string>>; allKnownFiles: Set<string> } {
+  const fileCache = new Map<string, string[]>();
+  const flowDeps = new Map<string, Set<string>>();
+  const allKnownFiles = new Set<string>();
+
+  for (const candidate of flows) {
+    const entryAbs = resolve(cwd, candidate.file);
+    const deps = collectTransitiveImports(entryAbs, cwd, maxDepth, fileCache);
+    deps.add(normalizePath(candidate.file));
+    flowDeps.set(candidate.id, deps);
+    for (const d of deps) allKnownFiles.add(d);
+  }
+
+  return { flowDeps, allKnownFiles };
+}
+
+function isCandidateTouchedByPathMappings(
+  candidate: FilterCandidate,
+  pathMappings: PathRule[],
+  changedFiles: string[],
+): boolean {
+  const matchedRules = pathMappings.filter((rule) => matchesPathRule(candidate, rule));
+  return matchedRules.some((rule) =>
+    changedFiles.some((cf) =>
+      rule.watchPaths.some((prefix) => cf.startsWith(normalizePath(prefix))),
+    ),
+  );
+}
+
+function isCandidateAffectedByImpact(
+  candidate: FilterCandidate,
+  changedFiles: string[],
+  changedSet: Set<string>,
+  alwaysRunTags: Set<string>,
+  flowDeps: Map<string, Set<string>>,
+  pathMappings: PathRule[],
+): boolean {
+  if (changedSet.has(normalizePath(candidate.file))) return true;
+  if (candidate.tags.some((t) => alwaysRunTags.has(t))) return true;
+
+  const deps = flowDeps.get(candidate.id);
+  if (deps && changedFiles.some((cf) => deps.has(cf))) return true;
+
+  return isCandidateTouchedByPathMappings(candidate, pathMappings, changedFiles);
 }
 
 /**
@@ -872,36 +1018,12 @@ export function deterministicImpactFilter(
     filter(flows, context): FilterDecisionOutput {
       const { changes, configPath, cwd } = context;
 
-      if (changes.files.length === 0) {
-        return { exclude: {}, note: "no git changes detected" };
-      }
-
-      if (changes.files.some((f) => isConfigOrLockfile(f, configPath))) {
-        return { exclude: {}, note: "config or lockfile changed — running all flows" };
-      }
-
-      const matchedGlobal = changes.files.find((f) =>
-        runAllOnPaths.some((prefix) => normalizePath(f).startsWith(prefix)),
-      );
-      if (matchedGlobal) {
-        return { exclude: {}, note: `global path changed (${matchedGlobal}) — running all flows` };
-      }
+      const globalFailOpen = checkGlobalFailOpen(changes, configPath, runAllOnPaths);
+      if (globalFailOpen) return globalFailOpen;
 
       const changedFiles = changes.files.map(normalizePath);
       const changedSet = new Set(changedFiles);
-      const fileCache = new Map<string, string[]>();
-
-      // Build transitive import graph for every candidate flow
-      const flowDeps = new Map<string, Set<string>>();
-      const allKnownFiles = new Set<string>();
-      for (const candidate of flows) {
-        const entryAbs = resolve(cwd, candidate.file);
-        const deps = collectTransitiveImports(entryAbs, cwd, maxDepth, fileCache);
-        deps.add(normalizePath(candidate.file));
-        flowDeps.set(candidate.id, deps);
-        for (const d of deps) allKnownFiles.add(d);
-      }
-
+      const { flowDeps, allKnownFiles } = buildFlowImportGraph(flows, cwd, maxDepth);
       const allWatchedPrefixes = pathMappings.flatMap((r) => r.watchPaths.map(normalizePath));
 
       if (failOpenOnUnmapped) {
@@ -919,28 +1041,18 @@ export function deterministicImpactFilter(
 
       const exclude: Record<string, string> = {};
       for (const candidate of flows) {
-        if (changedSet.has(normalizePath(candidate.file))) continue;
-        if (candidate.tags.some((t) => alwaysRunTags.has(t))) continue;
-
-        const deps = flowDeps.get(candidate.id);
-        const touchedByImport = deps ? changedFiles.some((cf) => deps.has(cf)) : false;
-        if (touchedByImport) continue;
-
-        const matchedRules = pathMappings.filter((rule) => {
-          const tagOk = rule.matchFlow.tag ? candidate.tags.includes(rule.matchFlow.tag) : true;
-          const fileOk = rule.matchFlow.filePrefix
-            ? normalizePath(candidate.file).startsWith(normalizePath(rule.matchFlow.filePrefix))
-            : true;
-          return (rule.matchFlow.tag || rule.matchFlow.filePrefix) && tagOk && fileOk;
-        });
-        const touchedByRule = matchedRules.some((rule) =>
-          changedFiles.some((cf) =>
-            rule.watchPaths.some((prefix) => cf.startsWith(normalizePath(prefix))),
-          ),
-        );
-        if (touchedByRule) continue;
-
-        exclude[candidate.id] = "unaffected by changed imports or path mappings";
+        if (
+          !isCandidateAffectedByImpact(
+            candidate,
+            changedFiles,
+            changedSet,
+            alwaysRunTags,
+            flowDeps,
+            pathMappings,
+          )
+        ) {
+          exclude[candidate.id] = "unaffected by changed imports or path mappings";
+        }
       }
 
       return { exclude };
@@ -958,41 +1070,43 @@ export async function applyTestFilters<T>(
   filters: TestFilter[],
   context: FilterContext,
 ): Promise<ApplyFiltersResult<T>> {
-  let remainingIndices = items.map((_, i) => i);
+  let remaining: Array<{ item: T; candidate: FilterCandidate }> = items.flatMap((item, i) => {
+    const candidate = candidates[i];
+    return candidate ? [{ item, candidate }] : [];
+  });
   const excluded: ApplyFiltersResult<T>["excluded"] = [];
   const reports: AppliedFilterReport[] = [];
 
   for (const filter of filters) {
-    const activeCandidates = remainingIndices.map((idx) => candidates[idx]!);
+    const activeCandidates = remaining.map((entry) => entry.candidate);
     const totalBefore = activeCandidates.length;
 
     try {
       const output = await filter.filter(activeCandidates, context);
       const excludeMap = output.exclude ?? {};
-      const nextRemaining: number[] = [];
+      const nextRemaining: Array<{ item: T; candidate: FilterCandidate }> = [];
       let excludedCount = 0;
 
-      for (const idx of remainingIndices) {
-        const cand = candidates[idx]!;
-        const reason = excludeMap[cand.id];
+      for (const entry of remaining) {
+        const reason = excludeMap[entry.candidate.id];
         if (reason !== undefined) {
           excludedCount += 1;
           excluded.push({
-            item: items[idx]!,
-            candidate: cand,
+            item: entry.item,
+            candidate: entry.candidate,
             filterName: filter.name,
             reason,
           });
         } else {
-          nextRemaining.push(idx);
+          nextRemaining.push(entry);
         }
       }
 
-      remainingIndices = nextRemaining;
+      remaining = nextRemaining;
       reports.push({
         filterName: filter.name,
         total: totalBefore,
-        kept: remainingIndices.length,
+        kept: remaining.length,
         excluded: excludedCount,
         note: output.note,
         usage: output.usage,
@@ -1010,7 +1124,7 @@ export async function applyTestFilters<T>(
   }
 
   return {
-    kept: remainingIndices.map((idx) => items[idx]!),
+    kept: remaining.map((entry) => entry.item),
     excluded,
     reports,
   };

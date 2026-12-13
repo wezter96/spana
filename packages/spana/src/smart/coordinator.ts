@@ -1,43 +1,22 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
 import { isFocusable, normalizeRole } from "../core/accessibility-audit.js";
-import { readBaseline, resolveBaselinePath, writeBaseline } from "../core/baseline-manager.js";
-import { applyMask, compareScreenshots, cropToElement } from "../core/screenshot-compare.js";
-import { ifDefined, ifTruthyItems, optionalItems, whenObj } from "../core/compact.js";
+import { ifDefined, optionalItems, whenObj } from "../core/compact.js";
 import type { TouchSequence } from "../drivers/raw-driver.js";
-import { addStepTimingEffect, timedPhase } from "../core/step-timing.js";
-import { Duration, Effect, Predicate, Result, Schema } from "effect";
+import { Duration, Effect, Predicate, Result } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
 import type {
   ExtendedSelector,
   ObjectSelector,
   Platform,
-  RelativeSelector,
   Selector,
   SelectorModifiers,
   TapMode,
 } from "../schemas/selector.js";
-import { isSystemUISelector } from "../schemas/selector.js";
-import {
-  buildDomActionabilityDiagScript,
-  buildDomArmTapGuardBySelectorScript,
-  buildDomFindElementScript,
-  buildDomFocusScript,
-  buildDomSelectEditableContentsScript,
-  buildDomSelectOptionScript,
-  type DomChannel,
-  type DomWaitForMatchOptions,
-  type SelectOptionInput,
-} from "../channels/dom-channel.js";
+import type { DomWaitForMatchOptions, SelectOptionInput } from "../channels/dom-channel.js";
 import type { WaitTimeoutError } from "../errors.js";
-import {
-  DriverError,
-  ElementNotFoundError,
-  TextMismatchError,
-  formatError as formatUnknownError,
-} from "../errors.js";
+import { DriverError, ElementNotFoundError, TextMismatchError } from "../errors.js";
 import {
   filterViolations,
   formatViolationSummary,
@@ -52,18 +31,44 @@ import {
   waitForResolvedElementResult,
   type WaitOptions,
 } from "./auto-wait.js";
-import { isNonRetryableDomError, resolveElementAcrossChannels } from "./channel-resolver.js";
+import { resolveElementAcrossChannels } from "./channel-resolver.js";
 import { domMatchToElement } from "../channels/dom-channel.js";
 import {
   createHierarchyCache,
   type HierarchyCacheConfig,
   type HierarchyCache,
 } from "./hierarchy-cache.js";
+import {
+  assertAttachedEffect,
+  assertCountEffect,
+  countElementsEffect,
+  formatAttributeMismatchError,
+  getConnectedDomChannel,
+  isCheckedElement,
+  isRelativeSelectorLike,
+  pickLastPreferVisible,
+  pollUntilMatchEffect,
+  tryDomQuery,
+  waitForDomMatch,
+  waitForTitleEffect,
+  waitForUrlEffect,
+  type PollMatchResult,
+  type UrlExpectation,
+} from "./coordinator-assertions.js";
+import {
+  blurElementEffect,
+  fillElementEffect,
+  focusElementEffect,
+  runGuardedPointerActionEffect,
+  scrollUntilVisibleEffect,
+  selectOptionEffect,
+} from "./coordinator-actions.js";
+import { assertScreenshotEffect, runAxeAuditEffect } from "./coordinator-visual.js";
 
 export type Direction = "up" | "down" | "left" | "right";
 
 /** What `waitForURL` / `expect.toHaveURL` take: a substring or exact URL, a RegExp, or Playwright's `(url: URL) => boolean`. */
-export type UrlExpectation = string | RegExp | ((url: URL) => boolean);
+export type { UrlExpectation };
 
 type HierarchyParser = (raw: string) => Element;
 
@@ -113,20 +118,6 @@ export async function loadCachedAxeSource(): Promise<string> {
   return cachedAxeSource;
 }
 
-function toAccessibilitySeverity(
-  impact: string | null | undefined,
-): AccessibilityViolation["severity"] {
-  switch (impact) {
-    case "critical":
-    case "serious":
-    case "moderate":
-    case "minor":
-      return impact;
-    default:
-      return "minor";
-  }
-}
-
 function toPlatform(value: string): Platform {
   switch (value) {
     case "android":
@@ -139,12 +130,6 @@ function toPlatform(value: string): Platform {
     default:
       return "web";
   }
-}
-
-function hasEvaluateFast(
-  channel: DomChannel,
-): channel is DomChannel & { evaluateFast: <U>(script: string) => Promise<U> } {
-  return "evaluateFast" in channel && typeof channel.evaluateFast === "function";
 }
 
 function withIncludeHiddenObjectSelector(selector: ObjectSelector): ObjectSelector {
@@ -227,8 +212,6 @@ function computeSwipeCoords(
   }[direction];
 }
 
-type PollMatchResult = { matched: boolean; actual?: string };
-
 export interface CoordinatorConfig {
   parse: HierarchyParser;
   defaults?: WaitOptions;
@@ -248,18 +231,6 @@ export interface CoordinatorConfig {
   platform?: Platform;
   /** Effective web engine when known (e.g. `"obscura"`), used for non-rendering fidelity warnings. */
   webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura";
-}
-
-function isRelativeSelectorLike(selector: ExtendedSelector): selector is RelativeSelector {
-  if (typeof selector !== "object" || selector === null) return false;
-  return (
-    "selector" in selector ||
-    "below" in selector ||
-    "above" in selector ||
-    "leftOf" in selector ||
-    "rightOf" in selector ||
-    "childOf" in selector
-  );
 }
 
 export function createCoordinator<T extends string = string, R extends string = string>(
@@ -359,24 +330,9 @@ export function createCoordinator<T extends string = string, R extends string = 
   ): Effect.Effect<boolean, DriverError> =>
     Effect.gen(function* () {
       cache.invalidate();
-      const domChannel = driver.domChannel;
-      if (
-        !isSystemUISelector(selector) &&
-        !isRelativeSelectorLike(selector) &&
-        domChannel?.isConnected()
-      ) {
-        const matches = yield* Effect.tryPromise({
-          try: () => domChannel.query(selector),
-          catch: (err) =>
-            isNonRetryableDomError(err)
-              ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
-              : null,
-        }).pipe(
-          Effect.catchIf(
-            (err): err is null => !Schema.is(DriverError)(err),
-            () => Effect.succeed(null),
-          ),
-        );
+      const connected = getConnectedDomChannel(driver, selector);
+      if (connected) {
+        const matches = yield* tryDomQuery(connected.domChannel, connected.domSelector);
         if (matches) {
           return matches.some((m) => m.visible);
         }
@@ -412,7 +368,6 @@ export function createCoordinator<T extends string = string, R extends string = 
   ): Effect.Effect<Element["bounds"][], DriverError> =>
     Effect.gen(function* () {
       cache.invalidate();
-      const domChannel = driver.domChannel;
       if (isRelativeSelectorLike(selector)) {
         const found = yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
           forAction: false,
@@ -420,19 +375,9 @@ export function createCoordinator<T extends string = string, R extends string = 
         });
         return found?.element?.bounds ? [found.element.bounds] : [];
       }
-      if (!isSystemUISelector(selector) && domChannel?.isConnected()) {
-        const matches = yield* Effect.tryPromise({
-          try: () => domChannel.query(selector),
-          catch: (err) =>
-            isNonRetryableDomError(err)
-              ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
-              : null,
-        }).pipe(
-          Effect.catchIf(
-            (err): err is null => !Schema.is(DriverError)(err),
-            () => Effect.succeed(null),
-          ),
-        );
+      const connected = getConnectedDomChannel(driver, selector);
+      if (connected) {
+        const matches = yield* tryDomQuery(connected.domChannel, connected.domSelector);
         if (matches) {
           return matches.filter((m) => m.visible).map((m) => domMatchToElement(m).bounds);
         }
@@ -491,157 +436,18 @@ export function createCoordinator<T extends string = string, R extends string = 
     void,
     ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
   > =>
-    Effect.gen(function* () {
-      const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-      const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 200;
-      const start = Date.now();
-      const deadline = start + timeout;
-      let lastActual: string | undefined;
-      let lastReactiveError: string | undefined;
-
-      // Single-round-trip MutationObserver assertion wait on web/DOM channels (0 runner polling).
-      // Never treat an early `{ matched: false }` (e.g. empty/undefined actual or document swap)
-      // as final before `deadline` expires (2.13, 2.30).
-      const domChannel = driver.domChannel;
-      if (
-        domMatchSpec &&
-        (config.platform === "web" || !config.platform) &&
-        !isSystemUISelector(selector) &&
-        !isRelativeSelectorLike(selector) &&
-        domChannel?.isConnected() &&
-        domChannel.waitForMatch
-      ) {
-        let sawReactiveResult = false;
-        let attemptIdx = 0;
-        while (attemptIdx === 0 || Date.now() < deadline) {
-          attemptIdx += 1;
-          const remaining = Math.max(10, deadline - Date.now());
-          const reactive = yield* Effect.tryPromise({
-            try: () =>
-              (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))(
-                selector,
-                {
-                  ...domMatchSpec,
-                  ...whenObj(negate, { negate: true }),
-                  timeoutMs: remaining,
-                },
-              ),
-            catch: (err) => {
-              const msg = Predicate.isError(err) ? err.message : String(err);
-              lastReactiveError = msg;
-              if (isNonRetryableDomError(err) || /context closed/i.test(msg)) {
-                return new DriverError({ message: msg });
-              }
-              return null;
-            },
-          }).pipe(
-            Effect.catchIf(
-              (err): err is null => !Schema.is(DriverError)(err),
-              () => Effect.succeed(null),
-            ),
-          );
-
-          if (reactive) {
-            sawReactiveResult = true;
-            if (reactive.matched) return undefined;
-            if (reactive.actual !== undefined) {
-              lastActual = reactive.actual;
-            }
-            const earlyEmptyOrTransient =
-              Date.now() < deadline - 30 &&
-              (reactive.actual === undefined ||
-                reactive.actual === "" ||
-                Date.now() - start < Math.min(timeout, 250));
-            if (Date.now() >= deadline || !earlyEmptyOrTransient) {
-              if (Date.now() >= deadline) break;
-            }
-            yield* Effect.sleep(Duration.millis(Math.min(60, Math.max(10, deadline - Date.now()))));
-            continue;
-          }
-
-          if (lastReactiveError && /Iframe matching .* not found/i.test(lastReactiveError)) {
-            const err = formatError(lastActual, timeout);
-            return yield* new TextMismatchError({
-              message: `${err.message} (${lastReactiveError})`,
-              expected: err.expected,
-              actual: lastActual,
-              selector,
-            });
-          }
-          if (Date.now() >= deadline) break;
-          yield* Effect.sleep(Duration.millis(Math.min(60, Math.max(10, deadline - Date.now()))));
-        }
-
-        if (sawReactiveResult || Date.now() >= deadline) {
-          const err = formatError(lastActual, timeout);
-          const detail =
-            lastActual === undefined && lastReactiveError ? ` (${lastReactiveError})` : "";
-          return yield* new TextMismatchError({
-            message: `${err.message}${detail}`,
-            expected: err.expected,
-            actual: lastActual,
-            selector,
-          });
-        }
-      }
-
-      const allowHiddenDom =
-        domMatchSpec?.kind === "text" ||
-        domMatchSpec?.kind === "containsText" ||
-        domMatchSpec?.kind === "matchesText" ||
-        domMatchSpec?.kind === "value" ||
-        domMatchSpec?.kind === "attribute" ||
-        domMatchSpec?.kind === "attached";
-
-      while (Date.now() - start < timeout) {
-        if (cache) cache.invalidate();
-        let element: Element | undefined;
-        if (
-          allowHiddenDom &&
-          !isSystemUISelector(selector) &&
-          !isRelativeSelectorLike(selector) &&
-          domChannel?.isConnected()
-        ) {
-          const domMatches = yield* Effect.tryPromise({
-            try: () => domChannel.query(selector),
-            catch: (err) =>
-              isNonRetryableDomError(err)
-                ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
-                : null,
-          }).pipe(
-            Effect.catchIf(
-              (err): err is null => !Schema.is(DriverError)(err),
-              () => Effect.succeed(null),
-            ),
-          );
-          if (domMatches && domMatches.length > 0) {
-            const match = domMatches[domMatches.length - 1];
-            if (!match) return null;
-            element = domMatchToElement(match);
-          }
-        }
-        if (!element) {
-          const resolved = yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
-            forAction: false,
-            platform: config.platform,
-          });
-          element = resolved?.element;
-        }
-        if (element) {
-          const result = check(element);
-          if (negate ? !result.matched : result.matched) return undefined;
-          lastActual = result.actual;
-        }
-        yield* Effect.sleep(Duration.millis(pollInterval));
-      }
-
-      const err = formatError(lastActual, timeout);
-      return yield* new TextMismatchError({
-        message: err.message,
-        expected: err.expected,
-        actual: lastActual,
-        selector,
-      });
+    pollUntilMatchEffect({
+      driver,
+      parse,
+      cache,
+      defaults,
+      configPlatform: config.platform,
+      selector,
+      opts,
+      check,
+      formatError,
+      domMatchSpec,
+      negate,
     });
 
   const dismissKeyboardWithDriver = (): Effect.Effect<void, DriverError> =>
@@ -714,12 +520,15 @@ export function createCoordinator<T extends string = string, R extends string = 
     );
 
   const createAssertions = () => {
-    let hasInjectedAxe = false;
-    /**
-     * Runs axe-core on the page and returns its violations. Only violations are collected
-     * (`resultTypes`) and only the fields spana reads cross CDP: the full result lists every
-     * passing node's HTML and cost ~80 ms per audit on a 1,000-element page to serialize.
-     */
+    const axeState = { hasInjectedAxe: false };
+    const maybeWarnObscuraAxe = (): void => {
+      if (config.webEngine === "obscura" && !warnedObscuraAxe) {
+        warnedObscuraAxe = true;
+        console.warn(
+          '[spana] axe-core on engine "obscura" only verifies DOM/ARIA rules — layout-dependent checks (color-contrast, target-size, computed visibility) cannot be trusted without a rendering engine. Run accessibility audits on Chromium for full coverage.',
+        );
+      }
+    };
     const auditWithAxe = (options: {
       rules?: string[];
       disableRules?: string[];
@@ -728,99 +537,12 @@ export function createCoordinator<T extends string = string, R extends string = 
       includeSelectors?: string[];
       excludeSelectors?: string[];
     }): Effect.Effect<AccessibilityViolation[], DriverError> =>
-      Effect.gen(function* () {
-        if (config.webEngine === "obscura" && !warnedObscuraAxe) {
-          warnedObscuraAxe = true;
-          console.warn(
-            '[spana] axe-core on engine "obscura" only verifies DOM/ARIA rules — layout-dependent checks (color-contrast, target-size, computed visibility) cannot be trusted without a rendering engine. Run accessibility audits on Chromium for full coverage.',
-          );
-        }
-        const axeContext: Record<string, string[][]> = {};
-        const includes = [
-          ...ifTruthyItems(options.targetSelector, (t) => [t]),
-          ...optionalItems(options.includeSelectors),
-        ];
-        if (includes.length > 0) {
-          axeContext["include"] = includes.map((s) => [s]);
-        }
-        if (options.excludeSelectors && options.excludeSelectors.length > 0) {
-          axeContext["exclude"] = options.excludeSelectors.map((s) => [s]);
-        }
-        const serializedContext =
-          Object.keys(axeContext).length > 0 ? JSON.stringify(axeContext) : "document";
-
-        const axeOptions: Record<string, unknown> = { resultTypes: ["violations"] };
-        const rulesConfig: Record<string, { enabled: boolean }> = {};
-        for (const r of options.rules ?? []) rulesConfig[r] = { enabled: true };
-        for (const r of options.disableRules ?? []) rulesConfig[r] = { enabled: false };
-        if (Object.keys(rulesConfig).length > 0) {
-          axeOptions["rules"] = rulesConfig;
-        }
-        if (options.tags && options.tags.length > 0) {
-          axeOptions["runOnly"] = { type: "tag", values: options.tags };
-        }
-
-        type AxeResult = {
-          violations: Array<{
-            id: string;
-            impact: string | null;
-            description: string;
-            helpUrl: string;
-            tags: string[];
-            nodes: Array<{ target: string[]; html: string; failureSummary: string }>;
-          }>;
-        };
-
-        // spana's own read-only script: on a DOM channel it skips `driver.evaluate`'s run-once
-        // probe, whose per-call token made the ~640 KB source differ on every call and so missed
-        // V8's compilation cache (a full re-parse of axe-core, ~45 ms, on every new document).
-        const evaluateAxe = <A>(script: string): Effect.Effect<A, DriverError> => {
-          const channel = driver.domChannel;
-          return channel?.isConnected()
-            ? Effect.tryPromise({
-                try: () => channel.evaluate<A>(script),
-                catch: (e) =>
-                  new DriverError({
-                    message: `Accessibility audit failed: ${formatUnknownError(e)}`,
-                  }),
-              })
-            : driver.evaluate<A>(script);
-        };
-        // Fast path: check whether `window.axe` is already loaded in the current document before
-        // transmitting ~640 KB of axe-core source over CDP.
-        const runExpr = `axe.run(${serializedContext}, ${JSON.stringify(axeOptions)}).then(function (r) { return { violations: r.violations.map(function (v) { return { id: v.id, impact: v.impact, description: v.description, helpUrl: v.helpUrl, tags: v.tags, nodes: v.nodes.map(function (n) { return { target: n.target, html: n.html, failureSummary: n.failureSummary }; }) }; }) }; })`;
-        let rawResult: AxeResult | { __spanaNeedAxe: true };
-        if (hasInjectedAxe) {
-          const fastScript = `(function() { if (typeof axe === "undefined") return { __spanaNeedAxe: true }; return ${runExpr}; })()`;
-          rawResult = yield* evaluateAxe<AxeResult | { __spanaNeedAxe: true }>(fastScript);
-        } else {
-          rawResult = { __spanaNeedAxe: true };
-        }
-        if (rawResult && typeof rawResult === "object" && "__spanaNeedAxe" in rawResult) {
-          const axeSource = yield* Effect.tryPromise({
-            try: () => loadCachedAxeSource(),
-            catch: (error) =>
-              new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-              }),
-          }).pipe(Effect.orDie);
-          const injectAndRunScript = `(function() { if (typeof axe === "undefined") { ${axeSource} } return ${runExpr}; })()`;
-          rawResult = yield* evaluateAxe<AxeResult>(injectAndRunScript);
-          hasInjectedAxe = true;
-        }
-        const axeResult = rawResult;
-        return (axeResult?.violations ?? []).map((v) => ({
-          ruleId: v.id,
-          severity: toAccessibilitySeverity(v.impact),
-          description: v.description,
-          helpUrl: v.helpUrl,
-          wcagCriteria: v.tags.filter((t) => t.startsWith("wcag")),
-          elements: v.nodes.map((n) => ({
-            selector: n.target.join(", "),
-            html: n.html,
-            failureSummary: n.failureSummary,
-          })),
-        }));
+      runAxeAuditEffect({
+        driver,
+        options,
+        state: axeState,
+        loadAxeSource: loadCachedAxeSource,
+        maybeWarnObscura: maybeWarnObscuraAxe,
       });
 
     return {
@@ -965,51 +687,15 @@ export function createCoordinator<T extends string = string, R extends string = 
         selector: ExtendedSelector,
         opts?: WaitOptions & { visible?: boolean; includeHidden?: boolean },
       ): Effect.Effect<number, DriverError> =>
-        Effect.gen(function* () {
-          cache.invalidate();
-          const includeHidden = opts?.includeHidden;
-          const visibleOnly = includeHidden === false || Boolean(opts?.visible);
-          const effectiveSelector =
-            includeHidden === true ? withIncludeHiddenSelector(selector) : selector;
-          const domChannel = driver.domChannel;
-          if (
-            !isSystemUISelector(effectiveSelector) &&
-            !isRelativeSelectorLike(effectiveSelector) &&
-            domChannel?.isConnected()
-          ) {
-            const matches = yield* Effect.tryPromise({
-              try: () => domChannel.query(effectiveSelector),
-              catch: (err) =>
-                isNonRetryableDomError(err)
-                  ? new DriverError({ message: Predicate.isError(err) ? err.message : String(err) })
-                  : null,
-            }).pipe(
-              Effect.catchIf(
-                (err): err is null => !Schema.is(DriverError)(err),
-                () => Effect.succeed(null),
-              ),
-            );
-            if (matches) {
-              return visibleOnly ? matches.filter((m) => m.visible).length : matches.length;
-            }
-          }
-          const raw = yield* driver.dumpHierarchy;
-          const root = parse(raw);
-          if (isRelativeSelectorLike(effectiveSelector)) {
-            const resolved = yield* resolveElementAcrossChannels(
-              driver,
-              effectiveSelector,
-              parse,
-              cache,
-              {
-                forAction: false,
-                platform: opts?.platform ?? config.platform,
-              },
-            );
-            return resolved ? 1 : 0;
-          }
-          const matched = findElements(root, effectiveSelector);
-          return visibleOnly ? matched.filter((el) => el.visible !== false).length : matched.length;
+        countElementsEffect({
+          driver,
+          parse,
+          cache,
+          configPlatform: config.platform,
+          selector,
+          effectiveSelector:
+            opts?.includeHidden === true ? withIncludeHiddenSelector(selector) : selector,
+          opts,
         }),
 
       isElementEnabled: (
@@ -1017,69 +703,20 @@ export function createCoordinator<T extends string = string, R extends string = 
         opts?: WaitOptions & { includeHidden?: boolean },
       ): Effect.Effect<boolean, ElementNotFoundError | WaitTimeoutError | DriverError> =>
         Effect.gen(function* () {
-          if (
-            opts?.includeHidden &&
-            !isSystemUISelector(selector) &&
-            !isRelativeSelectorLike(selector) &&
-            driver.domChannel?.isConnected()
-          ) {
-            const timeout = opts.timeout ?? defaults?.timeout ?? 5000;
-            const pollInterval = opts.pollInterval ?? defaults?.pollInterval ?? 100;
-            const effectiveSelector = withIncludeHiddenSelector(selector);
-            const domCh = driver.domChannel;
-            const waitForSel = domCh.waitForSelector?.bind(domCh);
-            if (waitForSel) {
-              const reactiveMatches = yield* Effect.tryPromise({
-                try: () =>
-                  waitForSel(effectiveSelector, {
-                    timeoutMs: timeout,
-                    forAction: false,
-                    includeHidden: true,
-                    stableFrames: 0,
-                  }),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-              if (reactiveMatches && reactiveMatches.length > 0) {
-                return reactiveMatches[reactiveMatches.length - 1]?.enabled ?? false;
-              }
-              if (Array.isArray(reactiveMatches)) {
-                return yield* new ElementNotFoundError({
-                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
-                  selector,
-                  timeoutMs: timeout,
-                });
-              }
-            }
-            const start = Date.now();
-            while (true) {
-              const matches = yield* Effect.tryPromise({
-                try: () => domCh.query(effectiveSelector),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-              if (matches && matches.length > 0) {
-                const target = matches[matches.length - 1];
-                if (!target) return false;
-                return target.enabled;
-              }
-              if (Date.now() - start >= timeout) {
-                return yield* new ElementNotFoundError({
-                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
-                  selector,
-                  timeoutMs: timeout,
-                });
-              }
-              yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
-            }
+          const connected = opts?.includeHidden
+            ? getConnectedDomChannel(driver, selector)
+            : undefined;
+          if (connected) {
+            const target = yield* waitForDomMatch({
+              domChannel: connected.domChannel,
+              effectiveSelector: withIncludeHiddenSelector(connected.domSelector),
+              originalSelector: selector,
+              timeout: opts?.timeout ?? defaults?.timeout ?? 5000,
+              pollInterval: opts?.pollInterval ?? defaults?.pollInterval ?? 100,
+              includeHiddenInWait: true,
+              pickMatch: (matches) => matches[matches.length - 1],
+            });
+            return target.enabled;
           }
           const element = yield* waitForElement(
             driver,
@@ -1096,84 +733,21 @@ export function createCoordinator<T extends string = string, R extends string = 
         opts?: WaitOptions & { includeHidden?: boolean },
       ): Effect.Effect<boolean, ElementNotFoundError | WaitTimeoutError | DriverError> =>
         Effect.gen(function* () {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
-          const domChannel = driver.domChannel;
-          if (
-            !isSystemUISelector(selector) &&
-            !isRelativeSelectorLike(selector) &&
-            domChannel?.isConnected()
-          ) {
+          const connected = getConnectedDomChannel(driver, selector);
+          if (connected) {
             const effectiveSelector = opts?.includeHidden
-              ? withIncludeHiddenSelector(selector)
-              : selector;
-            const includeHiddenInWait = opts?.includeHidden !== false;
-            const waitForSel = domChannel.waitForSelector?.bind(domChannel);
-            if (waitForSel) {
-              const reactiveMatches = yield* Effect.tryPromise({
-                try: () =>
-                  waitForSel(effectiveSelector, {
-                    timeoutMs: timeout,
-                    forAction: false,
-                    includeHidden: includeHiddenInWait,
-                    stableFrames: 0,
-                  }),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-              if (reactiveMatches && reactiveMatches.length > 0) {
-                const visibleMatches = reactiveMatches.filter((m) => m.visible);
-                const target =
-                  opts?.includeHidden === false
-                    ? visibleMatches[visibleMatches.length - 1]
-                    : (visibleMatches[visibleMatches.length - 1] ??
-                      reactiveMatches[reactiveMatches.length - 1]);
-                if (target) {
-                  return target.checked === true || target.attributes?.["aria-checked"] === "true";
-                }
-              }
-              if (Array.isArray(reactiveMatches)) {
-                return yield* new ElementNotFoundError({
-                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
-                  selector,
-                  timeoutMs: timeout,
-                });
-              }
-            }
-            const start = Date.now();
-            while (true) {
-              const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(effectiveSelector),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-              if (matches && matches.length > 0) {
-                const visibleMatches = matches.filter((m) => m.visible);
-                const target =
-                  opts?.includeHidden === false
-                    ? visibleMatches[visibleMatches.length - 1]
-                    : (visibleMatches[visibleMatches.length - 1] ?? matches[matches.length - 1]);
-                if (target) {
-                  return target.checked === true || target.attributes?.["aria-checked"] === "true";
-                }
-              }
-              if (Date.now() - start >= timeout) {
-                return yield* new ElementNotFoundError({
-                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
-                  selector,
-                  timeoutMs: timeout,
-                });
-              }
-              yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
-            }
+              ? withIncludeHiddenSelector(connected.domSelector)
+              : connected.domSelector;
+            const target = yield* waitForDomMatch({
+              domChannel: connected.domChannel,
+              effectiveSelector,
+              originalSelector: selector,
+              timeout: opts?.timeout ?? defaults?.timeout ?? 5000,
+              pollInterval: opts?.pollInterval ?? defaults?.pollInterval ?? 100,
+              includeHiddenInWait: opts?.includeHidden !== false,
+              pickMatch: (matches) => pickLastPreferVisible(matches, opts?.includeHidden === false),
+            });
+            return isCheckedElement(target);
           }
           const element = yield* waitForElement(
             driver,
@@ -1182,7 +756,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             { ...defaults, ...opts, platform: opts?.platform ?? config.platform },
             cache,
           );
-          return element.checked === true || element.attributes?.["aria-checked"] === "true";
+          return isCheckedElement(element);
         }),
 
       assertValue: (
@@ -1242,25 +816,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             return { matched, actual };
           },
           (actual, timeout) =>
-            negate
-              ? expectedValue === undefined
-                ? {
-                    message: `Expected attribute "${name}" NOT to exist but got "${actual ?? ""}" after ${timeout}ms`,
-                    expected: `not ${name}`,
-                  }
-                : {
-                    message: `Expected attribute "${name}" NOT to ${isRe ? "match" : "be"} ${isRe ? String(expectedValue) : JSON.stringify(expectedValue)} after ${timeout}ms`,
-                    expected: `not ${String(expectedValue)}`,
-                  }
-              : expectedValue === undefined
-                ? {
-                    message: `Expected attribute "${name}" to exist but it was not found after ${timeout}ms`,
-                    expected: name,
-                  }
-                : {
-                    message: `Expected attribute "${name}" to ${isRe ? "match" : "be"} ${isRe ? String(expectedValue) : JSON.stringify(expectedValue)} but got "${actual ?? "(not found)"}" after ${timeout}ms`,
-                    expected: String(expectedValue),
-                  },
+            formatAttributeMismatchError(name, expectedValue, actual, timeout, negate),
           isRe
             ? {
                 kind: "attribute",
@@ -1278,103 +834,15 @@ export function createCoordinator<T extends string = string, R extends string = 
         opts?: WaitOptions,
         negate: boolean = false,
       ): Effect.Effect<void, TextMismatchError | DriverError> =>
-        Effect.gen(function* () {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
-          const start = Date.now();
-          const deadline = start + timeout;
-          let lastActual: string | undefined;
-
-          while (true) {
-            const domChannel = driver.domChannel;
-            if (
-              (config.platform === "web" || !config.platform) &&
-              !isSystemUISelector(selector) &&
-              !isRelativeSelectorLike(selector) &&
-              domChannel?.isConnected() &&
-              domChannel.waitForMatch
-            ) {
-              const remaining = Math.max(50, deadline - Date.now());
-              const reactive = yield* Effect.tryPromise({
-                try: () =>
-                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))(
-                    selector,
-                    {
-                      kind: "attached",
-                      ...whenObj(negate, { negate: true }),
-                      timeoutMs: remaining,
-                    },
-                  ),
-                catch: (err) =>
-                  isNonRetryableDomError(err)
-                    ? new DriverError({
-                        message: Predicate.isError(err) ? err.message : String(err),
-                      })
-                    : null,
-              }).pipe(
-                Effect.catchIf(
-                  (err): err is null => !Schema.is(DriverError)(err),
-                  () => Effect.succeed(null),
-                ),
-              );
-              if (reactive) {
-                if (reactive.matched) return undefined;
-                if (reactive.actual !== undefined) lastActual = reactive.actual;
-                if (Date.now() >= deadline) break;
-                yield* Effect.sleep(
-                  Duration.millis(Math.min(30, Math.max(10, deadline - Date.now()))),
-                );
-                continue;
-              }
-            }
-
-            cache.invalidate();
-            let attached = false;
-            if (
-              !isSystemUISelector(selector) &&
-              !isRelativeSelectorLike(selector) &&
-              domChannel?.isConnected()
-            ) {
-              const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(selector),
-                catch: (err) =>
-                  isNonRetryableDomError(err)
-                    ? new DriverError({
-                        message: Predicate.isError(err) ? err.message : String(err),
-                      })
-                    : null,
-              }).pipe(
-                Effect.catchIf(
-                  (err): err is null => !Schema.is(DriverError)(err),
-                  () => Effect.succeed(null),
-                ),
-              );
-              if (matches) {
-                attached = matches.length > 0;
-              }
-            } else {
-              const raw = yield* driver.dumpHierarchy;
-              const root = parse(raw);
-              attached =
-                findElements(root, isRelativeSelectorLike(selector) ? selector.selector : selector)
-                  .length > 0;
-            }
-            lastActual = attached ? "attached" : "detached";
-            if (negate ? !attached : attached) return undefined;
-            if (Date.now() >= deadline) break;
-            yield* Effect.sleep(
-              Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
-            );
-          }
-
-          return yield* new TextMismatchError({
-            message: negate
-              ? `Expected element NOT to be attached after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected element to be attached after ${timeout}ms — selector: ${formatSelector(selector)}`,
-            expected: negate ? "detached" : "attached",
-            actual: lastActual ?? (negate ? "attached" : "detached"),
-            selector,
-          });
+        assertAttachedEffect({
+          driver,
+          parse,
+          cache,
+          defaults,
+          configPlatform: config.platform,
+          selector,
+          opts,
+          negate,
         }),
 
       assertInViewport: (
@@ -1499,85 +967,27 @@ export function createCoordinator<T extends string = string, R extends string = 
         opts?: WaitOptions & { includeHidden?: boolean },
       ): Effect.Effect<string | null, ElementNotFoundError | WaitTimeoutError | DriverError> =>
         Effect.gen(function* () {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
-          const domChannel = driver.domChannel;
           const effectiveSelector = opts?.includeHidden
             ? withIncludeHiddenSelector(selector)
             : selector;
 
           // On web/DOM channels, allow reading attributes from any attached element
           // (including display:none, <input type="hidden">, or zero-size elements without a layout box).
-          if (
-            !isSystemUISelector(effectiveSelector) &&
-            !isRelativeSelectorLike(effectiveSelector) &&
-            domChannel?.isConnected()
-          ) {
-            const domSelector = effectiveSelector;
-            const includeHiddenInWait = opts?.includeHidden !== false;
-            const waitForSel = domChannel.waitForSelector?.bind(domChannel);
-            if (waitForSel) {
-              const reactiveMatches = yield* Effect.tryPromise({
-                try: () =>
-                  waitForSel(domSelector, {
-                    timeoutMs: timeout,
-                    forAction: false,
-                    includeHidden: includeHiddenInWait,
-                    stableFrames: 0,
-                  }),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-              if (reactiveMatches && reactiveMatches.length > 0) {
-                const target =
-                  opts?.includeHidden === false
-                    ? reactiveMatches.findLast((m) => m.visible)
-                    : reactiveMatches[reactiveMatches.length - 1];
-                if (target) {
-                  return target.attributes?.[name] ?? null;
-                }
-              }
-              if (Array.isArray(reactiveMatches)) {
-                return yield* new ElementNotFoundError({
-                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
-                  selector,
-                  timeoutMs: timeout,
-                });
-              }
-            }
-            const start = Date.now();
-            while (true) {
-              const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(domSelector),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-              if (matches && matches.length > 0) {
-                const target =
-                  opts?.includeHidden === false
-                    ? matches.findLast((m) => m.visible)
-                    : matches[matches.length - 1];
-                if (target) {
-                  return target.attributes?.[name] ?? null;
-                }
-              }
-              if (Date.now() - start >= timeout) {
-                return yield* new ElementNotFoundError({
-                  message: `Element not found within ${timeout}ms — selector: ${formatSelector(selector)}`,
-                  selector,
-                  timeoutMs: timeout,
-                });
-              }
-              yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
-            }
+          const connected = getConnectedDomChannel(driver, effectiveSelector);
+          if (connected) {
+            const target = yield* waitForDomMatch({
+              domChannel: connected.domChannel,
+              effectiveSelector: connected.domSelector,
+              originalSelector: selector,
+              timeout: opts?.timeout ?? defaults?.timeout ?? 5000,
+              pollInterval: opts?.pollInterval ?? defaults?.pollInterval ?? 100,
+              includeHiddenInWait: opts?.includeHidden !== false,
+              pickMatch: (matches) =>
+                opts?.includeHidden === false
+                  ? matches.findLast((m) => m.visible)
+                  : matches[matches.length - 1],
+            });
+            return target.attributes?.[name] ?? null;
           }
 
           const element = yield* waitForElement(
@@ -1610,216 +1020,20 @@ export function createCoordinator<T extends string = string, R extends string = 
           baselinesDir?: string;
         },
       ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
-        Effect.gen(function* () {
-          // 1. Resolve target element first when taking an element screenshot so CDP can clip compositor-side
-          let targetElement: Element | undefined;
-          if (selector !== undefined) {
-            targetElement = yield* waitForElement(
-              driver,
-              selector,
-              parse,
-              { ...defaults, platform: config.platform },
-              cache,
-            );
-          }
-
-          // 2. Take screenshot (clipped compositor-side for element shots when supported)
-          let screenshotBuf: Buffer;
-          let cropOriginX = 0;
-          let cropOriginY = 0;
-          const canDirectClip =
-            targetElement !== undefined &&
-            !options.fullPage &&
-            targetElement.bounds.width > 0 &&
-            targetElement.bounds.height > 0 &&
-            typeof driver.takeClippedScreenshot === "function";
-
-          if (canDirectClip && targetElement) {
-            cropOriginX = targetElement.bounds.x;
-            cropOriginY = targetElement.bounds.y;
-            const clipped = yield* driver.takeClippedScreenshot(targetElement.bounds);
-            screenshotBuf = Buffer.from(clipped);
-          } else {
-            const raw =
-              options.fullPage && driver.takeFullPageScreenshot
-                ? yield* driver.takeFullPageScreenshot()
-                : yield* driver.takeScreenshot;
-            if (targetElement !== undefined) {
-              cropOriginX = targetElement.bounds.x;
-              cropOriginY = targetElement.bounds.y;
-              screenshotBuf = yield* Effect.tryPromise({
-                try: () => cropToElement(raw, targetElement.bounds),
-                catch: (error) =>
-                  new DriverError({
-                    message: Predicate.isError(error) ? error.message : String(error),
-                  }),
-              }).pipe(Effect.orDie);
-            } else {
-              screenshotBuf = Buffer.from(raw);
-            }
-          }
-
-          // Resolve mask selectors to pixel bounds if provided (3.2)
-          const resolvedMasks: Array<{ x: number; y: number; width: number; height: number }> = [
-            ...optionalItems(options.mask),
-          ];
-          if (options.maskSelectors && options.maskSelectors.length > 0) {
-            // A full-page shot starts at the document origin, element rects at the viewport's.
-            const scroll =
-              options.fullPage && driver.takeFullPageScreenshot && driver.domChannel?.isConnected()
-                ? yield* Effect.tryPromise({
-                    try: () => {
-                      const dc = driver.domChannel;
-                      return dc
-                        ? dc.evaluate<{ x: number; y: number }>(
-                            "({ x: window.scrollX, y: window.scrollY })",
-                          )
-                        : Promise.resolve({ x: 0, y: 0 });
-                    },
-                    catch: () => null,
-                  }).pipe(
-                    Effect.tapError((error) =>
-                      Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                    ),
-                    Effect.orElseSucceed(() => ({ x: 0, y: 0 })),
-                  )
-                : { x: 0, y: 0 };
-            // Every match of each mask selector is covered (Playwright's `mask: [locator]`).
-            yield* Effect.forEach(
-              options.maskSelectors,
-              (maskSel) =>
-                Effect.map(resolveAllBounds(maskSel), (allBounds) => {
-                  for (const bounds of allBounds) {
-                    resolvedMasks.push({
-                      ...bounds,
-                      x: bounds.x + scroll.x,
-                      y: bounds.y + scroll.y,
-                    });
-                  }
-                }),
-              { concurrency: 1, discard: true },
-            );
-          }
-
-          // Adjust mask coordinates relative to cropped element origin
-          const effectiveMasks =
-            selector !== undefined
-              ? resolvedMasks.map((m) => ({
-                  x: Math.max(0, m.x - cropOriginX),
-                  y: Math.max(0, m.y - cropOriginY),
-                  width: m.width,
-                  height: m.height,
-                }))
-              : resolvedMasks;
-
-          // 3. Resolve baseline path
-          const baselinePath = resolveBaselinePath(
-            flowFilePath,
-            flowName,
-            platform,
-            name,
-            options.baselinesDir,
-          );
-
-          // 4. If updateBaselines: write baseline and return
-          if (options.updateBaselines) {
-            const toWrite =
-              effectiveMasks.length > 0
-                ? yield* Effect.tryPromise({
-                    try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
-                    catch: (error) =>
-                      new DriverError({
-                        message: Predicate.isError(error) ? error.message : String(error),
-                      }),
-                  }).pipe(Effect.orDie)
-                : screenshotBuf;
-            yield* Effect.tryPromise({
-              try: () => Promise.resolve(writeBaseline(baselinePath, toWrite)),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-            return undefined;
-          }
-
-          const outputPrefix = () => {
-            const outDir = options.outputDir ?? config.outputDir ?? "spana-output";
-            mkdirSync(outDir, { recursive: true });
-            const safeFlowName = flowName
-              .toLowerCase()
-              .replaceAll(/[^a-z0-9]+/g, "-")
-              .replaceAll(/^-|-$/g, "");
-            return join(outDir, `${safeFlowName}-${platform}-${name}`);
-          };
-
-          // 5. No baseline: fail and write the actual for review (Playwright parity), unless
-          //    `visualRegression.missingBaseline: "write"` asks to record it as the new baseline.
-          const existing = readBaseline(baselinePath);
-          if (existing === null) {
-            const toWrite =
-              effectiveMasks.length > 0
-                ? yield* Effect.tryPromise({
-                    try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
-                    catch: (error) =>
-                      new DriverError({
-                        message: Predicate.isError(error) ? error.message : String(error),
-                      }),
-                  }).pipe(Effect.orDie)
-                : screenshotBuf;
-            if (options.missingBaseline === "write") {
-              writeBaseline(baselinePath, toWrite);
-              return undefined;
-            }
-            const actualPath = `${outputPrefix()}-actual.png`;
-            writeFileSync(actualPath, toWrite);
-            return yield* new DriverError({
-              message: `Screenshot baseline for "${name}" does not exist: ${baselinePath}. Wrote the actual to ${actualPath}. Re-run with --update-baselines to record it (or set visualRegression.missingBaseline: "write").`,
-            });
-          }
-
-          // 6. Apply masks if provided
-          let actualBuf: Buffer = screenshotBuf;
-          let expectedBuf: Buffer = existing;
-          if (effectiveMasks.length > 0) {
-            actualBuf = yield* Effect.tryPromise({
-              try: () => applyMask(screenshotBuf, effectiveMasks, options.maskColor),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-            expectedBuf = yield* Effect.tryPromise({
-              try: () => applyMask(existing, effectiveMasks, options.maskColor),
-              catch: (error) =>
-                new DriverError({
-                  message: Predicate.isError(error) ? error.message : String(error),
-                }),
-            }).pipe(Effect.orDie);
-          }
-
-          // 7. Compare
-          const result = compareScreenshots(expectedBuf, actualBuf, {
-            threshold: options.threshold,
-            maxDiffPixelRatio: options.maxDiffPixelRatio,
-          });
-
-          // 8. If mismatch: write output images and fail
-          if (!result.match) {
-            const prefix = outputPrefix();
-            writeFileSync(`${prefix}-expected.png`, existing);
-            writeFileSync(`${prefix}-actual.png`, actualBuf);
-            if (result.diffImage) {
-              writeFileSync(`${prefix}-diff.png`, result.diffImage);
-            }
-            const detail = result.sizeMismatch
-              ? "image dimensions differ"
-              : `${result.diffPixelCount} differing pixels (ratio: ${(result.diffPixelRatio * 100).toFixed(2)}%)`;
-            return yield* new DriverError({
-              message: `Screenshot mismatch for "${name}": ${detail}. Expected: ${prefix}-expected.png, Actual: ${prefix}-actual.png${result.diffImage ? `, Diff: ${prefix}-diff.png` : ""}`,
-            });
-          }
-          return undefined;
+        assertScreenshotEffect({
+          driver,
+          parse,
+          defaults,
+          configPlatform: config.platform,
+          configOutputDir: config.outputDir,
+          cache,
+          resolveAllBounds,
+          selector,
+          name,
+          flowFilePath,
+          flowName,
+          platform,
+          options,
         }),
 
       assertAccessibilityLabel: (
@@ -2106,78 +1320,13 @@ export function createCoordinator<T extends string = string, R extends string = 
         opts?: WaitOptions,
         negate: boolean = false,
       ): Effect.Effect<void, TextMismatchError | DriverError> =>
-        Effect.gen(function* () {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
-          const start = Date.now();
-          const deadline = start + timeout;
-          let lastTitle = "";
-          const matchesTitle = (t: string): boolean =>
-            Predicate.isRegExp(expected) ? expected.test(t) : t === expected;
-
-          while (true) {
-            const domChannel = driver.domChannel;
-            if (
-              (config.platform === "web" || !config.platform) &&
-              domChannel?.isConnected() &&
-              domChannel.waitForMatch
-            ) {
-              const remaining = Math.max(50, deadline - Date.now());
-              const reactive = yield* Effect.tryPromise({
-                try: () =>
-                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))("", {
-                    kind: "title",
-                    ...(Predicate.isRegExp(expected)
-                      ? { patternSource: expected.source, patternFlags: expected.flags }
-                      : { expected }),
-                    ...whenObj(negate, { negate: true }),
-                    timeoutMs: remaining,
-                  }),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-
-              if (reactive) {
-                if (reactive.matched) return undefined;
-                if (reactive.actual !== undefined) lastTitle = reactive.actual;
-                if (Date.now() >= deadline) break;
-                yield* Effect.sleep(
-                  Duration.millis(Math.min(30, Math.max(10, deadline - Date.now()))),
-                );
-                continue;
-              }
-            }
-
-            const title = yield* driver
-              .evaluate<string>(
-                "typeof document !== 'undefined' ? String(document.title || '') : ''",
-              )
-              .pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => ""),
-              );
-            lastTitle = title;
-            if (negate ? !matchesTitle(title) : matchesTitle(title)) return undefined;
-            if (Date.now() >= deadline) break;
-            yield* Effect.sleep(
-              Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
-            );
-          }
-
-          return yield* new TextMismatchError({
-            message: negate
-              ? `Expected title NOT to match ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got ${JSON.stringify(lastTitle)} after ${timeout}ms`
-              : `Expected title ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got ${JSON.stringify(lastTitle)} after ${timeout}ms`,
-            expected: negate ? `not ${String(expected)}` : String(expected),
-            actual: lastTitle,
-            selector: "title",
-          });
+        waitForTitleEffect({
+          driver,
+          defaults,
+          configPlatform: config.platform,
+          expected,
+          opts,
+          negate,
         }),
 
       assertCount: (
@@ -2186,123 +1335,16 @@ export function createCoordinator<T extends string = string, R extends string = 
         opts?: WaitOptions & { visible?: boolean },
         negate: boolean = false,
       ): Effect.Effect<void, TextMismatchError | DriverError> =>
-        Effect.gen(function* () {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 200;
-          const visibleOnly = Boolean(opts?.visible);
-          const start = Date.now();
-          const deadline = start + timeout;
-          let lastCount = -1;
-          let lastActualStr: string | undefined;
-
-          while (true) {
-            const domChannel = driver.domChannel;
-            if (
-              (config.platform === "web" || !config.platform) &&
-              !isSystemUISelector(selector) &&
-              !isRelativeSelectorLike(selector) &&
-              domChannel?.isConnected() &&
-              domChannel.waitForMatch
-            ) {
-              const remaining = Math.max(50, deadline - Date.now());
-              const reactive = yield* Effect.tryPromise({
-                try: () =>
-                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))(
-                    selector,
-                    {
-                      kind: "count",
-                      expectedCount,
-                      ...whenObj(visibleOnly, { visibleOnly: true }),
-                      ...whenObj(negate, { negate: true }),
-                      timeoutMs: remaining,
-                    },
-                  ),
-                catch: (err) =>
-                  isNonRetryableDomError(err)
-                    ? new DriverError({
-                        message: Predicate.isError(err) ? err.message : String(err),
-                      })
-                    : null,
-              }).pipe(
-                Effect.catchIf(
-                  (err): err is null => !Schema.is(DriverError)(err),
-                  () => Effect.succeed(null),
-                ),
-              );
-
-              if (reactive) {
-                if (reactive.matched) return undefined;
-                if (reactive.actual !== undefined) lastActualStr = reactive.actual;
-                if (Date.now() >= deadline) break;
-                yield* Effect.sleep(
-                  Duration.millis(Math.min(30, Math.max(10, deadline - Date.now()))),
-                );
-                continue;
-              }
-            }
-
-            cache.invalidate();
-            if (
-              !isSystemUISelector(selector) &&
-              !isRelativeSelectorLike(selector) &&
-              domChannel?.isConnected()
-            ) {
-              const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(selector),
-                catch: (err) =>
-                  isNonRetryableDomError(err)
-                    ? new DriverError({
-                        message: Predicate.isError(err) ? err.message : String(err),
-                      })
-                    : null,
-              }).pipe(
-                Effect.catchIf(
-                  (err): err is null => !Schema.is(DriverError)(err),
-                  () => Effect.succeed(null),
-                ),
-              );
-              if (matches) {
-                const count = visibleOnly
-                  ? matches.filter((m) => m.visible).length
-                  : matches.length;
-                lastCount = count;
-                lastActualStr = String(count);
-                if (negate ? count !== expectedCount : count === expectedCount) return undefined;
-                if (Date.now() >= deadline) break;
-                yield* Effect.sleep(
-                  Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
-                );
-                continue;
-              }
-            }
-
-            const raw = yield* driver.dumpHierarchy;
-            const root = parse(raw);
-            const matched = findElements(
-              root,
-              isRelativeSelectorLike(selector) ? selector.selector : selector,
-            );
-            const count = visibleOnly
-              ? matched.filter((el) => el.visible !== false).length
-              : matched.length;
-            lastCount = count;
-            lastActualStr = String(count);
-            if (negate ? count !== expectedCount : count === expectedCount) return undefined;
-            if (Date.now() >= deadline) break;
-            yield* Effect.sleep(
-              Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
-            );
-          }
-
-          const finalActual = lastActualStr ?? String(lastCount >= 0 ? lastCount : 0);
-          return yield* new TextMismatchError({
-            message: negate
-              ? `Expected count NOT to be ${expectedCount} after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected count ${expectedCount} but got ${finalActual} after ${timeout}ms — selector: ${formatSelector(selector)}`,
-            expected: negate ? `not ${expectedCount}` : String(expectedCount),
-            actual: finalActual,
-            selector,
-          });
+        assertCountEffect({
+          driver,
+          parse,
+          cache,
+          defaults,
+          configPlatform: config.platform,
+          selector,
+          expectedCount,
+          opts,
+          negate,
         }),
 
       waitForURL: (
@@ -2310,131 +1352,13 @@ export function createCoordinator<T extends string = string, R extends string = 
         opts?: WaitOptions,
         negate: boolean = false,
       ): Effect.Effect<void, TextMismatchError | DriverError> =>
-        Effect.gen(function* () {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
-          const start = Date.now();
-          const deadline = start + timeout;
-          let lastUrl = "";
-
-          const matchesUrl = (url: string): boolean => {
-            if (typeof expected === "function") {
-              // Playwright passes the predicate a URL; an unparsable one (about:blank aside) never matches.
-              try {
-                return expected(new URL(url));
-              } catch {
-                return false;
-              }
-            }
-            return Predicate.isRegExp(expected)
-              ? expected.test(url)
-              : url === expected || url.includes(expected);
-          };
-          // The in-page reactive wait takes a string or RegExp; a predicate is polled from here.
-          const staticExpected = typeof expected === "function" ? null : expected;
-          const describeExpected =
-            typeof expected === "function"
-              ? "matching the predicate"
-              : Predicate.isRegExp(expected)
-                ? String(expected)
-                : JSON.stringify(expected);
-
-          const initialNavUrls = driver.getNavigationUrls ? driver.getNavigationUrls() : [];
-          const navMark = initialNavUrls.length;
-          const lastPreMarkUrl = navMark > 0 ? initialNavUrls[navMark - 1] : undefined;
-
-          const checkRecentNavUrls = (): boolean => {
-            if (negate || !driver.getNavigationUrls) return false;
-            const all = driver.getNavigationUrls();
-            const sinceMark = all.slice(Math.min(navMark, all.length));
-            if (sinceMark.some((u) => matchesUrl(u))) return true;
-            // Also check the latest committed URL right before waitForURL started (redirect right before call)
-            if (lastPreMarkUrl && matchesUrl(lastPreMarkUrl)) return true;
-            return false;
-          };
-
-          const readCurrentUrl = () =>
-            driver.getUrl
-              ? driver.getUrl().pipe(
-                  Effect.tapError((error) =>
-                    Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                  ),
-                  Effect.orElseSucceed(() => ""),
-                )
-              : driver
-                  .evaluate<string>(
-                    "typeof window !== 'undefined' && window.location ? window.location.href : ''",
-                  )
-                  .pipe(
-                    Effect.tapError((error) =>
-                      Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                    ),
-                    Effect.orElseSucceed(() => ""),
-                  );
-
-          // Fast path: non-negated waitForURL can resolve in 0 CDP RTTs if a committed navigation URL already matches.
-          if (!negate && checkRecentNavUrls()) {
-            return undefined;
-          }
-
-          // Immediate check before invoking reactive DOM wait (catches rapid redirect & current URL)
-          const initialUrl = yield* readCurrentUrl();
-          lastUrl = initialUrl;
-          if (negate ? !matchesUrl(initialUrl) : matchesUrl(initialUrl) || checkRecentNavUrls()) {
-            return undefined;
-          }
-
-          while (Date.now() < deadline) {
-            if (checkRecentNavUrls()) return undefined;
-            const domChannel = driver.domChannel;
-            if (
-              (config.platform === "web" || !config.platform) &&
-              staticExpected !== null &&
-              domChannel?.isConnected() &&
-              domChannel.waitForMatch
-            ) {
-              const remaining = Math.max(50, deadline - Date.now());
-              const reactive = yield* Effect.tryPromise({
-                try: () =>
-                  (domChannel.waitForMatch?.bind(domChannel) ?? (() => Promise.resolve(null)))("", {
-                    kind: "url",
-                    ...(Predicate.isRegExp(staticExpected)
-                      ? { patternSource: staticExpected.source, patternFlags: staticExpected.flags }
-                      : { expected: staticExpected ?? "" }),
-                    ...whenObj(negate, { negate: true }),
-                    timeoutMs: Math.min(remaining, 300),
-                  }),
-                catch: () => null,
-              }).pipe(
-                Effect.tapError((error) =>
-                  Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
-
-              if (reactive?.matched) return undefined;
-              if (reactive?.actual) lastUrl = reactive.actual;
-              if (checkRecentNavUrls()) return undefined;
-            }
-
-            const url = yield* readCurrentUrl();
-            if (url) lastUrl = url;
-            if (negate ? !matchesUrl(url) : matchesUrl(url) || checkRecentNavUrls())
-              return undefined;
-            if (Date.now() >= deadline) break;
-            yield* Effect.sleep(
-              Duration.millis(Math.min(pollInterval, Math.max(10, deadline - Date.now()))),
-            );
-          }
-
-          return yield* new TextMismatchError({
-            message: negate
-              ? `Expected URL NOT to match ${describeExpected} but got ${JSON.stringify(lastUrl)} after ${timeout}ms`
-              : `Expected URL ${describeExpected} but got ${JSON.stringify(lastUrl)} after ${timeout}ms`,
-            expected: negate ? `not ${describeExpected}` : describeExpected,
-            actual: lastUrl,
-            selector: "url",
-          });
+        waitForUrlEffect({
+          driver,
+          defaults,
+          configPlatform: config.platform,
+          expected,
+          opts,
+          negate,
         }),
 
       assertFocusable: (
@@ -2583,233 +1507,19 @@ export function createCoordinator<T extends string = string, R extends string = 
       shouldSkip?: (element: Element) => boolean;
     },
   ): Effect.Effect<boolean, ElementNotFoundError | WaitTimeoutError | DriverError> =>
-    Effect.gen(function* () {
-      const effectiveTapMode: TapMode = opts?.tapMode ?? config.tapMode ?? "native";
-      const totalTimeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-      const deadline = Date.now() + totalTimeout;
-      const mergedOpts: WaitOptions = {
-        ...defaults,
-        ...opts,
-        tapMode: effectiveTapMode,
-        platform: opts?.platform ?? config.platform,
-      };
-      let attempts = 0;
-      const skipHitTestGuard = opts?.force === true || mergedOpts.checkHitTest === false;
-      const canInlineTapGuard =
-        !skipHitTestGuard &&
-        !(options?.allowDomTap && effectiveTapMode === "dom") &&
-        (mergedOpts.platform === "web" || !mergedOpts.platform) &&
-        (mergedOpts.settleTimeout ?? 0) === 0 &&
-        !isRelativeSelectorLike(selector) &&
-        !isSystemUISelector(selector) &&
-        !(
-          typeof selector === "object" &&
-          selector !== null &&
-          "frame" in selector &&
-          selector.frame
-        ) &&
-        Boolean(driver.domChannel?.isConnected()) &&
-        Boolean(driver.domChannel?.supportsInlineTapGuard?.());
-
-      while (true) {
-        attempts += 1;
-        // A retried tap (moved or replaced target) counts its tries (3.38).
-        yield* addStepTimingEffect("attempts", 1);
-        const remaining = Math.max(50, deadline - Date.now());
-        const resolved = yield* waitForResolvedElementResult(
-          driver,
-          selector,
-          parse,
-          true,
-          {
-            ...mergedOpts,
-            timeout: remaining,
-            ...whenObj(canInlineTapGuard, { armTapGuard: true }),
-          },
-          cache,
-        );
-        if (options?.shouldSkip?.(resolved.element)) {
-          if (canInlineTapGuard && driver.domChannel?.checkTapGuard) {
-            yield* Effect.tryPromise({
-              try: () => driver.domChannel?.checkTapGuard?.() ?? Promise.resolve(false),
-              catch: () => false,
-            }).pipe(
-              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-              Effect.orElseSucceed(() => false),
-            );
-          }
-          return false;
-        }
-        if (
-          options?.allowDomTap &&
-          resolved.channel === "dom" &&
-          effectiveTapMode === "dom" &&
-          !isRelativeSelectorLike(selector) &&
-          driver.domChannel
-        ) {
-          const tapped = yield* Effect.tryPromise({
-            try: () => driver.domChannel?.tapDom(selector) ?? Promise.resolve(false),
-            catch: (e) => new DriverError({ message: `DOM tap failed: ${formatUnknownError(e)}` }),
-          });
-          if (tapped) {
-            yield* timedPhase("settle", afterMutation());
-            return true;
-          }
-        }
-        const { x, y } =
-          resolved.domMatch?.clickPoint &&
-          (!resolved.webViewFrame ||
-            (resolved.webViewFrame.x === 0 &&
-              resolved.webViewFrame.y === 0 &&
-              config.platform !== "ios" &&
-              config.platform !== "android"))
-            ? resolved.domMatch.clickPoint
-            : centerOf(resolved.element);
-        const guardActive =
-          !skipHitTestGuard &&
-          resolved.channel === "dom" &&
-          !isSystemUISelector(selector) &&
-          driver.domChannel?.isConnected();
-
-        if (guardActive && canInlineTapGuard) {
-          yield* timedPhase("dispatch", performPointer(x, y, resolved));
-          const missed = yield* timedPhase(
-            "guard",
-            Effect.tryPromise({
-              try: () => driver.domChannel?.checkTapGuard?.() ?? Promise.resolve(false),
-              catch: () => false,
-            }).pipe(
-              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-              Effect.orElseSucceed(() => false),
-            ),
-          );
-          if (missed) {
-            if (Date.now() < deadline && attempts < 20) {
-              yield* Effect.sleep(Duration.millis(25));
-              continue;
-            }
-            return yield* new DriverError({
-              message: `Element moved before ${actionLabel} could land (suppressed misdirected click after ${attempts} attempt(s) within ${totalTimeout}ms) — selector: ${formatSelector(selector)}`,
-            });
-          }
-        } else if (guardActive) {
-          const armScript = !isRelativeSelectorLike(selector)
-            ? buildDomArmTapGuardBySelectorScript(selector)
-            : `((tx, ty, expectedId, expectedTag, expectedText) => {
-                  try {
-                    const hit = document.elementFromPoint(tx, ty);
-                    if (!hit) return false;
-                    let expected = hit;
-                    if (expectedId) {
-                      const byId = hit.closest ? hit.closest('[data-testid="' + expectedId.replace(/"/g, '\\\\"') + '"], [id="' + expectedId.replace(/"/g, '\\\\"') + '"]') : null;
-                      if (!byId) return false;
-                      expected = byId;
-                    } else if (expectedTag) {
-                      const byTag = hit.closest ? hit.closest(expectedTag) : null;
-                      if (byTag) expected = byTag;
-                    }
-                    if (expectedText) {
-                      const actualText = (expected.innerText || expected.textContent || "").trim().replace(/\\s+/g, " ");
-                      if (actualText && actualText !== expectedText && actualText.indexOf(expectedText) === -1) return false;
-                    }
-                    if (window.__spanaTapGuardCleanup) window.__spanaTapGuardCleanup();
-                    window.__spanaTapMissed = false;
-                    const match = (t) => {
-                      if (!t) return false;
-                      if (t === expected) return true;
-                      if (expected.contains && expected.contains(t)) return true;
-                      if (expected.tagName === "INPUT" && t.tagName === "LABEL" && t.control === expected) return true;
-                      if (expected.tagName === "LABEL" && expected.control && (t === expected.control || (expected.control.contains && expected.control.contains(t)))) return true;
-                      return false;
-                    };
-                    const cleanup = () => {
-                      window.removeEventListener("pointerdown", onEvt, true);
-                      window.removeEventListener("mousedown", onEvt, true);
-                      window.removeEventListener("mouseup", onMouseUp, true);
-                      window.removeEventListener("click", onEvt, true);
-                      if (window.__spanaTapGuardCleanup === cleanup) delete window.__spanaTapGuardCleanup;
-                    };
-                    const onMouseUp = (e) => {
-                      if (!e.isTrusted) return;
-                      // Content inserted between press and release moves the target away from the point: the
-                      // click then goes to a common ancestor. Flag it and keep listening to stop that click
-                      // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
-                      if (expected.isConnected && !window.__spanaTapMissed) {
-                        var ur = expected.getBoundingClientRect();
-                        if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !match(e.target)) {
-                          e.stopImmediatePropagation();
-                          e.preventDefault();
-                          window.__spanaTapMissed = true;
-                        }
-                      }
-                      if (window.__spanaTapMissed) return undefined;
-                      Promise.resolve().then(cleanup);
-                    };
-                    const onEvt = (e) => {
-                      if (!e.isTrusted) return undefined;
-                      const curHit = document.elementFromPoint(e.clientX, e.clientY) || e.target;
-                      if (!match(curHit) && !match(e.target)) {
-                        e.stopImmediatePropagation();
-                        e.preventDefault();
-                        window.__spanaTapMissed = true;
-                        if (e.type === "click") cleanup();
-                      } else if (e.type === "click") {
-                        cleanup();
-                      }
-                    };
-                    window.addEventListener("pointerdown", onEvt, true);
-                    window.addEventListener("mousedown", onEvt, true);
-                    window.addEventListener("mouseup", onMouseUp, true);
-                    window.addEventListener("click", onEvt, true);
-                    window.__spanaTapGuardCleanup = cleanup;
-                    return true;
-                  } catch { return false; }
-                })(${x}, ${y}, ${JSON.stringify(resolved.domMatch?.id ?? resolved.element.id ?? null)}, ${JSON.stringify(resolved.domMatch?.tag ?? null)}, ${JSON.stringify(resolved.domMatch?.text ?? resolved.element.text ?? null)})`;
-          const armed = yield* Effect.tryPromise({
-            try: () => driver.domChannel?.evaluate<boolean>(armScript) ?? Promise.resolve(false),
-            catch: () => false,
-          }).pipe(
-            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-            Effect.orElseSucceed(() => false),
-          );
-
-          yield* timedPhase("dispatch", performPointer(x, y, resolved));
-
-          if (armed && driver.domChannel) {
-            const domCh = driver.domChannel;
-            const checkScript = `(() => {
-                    const m = Boolean(window.__spanaTapMissed);
-                    if (window.__spanaTapGuardCleanup) window.__spanaTapGuardCleanup();
-                    delete window.__spanaTapMissed;
-                    return m;
-                  })()`;
-            const missed = yield* Effect.tryPromise({
-              try: () =>
-                hasEvaluateFast(domCh)
-                  ? domCh.evaluateFast<boolean>(checkScript)
-                  : domCh.evaluate<boolean>(checkScript),
-              catch: () => false,
-            }).pipe(
-              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-              Effect.orElseSucceed(() => false),
-            );
-
-            if (missed) {
-              if (Date.now() < deadline && attempts < 20) {
-                yield* Effect.sleep(Duration.millis(25));
-                continue;
-              }
-              return yield* new DriverError({
-                message: `Element moved before ${actionLabel} could land (suppressed misdirected click after ${attempts} attempt(s) within ${totalTimeout}ms) — selector: ${formatSelector(selector)}`,
-              });
-            }
-          }
-        } else {
-          yield* timedPhase("dispatch", performPointer(x, y, resolved));
-        }
-        yield* timedPhase("settle", afterMutation());
-        return true;
-      }
+    runGuardedPointerActionEffect({
+      driver,
+      parse,
+      cache,
+      defaults,
+      configTapMode: config.tapMode,
+      configPlatform: config.platform,
+      afterMutation,
+      selector,
+      opts,
+      actionLabel,
+      performPointer,
+      options,
     });
 
   return {
@@ -2948,140 +1658,16 @@ export function createCoordinator<T extends string = string, R extends string = 
       text: string,
       opts?: WaitOptions,
     ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
-      Effect.gen(function* () {
-        const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-        const fillStart = Date.now();
-        const domChannel = driver.domChannel;
-        if (
-          !isSystemUISelector(selector) &&
-          !isRelativeSelectorLike(selector) &&
-          domChannel?.isConnected() &&
-          domChannel.fillDom
-        ) {
-          const verifyDelayMs = opts?.fillVerifyMs ?? defaults?.fillVerifyMs;
-          const fillAttempt = yield* Effect.result(
-            Effect.tryPromise({
-              try: () =>
-                (
-                  domChannel.fillDom?.bind(domChannel) ??
-                  (() => Promise.reject(new Error("fillDom unavailable")))
-                )(selector, text, {
-                  timeoutMs: timeout,
-                  ...ifDefined(verifyDelayMs, (v) => ({ verifyDelayMs: v })),
-                }),
-              catch: (e) =>
-                new DriverError({ message: `DOM fill failed: ${formatUnknownError(e)}` }),
-            }),
-          );
-          if (Result.isSuccess(fillAttempt) && fillAttempt.success) {
-            yield* afterMutation();
-            return undefined;
-          }
-
-          // Contenteditable editors (TipTap/ProseMirror/Lexical) need real keyboard input. As in
-          // Playwright: focus, select the contents, insertText — no pointer action, so an editor
-          // under a popover is filled too.
-          const editable = yield* Effect.tryPromise({
-            try: () => domChannel.evaluate<string>(buildDomSelectEditableContentsScript(selector)),
-            catch: () => null,
-          }).pipe(
-            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-            Effect.orElseSucceed(() => null),
-          );
-          if (editable === "selected") {
-            if (text.length > 0) yield* driver.inputText(text);
-            else yield* driver.pressKey("Delete");
-            yield* afterMutation();
-            return undefined;
-          }
-
-          // Fallback for stubborn React controlled inputs that rejected/reset synthetic DOM writes
-          // (and editors the script above could not reach): check if an actionable element is
-          // actually present, then tap + SelectAll + Backspace + inputText.
-          const remaining = Math.max(50, timeout - (Date.now() - fillStart));
-          const fallbackEl = yield* Effect.result(
-            waitForActionElement(
-              driver,
-              selector,
-              parse,
-              {
-                ...defaults,
-                ...opts,
-                timeout: Math.min(remaining, 1500),
-                platform: opts?.platform ?? config.platform,
-              },
-              cache,
-            ),
-          );
-          if (Result.isSuccess(fallbackEl)) {
-            const { x, y } = centerOf(fallbackEl.success);
-            yield* driver.tapAtCoordinate(x, y);
-            const selectAllKey = process.platform === "darwin" ? "Meta+a" : "Control+a";
-            yield* Effect.result(driver.pressKey(selectAllKey));
-            yield* Effect.result(driver.pressKey("Backspace"));
-            if (text.length > 0) {
-              yield* driver.inputText(text);
-            }
-            yield* afterMutation();
-            return undefined;
-          }
-
-          const actionDiag = yield* Effect.tryPromise({
-            try: () =>
-              domChannel.evaluate<{
-                found?: boolean;
-                visible?: boolean;
-                enabled?: boolean;
-                obstructedBy?: string;
-              }>(buildDomActionabilityDiagScript(selector)),
-            catch: () => null,
-          }).pipe(
-            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-            Effect.orElseSucceed(() => null),
-          );
-
-          if (actionDiag?.found && actionDiag.visible && actionDiag.enabled === false) {
-            return yield* new ElementNotFoundError({
-              message: `Element is disabled (not fillable within ${timeout}ms) — selector: ${formatSelector(selector)}`,
-              selector,
-              timeoutMs: timeout,
-            });
-          }
-          // Only the tap fallback (a value the DOM write could not keep) needs the target hittable.
-          if (actionDiag?.found && actionDiag.obstructedBy) {
-            return yield* new ElementNotFoundError({
-              message: `Element is covered by ${actionDiag.obstructedBy} (not fillable within ${timeout}ms) — selector: ${formatSelector(selector)}`,
-              selector,
-              timeoutMs: timeout,
-            });
-          }
-
-          return yield* new ElementNotFoundError({
-            message: `Element not fillable within ${timeout}ms — selector: ${formatSelector(selector)}`,
-            selector,
-            timeoutMs: timeout,
-          });
-        }
-
-        // Native mobile fallback: tap to focus (skip if already focused), then replace or type text
-        const element = yield* waitForActionElement(
-          driver,
-          selector,
-          parse,
-          { ...defaults, ...opts, platform: opts?.platform ?? config.platform },
-          cache,
-        );
-        if (element.focused !== true) {
-          const { x, y } = centerOf(element);
-          yield* driver.tapAtCoordinate(x, y);
-        }
-        if (driver.replaceFocusedText) {
-          yield* driver.replaceFocusedText(text);
-        } else {
-          yield* driver.inputText(text);
-        }
-        yield* afterMutation();
-        return undefined;
+      fillElementEffect({
+        driver,
+        parse,
+        cache,
+        defaults,
+        configPlatform: config.platform,
+        afterMutation,
+        selector,
+        text,
+        opts,
       }),
 
     pressKey: (key: string): Effect.Effect<void, DriverError> =>
@@ -3155,61 +1741,15 @@ export function createCoordinator<T extends string = string, R extends string = 
       selector: ExtendedSelector,
       opts?: WaitOptions,
     ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
-      Effect.gen(function* () {
-        if (
-          !isRelativeSelectorLike(selector) &&
-          !isSystemUISelector(selector) &&
-          driver.domChannel?.isConnected()
-        ) {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
-          const deadline = Date.now() + timeout;
-          const script = `(() => {
-            const el = ${buildDomFindElementScript(selector)};
-            if (el && typeof el.blur === "function") { el.blur(); return true; }
-            return false;
-          })()`;
-          while (true) {
-            const ok = yield* Effect.tryPromise({
-              try: () => driver.domChannel?.evaluate<boolean>(script) ?? Promise.resolve(false),
-              catch: () => false,
-            }).pipe(
-              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-              Effect.orElseSucceed(() => false),
-            );
-            if (ok) {
-              yield* afterMutation();
-              return undefined;
-            }
-            if (Date.now() >= deadline) break;
-            yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
-          }
-        }
-        yield* waitForResolvedElementResult(
-          driver,
-          selector,
-          parse,
-          false,
-          { ...defaults, ...opts, platform: opts?.platform ?? config.platform },
-          cache,
-        );
-        if (!isRelativeSelectorLike(selector) && !isSystemUISelector(selector)) {
-          const script = `(() => {
-            const el = ${buildDomFindElementScript(selector)};
-            if (el && typeof el.blur === "function") { el.blur(); return true; }
-            if (document.activeElement && typeof document.activeElement.blur === "function") {
-              document.activeElement.blur();
-              return true;
-            }
-            return false;
-          })()`;
-          yield* driver.evaluate<boolean>(script).pipe(
-            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-            Effect.orElseSucceed(() => false),
-          );
-        }
-        yield* afterMutation();
-        return undefined;
+      blurElementEffect({
+        driver,
+        parse,
+        cache,
+        defaults,
+        configPlatform: config.platform,
+        afterMutation,
+        selector,
+        opts,
       }),
 
     selectOption: (
@@ -3217,129 +1757,31 @@ export function createCoordinator<T extends string = string, R extends string = 
       option: SelectOptionInput,
       opts?: WaitOptions,
     ): Effect.Effect<string[], ElementNotFoundError | WaitTimeoutError | DriverError> =>
-      Effect.gen(function* () {
-        yield* waitForResolvedElementResult(
-          driver,
-          selector,
-          parse,
-          true,
-          { ...defaults, ...opts, platform: opts?.platform ?? config.platform },
-          cache,
-        );
-        if (isRelativeSelectorLike(selector) || isSystemUISelector(selector)) {
-          return yield* new DriverError({
-            message: "selectOption() requires a DOM selector targeting a <select> element",
-          });
-        }
-        const script = buildDomSelectOptionScript(selector, option);
-        const effectiveTimeout = opts?.timeout ?? defaults?.timeout ?? 10_000;
-        const deadline = Date.now() + effectiveTimeout;
-        let res: { ok: boolean; selected?: string[]; error?: string } | undefined;
-        while (true) {
-          const selectDomChannel = driver.domChannel?.isConnected() ? driver.domChannel : undefined;
-          res = selectDomChannel
-            ? yield* Effect.tryPromise({
-                try: () =>
-                  selectDomChannel.evaluate<{ ok: boolean; selected?: string[]; error?: string }>(
-                    script,
-                  ),
-                catch: (e) =>
-                  new DriverError({ message: `selectOption() failed: ${formatUnknownError(e)}` }),
-              })
-            : yield* driver.evaluate<{ ok: boolean; selected?: string[]; error?: string }>(script);
-          if (res?.ok) break;
-          const retryable =
-            res?.error !== undefined &&
-            (res.error.startsWith("Option not found") || res.error === "Select element not found");
-          if (!retryable || Date.now() >= deadline) break;
-          yield* Effect.sleep(Duration.millis(50));
-        }
-        if (!res?.ok) {
-          return yield* new DriverError({
-            message: `selectOption() failed for ${formatSelector(selector)}: ${res?.error ?? "unknown error"}`,
-          });
-        }
-        yield* afterMutation();
-        return res.selected ?? [];
+      selectOptionEffect({
+        driver,
+        parse,
+        cache,
+        defaults,
+        configPlatform: config.platform,
+        afterMutation,
+        selector,
+        option,
+        opts,
       }),
 
     focus: (
       selector: ExtendedSelector,
       opts?: WaitOptions,
     ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
-      Effect.gen(function* () {
-        // Match Playwright's focus() semantics: on web DOM channels, focus requires the element
-        // to be attached (even if opacity:0 or hover-revealed) rather than strictly visible.
-        if (
-          !isRelativeSelectorLike(selector) &&
-          !isSystemUISelector(selector) &&
-          driver.domChannel?.isConnected()
-        ) {
-          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-          const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? 100;
-          const deadline = Date.now() + timeout;
-          const script = buildDomFocusScript(selector);
-          const channel = driver.domChannel;
-          while (true) {
-            const ok = yield* Effect.tryPromise({
-              try: () =>
-                channel.focusDom ? channel.focusDom(selector) : channel.evaluate<boolean>(script),
-              catch: () => false,
-            }).pipe(
-              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-              Effect.orElseSucceed(() => false),
-            );
-            if (ok) {
-              yield* afterMutation();
-              return undefined;
-            }
-            if (Date.now() >= deadline) break;
-            yield* Effect.sleep(Duration.millis(Math.min(pollInterval, 100)));
-          }
-          // Inside a frame the fallback below would tap a point that may be off-screen (1.32).
-          if (
-            channel.focusDom &&
-            typeof selector === "object" &&
-            selector !== null &&
-            "frame" in selector &&
-            selector.frame
-          ) {
-            return yield* new DriverError({
-              message: `focus() could not focus the element inside the frame within ${timeout}ms — selector: ${formatSelector(selector)}`,
-            });
-          }
-        }
-        const resolved = yield* waitForResolvedElementResult(
-          driver,
-          selector,
-          parse,
-          false,
-          { ...defaults, ...opts, platform: opts?.platform ?? config.platform },
-          cache,
-        );
-        if (!isRelativeSelectorLike(selector) && !isSystemUISelector(selector)) {
-          const script = buildDomFocusScript(selector);
-          const ok = yield* driver.evaluate<boolean>(script).pipe(
-            Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-            Effect.orElseSucceed(() => false),
-          );
-          if (ok) {
-            yield* afterMutation();
-            return undefined;
-          }
-        }
-        const { x, y } =
-          resolved.domMatch?.clickPoint &&
-          (!resolved.webViewFrame ||
-            (resolved.webViewFrame.x === 0 &&
-              resolved.webViewFrame.y === 0 &&
-              config.platform !== "ios" &&
-              config.platform !== "android"))
-            ? resolved.domMatch.clickPoint
-            : centerOf(resolved.element);
-        yield* driver.tapAtCoordinate(x, y);
-        yield* afterMutation();
-        return undefined;
+      focusElementEffect({
+        driver,
+        parse,
+        cache,
+        defaults,
+        configPlatform: config.platform,
+        afterMutation,
+        selector,
+        opts,
       }),
 
     dragTo: (
@@ -3409,104 +1851,21 @@ export function createCoordinator<T extends string = string, R extends string = 
     scrollUntilVisible: (
       selector: ExtendedSelector,
       opts?: ScrollUntilVisibleOptions,
-    ): Effect.Effect<void, ElementNotFoundError | DriverError> =>
-      Effect.gen(function* () {
-        const searchDirection = opts?.direction ?? DEFAULT_SCROLL_SEARCH_DIRECTION;
-        const gestureDirection = gestureDirectionForSearch(searchDirection);
-        const maxScrolls = Math.max(0, opts?.maxScrolls ?? DEFAULT_MAX_SCROLLS);
-        const totalTimeout = opts?.timeout ?? defaults?.timeout ?? 5000;
-        const deadline = Date.now() + totalTimeout;
-        let scrollCount = 0;
-
-        const domChannel = driver.domChannel;
-        const webDomSelector: Selector | undefined =
-          (config.platform === "web" || !config.platform) &&
-          !isSystemUISelector(selector) &&
-          !isRelativeSelectorLike(selector) &&
-          domChannel?.isConnected()
-            ? selector
-            : undefined;
-
-        const isRectInViewport = (m: {
-          rect: { x: number; y: number; width: number; height: number };
-          viewportWidth?: number;
-          viewportHeight?: number;
-        }): boolean => {
-          const vpW = m.viewportWidth || 0;
-          const vpH = m.viewportHeight || 0;
-          if (vpW <= 0 || vpH <= 0) return true;
-          const r = m.rect;
-          return (
-            r.width > 0 &&
-            r.height > 0 &&
-            r.x + r.width > 0 &&
-            r.y + r.height > 0 &&
-            r.x < vpW &&
-            r.y < vpH
-          );
-        };
-
-        const probeVisibleInViewport = (): Effect.Effect<boolean, DriverError> =>
-          Effect.gen(function* () {
-            if (webDomSelector !== undefined && domChannel) {
-              const matches = yield* Effect.tryPromise({
-                try: () => domChannel.query(webDomSelector),
-                catch: (err) =>
-                  isNonRetryableDomError(err)
-                    ? new DriverError({
-                        message: Predicate.isError(err) ? err.message : String(err),
-                      })
-                    : null,
-              }).pipe(
-                Effect.catchIf(
-                  (err): err is null => !Schema.is(DriverError)(err),
-                  () => Effect.succeed(null),
-                ),
-              );
-              if (matches) {
-                const visibleMatches = matches.filter((m) => m.visible);
-                if (visibleMatches.length === 0) return false;
-                if (visibleMatches.some(isRectInViewport)) return true;
-                if (domChannel.scrollIntoView) {
-                  const scrolled = yield* Effect.tryPromise({
-                    try: () => domChannel.scrollIntoView?.(webDomSelector) ?? Promise.resolve(null),
-                    catch: () => null,
-                  }).pipe(
-                    Effect.tapError((error) =>
-                      Effect.logDebug(`coordinator fallback: ${String(error)}`),
-                    ),
-                    Effect.orElseSucceed(() => null),
-                  );
-                  if (scrolled && scrolled.visible && isRectInViewport(scrolled)) {
-                    return true;
-                  }
-                }
-                return false;
-              }
-            }
-            return yield* probeVisible(selector, opts);
-          });
-
-        while (scrollCount <= maxScrolls && Date.now() <= deadline) {
-          const found = yield* probeVisibleInViewport();
-          if (found) {
-            return undefined;
-          }
-
-          if (scrollCount === maxScrolls) {
-            break;
-          }
-
-          yield* scrollEffect(gestureDirection);
-          scrollCount += 1;
-        }
-
-        return yield* new ElementNotFoundError({
-          message: `Element not found after ${scrollCount} scroll(s) toward ${searchDirection} — selector: ${formatSelector(selector)}`,
-          selector,
-          timeoutMs: totalTimeout,
-        });
-      }),
+    ): Effect.Effect<void, ElementNotFoundError | DriverError> => {
+      const searchDirection = opts?.direction ?? DEFAULT_SCROLL_SEARCH_DIRECTION;
+      return scrollUntilVisibleEffect({
+        driver,
+        defaults,
+        configPlatform: config.platform,
+        selector,
+        searchDirection,
+        gestureDirection: gestureDirectionForSearch(searchDirection),
+        maxScrolls: Math.max(0, opts?.maxScrolls ?? DEFAULT_MAX_SCROLLS),
+        opts,
+        probeVisible,
+        scrollOnce: scrollEffect,
+      });
+    },
 
     backUntilVisible: (
       selector: ExtendedSelector,

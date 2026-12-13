@@ -154,7 +154,10 @@ export function flow<T extends string = string, R extends string = string>(
   if (typeof configOrFn === "function") {
     return { name, fn: configOrFn, config: {} };
   }
-  return { name, fn: maybeFn!, config: configOrFn };
+  if (!maybeFn) {
+    throw new Error(`flow("${name}") requires a flow function`);
+  }
+  return { name, fn: maybeFn, config: configOrFn };
 }
 
 function modifyFlow(modifier: "skip" | "fixme" | "only" | "fail") {
@@ -172,9 +175,13 @@ function modifyFlow(modifier: "skip" | "fixme" | "only" | "fail") {
     configOrFn: FlowConfig<R> | FlowFn<T, R>,
     maybeFn?: FlowFn<T, R>,
   ) {
-    const config = typeof configOrFn === "function" ? {} : configOrFn;
-    const fn = typeof configOrFn === "function" ? configOrFn : maybeFn!;
-    return flow(name, { ...config, [modifier]: config[modifier] ?? true }, fn);
+    if (typeof configOrFn === "function") {
+      return flow(name, { [modifier]: true }, configOrFn);
+    }
+    if (!maybeFn) {
+      throw new Error(`flow.${modifier}("${name}") requires a flow function`);
+    }
+    return flow(name, { ...configOrFn, [modifier]: configOrFn[modifier] ?? true }, maybeFn);
   }
   return modified;
 }
@@ -214,9 +221,17 @@ function skipModifierOrRuntime<T extends string = string, R extends string = str
     throw new FlowSkippedError(configOrFnOrReason);
   }
   // Static flow definition modifier: flow.skip(name, fn) or flow.skip(name, config, fn)
-  const config = typeof configOrFnOrReason === "function" ? {} : configOrFnOrReason;
-  const fn = typeof configOrFnOrReason === "function" ? configOrFnOrReason : maybeFn!;
-  return flow(nameOrCondition, { ...config, skip: config.skip ?? true }, fn);
+  if (typeof configOrFnOrReason === "function") {
+    return flow(nameOrCondition, { skip: true }, configOrFnOrReason);
+  }
+  if (!maybeFn) {
+    throw new Error(`flow.skip("${nameOrCondition}") requires a flow function`);
+  }
+  return flow(
+    nameOrCondition,
+    { ...configOrFnOrReason, skip: configOrFnOrReason.skip ?? true },
+    maybeFn,
+  );
 }
 
 export namespace flow {

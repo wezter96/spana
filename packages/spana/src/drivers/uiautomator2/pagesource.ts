@@ -9,13 +9,20 @@ function parseBounds(s: string): Element["bounds"] {
   // "[x1,y1][x2,y2]" → "x1,y1,x2,y2"
   const normalized = s.replace("][", ",").replaceAll(/[[\]]/g, "");
   const parts = normalized.split(",");
-  if (parts.length !== 4) {
+  const [p0, p1, p2, p3] = parts;
+  if (
+    parts.length !== 4 ||
+    p0 === undefined ||
+    p1 === undefined ||
+    p2 === undefined ||
+    p3 === undefined
+  ) {
     return { x: 0, y: 0, width: 0, height: 0 };
   }
-  const x1 = parseInt(parts[0]!, 10);
-  const y1 = parseInt(parts[1]!, 10);
-  const x2 = parseInt(parts[2]!, 10);
-  const y2 = parseInt(parts[3]!, 10);
+  const x1 = parseInt(p0, 10);
+  const y1 = parseInt(p1, 10);
+  const x2 = parseInt(p2, 10);
+  const y2 = parseInt(p3, 10);
   return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }
 
@@ -107,8 +114,9 @@ export function parseAndroidHierarchy(xml: string): Element {
     throw new Error("parseAndroidHierarchy: no root elements found in hierarchy");
   }
 
-  if (roots.length === 1) {
-    return rawNodeToElement(roots[0]!);
+  const singleRoot = roots.length === 1 ? roots[0] : undefined;
+  if (singleRoot) {
+    return rawNodeToElement(singleRoot);
   }
 
   // Multiple roots — wrap in a synthetic root with zero bounds

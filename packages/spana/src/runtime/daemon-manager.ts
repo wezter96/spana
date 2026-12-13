@@ -126,7 +126,7 @@ function ensurePrivateStateDir(): boolean {
 
 /** Only a profile dir spana created (mkdtemp "spana-…") is ever deleted from a daemon record. */
 function isSpanaProfileDir(dir: string | undefined): dir is string {
-  return Boolean(dir) && basename(dir!).startsWith("spana-");
+  return typeof dir === "string" && dir.length > 0 && basename(dir).startsWith("spana-");
 }
 
 /** A Chromium daemon record may only point at this machine. */
@@ -389,7 +389,11 @@ export function updateWarmDaemonSession(
   const key = daemonKey(kind, deviceId);
   const existing = registry.daemons[key];
   if (!existing) return;
-  registry.daemons[key] = { ...existing, sessionId, ...ifTruthy(bundleId, (v) => ({ bundleId: v })) };
+  registry.daemons[key] = {
+    ...existing,
+    sessionId,
+    ...ifTruthy(bundleId, (v) => ({ bundleId: v })),
+  };
   saveDaemonRegistry(registry, stateFile);
 }
 
@@ -655,8 +659,8 @@ export function sweepOrphanedSpanaBrowsers(
     const line = rawLine.trim();
     if (!line) continue;
     const match = /^(\d+)\s+(.*)$/.exec(line);
-    if (!match) continue;
-    const pid = Number.parseInt(match[1]!, 10);
+    if (!match?.[1]) continue;
+    const pid = Number.parseInt(match[1], 10);
     const cmd = match[2] ?? "";
     if (!Number.isFinite(pid) || pid <= 0 || pid === process.pid || exclude.has(pid)) continue;
 

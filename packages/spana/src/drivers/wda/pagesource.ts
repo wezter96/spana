@@ -117,8 +117,9 @@ export function parseIOSHierarchy(xml: string): Element {
     throw new Error("parseIOSHierarchy: no elements found in page source");
   }
 
-  if (roots.length === 1) {
-    return rawNodeToElement(roots[0]!);
+  const singleRoot = roots.length === 1 ? roots[0] : undefined;
+  if (singleRoot) {
+    return rawNodeToElement(singleRoot);
   }
 
   // Multiple roots — wrap in a synthetic root

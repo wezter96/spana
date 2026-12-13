@@ -107,9 +107,9 @@ for (const v of VARIANTS.filter((x) => pick.length === 0 || pick.includes(x.name
     }
     times.push(ms);
   }
-  times.sort((a, b) => a - b);
+  const sortedTimes = times.toSorted((a, b) => a - b);
   rows.push(
-    `${v.name.padEnd(22)} ${times[Math.floor(times.length / 2)]!.toFixed(0).padStart(6)} ms   (runs: ${times.map((x) => x.toFixed(0)).join(", ")})`,
+    `${v.name.padEnd(22)} ${(sortedTimes[Math.floor(sortedTimes.length / 2)] ?? 0).toFixed(0).padStart(6)} ms   (runs: ${sortedTimes.map((x) => x.toFixed(0)).join(", ")})`,
   );
   console.log(rows.at(-1));
 }

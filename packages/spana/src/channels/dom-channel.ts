@@ -211,7 +211,7 @@ export interface DomChannel {
   disconnect(): Promise<void>;
   /** Detach from the active page while keeping the underlying transport socket alive across relaunches. */
   detachPage?(): void;
-  evaluate<T = unknown>(script: string | ((...args: any[]) => T), ...args: any[]): Promise<T>;
+  evaluate<T = unknown>(script: string | ((...args: never[]) => T), ...args: unknown[]): Promise<T>;
   /**
    * Evaluate a function or expression inside an iframe matched by `frameSelector`.
    * For same-origin accessible iframes (including `<iframe sandbox="allow-same-origin">` without
@@ -220,8 +220,8 @@ export interface DomChannel {
    */
   evaluateInFrame?<T = unknown>(
     frameSelector: Selector,
-    script: string | ((doc: any, win: any, ...args: any[]) => T),
-    ...args: any[]
+    script: string | ((doc: never, win: never, ...args: never[]) => T),
+    ...args: unknown[]
   ): Promise<T>;
   query(selector: Selector): Promise<DomElementMatch[]>;
   /** MutationObserver-reactive DOM wait: resolves immediately when a matching visible element mounts & is actionable. */
@@ -240,11 +240,7 @@ export interface DomChannel {
   focusDom?(selector: Selector): Promise<boolean>;
   /** Scroll a DOM element into the viewport center and return its updated bounding rect. */
   scrollIntoView?(selector: Selector): Promise<DomElementMatch | null>;
-  dispatch?(
-    selector: Selector,
-    eventType: string,
-    eventInit?: Record<string, unknown>,
-  ): Promise<boolean>;
+  dispatch?(selector: Selector, eventType: string, eventInit?: object): Promise<boolean>;
   waitForIdle?(opts?: DomIdleOptions): Promise<void>;
   setStorage?(entries: DomStorageEntries): Promise<void>;
   clearStorage?(opts?: DomClearStorageOptions): Promise<void>;
@@ -287,7 +283,9 @@ export function domMatchToElement(match: DomElementMatch, screenBounds?: Bounds)
     ...ifDefined(match.editable, (v) => ({ editable: v })),
     ...ifDefined(match.empty, (v) => ({ empty: v })),
     ...ifDefined(match.className, (v) => ({ className: v })),
-    ...whenObj(match.attributes && Object.keys(match.attributes).length > 0, { attributes: match.attributes }),
+    ...whenObj(match.attributes && Object.keys(match.attributes).length > 0, {
+      attributes: match.attributes,
+    }),
   };
 }
 
@@ -297,21 +295,15 @@ export function domMatchToElement(match: DomElementMatch, screenBounds?: Bounds)
  * which turns `undefined` array items into `null` and omits `undefined` object keys),
  * as well as `NaN`, `Infinity`, `-0`, `bigint`, `Date`, and `RegExp`.
  */
-export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new WeakSet()): string {
-  if (val === undefined) return "undefined";
-  if (val === null) return "null";
-  if (typeof val === "boolean") return val ? "true" : "false";
-  if (typeof val === "number") {
-    if (Number.isNaN(val)) return "NaN";
-    if (val === Infinity) return "Infinity";
-    if (val === -Infinity) return "-Infinity";
-    if (Object.is(val, -0)) return "-0";
-    return String(val);
-  }
-  if (typeof val === "bigint") return `${val.toString()}n`;
-  if (typeof val === "string") {
-    return JSON.stringify(val).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
-  }
+function serializeNumberArg(val: number): string {
+  if (Number.isNaN(val)) return "NaN";
+  if (val === Infinity) return "Infinity";
+  if (val === -Infinity) return "-Infinity";
+  if (Object.is(val, -0)) return "-0";
+  return String(val);
+}
+
+function serializeObjectArg(val: object, seen: WeakSet<object>): string {
   if (Predicate.isDate(val)) {
     const t = val.getTime();
     return `new Date(${Number.isNaN(t) ? "NaN" : t})`;
@@ -319,26 +311,77 @@ export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new W
   if (Predicate.isRegExp(val)) {
     return `new RegExp(${JSON.stringify(val.source)}, ${JSON.stringify(val.flags)})`;
   }
-  if (typeof val === "object") {
-    if (seen.has(val)) return "null";
-    seen.add(val);
-    try {
-      if (Array.isArray(val)) {
-        const items: string[] = [];
-        for (let i = 0; i < val.length; i++) {
-          items.push(serializeEvaluateArg(val[i], seen));
-        }
-        return `[${items.join(",")}]`;
-      }
-      const entries = Object.entries(val).map(
-        ([k, v]) => `${JSON.stringify(k)}:${serializeEvaluateArg(v, seen)}`,
-      );
-      return `{${entries.join(",")}}`;
-    } finally {
-      seen.delete(val);
+  if (seen.has(val)) return "null";
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) {
+      return `[${val.map((item) => serializeEvaluateArg(item, seen)).join(",")}]`;
     }
+    const entries = Object.entries(val).map(
+      ([k, v]) => `${JSON.stringify(k)}:${serializeEvaluateArg(v, seen)}`,
+    );
+    return `{${entries.join(",")}}`;
+  } finally {
+    seen.delete(val);
   }
+}
+
+export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new WeakSet()): string {
+  if (val === undefined) return "undefined";
+  if (val === null) return "null";
+  if (typeof val === "boolean") return val ? "true" : "false";
+  if (typeof val === "number") return serializeNumberArg(val);
+  if (typeof val === "bigint") return `${val.toString()}n`;
+  if (typeof val === "string") {
+    return JSON.stringify(val).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  }
+  if (typeof val === "object") return serializeObjectArg(val, seen);
   return "undefined";
+}
+
+function skipLineComment(code: string, start: number): number {
+  let idx = start + 2;
+  while (idx < code.length && code.charAt(idx) !== "\n") idx++;
+  return idx;
+}
+
+function skipBlockComment(code: string, start: number): number {
+  let idx = start + 2;
+  while (idx + 1 < code.length && !(code.charAt(idx) === "*" && code.charAt(idx + 1) === "/")) {
+    idx++;
+  }
+  return idx + 1;
+}
+
+function skipStringLiteral(code: string, start: number, quote: string): number {
+  let idx = start + 1;
+  while (idx < code.length) {
+    const cur = code.charAt(idx);
+    if (cur === "\\") {
+      idx += 2;
+      continue;
+    }
+    if (cur === quote) break;
+    idx++;
+  }
+  return idx;
+}
+
+function isIdentChar(ch: string): boolean {
+  return ch.length > 0 && /[A-Za-z0-9_$]/.test(ch);
+}
+
+function isReturnKeywordAt(code: string, index: number): boolean {
+  if (!code.startsWith("return", index)) return false;
+  const before = index > 0 ? code.charAt(index - 1) : "";
+  const after = code.charAt(index + 6);
+  return !isIdentChar(before) && !isIdentChar(after);
+}
+
+function bracketDepthDelta(ch: string): number {
+  if (ch === "{" || ch === "(" || ch === "[") return 1;
+  if (ch === "}" || ch === ")" || ch === "]") return -1;
+  return 0;
 }
 
 /**
@@ -349,52 +392,28 @@ export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new W
  */
 function hasTopLevelReturn(code: string): boolean {
   let depth = 0;
-  const len = code.length;
-  for (let i = 0; i < len; i++) {
-    const ch = code[i]!;
-    const next = i + 1 < len ? code[i + 1] : "";
-    // Line comment
+  for (let i = 0; i < code.length; i++) {
+    const ch = code.charAt(i);
+    const next = code.charAt(i + 1);
     if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < len && code[i] !== "\n") i++;
+      i = skipLineComment(code, i);
       continue;
     }
-    // Block comment
     if (ch === "/" && next === "*") {
-      i += 2;
-      while (i + 1 < len && !(code[i] === "*" && code[i + 1] === "/")) i++;
-      i++;
+      i = skipBlockComment(code, i);
       continue;
     }
-    // Single, double, or template string literal
     if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      i++;
-      while (i < len) {
-        if (code[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (code[i] === quote) break;
-        i++;
-      }
+      i = skipStringLiteral(code, i, ch);
       continue;
     }
-    if (ch === "{" || ch === "(" || ch === "[") {
-      depth++;
+    const delta = bracketDepthDelta(ch);
+    if (delta !== 0) {
+      depth = Math.max(0, depth + delta);
       continue;
     }
-    if (ch === "}" || ch === ")" || ch === "]") {
-      if (depth > 0) depth--;
-      continue;
-    }
-    if (depth === 0 && ch === "r" && code.startsWith("return", i)) {
-      const before = i > 0 ? code[i - 1]! : "";
-      const after = i + 6 < len ? code[i + 6]! : "";
-      const isIdent = (c: string) => c.length > 0 && /[A-Za-z0-9_$]/.test(c);
-      if (!isIdent(before) && !isIdent(after)) {
-        return true;
-      }
+    if (depth === 0 && ch === "r" && isReturnKeywordAt(code, i)) {
+      return true;
     }
   }
   return false;
@@ -405,7 +424,7 @@ function hasTopLevelReturn(code: string): boolean {
  * expression/body or a function + serializable arguments inside a remote DOM.
  */
 export function buildEvaluateExpression(
-  script: string | ((...args: unknown[]) => unknown),
+  script: string | ((...args: never[]) => unknown),
   args: unknown[] = [],
 ): string {
   if (typeof script === "function") {
@@ -427,7 +446,7 @@ export function buildEvaluateExpression(
  */
 export function buildDomFrameEvaluateScript(
   frameSelector: Selector,
-  script: string | ((doc: any, win: any, ...args: any[]) => unknown),
+  script: string | ((doc: never, win: never, ...args: never[]) => unknown),
   args: unknown[] = [],
 ): string {
   const serializedFrame = JSON.stringify(serializeSelectorForDom(frameSelector));
@@ -454,11 +473,20 @@ export function buildDomFrameEvaluateScript(
   })(${serializedFrame})`;
 }
 
+type SerializedDomPrimitive = string | number | boolean | null | undefined;
+type SerializedDomValue =
+  | SerializedDomPrimitive
+  | readonly SerializedDomValue[]
+  | SerializedDomObject;
+interface SerializedDomObject {
+  [key: string]: SerializedDomValue;
+}
+
 /**
  * Convert a `Selector` (which may contain RegExp values in `name`, `hasText`, `hasNotText`,
  * and nested `within` / `frame` selectors) into a JSON-safe payload for remote DOM evaluation.
  */
-export function serializeSelectorForDom(sel: unknown): unknown {
+export function serializeSelectorForDom(sel: unknown): SerializedDomValue {
   if (Predicate.isRegExp(sel)) {
     return { __spanaRegex: sel.source, flags: sel.flags };
   }
@@ -466,7 +494,7 @@ export function serializeSelectorForDom(sel: unknown): unknown {
     return sel.map((item) => serializeSelectorForDom(item));
   }
   if (sel && typeof sel === "object") {
-    const out: Record<string, unknown> = {};
+    const out: SerializedDomObject = {};
     for (const [k, v] of Object.entries(sel)) {
       if (v !== undefined) {
         out[k] = serializeSelectorForDom(v);
@@ -474,7 +502,16 @@ export function serializeSelectorForDom(sel: unknown): unknown {
     }
     return out;
   }
-  return sel;
+  if (
+    sel === null ||
+    sel === undefined ||
+    typeof sel === "string" ||
+    typeof sel === "number" ||
+    typeof sel === "boolean"
+  ) {
+    return sel;
+  }
+  return undefined;
 }
 
 /**
@@ -2772,34 +2809,7 @@ export function defaultActionStableFrames(): number {
   return 1;
 }
 
-export function buildDomWaitForSelectorScript(
-  selector: Selector,
-  opts: DomWaitForSelectorOptions = {},
-): string {
-  const serialized = JSON.stringify(serializeSelectorForDom(selector));
-  const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
-  const forAction = Boolean(opts.forAction);
-  const force = Boolean(opts.force);
-  const failFastWhenIdle = Boolean(opts.failFastWhenIdle);
-  const idleQuietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
-  const stableFrames = force
-    ? 0
-    : opts.stableFrames !== undefined
-      ? Math.max(0, Math.round(opts.stableFrames))
-      : forAction
-        ? defaultActionStableFrames()
-        : 0;
-  const checkHitTest = force
-    ? false
-    : opts.checkHitTest !== undefined
-      ? opts.checkHitTest
-      : forAction;
-  const waitForAppReady = opts.waitForAppReady ?? true;
-  const armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
-  const hostTracksNetwork = Boolean(opts.hostTracksNetwork);
-  const allowHidden = Boolean(!forAction && opts.includeHidden);
-
-  return `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard, hostTracksNetwork, allowHidden) {
+const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard, hostTracksNetwork, allowHidden) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     if (failFastWhenIdle && !hostTracksNetwork) ensureNetworkTracker();
     var instantAnim = Boolean(typeof document !== "undefined" && document.getElementById && document.getElementById("__spana_instant_anim"));
@@ -3141,7 +3151,44 @@ export function buildDomWaitForSelectorScript(
       armIdleTimer();
       attempt();
     });
-  })(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard}, ${hostTracksNetwork}, ${allowHidden})`;
+  })`;
+
+function resolveWaitStableFrames(
+  opts: DomWaitForSelectorOptions,
+  forAction: boolean,
+  force: boolean,
+): number {
+  if (force) return 0;
+  if (opts.stableFrames !== undefined) return Math.max(0, Math.round(opts.stableFrames));
+  return forAction ? defaultActionStableFrames() : 0;
+}
+
+function resolveWaitCheckHitTest(
+  opts: DomWaitForSelectorOptions,
+  forAction: boolean,
+  force: boolean,
+): boolean {
+  if (force) return false;
+  return opts.checkHitTest ?? forAction;
+}
+
+export function buildDomWaitForSelectorScript(
+  selector: Selector,
+  opts: DomWaitForSelectorOptions = {},
+): string {
+  const serialized = JSON.stringify(serializeSelectorForDom(selector));
+  const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
+  const forAction = Boolean(opts.forAction);
+  const force = Boolean(opts.force);
+  const failFastWhenIdle = Boolean(opts.failFastWhenIdle);
+  const idleQuietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
+  const stableFrames = resolveWaitStableFrames(opts, forAction, force);
+  const checkHitTest = resolveWaitCheckHitTest(opts, forAction, force);
+  const waitForAppReady = opts.waitForAppReady ?? true;
+  const armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
+  const hostTracksNetwork = Boolean(opts.hostTracksNetwork);
+  const allowHidden = Boolean(!forAction && opts.includeHidden);
+  return `${DOM_WAIT_FOR_SELECTOR_SCRIPT_FN}(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard}, ${hostTracksNetwork}, ${allowHidden})`;
 }
 
 /**
@@ -3212,27 +3259,7 @@ export function buildDomWaitForHiddenScript(
  * substring text, input value, and DOM attribute assertions — runs completely
  * in-page with zero runner-side polling ticks.
  */
-export function buildDomWaitForMatchScript(
-  selector: Selector,
-  opts: DomWaitForMatchOptions,
-): string {
-  const serialized = JSON.stringify(serializeSelectorForDom(selector));
-  const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
-  const kind = JSON.stringify(opts.kind);
-  const expected = JSON.stringify(opts.expected ?? null);
-  const expectedCount = JSON.stringify(opts.expectedCount ?? null);
-  const viewportRatio = JSON.stringify(opts.viewportRatio ?? 0);
-  const attributeName = JSON.stringify(opts.attributeName ?? null);
-  const cssProperty = JSON.stringify(opts.cssProperty ?? null);
-  const patternSource = JSON.stringify(opts.patternSource ?? null);
-  const patternFlags = JSON.stringify(opts.patternFlags ?? "");
-  const negate = Boolean(opts.negate);
-  const visibleOnly = Boolean(opts.visibleOnly);
-  const ignoreCase = Boolean(opts.ignoreCase);
-  const propertyName = JSON.stringify(opts.propertyName ?? null);
-  const expectedValue = JSON.stringify(opts.expectedValue ?? null);
-
-  return `(function(sel, timeoutMs, kind, expected, expectedCount, attributeName, cssProperty, patternSource, patternFlags, negate, visibleOnly, ignoreCase, propertyName, expectedValue, viewportRatio) {
+const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, expectedCount, attributeName, cssProperty, patternSource, patternFlags, negate, visibleOnly, ignoreCase, propertyName, expectedValue, viewportRatio) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     var lastActual = undefined;
     var regex = patternSource !== null ? new RegExp(patternSource, patternFlags) : null;
@@ -3468,7 +3495,34 @@ export function buildDomWaitForMatchScript(
         }
       }
     });
-  })(${serialized}, ${timeoutMs}, ${kind}, ${expected}, ${expectedCount}, ${attributeName}, ${cssProperty}, ${patternSource}, ${patternFlags}, ${negate}, ${visibleOnly}, ${ignoreCase}, ${propertyName}, ${expectedValue}, ${viewportRatio})`;
+  })`;
+
+function jsonOrDefault(value: unknown, fallback: unknown = null): string {
+  return JSON.stringify(value ?? fallback);
+}
+
+export function buildDomWaitForMatchScript(
+  selector: Selector,
+  opts: DomWaitForMatchOptions,
+): string {
+  const args = [
+    JSON.stringify(serializeSelectorForDom(selector)),
+    String(Math.max(10, Math.round(opts.timeoutMs ?? 5000))),
+    JSON.stringify(opts.kind),
+    jsonOrDefault(opts.expected),
+    jsonOrDefault(opts.expectedCount),
+    jsonOrDefault(opts.attributeName),
+    jsonOrDefault(opts.cssProperty),
+    jsonOrDefault(opts.patternSource),
+    jsonOrDefault(opts.patternFlags, ""),
+    String(Boolean(opts.negate)),
+    String(Boolean(opts.visibleOnly)),
+    String(Boolean(opts.ignoreCase)),
+    jsonOrDefault(opts.propertyName),
+    jsonOrDefault(opts.expectedValue),
+    jsonOrDefault(opts.viewportRatio, 0),
+  ];
+  return `${DOM_WAIT_FOR_MATCH_SCRIPT_FN}(${args.join(", ")})`;
 }
 
 /**

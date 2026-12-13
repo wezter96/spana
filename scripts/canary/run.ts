@@ -368,8 +368,10 @@ function runStep(
   appendLog(logPath, `\n[canary] ── ${step.name}: (cd ${cwd} && ${step.cmd})\n`);
   log(`  ${step.name}${step.browser && useLock ? " (waits for the bench lock)" : ""}`);
   const out = createWriteStream(logPath, { flags: "a" });
+  const [cmd, ...cmdArgs] = argv;
+  if (!cmd) throw new Error(`Empty command for canary step ${step.name}`);
   return new Promise((resolve) => {
-    const child = spawn(argv[0]!, argv.slice(1), {
+    const child = spawn(cmd, cmdArgs, {
       cwd,
       // Short TMPDIR: Chromium's socket paths break past ~100 bytes.
       env: { ...process.env, TMPDIR: "/tmp", FORCE_COLOR: "0", NO_COLOR: "1", ...step.env },
@@ -380,7 +382,9 @@ function runStep(
     child.stderr.pipe(out, { end: false });
     child.on("close", (code) => {
       try {
-        process.kill(-child.pid!, "SIGKILL");
+        if (child.pid !== undefined) {
+          process.kill(-child.pid, "SIGKILL");
+        }
       } catch {
         // group already gone
       }

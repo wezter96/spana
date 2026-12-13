@@ -42,7 +42,7 @@ export interface WebKitInspectorOptions {
 }
 
 interface PendingRpc {
-  resolve: (value: any) => void;
+  resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -71,9 +71,10 @@ export function parseWebKitTargetListing(payload: unknown): WebKitInspectorTarge
         : typeof obj["wsUrl"] === "string"
           ? obj["wsUrl"]
           : undefined;
-    if (!id && !wsUrl) continue;
+    const resolvedId = id || wsUrl;
+    if (!resolvedId) continue;
     results.push({
-      id: id || wsUrl!,
+      id: resolvedId,
       title: typeof obj["title"] === "string" ? obj["title"] : undefined,
       url: typeof obj["url"] === "string" ? obj["url"] : undefined,
       type: typeof obj["type"] === "string" ? obj["type"] : "page",
@@ -368,14 +369,17 @@ export class WebKitInspectorChannel implements DomChannel {
     this.pending.clear();
   }
 
-  async sendCommand<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  async sendCommand<T = unknown>(method: string, params: object = {}): Promise<T> {
     if (!this.isConnected()) {
       await this.connect();
     }
     if (this.nativeInspector?.isConnected()) {
       return this.nativeInspector.sendInspectorCommand<T>(method, params);
     }
-    const ws = this.ws!;
+    const ws = this.ws;
+    if (!ws) {
+      throw new Error(`WebKit Inspector WebSocket is not connected for command "${method}"`);
+    }
     const id = this.nextId++;
 
     return new Promise<T>((resolve, reject) => {
@@ -386,21 +390,25 @@ export class WebKitInspectorChannel implements DomChannel {
         );
       }, this.timeoutMs);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, {
+        resolve: (value) => resolve(uncheckedCast<T>(value)),
+        reject,
+        timer,
+      });
       ws.send(JSON.stringify({ id, method, params }));
     });
   }
 
   async evaluate<T = unknown>(
-    script: string | ((...args: any[]) => T),
-    ...args: any[]
+    script: string | ((...args: never[]) => T),
+    ...args: unknown[]
   ): Promise<T> {
     return uncheckedCast<T>(await this.evaluateUnknown(script, ...args));
   }
 
   private async evaluateUnknown(
-    script: string | ((...args: any[]) => unknown),
-    ...args: any[]
+    script: string | ((...args: never[]) => unknown),
+    ...args: unknown[]
   ): Promise<unknown> {
     const rawExpression = buildEvaluateExpression(script, args);
     const token = `__sp_${this.nextId}_${Date.now()}`;

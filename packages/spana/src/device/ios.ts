@@ -62,8 +62,8 @@ export function listBootedSimulators(): IOSSimulator[] {
 
 /** Get first booted simulator, or first available if none booted */
 export function firstIOSSimulator(): IOSSimulator | null {
-  const booted = listBootedSimulators();
-  if (booted.length > 0) return booted[0]!;
+  const firstBooted = listBootedSimulators()[0];
+  if (firstBooted) return firstBooted;
 
   return listIOSSimulators().find((s) => s.isAvailable) ?? null;
 }

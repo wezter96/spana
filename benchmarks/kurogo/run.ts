@@ -19,7 +19,7 @@ for (const [name, value] of Object.entries({ rounds, iterations, nodes })) {
   if (!Number.isSafeInteger(value) || value < 1)
     throw new Error(`${name} must be a positive integer`);
 }
-const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
 const html = `<!doctype html><body><main id="scope"><span id="counter" style="position:fixed;right:0;top:0">0</span>${"<span>filler</span>".repeat(nodes)}<div id="host"></div></main><div id="outside"></div><script>
   document.querySelector('#host').attachShadow({mode:'open'}).innerHTML = '<button class="target">Inside</button>';
   document.querySelector('#outside').attachShadow({mode:'open'}).innerHTML = '<button class="target">Outside</button>';
@@ -75,9 +75,11 @@ try {
             throw new Error(`Kurogo worker failed: ${child.stderr} ${child.error} ${child.signal}`);
           const elapsed = Number(child.stdout.trim());
           if (!Number.isFinite(elapsed) || elapsed <= 0) throw new Error("Invalid Kurogo timing");
-          results[name]![scenario]!.push(elapsed);
+          results[name]?.[scenario]?.push(elapsed);
         } else {
-          const runtime = runtimes.find(([key]) => key === name)![1];
+          const runtimeEntry = runtimes.find(([key]) => key === name);
+          if (!runtimeEntry) throw new Error(`Unknown runtime: ${name}`);
+          const runtime = runtimeEntry[1];
           // Reset the document and globals between rounds, outside the measured section.
           await channel.sendCommand("Page.navigate", { url: "about:blank" });
           await channel.evaluate(
@@ -104,7 +106,7 @@ try {
             if (matches.length !== expected || matches[0]?.text !== "Inside")
               throw new Error("Spana result mismatch");
           }
-          results[name]![scenario]!.push(performance.now() - start);
+          results[name]?.[scenario]?.push(performance.now() - start);
         }
       }
     }

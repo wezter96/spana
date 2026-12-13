@@ -68,8 +68,9 @@ export async function captureAndroidLogcat(
       maxBuffer: 4 * 1024 * 1024,
     });
     const lines = stdout.split(/\r?\n/);
-    const filtered = opts.filter
-      ? lines.filter((line) => line.toLowerCase().includes(opts.filter!.toLowerCase()))
+    const filterLower = opts.filter?.toLowerCase();
+    const filtered = filterLower
+      ? lines.filter((line) => line.toLowerCase().includes(filterLower))
       : lines;
     const joined = filtered.join("\n").trim();
     return joined.length > 0 ? joined : null;

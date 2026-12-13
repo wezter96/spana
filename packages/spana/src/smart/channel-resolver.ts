@@ -105,8 +105,10 @@ export function findWebViewFrame(nativeRoot: Element): Bounds | undefined {
   }
 
   // Prefer the largest visible WebView by area
-  webviews.sort((a, b) => b.bounds.width * b.bounds.height - a.bounds.width * a.bounds.height);
-  return webviews[0]!.bounds;
+  const sortedWebviews = webviews.toSorted(
+    (a, b) => b.bounds.width * b.bounds.height - a.bounds.width * a.bounds.height,
+  );
+  return sortedWebviews[0]?.bounds;
 }
 
 export interface CoordinateMappingOptions {
@@ -319,7 +321,10 @@ export const resolveElementAcrossChannels = Effect.fn("Spana.resolveElementAcros
         let targetMatch = best;
         if (isOffscreenInViewport(best) && domChannel.scrollIntoView) {
           const scrolled = yield* Effect.tryPromise({
-            try: () => domChannel.scrollIntoView!(selector as Selector),
+            try: () =>
+              domChannel.scrollIntoView
+                ? domChannel.scrollIntoView(selector as Selector)
+                : Promise.resolve(null),
             catch: (error) =>
               new DriverError({
                 message: Predicate.isError(error) ? error.message : String(error),

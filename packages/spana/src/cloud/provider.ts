@@ -55,7 +55,7 @@ const noopHelper: CloudProviderHelper = {
   cleanup: async () => {},
 };
 
-export async function loadCustomProvider(modulePath: string): Promise<CloudProvider> {
+async function loadCustomProvider(modulePath: string): Promise<CloudProvider> {
   const resolved = resolve(process.cwd(), modulePath);
   const mod = await import(resolved);
   const provider: CloudProvider = mod.default;

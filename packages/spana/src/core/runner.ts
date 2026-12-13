@@ -21,8 +21,9 @@ function compileGrepPattern(pattern: string | RegExp): RegExp {
   if (Predicate.isRegExp(pattern)) return pattern;
   // Support /pattern/flags literal syntax
   const slashMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);
-  if (slashMatch) {
-    return new RegExp(slashMatch[1]!, slashMatch[2]);
+  const slashBody = slashMatch?.[1];
+  if (slashBody !== undefined) {
+    return new RegExp(slashBody, slashMatch?.[2]);
   }
   return new RegExp(pattern, "i");
 }
@@ -137,7 +138,8 @@ async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {
  */
 export async function loadStepFiles(paths: string[]): Promise<void> {
   for (const p of paths) {
-    await import(resolve(p));
+    const stepModule: unknown = await import(resolve(p));
+    if (stepModule === undefined) continue;
   }
 }
 
@@ -312,24 +314,25 @@ export function applyShard<T>(
     // Sort descending by predicted duration (stable tie-breaker by original index)
     indexed.sort((a, b) => b.weight - a.weight || a.originalIndex - b.originalIndex);
 
-    const loads = Array.from({ length: shard.total }, () => 0);
-    const buckets: Array<Array<{ item: T; originalIndex: number }>> = Array.from(
-      { length: shard.total },
-      () => [],
-    );
+    const buckets: Array<{
+      load: number;
+      entries: Array<{ item: T; originalIndex: number }>;
+    }> = Array.from({ length: shard.total }, () => ({ load: 0, entries: [] }));
 
     for (const entry of indexed) {
-      let bestBucket = 0;
-      for (let b = 1; b < shard.total; b++) {
-        if (loads[b]! < loads[bestBucket]!) {
-          bestBucket = b;
+      let bestBucket = buckets[0];
+      if (!bestBucket) break;
+      for (let b = 1; b < buckets.length; b++) {
+        const candidate = buckets[b];
+        if (candidate && candidate.load < bestBucket.load) {
+          bestBucket = candidate;
         }
       }
-      loads[bestBucket] = loads[bestBucket]! + entry.weight;
-      buckets[bestBucket]!.push({ item: entry.item, originalIndex: entry.originalIndex });
+      bestBucket.load += entry.weight;
+      bestBucket.entries.push({ item: entry.item, originalIndex: entry.originalIndex });
     }
 
-    const chosen = buckets[shard.current - 1] ?? [];
+    const chosen = buckets[shard.current - 1]?.entries ?? [];
     chosen.sort((a, b) => a.originalIndex - b.originalIndex);
     return chosen.map((c) => c.item);
   }

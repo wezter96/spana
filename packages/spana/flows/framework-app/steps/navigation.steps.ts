@@ -51,8 +51,8 @@ When("I tap the {string} drawer item", async ({ app }, testID: unknown) => {
 When("I tap the {string} tab", async ({ app, platform }, label: unknown) => {
   const tabLabel = requireString(label, "label");
   const androidTextMatch = platform === "android" ? /^Open (.+) tab$/i.exec(tabLabel) : null;
-  if (androidTextMatch) {
-    await app.tap({ text: androidTextMatch[1]! });
+  if (androidTextMatch?.[1]) {
+    await app.tap({ text: androidTextMatch[1] });
     return;
   }
 

@@ -136,7 +136,7 @@ function TreeNode({
       </div>
       {isExpanded &&
         hasChildren &&
-        element.children!.map((child, i) => (
+        element.children?.map((child, i) => (
           <TreeNode
             key={i}
             element={child}

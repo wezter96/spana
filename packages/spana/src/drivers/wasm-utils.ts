@@ -141,12 +141,13 @@ export function parseByteSize(input: number | string): number {
   }
   const trimmed = input.trim();
   const match = /^(\d+(?:\.\d+)?)\s*(b|kb|kib|mb|mib|gb|gib)?$/i.exec(trimmed);
-  if (!match) {
+  const numStr = match?.[1];
+  if (!match || !numStr) {
     throw new Error(
       `Invalid byte size "${input}". Expected a number of bytes or a string like "64MB", "128MiB", or "512KB".`,
     );
   }
-  const value = Number.parseFloat(match[1]!);
+  const value = Number.parseFloat(numStr);
   const unit = (match[2] ?? "b").toLowerCase();
   const multipliers: Record<string, number> = {
     b: 1,

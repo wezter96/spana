@@ -1,15 +1,20 @@
 import { Predicate } from "effect";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { TestResult } from "../core/engine.js";
 import { notifySafely } from "../core/result-invariant.js";
+import { isRecord } from "../core/type-guards.js";
+import { analyzeWebPerfSnapshots, formatWebPerfConsoleSummary } from "../diagnostics/web-perf.js";
 import { formatError } from "../errors.js";
-import type { createAllureReporter as CreateAllureReporter } from "../report/allure.js";
-import type { createConsoleReporter as CreateConsoleReporter } from "../report/console.js";
+import { createAllureReporter } from "../report/allure.js";
+import { createConsoleReporter } from "../report/console.js";
 import { collectDiagnosticSections } from "../report/failure-diagnostics.js";
-import type { createGitHubPrReporter as CreateGitHubPrReporter } from "../report/github-pr.js";
-import type { createHtmlReporter as CreateHtmlReporter } from "../report/html.js";
-import type { createJsonReporter as CreateJsonReporter } from "../report/json.js";
-import type { createJUnitReporter as CreateJUnitReporter } from "../report/junit.js";
+import { createGitHubPrReporter } from "../report/github-pr.js";
+import { createHtmlReporter } from "../report/html.js";
+import { createJsonReporter } from "../report/json.js";
+import { createJUnitReporter } from "../report/junit.js";
+import { createRedactor, registerUrlSecrets } from "../report/redact.js";
+import { createTimeSinksReporter } from "../report/time-sinks.js";
 import type { FlowResult, Reporter } from "../report/types.js";
 import { isPlaywrightCoreAvailable, resolveWebEngine } from "../runtime/local.js";
 import type { ProvConfig } from "../schemas/config.js";
@@ -40,12 +45,19 @@ function isReporterObject(value: unknown): value is Reporter {
  * The module must have a default export that is either a Reporter object
  * or a factory function (options: { outputDir: string }) => Reporter.
  */
+type CustomReporterFactory = (options: { outputDir: string }) => unknown;
+
+function isCustomReporterFactory(value: unknown): value is CustomReporterFactory {
+  return typeof value === "function";
+}
+
 export async function loadCustomReporter(modulePath: string, configDir: string): Promise<Reporter> {
   const resolvedPath = modulePath.startsWith(".") ? resolve(configDir, modulePath) : modulePath;
 
-  let mod: { default?: unknown };
+  let loadedModule: unknown;
   try {
-    mod = await import(resolvedPath);
+    const customReporterModule: unknown = await import(resolvedPath);
+    loadedModule = customReporterModule;
   } catch (err) {
     throw new Error(
       `Failed to load custom reporter from "${modulePath}" (resolved: ${resolvedPath}): ${formatError(err)}`,
@@ -53,14 +65,14 @@ export async function loadCustomReporter(modulePath: string, configDir: string):
     );
   }
 
-  const exported: unknown = mod.default;
+  const exported: unknown = isRecord(loadedModule) ? loadedModule["default"] : undefined;
   if (!exported) {
     throw new Error(
       `Custom reporter "${modulePath}" has no default export. Export a Reporter object or a (options) => Reporter factory function.`,
     );
   }
 
-  if (typeof exported === "function") {
+  if (isCustomReporterFactory(exported)) {
     const created: unknown = exported({ outputDir: configDir });
     if (isReporterObject(created)) {
       return created;
@@ -123,36 +135,28 @@ interface BuiltinReporterDeps {
   opts: Pick<TestCommandOptions, "quiet" | "cwd">;
   resolvedOutputDir: string;
   filterSummaries: string[];
-  createConsoleReporter: typeof CreateConsoleReporter;
-  createJsonReporter: typeof CreateJsonReporter;
-  createJUnitReporter: typeof CreateJUnitReporter;
-  createHtmlReporter: typeof CreateHtmlReporter;
-  createAllureReporter: typeof CreateAllureReporter;
-  createGitHubPrReporter: typeof CreateGitHubPrReporter;
 }
 
-async function createBuiltinReporter(
+function createBuiltinReporter(
   reporterKind: string,
   reporterTarget: string | undefined,
   deps: BuiltinReporterDeps,
-): Promise<Reporter> {
+): Reporter {
   const workDir = deps.opts.cwd ? resolve(deps.opts.cwd) : process.cwd();
   const targetOrOutput = reporterTarget ? resolve(workDir, reporterTarget) : deps.resolvedOutputDir;
-  const factories: Record<string, () => Reporter | Promise<Reporter>> = {
-    json: () =>
-      deps.createJsonReporter(reporterTarget ? resolve(workDir, reporterTarget) : undefined),
-    junit: () => deps.createJUnitReporter(targetOrOutput),
-    html: () => deps.createHtmlReporter(targetOrOutput),
-    allure: () => deps.createAllureReporter(),
-    "time-sinks": async () => {
-      const { createTimeSinksReporter } = await import("../report/time-sinks.js");
+  const factories: Record<string, () => Reporter> = {
+    json: () => createJsonReporter(reporterTarget ? resolve(workDir, reporterTarget) : undefined),
+    junit: () => createJUnitReporter(targetOrOutput),
+    html: () => createHtmlReporter(targetOrOutput),
+    allure: () => createAllureReporter(),
+    "time-sinks": () => {
       const target = reporterTarget
         ? resolve(workDir, reporterTarget)
         : resolve(deps.resolvedOutputDir, "time-sinks.json");
       return createTimeSinksReporter(target);
     },
     github: () =>
-      deps.createGitHubPrReporter({
+      createGitHubPrReporter({
         outputDir: deps.resolvedOutputDir,
         filterSummaries: deps.filterSummaries,
       }),
@@ -160,7 +164,7 @@ async function createBuiltinReporter(
   const factory = factories[reporterKind];
   if (factory) return factory();
   const effectiveWebEngine = resolveConsoleWebEngine(deps.config, deps.opts.quiet);
-  return deps.createConsoleReporter({ quiet: deps.opts.quiet, webEngine: effectiveWebEngine });
+  return createConsoleReporter({ quiet: deps.opts.quiet, webEngine: effectiveWebEngine });
 }
 
 async function loadSingleReporter(
@@ -194,24 +198,6 @@ export async function setupReporters(
   opts: Pick<TestCommandOptions, "quiet" | "cwd">,
   filterSummaries: string[] = [],
 ) {
-  const [
-    { createRedactor, registerUrlSecrets },
-    { createConsoleReporter },
-    { createJsonReporter },
-    { createJUnitReporter },
-    { createHtmlReporter },
-    { createAllureReporter },
-    { createGitHubPrReporter },
-  ] = await Promise.all([
-    import("../report/redact.js"),
-    import("../report/console.js"),
-    import("../report/json.js"),
-    import("../report/junit.js"),
-    import("../report/html.js"),
-    import("../report/allure.js"),
-    import("../report/github-pr.js"),
-  ]);
-
   const redactor = createRedactor();
   if (appiumUrl) registerUrlSecrets(redactor, appiumUrl);
 
@@ -225,12 +211,6 @@ export async function setupReporters(
     opts,
     resolvedOutputDir,
     filterSummaries,
-    createConsoleReporter,
-    createJsonReporter,
-    createJUnitReporter,
-    createHtmlReporter,
-    createAllureReporter,
-    createGitHubPrReporter,
   };
 
   const reporters = await Promise.all(
@@ -342,9 +322,6 @@ export async function finalizeWebPerfProfile(
     if (r.webPerf) snapshots.push(r.webPerf);
   }
   if (snapshots.length === 0) return { budgetFailed: false };
-
-  const [{ analyzeWebPerfSnapshots, formatWebPerfConsoleSummary }, { mkdir, writeFile }] =
-    await Promise.all([import("../diagnostics/web-perf.js"), import("node:fs/promises")]);
 
   const report = analyzeWebPerfSnapshots(snapshots, config.profiling?.budgets);
   const reportPath = config.profiling?.outputPath

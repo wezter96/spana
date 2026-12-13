@@ -1,4 +1,5 @@
 import { ifTruthy } from "../core/compact.js";
+import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, it } from "bun:test";
 import { CdpDomChannel, type MinimalWebSocket } from "../channels/cdp-client.js";
@@ -6,21 +7,60 @@ import { makeLightweightCdpDriver } from "./cdp-browser.js";
 import { resolveWebEngine } from "../runtime/local.js";
 import type { ProvConfig } from "../schemas/config.js";
 
+interface MockCdpParams {
+  readonly expression?: string;
+  readonly autoAttach?: boolean;
+  readonly flatten?: boolean;
+  readonly sessionId?: string;
+  readonly targetId?: string;
+}
+
+interface MockCdpMessage {
+  readonly id: number;
+  readonly method: string;
+  readonly params?: MockCdpParams;
+  readonly sessionId?: string;
+}
+
+function parseMockCdpMessage(raw: string): MockCdpMessage {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) {
+    return { id: 0, method: "" };
+  }
+  const rawParams = parsed["params"];
+  let params: MockCdpParams | undefined;
+  if (isRecord(rawParams)) {
+    params = {
+      ...ifTruthy(asOptString(rawParams["expression"]), (v) => ({ expression: v })),
+      ...(asOptBoolean(rawParams["autoAttach"]) !== undefined
+        ? { autoAttach: asOptBoolean(rawParams["autoAttach"]) }
+        : {}),
+      ...(asOptBoolean(rawParams["flatten"]) !== undefined
+        ? { flatten: asOptBoolean(rawParams["flatten"]) }
+        : {}),
+      ...ifTruthy(asOptString(rawParams["sessionId"]), (v) => ({ sessionId: v })),
+      ...ifTruthy(asOptString(rawParams["targetId"]), (v) => ({ targetId: v })),
+    };
+  }
+  const sessionId = asOptString(parsed["sessionId"]);
+  return {
+    id: asOptNumber(parsed["id"]) ?? 0,
+    method: asOptString(parsed["method"]) ?? "",
+    ...(params ? { params } : {}),
+    ...ifTruthy(sessionId, (v) => ({ sessionId: v })),
+  };
+}
+
 class MockCdpWebSocket implements MinimalWebSocket {
   readyState = 1;
-  private listeners = new Map<string, Set<(ev: any) => void>>();
-  public sent: Array<{ id?: number; method: string; params?: any; sessionId?: string }> = [];
+  private listeners = new Map<string, Set<(ev: unknown) => void>>();
+  public sent: MockCdpMessage[] = [];
 
-  constructor(
-    private handler: (
-      msg: { id: number; method: string; params?: any; sessionId?: string },
-      ws: MockCdpWebSocket,
-    ) => any,
-  ) {
+  constructor(private handler: (msg: MockCdpMessage, ws: MockCdpWebSocket) => object) {
     setImmediate(() => this.emit("open", {}));
   }
 
-  addEventListener(type: string, listener: (event: any) => void): void {
+  addEventListener(type: string, listener: (event: unknown) => void): void {
     let set = this.listeners.get(type);
     if (!set) {
       set = new Set();
@@ -29,29 +69,29 @@ class MockCdpWebSocket implements MinimalWebSocket {
     set.add(listener);
   }
 
-  removeEventListener(type: string, listener: (event: any) => void): void {
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
     this.listeners.get(type)?.delete(listener);
   }
 
-  emit(type: string, event: any): void {
+  emit(type: string, event: unknown): void {
     for (const l of this.listeners.get(type) ?? []) {
       l(event);
     }
   }
 
-  emitCdpEvent(method: string, params: any, sessionId?: string): void {
+  emitCdpEvent(method: string, params: object, sessionId?: string): void {
     this.emit("message", {
       data: JSON.stringify({ method, params, ...ifTruthy(sessionId, (v) => ({ sessionId: v })) }),
     });
   }
 
   send(raw: string): void {
-    const msg = JSON.parse(raw);
+    const msg = parseMockCdpMessage(raw);
     this.sent.push(msg);
     const result = this.handler(msg, this);
     setImmediate(() => {
       this.emit("message", {
-        data: JSON.stringify({ id: msg.id, result: result ?? {} }),
+        data: JSON.stringify({ id: msg.id, result }),
       });
     });
   }
@@ -148,7 +188,7 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
               return { model: { content: [150, 250, 550, 250, 550, 450, 150, 450] } };
             }
             if (msg.method === "Runtime.evaluate") {
-              const expr = String(msg.params?.expression ?? "");
+              const expr = msg.params?.expression ?? "";
               if (msg.sessionId === "sess-oopif") {
                 if (expr.includes("valueSetter") || expr.includes("dispatchEvent")) {
                   return { result: { value: true } };

@@ -55,7 +55,10 @@ export function compileFeature(source: string, filePath?: string): FlowDefinitio
           const values = row.cells.map((c) => c.value);
           const replacements: Record<string, string> = {};
           for (let i = 0; i < headers.length; i++) {
-            replacements[headers[i]!] = values[i] ?? "";
+            const header = headers[i];
+            if (header !== undefined) {
+              replacements[header] = values[i] ?? "";
+            }
           }
 
           const expandedName = replaceOutlinePlaceholders(scenario.name, replacements);

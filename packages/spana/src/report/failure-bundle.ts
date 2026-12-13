@@ -176,6 +176,165 @@ function buildArtifactMap(attachments: Attachment[] | undefined): Record<string,
   return map;
 }
 
+function toBundleStep(
+  entry: StepResult | undefined,
+  index: number,
+  includeError: boolean,
+): BundleStep | null {
+  if (!entry) return null;
+  const base: BundleStep = {
+    index,
+    command: entry.command,
+    selector: entry.selector ?? null,
+    durationMs: entry.durationMs,
+  };
+  return includeError ? { ...base, error: entry.error } : base;
+}
+
+function findStepPair(steps: StepResult[]): {
+  failedStep: BundleStep | null;
+  lastPassedStep: BundleStep | null;
+} {
+  const failedStepIndex = steps.findLastIndex((s) => s.status === "failed");
+  const failedEntry = failedStepIndex >= 0 ? steps[failedStepIndex] : undefined;
+  const lastPassedIndex =
+    failedStepIndex > 0
+      ? steps.findLastIndex((s, i) => i < failedStepIndex && s.status === "passed")
+      : -1;
+  const lastPassedEntry = lastPassedIndex >= 0 ? steps[lastPassedIndex] : undefined;
+  return {
+    failedStep: toBundleStep(failedEntry, failedStepIndex, true),
+    lastPassedStep: toBundleStep(lastPassedEntry, lastPassedIndex, false),
+  };
+}
+
+function readOptionalFile(path: string): string | null {
+  if (!existsSync(path)) return null;
+  try {
+    return readFileSync(path, "utf-8");
+  } catch {
+    return null;
+  }
+}
+
+function buildSelectorContext(
+  failedStep: BundleStep | null,
+  error: FlowError,
+  artifactDir: string,
+): FailureBundle["selectorContext"] {
+  if (!failedStep?.selector) return undefined;
+  if (error.category !== "element-not-found" && error.category !== "element-not-visible") {
+    return undefined;
+  }
+  const hierarchyJson = readOptionalFile(join(artifactDir, "hierarchy.json"));
+  return {
+    attempted: failedStep.selector,
+    nearbyAlternatives: findNearbySelectors(failedStep.selector, hierarchyJson),
+  };
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function buildReproCommand(flowName: string, platform: string, flowPath?: string): string {
+  const flowFile = flowPath ?? `flows/${flowName.replaceAll(" ", "-")}.flow.ts`;
+  return `spana test ${shellQuote(flowFile)} --platform ${platform} --grep ${shellQuote(flowName)}`;
+}
+
+function extractConsoleLevel(entry: Record<string, unknown>): string {
+  return (asOptString(entry["type"]) ?? asOptString(entry["level"]) ?? "").toLowerCase();
+}
+
+function classifyConsoleLogEntry(entry: unknown): { kind: "error" | "warn" | "other"; text: string } {
+  if (!isRecord(entry)) return { kind: "other", text: "" };
+  const lvl = extractConsoleLevel(entry);
+  const text = asOptString(entry["text"]) ?? asOptString(entry["message"]) ?? "";
+  if (lvl === "error") return { kind: "error", text };
+  if (lvl === "warn" || lvl === "warning") return { kind: "warn", text };
+  return { kind: "other", text };
+}
+
+function parseConsoleLogDiagnostics(consolePath: string): {
+  errorCount: number;
+  warnCount: number;
+  recentErrors: string[];
+} {
+  const raw = readOptionalFile(consolePath);
+  if (!raw) return { errorCount: 0, warnCount: 0, recentErrors: [] };
+
+  let errorCount = 0;
+  let warnCount = 0;
+  const recentErrors: string[] = [];
+  try {
+    const logs: unknown = JSON.parse(raw);
+    if (!Array.isArray(logs)) return { errorCount, warnCount, recentErrors };
+    for (const entry of logs) {
+      const classified = classifyConsoleLogEntry(entry);
+      if (classified.kind === "error") {
+        errorCount++;
+        if (classified.text) recentErrors.push(classified.text);
+      } else if (classified.kind === "warn") {
+        warnCount++;
+      }
+    }
+  } catch {
+    // Ignore malformed console log artifact
+  }
+  return { errorCount, warnCount, recentErrors: recentErrors.slice(-5) };
+}
+
+function formatJsErrorEntry(entry: unknown): string | undefined {
+  if (isRecord(entry)) {
+    const msg = asOptString(entry["message"]) ?? asOptString(entry["text"]);
+    if (msg) return msg;
+  }
+  return JSON.stringify(entry);
+}
+
+function parseJsErrorDiagnostics(jsErrPath: string): {
+  errorCount: number;
+  recentErrors: string[];
+} {
+  const raw = readOptionalFile(jsErrPath);
+  if (!raw) return { errorCount: 0, recentErrors: [] };
+
+  let errorCount = 0;
+  const recentErrors: string[] = [];
+  try {
+    const errs: unknown = JSON.parse(raw);
+    if (!Array.isArray(errs)) return { errorCount, recentErrors };
+    errorCount = errs.length;
+    for (const e of errs.slice(-5)) {
+      const msg = formatJsErrorEntry(e);
+      if (msg) recentErrors.push(msg);
+    }
+  } catch {
+    // Ignore malformed js error artifact
+  }
+  return { errorCount, recentErrors };
+}
+
+function collectRuntimeDiagnostics(artifactDir: string): RuntimeDiagnosticsSummary | undefined {
+  const consolePath = join(artifactDir, "console-logs.json");
+  const jsErrPath = join(artifactDir, "js-errors.json");
+  if (!existsSync(consolePath) && !existsSync(jsErrPath)) return undefined;
+
+  const consoleDiag = parseConsoleLogDiagnostics(consolePath);
+  const jsDiag = parseJsErrorDiagnostics(jsErrPath);
+
+  if (consoleDiag.errorCount === 0 && consoleDiag.warnCount === 0 && jsDiag.errorCount === 0) {
+    return undefined;
+  }
+  return {
+    consoleErrorCount: consoleDiag.errorCount,
+    consoleWarnCount: consoleDiag.warnCount,
+    recentConsoleErrors: consoleDiag.recentErrors,
+    jsErrorCount: jsDiag.errorCount,
+    recentJsErrors: jsDiag.recentErrors,
+  };
+}
+
 /**
  * Create a structured failure bundle JSON for a failed flow.
  */
@@ -188,125 +347,10 @@ export function createFailureBundle(
   attachments?: Attachment[],
   flowPath?: string,
 ): FailureBundle {
-  // Find the failed step (last step with status "failed")
-  const failedStepIndex = steps.findLastIndex((s) => s.status === "failed");
-  const failedStepEntry = failedStepIndex >= 0 ? steps[failedStepIndex] : undefined;
-  const failedStep = failedStepEntry
-    ? {
-        index: failedStepIndex,
-        command: failedStepEntry.command,
-        selector: failedStepEntry.selector ?? null,
-        durationMs: failedStepEntry.durationMs,
-        error: failedStepEntry.error,
-      }
-    : null;
-
-  // Find the last passed step before the failure
-  const lastPassedIndex =
-    failedStepIndex > 0
-      ? steps.findLastIndex((s, i) => i < failedStepIndex && s.status === "passed")
-      : -1;
-  const lastPassedEntry = lastPassedIndex >= 0 ? steps[lastPassedIndex] : undefined;
-  const lastPassedStep = lastPassedEntry
-    ? {
-        index: lastPassedIndex,
-        command: lastPassedEntry.command,
-        selector: lastPassedEntry.selector ?? null,
-        durationMs: lastPassedEntry.durationMs,
-      }
-    : null;
-
-  // Build selector context with nearby alternatives
-  let selectorContext: FailureBundle["selectorContext"];
-  if (
-    failedStep?.selector &&
-    (error.category === "element-not-found" || error.category === "element-not-visible")
-  ) {
-    // Try to read the hierarchy from the artifact directory
-    const hierarchyPath = join(artifactDir, "hierarchy.json");
-    let hierarchyJson: string | null = null;
-    if (existsSync(hierarchyPath)) {
-      try {
-        hierarchyJson = readFileSync(hierarchyPath, "utf-8");
-      } catch {
-        // Ignore read errors
-      }
-    }
-
-    const nearbyAlternatives = findNearbySelectors(failedStep.selector, hierarchyJson);
-    selectorContext = {
-      attempted: failedStep.selector,
-      nearbyAlternatives,
-    };
-  }
-
-  const shellQuote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
-  const flowFile = flowPath ?? `flows/${flowName.replaceAll(" ", "-")}.flow.ts`;
-  const reproCommand = `spana test ${shellQuote(flowFile)} --platform ${platform} --grep ${shellQuote(flowName)}`;
-
-  // Inline runtime diagnostics (console errors & JS exceptions) when captured in artifactDir
-  let runtimeDiagnostics: RuntimeDiagnosticsSummary | undefined;
-  const consolePath = join(artifactDir, "console-logs.json");
-  const jsErrPath = join(artifactDir, "js-errors.json");
-  if (existsSync(consolePath) || existsSync(jsErrPath)) {
-    let consoleErrorCount = 0;
-    let consoleWarnCount = 0;
-    const recentConsoleErrors: string[] = [];
-    let jsErrorCount = 0;
-    const recentJsErrors: string[] = [];
-
-    if (existsSync(consolePath)) {
-      try {
-        const logs: unknown = JSON.parse(readFileSync(consolePath, "utf-8"));
-        if (Array.isArray(logs)) {
-          for (const entry of logs) {
-            if (!isRecord(entry)) continue;
-            const lvl = (
-              asOptString(entry["type"]) ??
-              asOptString(entry["level"]) ??
-              ""
-            ).toLowerCase();
-            const text = asOptString(entry["text"]) ?? asOptString(entry["message"]) ?? "";
-            if (lvl === "error") {
-              consoleErrorCount++;
-              if (text) recentConsoleErrors.push(text);
-            } else if (lvl === "warn" || lvl === "warning") {
-              consoleWarnCount++;
-            }
-          }
-        }
-      } catch {
-        // Ignore malformed console log artifact
-      }
-    }
-
-    if (existsSync(jsErrPath)) {
-      try {
-        const errs: unknown = JSON.parse(readFileSync(jsErrPath, "utf-8"));
-        if (Array.isArray(errs)) {
-          jsErrorCount = errs.length;
-          for (const e of errs.slice(-5)) {
-            const msg =
-              (isRecord(e) ? (asOptString(e["message"]) ?? asOptString(e["text"])) : undefined) ??
-              JSON.stringify(e);
-            if (msg) recentJsErrors.push(msg);
-          }
-        }
-      } catch {
-        // Ignore malformed js error artifact
-      }
-    }
-
-    if (consoleErrorCount > 0 || consoleWarnCount > 0 || jsErrorCount > 0) {
-      runtimeDiagnostics = {
-        consoleErrorCount,
-        consoleWarnCount,
-        recentConsoleErrors: recentConsoleErrors.slice(-5),
-        jsErrorCount,
-        recentJsErrors,
-      };
-    }
-  }
+  const { failedStep, lastPassedStep } = findStepPair(steps);
+  const selectorContext = buildSelectorContext(failedStep, error, artifactDir);
+  const reproCommand = buildReproCommand(flowName, platform, flowPath);
+  const runtimeDiagnostics = collectRuntimeDiagnostics(artifactDir);
 
   const bundle: FailureBundle = {
     schemaVersion: 1,
