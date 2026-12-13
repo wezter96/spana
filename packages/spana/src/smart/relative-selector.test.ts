@@ -103,7 +103,7 @@ describe("relative selectors", () => {
     };
     const el = findElementExtended(tree, sel);
     expect(el).toBeDefined();
-    expect(el!.id).toBe("btn-a"); // closest below
+    expect(el?.id).toBe("btn-a"); // closest below
   });
 
   test("below: finds button below row-a (skips btn-a, finds btn-b)", () => {
@@ -114,7 +114,7 @@ describe("relative selectors", () => {
     };
     const el = findElementExtended(tree, sel);
     expect(el).toBeDefined();
-    expect(el!.id).toBe("btn-b");
+    expect(el?.id).toBe("btn-b");
   });
 
   test("above: finds element above footer", () => {
@@ -126,7 +126,7 @@ describe("relative selectors", () => {
     const el = findElementExtended(tree, sel);
     expect(el).toBeDefined();
     // Closest above footer = btn-b (y:115, footer at y:160)
-    expect(el!.id).toBe("btn-b");
+    expect(el?.id).toBe("btn-b");
   });
 
   test("rightOf: finds button right of label", () => {
@@ -137,7 +137,7 @@ describe("relative selectors", () => {
     };
     const el = findElementExtended(tree, sel);
     expect(el).toBeDefined();
-    expect(el!.id).toBe("btn-a");
+    expect(el?.id).toBe("btn-a");
   });
 
   test("leftOf: finds label left of button", () => {
@@ -148,7 +148,7 @@ describe("relative selectors", () => {
     };
     const el = findElementExtended(tree, sel);
     expect(el).toBeDefined();
-    expect(el!.id).toBe("label-a");
+    expect(el?.id).toBe("label-a");
   });
 
   test("childOf: finds element within parent", () => {
@@ -159,7 +159,7 @@ describe("relative selectors", () => {
     };
     const el = findElementExtended(tree, sel);
     expect(el).toBeDefined();
-    expect(el!.id).toBe("btn-b");
+    expect(el?.id).toBe("btn-b");
   });
 
   test("combined: below + rightOf narrows results", () => {
@@ -171,7 +171,7 @@ describe("relative selectors", () => {
     };
     const el = findElementExtended(tree, sel);
     expect(el).toBeDefined();
-    expect(el!.id).toBe("btn-b");
+    expect(el?.id).toBe("btn-b");
   });
 
   test("returns undefined when anchor not found", () => {
@@ -196,6 +196,6 @@ describe("relative selectors", () => {
     const tree = makeTree();
     const el = findElementExtended(tree, { testID: "btn-a" });
     expect(el).toBeDefined();
-    expect(el!.id).toBe("btn-a");
+    expect(el?.id).toBe("btn-a");
   });
 });

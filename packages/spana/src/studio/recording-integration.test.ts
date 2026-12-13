@@ -44,7 +44,8 @@ describe("recording-to-code integration", () => {
 
     store.stop(session.id);
 
-    const finalSession = store.get(session.id)!;
+    const finalSession = store.get(session.id);
+    if (!finalSession) throw new Error("expected finalSession");
     const code = generateFlowCode("Login Flow", finalSession.actions);
 
     expect(code).toContain(`await app.tap({ testID: "email-input" });`);
@@ -63,26 +64,28 @@ describe("recording-to-code integration", () => {
       selectorAlternatives: [],
       params: {},
       timestamp: 1000,
-    })!;
+    });
     const a2 = store.addAction(session.id, {
       type: "inputText",
       selector: { testID: "step-two" },
       selectorAlternatives: [],
       params: { text: "hello" },
       timestamp: 1100,
-    })!;
+    });
     const a3 = store.addAction(session.id, {
       type: "expect.toBeVisible",
       selector: { testID: "step-three" },
       selectorAlternatives: [],
       params: {},
       timestamp: 1200,
-    })!;
+    });
+    if (!a1 || !a2 || !a3) throw new Error("expected recorded actions");
 
     // Reorder: a3, a1, a2
     store.reorderActions(session.id, [a3.id, a1.id, a2.id]);
 
-    const finalSession = store.get(session.id)!;
+    const finalSession = store.get(session.id);
+    if (!finalSession) throw new Error("expected finalSession");
     const code = generateFlowCode("Reordered Flow", finalSession.actions);
 
     const expectIdx = code.indexOf(`expect({ testID: "step-three" })`);
@@ -102,12 +105,14 @@ describe("recording-to-code integration", () => {
       selectorAlternatives: [{ accessibilityLabel: "Submit" }],
       params: {},
       timestamp: 1000,
-    })!;
+    });
+    if (!action) throw new Error("expected recorded action");
 
     // Swap to the alternative selector
     store.updateSelector(session.id, action.id, { accessibilityLabel: "Submit" });
 
-    const finalSession = store.get(session.id)!;
+    const finalSession = store.get(session.id);
+    if (!finalSession) throw new Error("expected finalSession");
     const code = generateFlowCode("Selector Swap Flow", finalSession.actions);
 
     expect(code).toContain(`await app.tap({ accessibilityLabel: "Submit" });`);
