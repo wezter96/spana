@@ -1,3 +1,4 @@
+import { optionalItems } from "../core/compact.js";
 import type {
   AppConfig,
   AppiumExecutionConfig,
@@ -72,7 +73,7 @@ async function startBrowserStackLocal(
     args.push("--local-identifier", localIdentifier);
   }
 
-  args.push(...(helperConfig.local?.args ?? []));
+  args.push(...optionalItems(helperConfig.local?.args));
 
   return await startManagedProcess({
     label: "BrowserStack Local",

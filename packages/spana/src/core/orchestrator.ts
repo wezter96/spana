@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifTruthy } from "./compact.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { FlowDefinition } from "../api/flow.js";
 import { reconcileSuiteAfterAllCounts } from "../api/suite.js";
@@ -169,8 +171,8 @@ async function runPlatform(
           platform,
           status: "failed",
           durationMs: 0,
-          error: classifyError(error instanceof Error ? error : new Error(String(error))),
-          ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+          error: classifyError(Predicate.isError(error) ? error : new Error(String(error))),
+          ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
         };
         results.push(result);
         options?.onResult?.(result);
@@ -244,7 +246,7 @@ async function runPlatform(
     parallelIndex,
     workerCount: runWorkerCount(1),
     platform,
-    ...(options?.project ? { project: options.project } : {}),
+    ...ifTruthy(options?.project, (project) => ({ project })),
   });
   const failedSerialGroups = new Set<string>();
 
@@ -257,8 +259,8 @@ async function runPlatform(
         status: "skipped",
         skipReason: "Skipped because an earlier flow in this serial suite failed",
         durationMs: 0,
-        ...(flow.config.tags ? { tags: flow.config.tags } : {}),
-        ...(flow.config.annotations ? { annotations: flow.config.annotations } : {}),
+        ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+        ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
       };
       results.push(skipped);
       options?.onResult?.(skipped);
@@ -308,7 +310,7 @@ async function runPlatform(
       status: "skipped",
       skipReason: "Skipped due to bail limit",
       durationMs: 0,
-      ...(flow.config.tags ? { tags: flow.config.tags } : {}),
+      ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
     };
   // Flows this platform took on; each must end with a result (checked after the loop).
   const expected: FlowDefinition[] = [];
@@ -386,7 +388,7 @@ async function runPlatform(
               status: "skipped",
               skipReason: "Skipped due to bail limit",
               durationMs: 0,
-              ...(skippedFlow.config.tags ? { tags: skippedFlow.config.tags } : {}),
+              ...ifTruthy(skippedFlow.config.tags, (v) => ({ tags: v })),
             };
             results.push(skipped);
             options?.onResult?.(skipped);
@@ -397,7 +399,7 @@ async function runPlatform(
       }
     }
   } catch (error) {
-    stopError = error instanceof Error ? error.message : String(error);
+    stopError = Predicate.isError(error) ? error.message : String(error);
   } finally {
     if (held && options?.releaseWorkUnit) await options.releaseWorkUnit(held).catch(() => {});
   }

@@ -1,3 +1,4 @@
+import { ifTruthy } from "./compact.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -87,7 +88,7 @@ export class NetworkReplayCache {
           url: entryUrl,
           status,
           contentType,
-          ...(headers ? { headers } : {}),
+          ...ifTruthy(headers, (v) => ({ headers: v })),
           body,
           recordedAt,
         };
@@ -108,7 +109,7 @@ export class NetworkReplayCache {
       url: entry.url,
       status: entry.status,
       contentType: entry.contentType,
-      ...(entry.headers ? { headers: entry.headers } : {}),
+      ...ifTruthy(entry.headers, (v) => ({ headers: v })),
       body: entry.body,
       recordedAt: new Date().toISOString(),
     };

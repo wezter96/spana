@@ -9,9 +9,7 @@ import {
   normalizeRole,
 } from "./accessibility-audit.js";
 
-// ---------------------------------------------------------------------------
 // Helpers
-// ---------------------------------------------------------------------------
 
 function makeViolation(
   ruleId: string,
@@ -27,9 +25,7 @@ function makeViolation(
   };
 }
 
-// ---------------------------------------------------------------------------
 // 1. normalizeRole consistency across platforms
-// ---------------------------------------------------------------------------
 
 describe("normalizeRole: 'button' normalizes consistently", () => {
   test("web: <button> tag maps to 'button'", () => {
@@ -59,9 +55,7 @@ describe("normalizeRole: 'button' normalizes consistently", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // 2. filterViolations by severity
-// ---------------------------------------------------------------------------
 
 describe("filterViolations by severity", () => {
   const allViolations: AccessibilityViolation[] = [
@@ -105,9 +99,7 @@ describe("filterViolations by severity", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // 3. formatViolationSummary output
-// ---------------------------------------------------------------------------
 
 describe("formatViolationSummary", () => {
   test("includes total violation count", () => {
@@ -151,9 +143,7 @@ describe("formatViolationSummary", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // 4. buildAxeConfig: rules and exclusions are formatted correctly
-// ---------------------------------------------------------------------------
 
 describe("buildAxeConfig", () => {
   test("enabled rules are set to { enabled: true }", () => {
@@ -213,9 +203,7 @@ describe("buildAxeConfig", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // 5. Touch target compliance: bounds comparison logic
-// ---------------------------------------------------------------------------
 
 describe("touch target compliance: bounds comparison", () => {
   const MIN_TOUCH_TARGET_PX = 44;

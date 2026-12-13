@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifTruthy } from "./compact.js";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -179,8 +181,8 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
       libraryPath: libPath,
 
       comparePng: (expected, actual, threshold, maxDiffRatio, layoutTolerant) => {
-        const expArr = expected instanceof Uint8Array ? expected : new Uint8Array(expected);
-        const actArr = actual instanceof Uint8Array ? actual : new Uint8Array(actual);
+        const expArr = Predicate.isUint8Array(expected) ? expected : new Uint8Array(expected);
+        const actArr = Predicate.isUint8Array(actual) ? actual : new Uint8Array(actual);
         if (expArr.byteLength === 0 || actArr.byteLength === 0) return null;
 
         spana_compare_png(
@@ -217,7 +219,7 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
           sizeMismatch,
           diffPixelCount,
           diffPixelRatio,
-          ...(diffImage ? { diffImage } : {}),
+          ...ifTruthy(diffImage, (v) => ({ diffImage: v })),
         };
       },
 

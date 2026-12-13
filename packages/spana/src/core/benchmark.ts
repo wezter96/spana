@@ -257,6 +257,8 @@ async function runSignInJourneyBenchmark(
             return "electron";
           case "electrobun":
             return "electrobun";
+          case "web":
+          case "harmonyos":
           default:
             return "playwright";
         }

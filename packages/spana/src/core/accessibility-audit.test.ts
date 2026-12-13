@@ -9,9 +9,7 @@ import {
   normalizeRole,
 } from "./accessibility-audit.js";
 
-// ---------------------------------------------------------------------------
 // normalizeRole — web
-// ---------------------------------------------------------------------------
 
 describe("normalizeRole (web)", () => {
   test("maps button tag to button role", () => {
@@ -74,9 +72,7 @@ describe("normalizeRole (web)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // normalizeRole — android
-// ---------------------------------------------------------------------------
 
 describe("normalizeRole (android)", () => {
   test("maps android.widget.Button to button", () => {
@@ -104,9 +100,7 @@ describe("normalizeRole (android)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // normalizeRole — ios
-// ---------------------------------------------------------------------------
 
 describe("normalizeRole (ios)", () => {
   test("maps button traits and XCUI button types to button", () => {
@@ -138,9 +132,7 @@ describe("normalizeRole (ios)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // isFocusable — web
-// ---------------------------------------------------------------------------
 
 describe("isFocusable (web)", () => {
   const ctx = { platform: "web" as const };
@@ -185,9 +177,7 @@ describe("isFocusable (web)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // isFocusable — android
-// ---------------------------------------------------------------------------
 
 describe("isFocusable (android)", () => {
   const ctx = { platform: "android" as const };
@@ -209,9 +199,7 @@ describe("isFocusable (android)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // isFocusable — ios
-// ---------------------------------------------------------------------------
 
 describe("isFocusable (ios)", () => {
   const ctx = { platform: "ios" as const };
@@ -233,9 +221,7 @@ describe("isFocusable (ios)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // filterViolations
-// ---------------------------------------------------------------------------
 
 function makeViolation(
   severity: AccessibilityViolation["severity"],
@@ -286,9 +272,7 @@ describe("filterViolations", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // formatViolationSummary
-// ---------------------------------------------------------------------------
 
 describe("formatViolationSummary", () => {
   test("formats summary with correct counts", () => {
@@ -321,9 +305,7 @@ describe("formatViolationSummary", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
 // buildAxeConfig
-// ---------------------------------------------------------------------------
 
 describe("buildAxeConfig", () => {
   test("returns empty config for empty options", () => {

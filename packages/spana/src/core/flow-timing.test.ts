@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { WaitTimeoutError } from "../errors.js";
 import { describe, expect, test } from "bun:test";
 import { FlowTimer } from "./flow-timing.js";
@@ -8,6 +9,12 @@ import { timeSink, waitUntil } from "./labeled-wait.js";
 const { setTimeout: sleepP } = await import("node:timers/promises");
 
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function expectDefined<T>(value: T | undefined, label = "value"): T {
+  expect(value).toBeDefined();
+  if (value === undefined) throw new Error(`Expected ${label} to be defined`);
+  return value;
+}
 
 describe("FlowTimer", () => {
   test("counts top-level calls by name, through returned frames and matchers", async () => {
@@ -61,8 +68,8 @@ describe("FlowTimer", () => {
       await app.fail().catch(() => {});
     });
     const t = timer.snapshot();
-    expect(t.calls["app.fail"]!.count).toBe(1);
-    expect(t.calls["app.slow"]!.ms).toBeGreaterThanOrEqual(20);
+    expect(t.calls["app.fail"]?.count).toBe(1);
+    expect(t.calls["app.slow"]?.ms).toBeGreaterThanOrEqual(20);
     expect(t.userCodeMs).toBeGreaterThanOrEqual(25);
     expect(t.userCodeMs).toBeLessThan(t.bodyMs);
   });
@@ -93,10 +100,13 @@ describe("FlowTimer time sinks (0.29)", () => {
         await new Promise((r) => setTimeout(r, 5)); // under the threshold: a yield, not a sleep
       }),
     );
-    const sinks = timer.snapshot().sinks!;
+    const sinks = expectDefined(timer.snapshot().sinks, "sinks");
     expect(sinks.sleepMs).toBeGreaterThanOrEqual(110);
     expect(sinks.sleepMs).toBeLessThan(200);
-    const site = sinks.sites.find((s) => s.kind === "sleep")!;
+    const site = expectDefined(
+      sinks.sites.find((s) => s.kind === "sleep"),
+      "sleep site",
+    );
     expect(site.site).toMatch(/flow-timing\.test\.ts:\d+$/);
     expect(site.delayMs).toBe(60);
     expect(sinks.sites.filter((s) => s.kind === "sleep").reduce((n, s) => n + s.count, 0)).toBe(2);
@@ -112,7 +122,7 @@ describe("FlowTimer time sinks (0.29)", () => {
         await sleepP(50);
       }),
     );
-    const sinks = timer.snapshot().sinks!;
+    const sinks = expectDefined(timer.snapshot().sinks, "sinks");
     expect(sinks.sleepMs).toBeGreaterThanOrEqual(45);
     expect(sinks.sleepMs).toBeLessThan(75);
     // Counted once, although Bun's timers/promises sleep calls the global setTimeout inside.
@@ -153,7 +163,7 @@ describe("FlowTimer time sinks (0.29)", () => {
         await app.waitForFunction().catch(() => {});
       }),
     );
-    const s = timer.snapshot().sinks!;
+    const s = expectDefined(timer.snapshot().sinks, "sinks");
     expect(s.navigationMs).toBeGreaterThanOrEqual(15);
     expect(s.actionMs).toBeGreaterThanOrEqual(5);
     expect(s.actionMs).toBeLessThan(100);
@@ -164,7 +174,7 @@ describe("FlowTimer time sinks (0.29)", () => {
     expect(
       timeouts.toSorted((a, b) => ((a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0)),
     ).toEqual(["app.isVisible", "app.waitForFunction"]);
-    expect(s.sites.find((x) => x.call === "app.isVisible")!.site).toMatch(
+    expect(s.sites.find((x) => x.call === "app.isVisible")?.site).toMatch(
       /flow-timing\.test\.ts:\d+$/,
     );
   });
@@ -173,10 +183,10 @@ describe("FlowTimer time sinks (0.29)", () => {
     const timer = new FlowTimer({ sourcePath: import.meta.path, slowEvaluateMs: 50 });
     const app = timer.instrument({ evaluate: () => tick(80) }, "app");
     await timer.phase("bodyMs", () => timer.userCode(() => app.evaluate()));
-    const s = timer.snapshot().sinks!;
+    const s = expectDefined(timer.snapshot().sinks, "sinks");
     expect(s.slowEvaluateMs).toBeGreaterThanOrEqual(70);
     expect(s.actionMs).toBeLessThan(20);
-    expect(s.sites[0]!.kind).toBe("evaluate");
+    expect(s.sites[0]?.kind).toBe("evaluate");
   });
 
   test("buckets add up to the flow's measured phases", async () => {
@@ -190,7 +200,7 @@ describe("FlowTimer time sinks (0.29)", () => {
       }),
     );
     const t = timer.snapshot();
-    const s = t.sinks!;
+    const s = expectDefined(t.sinks, "sinks");
     const sum =
       s.sleepMs +
       s.timedOutMs +
@@ -221,13 +231,14 @@ describe("labeled waits (0.30.1)", () => {
       }),
     );
     const t = timer.snapshot();
-    const s = t.sinks!;
+    const s = expectDefined(t.sinks, "sinks");
     expect(s.sleepMs).toBeGreaterThanOrEqual(25);
     expect(s.sleepMs).toBeLessThan(70);
-    expect(s.waits!.lock!.count).toBe(1);
-    expect(s.waits!.lock!.ms).toBeGreaterThanOrEqual(140);
+    expect(s.waits?.lock?.count).toBe(1);
+    expect(s.waits?.lock?.ms).toBeGreaterThanOrEqual(140);
     expect(s.actionMs).toBeLessThan(10);
     expect(t.calls["wait:lock"]?.count).toBe(1);
+    const labeledWaitMs = expectDefined(s.labeledWaitMs, "labeledWaitMs");
     const sum =
       s.sleepMs +
       s.timedOutMs +
@@ -236,7 +247,7 @@ describe("labeled waits (0.30.1)", () => {
       s.actionMs +
       s.assertionMs +
       s.otherMs +
-      s.labeledWaitMs!;
+      labeledWaitMs;
     expect(Math.abs(sum - (t.setupMs + t.hooksMs + t.bodyMs + t.artifactsMs))).toBeLessThan(1);
   });
 
@@ -245,9 +256,9 @@ describe("labeled waits (0.30.1)", () => {
     await timer.phase("hooksMs", () =>
       timer.userCode(() => timeSink.scope("seed", () => sleep(60))),
     );
-    const s = timer.snapshot().sinks!;
+    const s = expectDefined(timer.snapshot().sinks, "sinks");
     expect(s.sleepMs).toBe(0);
-    expect(s.waits!.seed!.ms).toBeGreaterThanOrEqual(55);
+    expect(s.waits?.seed?.ms).toBeGreaterThanOrEqual(55);
     expect(s.otherMs).toBeLessThan(15);
   });
 
@@ -261,9 +272,9 @@ describe("labeled waits (0.30.1)", () => {
     );
     expect(value).toBe("done");
     expect(n).toBe(3);
-    const s = timer.snapshot().sinks!;
+    const s = expectDefined(timer.snapshot().sinks, "sinks");
     expect(s.sleepMs).toBe(0);
-    expect(s.waits!["backend job"]!.ms).toBeGreaterThanOrEqual(55);
+    expect(s.waits?.["backend job"]?.ms).toBeGreaterThanOrEqual(55);
   });
 
   test("waitUntil throws a timeout naming its label; nested scopes count once, to the outer label", async () => {
@@ -278,12 +289,13 @@ describe("labeled waits (0.30.1)", () => {
       )
       .then(
         () => undefined,
-        (e: unknown) => (e instanceof Error ? e : undefined),
+        (e: unknown) => (Predicate.isError(e) ? e : undefined),
       );
     expect(error).toBeInstanceOf(Error);
-    expect(error!.message).toMatch(/waitUntil\("inner"\) timed out after 120ms/);
-    const s = timer.snapshot().sinks!;
-    expect(Object.keys(s.waits!)).toEqual(["outer"]);
+    expect(error?.message).toMatch(/waitUntil\("inner"\) timed out after 120ms/);
+    const s = expectDefined(timer.snapshot().sinks, "sinks");
+    const waits = expectDefined(s.waits, "waits");
+    expect(Object.keys(waits)).toEqual(["outer"]);
   });
 
   test("outside a flow, scope and waitUntil just run", async () => {

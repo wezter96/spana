@@ -1,3 +1,4 @@
+import { whenObj } from "./compact.js";
 import { Predicate } from "effect";
 /**
  * Where a flow's time goes (1.33, 3.38): spana's own setup and artifact work, and every call the
@@ -159,9 +160,7 @@ function isTimeoutError(error: unknown): boolean {
   const message = "message" in error ? error.message : undefined;
   return typeof message === "string" && /timed? ?out|timeout|within \d+ ?ms/i.test(message);
 }
-// ---------------------------------------------------------------------------
 // Call sites
-// ---------------------------------------------------------------------------
 
 const SPANA_DIR = (() => {
   try {
@@ -213,9 +212,7 @@ function userFrame(stack: string | undefined, preferPath?: string): string | und
   return first;
 }
 
-// ---------------------------------------------------------------------------
 // Node timer tracking: timers created by the flow's own code (not inside an app/expect call)
-// ---------------------------------------------------------------------------
 
 function trackedTimer(): FlowTimer | undefined {
   const timer = userScope.getStore();
@@ -578,7 +575,7 @@ export class FlowTimer {
         assertionMs: round(this.category.assertion),
         otherMs: round(otherMs),
         sites,
-        ...(labeledWaitMs > 0 ? { waits, labeledWaitMs: round(labeledWaitMs) } : {}),
+        ...whenObj(labeledWaitMs > 0, { waits, labeledWaitMs: round(labeledWaitMs) }),
       },
     };
   }

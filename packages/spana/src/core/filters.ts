@@ -1,3 +1,4 @@
+import { ifTruthy } from "./compact.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -514,9 +515,9 @@ export function probabilityFromTopLogprobs(
   for (const entry of topLogprobs) {
     const norm = entry.token.trim().toLowerCase();
     const p = Math.exp(entry.logprob);
-    if (norm === "yes" || norm === "y" || norm === "true" || norm === "1") {
+    if (new Set(["yes", "y", "true", "1"]).has(norm)) {
       yesProb += p;
-    } else if (norm === "no" || norm === "n" || norm === "false" || norm === "0") {
+    } else if (new Set(["no", "n", "false", "0"]).has(norm)) {
       noProb += p;
     }
   }
@@ -609,7 +610,7 @@ export function createLogprobDecisionJudge(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(options.apiKey ? { Authorization: `Bearer ${options.apiKey}` } : {}),
+        ...ifTruthy(options.apiKey, (v) => ({ Authorization: `Bearer ${v}` })),
       },
       body: JSON.stringify({
         model: options.model,

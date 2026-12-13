@@ -1,17 +1,13 @@
 import type { Platform } from "../schemas/selector.js";
 import { isRecord } from "./type-guards.js";
 
-// ---------------------------------------------------------------------------
 // Platform context
-// ---------------------------------------------------------------------------
 
 export interface A11yPlatformContext {
   platform: Platform;
 }
 
-// ---------------------------------------------------------------------------
 // Violation types
-// ---------------------------------------------------------------------------
 
 export interface AccessibilityViolation {
   ruleId: string;
@@ -22,9 +18,7 @@ export interface AccessibilityViolation {
   elements: Array<{ selector: string; html: string; failureSummary: string }>;
 }
 
-// ---------------------------------------------------------------------------
 // normalizeRole
-// ---------------------------------------------------------------------------
 
 const WEB_TAG_ROLE_MAP: Record<string, string> = {
   button: "button",
@@ -150,9 +144,7 @@ export function normalizeRole(
   return elementType.toLowerCase();
 }
 
-// ---------------------------------------------------------------------------
 // isFocusable
-// ---------------------------------------------------------------------------
 
 const WEB_FOCUSABLE_TAGS = new Set([
   "a",
@@ -202,9 +194,7 @@ export function isFocusable(
   return false;
 }
 
-// ---------------------------------------------------------------------------
 // filterViolations
-// ---------------------------------------------------------------------------
 
 const SEVERITY_ORDER: Record<AccessibilityViolation["severity"], number> = {
   minor: 0,
@@ -221,9 +211,7 @@ export function filterViolations(
   return violations.filter((v) => SEVERITY_ORDER[v.severity] >= minLevel);
 }
 
-// ---------------------------------------------------------------------------
 // formatViolationSummary
-// ---------------------------------------------------------------------------
 
 export function formatViolationSummary(violations: AccessibilityViolation[]): string {
   const total = violations.length;
@@ -232,9 +220,7 @@ export function formatViolationSummary(violations: AccessibilityViolation[]): st
   return `Accessibility audit failed: ${total} violations (${critical} critical, ${serious} serious)`;
 }
 
-// ---------------------------------------------------------------------------
 // AuditOptions / buildAxeConfig
-// ---------------------------------------------------------------------------
 
 export interface AuditOptions {
   rules?: string[];

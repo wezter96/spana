@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { optionalItems } from "../core/compact.js";
 import type { Platform } from "../schemas/selector.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { WebPerfReport } from "../diagnostics/web-perf.js";
@@ -145,42 +147,56 @@ if (command === "test") {
   let projects: string[] | undefined;
 
   for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...parsePlatforms(args[++i]!));
-    } else if (arg === "--tag" && args[i + 1]) {
-      tags = args[++i]!.split(",");
-    } else if (arg === "--grep" && args[i + 1]) {
-      grep = args[++i];
-    } else if (arg === "--grep-invert" && args[i + 1]) {
-      grepInvert = args[++i];
+    const arg = args[i];
+    if (arg === undefined) continue;
+    const next = args[i + 1];
+    if (arg === "--platform" && next) {
+      platforms.push(...parsePlatforms(next));
+      i++;
+    } else if (arg === "--tag" && next) {
+      tags = next.split(",");
+      i++;
+    } else if (arg === "--grep" && next) {
+      grep = next;
+      i++;
+    } else if (arg === "--grep-invert" && next) {
+      grepInvert = next;
+      i++;
     } else if (arg === "--pass-with-no-tests") {
       passWithNoTests = true;
-    } else if (arg === "--reporter" && args[i + 1]) {
-      const nextReporter = args[++i]!;
-      reporter = reporter ? `${reporter},${nextReporter}` : nextReporter;
-    } else if (arg === "--config" && args[i + 1]) {
-      configPath = args[++i];
-    } else if (arg === "--retries" && args[i + 1]) {
-      retries = parseInt(args[++i]!, 10);
-    } else if (arg === "--device" && args[i + 1]) {
-      device = args[++i];
-    } else if (arg === "--driver" && args[i + 1]) {
-      driver = parseDriverKind(args[++i]!);
-    } else if (arg === "--appium-url" && args[i + 1]) {
-      appiumUrl = args[++i];
+    } else if (arg === "--reporter" && next) {
+      reporter = reporter ? `${reporter},${next}` : next;
+      i++;
+    } else if (arg === "--config" && next) {
+      configPath = next;
+      i++;
+    } else if (arg === "--retries" && next) {
+      retries = parseInt(next, 10);
+      i++;
+    } else if (arg === "--device" && next) {
+      device = next;
+      i++;
+    } else if (arg === "--driver" && next) {
+      driver = parseDriverKind(next);
+      i++;
+    } else if (arg === "--appium-url" && next) {
+      appiumUrl = next;
+      i++;
     } else if (arg === "--appium-auto-start") {
       appiumAutoStart = true;
-    } else if (arg === "--caps" && args[i + 1]) {
-      capsPath = args[++i];
-    } else if (arg === "--caps-json" && args[i + 1]) {
-      capsJson = args[++i];
+    } else if (arg === "--caps" && next) {
+      capsPath = next;
+      i++;
+    } else if (arg === "--caps-json" && next) {
+      capsJson = next;
+      i++;
     } else if (arg === "--no-provider-reporting") {
       noProviderReporting = true;
     } else if (arg === "--validate-config") {
       validateConfigOnly = true;
-    } else if (arg === "--shard" && args[i + 1]) {
-      const [currentText, totalText] = args[++i]!.split("/");
+    } else if (arg === "--shard" && next) {
+      const [currentText, totalText] = next.split("/");
+      i++;
       const current = Number(currentText);
       const total = Number(totalText);
       if (
@@ -196,12 +212,15 @@ if (command === "test") {
         process.exit(1);
       }
       shard = { current, total };
-    } else if (arg === "--timings" && args[i + 1]) {
-      timingsFile = args[++i];
-    } else if (arg === "--write-timings" && args[i + 1]) {
-      writeTimingsFile = args[++i];
-    } else if (arg === "--bail" && args[i + 1]) {
-      bail = Number.parseInt(args[++i]!, 10);
+    } else if (arg === "--timings" && next) {
+      timingsFile = next;
+      i++;
+    } else if (arg === "--write-timings" && next) {
+      writeTimingsFile = next;
+      i++;
+    } else if (arg === "--bail" && next) {
+      bail = Number.parseInt(next, 10);
+      i++;
       if (!Number.isInteger(bail) || bail < 1) {
         console.log("Invalid --bail value. Use --bail <n> with n >= 1.");
         process.exit(1);
@@ -212,22 +231,27 @@ if (command === "test") {
       quiet = true;
     } else if (arg === "--parallel") {
       parallel = true;
-    } else if (arg === "--workers" && args[i + 1]) {
-      workers = parseInt(args[++i]!, 10);
-    } else if (arg === "--processes" && args[i + 1]) {
-      processes = parseInt(args[++i]!, 10);
-    } else if (arg === "--browser" && args[i + 1]) {
-      browser = parseBrowserKind(args[++i]!);
-    } else if (arg === "--devices" && args[i + 1]) {
-      devices = args[++i]!.split(",");
+    } else if (arg === "--workers" && next) {
+      workers = parseInt(next, 10);
+      i++;
+    } else if (arg === "--processes" && next) {
+      processes = parseInt(next, 10);
+      i++;
+    } else if (arg === "--browser" && next) {
+      browser = parseBrowserKind(next);
+      i++;
+    } else if (arg === "--devices" && next) {
+      devices = next.split(",");
+      i++;
     } else if (arg === "--verbose") {
       verbose = true;
     } else if (arg === "--last-failed") {
       lastFailed = true;
     } else if (arg === "--changed") {
       changed = true;
-    } else if (arg === "--changed-since" && args[i + 1]) {
-      changedSince = args[++i];
+    } else if (arg === "--changed-since" && next) {
+      changedSince = next;
+      i++;
     } else if (arg === "--strict-cache") {
       strictCache = true;
     } else if (arg === "--watch") {
@@ -244,8 +268,9 @@ if (command === "test") {
       trace = true;
     } else if (arg === "--profile") {
       profile = true;
-    } else if (arg === "--project" && args[i + 1]) {
-      projects = [...(projects ?? []), ...args[++i]!.split(",")];
+    } else if (arg === "--project" && next) {
+      projects = [...optionalItems(projects), ...next.split(",")];
+      i++;
     } else if (!arg.startsWith("-")) {
       flowPaths.push(arg);
     }
@@ -302,7 +327,8 @@ if (command === "test") {
   let reportPath = ".spana/perf-report.json";
   let asJson = false;
   for (let i = 2; i < args.length; i++) {
-    const a = args[i]!;
+    const a = args[i];
+    if (a === undefined) continue;
     if (a === "--json") asJson = true;
     else if (!a.startsWith("-")) reportPath = a;
   }
@@ -356,17 +382,24 @@ if (command === "test") {
   let jsonMode = false;
 
   for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...parsePlatforms(args[++i]!));
-    } else if (arg === "--tag" && args[i + 1]) {
-      tags = args[++i]!.split(",");
-    } else if (arg === "--grep" && args[i + 1]) {
-      grep = args[++i];
-    } else if (arg === "--config" && args[i + 1]) {
-      configPath = args[++i];
-    } else if (arg === "--project" && args[i + 1]) {
-      projects = [...(projects ?? []), ...args[++i]!.split(",")];
+    const arg = args[i];
+    if (arg === undefined) continue;
+    const next = args[i + 1];
+    if (arg === "--platform" && next) {
+      platforms.push(...parsePlatforms(next));
+      i++;
+    } else if (arg === "--tag" && next) {
+      tags = next.split(",");
+      i++;
+    } else if (arg === "--grep" && next) {
+      grep = next;
+      i++;
+    } else if (arg === "--config" && next) {
+      configPath = next;
+      i++;
+    } else if (arg === "--project" && next) {
+      projects = [...optionalItems(projects), ...next.split(",")];
+      i++;
     } else if (arg === "--json") {
       jsonMode = true;
     } else if (!arg.startsWith("-")) {
@@ -391,7 +424,11 @@ if (command === "test") {
   let outputDir = "./spana-output";
   let noOpen = false;
   for (let i = 1; i < args.length; i++) {
-    if (args[i] === "--output" && args[i + 1]) outputDir = args[++i]!;
+    const next = args[i + 1];
+    if (args[i] === "--output" && next) {
+      outputDir = next;
+      i++;
+    }
     if (args[i] === "--no-open") noOpen = true;
   }
   const { existsSync } = await import("node:fs");
@@ -475,8 +512,15 @@ if (command === "test") {
   let match: string | undefined;
   let jsonMode = false;
   for (let i = 2; i < args.length; i++) {
-    if (args[i] === "--dir" && args[i + 1]) cacheDir = args[++i]!;
-    if (args[i] === "--match" && args[i + 1]) match = args[++i];
+    const next = args[i + 1];
+    if (args[i] === "--dir" && next) {
+      cacheDir = next;
+      i++;
+    }
+    if (args[i] === "--match" && next) {
+      match = next;
+      i++;
+    }
     if (args[i] === "--json") jsonMode = true;
   }
   const { inspectReplayCache, clearReplayCache, formatCacheInspectTable } =
@@ -508,18 +552,23 @@ if (command === "test") {
   let jsonMode = false;
   let configPath: string | undefined;
   for (let i = 1; i < args.length; i++) {
-    if (args[i] === "--platform" && args[i + 1]) {
-      platform = parsePlatform(args[++i]!) ?? platform;
+    const next = args[i + 1];
+    if (args[i] === "--platform" && next) {
+      platform = parsePlatform(next) ?? platform;
+      i++;
     }
     if (args[i] === "--pretty") pretty = true;
     if (args[i] === "--json") jsonMode = true;
-    if (args[i] === "--config" && args[i + 1]) configPath = args[++i];
+    if (args[i] === "--config" && next) {
+      configPath = next;
+      i++;
+    }
   }
   // Load config for baseUrl/packageName/bundleId
-  let config: Record<string, any> = {};
+  let config: ProvConfig;
   try {
     const { loadConfig } = await import("./config-loader.js");
-    config = (await loadConfig({ configPath, allowMissing: true })).config as Record<string, any>;
+    config = (await loadConfig({ configPath, allowMissing: true })).config;
   } catch (error) {
     const message = normalizeErrorMessage(error);
     if (jsonMode) {
@@ -533,9 +582,12 @@ if (command === "test") {
   let session: Awaited<ReturnType<typeof connect>> | undefined;
 
   try {
+    const rawWebUrl = config.apps?.web?.url;
+    const baseUrl =
+      typeof rawWebUrl === "function" ? rawWebUrl({ workerIndex: 0, parallelIndex: 0 }) : rawWebUrl;
     session = await connect({
       platform,
-      baseUrl: config.apps?.web?.url,
+      baseUrl,
       browser: config.execution?.web?.browser,
       headless: config.execution?.web?.headless,
       storageState: config.execution?.web?.storageState,
@@ -606,11 +658,14 @@ if (command === "test") {
   let configPath: string | undefined;
   let jsonMode = false;
   for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
+    const arg = args[i];
+    if (arg === undefined) continue;
+    const next = args[i + 1];
     if (arg === "--json") {
       jsonMode = true;
-    } else if (arg === "--config" && args[i + 1]) {
-      configPath = args[++i];
+    } else if (arg === "--config" && next) {
+      configPath = next;
+      i++;
     } else if (!arg.startsWith("-")) {
       explicitPath = arg;
     }
@@ -676,9 +731,12 @@ if (command === "test") {
   let configPath: string | undefined;
   let jsonMode = false;
   for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--config" && args[i + 1]) {
-      configPath = args[++i];
+    const arg = args[i];
+    if (arg === undefined) continue;
+    const next = args[i + 1];
+    if (arg === "--config" && next) {
+      configPath = next;
+      i++;
     } else if (arg === "--json") {
       jsonMode = true;
     } else if (!arg.startsWith("--")) {
@@ -718,19 +776,27 @@ if (command === "test") {
   let pretty = false;
 
   for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...parsePlatforms(args[++i]!));
-    } else if (arg === "--config" && args[i + 1]) {
-      configPath = args[++i];
-    } else if (arg === "--driver" && args[i + 1]) {
-      driver = parseDriverKind(args[++i]!);
-    } else if (arg === "--appium-url" && args[i + 1]) {
-      appiumUrl = args[++i];
-    } else if (arg === "--caps" && args[i + 1]) {
-      capsPath = args[++i];
-    } else if (arg === "--caps-json" && args[i + 1]) {
-      capsJson = args[++i];
+    const arg = args[i];
+    if (arg === undefined) continue;
+    const next = args[i + 1];
+    if (arg === "--platform" && next) {
+      platforms.push(...parsePlatforms(next));
+      i++;
+    } else if (arg === "--config" && next) {
+      configPath = next;
+      i++;
+    } else if (arg === "--driver" && next) {
+      driver = parseDriverKind(next);
+      i++;
+    } else if (arg === "--appium-url" && next) {
+      appiumUrl = next;
+      i++;
+    } else if (arg === "--caps" && next) {
+      capsPath = next;
+      i++;
+    } else if (arg === "--caps-json" && next) {
+      capsJson = next;
+      i++;
     } else if (arg === "--json") {
       jsonMode = true;
     } else if (arg === "--pretty") {
@@ -764,7 +830,7 @@ if (command === "test") {
     const { loadConfig } = await import("./config-loader.js");
     config = (await loadConfig({ configPath, allowMissing: true })).config;
   } catch (error) {
-    console.log(error instanceof Error ? error.message : String(error));
+    console.log(Predicate.isError(error) ? error.message : String(error));
     process.exit(1);
   }
   const { runStudioCommand } = await import("./studio-command.js");
@@ -798,15 +864,21 @@ if (command === "test") {
   let tags: string[] | undefined;
 
   for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--platform" && args[i + 1]) {
-      platforms.push(...parsePlatforms(args[++i]!));
-    } else if (arg === "--tag" && args[i + 1]) {
-      tags = args[++i]!.split(",");
-    } else if (arg === "--output" && args[i + 1]) {
-      outputPath = args[++i];
-    } else if (arg === "--preset" && args[i + 1]) {
-      preset = args[++i];
+    const arg = args[i];
+    if (arg === undefined) continue;
+    const next = args[i + 1];
+    if (arg === "--platform" && next) {
+      platforms.push(...parsePlatforms(next));
+      i++;
+    } else if (arg === "--tag" && next) {
+      tags = next.split(",");
+      i++;
+    } else if (arg === "--output" && next) {
+      outputPath = next;
+      i++;
+    } else if (arg === "--preset" && next) {
+      preset = next;
+      i++;
     } else if (arg === "--force") {
       force = true;
     } else if (!arg.startsWith("--") && !name) {
@@ -862,11 +934,15 @@ if (command === "test") {
   let configPath: string | undefined;
   let sweepAllHost = false;
   for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--state-file" && args[i + 1]) {
-      stateFile = args[++i];
-    } else if (arg === "--config" && args[i + 1]) {
-      configPath = args[++i];
+    const arg = args[i];
+    if (arg === undefined) continue;
+    const next = args[i + 1];
+    if (arg === "--state-file" && next) {
+      stateFile = next;
+      i++;
+    } else if (arg === "--config" && next) {
+      configPath = next;
+      i++;
     } else if (arg === "--all") {
       sweepAllHost = true;
     }
