@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { Predicate } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { ifTruthy } from "../src/core/compact.js";
 import { runEffectPromise } from "../src/effect/runtime.js";
 /**
@@ -24,18 +24,80 @@ import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { Session } from "../src/agent/session.js";
 import { SpanaMcpServer, SPANA_MCP_TOOLS } from "../src/mcp/server.js";
-import { asOptNumber, asOptString, isRecord } from "../src/core/type-guards.js";
+import { isRecord } from "../src/core/type-guards.js";
 
-function parseModelActionTool(value: unknown): ModelActionDecision["tool"] {
-  switch (value) {
-    case "spana_tap":
-    case "spana_input_text":
-    case "spana_assert_visible":
-    case "done":
-      return value;
-    default:
-      return "done";
-  }
+const ModelActionToolSchema = Schema.Literals([
+  "spana_tap",
+  "spana_input_text",
+  "spana_assert_visible",
+  "done",
+]);
+
+type ModelActionTool = typeof ModelActionToolSchema.Type;
+
+const ModelDecisionPayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    tool: Schema.optional(Schema.String),
+    args: Schema.optional(Schema.JsonObject),
+  }),
+);
+
+const OllamaGenerateResponseSchema = Schema.Struct({
+  response: Schema.optional(Schema.String),
+  prompt_eval_count: Schema.optional(Schema.Finite),
+  eval_count: Schema.optional(Schema.Finite),
+});
+
+const OpenAiChatResponseSchema = Schema.Struct({
+  choices: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        message: Schema.optional(
+          Schema.Struct({
+            content: Schema.optional(Schema.String),
+          }),
+        ),
+      }),
+    ),
+  ),
+  usage: Schema.optional(
+    Schema.Struct({
+      prompt_tokens: Schema.optional(Schema.Finite),
+      completion_tokens: Schema.optional(Schema.Finite),
+    }),
+  ),
+});
+
+const ObservePayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    elements: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          id: Schema.optional(Schema.String),
+          elementType: Schema.optional(Schema.String),
+          text: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+  }),
+);
+
+const ActionResultPayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    codeLine: Schema.optional(Schema.String),
+  }),
+);
+
+const StopSessionPayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    stepCount: Schema.optional(Schema.Finite),
+  }),
+);
+
+function parseModelActionTool(value: string | undefined): ModelActionTool {
+  if (value === undefined) return "done";
+  const decoded = Schema.decodeUnknownOption(ModelActionToolSchema)(value);
+  return Option.getOrElse(decoded, () => "done" as const);
 }
 
 const BRIDGE_BUNDLE_PATH = resolve(import.meta.dir, "../../spana-bridge/dist/index.js");
@@ -50,53 +112,73 @@ function findChromiumExecutable(): string | undefined {
   return undefined;
 }
 
-// ── CLI arg parsing ──────────────────────────────────────────────────────────
-function parseCliArgs(argv: string[]) {
-  const models: string[] = [];
-  let ollamaBaseUrl = process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434";
-  let openaiBaseUrl = process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1";
-  let apiKeyEnv = "OPENAI_API_KEY";
-  let maxTurns = 12;
-  let outPath = DEFAULT_OUT_PATH;
+interface CliState {
+  models: string[];
+  ollamaBaseUrl: string;
+  openaiBaseUrl: string;
+  apiKeyEnv: string;
+  maxTurns: number;
+  outPath: string;
+}
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    const nextArg = argv[i + 1];
-    if (!arg || !nextArg) continue;
-    if (arg === "--model") {
-      models.push(nextArg);
-      i++;
-    } else if (arg === "--models") {
-      models.push(
+function applyCliOption(state: CliState, arg: string, nextArg: string): boolean {
+  switch (arg) {
+    case "--model":
+      state.models.push(nextArg);
+      return true;
+    case "--models":
+      state.models.push(
         ...nextArg
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
       );
-      i++;
-    } else if (arg === "--ollama-url") {
-      ollamaBaseUrl = nextArg;
-      i++;
-    } else if (arg === "--base-url") {
-      openaiBaseUrl = nextArg;
-      i++;
-    } else if (arg === "--api-key-env") {
-      apiKeyEnv = nextArg;
-      i++;
-    } else if (arg === "--max-turns") {
-      maxTurns = Number.parseInt(nextArg, 10) || 12;
-      i++;
-    } else if (arg === "--out") {
-      outPath = resolve(nextArg);
+      return true;
+    case "--ollama-url":
+      state.ollamaBaseUrl = nextArg;
+      return true;
+    case "--base-url":
+      state.openaiBaseUrl = nextArg;
+      return true;
+    case "--api-key-env":
+      state.apiKeyEnv = nextArg;
+      return true;
+    case "--max-turns":
+      state.maxTurns = Number.parseInt(nextArg, 10) || 12;
+      return true;
+    case "--out":
+      state.outPath = resolve(nextArg);
+      return true;
+    default:
+      return false;
+  }
+}
+
+// ── CLI arg parsing ──────────────────────────────────────────────────────────
+function parseCliArgs(argv: string[]): CliState {
+  const state: CliState = {
+    models: [],
+    ollamaBaseUrl: process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434",
+    openaiBaseUrl: process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    maxTurns: 12,
+    outPath: DEFAULT_OUT_PATH,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const nextArg = argv[i + 1];
+    if (!arg || !nextArg) continue;
+    if (applyCliOption(state, arg, nextArg)) {
       i++;
     }
   }
 
-  if (models.length === 0) {
-    models.push(`ollama/${process.env.SPANA_BENCH_MODEL ?? "qwen2.5:1.5b"}`);
+  if (state.models.length === 0) {
+    state.models.push(`ollama/${process.env.SPANA_BENCH_MODEL ?? "qwen2.5:1.5b"}`);
   }
 
-  return { models, ollamaBaseUrl, openaiBaseUrl, apiKeyEnv, maxTurns, outPath };
+  return state;
 }
 
 // ── Self-contained realistic SaaS test app for repeatable MCP benchmarking ───
@@ -278,48 +360,15 @@ async function runProtocolMicroBench(mcp: SpanaMcpServer, appUrl: string) {
 }
 
 // ── Phase 2: Model-Agnostic Agentic Loop Over Spana MCP ──────────────────────
-type McpJsonValue = string | number | boolean | null | readonly McpJsonValue[] | McpToolArgs;
-
-interface McpToolArgs {
-  [key: string]: McpJsonValue;
-}
-
-function toMcpJsonValue(value: unknown): McpJsonValue {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => toMcpJsonValue(item));
-  }
-  if (isRecord(value)) {
-    return toMcpToolArgs(value);
-  }
-  return null;
-}
-
-function toMcpToolArgs(value: unknown): McpToolArgs {
-  const out: McpToolArgs = {};
-  if (!isRecord(value)) return out;
-  for (const [k, v] of Object.entries(value)) {
-    out[k] = toMcpJsonValue(v);
-  }
-  return out;
-}
-
 interface ModelActionDecision {
-  tool: "spana_tap" | "spana_input_text" | "spana_assert_visible" | "done";
-  args: McpToolArgs;
+  tool: ModelActionTool;
+  args: Schema.JsonObject;
   promptTokens: number;
   completionTokens: number;
   llmMs: number;
 }
 
-async function askModelNextAction(opts: {
+interface AskModelOptions {
   modelSpec: string;
   ollamaBaseUrl: string;
   openaiBaseUrl: string;
@@ -327,12 +376,14 @@ async function askModelNextAction(opts: {
   goal: string;
   observationJson: string;
   history: string[];
-}): Promise<ModelActionDecision> {
-  const prompt = [
+}
+
+function buildAgentPrompt(goal: string, observationJson: string, history: string[]): string {
+  return [
     "You are an E2E testing agent driving an app through the Spana MCP server.",
-    `Goal: ${opts.goal}`,
-    `Completed steps so far:\n${opts.history.length ? opts.history.join("\n") : "(none yet)"}`,
-    `Current screen elements (from spana_observe):\n${opts.observationJson}`,
+    `Goal: ${goal}`,
+    `Completed steps so far:\n${history.length ? history.join("\n") : "(none yet)"}`,
+    `Current screen elements (from spana_observe):\n${observationJson}`,
     "Choose the SINGLE next MCP tool call to progress toward the goal.",
     "Allowed tools:",
     '1. {"tool":"spana_tap","args":{"selector":{"testID":"..."}}}',
@@ -341,45 +392,67 @@ async function askModelNextAction(opts: {
     '4. {"tool":"done","args":{}} (only AFTER spana_assert_visible on plan-status succeeded)',
     "Respond ONLY with a single JSON object matching one of the 4 formats above.",
   ].join("\n\n");
+}
 
-  const t0 = performance.now();
-  const [provider, ...modelParts] = opts.modelSpec.includes("/")
-    ? opts.modelSpec.split("/")
-    : ["ollama", opts.modelSpec];
-  const modelName = modelParts.join("/");
+interface DecodedModelDecision {
+  tool: ModelActionTool;
+  args: Schema.JsonObject;
+}
 
-  if (provider === "ollama") {
-    const res = await fetch(`${opts.ollamaBaseUrl.replace(/\/$/, "")}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: modelName,
-        prompt,
-        format: "json",
-        stream: false,
-        keep_alive: "5m",
-        options: { temperature: 0, num_predict: 96 },
-      }),
-      signal: AbortSignal.timeout(45_000),
-    });
-    if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
-    const rawData: unknown = await res.json();
-    const data = isRecord(rawData) ? rawData : {};
-    const rawParsed: unknown = JSON.parse((asOptString(data["response"]) ?? "{}").trim());
-    const parsed = isRecord(rawParsed) ? rawParsed : {};
-    const parsedArgs = parsed["args"];
-    return {
-      tool: parseModelActionTool(parsed["tool"]),
-      args: toMcpToolArgs(parsedArgs),
-      promptTokens: asOptNumber(data["prompt_eval_count"]) ?? 0,
-      completionTokens: asOptNumber(data["eval_count"]) ?? 0,
-      llmMs: Math.round(performance.now() - t0),
-    };
-  }
+function decodeModelDecisionJson(rawText: string): DecodedModelDecision {
+  const decoded = Schema.decodeOption(ModelDecisionPayloadSchema)(rawText.trim());
+  const payload = Option.getOrElse(decoded, () => ({ tool: undefined, args: undefined }));
+  return {
+    tool: parseModelActionTool(payload.tool),
+    args: payload.args ?? {},
+  };
+}
 
-  // OpenAI-compatible provider (OpenAI, OpenRouter, Groq, vLLM, LM Studio, Cerebras, AI Gateway)
-  const apiKey = process.env[opts.apiKeyEnv] ?? "";
-  const res = await fetch(`${opts.openaiBaseUrl.replace(/\/$/, "")}/chat/completions`, {
+async function askOllamaNextAction(
+  ollamaBaseUrl: string,
+  modelName: string,
+  prompt: string,
+  t0: number,
+): Promise<ModelActionDecision> {
+  const res = await fetch(`${ollamaBaseUrl.replace(/\/$/, "")}/api/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: modelName,
+      prompt,
+      format: "json",
+      stream: false,
+      keep_alive: "5m",
+      options: { temperature: 0, num_predict: 96 },
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+  const rawText = await res.text();
+  const decoded = Schema.decodeOption(Schema.fromJsonString(OllamaGenerateResponseSchema))(rawText);
+  const data = Option.getOrElse(decoded, () => ({
+    response: undefined,
+    prompt_eval_count: undefined,
+    eval_count: undefined,
+  }));
+  const parsed = decodeModelDecisionJson(data.response ?? "{}");
+  return {
+    ...parsed,
+    promptTokens: data.prompt_eval_count ?? 0,
+    completionTokens: data.eval_count ?? 0,
+    llmMs: Math.round(performance.now() - t0),
+  };
+}
+
+async function askOpenAiNextAction(
+  openaiBaseUrl: string,
+  apiKeyEnv: string,
+  modelName: string,
+  prompt: string,
+  t0: number,
+): Promise<ModelActionDecision> {
+  const apiKey = process.env[apiKeyEnv] ?? "";
+  const res = await fetch(`${openaiBaseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -394,23 +467,143 @@ async function askModelNextAction(opts: {
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`OpenAI-compatible API HTTP ${res.status}: ${await res.text()}`);
-  const rawData: unknown = await res.json();
-  const data = isRecord(rawData) ? rawData : {};
-  const choices: readonly unknown[] = Array.isArray(data["choices"]) ? data["choices"] : [];
-  const firstChoice = choices[0];
-  const message = isRecord(firstChoice) ? firstChoice["message"] : undefined;
-  const content = (isRecord(message) ? asOptString(message["content"]) : undefined) ?? "{}";
-  const rawParsed: unknown = JSON.parse(content);
-  const parsed = isRecord(rawParsed) ? rawParsed : {};
-  const parsedArgs = parsed["args"];
-  const usage = isRecord(data["usage"]) ? data["usage"] : undefined;
+  const rawText = await res.text();
+  const decoded = Schema.decodeOption(Schema.fromJsonString(OpenAiChatResponseSchema))(rawText);
+  const data = Option.getOrElse(decoded, () => ({ choices: undefined, usage: undefined }));
+  const content = data.choices?.[0]?.message?.content ?? "{}";
+  const parsed = decodeModelDecisionJson(content);
   return {
-    tool: parseModelActionTool(parsed["tool"]),
-    args: toMcpToolArgs(parsedArgs),
-    promptTokens: asOptNumber(usage?.["prompt_tokens"]) ?? 0,
-    completionTokens: asOptNumber(usage?.["completion_tokens"]) ?? 0,
+    ...parsed,
+    promptTokens: data.usage?.prompt_tokens ?? 0,
+    completionTokens: data.usage?.completion_tokens ?? 0,
     llmMs: Math.round(performance.now() - t0),
   };
+}
+
+async function askModelNextAction(opts: AskModelOptions): Promise<ModelActionDecision> {
+  const prompt = buildAgentPrompt(opts.goal, opts.observationJson, opts.history);
+  const t0 = performance.now();
+  const [provider, ...modelParts] = opts.modelSpec.includes("/")
+    ? opts.modelSpec.split("/")
+    : ["ollama", opts.modelSpec];
+  const modelName = modelParts.join("/");
+
+  if (provider === "ollama") {
+    return askOllamaNextAction(opts.ollamaBaseUrl, modelName, prompt, t0);
+  }
+  return askOpenAiNextAction(opts.openaiBaseUrl, opts.apiKeyEnv, modelName, prompt, t0);
+}
+
+interface ScreenObservation {
+  observationJson: string;
+  elapsedMs: number;
+}
+
+async function observeCompactScreen(mcp: SpanaMcpServer): Promise<ScreenObservation> {
+  const obs0 = performance.now();
+  const obsRes = await mcp.callTool("spana_observe", { maxElements: 20 });
+  const elapsedMs = performance.now() - obs0;
+  const decoded = Schema.decodeOption(ObservePayloadSchema)(obsRes.content[0]?.text ?? "{}");
+  const elements = Option.getOrElse(decoded, () => ({ elements: undefined })).elements ?? [];
+  const observationJson = JSON.stringify(
+    elements.map((e) => ({
+      testID: e.id,
+      tag: e.elementType,
+      text: e.text,
+    })),
+  );
+  return { observationJson, elapsedMs };
+}
+
+function isPlanStatusAssertion(decision: ModelActionDecision): boolean {
+  if (decision.tool !== "spana_assert_visible") return false;
+  const selectorArg = decision.args["selector"];
+  return isRecord(selectorArg) && selectorArg["testID"] === "plan-status";
+}
+
+interface AgentActionOutcome {
+  elapsedMs: number;
+  goalCompleted: boolean;
+}
+
+async function executeAgentTurnAction(
+  mcp: SpanaMcpServer,
+  decision: ModelActionDecision,
+  turn: number,
+  history: string[],
+): Promise<AgentActionOutcome> {
+  const act0 = performance.now();
+  const actRes = await mcp.callTool(decision.tool, decision.args);
+  const elapsedMs = performance.now() - act0;
+
+  if (actRes.isError) {
+    history.push(
+      `Turn ${turn}: ${decision.tool}(${JSON.stringify(decision.args)}) -> ERROR: ${actRes.content[0]?.text}`,
+    );
+    return { elapsedMs, goalCompleted: false };
+  }
+
+  const decoded = Schema.decodeOption(ActionResultPayloadSchema)(actRes.content[0]?.text ?? "{}");
+  const codeLine = Option.getOrElse(decoded, () => ({ codeLine: undefined })).codeLine;
+  history.push(`Turn ${turn}: ${codeLine ?? decision.tool}`);
+  return { elapsedMs, goalCompleted: isPlanStatusAssertion(decision) };
+}
+
+function readExportedStepCount(stopped: Awaited<ReturnType<SpanaMcpServer["callTool"]>>): number {
+  if (stopped.isError) return 0;
+  const decoded = Schema.decodeOption(StopSessionPayloadSchema)(stopped.content[0]?.text ?? "{}");
+  return Option.getOrElse(decoded, () => ({ stepCount: undefined })).stepCount ?? 0;
+}
+
+interface AgentLoopTotals {
+  totalLlmMs: number;
+  totalMcpMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  turns: number;
+  goalCompleted: boolean;
+}
+
+async function runAgentTurns(
+  opts: {
+    mcp: SpanaMcpServer;
+    modelSpec: string;
+    ollamaBaseUrl: string;
+    openaiBaseUrl: string;
+    apiKeyEnv: string;
+    maxTurns: number;
+  },
+  goal: string,
+  totals: AgentLoopTotals,
+): Promise<void> {
+  const history: string[] = [];
+  for (let turn = 0; turn < opts.maxTurns; turn++) {
+    totals.turns++;
+    const obs = await observeCompactScreen(opts.mcp);
+    totals.totalMcpMs += obs.elapsedMs;
+
+    const decision = await askModelNextAction({
+      modelSpec: opts.modelSpec,
+      ollamaBaseUrl: opts.ollamaBaseUrl,
+      openaiBaseUrl: opts.openaiBaseUrl,
+      apiKeyEnv: opts.apiKeyEnv,
+      goal,
+      observationJson: obs.observationJson,
+      history,
+    });
+    totals.totalLlmMs += decision.llmMs;
+    totals.promptTokens += decision.promptTokens;
+    totals.completionTokens += decision.completionTokens;
+
+    if (decision.tool === "done") break;
+
+    const act = await executeAgentTurnAction(opts.mcp, decision, totals.turns, history);
+    totals.totalMcpMs += act.elapsedMs;
+    if (act.goalCompleted) {
+      totals.goalCompleted = true;
+      break;
+    }
+  }
 }
 
 async function runModelAgentBench(opts: {
@@ -424,108 +617,43 @@ async function runModelAgentBench(opts: {
 }) {
   const goal =
     'Sign in, enter coupon "SAVE20" into coupon-input, upgrade to Pro, confirm the modal, and assert plan-status is visible.';
-  const history: string[] = [];
-  let totalLlmMs = 0;
-  let totalMcpMs = 0;
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let turns = 0;
-  let goalCompleted = false;
+  const totals: AgentLoopTotals = {
+    totalLlmMs: 0,
+    totalMcpMs: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    turns: 0,
+    goalCompleted: false,
+  };
   let error: string | undefined;
 
   const start = performance.now();
   try {
     const s0 = performance.now();
     await opts.mcp.callTool("spana_session_start", { platform: "web", baseUrl: opts.appUrl });
-    totalMcpMs += performance.now() - s0;
-
-    for (let turn = 0; turn < opts.maxTurns; turn++) {
-      turns++;
-      const obs0 = performance.now();
-      const obsRes = await opts.mcp.callTool("spana_observe", { maxElements: 20 });
-      totalMcpMs += performance.now() - obs0;
-      const obsRaw: unknown = JSON.parse(obsRes.content[0]?.text ?? "{}");
-      const obsElements: readonly unknown[] =
-        isRecord(obsRaw) && Array.isArray(obsRaw["elements"]) ? obsRaw["elements"] : [];
-      const compactObs = JSON.stringify(
-        obsElements.map((e) => {
-          const rec = isRecord(e) ? e : {};
-          return {
-            testID: rec["id"],
-            tag: rec["elementType"],
-            text: rec["text"],
-          };
-        }),
-      );
-
-      const decision = await askModelNextAction({
-        modelSpec: opts.modelSpec,
-        ollamaBaseUrl: opts.ollamaBaseUrl,
-        openaiBaseUrl: opts.openaiBaseUrl,
-        apiKeyEnv: opts.apiKeyEnv,
-        goal,
-        observationJson: compactObs,
-        history,
-      });
-
-      totalLlmMs += decision.llmMs;
-      promptTokens += decision.promptTokens;
-      completionTokens += decision.completionTokens;
-
-      if (decision.tool === "done") {
-        break;
-      }
-
-      const act0 = performance.now();
-      const actRes = await opts.mcp.callTool(decision.tool, decision.args);
-      totalMcpMs += performance.now() - act0;
-
-      if (actRes.isError) {
-        history.push(
-          `Turn ${turns}: ${decision.tool}(${JSON.stringify(decision.args)}) -> ERROR: ${actRes.content[0]?.text}`,
-        );
-      } else {
-        const parsedRaw: unknown = JSON.parse(actRes.content[0]?.text ?? "{}");
-        const codeLine = isRecord(parsedRaw) ? asOptString(parsedRaw["codeLine"]) : undefined;
-        history.push(`Turn ${turns}: ${codeLine ?? decision.tool}`);
-        const selectorArg = decision.args["selector"];
-        if (
-          decision.tool === "spana_assert_visible" &&
-          isRecord(selectorArg) &&
-          selectorArg["testID"] === "plan-status"
-        ) {
-          goalCompleted = true;
-          break;
-        }
-      }
-    }
+    totals.totalMcpMs += performance.now() - s0;
+    await runAgentTurns(opts, goal, totals);
   } catch (err) {
     error = Predicate.isError(err) ? err.message : String(err);
   }
 
   const stop0 = performance.now();
   const stopped = await opts.mcp.callTool("spana_session_stop", { flowName: "MCP Agent Upgrade" });
-  totalMcpMs += performance.now() - stop0;
+  totals.totalMcpMs += performance.now() - stop0;
   const totalMs = Math.round(performance.now() - start);
-  const exportedRaw: unknown = stopped.isError
-    ? null
-    : JSON.parse(stopped.content[0]?.text ?? "{}");
-  const verifiedStepsExported = isRecord(exportedRaw)
-    ? (asOptNumber(exportedRaw["stepCount"]) ?? 0)
-    : 0;
 
   return {
     model: opts.modelSpec,
-    completed: goalCompleted,
-    turns,
+    completed: totals.goalCompleted,
+    turns: totals.turns,
     totalMs,
-    llmMs: Math.round(totalLlmMs),
-    mcpToolMs: Math.round(totalMcpMs),
-    mcpSharePct: Number(((totalMcpMs / Math.max(1, totalMs)) * 100).toFixed(1)),
-    promptTokens,
-    completionTokens,
-    totalTokens: promptTokens + completionTokens,
-    verifiedStepsExported,
+    llmMs: Math.round(totals.totalLlmMs),
+    mcpToolMs: Math.round(totals.totalMcpMs),
+    mcpSharePct: Number(((totals.totalMcpMs / Math.max(1, totalMs)) * 100).toFixed(1)),
+    promptTokens: totals.promptTokens,
+    completionTokens: totals.completionTokens,
+    totalTokens: totals.promptTokens + totals.completionTokens,
+    verifiedStepsExported: readExportedStepCount(stopped),
     ...ifTruthy(error, (v) => ({ error: v })),
   };
 }

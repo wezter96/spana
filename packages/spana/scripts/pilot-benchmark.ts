@@ -14,16 +14,27 @@
  *     - Median Per-Test Time (ms)
  *     - Click Reliability (0 dropped clicks across 24 flows)
  */
+import { Effect, Option, Schema } from "effect";
 import { createServer } from "node:http";
 import { existsSync } from "node:fs";
-import { chromium } from "playwright-core";
+import { chromium, type Browser } from "playwright-core";
 import { flow } from "../src/api/flow.js";
+import { runEffectPromise } from "../src/effect/runtime.js";
+import { DriverError } from "../src/errors.js";
 import { buildWebRuntimePool } from "../src/runtime/local.js";
 import { runParallel } from "../src/core/parallel.js";
 import { executeFlow } from "../src/core/engine.js";
 import type { ProvConfig } from "../src/schemas/config.js";
 
 const FLOW_COUNT = 24;
+const ITEM_INPUT_SELECTOR = { testID: "item-input" } as const;
+const ITEM_NOTES_SELECTOR = { testID: "item-notes" } as const;
+
+const PilotItemPayloadSchema = Schema.Struct({
+  title: Schema.optional(Schema.String),
+  notes: Schema.optional(Schema.String),
+});
+const PilotItemPayloadFromJson = Schema.fromJsonString(PilotItemPayloadSchema);
 
 function resolveChromePath(): string {
   const candidates = [
@@ -115,7 +126,8 @@ function startPilotAppServer(): Promise<{ url: string; close: () => Promise<void
         });
         req.on("end", () => {
           setTimeout(() => {
-            const parsed = JSON.parse(body || "{}");
+            const decoded = Schema.decodeOption(PilotItemPayloadFromJson)(body || "{}");
+            const parsed = Option.isSome(decoded) ? decoded.value : {};
             res.writeHead(200, { "content-type": "application/json" });
             res.end(
               JSON.stringify({
@@ -142,7 +154,7 @@ function startPilotAppServer(): Promise<{ url: string; close: () => Promise<void
         url: `http://127.0.0.1:${addr.port}`,
         close: () =>
           new Promise<void>((r) => {
-            server.closeAllConnections?.();
+            server.closeAllConnections();
             server.close(() => r());
           }),
       });
@@ -169,6 +181,64 @@ interface BenchResult {
   failed: number;
 }
 
+interface SingleFlowOutcome {
+  passed: boolean;
+  durationMs: number;
+}
+
+async function pollTextUntil(
+  readText: () => Promise<string | null>,
+  expected: string,
+  deadline: number,
+  timeoutMessage: string,
+): Promise<void> {
+  if ((await readText()) === expected) return;
+  if (Date.now() > deadline) throw new Error(timeoutMessage);
+  await new Promise((r) => setTimeout(r, 15));
+  return pollTextUntil(readText, expected, deadline, timeoutMessage);
+}
+
+async function runSinglePlaywrightFlow(
+  browser: Browser,
+  baseUrl: string,
+  id: number,
+): Promise<SingleFlowOutcome> {
+  const t0 = performance.now();
+  const ctx = await browser.newContext();
+  let passed = false;
+  try {
+    const page = await ctx.newPage();
+    await page.goto(`${baseUrl}/flow/${id + 1}`);
+    await page.getByTestId("loading-overlay").waitFor({ state: "hidden" });
+    await page.getByTestId("item-input").fill(`Task-${id + 1}`);
+    await page.getByTestId("item-notes").fill(`Note-${id + 1}`);
+    await page.getByTestId("create-btn").click();
+    const status = page.getByTestId("status-text");
+    await status.waitFor({ state: "visible" });
+    const deadline = Date.now() + 5000;
+    await pollTextUntil(
+      () => status.textContent(),
+      `Saved: Task-${id + 1} (Note-${id + 1})`,
+      deadline,
+      "status text timeout",
+    );
+    await page.getByTestId("footer-confirm").click();
+    const footer = page.getByTestId("footer-status");
+    await pollTextUntil(
+      () => footer.textContent(),
+      `Confirmed #${id + 1}`,
+      deadline,
+      "footer text timeout",
+    );
+    passed = true;
+  } catch {
+    passed = false;
+  } finally {
+    await ctx.close();
+  }
+  return { passed, durationMs: performance.now() - t0 };
+}
+
 async function runPlaywrightSuite(
   baseUrl: string,
   executablePath: string,
@@ -185,45 +255,17 @@ async function runPlaywrightSuite(
   );
 
   let nextIdx = 0;
-  const runWorker = async (workerIdx: number) => {
-    const browser = browsers[workerIdx];
-    if (!browser) return;
-    while (true) {
-      const id = nextIdx++;
-      if (id >= FLOW_COUNT) break;
-      const t0 = performance.now();
-      const ctx = await browser.newContext();
-      try {
-        const page = await ctx.newPage();
-        await page.goto(`${baseUrl}/flow/${id + 1}`);
-        await page.getByTestId("loading-overlay").waitFor({ state: "hidden" });
-        await page.getByTestId("item-input").fill(`Task-${id + 1}`);
-        await page.getByTestId("item-notes").fill(`Note-${id + 1}`);
-        await page.getByTestId("create-btn").click();
-        const status = page.getByTestId("status-text");
-        await status.waitFor({ state: "visible" });
-        const deadline = Date.now() + 5000;
-        while ((await status.textContent()) !== `Saved: Task-${id + 1} (Note-${id + 1})`) {
-          if (Date.now() > deadline) throw new Error("status text timeout");
-          await new Promise((r) => setTimeout(r, 15));
-        }
-        await page.getByTestId("footer-confirm").click();
-        const footer = page.getByTestId("footer-status");
-        while ((await footer.textContent()) !== `Confirmed #${id + 1}`) {
-          if (Date.now() > deadline) throw new Error("footer text timeout");
-          await new Promise((r) => setTimeout(r, 15));
-        }
-        passed += 1;
-      } catch {
-        failed += 1;
-      } finally {
-        await ctx.close();
-        durations.push(performance.now() - t0);
-      }
-    }
+  const runWorkerLoop = async (browser: Browser): Promise<void> => {
+    const id = nextIdx++;
+    if (id >= FLOW_COUNT) return;
+    const outcome = await runSinglePlaywrightFlow(browser, baseUrl, id);
+    if (outcome.passed) passed += 1;
+    else failed += 1;
+    durations.push(outcome.durationMs);
+    return runWorkerLoop(browser);
   };
 
-  await Promise.all(Array.from({ length: workers }, (_v, i) => runWorker(i)));
+  await Promise.all(browsers.map((browser) => runWorkerLoop(browser)));
   await Promise.all(browsers.map((b) => b.close()));
 
   const sorted = durations.toSorted((a, b) => a - b);
@@ -267,10 +309,11 @@ async function runSpanaSuite(
 
   const flows = Array.from({ length: FLOW_COUNT }, (_v, i) =>
     flow(`pilot-flow-${i + 1}`, async ({ app, expect }) => {
+      const fillField = app.fill.bind(app);
       await app.openLink(`${baseUrl}/flow/${i + 1}`);
       await expect({ testID: "loading-overlay" }).toBeHidden();
-      await app.fill({ testID: "item-input" }, `Task-${i + 1}`);
-      await app.fill({ testID: "item-notes" }, `Note-${i + 1}`);
+      await fillField(ITEM_INPUT_SELECTOR, `Task-${i + 1}`);
+      await fillField(ITEM_NOTES_SELECTOR, `Note-${i + 1}`);
       await app.tap({ testID: "create-btn" });
       await expect({ testID: "status-text" }).toHaveText(`Saved: Task-${i + 1} (Note-${i + 1})`);
       await app.tap({ testID: "footer-confirm" });
@@ -284,15 +327,18 @@ async function runSpanaSuite(
     if (workers <= 1) {
       const rt = pool[0];
       if (!rt) throw new Error("Empty web runtime pool");
-      const serialResults = [];
-      for (const f of flows) {
-        const r = await executeFlow(f, rt.runtime.driver, {
-          ...rt.engineConfig,
-          autoLaunch: false,
-        });
-        serialResults.push(r);
-      }
-      results = serialResults;
+      results = await runEffectPromise(
+        Effect.forEach(flows, (f) =>
+          Effect.tryPromise({
+            try: () =>
+              executeFlow(f, rt.runtime.driver, {
+                ...rt.engineConfig,
+                autoLaunch: false,
+              }),
+            catch: (cause) => new DriverError({ message: String(cause) }),
+          }),
+        ),
+      );
     } else {
       const parallelRun = await runParallel({
         flows,

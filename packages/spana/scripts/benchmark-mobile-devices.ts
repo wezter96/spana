@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { Option, Predicate, Schema } from "effect";
 import { ifTruthy } from "../src/core/compact.js";
 import { runEffectPromise } from "../src/effect/runtime.js";
 /**
@@ -12,7 +13,7 @@ import { runEffectPromise } from "../src/effect/runtime.js";
  *   bun packages/spana/scripts/benchmark-mobile-devices.ts --ios-url http://[fd99:7988:6a33::1]:8100 --ios-name "iPhone 17 Pro" --ios-os "27.2.1" --ios-udid 00008150-001A70613AB8401C
  */
 import { execFileSync } from "node:child_process";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { flow } from "../src/api/flow.js";
@@ -25,7 +26,45 @@ import { parseIOSHierarchy } from "../src/drivers/wda/pagesource.js";
 import { createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import { parseWebHierarchy } from "../src/drivers/playwright-parser.js";
 import { allocateFreePort } from "../src/core/port-allocator.js";
-import { asOptString, isRecord } from "../src/core/type-guards.js";
+type BenchDriver = Parameters<typeof executeFlow>[1];
+
+type HierarchyNode = ReturnType<typeof parseAndroidHierarchy>;
+
+const ExistingBenchmarksJsonSchema = Schema.fromJsonString(Schema.JsonObject);
+
+const CHROME_BENCH_HTML = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spana Mobile Bench</title></head><body>
+  <div id="login-view">
+    <input data-testid="email" type="email" />
+    <input data-testid="password" type="password" />
+    <button data-testid="signin" type="button">Sign In</button>
+  </div>
+  <div id="app-view" style="display:none">
+    <h1 data-testid="welcome">Dashboard Ready</h1>
+    <input data-testid="task-input" type="text" />
+    <button data-testid="add-task" type="button">Add Task</button>
+    <ul data-testid="task-list"></ul>
+  </div>
+  <script>
+    const render = () => {
+      const authed = Boolean(localStorage.getItem("spana_token"));
+      document.getElementById("login-view").style.display = authed ? "none" : "block";
+      document.getElementById("app-view").style.display = authed ? "block" : "none";
+    };
+    document.querySelector('[data-testid="signin"]').onclick = () => {
+      localStorage.setItem("spana_token", "live-mobile-token");
+      render();
+    };
+    document.querySelector('[data-testid="add-task"]').onclick = () => {
+      const inp = document.querySelector('[data-testid="task-input"]');
+      const li = document.createElement("li");
+      li.setAttribute("data-testid", "task-item");
+      li.textContent = inp.value;
+      document.querySelector('[data-testid="task-list"]').appendChild(li);
+      inp.value = "";
+    };
+    render();
+  </script>
+</body></html>`;
 
 function median(values: number[]): number {
   if (values.length === 0) return 0;
@@ -36,16 +75,34 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? midVal : Math.round((prevVal + midVal) / 2);
 }
 
-function countNodes(node: unknown): number {
-  if (!node || typeof node !== "object") return 0;
+function countNodes(node: HierarchyNode | undefined): number {
+  if (!node) return 0;
   let total = 1;
-  const children = "children" in node ? node.children : undefined;
-  if (Array.isArray(children)) {
-    for (const child of children) {
-      total += countNodes(child);
-    }
+  for (const child of node.children ?? []) {
+    total += countNodes(child);
   }
   return total;
+}
+
+function collectSampleLabels(node: HierarchyNode, out: string[]): void {
+  if (node.text) out.push(node.text);
+  else if (node.accessibilityLabel) out.push(node.accessibilityLabel);
+  for (const child of node.children ?? []) {
+    collectSampleLabels(child, out);
+  }
+}
+
+async function runSequential<T, R>(
+  items: readonly T[],
+  fn: (item: T, index: number) => Promise<R>,
+  index = 0,
+  results: R[] = [],
+): Promise<R[]> {
+  if (index >= items.length) return results;
+  const item = items[index];
+  if (item === undefined) return results;
+  results.push(await fn(item, index));
+  return runSequential(items, fn, index + 1, results);
 }
 
 function parseArg(flag: string): string | undefined {
@@ -128,6 +185,260 @@ export interface IOSDeviceBenchmarkResult {
   };
 }
 
+interface MobileBenchmarksFile {
+  android?: AndroidDeviceBenchmarkResult;
+  ios?: IOSDeviceBenchmarkResult;
+  iosSimulator?: IOSDeviceBenchmarkResult;
+}
+
+async function measureDumpHierarchy(
+  driver: BenchDriver,
+  parseHierarchy: (xml: string) => HierarchyNode,
+  onFirstTree?: (tree: HierarchyNode) => void,
+): Promise<AndroidDeviceBenchmarkResult["dumpHierarchy"]> {
+  let totalXmlBytes = 0;
+  let totalNodes = 0;
+  const samplesMs = await runSequential([0, 1, 2, 3, 4], async (index) => {
+    const t0 = performance.now();
+    const xml = await runEffectPromise(driver.dumpHierarchy);
+    const elapsed = Math.round(performance.now() - t0);
+    totalXmlBytes += xml.length;
+    const tree = parseHierarchy(xml);
+    totalNodes += countNodes(tree);
+    if (index === 0) onFirstTree?.(tree);
+    return elapsed;
+  });
+  console.log(
+    `  dumpHierarchy (5 runs): median=${median(samplesMs)}ms samples=[${samplesMs.join(",")}]`,
+  );
+  return {
+    samplesMs,
+    medianMs: median(samplesMs),
+    avgBytes: Math.round(totalXmlBytes / samplesMs.length),
+    avgNodes: Math.round(totalNodes / samplesMs.length),
+  };
+}
+
+async function measureScreenshots(
+  driver: BenchDriver,
+): Promise<AndroidDeviceBenchmarkResult["takeScreenshot"]> {
+  let totalPngBytes = 0;
+  const samplesMs = await runSequential([0, 1, 2, 3, 4], async () => {
+    const t0 = performance.now();
+    const png = await runEffectPromise(driver.takeScreenshot);
+    const elapsed = Math.round(performance.now() - t0);
+    totalPngBytes += png.byteLength;
+    return elapsed;
+  });
+  console.log(
+    `  takeScreenshot (5 runs): median=${median(samplesMs)}ms samples=[${samplesMs.join(",")}]`,
+  );
+  return {
+    samplesMs,
+    medianMs: median(samplesMs),
+    avgBytes: Math.round(totalPngBytes / samplesMs.length),
+  };
+}
+
+async function runAndroidSettingsFlows(
+  driver: BenchDriver,
+  info: { screenWidth: number; screenHeight: number },
+): Promise<AndroidDeviceBenchmarkResult["native5FlowsSettings"]> {
+  const targetSections = [
+    { menu: "Display and touch", verify: "Brightness level" },
+    { menu: "Sound and vibration", verify: "Media volume" },
+    { menu: "Notifications", verify: "Notification history" },
+    { menu: "Apps", verify: "Default apps" },
+    { menu: "Connected devices", verify: "Pair new device" },
+  ];
+
+  let passed = 0;
+  const suiteT0 = performance.now();
+  const perFlowMs = await runSequential(targetSections, async (sec, i) => {
+    const f = flow(`Android Settings flow ${i + 1}: ${sec.menu}`, async ({ app, expect }) => {
+      await app.launch();
+      await expect({ text: sec.menu }).toBeVisible({ timeout: 8000 });
+      await app.tap({ text: sec.menu }, { timeout: 8000 });
+      await expect({ text: sec.verify }).toBeVisible({ timeout: 8000 });
+      await app.back();
+      await expect({ text: "Search Settings" }).toBeVisible({ timeout: 8000 });
+    });
+    const fT0 = performance.now();
+    const res = await executeFlow(f, driver, {
+      appId: "com.android.settings",
+      platform: "android",
+      coordinatorConfig: {
+        parse: parseAndroidHierarchy,
+        platform: "android",
+        screenWidth: info.screenWidth,
+        screenHeight: info.screenHeight,
+      },
+      autoLaunch: false,
+      flowTimeout: 30_000,
+    });
+    const elapsed = Math.round(performance.now() - fT0);
+    if (res.status === "passed") {
+      passed += 1;
+      console.log(`  Flow ${i + 1} (${sec.menu}): PASS in ${elapsed}ms`);
+    } else {
+      console.log(`  Flow ${i + 1} (${sec.menu}): FAIL (${res.error?.message}) in ${elapsed}ms`);
+    }
+    return elapsed;
+  });
+  const totalMs = Math.round(performance.now() - suiteT0);
+  return {
+    flowCount: targetSections.length,
+    totalMs,
+    avgFlowMs: Math.round(totalMs / targetSections.length),
+    perFlowMs,
+    passed,
+  };
+}
+
+async function startChromeBenchServer(): Promise<{ server: Server; webPort: number }> {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(CHROME_BENCH_HTML);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
+  return { server, webPort: addr.port };
+}
+
+async function runChromeUiLoginFlows(cdpDriver: BenchDriver, webPort: number): Promise<number> {
+  const emailSelector = { testID: "email" };
+  const passwordSelector = { testID: "password" };
+  const taskInputSelector = { testID: "task-input" };
+  const uiT0 = performance.now();
+  await runSequential([0, 1, 2, 3, 4], async (i) => {
+    const f = flow(`Pixel Chrome UI Login ${i + 1}`, async ({ app, expect }) => {
+      const fillField = app.fill.bind(app);
+      await app.clearStorage();
+      await app.openLink(`http://127.0.0.1:${webPort}/?run=${i}`);
+      await fillField(emailSelector, `user${i}@spana.dev`);
+      await fillField(passwordSelector, "secret-123");
+      await app.tap({ testID: "signin" }, { tapMode: "dom" });
+      await expect({ testID: "welcome" }).toBeVisible();
+      await fillField(taskInputSelector, `Task ${i}`);
+      await app.tap({ testID: "add-task" }, { tapMode: "dom" });
+      await expect({ testID: "task-item" }).toHaveText(`Task ${i}`);
+    });
+    const res = await executeFlow(f, cdpDriver, {
+      appId: `http://127.0.0.1:${webPort}`,
+      platform: "web",
+      coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
+      autoLaunch: false,
+      flowTimeout: 20_000,
+    });
+    if (res.status !== "passed") throw new Error(res.error?.message);
+  });
+  return Math.round(performance.now() - uiT0);
+}
+
+async function runChromeStateInjectFlows(cdpDriver: BenchDriver, webPort: number): Promise<number> {
+  const taskInputSelector = { testID: "task-input" };
+  const injT0 = performance.now();
+  await runSequential([0, 1, 2, 3, 4], async (i) => {
+    const f = flow(`Pixel Chrome State Inject ${i + 1}`, async ({ app, expect }) => {
+      const fillField = app.fill.bind(app);
+      await app.setStorage({ localStorage: { spana_token: "live-mobile-token" } });
+      await app.openLink(`http://127.0.0.1:${webPort}/?inject=${i}`);
+      await expect({ testID: "welcome" }).toBeVisible();
+      await fillField(taskInputSelector, `Fast ${i}`);
+      await app.tap({ testID: "add-task" }, { tapMode: "dom" });
+      await expect({ testID: "task-item" }).toHaveText(`Fast ${i}`);
+    });
+    const res = await executeFlow(f, cdpDriver, {
+      appId: `http://127.0.0.1:${webPort}`,
+      platform: "web",
+      coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
+      autoLaunch: false,
+      flowTimeout: 20_000,
+    });
+    if (res.status !== "passed") throw new Error(res.error?.message);
+  });
+  return Math.round(performance.now() - injT0);
+}
+
+function cleanupChromePortForwards(serial: string, webPort: number, cdpHostPort: number): void {
+  try {
+    adb(serial, ["reverse", "--remove", `tcp:${webPort}`]);
+    adb(serial, ["forward", "--remove", `tcp:${cdpHostPort}`]);
+  } catch {
+    // ignore
+  }
+}
+
+async function runAndroidChromeCdpBenchmark(
+  serial: string,
+): Promise<AndroidDeviceBenchmarkResult["chromeCdp5Flows"]> {
+  try {
+    const { server, webPort } = await startChromeBenchServer();
+    const cdpHostPort = await allocateFreePort(9422);
+
+    adb(serial, ["reverse", `tcp:${webPort}`, `tcp:${webPort}`]);
+    adb(serial, ["forward", `tcp:${cdpHostPort}`, "localabstract:chrome_devtools_remote"]);
+    adb(serial, [
+      "shell",
+      "am",
+      "start",
+      "-n",
+      "com.android.chrome/com.google.android.apps.chrome.Main",
+      "-d",
+      `http://127.0.0.1:${webPort}/`,
+    ]);
+    await new Promise((r) => setTimeout(r, 1200));
+
+    const cdpDriver = await runEffectPromise(
+      createLightweightCdpDriver({
+        cdpUrl: `http://127.0.0.1:${cdpHostPort}`,
+        baseUrl: `http://127.0.0.1:${webPort}`,
+        engineLabel: "android-chrome-cdp",
+        useBrowserContexts: false,
+      }),
+    );
+
+    try {
+      const uiLoginTotalMs = await runChromeUiLoginFlows(cdpDriver, webPort);
+      const stateInjectTotalMs = await runChromeStateInjectFlows(cdpDriver, webPort);
+      const summary = {
+        flowCount: 5,
+        uiLoginTotalMs,
+        uiLoginAvgFlowMs: Math.round(uiLoginTotalMs / 5),
+        stateInjectTotalMs,
+        stateInjectAvgFlowMs: Math.round(stateInjectTotalMs / 5),
+        speedup: Number((uiLoginTotalMs / Math.max(1, stateInjectTotalMs)).toFixed(2)),
+      };
+      console.log(
+        `  Pixel Chrome CDP 5-flow: UI-login=${uiLoginTotalMs}ms (${summary.uiLoginAvgFlowMs}ms/flow), state-inject=${stateInjectTotalMs}ms (${summary.stateInjectAvgFlowMs}ms/flow), speedup=${summary.speedup}x`,
+      );
+      return summary;
+    } finally {
+      await runEffectPromise(cdpDriver.killApp("")).catch(() => {});
+      cleanupChromePortForwards(serial, webPort, cdpHostPort);
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  } catch (err) {
+    const message = Predicate.isError(err)
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : JSON.stringify(err);
+    console.warn(`  Pixel Chrome CDP benchmark skipped: ${message}`);
+    return undefined;
+  }
+}
+
+async function stopBenchmarkDaemons(stateFile: string): Promise<void> {
+  try {
+    const { stopAllWarmDaemons } = await import("../src/runtime/daemon-manager.js");
+    stopAllWarmDaemons(stateFile);
+  } catch {
+    // ignore
+  }
+}
+
 async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchmarkResult> {
   const model = adb(serial, ["shell", "getprop", "ro.product.model"]);
   const osVersion = adb(serial, ["shell", "getprop", "ro.build.version.release"]);
@@ -140,13 +451,11 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
   const port = await allocateFreePort(8210);
   const stateFile = `/tmp/spana-bench-android-${Date.now()}.json`;
 
-  // 1. Cold UiAutomator2 daemon start + session
   const coldStart = performance.now();
   const conn = await setupUiAutomator2(serial, port, { warm: true, daemonStateFile: stateFile });
   const coldDaemonSetupMs = Math.round(performance.now() - coldStart);
   console.log(`  Cold UiAutomator2 daemon start: ${coldDaemonSetupMs}ms`);
 
-  // 2. Warm daemon reuse check
   const warmStart = performance.now();
   const warmConn = await setupUiAutomator2(serial, port, {
     warm: true,
@@ -163,223 +472,13 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
   const info = await runEffectPromise(driver.getDeviceInfo);
 
   try {
-    // Launch Android Settings cleanly
     await runEffectPromise(driver.launchApp("com.android.settings"));
     await new Promise((r) => setTimeout(r, 800));
 
-    // 3. Measure 5x dumpHierarchy
-    const dumpSamples: number[] = [];
-    let totalXmlBytes = 0;
-    let totalNodes = 0;
-    for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      const xml = await runEffectPromise(driver.dumpHierarchy);
-      dumpSamples.push(Math.round(performance.now() - t0));
-      totalXmlBytes += xml.length;
-      totalNodes += countNodes(parseAndroidHierarchy(xml));
-    }
-    console.log(
-      `  dumpHierarchy (5 runs): median=${median(dumpSamples)}ms samples=[${dumpSamples.join(",")}]`,
-    );
-
-    // 4. Measure 5x takeScreenshot
-    const shotSamples: number[] = [];
-    let totalPngBytes = 0;
-    for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      const png = await runEffectPromise(driver.takeScreenshot);
-      shotSamples.push(Math.round(performance.now() - t0));
-      totalPngBytes += png.byteLength;
-    }
-    console.log(
-      `  takeScreenshot (5 runs): median=${median(shotSamples)}ms samples=[${shotSamples.join(",")}]`,
-    );
-
-    // 5. Measure 5-flow native Android Settings E2E suite via executeFlow
-    const targetSections = [
-      { menu: "Display and touch", verify: "Brightness level" },
-      { menu: "Sound and vibration", verify: "Media volume" },
-      { menu: "Notifications", verify: "Notification history" },
-      { menu: "Apps", verify: "Default apps" },
-      { menu: "Connected devices", verify: "Pair new device" },
-    ];
-
-    const perFlowMs: number[] = [];
-    let passed = 0;
-    const suiteT0 = performance.now();
-    for (const [i, sec] of targetSections.entries()) {
-      const f = flow(`Android Settings flow ${i + 1}: ${sec.menu}`, async ({ app, expect }) => {
-        await app.launch();
-        await expect({ text: sec.menu }).toBeVisible({ timeout: 8000 });
-        await app.tap({ text: sec.menu }, { timeout: 8000 });
-        await expect({ text: sec.verify }).toBeVisible({ timeout: 8000 });
-        await app.back();
-        await expect({ text: "Search Settings" }).toBeVisible({ timeout: 8000 });
-      });
-      const fT0 = performance.now();
-      const res = await executeFlow(f, driver, {
-        appId: "com.android.settings",
-        platform: "android",
-        coordinatorConfig: {
-          parse: parseAndroidHierarchy,
-          platform: "android",
-          screenWidth: info.screenWidth,
-          screenHeight: info.screenHeight,
-        },
-        autoLaunch: false,
-        flowTimeout: 30_000,
-      });
-      const elapsed = Math.round(performance.now() - fT0);
-      perFlowMs.push(elapsed);
-      if (res.status === "passed") {
-        passed += 1;
-        console.log(`  Flow ${i + 1} (${sec.menu}): PASS in ${elapsed}ms`);
-      } else {
-        console.log(`  Flow ${i + 1} (${sec.menu}): FAIL (${res.error?.message}) in ${elapsed}ms`);
-      }
-    }
-    const totalMs = Math.round(performance.now() - suiteT0);
-
-    // 6. Real Android Chrome CDP 5-flow hybrid web benchmark (UI login vs state injection)
-    let chromeCdp5Flows: AndroidDeviceBenchmarkResult["chromeCdp5Flows"];
-    try {
-      const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spana Mobile Bench</title></head><body>
-        <div id="login-view">
-          <input data-testid="email" type="email" />
-          <input data-testid="password" type="password" />
-          <button data-testid="signin" type="button">Sign In</button>
-        </div>
-        <div id="app-view" style="display:none">
-          <h1 data-testid="welcome">Dashboard Ready</h1>
-          <input data-testid="task-input" type="text" />
-          <button data-testid="add-task" type="button">Add Task</button>
-          <ul data-testid="task-list"></ul>
-        </div>
-        <script>
-          const render = () => {
-            const authed = Boolean(localStorage.getItem("spana_token"));
-            document.getElementById("login-view").style.display = authed ? "none" : "block";
-            document.getElementById("app-view").style.display = authed ? "block" : "none";
-          };
-          document.querySelector('[data-testid="signin"]').onclick = () => {
-            localStorage.setItem("spana_token", "live-mobile-token");
-            render();
-          };
-          document.querySelector('[data-testid="add-task"]').onclick = () => {
-            const inp = document.querySelector('[data-testid="task-input"]');
-            const li = document.createElement("li");
-            li.setAttribute("data-testid", "task-item");
-            li.textContent = inp.value;
-            document.querySelector('[data-testid="task-list"]').appendChild(li);
-            inp.value = "";
-          };
-          render();
-        </script>
-      </body></html>`;
-
-      const srv = createServer((_req, res) => {
-        res.writeHead(200, { "content-type": "text/html" });
-        res.end(html);
-      });
-      await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-      const addr = srv.address();
-      if (!addr || typeof addr === "string") throw new Error("Server failed to bind a TCP port");
-      const webPort = addr.port;
-      const cdpHostPort = await allocateFreePort(9422);
-
-      adb(serial, ["reverse", `tcp:${webPort}`, `tcp:${webPort}`]);
-      adb(serial, ["forward", `tcp:${cdpHostPort}`, "localabstract:chrome_devtools_remote"]);
-      adb(serial, [
-        "shell",
-        "am",
-        "start",
-        "-n",
-        "com.android.chrome/com.google.android.apps.chrome.Main",
-        "-d",
-        `http://127.0.0.1:${webPort}/`,
-      ]);
-      await new Promise((r) => setTimeout(r, 1200));
-
-      const cdpDriver = await runEffectPromise(
-        createLightweightCdpDriver({
-          cdpUrl: `http://127.0.0.1:${cdpHostPort}`,
-          baseUrl: `http://127.0.0.1:${webPort}`,
-          engineLabel: "android-chrome-cdp",
-          useBrowserContexts: false,
-        }),
-      );
-
-      try {
-        const uiT0 = performance.now();
-        for (let i = 0; i < 5; i++) {
-          const f = flow(`Pixel Chrome UI Login ${i + 1}`, async ({ app, expect }) => {
-            await app.clearStorage();
-            await app.openLink(`http://127.0.0.1:${webPort}/?run=${i}`);
-            await app.fill({ testID: "email" }, `user${i}@spana.dev`);
-            await app.fill({ testID: "password" }, "secret-123");
-            await app.tap({ testID: "signin" }, { tapMode: "dom" });
-            await expect({ testID: "welcome" }).toBeVisible();
-            await app.fill({ testID: "task-input" }, `Task ${i}`);
-            await app.tap({ testID: "add-task" }, { tapMode: "dom" });
-            await expect({ testID: "task-item" }).toHaveText(`Task ${i}`);
-          });
-          const res = await executeFlow(f, cdpDriver, {
-            appId: `http://127.0.0.1:${webPort}`,
-            platform: "web",
-            coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
-            autoLaunch: false,
-            flowTimeout: 20_000,
-          });
-          if (res.status !== "passed") throw new Error(res.error?.message);
-        }
-        const uiLoginTotalMs = Math.round(performance.now() - uiT0);
-
-        const injT0 = performance.now();
-        for (let i = 0; i < 5; i++) {
-          const f = flow(`Pixel Chrome State Inject ${i + 1}`, async ({ app, expect }) => {
-            await app.setStorage({ localStorage: { spana_token: "live-mobile-token" } });
-            await app.openLink(`http://127.0.0.1:${webPort}/?inject=${i}`);
-            await expect({ testID: "welcome" }).toBeVisible();
-            await app.fill({ testID: "task-input" }, `Fast ${i}`);
-            await app.tap({ testID: "add-task" }, { tapMode: "dom" });
-            await expect({ testID: "task-item" }).toHaveText(`Fast ${i}`);
-          });
-          const res = await executeFlow(f, cdpDriver, {
-            appId: `http://127.0.0.1:${webPort}`,
-            platform: "web",
-            coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
-            autoLaunch: false,
-            flowTimeout: 20_000,
-          });
-          if (res.status !== "passed") throw new Error(res.error?.message);
-        }
-        const stateInjectTotalMs = Math.round(performance.now() - injT0);
-        chromeCdp5Flows = {
-          flowCount: 5,
-          uiLoginTotalMs,
-          uiLoginAvgFlowMs: Math.round(uiLoginTotalMs / 5),
-          stateInjectTotalMs,
-          stateInjectAvgFlowMs: Math.round(stateInjectTotalMs / 5),
-          speedup: Number((uiLoginTotalMs / Math.max(1, stateInjectTotalMs)).toFixed(2)),
-        };
-        console.log(
-          `  Pixel Chrome CDP 5-flow: UI-login=${uiLoginTotalMs}ms (${chromeCdp5Flows.uiLoginAvgFlowMs}ms/flow), state-inject=${stateInjectTotalMs}ms (${chromeCdp5Flows.stateInjectAvgFlowMs}ms/flow), speedup=${chromeCdp5Flows.speedup}x`,
-        );
-      } finally {
-        await runEffectPromise(cdpDriver.killApp("")).catch(() => {});
-        try {
-          adb(serial, ["reverse", "--remove", `tcp:${webPort}`]);
-          adb(serial, ["forward", "--remove", `tcp:${cdpHostPort}`]);
-        } catch {
-          // ignore
-        }
-        await new Promise<void>((r) => srv.close(() => r()));
-      }
-    } catch (err) {
-      console.warn(
-        `  Pixel Chrome CDP benchmark skipped: ${err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err)}`,
-      );
-    }
+    const dumpHierarchy = await measureDumpHierarchy(driver, parseAndroidHierarchy);
+    const takeScreenshot = await measureScreenshots(driver);
+    const native5FlowsSettings = await runAndroidSettingsFlows(driver, info);
+    const chromeCdp5Flows = await runAndroidChromeCdpBenchmark(serial);
 
     return {
       measuredAt: new Date().toISOString(),
@@ -391,37 +490,88 @@ async function runAndroidBenchmark(serial: string): Promise<AndroidDeviceBenchma
       screen: { width: info.screenWidth, height: info.screenHeight },
       coldDaemonSetupMs,
       warmDaemonReuseMs,
-      dumpHierarchy: {
-        samplesMs: dumpSamples,
-        medianMs: median(dumpSamples),
-        avgBytes: Math.round(totalXmlBytes / dumpSamples.length),
-        avgNodes: Math.round(totalNodes / dumpSamples.length),
-      },
-      takeScreenshot: {
-        samplesMs: shotSamples,
-        medianMs: median(shotSamples),
-        avgBytes: Math.round(totalPngBytes / shotSamples.length),
-      },
-      native5FlowsSettings: {
-        flowCount: targetSections.length,
-        totalMs,
-        avgFlowMs: Math.round(totalMs / targetSections.length),
-        perFlowMs,
-        passed,
-      },
+      dumpHierarchy,
+      takeScreenshot,
+      native5FlowsSettings,
       ...ifTruthy(chromeCdp5Flows, (v) => ({ chromeCdp5Flows: v })),
     };
   } finally {
     await runEffectPromise(driver.killApp("com.android.settings")).catch(() => {});
-    // Stop the benchmark daemon cleanly so we don't leave a stray process behind
-    try {
-      const { stopAllWarmDaemons } = await import("../src/runtime/daemon-manager.js");
-      stopAllWarmDaemons(stateFile);
-    } catch {
-      // ignore
-    }
-    conn.cleanup?.();
+    await stopBenchmarkDaemons(stateFile);
+    conn.cleanup();
   }
+}
+
+async function runIOSSettingsFlows(
+  driver: BenchDriver,
+  info: { screenWidth: number; screenHeight: number },
+  deviceType: "physical" | "simulator",
+): Promise<IOSDeviceBenchmarkResult["native5FlowsSettings"]> {
+  // On physical iOS devices, avoid carrier-entitlement panes (Personal Hotspot / Mobile Service)
+  // that trigger live cellular network calls and can stall XCUITest/WDA.
+  const sections: Array<{ menu: string; verify: string; scrollFirst?: boolean }> =
+    deviceType === "physical"
+      ? [
+          { menu: "Wi-Fi", verify: "Wi-Fi" },
+          { menu: "Bluetooth", verify: "Bluetooth" },
+          { menu: "Battery", verify: "Battery" },
+          { menu: "General", verify: "About", scrollFirst: true },
+          { menu: "General", verify: "Software Update", scrollFirst: true },
+        ]
+      : [
+          { menu: "General", verify: "About" },
+          { menu: "General", verify: "Software Update" },
+          { menu: "General", verify: "Language & Region" },
+          { menu: "General", verify: "Keyboard" },
+          { menu: "General", verify: "Fonts" },
+        ];
+
+  let passed = 0;
+  const suiteT0 = performance.now();
+  const perFlowMs = await runSequential(sections, async (sec, i) => {
+    const f = flow(
+      `iOS Settings flow ${i + 1}: ${sec.menu} > ${sec.verify}`,
+      async ({ app, expect }) => {
+        await app.stop();
+        await app.launch();
+        if (sec.scrollFirst) {
+          await app.swipe("up");
+        }
+        await expect({ text: sec.menu }).toBeVisible({ timeout: 8000 });
+        await app.tap({ text: sec.menu }, { timeout: 8000 });
+        await expect({ text: sec.verify }).toBeVisible({ timeout: 8000 });
+      },
+    );
+    const fT0 = performance.now();
+    const res = await executeFlow(f, driver, {
+      appId: "com.apple.Preferences",
+      platform: "ios",
+      coordinatorConfig: {
+        parse: parseIOSHierarchy,
+        platform: "ios",
+        screenWidth: info.screenWidth,
+        screenHeight: info.screenHeight,
+      },
+      autoLaunch: false,
+      flowTimeout: 30_000,
+    });
+    const elapsed = Math.round(performance.now() - fT0);
+    if (res.status === "passed") {
+      passed += 1;
+      console.log(`  Flow ${i + 1} (${sec.verify}): PASS in ${elapsed}ms`);
+    } else {
+      console.log(`  Flow ${i + 1} (${sec.verify}): FAIL (${res.error?.message}) in ${elapsed}ms`);
+    }
+    return elapsed;
+  });
+  const totalMs = Math.round(performance.now() - suiteT0);
+  return {
+    flowCount: sections.length,
+    totalMs,
+    avgFlowMs: Math.round(totalMs / sections.length),
+    perFlowMs,
+    passed,
+  };
 }
 
 async function runIOSBenchmark(opts: {
@@ -454,113 +604,14 @@ async function runIOSBenchmark(opts: {
     await runEffectPromise(driver.launchApp("com.apple.Preferences"));
     await new Promise((r) => setTimeout(r, 800));
 
-    // Measure 5x dumpHierarchy
-    const dumpSamples: number[] = [];
-    let totalXmlBytes = 0;
-    let totalNodes = 0;
-    let sampleLabels: string[] = [];
-    for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      const xml = await runEffectPromise(driver.dumpHierarchy);
-      dumpSamples.push(Math.round(performance.now() - t0));
-      totalXmlBytes += xml.length;
-      const tree = parseIOSHierarchy(xml);
-      totalNodes += countNodes(tree);
-      if (i === 0) {
-        const walk = (n: unknown) => {
-          if (!isRecord(n)) return;
-          const text = asOptString(n["text"]);
-          const label = asOptString(n["accessibilityLabel"]);
-          if (text) sampleLabels.push(text);
-          else if (label) sampleLabels.push(label);
-          const children = n["children"];
-          if (Array.isArray(children)) {
-            for (const c of children) walk(c);
-          }
-        };
-        walk(tree);
-      }
-    }
-    console.log(
-      `  dumpHierarchy (5 runs): median=${median(dumpSamples)}ms samples=[${dumpSamples.join(",")}]`,
-    );
+    const sampleLabels: string[] = [];
+    const dumpHierarchy = await measureDumpHierarchy(driver, parseIOSHierarchy, (tree) => {
+      collectSampleLabels(tree, sampleLabels);
+    });
     console.log(`  sample Settings labels: ${sampleLabels.slice(0, 15).join(", ")}`);
 
-    // Measure 5x takeScreenshot
-    const shotSamples: number[] = [];
-    let totalPngBytes = 0;
-    for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      const png = await runEffectPromise(driver.takeScreenshot);
-      shotSamples.push(Math.round(performance.now() - t0));
-      totalPngBytes += png.byteLength;
-    }
-    console.log(
-      `  takeScreenshot (5 runs): median=${median(shotSamples)}ms samples=[${shotSamples.join(",")}]`,
-    );
-
-    // 5-flow native iOS Settings E2E suite (launch -> verify menu -> tap -> verify sub-screen)
-    // On physical iOS devices, avoid carrier-entitlement panes (Personal Hotspot / Mobile Service)
-    // that trigger live cellular network calls and can stall XCUITest/WDA.
-    const sections: Array<{ menu: string; verify: string; scrollFirst?: boolean }> =
-      opts.deviceType === "physical"
-        ? [
-            { menu: "Wi-Fi", verify: "Wi-Fi" },
-            { menu: "Bluetooth", verify: "Bluetooth" },
-            { menu: "Battery", verify: "Battery" },
-            { menu: "General", verify: "About", scrollFirst: true },
-            { menu: "General", verify: "Software Update", scrollFirst: true },
-          ]
-        : [
-            { menu: "General", verify: "About" },
-            { menu: "General", verify: "Software Update" },
-            { menu: "General", verify: "Language & Region" },
-            { menu: "General", verify: "Keyboard" },
-            { menu: "General", verify: "Fonts" },
-          ];
-
-    const perFlowMs: number[] = [];
-    let passed = 0;
-    const suiteT0 = performance.now();
-    for (const [i, sec] of sections.entries()) {
-      const f = flow(
-        `iOS Settings flow ${i + 1}: ${sec.menu} > ${sec.verify}`,
-        async ({ app, expect }) => {
-          await app.stop();
-          await app.launch();
-          if (sec.scrollFirst) {
-            await app.swipe("up");
-          }
-          await expect({ text: sec.menu }).toBeVisible({ timeout: 8000 });
-          await app.tap({ text: sec.menu }, { timeout: 8000 });
-          await expect({ text: sec.verify }).toBeVisible({ timeout: 8000 });
-        },
-      );
-      const fT0 = performance.now();
-      const res = await executeFlow(f, driver, {
-        appId: "com.apple.Preferences",
-        platform: "ios",
-        coordinatorConfig: {
-          parse: parseIOSHierarchy,
-          platform: "ios",
-          screenWidth: info.screenWidth,
-          screenHeight: info.screenHeight,
-        },
-        autoLaunch: false,
-        flowTimeout: 30_000,
-      });
-      const elapsed = Math.round(performance.now() - fT0);
-      perFlowMs.push(elapsed);
-      if (res.status === "passed") {
-        passed += 1;
-        console.log(`  Flow ${i + 1} (${sec.verify}): PASS in ${elapsed}ms`);
-      } else {
-        console.log(
-          `  Flow ${i + 1} (${sec.verify}): FAIL (${res.error?.message}) in ${elapsed}ms`,
-        );
-      }
-    }
-    const totalMs = Math.round(performance.now() - suiteT0);
+    const takeScreenshot = await measureScreenshots(driver);
+    const native5FlowsSettings = await runIOSSettingsFlows(driver, info, opts.deviceType);
 
     return {
       measuredAt: new Date().toISOString(),
@@ -571,69 +622,70 @@ async function runIOSBenchmark(opts: {
       udid: opts.udid,
       screen: { width: info.screenWidth, height: info.screenHeight },
       sessionInitMs,
-      dumpHierarchy: {
-        samplesMs: dumpSamples,
-        medianMs: median(dumpSamples),
-        avgBytes: Math.round(totalXmlBytes / dumpSamples.length),
-        avgNodes: Math.round(totalNodes / dumpSamples.length),
-      },
-      takeScreenshot: {
-        samplesMs: shotSamples,
-        medianMs: median(shotSamples),
-        avgBytes: Math.round(totalPngBytes / shotSamples.length),
-      },
-      native5FlowsSettings: {
-        flowCount: sections.length,
-        totalMs,
-        avgFlowMs: Math.round(totalMs / sections.length),
-        perFlowMs,
-        passed,
-      },
+      dumpHierarchy,
+      takeScreenshot,
+      native5FlowsSettings,
     };
   } finally {
     await runEffectPromise(driver.killApp("com.apple.Preferences")).catch(() => {});
   }
 }
 
-async function main() {
-  const androidSerial = parseArg("--android");
-  const iosHost = parseArg("--ios-host");
-  const iosPortArg = parseArg("--ios-port");
-  const iosPort = iosPortArg ? Number.parseInt(iosPortArg, 10) : 8100;
-  const iosModel = parseArg("--ios-model") ?? "iPhone";
-  const iosOs = parseArg("--ios-os") ?? "unknown";
-  const iosUdid = parseArg("--ios-udid") ?? "unknown";
-  const rawIosType = parseArg("--ios-type");
-  const iosType: "physical" | "simulator" = rawIosType === "simulator" ? "simulator" : "physical";
+interface ParsedBenchArgs {
+  androidSerial: string | undefined;
+  iosHost: string | undefined;
+  iosPort: number;
+  iosModel: string;
+  iosOs: string;
+  iosUdid: string;
+  iosType: "physical" | "simulator";
+}
 
+function parseBenchArgs(): ParsedBenchArgs {
+  const iosPortArg = parseArg("--ios-port");
+  return {
+    androidSerial: parseArg("--android"),
+    iosHost: parseArg("--ios-host"),
+    iosPort: iosPortArg ? Number.parseInt(iosPortArg, 10) : 8100,
+    iosModel: parseArg("--ios-model") ?? "iPhone",
+    iosOs: parseArg("--ios-os") ?? "unknown",
+    iosUdid: parseArg("--ios-udid") ?? "unknown",
+    iosType: parseArg("--ios-type") === "simulator" ? "simulator" : "physical",
+  };
+}
+
+function loadExistingBenchmarks(outPath: string): MobileBenchmarksFile {
+  const existing: MobileBenchmarksFile = {};
+  if (!existsSync(outPath)) return existing;
+  const parsed = Schema.decodeOption(ExistingBenchmarksJsonSchema)(readFileSync(outPath, "utf8"));
+  if (Option.isSome(parsed)) {
+    Object.assign(existing, parsed.value);
+  }
+  return existing;
+}
+
+async function main() {
+  const args = parseBenchArgs();
   const outPath = resolve(
     import.meta.dirname,
     "../../../benchmarks/framework-comparison/mobile-devices.json",
   );
   mkdirSync(resolve(outPath, ".."), { recursive: true });
-  const rawExisting: unknown = existsSync(outPath) ? JSON.parse(readFileSync(outPath, "utf8")) : {};
-  const existing: {
-    android?: AndroidDeviceBenchmarkResult;
-    ios?: IOSDeviceBenchmarkResult;
-    iosSimulator?: IOSDeviceBenchmarkResult;
-  } = {};
-  if (isRecord(rawExisting)) {
-    Object.assign(existing, rawExisting);
-  }
+  const existing = loadExistingBenchmarks(outPath);
 
-  if (androidSerial) {
-    existing.android = await runAndroidBenchmark(androidSerial);
+  if (args.androidSerial) {
+    existing.android = await runAndroidBenchmark(args.androidSerial);
   }
-  if (iosHost) {
+  if (args.iosHost) {
     const iosRes = await runIOSBenchmark({
-      wdaHost: iosHost,
-      wdaPort: iosPort,
-      model: iosModel,
-      osVersion: iosOs,
-      udid: iosUdid,
-      deviceType: iosType,
+      wdaHost: args.iosHost,
+      wdaPort: args.iosPort,
+      model: args.iosModel,
+      osVersion: args.iosOs,
+      udid: args.iosUdid,
+      deviceType: args.iosType,
     });
-    if (iosType === "simulator") {
+    if (args.iosType === "simulator") {
       existing.iosSimulator = iosRes;
     } else {
       existing.ios = iosRes;
