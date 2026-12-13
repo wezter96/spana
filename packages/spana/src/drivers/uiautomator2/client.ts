@@ -1,6 +1,61 @@
+import { Option, Schema } from "effect";
 import { splitGraphemes } from "../../core/graphemes.js";
 import { asOptString, isRecord } from "../../core/type-guards.js";
 import { formatError } from "../../errors.js";
+
+const UiAutomatorJsonSchema = Schema.fromJsonString(Schema.Json);
+
+interface UiAutomatorSessionCapabilities {
+  platformName: "Android";
+  "appium:appPackage"?: string;
+}
+
+interface WindowSize {
+  width: number;
+  height: number;
+}
+
+function isJsonObject(value: Schema.Json | undefined): value is Schema.JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseWindowSize(v: Schema.Json | undefined): WindowSize | null {
+  return isJsonObject(v) && typeof v["width"] === "number" && typeof v["height"] === "number"
+    ? { width: v["width"], height: v["height"] }
+    : null;
+}
+
+function parseUiAutomatorPayload(text: string, errorLabel: string): Schema.JsonObject {
+  const decoded = Schema.decodeOption(UiAutomatorJsonSchema)(text);
+  if (Option.isNone(decoded)) {
+    throw new Error(`UiAutomator2: failed to parse ${errorLabel}: ${text}`);
+  }
+  return isJsonObject(decoded.value) ? decoded.value : {};
+}
+
+function extractUiAutomatorErrorMessage(value: Schema.Json | undefined, fallback: string): string {
+  if (!isJsonObject(value)) return fallback;
+  const rawMsg = value["message"] ?? value["error"];
+  return typeof rawMsg === "string" ? rawMsg : fallback;
+}
+
+function collectSimpleTextBatches(text: string): string[] {
+  const batches: string[] = [];
+  let simpleBatch = "";
+  for (const segment of splitGraphemes(text)) {
+    if (/[\u{10000}-\u{10FFFF}]|\u200D/u.test(segment)) {
+      if (simpleBatch) {
+        batches.push(simpleBatch);
+        simpleBatch = "";
+      }
+      // Skip complex emoji — UiAutomator2 cannot synthesize them
+    } else {
+      simpleBatch += segment;
+    }
+  }
+  if (simpleBatch) batches.push(simpleBatch);
+  return batches;
+}
 
 /**
  * HTTP client for the Appium UiAutomator2 server.
@@ -24,41 +79,40 @@ export class UiAutomator2Client {
 
   // HTTP helpers
 
-  private async request(method: string, path: string, body?: unknown): Promise<unknown> {
+  private async requestRaw(
+    method: string,
+    path: string,
+    serializedBody?: string,
+  ): Promise<Schema.Json> {
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
       method,
       headers: { "Content-Type": "application/json" },
     };
-    if (body !== undefined) {
-      init.body = JSON.stringify(body);
+    if (serializedBody !== undefined) {
+      init.body = serializedBody;
     }
 
     const res = await fetch(url, init);
     const text = await res.text();
-
-    let parsedRaw: unknown;
-    try {
-      parsedRaw = JSON.parse(text);
-    } catch {
-      throw new Error(`UiAutomator2: failed to parse response: ${text}`);
-    }
-    const parsed = isRecord(parsedRaw) ? parsedRaw : {};
-    const value = parsed["value"];
+    const parsed = parseUiAutomatorPayload(text, "response");
+    const value: Schema.Json = parsed["value"] ?? null;
 
     if (!res.ok) {
-      const val = isRecord(value) ? value : undefined;
-      const rawMsg = val?.["message"] ?? val?.["error"];
-      const msg = typeof rawMsg === "string" ? rawMsg : text;
+      const msg = extractUiAutomatorErrorMessage(parsed["value"], text);
       throw new Error(`UiAutomator2 ${method} ${path} → ${res.status}: ${msg}`);
     }
 
     // Surface WDA-style error values embedded in a 200 response
-    if (isRecord(value) && "error" in value) {
+    if (isJsonObject(value) && "error" in value) {
       throw new Error(`UiAutomator2 error: ${formatError(value["message"] ?? value["error"])}`);
     }
 
     return value;
+  }
+
+  private request(method: string, path: string, body?: Schema.Json): Promise<Schema.Json> {
+    return this.requestRaw(method, path, body !== undefined ? JSON.stringify(body) : undefined);
   }
 
   private sessionPath(path: string): string {
@@ -71,7 +125,7 @@ export class UiAutomator2Client {
   // Session management
 
   async createSession(appPackage?: string): Promise<string> {
-    const capabilities: Record<string, unknown> = {
+    const capabilities: UiAutomatorSessionCapabilities = {
       platformName: "Android",
     };
     if (appPackage) {
@@ -88,13 +142,7 @@ export class UiAutomator2Client {
     });
 
     const text = await res.text();
-    let parsedRaw: unknown;
-    try {
-      parsedRaw = JSON.parse(text);
-    } catch {
-      throw new Error(`UiAutomator2: failed to parse session response: ${text}`);
-    }
-    const parsed = isRecord(parsedRaw) ? parsedRaw : {};
+    const parsed = parseUiAutomatorPayload(text, "session response");
     const valRecord = isRecord(parsed["value"]) ? parsed["value"] : undefined;
 
     if (!res.ok) {
@@ -132,19 +180,17 @@ export class UiAutomator2Client {
     return typeof value === "string" ? value : "";
   }
 
-  async getWindowSize(): Promise<{ width: number; height: number }> {
-    const parseSize = (v: unknown): { width: number; height: number } | null =>
-      isRecord(v) && typeof v["width"] === "number" && typeof v["height"] === "number"
-        ? { width: v["width"], height: v["height"] }
-        : null;
+  async getWindowSize(): Promise<WindowSize> {
     try {
-      const parsed = parseSize(await this.request("GET", this.sessionPath("/window/current/size")));
+      const parsed = parseWindowSize(
+        await this.request("GET", this.sessionPath("/window/current/size")),
+      );
       if (parsed) return parsed;
     } catch {
       // Fall through to legacy endpoint
     }
     try {
-      const parsed = parseSize(await this.request("GET", this.sessionPath("/window/size")));
+      const parsed = parseWindowSize(await this.request("GET", this.sessionPath("/window/size")));
       if (parsed) return parsed;
     } catch {
       // Default screen size if neither endpoint is available
@@ -305,7 +351,7 @@ export class UiAutomator2Client {
       type: "pointer" as const,
       id: `finger${seq.id}`,
       parameters: { pointerType: "touch" as const },
-      actions: seq.actions.map((a) => {
+      actions: seq.actions.map((a): Schema.JsonObject => {
         switch (a.type) {
           case "move":
             return {
@@ -352,24 +398,11 @@ export class UiAutomator2Client {
       // Use sendKeysViaActions for the simple chars and skip unsupported chars,
       // accepting that complex emoji may not be typed on Android emulators.
       // This is a known UiAutomator2 limitation.
-      const segments = splitGraphemes(text);
-      let simpleBatch = "";
-
-      for (const segment of segments) {
-        if (/[\u{10000}-\u{10FFFF}]|\u200D/u.test(segment)) {
-          if (simpleBatch) {
-            await this.sendKeysViaActions(simpleBatch);
-            simpleBatch = "";
-          }
-          // Skip complex emoji — UiAutomator2 cannot synthesize them
-        } else {
-          simpleBatch += segment;
-        }
+      let chain = Promise.resolve();
+      for (const batch of collectSimpleTextBatches(text)) {
+        chain = chain.then(() => this.sendKeysViaActions(batch));
       }
-
-      if (simpleBatch) {
-        await this.sendKeysViaActions(simpleBatch);
-      }
+      await chain;
       return;
     }
 
@@ -378,7 +411,7 @@ export class UiAutomator2Client {
 
   private async sendKeysViaActions(text: string): Promise<void> {
     // W3C Actions key sequence — triggers TextWatcher events on Android
-    const keyActions: Array<{ type: string; value?: string }> = [];
+    const keyActions: Array<{ type: "keyDown" | "keyUp"; value: string }> = [];
     for (const segment of splitGraphemes(text)) {
       keyActions.push({ type: "keyDown", value: segment });
       keyActions.push({ type: "keyUp", value: segment });
@@ -434,7 +467,11 @@ export class UiAutomator2Client {
     await this.request("POST", this.sessionPath("/context"), { name: contextId });
   }
 
-  async executeScript(script: string, args: unknown[] = []): Promise<unknown> {
-    return this.request("POST", this.sessionPath("/execute/sync"), { script, args });
+  async executeScript(script: string, args: unknown[] = []): Promise<Schema.Json> {
+    return this.requestRaw(
+      "POST",
+      this.sessionPath("/execute/sync"),
+      JSON.stringify({ script, args }),
+    );
   }
 }

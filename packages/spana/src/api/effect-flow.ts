@@ -11,23 +11,16 @@ import type {
 import { markInterruptibleFlow } from "./native-runtime.js";
 import { flow, type FlowConfig, type FlowContext, type FlowDefinition } from "./flow.js";
 
-type AnyFn = (...args: never[]) => unknown;
-type IsAsync<F extends AnyFn> = [ReturnType<F>] extends [never]
-  ? false
-  : ReturnType<F> extends Promise<unknown>
-    ? true
-    : false;
-
 /**
  * The promise-returning methods of `T` as Effect-returning methods.
  * Nested namespaces are transformed recursively; synchronous members are kept.
  */
-export type Effectified<T> = T extends AnyFn
-  ? IsAsync<T> extends true
-    ? T extends (...args: infer A) => Promise<infer R>
-      ? (...args: A) => Effect.Effect<R, DriverError>
-      : never
-    : T
+export type Effectified<T> = T extends (...args: infer A) => infer R
+  ? [R] extends [never]
+    ? T
+    : R extends Promise<infer U>
+      ? (...args: A) => Effect.Effect<U, DriverError>
+      : T
   : T extends object
     ? { readonly [K in keyof T]: Effectified<T[K]> }
     : T;
@@ -38,17 +31,25 @@ export type Effectified<T> = T extends AnyFn
  * Synchronous factories (and their return values) are deliberately left unchanged.
  */
 export type EffectifyContract<T> = {
-  readonly [K in keyof T]: T[K] extends AnyFn
-    ? IsAsync<T[K]> extends true
-      ? "async"
-      : "sync"
+  readonly [K in keyof T]: T[K] extends (...args: never[]) => infer R
+    ? [R] extends [never]
+      ? "sync"
+      : R extends Promise<infer _U>
+        ? "async"
+        : "sync"
     : T[K] extends object
       ? EffectifyContract<T[K]>
       : "value";
 };
 
 type SyncMethods<T> = {
-  [K in keyof T]: T[K] extends AnyFn ? (IsAsync<T[K]> extends true ? never : K) : never;
+  [K in keyof T]: T[K] extends (...args: never[]) => infer R
+    ? [R] extends [never]
+      ? K
+      : R extends Promise<infer _U>
+        ? never
+        : K
+    : never;
 }[keyof T];
 
 // Exhaustive: adding/removing a synchronous PromiseApp method is a type error here.
@@ -67,7 +68,7 @@ const appNamespaces = {
   request: true,
 } satisfies Record<
   {
-    [K in keyof PromiseApp]: PromiseApp[K] extends AnyFn
+    [K in keyof PromiseApp]: PromiseApp[K] extends (...args: never[]) => infer _R
       ? never
       : PromiseApp[K] extends object
         ? K
@@ -103,17 +104,17 @@ export interface EffectRequestClient {
   ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
   post<T = unknown>(
     url: string,
-    body?: unknown,
+    body?: BrowserRequestOptions["body"],
     opts?: BrowserRequestOptions,
   ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
   put<T = unknown>(
     url: string,
-    body?: unknown,
+    body?: BrowserRequestOptions["body"],
     opts?: BrowserRequestOptions,
   ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
   patch<T = unknown>(
     url: string,
-    body?: unknown,
+    body?: BrowserRequestOptions["body"],
     opts?: BrowserRequestOptions,
   ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
   delete<T = unknown>(
@@ -143,7 +144,7 @@ export interface EffectPromiseApp<
   ): Effect.Effect<Awaited<Result>, DriverError>;
   waitForFunction<Result = unknown>(
     fn: ((...args: never[]) => Result | Promise<Result>) | string,
-    arg?: unknown,
+    arg?: Parameters<PromiseApp<T, R>["waitForFunction"]>[1],
     opts?: { timeout?: number; pollInterval?: number },
   ): Effect.Effect<Awaited<Result>, DriverError>;
   $eval<Result = unknown, Arg = unknown>(
@@ -164,9 +165,15 @@ export interface EffectPromiseApp<
 type RuntimeContract = {
   readonly [key: PropertyKey]: "async" | "sync" | "value" | RuntimeContract;
 };
+type ContractMode = "async" | "sync" | "value" | RuntimeContract | undefined;
+interface EffectifiedFacade {
+  readonly [Symbol.toStringTag]?: string;
+}
+type MemberCache = Map<PropertyKey, { original: unknown; wrapped: unknown }>;
+
 const appContract: RuntimeContract = Object.freeze({});
 type Contract = RuntimeContract;
-const proxies = new WeakMap<object, WeakMap<Contract, object>>();
+const proxies = new WeakMap<object, WeakMap<Contract, EffectifiedFacade>>();
 
 /** Adapt a PromiseApp using its known contract, or an arbitrary object with an explicit contract. */
 export function effectify<T extends string, R extends string>(
@@ -180,12 +187,86 @@ export function effectify(target: object, contract: Contract = appContract): obj
   return wrap(target, contract);
 }
 
-function wrap(target: object, contract: Contract): object {
+function resolveContractMode(contract: Contract, property: PropertyKey): ContractMode {
+  if (contract !== appContract) {
+    return contract[property];
+  }
+  if (Object.hasOwn(appSyncMethods, property)) {
+    return "sync";
+  }
+  if (Object.hasOwn(appNamespaces, property)) {
+    return appContract;
+  }
+  return "async";
+}
+
+function wrapSyncMember(
+  members: MemberCache,
+  target: object,
+  property: PropertyKey,
+  value: Function,
+) {
+  const previous = members.get(property);
+  if (previous?.original === value) return previous.wrapped;
+  const wrapped: unknown = value.bind(target);
+  members.set(property, { original: value, wrapped });
+  return wrapped;
+}
+
+function wrapAsyncMember(
+  members: MemberCache,
+  target: object,
+  property: PropertyKey,
+  value: Function,
+) {
+  const previous = members.get(property);
+  if (previous?.original === value) return previous.wrapped;
+  const wrapped = (...args: unknown[]) =>
+    Effect.tryPromise({
+      try: () => Promise.resolve(Reflect.apply(value, target, args)),
+      catch: (error) =>
+        Schema.is(DriverError)(error)
+          ? error
+          : new DriverError({
+              message: Predicate.isError(error) ? error.message : String(error),
+              cause: error,
+            }),
+    });
+  members.set(property, { original: value, wrapped });
+  return wrapped;
+}
+
+function isNestedNamespace(mode: ContractMode): mode is RuntimeContract {
+  return mode === appContract || typeof mode === "object";
+}
+
+function resolveProxyMember(
+  target: object,
+  contract: Contract,
+  members: MemberCache,
+  property: PropertyKey,
+) {
+  if (property === "then") return undefined;
+  const value: unknown = Reflect.get(target, property, target);
+  const mode = resolveContractMode(contract, property);
+  if (mode === "sync" || mode === "value" || mode === undefined) {
+    return typeof value === "function" ? wrapSyncMember(members, target, property, value) : value;
+  }
+  if (typeof value === "function") {
+    return wrapAsyncMember(members, target, property, value);
+  }
+  if (value !== null && typeof value === "object" && isNestedNamespace(mode)) {
+    return wrap(value, mode);
+  }
+  return value;
+}
+
+function wrap(target: object, contract: Contract): EffectifiedFacade {
   const cached = proxies.get(target)?.get(contract);
   if (cached) return cached;
-  const members = new Map<PropertyKey, { original: unknown; wrapped: unknown }>();
+  const members: MemberCache = new Map();
   // Use a facade, so wrapping a frozen namespace does not violate Proxy invariants.
-  const proxy = new Proxy(
+  const proxy = new Proxy<EffectifiedFacade>(
     {},
     {
       ownKeys: () => Reflect.ownKeys(target),
@@ -194,54 +275,10 @@ function wrap(target: object, contract: Contract): object {
         const descriptor = Reflect.getOwnPropertyDescriptor(target, property);
         return descriptor ? { ...descriptor, configurable: true } : undefined;
       },
-      get(_facade, property) {
-        if (property === "then") return undefined;
-        const value: unknown = Reflect.get(target, property, target);
-        const mode =
-          contract === appContract
-            ? Object.hasOwn(appSyncMethods, property)
-              ? "sync"
-              : Object.hasOwn(appNamespaces, property)
-                ? appContract
-                : "async"
-            : contract[property];
-        if (mode === "sync" || mode === "value" || mode === undefined) {
-          if (typeof value !== "function") return value;
-          const previous = members.get(property);
-          if (previous?.original === value) return previous.wrapped;
-          const wrapped: unknown = value.bind(target);
-          members.set(property, { original: value, wrapped });
-          return wrapped;
-        }
-        if (typeof value === "function") {
-          const previous = members.get(property);
-          if (previous?.original === value) return previous.wrapped;
-          const wrapped = (...args: unknown[]) =>
-            Effect.tryPromise({
-              try: () => Promise.resolve(Reflect.apply(value, target, args)),
-              catch: (error) =>
-                Schema.is(DriverError)(error)
-                  ? error
-                  : new DriverError({
-                      message: Predicate.isError(error) ? error.message : String(error),
-                      cause: error,
-                    }),
-            });
-          members.set(property, { original: value, wrapped });
-          return wrapped;
-        }
-        if (
-          value !== null &&
-          typeof value === "object" &&
-          (mode === appContract || typeof mode === "object")
-        ) {
-          return wrap(value, mode === appContract ? appContract : mode);
-        }
-        return value;
-      },
+      get: (_facade, property) => resolveProxyMember(target, contract, members, property),
     },
   );
-  const byContract = proxies.get(target) ?? new WeakMap<Contract, object>();
+  const byContract = proxies.get(target) ?? new WeakMap<Contract, EffectifiedFacade>();
   byContract.set(contract, proxy);
   proxies.set(target, byContract);
   return proxy;

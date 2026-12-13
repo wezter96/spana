@@ -377,7 +377,7 @@ export function route<E, R>(
     }).pipe(Effect.onError(() => remove));
     const registration: HandlerRegistration<RouteHandlerError> = { failures: runtime.failures };
     return registration;
-  });
+  }).pipe(Effect.withSpan("Spana.route"));
 }
 
 // ---- dialog ----
@@ -472,5 +472,5 @@ export function onDialog<E, R>(
     ).pipe(Effect.onError(() => reset));
     const registration: HandlerRegistration<DialogHandlerError> = { failures: runtime.failures };
     return registration;
-  });
+  }).pipe(Effect.withSpan("Spana.onDialog"));
 }

@@ -1,6 +1,5 @@
 import { optionalItems } from "../core/compact.js";
 import type { AppConfig, AppiumExecutionConfig, SauceLabsHelperConfig } from "../schemas/config.js";
-import type { Platform } from "../schemas/selector.js";
 import {
   parseAppiumCredentials,
   readOptionRecord,
@@ -9,6 +8,14 @@ import {
 } from "./common.js";
 import { isRecord } from "../core/type-guards.js";
 import type { CloudProvider, CloudProviderHelper, ProviderRunResult } from "./provider.js";
+
+type CloudCapabilities = Parameters<CloudProvider["extractMeta"]>[1];
+type CloudOptionRecord = ReturnType<typeof readOptionRecord>;
+
+interface SauceConnectState {
+  tunnelCleanup: (() => Promise<void>) | undefined;
+  generatedTunnelName: string | undefined;
+}
 
 function detectSauceRegion(hostname: string): string {
   if (hostname.includes("eu-central")) {
@@ -20,6 +27,15 @@ function detectSauceRegion(hostname: string): string {
   }
 
   return "us-west";
+}
+
+function extractSauceAppId(
+  response: Awaited<ReturnType<typeof uploadMultipartJson>>,
+): string | undefined {
+  const item = isRecord(response["item"]) ? response["item"] : undefined;
+  if (typeof item?.["id"] === "string" && item["id"]) return item["id"];
+  if (typeof response["id"] === "string" && response["id"]) return response["id"];
+  return undefined;
 }
 
 async function resolveSauceAppReference(
@@ -56,11 +72,7 @@ async function resolveSauceAppReference(
     fields: managedApp?.name ? { name: managedApp.name } : undefined,
   });
 
-  const item = isRecord(response["item"]) ? response["item"] : undefined;
-  const appId =
-    (typeof item?.["id"] === "string" && item["id"]) ||
-    (typeof response["id"] === "string" && response["id"]);
-
+  const appId = extractSauceAppId(response);
   if (!appId) {
     throw new Error("Sauce Labs upload did not return an app id.");
   }
@@ -98,6 +110,27 @@ async function startSauceConnect(
   });
 }
 
+async function configureSauceConnect(
+  appiumUrl: string,
+  helperConfig: SauceLabsHelperConfig,
+  mergedOptions: CloudOptionRecord,
+  state: SauceConnectState,
+): Promise<void> {
+  if (!helperConfig.connect?.enabled) return;
+
+  const explicitTunnelName =
+    typeof mergedOptions["tunnelName"] === "string"
+      ? mergedOptions["tunnelName"]
+      : helperConfig.connect.tunnelName;
+  const tunnelName = explicitTunnelName ?? (state.generatedTunnelName ??= `spana-${process.pid}`);
+
+  mergedOptions["tunnelName"] = tunnelName;
+
+  if (!state.tunnelCleanup) {
+    state.tunnelCleanup = await startSauceConnect(appiumUrl, helperConfig, tunnelName);
+  }
+}
+
 export class SauceLabsProvider implements CloudProvider {
   name() {
     return "Sauce Labs";
@@ -105,39 +138,25 @@ export class SauceLabsProvider implements CloudProvider {
 
   createHelper(appiumUrl: string, config: AppiumExecutionConfig): CloudProviderHelper {
     const helperConfig = config.saucelabs;
-    let tunnelCleanup: (() => Promise<void>) | undefined;
-    let generatedTunnelName: string | undefined;
+    const connectState: SauceConnectState = {
+      tunnelCleanup: undefined,
+      generatedTunnelName: undefined,
+    };
     const uploadedApps = new Map<string, string>();
 
     return {
-      prepareCapabilities: async (
-        _platform: Platform,
-        caps: Record<string, unknown>,
-        appConfig?: AppConfig,
-      ) => {
+      prepareCapabilities: async (_platform, caps, appConfig) => {
         if (!helperConfig) {
           return caps;
         }
 
         const existingOptions = readOptionRecord(caps["sauce:options"], "sauce:options");
-        const mergedOptions: Record<string, unknown> = {
+        const mergedOptions = {
           ...helperConfig.options,
           ...existingOptions,
         };
 
-        if (helperConfig.connect?.enabled) {
-          const explicitTunnelName =
-            typeof mergedOptions["tunnelName"] === "string"
-              ? mergedOptions["tunnelName"]
-              : helperConfig.connect.tunnelName;
-          const tunnelName = explicitTunnelName ?? (generatedTunnelName ??= `spana-${process.pid}`);
-
-          mergedOptions["tunnelName"] = tunnelName;
-
-          if (!tunnelCleanup) {
-            tunnelCleanup = await startSauceConnect(appiumUrl, helperConfig, tunnelName);
-          }
-        }
+        await configureSauceConnect(appiumUrl, helperConfig, mergedOptions, connectState);
 
         const nextCaps = { ...caps };
         if (Object.keys(mergedOptions).length > 0) {
@@ -159,16 +178,16 @@ export class SauceLabsProvider implements CloudProvider {
         return nextCaps;
       },
       cleanup: async () => {
-        if (tunnelCleanup) {
-          const cleanup = tunnelCleanup;
-          tunnelCleanup = undefined;
+        if (connectState.tunnelCleanup) {
+          const cleanup = connectState.tunnelCleanup;
+          connectState.tunnelCleanup = undefined;
           await cleanup();
         }
       },
     };
   }
 
-  extractMeta(sessionId: string, caps: Record<string, unknown>, meta: Record<string, string>) {
+  extractMeta(sessionId: string, caps: CloudCapabilities, meta: Record<string, string>) {
     meta["sessionId"] = sessionId;
     const opts = caps["sauce:options"];
     if (isRecord(opts)) {

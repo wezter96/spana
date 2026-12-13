@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const execFileAsync = promisify(execFile);
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import type { WebBrowserEngine } from "./schemas/config.js";
 import { DriverError } from "./errors.js";
 import { flow } from "./api/flow.js";
 import { suite } from "./api/suite.js";
@@ -31,6 +32,29 @@ import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "./drivers/cdp-
 import { parseWebHierarchy } from "./drivers/playwright-parser.js";
 import { and, byAltText, byLabel, byPlaceholder, byTitle } from "./schemas/selector.js";
 import type { RawDriverService } from "./drivers/raw-driver.js";
+
+const JsonReportAnnotationsSchema = Schema.Struct({
+  results: Schema.Array(
+    Schema.Struct({
+      tags: Schema.optional(Schema.Array(Schema.String)),
+      annotations: Schema.optional(
+        Schema.Array(
+          Schema.Struct({ type: Schema.String, description: Schema.optional(Schema.String) }),
+        ),
+      ),
+    }),
+  ),
+});
+
+const PackageVersionSchema = Schema.Struct({ version: Schema.String });
+const SummaryCountsSchema = Schema.Struct({
+  total: Schema.Finite,
+  passed: Schema.Finite,
+  failed: Schema.Finite,
+});
+const CustomWebEngineSchema = Schema.declare(
+  (input): input is WebBrowserEngine => typeof input === "string",
+);
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix = "spana-mig-"): string {
@@ -94,9 +118,11 @@ describe("Playwright migration feedback — unit coverage", () => {
     junitReporter.onRunComplete({ ...summary, platforms: ["web"] });
 
     expect(existsSync(jsonFile)).toBe(true);
-    const parsed = JSON.parse(readFileSync(jsonFile, "utf8"));
-    expect(parsed.results[0].tags).toEqual(["smoke", "auth"]);
-    expect(parsed.results[0].annotations).toEqual([{ type: "issue", description: "PROJ-123" }]);
+    const parsed = Schema.decodeUnknownSync(JsonReportAnnotationsSchema)(
+      JSON.parse(readFileSync(jsonFile, "utf8")),
+    );
+    expect(parsed.results[0]?.tags).toEqual(["smoke", "auth"]);
+    expect(parsed.results[0]?.annotations).toEqual([{ type: "issue", description: "PROJ-123" }]);
 
     expect(existsSync(junitFile)).toBe(true);
     const xml = readFileSync(junitFile, "utf8");
@@ -188,12 +214,12 @@ describe("Playwright migration feedback — unit coverage", () => {
       expect(resolveDriverAdapter("web", "servo")?.name).toBe("servo-browser");
       expect(listDriverAdapters().some((a) => a.name === "servo-browser")).toBe(true);
 
-      const customEngineConfig: Parameters<typeof buildWebRuntime>[0] = JSON.parse(
-        JSON.stringify({
-          apps: { web: { url: "https://example.test" } },
-          execution: { web: { engine: "servo" } },
-        }),
-      );
+      const customEngineConfig: Parameters<typeof buildWebRuntime>[0] = {
+        apps: { web: { url: "https://example.test" } },
+        execution: {
+          web: { engine: Schema.decodeUnknownSync(CustomWebEngineSchema)("servo") },
+        },
+      };
       const built = await buildWebRuntime(customEngineConfig);
       expect(built.runtime.metadata.adapter).toBe("servo-browser");
       expect(calls).toContain("create:web:servo:https://example.test");
@@ -207,10 +233,10 @@ describe("Playwright migration feedback — unit coverage", () => {
 });
 
 describe("Playwright migration feedback — live Direct CDP Chromium E2E", () => {
-  let server: Server;
+  let server: Server | undefined;
   let baseUrl = "";
-  let browser: Awaited<ReturnType<typeof launchDirectCdpBrowser>>;
-  let driver: RawDriverService;
+  let browser: Awaited<ReturnType<typeof launchDirectCdpBrowser>> | undefined;
+  let driver: RawDriverService | undefined;
 
   beforeAll(async () => {
     const html = `<!doctype html>
@@ -284,8 +310,9 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
       res.writeHead(200, { "content-type": "text/html" });
       res.end(html);
     });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    const addr = server.address();
+    const activeServer = server;
+    await new Promise<void>((done) => activeServer.listen(0, "127.0.0.1", done));
+    const addr = activeServer.address();
     baseUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
     browser = await launchDirectCdpBrowser({ headless: true });
@@ -302,7 +329,8 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
   afterAll(async () => {
     if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
     if (browser) await browser.close().catch(() => {});
-    if (server) await new Promise<void>((r) => server.close(() => r()));
+    const activeServer = server;
+    if (activeServer) await new Promise<void>((r) => activeServer.close(() => r()));
   });
 
   test("1.15 concurrent launchDirectCdpBrowser calls bind distinct ports without collision", async () => {
@@ -398,7 +426,7 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
 
         // 3.1 evaluate with undefined arg & 3.18 return typing
         const undefRes = await app.evaluate(
-          (a: unknown, b: string) => ({ aIsUndef: a === undefined, b }),
+          (a: string | undefined, b: string) => ({ aIsUndef: a === undefined, b }),
           undefined,
           "ok",
         );
@@ -484,6 +512,7 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
       },
     );
 
+    if (!driver) throw new Error("expected initialized driver");
     const res = await executeFlow(f, driver, {
       appId: baseUrl,
       platform: "web",
@@ -499,7 +528,9 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
 
   describe("CLI --processes 2", () => {
     const cliEntry = resolve(import.meta.dirname, "cli/index.ts");
-    const pkg = JSON.parse(readFileSync(resolve(import.meta.dirname, "../package.json"), "utf8"));
+    const pkg = Schema.decodeUnknownSync(PackageVersionSchema)(
+      JSON.parse(readFileSync(resolve(import.meta.dirname, "../package.json"), "utf8")),
+    );
     let workDir: string;
     let hookLogFile: string;
     let jsonOut: string;
@@ -591,7 +622,7 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
         { cwd: workDir },
       ).then(
         () => undefined,
-        (err: unknown) => err,
+        (cause: unknown) => cause,
       );
 
       passWithNoTestsError = await execFileAsync(
@@ -608,7 +639,7 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
         { cwd: workDir },
       ).then(
         () => undefined,
-        (err: unknown) => err,
+        (cause: unknown) => cause,
       );
     }, 120_000);
 
@@ -617,7 +648,9 @@ describe("Playwright migration feedback — live Direct CDP Chromium E2E", () =>
     });
 
     test("1.2-1.5, 3.11 merges JSON/JUnit reports across processes and respects --grep-invert", () => {
-      const report = JSON.parse(readFileSync(jsonOut, "utf8"));
+      const report = Schema.decodeUnknownSync(SummaryCountsSchema)(
+        JSON.parse(readFileSync(jsonOut, "utf8")),
+      );
       expect(report.total).toBe(2);
       expect(report.passed).toBe(2);
       expect(report.failed).toBe(0);

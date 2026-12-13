@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Effect, Predicate } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { ifTruthy, optionalItems } from "./compact.js";
 import type { WebPerfSnapshot } from "../diagnostics/web-perf.js";
 import { runEffectPromise } from "../effect/runtime.js";
@@ -35,7 +35,7 @@ import { classifyError } from "../report/classify-error.js";
 import { createFailureBundle, writeFailureBundle } from "../report/failure-bundle.js";
 import { SessionManager, createSessions } from "./session-manager.js";
 import { getFlowSkip } from "./runner.js";
-import { asOptNumber, isRecord } from "./type-guards.js";
+import { isRecord } from "./type-guards.js";
 import { executedSourceFiles, type CoverageEntry, type CoverageRange } from "./impact-map.js";
 import {
   attachNetworkCassette,
@@ -68,43 +68,53 @@ function isCdpScreencastCapable(channel: unknown): channel is CdpScreencastLike 
   );
 }
 
-function toCoverageRange(raw: unknown): CoverageRange | undefined {
-  if (!isRecord(raw)) return undefined;
-  const startOffset = asOptNumber(raw["startOffset"]);
-  const endOffset = asOptNumber(raw["endOffset"]);
-  const count = asOptNumber(raw["count"]);
-  if (startOffset !== undefined && endOffset !== undefined && count !== undefined) {
-    return { startOffset, endOffset, count };
-  }
-  return undefined;
+const CoverageRangeSchema = Schema.Struct({
+  startOffset: Schema.Finite,
+  endOffset: Schema.Finite,
+  count: Schema.Finite,
+});
+
+const RawCoverageFunctionSchema = Schema.Struct({
+  ranges: Schema.Array(Schema.Json),
+});
+
+const RawCoverageEntrySchema = Schema.Struct({
+  url: Schema.String,
+  functions: Schema.Array(Schema.Json),
+});
+
+interface ParsedCoverageFunction {
+  ranges: CoverageRange[];
 }
 
-function toCoverageFunction(raw: unknown): { ranges: CoverageRange[] } | undefined {
-  if (!isRecord(raw) || !Array.isArray(raw["ranges"])) return undefined;
+function toCoverageFunction(raw: Schema.Json): ParsedCoverageFunction | undefined {
+  const decoded = Schema.decodeUnknownOption(RawCoverageFunctionSchema)(raw);
+  if (Option.isNone(decoded)) return undefined;
   const ranges: CoverageRange[] = [];
-  for (const item of raw["ranges"]) {
-    const range = toCoverageRange(item);
-    if (range) ranges.push(range);
+  for (const item of decoded.value.ranges) {
+    const range = Schema.decodeUnknownOption(CoverageRangeSchema)(item);
+    if (Option.isSome(range)) ranges.push(range.value);
   }
   return { ranges };
 }
 
-function toCoverageEntry(raw: unknown): CoverageEntry | undefined {
-  if (!isRecord(raw) || typeof raw["url"] !== "string" || !Array.isArray(raw["functions"])) {
-    return undefined;
-  }
-  const functions: Array<{ ranges: CoverageRange[] }> = [];
-  for (const item of raw["functions"]) {
+function toCoverageEntry(raw: Schema.Json): CoverageEntry | undefined {
+  const decoded = Schema.decodeUnknownOption(RawCoverageEntrySchema)(raw);
+  if (Option.isNone(decoded)) return undefined;
+  const functions: ParsedCoverageFunction[] = [];
+  for (const item of decoded.value.functions) {
     const fn = toCoverageFunction(item);
     if (fn) functions.push(fn);
   }
-  return { url: raw["url"], functions };
+  return { url: decoded.value.url, functions };
 }
 
 function toCoverageEntries(entries: unknown[]): CoverageEntry[] {
   const out: CoverageEntry[] = [];
   for (const raw of entries) {
-    const entry = toCoverageEntry(raw);
+    const jsonEntry = Schema.decodeUnknownOption(Schema.Json)(raw);
+    if (Option.isNone(jsonEntry)) continue;
+    const entry = toCoverageEntry(jsonEntry.value);
     if (entry) out.push(entry);
   }
   return out;
@@ -368,6 +378,14 @@ function setupFlowSession(
   const { workerIndex, parallelIndex } = resolveWorkerIndices(config);
   const isExpectedToFail = isFlowExpectedToFail(flow, platform);
 
+  const recordSoftFailure: NonNullable<
+    NonNullable<
+      NonNullable<Parameters<typeof createPromiseApp>[4]>["flowContext"]
+    >["recordSoftFailure"]
+  > = (error) => {
+    softFailures.push(error);
+  };
+
   const flowMeta = {
     flowFilePath: flow.sourcePath ?? "",
     flowName: flow.name,
@@ -375,9 +393,7 @@ function setupFlowSession(
     updateBaselines: config.updateBaselines ?? false,
     flowDeadlineMs: start + timeout,
     toPassTimeout: config.toPassTimeout,
-    recordSoftFailure: (error: unknown) => {
-      softFailures.push(error);
-    },
+    recordSoftFailure,
   };
 
   let lastActiveDriver: RawDriverService = driver;
@@ -495,7 +511,7 @@ function buildBaseFlowFields(
     platform: rt.platform,
     durationMs,
     steps,
-    scenarioSteps: rt.flowCtx.__scenarioSteps,
+    scenarioSteps: rt.flowCtx["__scenarioSteps"],
     ...ifTruthy(rt.flow.config.tags, (val) => ({ tags: val })),
     ...ifTruthy(rt.flow.config.annotations, (val) => ({ annotations: val })),
   };
@@ -549,15 +565,18 @@ async function captureFlowCoverage(
 async function readDriverViewport(
   driver: RawDriverService,
 ): Promise<ViewportDimensions | undefined> {
+  let viewport: ViewportDimensions | undefined;
   try {
     const info = await runEffectPromise(Effect.orDie(driver.getDeviceInfo));
     if (info.screenWidth > 0 && info.screenHeight > 0) {
-      return { width: info.screenWidth, height: info.screenHeight };
+      viewport = { width: info.screenWidth, height: info.screenHeight };
     }
-    return undefined;
-  } catch {
-    return undefined;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to read driver viewport: ${String(err)}\n`);
+    }
   }
+  return viewport;
 }
 
 async function stopVideoRecorderBestEffort(
@@ -571,17 +590,21 @@ async function stopVideoRecorderBestEffort(
   },
 ): Promise<RecordingStopResult | undefined> {
   if (!videoRecorder) return undefined;
+  let result: RecordingStopResult | undefined;
   try {
-    return await videoRecorder.stop({
+    result = await videoRecorder.stop({
       keep: options.keep,
       outputDir: options.outputDir,
       fileStem: options.fileStem,
       steps: buildPlaybackStepMarkers(options.steps),
       viewport: options.viewport,
     });
-  } catch {
-    return undefined;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to stop video recorder: ${String(err)}\n`);
+    }
   }
+  return result;
 }
 
 function appendRecordingAttachments(
@@ -717,7 +740,7 @@ async function captureFlowDiagnostics(
   }
 }
 
-async function buildEarlyFailureResult(rt: FlowRuntime, error: unknown): Promise<TestResult> {
+async function buildEarlyFailureResult(rt: FlowRuntime, error: Error): Promise<TestResult> {
   const attachments = await captureArtifacts(
     rt.driver,
     rt.artifactConfig,
@@ -729,11 +752,10 @@ async function buildEarlyFailureResult(rt: FlowRuntime, error: unknown): Promise
   const steps = rt.stepRecorder.getSteps();
   const durationMs = Date.now() - rt.start;
   await finalizeFlowRecording(rt, "failed", attachments, steps, durationMs);
-  const normalized = Predicate.isError(error) ? error : new Error(String(error));
   return {
     ...buildBaseFlowFields(rt, steps, durationMs),
     status: "failed",
-    error: classifyError(normalized, {
+    error: classifyError(error, {
       flowFilePath: rt.flow.sourcePath,
       fallbackStack: rt.stepRecorder.getLastFailureStack?.(),
     }),
@@ -861,7 +883,7 @@ async function prepareFlowExecution(rt: FlowRuntime): Promise<TestResult | undef
     await applyFlowOverrides(rt);
     await startFlowCoverage(rt);
   } catch (error) {
-    return buildEarlyFailureResult(rt, error);
+    return buildEarlyFailureResult(rt, Predicate.isError(error) ? error : new Error(String(error)));
   }
   await startFlowRecording(rt);
   rt.flowTimer.add("setupMs", Date.now() - rt.start);
@@ -888,7 +910,7 @@ async function runBeforeEachHook(rt: FlowRuntime): Promise<TestResult | undefine
     if (isFlowSkippedError(error)) {
       return buildRuntimeSkipResult(rt, error);
     }
-    return buildEarlyFailureResult(rt, error);
+    return buildEarlyFailureResult(rt, Predicate.isError(error) ? error : new Error(String(error)));
   } finally {
     rt.flowTimer.add("hooksMs", performance.now() - hookStarted);
   }
@@ -919,15 +941,15 @@ async function runFlowBodyWithTimeout(rt: FlowRuntime): Promise<void> {
       const body = withActiveStepRecorder(rt.stepRecorder, () =>
         rt.flowTimer.userCode(() => rt.flow.fn(rt.flowCtx)),
       );
-      const guardedBody = body.then(
-        (value) => {
+      const guardedBody = (async () => {
+        try {
+          const value = await body;
           if (timedOut) throw timedOut;
           return value;
-        },
-        (error: unknown) => {
+        } catch (error) {
           throw timedOut ?? error;
-        },
-      );
+        }
+      })();
       return Promise.race([
         guardedBody,
         new Promise<never>((_, reject) => {
@@ -992,16 +1014,16 @@ async function finalizePassedFlowResult(
 
 async function handleCassetteOnFailure(
   cassette: AttachedCassette | undefined,
-  error: unknown,
+  error: Error,
 ): Promise<void> {
   if (!cassette) return;
-  if (cassette.stats.missed.length > 0 && Predicate.isError(error)) {
+  if (cassette.stats.missed.length > 0) {
     error.message += `\n(networkCassette replay had no recording for ${cassette.stats.missed.length} call(s), e.g. ${cassette.stats.missed[0]})`;
   }
   await cassette.detach();
 }
 
-function finalizeExpectedFailureResult(rt: FlowRuntime, error: unknown): TestResult {
+function finalizeExpectedFailureResult(rt: FlowRuntime, error: Error): TestResult {
   rt.agent.finalize(true);
   const steps = rt.stepRecorder.getSteps();
   const durationMs = Date.now() - rt.start;
@@ -1012,7 +1034,7 @@ function finalizeExpectedFailureResult(rt: FlowRuntime, error: unknown): TestRes
       ...optionalItems(rt.flow.config.annotations),
       {
         type: "fail",
-        description: Predicate.isError(error) ? error.message : String(error),
+        description: error.message,
       },
     ],
   };
@@ -1048,7 +1070,7 @@ function writeFailureBundleBestEffort(
 
 async function finalizeFailedFlowResult(
   rt: FlowRuntime,
-  error: unknown,
+  error: Error,
   softFailureError: Error | undefined,
 ): Promise<TestResult> {
   rt.agent.finalize(false);
@@ -1066,11 +1088,10 @@ async function finalizeFailedFlowResult(
   const durationMs = Date.now() - rt.start;
   await finalizeFlowRecording(rt, "failed", attachments, steps, durationMs);
 
-  const normalized = Predicate.isError(error) ? error : new Error(String(error));
   const flowError =
     rt.softFailures.length > 0 && error !== softFailureError
-      ? aggregateSoftFailures(rt.softFailures, normalized)
-      : normalized;
+      ? aggregateSoftFailures(rt.softFailures, error)
+      : error;
   await captureFlowDiagnostics(rt, "failed", attachments, steps, durationMs, {
     message: flowError.message,
     stack: flowError.stack,
@@ -1107,16 +1128,14 @@ async function finalizeFailedFlowResult(
 
 async function handleFlowBodyError(
   rt: FlowRuntime,
-  error: unknown,
+  error: Error,
   softFailureError: Error | undefined,
 ): Promise<TestResult> {
   if (isFlowSkippedError(error)) {
     return buildRuntimeSkipResult(rt, error);
   }
   const isUnexpectedPass =
-    rt.isExpectedToFail &&
-    Predicate.isError(error) &&
-    error.message.includes("was marked as expected to fail (flow.fail)");
+    rt.isExpectedToFail && error.message.includes("was marked as expected to fail (flow.fail)");
   if (rt.isExpectedToFail && !isUnexpectedPass) {
     return finalizeExpectedFailureResult(rt, error);
   }
@@ -1183,8 +1202,9 @@ async function executeFlowBody(rt: FlowRuntime): Promise<TestResult> {
     }
     return await finalizePassedFlowResult(rt, cassette);
   } catch (error) {
-    await handleCassetteOnFailure(cassette, error);
-    return handleFlowBodyError(rt, error, softFailureError);
+    const normalizedError = Predicate.isError(error) ? error : new Error(String(error));
+    await handleCassetteOnFailure(cassette, normalizedError);
+    return handleFlowBodyError(rt, normalizedError, softFailureError);
   }
 }
 

@@ -5,7 +5,10 @@ import {
 } from "./client.js";
 
 export interface ElectronContextBridgeLike {
-  exposeInMainWorld(apiKey: string, api: unknown): void;
+  exposeInMainWorld(
+    apiKey: string,
+    api: { readonly url: string; readonly isConnected: () => boolean },
+  ): void;
 }
 
 export interface ElectronPreloadBridgeOptions extends SpanaBridgeClientOptions {
@@ -17,6 +20,61 @@ export interface ElectronPreloadBridgeOptions extends SpanaBridgeClientOptions {
   exposeKey?: string;
 }
 
+interface ElectronEnvInfo {
+  readonly envFlag: string | undefined;
+  readonly envUrl: string | undefined;
+  readonly envPort: number | undefined;
+  readonly electronVersion: string | undefined;
+}
+
+function readElectronEnv(): ElectronEnvInfo {
+  if (typeof process === "undefined") {
+    return {
+      envFlag: undefined,
+      envUrl: undefined,
+      envPort: undefined,
+      electronVersion: undefined,
+    };
+  }
+  const rawPort = process.env["SPANA_BRIDGE_PORT"];
+  return {
+    envFlag: process.env["SPANA_BRIDGE"],
+    envUrl: process.env["SPANA_BRIDGE_URL"],
+    envPort: rawPort ? Number.parseInt(rawPort, 10) : undefined,
+    electronVersion: process.versions["electron"],
+  };
+}
+
+function isElectronBridgeEnabled(
+  options: ElectronPreloadBridgeOptions,
+  envInfo: ElectronEnvInfo,
+): boolean {
+  if (options.enabled !== undefined) {
+    return options.enabled;
+  }
+  return Boolean(
+    envInfo.envFlag === "1" || envInfo.envUrl || envInfo.envPort || options.url || options.port,
+  );
+}
+
+function exposeElectronBridgeMeta(
+  contextBridge: ElectronContextBridgeLike | undefined,
+  exposeKey: string | undefined,
+  handle: SpanaBridgeHandle,
+): void {
+  if (!contextBridge) {
+    return;
+  }
+  try {
+    contextBridge.exposeInMainWorld(exposeKey ?? "__spanaBridgeMeta", {
+      url: handle.url,
+      isConnected: () => handle.isConnected(),
+    });
+  } catch {
+    // contextIsolation may be disabled; handle is already attached to window.__SPANA_BRIDGE__
+  }
+}
+
 /**
  * Electron preload wrapper around `initSpanaBridge`.
  *
@@ -26,42 +84,22 @@ export interface ElectronPreloadBridgeOptions extends SpanaBridgeClientOptions {
 export function initElectronSpanaBridge(
   options: ElectronPreloadBridgeOptions = {},
 ): SpanaBridgeHandle | null {
-  const env = typeof process !== "undefined" ? process.env : {};
-  const envUrl = env["SPANA_BRIDGE_URL"];
-  const envPort = env["SPANA_BRIDGE_PORT"]
-    ? Number.parseInt(env["SPANA_BRIDGE_PORT"], 10)
-    : undefined;
-
-  const isEnabled =
-    options.enabled !== undefined
-      ? options.enabled
-      : Boolean(env["SPANA_BRIDGE"] === "1" || envUrl || envPort || options.url || options.port);
-
-  if (!isEnabled) {
+  const envInfo = readElectronEnv();
+  if (!isElectronBridgeEnabled(options, envInfo)) {
     return null;
   }
 
   const handle = initSpanaBridge({
     ...options,
-    url: options.url ?? envUrl,
-    port: options.port ?? envPort ?? 9333,
+    url: options.url ?? envInfo.envUrl,
+    port: options.port ?? envInfo.envPort ?? 9333,
     meta: {
       shell: "electron",
-      electronVersion: typeof process !== "undefined" ? process.versions["electron"] : undefined,
+      electronVersion: envInfo.electronVersion,
       ...options.meta,
     },
   });
 
-  if (options.contextBridge) {
-    try {
-      options.contextBridge.exposeInMainWorld(options.exposeKey ?? "__spanaBridgeMeta", {
-        url: handle.url,
-        isConnected: () => handle.isConnected(),
-      });
-    } catch {
-      // contextIsolation may be disabled; handle is already attached to window.__SPANA_BRIDGE__
-    }
-  }
-
+  exposeElectronBridgeMeta(options.contextBridge, options.exposeKey, handle);
   return handle;
 }

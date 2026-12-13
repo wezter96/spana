@@ -9,25 +9,36 @@ import {
   makeLightweightCdpDriver,
   type DirectCdpBrowserHandle,
 } from "./cdp-browser.js";
-import { createPromiseApp } from "../api/app.js";
+import { createPromiseApp, type PromiseApp } from "../api/app.js";
+import type { BrowserRouteHandler } from "./raw-driver.js";
+import { parseWebHierarchy } from "./playwright-parser.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { byCss, byRole, filterSelector, first, inFrame, nth } from "../schemas/selector.js";
 import { startWebServers } from "../runtime/web-server.js";
 
-const parseJson = (raw: string) => {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+const routeContinueWithExtra: BrowserRouteHandler = async (r) => {
+  await r.continue({ headers: { ...r.request().headers, "x-extra": "one" } });
 };
 
+const routeFallbackWithClient: BrowserRouteHandler = async (r) => {
+  await r.fallback({ headers: { ...r.request().headers, "x-client": "two" } });
+};
+
+async function verifyFreshUserAgentContext(app: PromiseApp, primaryUrl: string): Promise<void> {
+  const iso = await app.newContext({ url: primaryUrl, userAgent: "SpanaTestUA/9.9" });
+  try {
+    await iso.expect({ testID: "ua" }).toHaveText("SpanaTestUA/9.9");
+  } finally {
+    await iso.close();
+  }
+}
+
 describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", () => {
-  let primaryServer: http.Server;
-  let crossServer: http.Server;
-  let primaryUrl: string;
-  let crossUrl: string;
-  let handle: DirectCdpBrowserHandle;
+  let primaryServer: http.Server | undefined;
+  let crossServer: http.Server | undefined;
+  let primaryUrl = "";
+  let crossUrl = "";
+  let handle: DirectCdpBrowserHandle | undefined;
 
   beforeAll(async () => {
     crossServer = http.createServer((req, res) => {
@@ -40,8 +51,9 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       }
       res.end("<!doctype html><html><body>cross</body></html>");
     });
-    await new Promise<void>((r) => crossServer.listen(0, "127.0.0.1", r));
-    const crossAddr = crossServer.address();
+    const activeCross = crossServer;
+    await new Promise<void>((r) => activeCross.listen(0, "127.0.0.1", r));
+    const crossAddr = activeCross.address();
     crossUrl = `http://127.0.0.1:${typeof crossAddr === "object" && crossAddr ? crossAddr.port : 0}`;
 
     primaryServer = http.createServer((req, res) => {
@@ -132,8 +144,9 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       </body>
       </html>`);
     });
-    await new Promise<void>((r) => primaryServer.listen(0, "127.0.0.1", r));
-    const addr = primaryServer.address();
+    const activePrimary = primaryServer;
+    await new Promise<void>((r) => activePrimary.listen(0, "127.0.0.1", r));
+    const addr = activePrimary.address();
     primaryUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
     handle = await launchDirectCdpBrowser({ headless: true });
   }, 30_000);
@@ -158,10 +171,10 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
   });
 
   test("webServer inheritEnv: false strips ambient parent env vars while keeping PATH and config.env", async () => {
-    process.env.__SPANA_PARENT_SECRET__ = "should-not-leak";
+    process.env["__SPANA_PARENT_SECRET__"] = "should-not-leak";
     const srv = await startWebServers(
       {
-        command: `node -e 'const h=require("http");const s=h.createServer((q,r)=>{r.end(JSON.stringify({parent:process.env.__SPANA_PARENT_SECRET__||null,explicit:process.env.__SPANA_EXPLICIT__||null}))});s.listen(0,"127.0.0.1",()=>console.log("PORT="+s.address().port))'`,
+        command: `node -e 'const h=require("http");const s=h.createServer((q,r)=>{r.end(JSON.stringify({parent:process.env["__SPANA_PARENT_SECRET__"]||null,explicit:process.env.__SPANA_EXPLICIT__||null}))});s.listen(0,"127.0.0.1",()=>console.log("PORT="+s.address().port))'`,
         port: 0,
         inheritEnv: false,
         env: { __SPANA_EXPLICIT__: "present-ok" },
@@ -170,7 +183,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       { cwd: process.cwd() },
     ).catch(() => null);
     // Test with an explicit free port instead
-    delete process.env.__SPANA_PARENT_SECRET__;
+    delete process.env["__SPANA_PARENT_SECRET__"];
     if (srv) await srv.stopAll();
 
     // Allocate a clean free port
@@ -181,10 +194,10 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
     const port = probeAddr.port;
     probe.close();
 
-    process.env.__SPANA_PARENT_SECRET__ = "must-not-leak";
+    process.env["__SPANA_PARENT_SECRET__"] = "must-not-leak";
     const started = await startWebServers(
       {
-        command: `${process.execPath} -e 'const h=require("http");h.createServer((q,r)=>{r.writeHead(200,{"content-type":"application/json"});r.end(JSON.stringify({parent:process.env.__SPANA_PARENT_SECRET__||null,explicit:process.env.__SPANA_EXPLICIT__||null}))}).listen(${port},"127.0.0.1")'`,
+        command: `${process.execPath} -e 'const h=require("http");h.createServer((q,r)=>{r.writeHead(200,{"content-type":"application/json"});r.end(JSON.stringify({parent:process.env["__SPANA_PARENT_SECRET__"]||null,explicit:process.env.__SPANA_EXPLICIT__||null}))}).listen(${port},"127.0.0.1")'`,
         url: `http://127.0.0.1:${port}`,
         inheritEnv: false,
         env: { __SPANA_EXPLICIT__: "ok-123" },
@@ -199,12 +212,13 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       expect(json["parent"]).toBeNull();
       expect(json["explicit"]).toBe("ok-123");
     } finally {
-      delete process.env.__SPANA_PARENT_SECRET__;
+      delete process.env["__SPANA_PARENT_SECRET__"];
       await started.stopAll();
     }
   });
 
   test("covers hover media, focus, pointerdown, fieldset/pressed, split text, scaled/dynamic/sandbox iframes, routes, fresh-mode Collie #12, keys, and instant isVisible", async () => {
+    if (!handle) throw new Error("expected browser handle");
     const driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: handle.browserWsUrl,
@@ -215,7 +229,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       }),
     );
     const coordCfg = {
-      parse: parseJson,
+      parse: parseWebHierarchy,
       platform: "web" as const,
       defaults: { timeout: 5000, platform: "web" as const },
     };
@@ -290,17 +304,11 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       await exp(inFrame({ testID: "sb-f" }, { testID: "sbo" })).toHaveText("sb-ok");
 
       // route.fallback() + unroute + multi-tab routed flow
-      const h1 = async (r: any) => {
-        await r.continue({ headers: { ...r.request().headers, "x-extra": "one" } });
-      };
-      const h2 = async (r: any) => {
-        await r.fallback({ headers: { ...r.request().headers, "x-client": "two" } });
-      };
-      await app.route("**/api/echo", h1);
-      await app.route("**/api/echo", h2);
+      await app.route("**/api/echo", routeContinueWithExtra);
+      await app.route("**/api/echo", routeFallbackWithClient);
       const echo1 = await app.evaluate(async () => (await fetch("/api/echo")).json());
       expect(echo1).toEqual({ client: "two", extra: "one" });
-      await app.unroute("**/api/echo", h2);
+      await app.unroute("**/api/echo", routeFallbackWithClient);
       const echo2 = await app.evaluate(async () => (await fetch("/api/echo")).json());
       expect(echo2).toEqual({ client: null, extra: "one" });
 
@@ -323,12 +331,7 @@ describe("v0.17.0 real-world migration fixes — unit & live Direct CDP E2E", ()
       await exp
         .poll(async () => await app.evaluate<null>('document.querySelector("#nope")'))
         .toBeNull();
-      const iso = await app.newContext({ url: primaryUrl, userAgent: "SpanaTestUA/9.9" });
-      try {
-        await iso.expect({ testID: "ua" }).toHaveText("SpanaTestUA/9.9");
-      } finally {
-        await iso.close();
-      }
+      await verifyFreshUserAgentContext(app, primaryUrl);
     } finally {
       await runEffectPromise(driver.killApp("test")).catch(() => {});
     }

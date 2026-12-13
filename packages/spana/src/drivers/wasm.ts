@@ -3,7 +3,7 @@ import { runEffectPromise } from "../effect/runtime.js";
 import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { Effect, Predicate } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import { DriverError, formatError } from "../errors.js";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Element } from "../schemas/element.js";
@@ -16,8 +16,11 @@ import { isWasmTrapError, type WasmMetrics, type WasmTrap } from "./wasm-utils.j
 const execFileAsync = promisify(execFile);
 
 export type WasmRuntimeMode = "in-process" | "wasi" | "wasmtime";
-type WasmImports = Record<string, Record<string, unknown>>;
-type WasmExports = Record<string, unknown>;
+type WasmImportObject = NonNullable<Parameters<typeof WebAssembly.instantiate>[1]>;
+type WasmImportValue = WasmImportObject[string][string];
+type WasmImports = WasmImportObject;
+type WasmExports = WebAssembly.Instance["exports"];
+type WasmExportValue = WasmExports[string];
 
 export interface WasmDriverOptions {
   /** Path to a compiled `.wasm` binary (or pass raw `wasmBytes`). */
@@ -55,26 +58,32 @@ export interface WasmEvalContext {
   writeUtf8(ptr: number, text: string): number;
 }
 
-type WasmImportObject = NonNullable<Parameters<typeof WebAssembly.instantiate>[1]>;
+const WASM_IMPORT_OBJECT_TAGS = new Set([
+  "[object WebAssembly.Global]",
+  "[object WebAssembly.Memory]",
+  "[object WebAssembly.Table]",
+]);
 
-function toWebAssemblyImports(raw: unknown): WasmImportObject {
+function filterModuleImports(modObj: object): WasmImportObject[string] {
+  const modImports: WasmImportObject[string] = {};
+  for (const [key, val] of Object.entries(modObj)) {
+    if (
+      typeof val === "function" ||
+      typeof val === "number" ||
+      WASM_IMPORT_OBJECT_TAGS.has(Object.prototype.toString.call(val))
+    ) {
+      modImports[key] = uncheckedCast<WasmImportValue>(val);
+    }
+  }
+  return modImports;
+}
+
+function toWebAssemblyImports(raw: object | undefined): WasmImportObject {
   const out: WasmImportObject = {};
-  if (!isRecord(raw)) return out;
+  if (!raw || !isRecord(raw)) return out;
   for (const [ns, modObj] of Object.entries(raw)) {
     if (!isRecord(modObj)) continue;
-    const modImports: WasmImportObject[string] = {};
-    for (const [key, val] of Object.entries(modObj)) {
-      if (
-        typeof val === "function" ||
-        typeof val === "number" ||
-        val instanceof WebAssembly.Global ||
-        val instanceof WebAssembly.Memory ||
-        val instanceof WebAssembly.Table
-      ) {
-        modImports[key] = val;
-      }
-    }
-    out[ns] = modImports;
+    out[ns] = filterModuleImports(modObj);
   }
   return out;
 }
@@ -91,13 +100,107 @@ function emptyRoot(): Element {
   };
 }
 
+function isWasmMemory(val: WasmExportValue | undefined): val is WebAssembly.Memory {
+  return Object.prototype.toString.call(val) === "[object WebAssembly.Memory]";
+}
+
 function findPrimaryMemory(exports: WasmExports | null): WebAssembly.Memory | undefined {
   if (!exports) return undefined;
-  if (exports.memory instanceof WebAssembly.Memory) return exports.memory;
+  const primary = exports["memory"];
+  if (isWasmMemory(primary)) return primary;
   for (const val of Object.values(exports)) {
-    if (val instanceof WebAssembly.Memory) return val;
+    if (isWasmMemory(val)) return val;
   }
   return undefined;
+}
+
+function buildWasmtimeCliArgs(options: WasmDriverOptions): string[] {
+  if (!options.modulePath) {
+    throw new Error('WASM runtime "wasmtime" requires `modulePath` on disk.');
+  }
+  const cliArgs: string[] = [];
+  for (const [guest, host] of Object.entries(options.preopens ?? {})) {
+    cliArgs.push("--dir", `${host}::${guest}`);
+  }
+  for (const [k, v] of Object.entries(options.env ?? {})) {
+    cliArgs.push("--env", `${k}=${v}`);
+  }
+  cliArgs.push(options.modulePath, ...optionalItems(options.args));
+  return cliArgs;
+}
+
+const WasmJsonSchema = Schema.fromJsonString(Schema.Json);
+
+function extractElementBounds(rawBounds: Schema.Json | undefined): Element["bounds"] {
+  const b = isRecord(rawBounds) ? rawBounds : {};
+  return {
+    x: asOptNumber(b["x"]) ?? 0,
+    y: asOptNumber(b["y"]) ?? 0,
+    width: asOptNumber(b["width"]) ?? 0,
+    height: asOptNumber(b["height"]) ?? 0,
+  };
+}
+
+function extractElementAttributes(rawAttrs: Schema.Json | undefined) {
+  const attrs: Record<string, string> = {};
+  if (!isRecord(rawAttrs)) return attrs;
+  for (const [k, v] of Object.entries(rawAttrs)) {
+    if (typeof v === "string") attrs[k] = v;
+  }
+  return attrs;
+}
+
+function jsonToElement(value: Schema.Json): Element {
+  if (!isRecord(value)) return emptyRoot();
+  const attrs = extractElementAttributes(value["attributes"]);
+  const rawChildren = value["children"];
+  const children = Array.isArray(rawChildren) ? rawChildren.map(jsonToElement) : undefined;
+  return {
+    id: asOptString(value["id"]),
+    text: asOptString(value["text"]),
+    textContent: asOptString(value["textContent"]),
+    value: asOptString(value["value"]),
+    accessibilityLabel: asOptString(value["accessibilityLabel"]),
+    accessibleDescription: asOptString(value["accessibleDescription"]),
+    resourceId: asOptString(value["resourceId"]),
+    elementType: asOptString(value["elementType"]),
+    role: asOptString(value["role"]),
+    bounds: extractElementBounds(value["bounds"]),
+    enabled: asOptBoolean(value["enabled"]),
+    visible: asOptBoolean(value["visible"]),
+    clickable: asOptBoolean(value["clickable"]),
+    focused: asOptBoolean(value["focused"]),
+    checked: asOptBoolean(value["checked"]),
+    editable: asOptBoolean(value["editable"]),
+    empty: asOptBoolean(value["empty"]),
+    className: asOptString(value["className"]),
+    ...whenObj(Object.keys(attrs).length > 0, { attributes: attrs }),
+    ...ifDefined(children, (v) => ({ children: v })),
+  };
+}
+
+interface RecordedWasmError {
+  readonly name: string;
+  readonly message: string;
+  readonly stack?: string;
+}
+
+function toBrowserJsError(name: string, message: string, stack?: string): RecordedWasmError {
+  return { name, message, stack };
+}
+
+function captureChildOutput(err: object, consoleLogs: BrowserConsoleLog[]): void {
+  if (!isRecord(err)) return;
+  const readText = (key: "stdout" | "stderr") => {
+    const val = err[key];
+    if (typeof val === "string") return val.trim();
+    if (Buffer.isBuffer(val)) return val.toString("utf8").trim();
+    return "";
+  };
+  const outText = readText("stdout");
+  const errText = readText("stderr");
+  if (outText) consoleLogs.push({ type: "log", text: outText });
+  if (errText) consoleLogs.push({ type: "error", text: errText });
 }
 
 /**
@@ -122,17 +225,14 @@ export function createWasmDriver(
     const jsErrors: BrowserJSError[] = [];
     const wasmTraps: WasmTrap[] = [];
 
-    const recordError = (err: unknown) => {
-      const name = Predicate.isError(err) ? err.name : "Error";
-      const message = Predicate.isError(err) ? err.message : String(err);
-      const stack = Predicate.isError(err) ? err.stack : undefined;
-      jsErrors.push({ name, message, stack });
-      if (isWasmTrapError({ name, message, stack }) || err instanceof WebAssembly.RuntimeError) {
+    const recordJsError = (jsError: RecordedWasmError) => {
+      jsErrors.push(jsError);
+      if (isWasmTrapError(jsError) || jsError.name === "RuntimeError") {
         wasmTraps.push({
-          name,
-          message,
+          name: jsError.name,
+          message: jsError.message,
           source: "wasm",
-          stack,
+          stack: jsError.stack,
           timestamp: Date.now(),
         });
       }
@@ -156,73 +256,65 @@ export function createWasmDriver(
       return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     };
 
-    const instantiateNow = async (bundleId?: string) => {
-      const t0 = performance.now();
-      const bytes = await loadBytes(bundleId);
-      lastBytes = bytes;
-
-      if (runtime === "wasmtime") {
-        const binary = options.wasmtimeBinary ?? "wasmtime";
-        const cliArgs: string[] = [];
-        for (const [guest, host] of Object.entries(options.preopens ?? {})) {
-          cliArgs.push("--dir", `${host}::${guest}`);
-        }
-        for (const [k, v] of Object.entries(options.env ?? {})) {
-          cliArgs.push("--env", `${k}=${v}`);
-        }
-        if (!options.modulePath) {
-          throw new Error('WASM runtime "wasmtime" requires `modulePath` on disk.');
-        }
-        cliArgs.push(options.modulePath, ...optionalItems(options.args));
-        try {
-          const { stdout, stderr } = await execFileAsync(binary, cliArgs, { encoding: "utf8" });
-          if (stdout.trim()) consoleLogs.push({ type: "log", text: stdout.trim() });
-          if (stderr.trim()) consoleLogs.push({ type: "error", text: stderr.trim() });
-          moduleCount += 1;
-          instantiateMs = Math.round(performance.now() - t0);
-        } catch (err: any) {
-          if (err?.stdout) consoleLogs.push({ type: "log", text: String(err.stdout).trim() });
-          if (err?.stderr) consoleLogs.push({ type: "error", text: String(err.stderr).trim() });
-          recordError(err);
-          throw err;
-        }
-        return;
-      }
-
-      if (runtime === "wasi") {
-        const { WASI } = await import("node:wasi");
-        const wasi = new WASI({
-          version: "preview1",
-          args: [options.modulePath ?? "module.wasm", ...optionalItems(options.args)],
-          env: options.env ?? {},
-          preopens: options.preopens ?? {},
-        });
-        const mod = await WebAssembly.compile(bytes);
-        compiledModule = mod;
-        const imports = {
-          ...toWebAssemblyImports(wasi.getImportObject()),
-          ...toWebAssemblyImports(options.imports),
-        };
-        const inst = await WebAssembly.instantiate(mod, imports);
-        instance = inst;
+    const runWasmtime = async (t0: number) => {
+      const binary = options.wasmtimeBinary ?? "wasmtime";
+      const cliArgs = buildWasmtimeCliArgs(options);
+      try {
+        const { stdout, stderr } = await execFileAsync(binary, cliArgs, { encoding: "utf8" });
+        if (stdout.trim()) consoleLogs.push({ type: "log", text: stdout.trim() });
+        if (stderr.trim()) consoleLogs.push({ type: "error", text: stderr.trim() });
         moduleCount += 1;
-        readMemoryBytes();
         instantiateMs = Math.round(performance.now() - t0);
-        try {
-          if (typeof inst.exports._start === "function") {
-            wasi.start(inst);
-          } else if (typeof inst.exports._initialize === "function") {
-            wasi.initialize(inst);
-          }
-        } catch (err) {
-          recordError(err);
-          throw err;
+      } catch (err) {
+        if (typeof err === "object" && err !== null) {
+          captureChildOutput(err, consoleLogs);
         }
-        readMemoryBytes();
-        return;
+        recordJsError(
+          Predicate.isError(err)
+            ? toBrowserJsError(err.name, err.message, err.stack)
+            : toBrowserJsError("Error", String(err)),
+        );
+        throw err;
       }
+    };
 
-      // Default: in-process WebAssembly.instantiate
+    const runWasi = async (bytes: Uint8Array, t0: number) => {
+      const { WASI } = await import("node:wasi");
+      const wasi = new WASI({
+        version: "preview1",
+        args: [options.modulePath ?? "module.wasm", ...optionalItems(options.args)],
+        env: options.env ?? {},
+        preopens: options.preopens ?? {},
+      });
+      const mod = await WebAssembly.compile(bytes);
+      compiledModule = mod;
+      const imports = {
+        ...toWebAssemblyImports(wasi.getImportObject()),
+        ...toWebAssemblyImports(options.imports),
+      };
+      const inst = await WebAssembly.instantiate(mod, imports);
+      instance = inst;
+      moduleCount += 1;
+      readMemoryBytes();
+      instantiateMs = Math.round(performance.now() - t0);
+      try {
+        if (typeof inst.exports["_start"] === "function") {
+          wasi.start(inst);
+        } else if (typeof inst.exports["_initialize"] === "function") {
+          wasi.initialize(inst);
+        }
+      } catch (err) {
+        recordJsError(
+          Predicate.isError(err)
+            ? toBrowserJsError(err.name, err.message, err.stack)
+            : toBrowserJsError("Error", String(err)),
+        );
+        throw err;
+      }
+      readMemoryBytes();
+    };
+
+    const runInProcess = async (bytes: Uint8Array, t0: number) => {
       try {
         const mod = await WebAssembly.compile(bytes);
         compiledModule = mod;
@@ -233,13 +325,32 @@ export function createWasmDriver(
         instantiateMs = Math.round(performance.now() - t0);
         const entryFn = options.entryExport ? inst.exports[options.entryExport] : undefined;
         if (typeof entryFn === "function") {
-          Reflect.apply(entryFn, undefined, []);
+          uncheckedCast<() => void>(entryFn)();
           readMemoryBytes();
         }
       } catch (err) {
-        recordError(err);
+        recordJsError(
+          Predicate.isError(err)
+            ? toBrowserJsError(err.name, err.message, err.stack)
+            : toBrowserJsError("Error", String(err)),
+        );
         throw err;
       }
+    };
+
+    const instantiateNow = async (bundleId?: string) => {
+      const t0 = performance.now();
+      const bytes = await loadBytes(bundleId);
+      lastBytes = bytes;
+      if (runtime === "wasmtime") {
+        await runWasmtime(t0);
+        return;
+      }
+      if (runtime === "wasi") {
+        await runWasi(bytes, t0);
+        return;
+      }
+      await runInProcess(bytes, t0);
     };
 
     const buildEvalContext = (): WasmEvalContext => {
@@ -351,7 +462,7 @@ export function createWasmDriver(
         catch: (e) => new DriverError({ message: `WASM dumpHierarchy failed: ${formatError(e)}` }),
       }),
 
-      evaluate: <T = unknown>(script: string | ((...args: any[]) => T), ...args: any[]) =>
+      evaluate: <T = unknown>(script: string | ((...args: never[]) => T), ...args: unknown[]) =>
         Effect.tryPromise({
           try: async (): Promise<T> => {
             if (!instance && (options.modulePath || options.wasmBytes)) {
@@ -361,18 +472,25 @@ export function createWasmDriver(
             try {
               const res: unknown =
                 typeof script === "function"
-                  ? await script(ctx, ...args)
+                  ? await uncheckedCast<(...callArgs: unknown[]) => T | Promise<T>>(script)(
+                      ctx,
+                      ...args,
+                    )
                   : await evaluateWasmExpression(script, { ...ctx, memory: ctx.memory });
               readMemoryBytes();
               return uncheckedCast<T>(res);
             } catch (err) {
-              recordError(err);
+              recordJsError(
+                Predicate.isError(err)
+                  ? toBrowserJsError(err.name, err.message, err.stack)
+                  : toBrowserJsError("Error", String(err)),
+              );
               throw err;
             }
           },
           catch: (e) =>
             new DriverError({
-              message: `WASM evaluate failed: ${e instanceof Error ? e.message : String(e)}`,
+              message: `WASM evaluate failed: ${Predicate.isError(e) ? e.message : String(e)}`,
             }),
         }),
 
@@ -431,50 +549,7 @@ export function createWasmDriverAdapter(
       const driver = await runEffectPromise(createWasmDriver(merged));
       return {
         driver,
-        parseHierarchy: (raw) => {
-          const toElement = (value: unknown): Element => {
-            if (!isRecord(value)) return emptyRoot();
-            const b = isRecord(value["bounds"]) ? value["bounds"] : {};
-            const attrs: Record<string, string> = {};
-            if (isRecord(value["attributes"])) {
-              for (const [k, v] of Object.entries(value["attributes"])) {
-                if (typeof v === "string") attrs[k] = v;
-              }
-            }
-            const children = Array.isArray(value["children"])
-              ? value["children"].map(toElement)
-              : undefined;
-            return {
-              id: asOptString(value["id"]),
-              text: asOptString(value["text"]),
-              textContent: asOptString(value["textContent"]),
-              value: asOptString(value["value"]),
-              accessibilityLabel: asOptString(value["accessibilityLabel"]),
-              accessibleDescription: asOptString(value["accessibleDescription"]),
-              resourceId: asOptString(value["resourceId"]),
-              elementType: asOptString(value["elementType"]),
-              role: asOptString(value["role"]),
-              bounds: {
-                x: asOptNumber(b["x"]) ?? 0,
-                y: asOptNumber(b["y"]) ?? 0,
-                width: asOptNumber(b["width"]) ?? 0,
-                height: asOptNumber(b["height"]) ?? 0,
-              },
-              enabled: asOptBoolean(value["enabled"]),
-              visible: asOptBoolean(value["visible"]),
-              clickable: asOptBoolean(value["clickable"]),
-              focused: asOptBoolean(value["focused"]),
-              checked: asOptBoolean(value["checked"]),
-              editable: asOptBoolean(value["editable"]),
-              empty: asOptBoolean(value["empty"]),
-              className: asOptString(value["className"]),
-              ...whenObj(Object.keys(attrs).length > 0, { attributes: attrs }),
-              ...ifDefined(children, (v) => ({ children: v })),
-            };
-          };
-          const parsed: unknown = JSON.parse(raw);
-          return toElement(parsed);
-        },
+        parseHierarchy: (raw) => jsonToElement(Schema.decodeSync(WasmJsonSchema)(raw)),
         cleanup: async () => {
           await runEffectPromise(driver.killApp(ctx.appId)).catch(() => {});
         },

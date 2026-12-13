@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
+import { isRecord } from "../core/type-guards.js";
 
 export interface WebServerConfig {
   /** Shell command to boot the dev/preview server (e.g. `"bun run dev"` or `"npm start"`). */
@@ -48,6 +49,29 @@ export interface StartWebServersOptions {
   pollIntervalMs?: number;
 }
 
+interface SpawnLifecycle {
+  spawnError: Error | null;
+  exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null;
+}
+
+interface SpawnedWebServer {
+  child: ChildProcess;
+  lifecycle: SpawnLifecycle;
+}
+
+interface ResolvedWebServerSettings {
+  reuse: boolean;
+  timeoutMs: number;
+  pollIntervalMs: number;
+  gracefulShutdownMs: number;
+  targetUrl: string | undefined;
+  cwd: string;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function isTcpPortOpen(
   port: number,
   host = "127.0.0.1",
@@ -69,16 +93,14 @@ export async function isTcpPortOpen(
 }
 
 export async function isHttpUrlReady(url: string, timeoutMs = 1_000): Promise<boolean> {
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      redirect: "follow",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return res.status >= 200 && res.status < 400;
-  } catch {
-    return false;
-  }
+  return fetch(url, {
+    method: "GET",
+    redirect: "follow",
+    signal: AbortSignal.timeout(timeoutMs),
+  }).then(
+    (res) => res.status >= 200 && res.status < 400,
+    () => false,
+  );
 }
 
 export async function checkServerReady(config: WebServerConfig): Promise<boolean> {
@@ -116,9 +138,16 @@ function processGroupAlive(child: ChildProcess): boolean {
   try {
     process.kill(-pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    const code = isRecord(err) ? err["code"] : undefined;
+    return code === "EPERM";
   }
+}
+
+async function pollUntilTreeExits(treeAlive: () => boolean, deadline: number): Promise<void> {
+  if (!treeAlive() || Date.now() >= deadline) return;
+  await delay(20);
+  return pollUntilTreeExits(treeAlive, deadline);
 }
 
 /**
@@ -130,19 +159,135 @@ function processGroupAlive(child: ChildProcess): boolean {
 async function stopChildProcess(child: ChildProcess, gracefulMs: number): Promise<void> {
   const treeAlive = () =>
     (child.exitCode === null && child.signalCode === null) || processGroupAlive(child);
-  const waitForTreeExit = async (ms: number) => {
-    const deadline = Date.now() + ms;
-    while (treeAlive() && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-  };
   if (!treeAlive()) return;
   killProcessTree(child, "SIGTERM");
-  await waitForTreeExit(gracefulMs);
+  await pollUntilTreeExits(treeAlive, Date.now() + gracefulMs);
   if (treeAlive()) {
     killProcessTree(child, "SIGKILL");
-    await waitForTreeExit(1_000);
+    await pollUntilTreeExits(treeAlive, Date.now() + 1_000);
   }
+}
+
+function buildSpawnEnv(config: WebServerConfig): NodeJS.ProcessEnv {
+  if (config.inheritEnv !== false) {
+    return { ...process.env, ...config.env };
+  }
+  const spawnEnv: NodeJS.ProcessEnv = {};
+  for (const key of config.inheritEnvKeys ?? ["PATH"]) {
+    if (process.env[key] !== undefined) {
+      spawnEnv[key] = process.env[key];
+    }
+  }
+  if (config.env) {
+    Object.assign(spawnEnv, config.env);
+  }
+  return spawnEnv;
+}
+
+function spawnWebServerChild(
+  config: WebServerConfig,
+  cwd: string,
+  outputTail: string[],
+): SpawnedWebServer {
+  const pushOutput = (chunk: Buffer | string) => {
+    outputTail.push(chunk.toString());
+    if (outputTail.length > 40) outputTail.shift();
+  };
+  const stdoutMode = config.stdout ?? "pipe";
+  const stderrMode = config.stderr ?? "pipe";
+
+  const child = spawn(config.command, {
+    cwd,
+    env: buildSpawnEnv(config),
+    shell: true,
+    detached: process.platform !== "win32",
+    stdio: ["ignore", stdoutMode, stderrMode],
+  });
+
+  if (stdoutMode === "pipe" && child.stdout) {
+    child.stdout.on("data", pushOutput);
+  }
+  if (stderrMode === "pipe" && child.stderr) {
+    child.stderr.on("data", pushOutput);
+  }
+
+  const lifecycle: SpawnLifecycle = { spawnError: null, exitedEarly: null };
+  child.once("error", (err) => {
+    lifecycle.spawnError = err;
+  });
+  child.once("exit", (code, signal) => {
+    lifecycle.exitedEarly = { code, signal };
+  });
+
+  return { child, lifecycle };
+}
+
+function assertServerAlive(
+  lifecycle: SpawnLifecycle,
+  command: string,
+  exitReason: string,
+  outputTail: readonly string[],
+): void {
+  if (lifecycle.spawnError) {
+    throw new Error(`webServer failed to spawn "${command}": ${String(lifecycle.spawnError)}`);
+  }
+  if (lifecycle.exitedEarly !== null) {
+    const { code, signal } = lifecycle.exitedEarly;
+    throw new Error(
+      `webServer "${command}" ${exitReason} (code=${code}, signal=${signal}).\n${outputTail.join("")}`,
+    );
+  }
+}
+
+async function pollServerReady(
+  config: WebServerConfig,
+  lifecycle: SpawnLifecycle,
+  targetUrl: string | undefined,
+  deadline: number,
+  pollIntervalMs: number,
+  outputTail: readonly string[],
+): Promise<boolean> {
+  if (Date.now() >= deadline) return false;
+  assertServerAlive(
+    lifecycle,
+    config.command,
+    `exited before ${targetUrl} became ready`,
+    outputTail,
+  );
+  if (await checkServerReady(config)) return true;
+  await delay(pollIntervalMs);
+  return pollServerReady(config, lifecycle, targetUrl, deadline, pollIntervalMs, outputTail);
+}
+
+function resolveWebServerSettings(
+  config: WebServerConfig,
+  opts: StartWebServersOptions,
+): ResolvedWebServerSettings {
+  const isCI = opts.isCI ?? Boolean(process.env["CI"]);
+  const targetUrl = config.url ?? (config.port ? `http://127.0.0.1:${config.port}` : undefined);
+  return {
+    reuse: config.reuseExistingServer ?? !isCI,
+    timeoutMs: config.timeout ?? 60_000,
+    pollIntervalMs: opts.pollIntervalMs ?? 150,
+    gracefulShutdownMs: config.gracefulShutdownMs ?? 3_000,
+    targetUrl,
+    cwd: config.cwd ?? opts.cwd ?? process.cwd(),
+  };
+}
+
+async function tryReuseExistingServer(
+  config: WebServerConfig,
+  settings: ResolvedWebServerSettings,
+): Promise<RunningWebServer | null> {
+  if (!settings.reuse || (!config.url && !config.port)) return null;
+  if (!(await checkServerReady(config))) return null;
+  return {
+    config,
+    url: settings.targetUrl,
+    port: config.port,
+    reused: true,
+    stop: async () => {},
+  };
 }
 
 /**
@@ -157,123 +302,57 @@ export async function startWebServer(
     throw new Error("webServer.command must be a non-empty string.");
   }
 
-  const isCI = opts.isCI ?? Boolean(process.env["CI"]);
-  const reuse = config.reuseExistingServer ?? !isCI;
-  const timeoutMs = config.timeout ?? 60_000;
-  const pollIntervalMs = opts.pollIntervalMs ?? 150;
-  const gracefulShutdownMs = config.gracefulShutdownMs ?? 3_000;
-  const targetUrl = config.url ?? (config.port ? `http://127.0.0.1:${config.port}` : undefined);
-
-  if (reuse && (config.url || config.port)) {
-    const alreadyUp = await checkServerReady(config);
-    if (alreadyUp) {
-      return {
-        config,
-        url: targetUrl,
-        port: config.port,
-        reused: true,
-        stop: async () => {},
-      };
-    }
-  }
+  const settings = resolveWebServerSettings(config, opts);
+  const reused = await tryReuseExistingServer(config, settings);
+  if (reused) return reused;
 
   const outputTail: string[] = [];
-  const pushOutput = (chunk: Buffer | string) => {
-    const text = chunk.toString();
-    outputTail.push(text);
-    if (outputTail.length > 40) outputTail.shift();
-  };
-
-  const stdoutMode = config.stdout ?? "pipe";
-  const stderrMode = config.stderr ?? "pipe";
-
-  let spawnEnv: NodeJS.ProcessEnv;
-  if (config.inheritEnv === false) {
-    spawnEnv = {};
-    for (const key of config.inheritEnvKeys ?? ["PATH"]) {
-      if (process.env[key] !== undefined) {
-        spawnEnv[key] = process.env[key];
-      }
-    }
-    if (config.env) {
-      Object.assign(spawnEnv, config.env);
-    }
-  } else {
-    spawnEnv = { ...process.env, ...config.env };
-  }
-
-  const child = spawn(config.command, {
-    cwd: config.cwd ?? opts.cwd ?? process.cwd(),
-    env: spawnEnv,
-    shell: true,
-    detached: process.platform !== "win32",
-    stdio: ["ignore", stdoutMode, stderrMode],
-  });
-
-  if (stdoutMode === "pipe" && child.stdout) {
-    child.stdout.on("data", pushOutput);
-  }
-  if (stderrMode === "pipe" && child.stderr) {
-    child.stderr.on("data", pushOutput);
-  }
-
-  let exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null = null;
-  let spawnError: Error | null = null;
-  child.once("error", (err) => {
-    spawnError = err;
-  });
-  child.once("exit", (code, signal) => {
-    exitedEarly = { code, signal };
-  });
+  const { child, lifecycle } = spawnWebServerChild(config, settings.cwd, outputTail);
+  const stop = () => stopChildProcess(child, settings.gracefulShutdownMs);
 
   // If neither url nor port was specified, wait briefly to ensure the process didn't immediately crash.
   if (!config.url && !config.port) {
-    await new Promise((r) => setTimeout(r, Math.min(300, timeoutMs)));
-    if (spawnError) {
-      throw new Error(`webServer failed to spawn "${config.command}": ${String(spawnError)}`);
-    }
-    if (exitedEarly !== null) {
-      const info = exitedEarly as { code: number | null; signal: NodeJS.Signals | null };
-      throw new Error(
-        `webServer "${config.command}" exited immediately (code=${info.code}, signal=${info.signal}).\n${outputTail.join("")}`,
-      );
-    }
+    await delay(Math.min(300, settings.timeoutMs));
+    assertServerAlive(lifecycle, config.command, "exited immediately", outputTail);
+    return { config, reused: false, pid: child.pid, stop };
+  }
+
+  const ready = await pollServerReady(
+    config,
+    lifecycle,
+    settings.targetUrl,
+    Date.now() + settings.timeoutMs,
+    settings.pollIntervalMs,
+    outputTail,
+  );
+  if (ready) {
     return {
       config,
+      url: settings.targetUrl,
+      port: config.port,
       reused: false,
       pid: child.pid,
-      stop: () => stopChildProcess(child, gracefulShutdownMs),
+      stop,
     };
   }
 
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (spawnError) {
-      throw new Error(`webServer failed to spawn "${config.command}": ${String(spawnError)}`);
-    }
-    if (exitedEarly !== null) {
-      const info = exitedEarly as { code: number | null; signal: NodeJS.Signals | null };
-      throw new Error(
-        `webServer "${config.command}" exited before ${targetUrl} became ready (code=${info.code}, signal=${info.signal}).\n${outputTail.join("")}`,
-      );
-    }
-    if (await checkServerReady(config)) {
-      return {
-        config,
-        url: targetUrl,
-        port: config.port,
-        reused: false,
-        pid: child.pid,
-        stop: () => stopChildProcess(child, gracefulShutdownMs),
-      };
-    }
-    await new Promise((r) => setTimeout(r, pollIntervalMs));
-  }
-
-  await stopChildProcess(child, gracefulShutdownMs);
+  await stop();
   throw new Error(
-    `Timed out after ${timeoutMs}ms waiting for webServer "${config.command}" at ${targetUrl}.\n${outputTail.join("")}`,
+    `Timed out after ${settings.timeoutMs}ms waiting for webServer "${config.command}" at ${settings.targetUrl}.\n${outputTail.join("")}`,
   );
+}
+
+async function startConfigsSequentially(
+  configs: readonly WebServerConfig[],
+  index: number,
+  opts: StartWebServersOptions,
+  started: RunningWebServer[],
+): Promise<void> {
+  const cfg = configs[index];
+  if (!cfg) return;
+  const handle = await startWebServer(cfg, opts);
+  started.push(handle);
+  return startConfigsSequentially(configs, index + 1, opts, started);
 }
 
 /**
@@ -291,10 +370,7 @@ export async function startWebServers(
   const started: RunningWebServer[] = [];
 
   try {
-    for (const cfg of configs) {
-      const handle = await startWebServer(cfg, opts);
-      started.push(handle);
-    }
+    await startConfigsSequentially(configs, 0, opts, started);
   } catch (err) {
     await Promise.all(started.toReversed().map((handle) => handle.stop().catch(() => {})));
     throw err;

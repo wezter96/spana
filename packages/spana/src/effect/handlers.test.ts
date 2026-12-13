@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { Context, Effect, Exit, Fiber, References, Schema, Scope, Tracer } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Predicate,
+  References,
+  Schema,
+  Scope,
+  Tracer,
+} from "effect";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { FlowSkippedError, type FlowContext } from "../api/flow.js";
@@ -20,10 +32,7 @@ import type { Element } from "../schemas/element.js";
 import * as Spana from "./index.js";
 import { runEffectPromise, runEffectPromiseExit } from "./runtime.js";
 
-const parse = (raw: string): Element => {
-  const el: Element = JSON.parse(raw);
-  return el;
-};
+const parse = (raw: string): Element => uncheckedCast<Element>(JSON.parse(raw));
 const page: Element = {
   bounds: { x: 0, y: 0, width: 100, height: 100 },
   visible: true,
@@ -46,6 +55,34 @@ interface RequestSpec {
   readonly response?: BrowserResponseInfo;
 }
 
+const routeMatcherKey = (m: BrowserRouteMatcher) => (typeof m === "string" ? m : m.source);
+const noopDialogHandler = () => Effect.void;
+
+function skip(reason?: string): never;
+function skip(condition: boolean, reason?: string): void;
+function skip(): void {
+  throw new FlowSkippedError("unused");
+}
+
+function flowContext(driver: RawDriverService): FlowContext {
+  const ctx: FlowContext = {
+    app: createPromiseApp(driver, "https://app.test", coordinator),
+    expect: createPromiseExpect(driver, coordinator),
+    platform: "web",
+    sessions: { open: () => Promise.reject(new Error("unused")) },
+    workerIndex: 0,
+    parallelIndex: 0,
+    skip,
+  };
+  registerNativeFlowRuntime(ctx, {
+    driver,
+    appId: "https://app.test",
+    platform: "web",
+    coordinatorConfig: coordinator,
+  });
+  return ctx;
+}
+
 /**
  * A web driver fake with the route and dialog contract of the real drivers: an event is resolved
  * once; an event the handler leaves unresolved is resolved by the driver's fallback afterwards
@@ -59,7 +96,6 @@ function handlerDriver(options: { failRouteAt?: number; mutateThenFail?: boolean
   const everRegistered: BrowserRouteHandler[] = [];
   let routeCalls = 0;
   let requestReads = 0;
-  const key = (m: BrowserRouteMatcher) => (typeof m === "string" ? m : m.source);
 
   const driver: RawDriverService = {
     dumpHierarchy: Effect.succeed(JSON.stringify(page)),
@@ -86,12 +122,12 @@ function handlerDriver(options: { failRouteAt?: number; mutateThenFail?: boolean
     clearAppState: () => Effect.void,
     openLink: () => Effect.void,
     back: Effect.void,
-    evaluate: () => Effect.sync(() => JSON.parse('{"count":"three"}')),
+    evaluate: () => Effect.sync(() => uncheckedCast({ count: "three" })),
     route: (matcher, handler) =>
       Effect.suspend(() => {
         routeCalls += 1;
         everRegistered.push(handler);
-        events.push(`route:${key(matcher)}`);
+        events.push(`route:${routeMatcherKey(matcher)}`);
         if (routeCalls === options.failRouteAt) {
           if (options.mutateThenFail) routes.push({ matcher, handler });
           return Effect.fail(new DriverError({ message: "route apply failed" }));
@@ -101,10 +137,14 @@ function handlerDriver(options: { failRouteAt?: number; mutateThenFail?: boolean
       }),
     unroute: (matcher, handler) =>
       Effect.sync(() => {
-        events.push(`unroute:${key(matcher)}:${handler ? "exact" : "all"}`);
+        events.push(`unroute:${routeMatcherKey(matcher)}:${handler ? "exact" : "all"}`);
         for (let i = routes.length - 1; i >= 0; i--) {
-          const entry = routes[i]!;
-          if (key(entry.matcher) === key(matcher) && (!handler || entry.handler === handler)) {
+          const entry = routes[i];
+          if (
+            entry &&
+            routeMatcherKey(entry.matcher) === routeMatcherKey(matcher) &&
+            (!handler || entry.handler === handler)
+          ) {
             routes.splice(i, 1);
           }
         }
@@ -119,12 +159,12 @@ function handlerDriver(options: { failRouteAt?: number; mutateThenFail?: boolean
   /** Send one request through the most recently registered route for `matcher`. */
   async function request(matcher: string, spec: RequestSpec = {}): Promise<string[]> {
     const resolved: string[] = [];
-    const entry = routes.findLast((r) => key(r.matcher) === matcher);
+    const entry = routes.findLast((r) => routeMatcherKey(r.matcher) === matcher);
     if (!entry) return ["network"];
-    let handled = false;
+    const state = { handled: false };
     const once = (what: string) => async () => {
-      if (handled) return;
-      handled = true;
+      if (state.handled) return;
+      state.handled = true;
       resolved.push(what);
     };
     const browserRoute: BrowserRoute = {
@@ -144,8 +184,8 @@ function handlerDriver(options: { failRouteAt?: number; mutateThenFail?: boolean
       fallback: once("fallback"),
       abort: once("abort"),
       fulfill: async (response) => {
-        if (handled) return;
-        handled = true;
+        if (state.handled) return;
+        state.handled = true;
         resolved.push(`fulfill:${response.status ?? 200}:${response.body ?? ""}`);
       },
       fetch: async () =>
@@ -160,8 +200,8 @@ function handlerDriver(options: { failRouteAt?: number; mutateThenFail?: boolean
     try {
       await entry.handler(browserRoute);
     } finally {
-      if (!handled) {
-        handled = true;
+      if (!state.handled) {
+        state.handled = true;
         resolved.push("continue(fallback)");
       }
     }
@@ -172,23 +212,23 @@ function handlerDriver(options: { failRouteAt?: number; mutateThenFail?: boolean
     const resolved: string[] = [];
     const handler = dialogHandler;
     if (!handler) return ["default"];
-    let handled = false;
+    const state = { handled: false };
     await handler({
       type,
       message: "Sure?",
       defaultValue: "",
       accept: async (text) => {
-        if (handled) return;
-        handled = true;
+        if (state.handled) return;
+        state.handled = true;
         resolved.push(`accept:${text ?? ""}`);
       },
       dismiss: async () => {
-        if (handled) return;
-        handled = true;
+        if (state.handled) return;
+        state.handled = true;
         resolved.push("dismiss");
       },
     });
-    if (!handled) resolved.push("dismiss(fallback)");
+    if (!state.handled) resolved.push("dismiss(fallback)");
     return resolved;
   }
 
@@ -290,26 +330,28 @@ describe("spana-test/effect route handlers", () => {
       () => Effect.die(original),
       () => Effect.promise(() => Promise.reject(original)),
     ];
-    for (const handler of handlers) {
-      const fake = handlerDriver();
-      const outcome = await run(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const registration = yield* Spana.route("api", handler);
-            const resolved = yield* send(fake, "api", { method: "POST" });
-            const error = yield* Effect.flip(registration.failures);
-            return { resolved, error };
-          }),
-        ),
-        fake.driver,
-      );
-      expect(outcome.resolved).toEqual(["continue(fallback)"]);
-      expect(outcome.error).toBeInstanceOf(Spana.RouteHandlerError);
-      expect(outcome.error.method).toBe("POST");
-      expect(outcome.error.matcher).toBe("api");
-      expect(outcome.error.message).toBe("Route handler for api failed: boom");
-      expect(outcome.error.cause).toBe(original);
-    }
+    await Promise.all(
+      handlers.map(async (handler) => {
+        const fake = handlerDriver();
+        const outcome = await run(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const registration = yield* Spana.route("api", handler);
+              const resolved = yield* send(fake, "api", { method: "POST" });
+              const error = yield* Effect.flip(registration.failures);
+              return { resolved, error };
+            }),
+          ),
+          fake.driver,
+        );
+        expect(outcome.resolved).toEqual(["continue(fallback)"]);
+        expect(outcome.error).toBeInstanceOf(Spana.RouteHandlerError);
+        expect(outcome.error.method).toBe("POST");
+        expect(outcome.error.matcher).toBe("api");
+        expect(outcome.error.message).toBe("Route handler for api failed: boom");
+        expect(outcome.error.cause).toBe(original);
+      }),
+    );
   });
 
   test("a resolved request is not rolled back when the handler fails afterwards", async () => {
@@ -384,7 +426,7 @@ describe("spana-test/effect route handlers", () => {
           ),
         );
         const pending = closing.request("hang");
-        yield* Effect.sleep(5);
+        yield* Effect.sleep(Duration.millis(5));
         // Keep the raw callback, as a driver racing the removal could.
         leaked = closing.lastRegistered();
         yield* Scope.close(scope, Exit.void);
@@ -429,7 +471,7 @@ describe("spana-test/effect route handlers", () => {
               Effect.andThen(
                 Effect.uninterruptible(
                   Effect.andThen(
-                    Effect.sleep(50),
+                    Effect.sleep(Duration.millis(50)),
                     Effect.sync(() => (regionDone = true)),
                   ),
                 ),
@@ -458,7 +500,7 @@ describe("spana-test/effect route handlers", () => {
         Effect.gen(function* () {
           const registration = yield* Spana.route(
             "api",
-            (req) => Effect.andThen(Effect.sleep(40), req.continue()),
+            (req) => Effect.andThen(Effect.sleep(Duration.millis(40)), req.continue()),
             { concurrency: 1, timeoutMs: 60 },
           );
           const both = yield* Effect.all([send(fake, "api"), send(fake, "api")], {
@@ -489,7 +531,7 @@ describe("spana-test/effect route handlers", () => {
                   active += 1;
                   max = Math.max(max, active);
                 }),
-                () => Effect.sleep(10),
+                () => Effect.sleep(Duration.millis(10)),
                 () => Effect.sync(() => (active -= 1)),
               ),
             { concurrency: 2 },
@@ -503,12 +545,14 @@ describe("spana-test/effect route handlers", () => {
       fake.driver,
     );
     expect(max).toBe(2);
-    for (const options of [{ concurrency: 0 }, { concurrency: 1.5 }, { timeoutMs: Infinity }]) {
-      const exit = await runEffectPromiseExit(
-        withDriver(fake.driver)(Effect.scoped(Spana.route("api", () => Effect.void, options))),
-      );
-      expect(Exit.isFailure(exit) && String(exit.cause)).toContain("RangeError");
-    }
+    await Promise.all(
+      [{ concurrency: 0 }, { concurrency: 1.5 }, { timeoutMs: Infinity }].map(async (options) => {
+        const exit = await runEffectPromiseExit(
+          withDriver(fake.driver)(Effect.scoped(Spana.route("api", () => Effect.void, options))),
+        );
+        expect(Exit.isFailure(exit) && String(exit.cause)).toContain("RangeError");
+      }),
+    );
   });
 
   test("a failed registration removes only what it added and keeps the original error", async () => {
@@ -632,6 +676,8 @@ describe("spana-test/effect dialog handlers", () => {
 
   test("a failed dialog registration resets the handler and frees the slot", async () => {
     const fake = handlerDriver();
+    const baseSetDialogHandler = fake.driver.setDialogHandler;
+    if (!baseSetDialogHandler) throw new Error("expected setDialogHandler");
     let sets = 0;
     const failing: RawDriverService = {
       ...fake.driver,
@@ -640,7 +686,7 @@ describe("spana-test/effect dialog handlers", () => {
           sets += 1;
           return sets === 1
             ? Effect.fail(new DriverError({ message: "set failed" }))
-            : fake.driver.setDialogHandler!(handler);
+            : baseSetDialogHandler(handler);
         }),
     };
     const error = await run(Effect.flip(Effect.scoped(Spana.onDialog(() => Effect.void))), failing);
@@ -652,8 +698,7 @@ describe("spana-test/effect dialog handlers", () => {
 
   test("the slot stays held until a pending reset settles, so it cannot clobber a newer handler", async () => {
     const fake = handlerDriver();
-    let openGate: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
     let current: BrowserDialogHandler | null = null;
     let gated = true;
     const slow: RawDriverService = {
@@ -667,20 +712,19 @@ describe("spana-test/effect dialog handlers", () => {
           }),
         ),
     };
-    const newer = () => Effect.void;
     const outcome = await run(
       Effect.gen(function* () {
         const scope = yield* Scope.make();
         yield* Scope.provide(scope)(Spana.onDialog(() => Effect.void));
         const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void));
-        yield* Effect.sleep(5);
-        const whilePending = yield* Effect.flip(Effect.scoped(Spana.onDialog(newer)));
+        yield* Effect.sleep(Duration.millis(5));
+        const whilePending = yield* Effect.flip(Effect.scoped(Spana.onDialog(noopDialogHandler)));
         gated = false;
         openGate();
         yield* Fiber.join(closing);
         const after = yield* Effect.scoped(
           Effect.andThen(
-            Spana.onDialog(newer),
+            Spana.onDialog(noopDialogHandler),
             Effect.sync(() => current !== null),
           ),
         );
@@ -730,12 +774,14 @@ describe("spana-test/effect dialog handlers", () => {
 
   test("a failed reset leaves the slot stuck instead of racing a late null", async () => {
     const fake = handlerDriver();
+    const baseSetDialogHandler = fake.driver.setDialogHandler;
+    if (!baseSetDialogHandler) throw new Error("expected setDialogHandler");
     const failingReset: RawDriverService = {
       ...fake.driver,
       setDialogHandler: (handler) =>
         handler === null
           ? Effect.fail(new DriverError({ message: "reset failed" }))
-          : fake.driver.setDialogHandler!(handler),
+          : baseSetDialogHandler(handler),
     };
     await run(Effect.scoped(Spana.onDialog(() => Effect.void)), failingReset);
     const error = await run(
@@ -767,31 +813,6 @@ describe("spana-test/effect dialog handlers", () => {
 });
 
 describe("spana-test/effect handlers in native flows", () => {
-  function skip(reason?: string): never;
-  function skip(condition: boolean, reason?: string): void;
-  function skip(): void {
-    throw new FlowSkippedError("unused");
-  }
-
-  function flowContext(driver: RawDriverService): FlowContext {
-    const ctx: FlowContext = {
-      app: createPromiseApp(driver, "https://app.test", coordinator),
-      expect: createPromiseExpect(driver, coordinator),
-      platform: "web",
-      sessions: { open: () => Promise.reject(new Error("unused")) },
-      workerIndex: 0,
-      parallelIndex: 0,
-      skip,
-    };
-    registerNativeFlowRuntime(ctx, {
-      driver,
-      appId: "https://app.test",
-      platform: "web",
-      coordinatorConfig: coordinator,
-    });
-    return ctx;
-  }
-
   test("a failing handler fails the flow with its error and the handler is removed", async () => {
     const fake = handlerDriver();
     const original = new Error("dialog broke");
@@ -806,12 +827,14 @@ describe("spana-test/effect handlers in native flows", () => {
         );
       }),
     );
-    const error = await definition.fn(flowContext(fake.driver)).then(
-      () => undefined,
-      (e: unknown) => e,
-    );
-    expect(error).toBeInstanceOf(Spana.DialogHandlerError);
-    expect(error instanceof Spana.DialogHandlerError && error.cause).toBe(original);
+    let error: unknown;
+    try {
+      await definition.fn(flowContext(fake.driver));
+    } catch (e) {
+      error = e;
+    }
+    expect(Schema.is(Spana.DialogHandlerError)(error)).toBe(true);
+    expect(Schema.is(Spana.DialogHandlerError)(error) ? error.cause : undefined).toBe(original);
     expect(interrupted).toBe(true);
     expect(fake.dialogSets).toEqual(["handler", "null"]);
   });
@@ -832,7 +855,7 @@ describe("spana-test/effect evaluateSchema reporting", () => {
         withDriver(fake.driver, { recorder }),
       ),
     );
-    expect(error._tag).toBe("SchemaError");
+    expect(Predicate.isTagged(error, "SchemaError")).toBe(true);
     const [step] = recorder.getSteps();
     expect(step?.status).toBe("failed");
     expect(step?.command).toBe("evaluate(count())");

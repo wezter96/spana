@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { DriverError } from "../errors.js";
 import type { StorybookConfig, StorybookValue } from "../schemas/config.js";
 
@@ -64,6 +65,37 @@ function encodeStorybookEntries(
     .join(";");
 }
 
+function resolveStorybookBaseUrl(
+  options: StorybookOpenOptions | undefined,
+  runtime: StorybookRuntimeOptions,
+): string {
+  const baseUrl = options?.baseUrl ?? runtime.storybook?.url ?? runtime.appBaseUrl;
+  if (!baseUrl) {
+    throw new DriverError({
+      message:
+        "openStory() requires apps.web.url, execution.web.storybook.url, or options.baseUrl.",
+    });
+  }
+  return baseUrl;
+}
+
+function parseStorybookIframeUrl(baseUrl: string, iframePath: string): URL {
+  try {
+    return new URL(iframePath, baseUrl);
+  } catch (error) {
+    const detail = Predicate.isError(error) ? error.message : String(error);
+    throw new DriverError({
+      message: `openStory() could not build a Storybook URL from "${baseUrl}": ${detail}`,
+    });
+  }
+}
+
+function setOptionalQueryParam(url: URL, key: string, value: string | undefined): void {
+  if (value) {
+    url.searchParams.set(key, value);
+  }
+}
+
 export function buildStorybookUrl(
   storyId: string,
   options: StorybookOpenOptions | undefined,
@@ -74,35 +106,13 @@ export function buildStorybookUrl(
     throw new DriverError({ message: "openStory() requires a non-empty Storybook story ID." });
   }
 
-  const baseUrl = options?.baseUrl ?? runtime.storybook?.url ?? runtime.appBaseUrl;
-  if (!baseUrl) {
-    throw new DriverError({
-      message:
-        "openStory() requires apps.web.url, execution.web.storybook.url, or options.baseUrl.",
-    });
-  }
-
-  let url: URL;
-  try {
-    url = new URL(runtime.storybook?.iframePath ?? "/iframe.html", baseUrl);
-  } catch (error) {
-    throw new DriverError({
-      message: `openStory() could not build a Storybook URL from "${baseUrl}": ${error instanceof Error ? error.message : String(error)}`,
-    });
-  }
+  const baseUrl = resolveStorybookBaseUrl(options, runtime);
+  const url = parseStorybookIframeUrl(baseUrl, runtime.storybook?.iframePath ?? "/iframe.html");
 
   url.searchParams.set("id", trimmedStoryId);
   url.searchParams.set("viewMode", options?.viewMode ?? "story");
-
-  const args = encodeStorybookEntries("args", options?.args);
-  if (args) {
-    url.searchParams.set("args", args);
-  }
-
-  const globals = encodeStorybookEntries("globals", options?.globals);
-  if (globals) {
-    url.searchParams.set("globals", globals);
-  }
+  setOptionalQueryParam(url, "args", encodeStorybookEntries("args", options?.args));
+  setOptionalQueryParam(url, "globals", encodeStorybookEntries("globals", options?.globals));
 
   return url.toString();
 }

@@ -17,6 +17,7 @@ import {
   type RawDriverService,
 } from "../index.js";
 import { buildWebRuntime } from "../runtime/local.js";
+import type { CoordinatorConfig } from "../smart/coordinator.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 
 const RANDOM_BOXES = `<script>
@@ -26,8 +27,9 @@ const RANDOM_BOXES = `<script>
   }
 </script>`;
 
-const PAGES: Record<string, string> = {
-  "/shot": `<!doctype html><html><head><meta charset="utf-8"><style>
+const PAGES = new Map<string, string>(
+  Object.entries({
+    "/shot": `<!doctype html><html><head><meta charset="utf-8"><style>
     body { margin: 0; font: 16px sans-serif; background: #fff; }
     .t { display: inline-block; width: 80px; height: 30px; margin: 8px; color: #fff; }
   </style></head><body>
@@ -36,14 +38,14 @@ const PAGES: Record<string, string> = {
     ${RANDOM_BOXES}
   </body></html>`,
 
-  // Taller than the viewport; one random box sits below the fold.
-  "/tall": `<!doctype html><html><head><meta charset="utf-8"><style>
+    // Taller than the viewport; one random box sits below the fold.
+    "/tall": `<!doctype html><html><head><meta charset="utf-8"><style>
     body { margin: 0; background: #9cf; }
     .t { position: absolute; left: 20px; top: 1500px; width: 200px; height: 100px; }
   </style></head><body><div style="height:2000px"></div><span class="t"></span>${RANDOM_BOXES}</body></html>`,
 
-  // UI that appears after a server-sent event, well after the 250 ms quiet window.
-  "/sse": `<!doctype html><html><head><meta charset="utf-8"></head><body>
+    // UI that appears after a server-sent event, well after the 250 ms quiet window.
+    "/sse": `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <script>
       const es = new EventSource("/events");
       es.onmessage = () => {
@@ -54,8 +56,8 @@ const PAGES: Record<string, string> = {
     </script>
   </body></html>`,
 
-  // A fetch that ends ~1 s after load, then the app renders 500 ms later.
-  "/slow-fetch": `<!doctype html><html><head><meta charset="utf-8"></head><body>
+    // A fetch that ends ~1 s after load, then the app renders 500 ms later.
+    "/slow-fetch": `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <script>
       fetch("/slow").then((r) => r.text()).then(() => setTimeout(() => {
         const b = document.createElement("button");
@@ -65,16 +67,16 @@ const PAGES: Record<string, string> = {
     </script>
   </body></html>`,
 
-  "/plain": `<!doctype html><html><head><meta charset="utf-8"></head><body><p>Plain</p></body></html>`,
+    "/plain": `<!doctype html><html><head><meta charset="utf-8"></head><body><p>Plain</p></body></html>`,
 
-  // Half of the box is below the bottom edge of a 720px viewport.
-  "/viewport": `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">
+    // Half of the box is below the bottom edge of a 720px viewport.
+    "/viewport": `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">
     <div id="half" style="position:absolute;top:670px;left:0;width:100px;height:100px;background:#c00"></div>
     <div id="whole" style="position:absolute;top:10px;left:0;width:100px;height:100px;background:#0c0"></div>
   </body></html>`,
 
-  // A closed menu kept at opacity:0 (still in the layout and hit-testable) after the visible button.
-  "/opacity": `<!doctype html><html><head><meta charset="utf-8"></head><body>
+    // A closed menu kept at opacity:0 (still in the layout and hit-testable) after the visible button.
+    "/opacity": `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <button onclick="document.body.dataset.clicked='visible'">Save</button>
     <div style="opacity:0;position:absolute;top:200px;left:200px">
       <button onclick="document.body.dataset.clicked='transparent'">Save</button>
@@ -82,8 +84,8 @@ const PAGES: Record<string, string> = {
     <div id="ghost" style="opacity:0">Ghost</div>
   </body></html>`,
 
-  // A popover that closes on any scroll; two fixed toasts cover the centre and corners of its button.
-  "/popover-scroll": `<!doctype html><html><head><meta charset="utf-8"><style>
+    // A popover that closes on any scroll; two fixed toasts cover the centre and corners of its button.
+    "/popover-scroll": `<!doctype html><html><head><meta charset="utf-8"><style>
     body { margin: 0; height: 3000px; }
     #pop { position: absolute; top: 300px; left: 100px; padding: 0; background: #eee; }
     #act { display: block; width: 300px; height: 40px; margin: 0; }
@@ -97,7 +99,7 @@ const PAGES: Record<string, string> = {
     </script>
   </body></html>`,
 
-  "/below-fold": `<!doctype html><html><head><meta charset="utf-8"></head><body>
+    "/below-fold": `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <div style="height:3000px"></div>
     <p id="far">Far below the fold</p>
     <section id="list"><span>Alpha</span> <span>Beta</span></section>
@@ -107,8 +109,8 @@ const PAGES: Record<string, string> = {
     </section>
   </body></html>`,
 
-  // Visually hidden (sr-only) text is part of the accessible name.
-  "/sr-only": `<!doctype html><html><head><meta charset="utf-8"><style>
+    // Visually hidden (sr-only) text is part of the accessible name.
+    "/sr-only": `<!doctype html><html><head><meta charset="utf-8"><style>
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
       overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   </style></head><body>
@@ -116,8 +118,8 @@ const PAGES: Record<string, string> = {
     <a href="#x" id="more">Läs mer<span class="sr-only"> om priser</span></a>
   </body></html>`,
 
-  // A label that wraps its radio: the click toggles the associated control.
-  "/label-radio": `<!doctype html><html><head><meta charset="utf-8"></head><body>
+    // A label that wraps its radio: the click toggles the associated control.
+    "/label-radio": `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <fieldset><legend>Plan</legend>
       <label for="o1"><span>Pro</span><input id="o1" name="o" type="radio"></label>
       <label for="o2"><span>Plain</span><input id="o2" name="o" type="radio"></label>
@@ -125,8 +127,8 @@ const PAGES: Record<string, string> = {
     </fieldset>
   </body></html>`,
 
-  // Fixed boxes escape the overflow:clip/hidden ancestors they are nested in (wez-outreach repro).
-  "/fixed-escape": `<!doctype html><html><body style="margin:0">
+    // Fixed boxes escape the overflow:clip/hidden ancestors they are nested in (wez-outreach repro).
+    "/fixed-escape": `<!doctype html><html><body style="margin:0">
     <div style="overflow:clip;height:100px;width:300px;background:#eee">
       <div style="position:fixed;top:60px;left:10px;display:grid">
         <button id="in">Inside</button>
@@ -147,9 +149,10 @@ const PAGES: Record<string, string> = {
     </script>
   </body></html>`,
 
-  "/navigate-away": `<!doctype html><html><head><meta charset="utf-8"><title>First</title></head><body>
+    "/navigate-away": `<!doctype html><html><head><meta charset="utf-8"><title>First</title></head><body>
     <p>First</p></body></html>`,
-};
+  }),
+);
 
 function startServer() {
   return new Promise<{ url: string; close: () => Promise<void> }>((resolveServer) => {
@@ -181,7 +184,7 @@ function startServer() {
         return;
       }
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(PAGES[path] ?? "<html><body>Not found</body></html>");
+      res.end(PAGES.get(path) ?? "<html><body>Not found</body></html>");
     });
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
@@ -203,15 +206,22 @@ function startServer() {
  * stall a promise that waits on the CDP WebSocket until the test times out, so the error is
  * captured with `.then` and asserted afterwards.
  */
-function rejectionOf(promise: Promise<unknown>): Promise<string> {
-  return promise.then(
-    () => "",
-    (e: unknown) => (Predicate.isError(e) ? e.message : String(e)),
-  );
+async function rejectionOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+    return "";
+  } catch (e) {
+    return Predicate.isError(e) ? e.message : String(e);
+  }
+}
+
+interface PngDimensions {
+  width: number;
+  height: number;
 }
 
 /** PNG width/height from the IHDR chunk. */
-function pngSize(path: string): { width: number; height: number } {
+function pngSize(path: string): PngDimensions {
   const buf = readFileSync(path);
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
@@ -221,11 +231,16 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
   let browser: DirectCdpBrowserHandle;
   let driver: RawDriverService;
   let dir: string;
+  let cleanupServer: (() => Promise<void>) | undefined;
+  let cleanupBrowser: (() => Promise<void>) | undefined;
+  let cleanupDriver: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
     server = await startServer();
+    cleanupServer = () => server.close().catch(() => {});
     dir = mkdtempSync(join(tmpdir(), "spana-020-"));
     browser = await launchDirectCdpBrowser({ headless: true });
+    cleanupBrowser = () => browser.close().catch(() => {});
     driver = await runEffectPromise(
       makeLightweightCdpDriver({
         cdpUrl: browser.browserWsUrl,
@@ -234,15 +249,16 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
         useBrowserContexts: true,
       }),
     );
+    cleanupDriver = () => runEffectPromise(driver.killApp("")).catch(() => {});
     // A fresh Chromium's first frame (and screenshot) can take seconds on a loaded machine.
     await runEffectPromise(driver.launchApp(`${server.url}/plain`));
     await runEffectPromise(driver.takeScreenshot);
   }, 30_000);
 
   afterAll(async () => {
-    if (driver) await runEffectPromise(driver.killApp("")).catch(() => {});
-    if (browser) await browser.close().catch(() => {});
-    if (server) await server.close().catch(() => {});
+    await cleanupDriver?.();
+    await cleanupBrowser?.();
+    await cleanupServer?.();
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
@@ -250,7 +266,7 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
     opts: {
       flowName?: string;
       missingBaseline?: "write" | "fail";
-      defaults?: Record<string, unknown>;
+      defaults?: CoordinatorConfig["defaults"];
     } = {},
   ) => {
     const coordConfig = {
@@ -439,14 +455,14 @@ describe("0.20.0 client feedback — screenshots, idle detection, viewport ratio
   test("app.evaluate names the navigation when the page navigates mid-call (C)", async () => {
     const { app } = makeAppAndExpect();
     await app.openLink(`${server.url}/navigate-away`);
-    const err = await app
-      .evaluate(
+    let err: string | null = null;
+    try {
+      await app.evaluate(
         `new Promise((r) => { setTimeout(() => location.assign("/plain"), 50); setTimeout(r, 5000); })`,
-      )
-      .then(
-        () => null,
-        (e: unknown) => (Predicate.isError(e) ? e.message : String(e)),
       );
+    } catch (e) {
+      err = Predicate.isError(e) ? e.message : String(e);
+    }
     bunExpect(err).toMatch(/navigated while the function was running/);
     bunExpect(err).toMatch(/not re-run/);
     // The next evaluate runs in the new document.

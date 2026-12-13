@@ -72,12 +72,14 @@ export interface SuggestedSelector {
   id?: string;
 }
 
+type CleanupFn = () => void | Promise<void>;
+
 export class Session {
   private driver: RawDriverService;
   private appId: string;
   readonly platform: Platform;
   private parse: (raw: string) => Element;
-  private cleanups: (() => void | Promise<unknown>)[];
+  private cleanups: CleanupFn[];
   private storybook?: StorybookConfig;
   private coordinatorPromise?: Promise<ReturnType<typeof createCoordinator>>;
 
@@ -86,7 +88,7 @@ export class Session {
     platform: Platform,
     parse: (raw: string) => Element,
     appId = "",
-    cleanups: (() => void | Promise<unknown>)[] = [],
+    cleanups: CleanupFn[] = [],
     storybook?: StorybookConfig,
   ) {
     this.driver = driver;
@@ -289,7 +291,10 @@ export class Session {
     return runEffectPromise(this.driver.takeScreenshot);
   }
 
-  async evaluate<T = unknown>(fn: ((...args: any[]) => T) | string, ...args: any[]): Promise<T> {
+  async evaluate<T = unknown>(
+    fn: ((...args: never[]) => T) | string,
+    ...args: unknown[]
+  ): Promise<T> {
     return runEffectPromise(this.driver.evaluate<T>(fn, ...args));
   }
 
@@ -469,123 +474,145 @@ export class Session {
   }
 }
 
+async function connectWeb(opts: ConnectOptions): Promise<Session> {
+  const baseUrl = opts.baseUrl ?? "http://localhost:3000";
+  const driver = await runEffectPromise(
+    createPlaywrightDriver({
+      browser: opts.browser,
+      headless: opts.headless ?? true,
+      baseUrl,
+      storageState: opts.storageState,
+      verboseLogging: opts.verboseLogging,
+    }),
+  );
+  await runEffectPromise(driver.launchApp(baseUrl));
+  return new Session(driver, "web", parseWebHierarchy, baseUrl, [], opts.storybook);
+}
+
+function resolveAndroidDevice(deviceId?: string) {
+  if (!deviceId) {
+    const device = firstAndroidDevice();
+    if (!device) throw new Error("No Android device connected");
+    return device;
+  }
+  const found = findDeviceById(deviceId);
+  if (!found || found.platform !== "android") {
+    throw new Error(`Android device not found: ${deviceId}`);
+  }
+  return {
+    serial: found.id,
+    state: "device" as const,
+    type: found.type === "emulator" ? ("emulator" as const) : ("device" as const),
+  };
+}
+
+async function connectAndroid(opts: ConnectOptions): Promise<Session> {
+  const device = resolveAndroidDevice(opts.device);
+  const hostPort = allocatePort(8200);
+  const conn = await setupUiAutomator2(device.serial, hostPort);
+  const packageName = opts.packageName ?? "";
+  const driver = await runEffectPromise(
+    createUiAutomator2Driver(conn.host, conn.port, device.serial, packageName),
+  );
+  return new Session(driver, "android", parseAndroidHierarchy, packageName, [conn.cleanup]);
+}
+
+async function connectIOSPhysical(udid: string, bundleId: string): Promise<Session> {
+  const conn = connectPhysicalDevice(udid);
+  const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId));
+  return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
+}
+
+async function connectIOSSimulator(
+  sim: { udid: string; state: string },
+  bundleId: string,
+): Promise<Session> {
+  if (sim.state !== "Booted") bootSimulator(sim.udid);
+  const wdaPort = allocatePort(8100);
+  const conn = await setupWDA(sim.udid, wdaPort);
+  const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId, sim.udid));
+  return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
+}
+
+function resolveExplicitIOSTarget(deviceId?: string) {
+  if (!deviceId) return null;
+  const target = findDeviceById(deviceId);
+  if (!target || target.platform !== "ios") {
+    throw new Error(`iOS device not found: ${deviceId}`);
+  }
+  return target;
+}
+
+async function connectIOS(opts: ConnectOptions): Promise<Session> {
+  const bundleId = opts.bundleId ?? "";
+  const target = resolveExplicitIOSTarget(opts.device);
+
+  if (target?.type === "device") {
+    return connectIOSPhysical(target.id, bundleId);
+  }
+
+  const sim =
+    target?.type === "simulator"
+      ? { udid: target.id, state: target.state === "Booted" ? "Booted" : "Shutdown" }
+      : firstIOSSimulatorWithApp(bundleId);
+
+  if (sim) return connectIOSSimulator(sim, bundleId);
+
+  const physicalDevice = firstIOSPhysicalDevice();
+  if (physicalDevice) return connectIOSPhysical(physicalDevice.udid, bundleId);
+
+  throw new Error("No iOS simulator or physical device available");
+}
+
+async function connectElectron(opts: ConnectOptions): Promise<Session> {
+  const driver = await runEffectPromise(
+    createElectronCdpDriver({
+      entry: opts.entry,
+      executablePath: opts.executablePath,
+      cdpUrl: opts.cdpUrl,
+      cdpPort: opts.cdpPort,
+      url: opts.baseUrl,
+    }),
+  );
+  return new Session(
+    driver,
+    "electron",
+    parseWebHierarchy,
+    opts.baseUrl ?? opts.entry ?? "electron",
+    [],
+  );
+}
+
+async function connectElectrobun(opts: ConnectOptions): Promise<Session> {
+  const driver = await runEffectPromise(
+    createElectrobunDriver({
+      executablePath: opts.executablePath,
+      cdpUrl: opts.cdpUrl,
+      cdpPort: opts.cdpPort,
+      renderer: opts.renderer,
+      url: opts.baseUrl,
+    }),
+  );
+  return new Session(driver, "electrobun", parseWebHierarchy, opts.baseUrl ?? "electrobun", []);
+}
+
 /** Connect to a device and create a persistent session */
 export async function connect(opts: ConnectOptions): Promise<Session> {
-  if (opts.platform === "web") {
-    const baseUrl = opts.baseUrl ?? "http://localhost:3000";
-    const driver = await runEffectPromise(
-      createPlaywrightDriver({
-        browser: opts.browser,
-        headless: opts.headless ?? true,
-        baseUrl,
-        storageState: opts.storageState,
-        verboseLogging: opts.verboseLogging,
-      }),
-    );
-    await runEffectPromise(driver.launchApp(baseUrl));
-    return new Session(driver, "web", parseWebHierarchy, baseUrl, [], opts.storybook);
+  switch (opts.platform) {
+    case "web":
+      return connectWeb(opts);
+    case "android":
+      return connectAndroid(opts);
+    case "ios":
+      return connectIOS(opts);
+    case "electron":
+      return connectElectron(opts);
+    case "electrobun":
+      return connectElectrobun(opts);
+    case "harmonyos":
+      throw new Error(`Unsupported platform: ${opts.platform}`);
   }
-
-  if (opts.platform === "android") {
-    const device = opts.device
-      ? (() => {
-          const found = findDeviceById(opts.device);
-          if (!found || found.platform !== "android")
-            throw new Error(`Android device not found: ${opts.device}`);
-          return {
-            serial: found.id,
-            state: "device" as const,
-            type: found.type === "emulator" ? ("emulator" as const) : ("device" as const),
-          };
-        })()
-      : firstAndroidDevice();
-    if (!device) throw new Error("No Android device connected");
-    const hostPort = allocatePort(8200);
-    const conn = await setupUiAutomator2(device.serial, hostPort);
-    const packageName = opts.packageName ?? "";
-    const driver = await runEffectPromise(
-      createUiAutomator2Driver(conn.host, conn.port, device.serial, packageName),
-    );
-    return new Session(driver, "android", parseAndroidHierarchy, packageName, [conn.cleanup]);
-  }
-
-  if (opts.platform === "ios") {
-    const bundleId = opts.bundleId ?? "";
-    const target = opts.device ? findDeviceById(opts.device) : null;
-    if (opts.device && (!target || target.platform !== "ios")) {
-      throw new Error(`iOS device not found: ${opts.device}`);
-    }
-
-    if (target?.type === "device") {
-      const conn = connectPhysicalDevice(target.id);
-      const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId));
-      return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
-    }
-
-    const sim =
-      target?.type === "simulator"
-        ? {
-            udid: target.id,
-            name: target.name,
-            state: target.state === "Booted" ? ("Booted" as const) : ("Shutdown" as const),
-            runtime: "",
-            isAvailable: true,
-          }
-        : firstIOSSimulatorWithApp(bundleId);
-
-    if (sim) {
-      if (sim.state !== "Booted") bootSimulator(sim.udid);
-      const wdaPort = allocatePort(8100);
-      const conn = await setupWDA(sim.udid, wdaPort);
-      const driver = await runEffectPromise(
-        createWDADriver(conn.host, conn.port, bundleId, sim.udid),
-      );
-      return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
-    }
-
-    const physicalDevice = firstIOSPhysicalDevice();
-    if (physicalDevice) {
-      const conn = connectPhysicalDevice(physicalDevice.udid);
-      const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId));
-      return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
-    }
-
-    throw new Error("No iOS simulator or physical device available");
-  }
-
-  if (opts.platform === "electron") {
-    const driver = await runEffectPromise(
-      createElectronCdpDriver({
-        entry: opts.entry,
-        executablePath: opts.executablePath,
-        cdpUrl: opts.cdpUrl,
-        cdpPort: opts.cdpPort,
-        url: opts.baseUrl,
-      }),
-    );
-    return new Session(
-      driver,
-      "electron",
-      parseWebHierarchy,
-      opts.baseUrl ?? opts.entry ?? "electron",
-      [],
-    );
-  }
-
-  if (opts.platform === "electrobun") {
-    const driver = await runEffectPromise(
-      createElectrobunDriver({
-        executablePath: opts.executablePath,
-        cdpUrl: opts.cdpUrl,
-        cdpPort: opts.cdpPort,
-        renderer: opts.renderer,
-        url: opts.baseUrl,
-      }),
-    );
-    return new Session(driver, "electrobun", parseWebHierarchy, opts.baseUrl ?? "electrobun", []);
-  }
-
-  throw new Error(`Unsupported platform: ${opts.platform}`);
+  throw new Error("Unsupported platform");
 }
 
 /**

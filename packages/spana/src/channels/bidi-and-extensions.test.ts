@@ -5,8 +5,11 @@ import { join } from "node:path";
 import {
   BidiDomChannel,
   deserializeBidiRemoteValue,
+  type BidiJsonObject,
   type BidiWebSocketLike,
 } from "./bidi-client.js";
+import { isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import {
   applyExtensionChromeArgs,
   getLoadedExtensions,
@@ -18,14 +21,12 @@ import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 
+type BidiWsListener = Parameters<BidiWebSocketLike["addEventListener"]>[1];
+
 function createMockBidiSocket(
-  responder: (msg: {
-    id: number;
-    method: string;
-    params: Record<string, unknown>;
-  }) => Record<string, unknown>,
+  responder: (msg: { id: number; method: string }) => BidiJsonObject,
 ): BidiWebSocketLike {
-  const listeners = new Map<string, Array<(ev: any) => void>>();
+  const listeners = new Map<string, BidiWsListener[]>();
   return {
     readyState: 1,
     addEventListener(type, fn) {
@@ -34,8 +35,15 @@ function createMockBidiSocket(
       listeners.set(type, list);
     },
     send(raw) {
-      const req = JSON.parse(raw);
-      const reply = responder(req);
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        !isRecord(parsed) ||
+        typeof parsed["id"] !== "number" ||
+        typeof parsed["method"] !== "string"
+      ) {
+        throw new Error(`Invalid BiDi request: ${raw}`);
+      }
+      const reply = responder({ id: parsed["id"], method: parsed["method"] });
       queueMicrotask(() => {
         for (const fn of listeners.get("message") ?? []) {
           fn({ data: JSON.stringify(reply) });
@@ -134,7 +142,7 @@ describe("WebDriver BiDi client & Browser Extensions / OAuth helpers", () => {
         ],
       });
       const loaded = await getLoadedExtensions({
-        send: async () => JSON.parse(mockTargetsJson),
+        send: async <T>(): Promise<T> => uncheckedCast<T>(JSON.parse(mockTargetsJson)),
       });
       expect(loaded).toHaveLength(1);
       expect(loaded[0]?.extensionId).toBe("abcdefghijklmnop");

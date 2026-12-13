@@ -1,8 +1,8 @@
-import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
+import { Option, Schema } from "effect";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, basename, relative } from "node:path";
+import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
 import type { Reporter, FlowResult, RunSummary, StepResult, ScenarioStepResult } from "./types.js";
-import { isRecord } from "../core/type-guards.js";
 import type {
   FlowPlaybackTrace,
   PlaybackFrame,
@@ -19,12 +19,16 @@ function escapeHtml(str: string): string {
 }
 
 function toBase64DataUri(filePath: string): string | null {
+  let result: string | null = null;
   try {
     const data = readFileSync(filePath);
-    return `data:image/png;base64,${data.toString("base64")}`;
-  } catch {
-    return null;
+    result = `data:image/png;base64,${data.toString("base64")}`;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to read image ${filePath}: ${String(err)}\n`);
+    }
   }
+  return result;
 }
 
 function formatDuration(ms: number): string {
@@ -66,22 +70,18 @@ function renderStep(step: StepResult, index: number): string {
 }
 
 function renderScreenshots(steps: StepResult[]): string {
-  const withImages = steps.filter((s) => s.attachments?.some((a) => a.contentType === "image/png"));
-  if (withImages.length === 0) return "";
-
-  const cards = withImages
-    .map((step, _i) => {
-      const img = step.attachments?.find((a) => a.contentType === "image/png");
-      if (!img) return "";
-      const dataUri = toBase64DataUri(img.path);
-      if (!dataUri) return "";
-      return `<div class="screenshot-card"><img src="${dataUri}" alt="${escapeHtml(step.command)}" loading="lazy"><div class="label">${escapeHtml(step.command)}</div></div>`;
-    })
-    .filter(Boolean)
-    .join("\n");
-
-  if (!cards) return "";
-  return `<div class="screenshots"><h3>Step screenshots</h3><div class="screenshot-grid">${cards}</div></div>`;
+  const cards: string[] = [];
+  for (const step of steps) {
+    const img = step.attachments?.find((a) => a.contentType === "image/png");
+    if (!img) continue;
+    const dataUri = toBase64DataUri(img.path);
+    if (!dataUri) continue;
+    cards.push(
+      `<div class="screenshot-card"><img src="${dataUri}" alt="${escapeHtml(step.command)}" loading="lazy"><div class="label">${escapeHtml(step.command)}</div></div>`,
+    );
+  }
+  if (cards.length === 0) return "";
+  return `<div class="screenshots"><h3>Step screenshots</h3><div class="screenshot-grid">${cards.join("\n")}</div></div>`;
 }
 
 function renderFinalScreenshot(result: FlowResult): string {
@@ -92,51 +92,59 @@ function renderFinalScreenshot(result: FlowResult): string {
   return `<div class="final-card"><img src="${dataUri}" alt="${escapeHtml(result.platform)} final"><div class="label">${escapeHtml(result.platform)} (${driverName(result.platform, result.driverType)}) &bull; ${formatDuration(result.durationMs)}</div></div>`;
 }
 
-function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
-  let diffFiles: string[];
-  const dir = join(outputDir, `${flowName}-${platform}`);
+function readDiffFiles(dir: string): string[] {
+  let files: string[] = [];
   try {
-    diffFiles = readdirSync(dir).filter((f) => f.endsWith("-diff.png"));
-  } catch {
-    return "";
+    files = readdirSync(dir).filter((f) => f.endsWith("-diff.png"));
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to read diff dir ${dir}: ${String(err)}\n`);
+    }
   }
-  if (diffFiles.length === 0) return "";
-
-  const cards = diffFiles
-    .map((diffFile) => {
-      const base = diffFile.replace(/-diff\.png$/, "");
-      const expectedUri = toBase64DataUri(join(dir, `${base}-expected.png`));
-      const actualUri = toBase64DataUri(join(dir, `${base}-actual.png`));
-      const diffUri = toBase64DataUri(join(dir, diffFile));
-      if (!expectedUri && !actualUri && !diffUri) return "";
-      const label = escapeHtml(basename(base));
-      const imgStyle = `height:220px;max-width:100%;object-fit:contain;border-radius:.375rem;border:1px solid #262626;background:#0a0a0a`;
-      const colStyle = `display:flex;flex-direction:column;align-items:center;gap:.5rem;flex:1 1 0;min-width:0`;
-      const labelStyle = `font-size:.65rem;color:#525252;text-align:center`;
-      const expectedCol = expectedUri
-        ? `<div style="${colStyle}"><img src="${expectedUri}" alt="expected" style="${imgStyle}"><div style="${labelStyle}">Expected</div></div>`
-        : `<div style="${colStyle}"><div style="height:220px;display:flex;align-items:center;justify-content:center;color:#525252;font-size:.75rem">no file</div><div style="${labelStyle}">Expected</div></div>`;
-      const actualCol = actualUri
-        ? `<div style="${colStyle}"><img src="${actualUri}" alt="actual" style="${imgStyle}"><div style="${labelStyle}">Actual</div></div>`
-        : `<div style="${colStyle}"><div style="height:220px;display:flex;align-items:center;justify-content:center;color:#525252;font-size:.75rem">no file</div><div style="${labelStyle}">Actual</div></div>`;
-      const diffCol = diffUri
-        ? `<div style="${colStyle}"><img src="${diffUri}" alt="diff" style="${imgStyle}"><div style="${labelStyle}">Diff</div></div>`
-        : `<div style="${colStyle}"><div style="height:220px;display:flex;align-items:center;justify-content:center;color:#525252;font-size:.75rem">no file</div><div style="${labelStyle}">Diff</div></div>`;
-      return `<div style="margin-bottom:1rem"><div style="font-size:.7rem;color:#737373;margin-bottom:.5rem;font-family:'SF Mono',Menlo,monospace">${label}</div><div style="display:flex;gap:.75rem;overflow-x:auto">${expectedCol}${actualCol}${diffCol}</div></div>`;
-    })
-    .filter(Boolean)
-    .join("\n");
-
-  if (!cards) return "";
-  return `<div class="screenshots"><h3>Visual diff</h3>${cards}</div>`;
+  return files;
 }
 
-const A11Y_SEVERITY_COLORS: Record<string, string> = {
-  critical: "#dc2626",
-  serious: "#f97316",
-  moderate: "#eab308",
-  minor: "#3b82f6",
-};
+function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
+  const dir = join(outputDir, `${flowName}-${platform}`);
+  const diffFiles = readDiffFiles(dir);
+  if (diffFiles.length === 0) return "";
+
+  const cards: string[] = [];
+  const imgStyle = `height:220px;max-width:100%;object-fit:contain;border-radius:.375rem;border:1px solid #262626;background:#0a0a0a`;
+  const colStyle = `display:flex;flex-direction:column;align-items:center;gap:.5rem;flex:1 1 0;min-width:0`;
+  const labelStyle = `font-size:.65rem;color:#525252;text-align:center`;
+
+  for (const diffFile of diffFiles) {
+    const base = diffFile.replace(/-diff\.png$/, "");
+    const expectedUri = toBase64DataUri(join(dir, `${base}-expected.png`));
+    const actualUri = toBase64DataUri(join(dir, `${base}-actual.png`));
+    const diffUri = toBase64DataUri(join(dir, diffFile));
+    if (!expectedUri && !actualUri && !diffUri) continue;
+    const label = escapeHtml(basename(base));
+    const expectedCol = expectedUri
+      ? `<div style="${colStyle}"><img src="${expectedUri}" alt="expected" style="${imgStyle}"><div style="${labelStyle}">Expected</div></div>`
+      : `<div style="${colStyle}"><div style="height:220px;display:flex;align-items:center;justify-content:center;color:#525252;font-size:.75rem">no file</div><div style="${labelStyle}">Expected</div></div>`;
+    const actualCol = actualUri
+      ? `<div style="${colStyle}"><img src="${actualUri}" alt="actual" style="${imgStyle}"><div style="${labelStyle}">Actual</div></div>`
+      : `<div style="${colStyle}"><div style="height:220px;display:flex;align-items:center;justify-content:center;color:#525252;font-size:.75rem">no file</div><div style="${labelStyle}">Actual</div></div>`;
+    const diffCol = diffUri
+      ? `<div style="${colStyle}"><img src="${diffUri}" alt="diff" style="${imgStyle}"><div style="${labelStyle}">Diff</div></div>`
+      : `<div style="${colStyle}"><div style="height:220px;display:flex;align-items:center;justify-content:center;color:#525252;font-size:.75rem">no file</div><div style="${labelStyle}">Diff</div></div>`;
+    cards.push(
+      `<div style="margin-bottom:1rem"><div style="font-size:.7rem;color:#737373;margin-bottom:.5rem;font-family:'SF Mono',Menlo,monospace">${label}</div><div style="display:flex;gap:.75rem;overflow-x:auto">${expectedCol}${actualCol}${diffCol}</div></div>`,
+    );
+  }
+
+  if (cards.length === 0) return "";
+  return `<div class="screenshots"><h3>Visual diff</h3>${cards.join("\n")}</div>`;
+}
+
+const A11Y_SEVERITY_COLORS = new Map<string, string>([
+  ["critical", "#dc2626"],
+  ["serious", "#f97316"],
+  ["moderate", "#eab308"],
+  ["minor", "#3b82f6"],
+]);
 
 interface ViolationRow {
   rule: string;
@@ -177,7 +185,7 @@ function renderRawA11yFallback(a11ySteps: StepResult[]): string {
 }
 
 function renderA11yViolationRow(row: ViolationRow): string {
-  const color = A11Y_SEVERITY_COLORS[row.severity] ?? "#e5e5e5";
+  const color = A11Y_SEVERITY_COLORS.get(row.severity) ?? "#e5e5e5";
   const cellStyle = `padding:.45rem 1rem;border-bottom:1px solid #1a1a1a;color:#d4d4d4;font-size:.78rem`;
   const severityBadge = `<span style="color:${color};font-weight:600">${escapeHtml(row.severity)}</span>`;
   return `<tr><td style="${cellStyle};font-family:'SF Mono',Menlo,monospace">${escapeHtml(row.rule)}</td><td style="${cellStyle}">${severityBadge}</td><td style="${cellStyle};text-align:center">${escapeHtml(row.elements)}</td><td style="${cellStyle};font-size:.72rem;color:#737373">${escapeHtml(row.wcag)}</td></tr>`;
@@ -212,143 +220,143 @@ function renderDiagnosticSections(result: FlowResult): string {
   return `<div class="diagnostics"><h3>Failure diagnostics</h3><div class="diagnostic-grid">${diagnostics}</div></div>`;
 }
 
+const SCENARIO_ICON_BY_STATUS = new Map<string, string>([
+  ["passed", "✓"],
+  ["failed", "✗"],
+]);
+
+const SCENARIO_CLASS_BY_STATUS = new Map<string, string>([
+  ["passed", "pass"],
+  ["failed", "fail"],
+]);
+
+const SCENARIO_COLOR_BY_CLASS = new Map<string, string>([
+  ["pass", "#22c55e"],
+  ["fail", "#ef4444"],
+]);
+
 function renderScenarioStep(step: ScenarioStepResult): string {
-  const iconByStatus: Record<string, string> = { passed: "✓", failed: "✗" };
-  const icon = iconByStatus[step.status] ?? "○";
-  const classByStatus: Record<string, string> = { passed: "pass", failed: "fail" };
-  const statusClass = classByStatus[step.status] ?? "skip";
+  const icon = SCENARIO_ICON_BY_STATUS.get(step.status) ?? "○";
+  const statusClass = SCENARIO_CLASS_BY_STATUS.get(step.status) ?? "skip";
+  const color = SCENARIO_COLOR_BY_CLASS.get(statusClass) ?? "#525252";
   const duration =
     step.durationMs > 0 ? `<span class="step-selector">(${step.durationMs}ms)</span>` : "";
   const error = step.error
     ? `<div class="error-msg" style="margin:0.25rem 0 0.5rem 2.25rem;padding:0.5rem;font-size:.75rem">${escapeHtml(step.error)}</div>`
     : "";
-  return `<div class="step"><span class="step-num" style="color:${{ pass: "#22c55e", fail: "#ef4444" }[statusClass] ?? "#525252"}">${icon}</span><span class="step-action"><strong>${escapeHtml(step.keyword)}</strong> ${escapeHtml(step.text)}</span>${duration}</div>${error}`;
+  return `<div class="step"><span class="step-num" style="color:${color}">${icon}</span><span class="step-action"><strong>${escapeHtml(step.keyword)}</strong> ${escapeHtml(step.text)}</span>${duration}</div>${error}`;
 }
 
-function parsePlaybackFrame(raw: unknown): PlaybackFrame | null {
-  if (!isRecord(raw)) return null;
-  const timestampMs = raw["timestampMs"];
-  const dataBase64 = raw["dataBase64"];
-  const mimeType = raw["mimeType"];
-  if (typeof timestampMs !== "number" || typeof dataBase64 !== "string") return null;
-  if (mimeType !== "image/jpeg" && mimeType !== "image/png") return null;
-  return { timestampMs, dataBase64, mimeType };
-}
+const PlaybackFrameSchema = Schema.Struct({
+  timestampMs: Schema.Finite,
+  dataBase64: Schema.String,
+  mimeType: Schema.Literals(["image/jpeg", "image/png"]),
+});
 
-function parseTapPoint(raw: unknown): { x: number; y: number } | undefined {
-  if (!isRecord(raw)) return undefined;
-  const x = raw["x"];
-  const y = raw["y"];
-  return typeof x === "number" && typeof y === "number" ? { x, y } : undefined;
-}
+const TapPointSchema = Schema.Struct({
+  x: Schema.Finite,
+  y: Schema.Finite,
+});
 
-function parsePlaybackStepMarker(raw: unknown): PlaybackStepMarker | null {
-  if (!isRecord(raw)) return null;
-  const index = raw["index"];
-  const command = raw["command"];
-  const startedAtMs = raw["startedAtMs"];
-  const durationMs = raw["durationMs"];
-  const status = raw["status"];
-  if (
-    typeof index !== "number" ||
-    typeof command !== "string" ||
-    typeof startedAtMs !== "number" ||
-    typeof durationMs !== "number"
-  ) {
-    return null;
-  }
-  if (status !== "passed" && status !== "failed") return null;
-  const tapPoint = parseTapPoint(raw["tapPoint"]);
-  const errStr = typeof raw["error"] === "string" ? raw["error"] : undefined;
+const PlaybackViewportSchema = Schema.Struct({
+  width: Schema.Finite,
+  height: Schema.Finite,
+});
+
+const RawPlaybackStepSchema = Schema.Struct({
+  index: Schema.Finite,
+  command: Schema.String,
+  startedAtMs: Schema.Finite,
+  durationMs: Schema.Finite,
+  status: Schema.Literals(["passed", "failed"]),
+  selector: Schema.optional(Schema.Json),
+  error: Schema.optional(Schema.Json),
+  tapPoint: Schema.optional(Schema.Json),
+});
+
+const RawPlaybackTraceFromJson = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    flowName: Schema.String,
+    platform: Schema.String,
+    startedAtIso: Schema.String,
+    durationMs: Schema.Finite,
+    frames: Schema.Array(Schema.Json),
+    steps: Schema.Array(Schema.Json),
+    viewport: Schema.optional(Schema.Json),
+    videoPath: Schema.optional(Schema.Json),
+  }),
+);
+
+function parsePlaybackStepMarker(raw: Schema.Json): PlaybackStepMarker | null {
+  const decoded = Schema.decodeUnknownOption(RawPlaybackStepSchema)(raw);
+  if (Option.isNone(decoded)) return null;
+  const step = decoded.value;
+  const tapPoint = Option.getOrUndefined(Schema.decodeUnknownOption(TapPointSchema)(step.tapPoint));
+  const errStr = typeof step.error === "string" ? step.error : undefined;
+  const hasSelector =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw) && "selector" in raw;
   return {
-    index,
-    command,
-    startedAtMs,
-    durationMs,
-    status,
-    ...whenObj("selector" in raw, { selector: raw["selector"] }),
+    index: step.index,
+    command: step.command,
+    startedAtMs: step.startedAtMs,
+    durationMs: step.durationMs,
+    status: step.status,
+    ...whenObj(hasSelector, { selector: step.selector }),
     ...ifDefined(errStr, (error) => ({ error })),
     ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
   };
 }
 
-function parsePlaybackViewport(raw: unknown): { width: number; height: number } | undefined {
-  if (!isRecord(raw)) return undefined;
-  const width = raw["width"];
-  const height = raw["height"];
-  return typeof width === "number" && typeof height === "number" ? { width, height } : undefined;
+function readPlaybackFile(path: string): Option.Option<string> {
+  let rawText: string | undefined;
+  try {
+    rawText = readFileSync(path, "utf8");
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to read playback trace ${path}: ${String(err)}\n`);
+    }
+  }
+  return Option.fromNullishOr(rawText);
 }
 
-function parsePlaybackHeader(raw: unknown): {
-  flowName: string;
-  platform: string;
-  startedAtIso: string;
-  durationMs: number;
-  rawFrames: unknown[];
-  rawSteps: unknown[];
-  record: Record<string, unknown>;
-} | null {
-  if (!isRecord(raw) || raw["version"] !== 1) return null;
-  const flowName = raw["flowName"];
-  const platform = raw["platform"];
-  const startedAtIso = raw["startedAtIso"];
-  const durationMs = raw["durationMs"];
-  const rawFrames = raw["frames"];
-  const rawSteps = raw["steps"];
-  if (
-    typeof flowName !== "string" ||
-    typeof platform !== "string" ||
-    typeof startedAtIso !== "string" ||
-    typeof durationMs !== "number"
-  ) {
-    return null;
-  }
-  if (!Array.isArray(rawFrames) || !Array.isArray(rawSteps)) return null;
-  return { flowName, platform, startedAtIso, durationMs, rawFrames, rawSteps, record: raw };
+function decodePlaybackTrace(rawText: string): Option.Option<FlowPlaybackTrace> {
+  return Option.map(Schema.decodeOption(RawPlaybackTraceFromJson)(rawText), (trace) => {
+    const frames: PlaybackFrame[] = [];
+    for (const f of trace.frames) {
+      const parsed = Schema.decodeUnknownOption(PlaybackFrameSchema)(f);
+      if (Option.isSome(parsed)) frames.push(parsed.value);
+    }
+    const steps: PlaybackStepMarker[] = [];
+    for (const s of trace.steps) {
+      const parsed = parsePlaybackStepMarker(s);
+      if (parsed) steps.push(parsed);
+    }
+    const viewport = Option.getOrUndefined(
+      Schema.decodeUnknownOption(PlaybackViewportSchema)(trace.viewport),
+    );
+    const videoPath = typeof trace.videoPath === "string" ? trace.videoPath : undefined;
+    return {
+      version: 1,
+      flowName: trace.flowName,
+      platform: trace.platform,
+      startedAtIso: trace.startedAtIso,
+      durationMs: trace.durationMs,
+      frames,
+      steps,
+      ...ifTruthy(viewport, (v) => ({ viewport: v })),
+      ...ifDefined(videoPath, (v) => ({ videoPath: v })),
+    };
+  });
 }
-
-function parseFlowPlaybackTrace(raw: unknown): FlowPlaybackTrace | null {
-  const header = parsePlaybackHeader(raw);
-  if (!header) return null;
-
-  const frames: PlaybackFrame[] = [];
-  for (const f of header.rawFrames) {
-    const parsed = parsePlaybackFrame(f);
-    if (parsed) frames.push(parsed);
-  }
-  const steps: PlaybackStepMarker[] = [];
-  for (const s of header.rawSteps) {
-    const parsed = parsePlaybackStepMarker(s);
-    if (parsed) steps.push(parsed);
-  }
-  const viewport = parsePlaybackViewport(header.record["viewport"]);
-  const rawVideoPath = header.record["videoPath"];
-  const videoPath = typeof rawVideoPath === "string" ? rawVideoPath : undefined;
-  return {
-    version: 1,
-    flowName: header.flowName,
-    platform: header.platform,
-    startedAtIso: header.startedAtIso,
-    durationMs: header.durationMs,
-    frames,
-    steps,
-    ...ifTruthy(viewport, (v) => ({ viewport: v })),
-    ...ifDefined(videoPath, (v) => ({ videoPath: v })),
-  };
-}
-
-let playbackWidgetCounter = 0;
 
 function loadPlaybackTrace(result: FlowResult): FlowPlaybackTrace | null {
   const playbackAtt = result.attachments?.find(
     (a) => a.name === "playback" || a.path.endsWith("-playback.json"),
   );
   if (!playbackAtt) return null;
-  try {
-    return parseFlowPlaybackTrace(JSON.parse(readFileSync(playbackAtt.path, "utf8")));
-  } catch {
-    return null;
-  }
+  const decoded = Option.flatMap(readPlaybackFile(playbackAtt.path), decodePlaybackTrace);
+  return Option.getOrNull(decoded);
 }
 
 function resolveVideoSrc(videoPath: string, mime: string, outputDir: string): string {
@@ -376,18 +384,20 @@ function renderVideoSection(
 }
 
 function serializePlaybackData(trace: FlowPlaybackTrace): string {
-  return JSON.stringify({
-    frames: trace.frames,
-    steps: trace.steps,
-    durationMs: trace.durationMs,
-    viewport: trace.viewport ?? { width: 1280, height: 720 },
-  })
-    // Escape every tag-forming char so no run-supplied text can close the <script> block.
-    .replaceAll("<", "\\u003c")
-    .replaceAll(">", "\\u003e")
-    .replaceAll("&", "\\u0026")
-    .replaceAll("\u2028", "\\u2028")
-    .replaceAll("\u2029", "\\u2029");
+  return (
+    JSON.stringify({
+      frames: trace.frames,
+      steps: trace.steps,
+      durationMs: trace.durationMs,
+      viewport: trace.viewport ?? { width: 1280, height: 720 },
+    })
+      // Escape every tag-forming char so no run-supplied text can close the <script> block.
+      .replaceAll("<", "\\u003c")
+      .replaceAll(">", "\\u003e")
+      .replaceAll("&", "\\u0026")
+      .replaceAll("\u2028", "\\u2028")
+      .replaceAll("\u2029", "\\u2029")
+  );
 }
 
 function renderPlaybackStepButtons(steps: PlaybackStepMarker[]): string {
@@ -399,7 +409,15 @@ function renderPlaybackStepButtons(steps: PlaybackStepMarker[]): string {
     .join("");
 }
 
-function renderVideoPlayback(result: FlowResult, outputDir: string): string {
+interface WidgetCounter {
+  value: number;
+}
+
+function renderVideoPlayback(
+  result: FlowResult,
+  outputDir: string,
+  counter: WidgetCounter,
+): string {
   const videoAtt = result.attachments?.find((a) => a.contentType.startsWith("video/"));
   const trace = loadPlaybackTrace(result);
   const videoSection = renderVideoSection(
@@ -410,10 +428,13 @@ function renderVideoPlayback(result: FlowResult, outputDir: string): string {
 
   const firstFrame = trace?.frames[0];
   if (!trace || !firstFrame) {
-    return videoSection ? `<div class="playback"><h3>Video recording</h3>${videoSection}</div>` : "";
+    return videoSection
+      ? `<div class="playback"><h3>Video recording</h3>${videoSection}</div>`
+      : "";
   }
 
-  const widgetId = `spana-pb-${++playbackWidgetCounter}`;
+  counter.value += 1;
+  const widgetId = `spana-pb-${counter.value}`;
   const safeJson = serializePlaybackData(trace);
   const stepButtons = renderPlaybackStepButtons(trace.steps);
 
@@ -464,7 +485,7 @@ function renderModifierLine(result: FlowResult): string {
   return `<div>${escapeHtml(result.modifier)}${reason}</div>`;
 }
 
-function renderPlatform(result: FlowResult, outputDir: string): string {
+function renderPlatform(result: FlowResult, outputDir: string, counter: WidgetCounter): string {
   const steps = result.steps ?? [];
   const scenarioStepsHtml = result.scenarioSteps
     ? `<div class="steps">${result.scenarioSteps.map(renderScenarioStep).join("\n")}</div>`
@@ -483,7 +504,7 @@ function renderPlatform(result: FlowResult, outputDir: string): string {
     </div>
   </div>
   ${renderModifierLine(result)}
-  ${renderVideoPlayback(result, outputDir)}
+  ${renderVideoPlayback(result, outputDir, counter)}
   ${scenarioStepsHtml}
   ${driverStepsHtml}
   ${renderScreenshots(steps)}
@@ -505,7 +526,8 @@ function buildHTML(summary: RunSummary, outputDir: string): string {
 
   const finalScreenshots = summary.results.map(renderFinalScreenshot).filter(Boolean).join("\n");
 
-  const platforms = summary.results.map((r) => renderPlatform(r, outputDir)).join("\n");
+  const counter: WidgetCounter = { value: 0 };
+  const platforms = summary.results.map((r) => renderPlatform(r, outputDir, counter)).join("\n");
 
   return `<!DOCTYPE html>
 <html lang="en">

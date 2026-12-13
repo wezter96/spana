@@ -66,6 +66,22 @@ const DISMISS_ALERT_LABELS = new Set([
   "以后再说",
 ]);
 
+const UITEST_KEY_MAP = new Map<string, string>([
+  ["back", "Back"],
+  ["home", "Home"],
+  ["enter", "2054"], // KEYCODE_ENTER
+  ["return", "2054"], // KEYCODE_ENTER
+  ["backspace", "2055"], // KEYCODE_DEL
+  ["delete", "2055"], // KEYCODE_DEL
+  ["tab", "2049"], // KEYCODE_TAB
+  ["space", "2050"], // KEYCODE_SPACE
+  ["escape", "2070"], // KEYCODE_ESCAPE
+  ["volumeup", "16"],
+  ["volume_up", "16"],
+  ["volumedown", "17"],
+  ["volume_down", "17"],
+]);
+
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -80,7 +96,7 @@ function createHdcExecRunner(target: string): HdcRunner {
         { encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 },
         (err, stdout, stderr) => {
           if (err) {
-            reject(new Error(`hdc ${args.join(" ")} failed: ${stderr?.trim() || err.message}`));
+            reject(new Error(`hdc ${args.join(" ")} failed: ${stderr.trim() || err.message}`));
             return;
           }
           resolve(stdout);
@@ -90,33 +106,11 @@ function createHdcExecRunner(target: string): HdcRunner {
 }
 
 function mapKeyToUitest(key: string): string {
-  const lower = key.toLowerCase();
-  switch (lower) {
-    case "back":
-      return "Back";
-    case "home":
-      return "Home";
-    case "enter":
-    case "return":
-      return "2054"; // KEYCODE_ENTER
-    case "backspace":
-    case "delete":
-      return "2055"; // KEYCODE_DEL
-    case "tab":
-      return "2049"; // KEYCODE_TAB
-    case "space":
-      return "2050"; // KEYCODE_SPACE
-    case "escape":
-      return "2070"; // KEYCODE_ESCAPE
-    case "volumeup":
-    case "volume_up":
-      return "16";
-    case "volumedown":
-    case "volume_down":
-      return "17";
-    default:
-      return key;
-  }
+  return UITEST_KEY_MAP.get(key.toLowerCase()) ?? key;
+}
+
+function labelMatchesSet(value: string | undefined, labels: Set<string>): boolean {
+  return Boolean(value && labels.has(value.trim().toLowerCase()));
 }
 
 function findMatchingButton(root: Element, labels: Set<string>): Element | null {
@@ -124,10 +118,11 @@ function findMatchingButton(root: Element, labels: Set<string>): Element | null 
   while (queue.length > 0) {
     const node = queue.shift();
     if (!node) continue;
-    const candidates = [node.text, node.accessibilityLabel]
-      .filter((s): s is string => Boolean(s))
-      .map((s) => s.trim().toLowerCase());
-    if (candidates.some((c) => labels.has(c)) && node.bounds.width > 0 && node.bounds.height > 0) {
+    if (
+      (labelMatchesSet(node.text, labels) || labelMatchesSet(node.accessibilityLabel, labels)) &&
+      node.bounds.width > 0 &&
+      node.bounds.height > 0
+    ) {
       return node;
     }
     if (node.children) {
@@ -135,6 +130,15 @@ function findMatchingButton(root: Element, labels: Set<string>): Element | null 
     }
   }
   return null;
+}
+
+async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "spana-harmony-"));
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -166,6 +170,271 @@ export function parseHarmonyAppState(
   return sawBackground ? "background" : "background";
 }
 
+interface ForwardedArkWebCdp {
+  forwarded: { hostPort: number; devicePort: number } | null;
+  cdpChannel?: CdpDomChannel;
+}
+
+function setupArkWebCdp(target: string, options?: HarmonyDriverOptions): ForwardedArkWebCdp {
+  if (!options?.webDebuggingPort || options.runner) {
+    return { forwarded: null };
+  }
+  const hostPort = options.localCdpPort ?? allocatePort(9300);
+  try {
+    hdcFport(target, hostPort, options.webDebuggingPort);
+    return {
+      forwarded: { hostPort, devicePort: options.webDebuggingPort },
+      cdpChannel: new CdpDomChannel({ endpointUrl: `http://127.0.0.1:${hostPort}` }),
+    };
+  } catch {
+    releasePort(hostPort);
+    return { forwarded: null };
+  }
+}
+
+function resolveHarmonyDomChannel(
+  configuredChannel: DomChannel | undefined,
+  cdpChannel: CdpDomChannel | undefined,
+): DomChannel | undefined {
+  if (configuredChannel && cdpChannel) {
+    return createCompositeDomChannel([configuredChannel, cdpChannel]);
+  }
+  return configuredChannel ?? cdpChannel;
+}
+
+function tryHarmonyOp<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, DriverError> {
+  return Effect.tryPromise({
+    try: fn,
+    catch: (e) => new DriverError({ message: `HarmonyOS ${label} failed: ${formatError(e)}` }),
+  });
+}
+
+interface HarmonyDriverState {
+  readonly target: string;
+  readonly bundleName: string;
+  readonly abilityName: string;
+  readonly layoutCacheTtlMs: number;
+  readonly run: HdcRunner;
+  readonly domChannel?: DomChannel;
+  screenSize: { width: number; height: number };
+  currentContext: string;
+  cachedLayout: { raw: string; at: number } | null;
+  forwardedCdp: { hostPort: number; devicePort: number } | null;
+}
+
+async function dumpHarmonyLayoutRaw(state: HarmonyDriverState): Promise<string> {
+  if (state.cachedLayout && Date.now() - state.cachedLayout.at < state.layoutCacheTtlMs) {
+    return state.cachedLayout.raw;
+  }
+  const raw = await withTempDir(async (dir) => {
+    const localFile = join(dir, "layout.json");
+    await state.run(["shell", `uitest dumpLayout -p ${REMOTE_LAYOUT_PATH}`], 30_000);
+    await state.run(["file", "recv", REMOTE_LAYOUT_PATH, localFile], 15_000);
+    return readFileSync(localFile, "utf8");
+  });
+  const parsed = parseHarmonyLayout(raw);
+  if (parsed.bounds.width > 0 && parsed.bounds.height > 0) {
+    state.screenSize = { width: parsed.bounds.width, height: parsed.bounds.height };
+  }
+  state.cachedLayout = { raw, at: Date.now() };
+  return raw;
+}
+
+async function dismissHarmonyDialog(
+  state: HarmonyDriverState,
+  labels: Set<string>,
+): Promise<boolean> {
+  state.cachedLayout = null;
+  const raw = await dumpHarmonyLayoutRaw(state);
+  const root = parseHarmonyLayout(raw);
+  const btn = findMatchingButton(root, labels);
+  if (!btn) return false;
+  const cx = Math.round(btn.bounds.x + btn.bounds.width / 2);
+  const cy = Math.round(btn.bounds.y + btn.bounds.height / 2);
+  await state.run(["shell", `uitest uiInput click ${cx} ${cy}`]);
+  state.cachedLayout = null;
+  return true;
+}
+
+function buildHarmonyService(state: HarmonyDriverState): RawDriverService {
+  const invalidateCache = () => {
+    state.cachedLayout = null;
+  };
+  const runUiInput = (label: string, command: string) =>
+    tryHarmonyOp(label, async () => {
+      invalidateCache();
+      await state.run(["shell", `uitest uiInput ${command}`]);
+    });
+
+  return {
+    ...ifTruthy(state.domChannel, (v) => ({ domChannel: v })),
+
+    dumpHierarchy: tryHarmonyOp("dumpLayout", () => dumpHarmonyLayoutRaw(state)),
+
+    tapAtCoordinate: (x, y) => runUiInput("tap", `click ${Math.round(x)} ${Math.round(y)}`),
+
+    doubleTapAtCoordinate: (x, y) =>
+      runUiInput("doubleTap", `doubleClick ${Math.round(x)} ${Math.round(y)}`),
+
+    longPressAtCoordinate: (x, y) =>
+      runUiInput("longPress", `longClick ${Math.round(x)} ${Math.round(y)}`),
+
+    swipe: (sx, sy, ex, ey, durationMs) => {
+      const dist = Math.hypot(ex - sx, ey - sy);
+      const secs = Math.max(0.05, durationMs / 1000);
+      const velocity = Math.max(200, Math.min(40_000, Math.round(dist / secs)));
+      return runUiInput(
+        "swipe",
+        `swipe ${Math.round(sx)} ${Math.round(sy)} ${Math.round(ex)} ${Math.round(ey)} ${velocity}`,
+      );
+    },
+
+    inputText: (text) => runUiInput("inputText", `text ${shellQuote(text)}`),
+
+    pressKey: (key) => runUiInput("pressKey", `keyEvent ${mapKeyToUitest(key)}`),
+
+    back: runUiInput("back", "keyEvent Back"),
+
+    hideKeyboard: runUiInput("hideKeyboard", "keyEvent Back"),
+
+    takeScreenshot: tryHarmonyOp("screenshot", () =>
+      withTempDir(async (dir) => {
+        const localFile = join(dir, "screen.jpeg");
+        await state.run(["shell", `snapshot_display -f ${REMOTE_SCREENSHOT_PATH}`], 15_000);
+        await state.run(["file", "recv", REMOTE_SCREENSHOT_PATH, localFile], 15_000);
+        return new Uint8Array(readFileSync(localFile));
+      }),
+    ),
+
+    getDeviceInfo: tryHarmonyOp("getDeviceInfo", async () => {
+      try {
+        await dumpHarmonyLayoutRaw(state);
+      } catch {
+        // Use defaultScreenSize fallback
+      }
+      return {
+        platform: "harmonyos" as const,
+        deviceId: state.target,
+        name: `HarmonyOS (${state.target})`,
+        isEmulator: state.target.startsWith("127.0.0.1:") || state.target.startsWith("localhost:"),
+        screenWidth: state.screenSize.width,
+        screenHeight: state.screenSize.height,
+        driverType: "harmonyos" as const,
+      };
+    }),
+
+    launchApp: (appBundleName, opts?: LaunchOptions) =>
+      tryHarmonyOp("launchApp", async () => {
+        invalidateCache();
+        const targetBundle = appBundleName || state.bundleName;
+        await state.run(["shell", `aa force-stop ${targetBundle}`]).catch(() => {});
+        if (opts?.clearState) {
+          await state.run(["shell", `bm clean -n ${targetBundle} -d`]).catch(() => {});
+        }
+        const urlFlag = opts?.deepLink ? ` -U ${shellQuote(opts.deepLink)}` : "";
+        await state.run(["shell", `aa start -a ${state.abilityName} -b ${targetBundle}${urlFlag}`]);
+      }),
+
+    stopApp: (appBundleName) =>
+      tryHarmonyOp("stopApp", async () => {
+        invalidateCache();
+        const targetBundle = appBundleName || state.bundleName;
+        if (!targetBundle) return;
+        await state.run(["shell", `aa force-stop ${targetBundle}`]);
+      }),
+
+    killApp: (appBundleName) =>
+      tryHarmonyOp("killApp", async () => {
+        invalidateCache();
+        if (!appBundleName) {
+          await state.domChannel?.disconnect().catch(() => {});
+          if (state.forwardedCdp) {
+            hdcFportRemove(
+              state.target,
+              state.forwardedCdp.hostPort,
+              state.forwardedCdp.devicePort,
+            );
+            releasePort(state.forwardedCdp.hostPort);
+            state.forwardedCdp = null;
+          }
+          return;
+        }
+        await state.run(["shell", `aa force-stop ${appBundleName}`]);
+      }),
+
+    backgroundApp: (durationSec?: number) =>
+      tryHarmonyOp("backgroundApp", async () => {
+        invalidateCache();
+        await state.run(["shell", "uitest uiInput keyEvent Home"]);
+        if (durationSec !== undefined && durationSec > 0 && state.bundleName) {
+          await new Promise((resolve) => setTimeout(resolve, Math.round(durationSec * 1000)));
+          await state.run(["shell", `aa start -a ${state.abilityName} -b ${state.bundleName}`]);
+        }
+      }),
+
+    activateApp: (appBundleName?: string) =>
+      tryHarmonyOp("activateApp", async () => {
+        invalidateCache();
+        const targetBundle = appBundleName || state.bundleName;
+        if (!targetBundle) {
+          throw new Error("No bundleName configured for activateApp");
+        }
+        await state.run(["shell", `aa start -a ${state.abilityName} -b ${targetBundle}`]);
+      }),
+
+    getAppState: (appBundleName?: string) =>
+      tryHarmonyOp("getAppState", async () => {
+        const targetBundle = appBundleName || state.bundleName;
+        if (!targetBundle) return "not_running" as const;
+        const output = await state.run(["shell", "aa dump -a"]);
+        return parseHarmonyAppState(output, targetBundle);
+      }),
+
+    clearAppState: (appBundleName) =>
+      tryHarmonyOp("clearAppState", async () => {
+        invalidateCache();
+        const targetBundle = appBundleName || state.bundleName;
+        await state.run(["shell", `aa force-stop ${targetBundle}`]).catch(() => {});
+        await state.run(["shell", `bm clean -n ${targetBundle} -d`]);
+      }),
+
+    openLink: (url) =>
+      tryHarmonyOp("openLink", async () => {
+        invalidateCache();
+        await state.run([
+          "shell",
+          `aa start -a ${state.abilityName} -b ${state.bundleName} -U ${shellQuote(url)}`,
+        ]);
+      }),
+
+    acceptSystemAlert: () =>
+      tryHarmonyOp("acceptSystemAlert", () => dismissHarmonyDialog(state, ACCEPT_ALERT_LABELS)),
+
+    dismissSystemAlert: () =>
+      tryHarmonyOp("dismissSystemAlert", () => dismissHarmonyDialog(state, DISMISS_ALERT_LABELS)),
+
+    evaluate: (js) =>
+      tryHarmonyOp("evaluate", async () => {
+        if (!state.domChannel) {
+          throw new Error(
+            "HarmonyOS evaluate() requires `apps.harmonyos.webDebuggingPort` (ArkWeb CDP) or `spana-bridge`",
+          );
+        }
+        if (!state.domChannel.isConnected()) {
+          await state.domChannel.connect();
+        }
+        return state.domChannel.evaluate(js);
+      }),
+
+    getContexts: () => Effect.succeed(["NATIVE_APP"]),
+    getCurrentContext: () => Effect.succeed(state.currentContext),
+    setContext: (ctx) => {
+      state.currentContext = ctx;
+      return Effect.void;
+    },
+  };
+}
+
 /**
  * Create a Spana `RawDriverService` for HarmonyOS devices and emulators via `hdc`,
  * `uitest` (native layout + `uiInput` + `snapshot_display`), and plain ArkWeb CDP over
@@ -177,349 +446,19 @@ export function createHarmonyDriver(
   options?: HarmonyDriverOptions,
 ): Effect.Effect<RawDriverService, DriverError> {
   return Effect.sync(() => {
-    const run = options?.runner ?? createHdcExecRunner(target);
-    const abilityName = options?.abilityName ?? "EntryAbility";
-    const layoutCacheTtlMs = options?.layoutCacheTtlMs ?? 400;
-    let screenSize = options?.defaultScreenSize ?? DEFAULT_SCREEN;
-    let currentContext = "NATIVE_APP";
-    let cachedLayout: { raw: string; at: number } | null = null;
-    let forwardedCdp: { hostPort: number; devicePort: number } | null = null;
-
-    // Set up ArkWeb plain CDP over `hdc fport` when webDebuggingPort is configured
-    let cdpChannel: CdpDomChannel | undefined;
-    if (options?.webDebuggingPort && !options.runner) {
-      const hostPort = options.localCdpPort ?? allocatePort(9300);
-      try {
-        hdcFport(target, hostPort, options.webDebuggingPort);
-        forwardedCdp = { hostPort, devicePort: options.webDebuggingPort };
-        cdpChannel = new CdpDomChannel({ endpointUrl: `http://127.0.0.1:${hostPort}` });
-      } catch {
-        releasePort(hostPort);
-      }
-    }
-
-    const domChannel: DomChannel | undefined =
-      options?.domChannel && cdpChannel
-        ? createCompositeDomChannel([options.domChannel, cdpChannel])
-        : (options?.domChannel ?? cdpChannel);
-
-    const invalidateCache = () => {
-      cachedLayout = null;
+    const { forwarded, cdpChannel } = setupArkWebCdp(target, options);
+    const state: HarmonyDriverState = {
+      target,
+      bundleName,
+      abilityName: options?.abilityName ?? "EntryAbility",
+      layoutCacheTtlMs: options?.layoutCacheTtlMs ?? 400,
+      run: options?.runner ?? createHdcExecRunner(target),
+      domChannel: resolveHarmonyDomChannel(options?.domChannel, cdpChannel),
+      screenSize: options?.defaultScreenSize ?? DEFAULT_SCREEN,
+      currentContext: "NATIVE_APP",
+      cachedLayout: null,
+      forwardedCdp: forwarded,
     };
-
-    const withTempDir = async <T>(fn: (dir: string) => Promise<T>): Promise<T> => {
-      const dir = mkdtempSync(join(tmpdir(), "spana-harmony-"));
-      try {
-        return await fn(dir);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    };
-
-    const dumpLayoutRaw = async (): Promise<string> => {
-      if (cachedLayout && Date.now() - cachedLayout.at < layoutCacheTtlMs) {
-        return cachedLayout.raw;
-      }
-      const raw = await withTempDir(async (dir) => {
-        const localFile = join(dir, "layout.json");
-        await run(["shell", `uitest dumpLayout -p ${REMOTE_LAYOUT_PATH}`], 30_000);
-        await run(["file", "recv", REMOTE_LAYOUT_PATH, localFile], 15_000);
-        return readFileSync(localFile, "utf8");
-      });
-      const parsed = parseHarmonyLayout(raw);
-      if (parsed.bounds.width > 0 && parsed.bounds.height > 0) {
-        screenSize = { width: parsed.bounds.width, height: parsed.bounds.height };
-      }
-      cachedLayout = { raw, at: Date.now() };
-      return raw;
-    };
-
-    const dismissDialog = async (labels: Set<string>): Promise<boolean> => {
-      invalidateCache();
-      const raw = await dumpLayoutRaw();
-      const root = parseHarmonyLayout(raw);
-      const btn = findMatchingButton(root, labels);
-      if (!btn) return false;
-      const cx = Math.round(btn.bounds.x + btn.bounds.width / 2);
-      const cy = Math.round(btn.bounds.y + btn.bounds.height / 2);
-      await run(["shell", `uitest uiInput click ${cx} ${cy}`]);
-      invalidateCache();
-      return true;
-    };
-
-    const service: RawDriverService = {
-      ...ifTruthy(domChannel, (v) => ({ domChannel: v })),
-
-      dumpHierarchy: Effect.tryPromise({
-        try: () => dumpLayoutRaw(),
-        catch: (e) =>
-          new DriverError({ message: `HarmonyOS dumpLayout failed: ${formatError(e)}` }),
-      }),
-
-      tapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", `uitest uiInput click ${Math.round(x)} ${Math.round(y)}`]);
-          },
-          catch: (e) => new DriverError({ message: `HarmonyOS tap failed: ${formatError(e)}` }),
-        }),
-
-      doubleTapAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", `uitest uiInput doubleClick ${Math.round(x)} ${Math.round(y)}`]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS doubleTap failed: ${formatError(e)}` }),
-        }),
-
-      longPressAtCoordinate: (x, y) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", `uitest uiInput longClick ${Math.round(x)} ${Math.round(y)}`]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS longPress failed: ${formatError(e)}` }),
-        }),
-
-      swipe: (sx, sy, ex, ey, durationMs) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            const dist = Math.hypot(ex - sx, ey - sy);
-            const secs = Math.max(0.05, durationMs / 1000);
-            const velocity = Math.max(200, Math.min(40_000, Math.round(dist / secs)));
-            await run([
-              "shell",
-              `uitest uiInput swipe ${Math.round(sx)} ${Math.round(sy)} ${Math.round(ex)} ${Math.round(ey)} ${velocity}`,
-            ]);
-          },
-          catch: (e) => new DriverError({ message: `HarmonyOS swipe failed: ${formatError(e)}` }),
-        }),
-
-      inputText: (text) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", `uitest uiInput text ${shellQuote(text)}`]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS inputText failed: ${formatError(e)}` }),
-        }),
-
-      pressKey: (key) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", `uitest uiInput keyEvent ${mapKeyToUitest(key)}`]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS pressKey failed: ${formatError(e)}` }),
-        }),
-
-      back: Effect.tryPromise({
-        try: async () => {
-          invalidateCache();
-          await run(["shell", "uitest uiInput keyEvent Back"]);
-        },
-        catch: (e) => new DriverError({ message: `HarmonyOS back failed: ${formatError(e)}` }),
-      }),
-
-      hideKeyboard: Effect.tryPromise({
-        try: async () => {
-          invalidateCache();
-          await run(["shell", "uitest uiInput keyEvent Back"]);
-        },
-        catch: (e) =>
-          new DriverError({ message: `HarmonyOS hideKeyboard failed: ${formatError(e)}` }),
-      }),
-
-      takeScreenshot: Effect.tryPromise({
-        try: () =>
-          withTempDir(async (dir) => {
-            const localFile = join(dir, "screen.jpeg");
-            await run(["shell", `snapshot_display -f ${REMOTE_SCREENSHOT_PATH}`], 15_000);
-            await run(["file", "recv", REMOTE_SCREENSHOT_PATH, localFile], 15_000);
-            return new Uint8Array(readFileSync(localFile));
-          }),
-        catch: (e) =>
-          new DriverError({ message: `HarmonyOS screenshot failed: ${formatError(e)}` }),
-      }),
-
-      getDeviceInfo: Effect.tryPromise({
-        try: async () => {
-          try {
-            await dumpLayoutRaw();
-          } catch {
-            // Use defaultScreenSize fallback
-          }
-          return {
-            platform: "harmonyos" as const,
-            deviceId: target,
-            name: `HarmonyOS (${target})`,
-            isEmulator: target.startsWith("127.0.0.1:") || target.startsWith("localhost:"),
-            screenWidth: screenSize.width,
-            screenHeight: screenSize.height,
-            driverType: "harmonyos" as const,
-          };
-        },
-        catch: (e) =>
-          new DriverError({ message: `HarmonyOS getDeviceInfo failed: ${formatError(e)}` }),
-      }),
-
-      launchApp: (appBundleName, opts?: LaunchOptions) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            const targetBundle = appBundleName || bundleName;
-            await run(["shell", `aa force-stop ${targetBundle}`]).catch(() => {});
-            if (opts?.clearState) {
-              await run(["shell", `bm clean -n ${targetBundle} -d`]).catch(() => {});
-            }
-            const urlFlag = opts?.deepLink ? ` -U ${shellQuote(opts.deepLink)}` : "";
-            await run(["shell", `aa start -a ${abilityName} -b ${targetBundle}${urlFlag}`]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS launchApp failed: ${formatError(e)}` }),
-        }),
-
-      stopApp: (appBundleName) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            const targetBundle = appBundleName || bundleName;
-            if (!targetBundle) return;
-            await run(["shell", `aa force-stop ${targetBundle}`]);
-          },
-          catch: (e) => new DriverError({ message: `HarmonyOS stopApp failed: ${formatError(e)}` }),
-        }),
-
-      killApp: (appBundleName) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            if (!appBundleName) {
-              await domChannel?.disconnect().catch(() => {});
-              if (forwardedCdp) {
-                hdcFportRemove(target, forwardedCdp.hostPort, forwardedCdp.devicePort);
-                releasePort(forwardedCdp.hostPort);
-                forwardedCdp = null;
-              }
-              return;
-            }
-            await run(["shell", `aa force-stop ${appBundleName}`]);
-          },
-          catch: (e) => new DriverError({ message: `HarmonyOS killApp failed: ${formatError(e)}` }),
-        }),
-
-      backgroundApp: (durationSec?: number) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run(["shell", "uitest uiInput keyEvent Home"]);
-            if (durationSec !== undefined && durationSec > 0 && bundleName) {
-              await new Promise((resolve) => setTimeout(resolve, Math.round(durationSec * 1000)));
-              await run(["shell", `aa start -a ${abilityName} -b ${bundleName}`]);
-            }
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS backgroundApp failed: ${formatError(e)}` }),
-        }),
-
-      activateApp: (appBundleName?: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            const targetBundle = appBundleName || bundleName;
-            if (!targetBundle) {
-              throw new Error("No bundleName configured for activateApp");
-            }
-            await run(["shell", `aa start -a ${abilityName} -b ${targetBundle}`]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS activateApp failed: ${formatError(e)}` }),
-        }),
-
-      getAppState: (appBundleName?: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            const targetBundle = appBundleName || bundleName;
-            if (!targetBundle) return "not_running" as const;
-            const output = await run(["shell", "aa dump -a"]);
-            return parseHarmonyAppState(output, targetBundle);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS getAppState failed: ${formatError(e)}` }),
-        }),
-
-      clearAppState: (appBundleName) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            const targetBundle = appBundleName || bundleName;
-            await run(["shell", `aa force-stop ${targetBundle}`]).catch(() => {});
-            await run(["shell", `bm clean -n ${targetBundle} -d`]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS clearAppState failed: ${formatError(e)}` }),
-        }),
-
-      openLink: (url) =>
-        Effect.tryPromise({
-          try: async () => {
-            invalidateCache();
-            await run([
-              "shell",
-              `aa start -a ${abilityName} -b ${bundleName} -U ${shellQuote(url)}`,
-            ]);
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS openLink failed: ${formatError(e)}` }),
-        }),
-
-      acceptSystemAlert: () =>
-        Effect.tryPromise({
-          try: () => dismissDialog(ACCEPT_ALERT_LABELS),
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS acceptSystemAlert failed: ${formatError(e)}` }),
-        }),
-
-      dismissSystemAlert: () =>
-        Effect.tryPromise({
-          try: () => dismissDialog(DISMISS_ALERT_LABELS),
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS dismissSystemAlert failed: ${formatError(e)}` }),
-        }),
-
-      evaluate: (js) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (domChannel?.isConnected()) {
-              return await domChannel.evaluate(js);
-            }
-            if (domChannel) {
-              await domChannel.connect();
-              return await domChannel.evaluate(js);
-            }
-            throw new Error(
-              "HarmonyOS evaluate() requires `apps.harmonyos.webDebuggingPort` (ArkWeb CDP) or `spana-bridge`",
-            );
-          },
-          catch: (e) =>
-            new DriverError({ message: `HarmonyOS evaluate failed: ${formatError(e)}` }),
-        }),
-
-      getContexts: () => Effect.succeed(["NATIVE_APP"]),
-      getCurrentContext: () => Effect.succeed(currentContext),
-      setContext: (ctx) => {
-        currentContext = ctx;
-        return Effect.void;
-      },
-    };
-
-    return service;
+    return buildHarmonyService(state);
   }).pipe(Effect.withSpan("Spana.createHarmonyDriver"));
 }

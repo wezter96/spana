@@ -1,7 +1,6 @@
 import { ifTruthy, whenItems, whenObj } from "../core/compact.js";
-import { Predicate } from "effect";
-import { asOptString, isRecord } from "../core/type-guards.js";
-import type { WebSocketFactory } from "../channels/cdp-client.js";
+import { Option, Predicate, Schema } from "effect";
+import type { CdpJsonValue, WebSocketFactory } from "../channels/cdp-client.js";
 import type {
   BrowserEmulationOptions,
   BrowserMockResponse,
@@ -78,45 +77,52 @@ export function cdpErrorReason(errorCode?: string): string {
   return CDP_ERROR_REASONS.find((r) => r.toLowerCase() === code) ?? "Failed";
 }
 
-const CDP_GRANT_PERMISSION_MAP: Readonly<Record<string, string>> = {
-  camera: "videoCapture",
-  microphone: "audioCapture",
-  "clipboard-read": "clipboardReadWrite",
-  "clipboard-write": "clipboardSanitizedWrite",
-  "midi-sysex": "midiSysex",
-  "background-sync": "backgroundSync",
-  "ambient-light-sensor": "sensors",
-  accelerometer: "sensors",
-  gyroscope: "sensors",
-  magnetometer: "sensors",
-  "accessibility-events": "accessibilityEvents",
-  "payment-handler": "paymentHandler",
-  "storage-access": "storageAccess",
-  "top-level-storage-access": "topLevelStorageAccess",
-  "local-fonts": "localFonts",
-  "screen-wake-lock": "wakeLockScreen",
-  "idle-detection": "idleDetection",
-  "window-management": "windowManagement",
-};
+interface CdpPermissionDescriptor {
+  name: string;
+  sysex?: boolean;
+}
 
-const CDP_PERMISSION_DESCRIPTOR_MAP: Readonly<
-  Record<string, { readonly name: string; readonly sysex?: boolean }>
-> = {
-  videoCapture: { name: "camera" },
-  audioCapture: { name: "microphone" },
-  clipboardReadWrite: { name: "clipboard-read" },
-  clipboardSanitizedWrite: { name: "clipboard-write" },
-  "midi-sysex": { name: "midi", sysex: true },
-  midiSysex: { name: "midi", sysex: true },
-  backgroundSync: { name: "background-sync" },
-  accessibilityEvents: { name: "accessibility-events" },
-  paymentHandler: { name: "payment-handler" },
-  storageAccess: { name: "storage-access" },
-  localFonts: { name: "local-fonts" },
-  wakeLockScreen: { name: "screen-wake-lock" },
-  idleDetection: { name: "idle-detection" },
-  windowManagement: { name: "window-management" },
-};
+interface HeaderMap {
+  [name: string]: string;
+}
+
+const CDP_GRANT_PERMISSION_MAP = new Map<string, string>([
+  ["camera", "videoCapture"],
+  ["microphone", "audioCapture"],
+  ["clipboard-read", "clipboardReadWrite"],
+  ["clipboard-write", "clipboardSanitizedWrite"],
+  ["midi-sysex", "midiSysex"],
+  ["background-sync", "backgroundSync"],
+  ["ambient-light-sensor", "sensors"],
+  ["accelerometer", "sensors"],
+  ["gyroscope", "sensors"],
+  ["magnetometer", "sensors"],
+  ["accessibility-events", "accessibilityEvents"],
+  ["payment-handler", "paymentHandler"],
+  ["storage-access", "storageAccess"],
+  ["top-level-storage-access", "topLevelStorageAccess"],
+  ["local-fonts", "localFonts"],
+  ["screen-wake-lock", "wakeLockScreen"],
+  ["idle-detection", "idleDetection"],
+  ["window-management", "windowManagement"],
+]);
+
+const CDP_PERMISSION_DESCRIPTOR_MAP = new Map<string, Readonly<CdpPermissionDescriptor>>([
+  ["videoCapture", { name: "camera" }],
+  ["audioCapture", { name: "microphone" }],
+  ["clipboardReadWrite", { name: "clipboard-read" }],
+  ["clipboardSanitizedWrite", { name: "clipboard-write" }],
+  ["midi-sysex", { name: "midi", sysex: true }],
+  ["midiSysex", { name: "midi", sysex: true }],
+  ["backgroundSync", { name: "background-sync" }],
+  ["accessibilityEvents", { name: "accessibility-events" }],
+  ["paymentHandler", { name: "payment-handler" }],
+  ["storageAccess", { name: "storage-access" }],
+  ["localFonts", { name: "local-fonts" }],
+  ["wakeLockScreen", { name: "screen-wake-lock" }],
+  ["idleDetection", { name: "idle-detection" }],
+  ["windowManagement", { name: "window-management" }],
+]);
 
 export function mapPermissionToCdpGrantName(permission: string): string {
   return mapPermissionToCdpGrantNames(permission)[0] ?? permission;
@@ -131,18 +137,15 @@ export function mapPermissionToCdpGrantNames(permission: string): string[] {
   if (permission === "local-network-access" || permission === "localNetworkAccess") {
     return ["localNetworkAccess", "localNetwork", "loopbackNetwork"];
   }
-  return [CDP_GRANT_PERMISSION_MAP[permission] ?? permission];
+  return [CDP_GRANT_PERMISSION_MAP.get(permission) ?? permission];
 }
 
 /**
  * Map Playwright / CDP permission names to Chromium CDP `Browser.setPermission`
  * `PermissionDescriptor` objects (which use W3C kebab-case names).
  */
-export function mapPermissionToCdpDescriptor(permission: string): {
-  name: string;
-  sysex?: boolean;
-} {
-  const mapped = CDP_PERMISSION_DESCRIPTOR_MAP[permission];
+export function mapPermissionToCdpDescriptor(permission: string): CdpPermissionDescriptor {
+  const mapped = CDP_PERMISSION_DESCRIPTOR_MAP.get(permission);
   if (!mapped) return { name: permission };
   return mapped.sysex !== undefined
     ? { name: mapped.name, sysex: mapped.sysex }
@@ -260,10 +263,27 @@ export interface InitialCdpDriverConfig {
   readonly useInjectedRuntime: boolean;
 }
 
-function resolveInitialMobileFlags(options: LightweightCdpDriverOptions): {
-  initialMobile: boolean;
-  initialHasTouch: boolean;
-} {
+interface InitialMobileFlags {
+  readonly initialMobile: boolean;
+  readonly initialHasTouch: boolean;
+}
+
+interface EndpointConfig {
+  readonly useContexts: boolean;
+  readonly effectiveFreshContextPerFlow: boolean;
+  readonly httpEndpoint: string;
+  readonly initialWsUrl: string | undefined;
+}
+
+interface ViewportDefaults {
+  readonly initialWidth: number;
+  readonly initialHeight: number;
+  readonly initialDeviceScaleFactor: number;
+  readonly initialMobile: boolean;
+  readonly initialHasTouch: boolean;
+}
+
+function resolveInitialMobileFlags(options: LightweightCdpDriverOptions): InitialMobileFlags {
   const initialMobile =
     options.isMobile ??
     options.mobile ??
@@ -287,12 +307,7 @@ function resolveWarmAssetList(
   return enabled ? new WarmAssetList() : undefined;
 }
 
-function resolveEndpointConfig(options: LightweightCdpDriverOptions): {
-  useContexts: boolean;
-  effectiveFreshContextPerFlow: boolean;
-  httpEndpoint: string;
-  initialWsUrl: string | undefined;
-} {
+function resolveEndpointConfig(options: LightweightCdpDriverOptions): EndpointConfig {
   const isBrowserWs = options.cdpUrl.includes("/devtools/browser/");
   const useContexts =
     Boolean(options.useBrowserContexts) ||
@@ -313,13 +328,7 @@ function resolveEndpointConfig(options: LightweightCdpDriverOptions): {
   };
 }
 
-function resolveViewportDefaults(options: LightweightCdpDriverOptions): {
-  initialWidth: number;
-  initialHeight: number;
-  initialDeviceScaleFactor: number;
-  initialMobile: boolean;
-  initialHasTouch: boolean;
-} {
+function resolveViewportDefaults(options: LightweightCdpDriverOptions): ViewportDefaults {
   const { initialMobile, initialHasTouch } = resolveInitialMobileFlags(options);
   return {
     initialWidth: options.viewport?.width ?? 1280,
@@ -359,7 +368,12 @@ export function resolveInitialDriverConfig(
   };
 }
 
-function consumeGlobToken(glob: string, index: number): { token: string; nextIndex: number } {
+interface GlobTokenStep {
+  readonly token: string;
+  readonly nextIndex: number;
+}
+
+function consumeGlobToken(glob: string, index: number): GlobTokenStep {
   const c = glob[index] ?? "";
   if (c !== "*") {
     return {
@@ -425,158 +439,167 @@ export function matchUrl(matcher: BrowserRouteMatcher, url: string): boolean {
   return url.includes(matcher);
 }
 
-const CDP_SPECIAL_KEYS: Record<
-  string,
-  { key?: string; code: string; keyCode: number; text?: string }
-> = {
-  Enter: { code: "Enter", keyCode: 13, text: "\r" },
-  Backspace: { code: "Backspace", keyCode: 8 },
-  Tab: { code: "Tab", keyCode: 9 },
-  Escape: { code: "Escape", keyCode: 27 },
-  Delete: { code: "Delete", keyCode: 46 },
-  Insert: { code: "Insert", keyCode: 45 },
-  CapsLock: { code: "CapsLock", keyCode: 20 },
-  NumLock: { code: "NumLock", keyCode: 144 },
-  ScrollLock: { code: "ScrollLock", keyCode: 145 },
-  PrintScreen: { code: "PrintScreen", keyCode: 44 },
-  Pause: { code: "Pause", keyCode: 19 },
-  ArrowLeft: { code: "ArrowLeft", keyCode: 37 },
-  ArrowUp: { code: "ArrowUp", keyCode: 38 },
-  ArrowRight: { code: "ArrowRight", keyCode: 39 },
-  ArrowDown: { code: "ArrowDown", keyCode: 40 },
-  Home: { code: "Home", keyCode: 36 },
-  End: { code: "End", keyCode: 35 },
-  PageUp: { code: "PageUp", keyCode: 33 },
-  PageDown: { code: "PageDown", keyCode: 34 },
-  Space: { key: " ", code: "Space", keyCode: 32, text: " " },
-  " ": { key: " ", code: "Space", keyCode: 32, text: " " },
-  F1: { code: "F1", keyCode: 112 },
-  F2: { code: "F2", keyCode: 113 },
-  F3: { code: "F3", keyCode: 114 },
-  F4: { code: "F4", keyCode: 115 },
-  F5: { code: "F5", keyCode: 116 },
-  F6: { code: "F6", keyCode: 117 },
-  F7: { code: "F7", keyCode: 118 },
-  F8: { code: "F8", keyCode: 119 },
-  F9: { code: "F9", keyCode: 120 },
-  F10: { code: "F10", keyCode: 121 },
-  F11: { code: "F11", keyCode: 122 },
-  F12: { code: "F12", keyCode: 123 },
-  Control: { key: "Control", code: "ControlLeft", keyCode: 17 },
-  Shift: { key: "Shift", code: "ShiftLeft", keyCode: 16 },
-  Alt: { key: "Alt", code: "AltLeft", keyCode: 18 },
-  Meta: { key: "Meta", code: "MetaLeft", keyCode: 91 },
-  Backquote: { key: "`", code: "Backquote", keyCode: 192, text: "`" },
-  Minus: { key: "-", code: "Minus", keyCode: 189, text: "-" },
-  Equal: { key: "=", code: "Equal", keyCode: 187, text: "=" },
-  BracketLeft: { key: "[", code: "BracketLeft", keyCode: 219, text: "[" },
-  BracketRight: { key: "]", code: "BracketRight", keyCode: 221, text: "]" },
-  Backslash: { key: "\\", code: "Backslash", keyCode: 220, text: "\\" },
-  Semicolon: { key: ";", code: "Semicolon", keyCode: 186, text: ";" },
-  Quote: { key: "'", code: "Quote", keyCode: 222, text: "'" },
-  Comma: { key: ",", code: "Comma", keyCode: 188, text: "," },
-  Period: { key: ".", code: "Period", keyCode: 190, text: "." },
-  Slash: { key: "/", code: "Slash", keyCode: 191, text: "/" },
-};
+interface CdpSpecialKeySpec {
+  readonly key?: string;
+  readonly code: string;
+  readonly keyCode: number;
+  readonly text?: string;
+}
 
-const CDP_PUNCTUATION_CHAR_MAP: Record<string, { code: string; keyCode: number }> = {
-  "!": { code: "Digit1", keyCode: 49 },
-  "@": { code: "Digit2", keyCode: 50 },
-  "#": { code: "Digit3", keyCode: 51 },
-  $: { code: "Digit4", keyCode: 52 },
-  "%": { code: "Digit5", keyCode: 53 },
-  "^": { code: "Digit6", keyCode: 54 },
-  "&": { code: "Digit7", keyCode: 55 },
-  "*": { code: "Digit8", keyCode: 56 },
-  "(": { code: "Digit9", keyCode: 57 },
-  ")": { code: "Digit0", keyCode: 48 },
-  "`": { code: "Backquote", keyCode: 192 },
-  "~": { code: "Backquote", keyCode: 192 },
-  "-": { code: "Minus", keyCode: 189 },
-  _: { code: "Minus", keyCode: 189 },
-  "=": { code: "Equal", keyCode: 187 },
-  "+": { code: "Equal", keyCode: 187 },
-  "[": { code: "BracketLeft", keyCode: 219 },
-  "{": { code: "BracketLeft", keyCode: 219 },
-  "]": { code: "BracketRight", keyCode: 221 },
-  "}": { code: "BracketRight", keyCode: 221 },
-  "\\": { code: "Backslash", keyCode: 220 },
-  "|": { code: "Backslash", keyCode: 220 },
-  ";": { code: "Semicolon", keyCode: 186 },
-  ":": { code: "Semicolon", keyCode: 186 },
-  "'": { code: "Quote", keyCode: 222 },
-  '"': { code: "Quote", keyCode: 222 },
-  ",": { code: "Comma", keyCode: 188 },
-  "<": { code: "Comma", keyCode: 188 },
-  ".": { code: "Period", keyCode: 190 },
-  ">": { code: "Period", keyCode: 190 },
-  "/": { code: "Slash", keyCode: 191 },
-  "?": { code: "Slash", keyCode: 191 },
-};
+const CDP_SPECIAL_KEYS = new Map<string, CdpSpecialKeySpec>([
+  ["Enter", { code: "Enter", keyCode: 13, text: "\r" }],
+  ["Backspace", { code: "Backspace", keyCode: 8 }],
+  ["Tab", { code: "Tab", keyCode: 9 }],
+  ["Escape", { code: "Escape", keyCode: 27 }],
+  ["Delete", { code: "Delete", keyCode: 46 }],
+  ["Insert", { code: "Insert", keyCode: 45 }],
+  ["CapsLock", { code: "CapsLock", keyCode: 20 }],
+  ["NumLock", { code: "NumLock", keyCode: 144 }],
+  ["ScrollLock", { code: "ScrollLock", keyCode: 145 }],
+  ["PrintScreen", { code: "PrintScreen", keyCode: 44 }],
+  ["Pause", { code: "Pause", keyCode: 19 }],
+  ["ArrowLeft", { code: "ArrowLeft", keyCode: 37 }],
+  ["ArrowUp", { code: "ArrowUp", keyCode: 38 }],
+  ["ArrowRight", { code: "ArrowRight", keyCode: 39 }],
+  ["ArrowDown", { code: "ArrowDown", keyCode: 40 }],
+  ["Home", { code: "Home", keyCode: 36 }],
+  ["End", { code: "End", keyCode: 35 }],
+  ["PageUp", { code: "PageUp", keyCode: 33 }],
+  ["PageDown", { code: "PageDown", keyCode: 34 }],
+  ["Space", { key: " ", code: "Space", keyCode: 32, text: " " }],
+  [" ", { key: " ", code: "Space", keyCode: 32, text: " " }],
+  ["F1", { code: "F1", keyCode: 112 }],
+  ["F2", { code: "F2", keyCode: 113 }],
+  ["F3", { code: "F3", keyCode: 114 }],
+  ["F4", { code: "F4", keyCode: 115 }],
+  ["F5", { code: "F5", keyCode: 116 }],
+  ["F6", { code: "F6", keyCode: 117 }],
+  ["F7", { code: "F7", keyCode: 118 }],
+  ["F8", { code: "F8", keyCode: 119 }],
+  ["F9", { code: "F9", keyCode: 120 }],
+  ["F10", { code: "F10", keyCode: 121 }],
+  ["F11", { code: "F11", keyCode: 122 }],
+  ["F12", { code: "F12", keyCode: 123 }],
+  ["Control", { key: "Control", code: "ControlLeft", keyCode: 17 }],
+  ["Shift", { key: "Shift", code: "ShiftLeft", keyCode: 16 }],
+  ["Alt", { key: "Alt", code: "AltLeft", keyCode: 18 }],
+  ["Meta", { key: "Meta", code: "MetaLeft", keyCode: 91 }],
+  ["Backquote", { key: "`", code: "Backquote", keyCode: 192, text: "`" }],
+  ["Minus", { key: "-", code: "Minus", keyCode: 189, text: "-" }],
+  ["Equal", { key: "=", code: "Equal", keyCode: 187, text: "=" }],
+  ["BracketLeft", { key: "[", code: "BracketLeft", keyCode: 219, text: "[" }],
+  ["BracketRight", { key: "]", code: "BracketRight", keyCode: 221, text: "]" }],
+  ["Backslash", { key: "\\", code: "Backslash", keyCode: 220, text: "\\" }],
+  ["Semicolon", { key: ";", code: "Semicolon", keyCode: 186, text: ";" }],
+  ["Quote", { key: "'", code: "Quote", keyCode: 222, text: "'" }],
+  ["Comma", { key: ",", code: "Comma", keyCode: 188, text: "," }],
+  ["Period", { key: ".", code: "Period", keyCode: 190, text: "." }],
+  ["Slash", { key: "/", code: "Slash", keyCode: 191, text: "/" }],
+]);
+
+interface SingleCharCode {
+  readonly code: string;
+  readonly keyCode: number;
+}
+
+const CDP_PUNCTUATION_CHAR_MAP = new Map<string, SingleCharCode>([
+  ["!", { code: "Digit1", keyCode: 49 }],
+  ["@", { code: "Digit2", keyCode: 50 }],
+  ["#", { code: "Digit3", keyCode: 51 }],
+  ["$", { code: "Digit4", keyCode: 52 }],
+  ["%", { code: "Digit5", keyCode: 53 }],
+  ["^", { code: "Digit6", keyCode: 54 }],
+  ["&", { code: "Digit7", keyCode: 55 }],
+  ["*", { code: "Digit8", keyCode: 56 }],
+  ["(", { code: "Digit9", keyCode: 57 }],
+  [")", { code: "Digit0", keyCode: 48 }],
+  ["`", { code: "Backquote", keyCode: 192 }],
+  ["~", { code: "Backquote", keyCode: 192 }],
+  ["-", { code: "Minus", keyCode: 189 }],
+  ["_", { code: "Minus", keyCode: 189 }],
+  ["=", { code: "Equal", keyCode: 187 }],
+  ["+", { code: "Equal", keyCode: 187 }],
+  ["[", { code: "BracketLeft", keyCode: 219 }],
+  ["{", { code: "BracketLeft", keyCode: 219 }],
+  ["]", { code: "BracketRight", keyCode: 221 }],
+  ["}", { code: "BracketRight", keyCode: 221 }],
+  ["\\", { code: "Backslash", keyCode: 220 }],
+  ["|", { code: "Backslash", keyCode: 220 }],
+  [";", { code: "Semicolon", keyCode: 186 }],
+  [":", { code: "Semicolon", keyCode: 186 }],
+  ["'", { code: "Quote", keyCode: 222 }],
+  ['"', { code: "Quote", keyCode: 222 }],
+  [",", { code: "Comma", keyCode: 188 }],
+  ["<", { code: "Comma", keyCode: 188 }],
+  [".", { code: "Period", keyCode: 190 }],
+  [">", { code: "Period", keyCode: 190 }],
+  ["/", { code: "Slash", keyCode: 191 }],
+  ["?", { code: "Slash", keyCode: 191 }],
+]);
 
 /** US-layout Shift pairs for the unshifted punctuation and digit keys. */
-const CDP_SHIFTED_CHAR: Record<string, string> = {
-  "1": "!",
-  "2": "@",
-  "3": "#",
-  "4": "$",
-  "5": "%",
-  "6": "^",
-  "7": "&",
-  "8": "*",
-  "9": "(",
-  "0": ")",
-  "`": "~",
-  "-": "_",
-  "=": "+",
-  "[": "{",
-  "]": "}",
-  "\\": "|",
-  ";": ":",
-  "'": '"',
-  ",": "<",
-  ".": ">",
-  "/": "?",
-};
+const CDP_SHIFTED_CHAR = new Map<string, string>([
+  ["1", "!"],
+  ["2", "@"],
+  ["3", "#"],
+  ["4", "$"],
+  ["5", "%"],
+  ["6", "^"],
+  ["7", "&"],
+  ["8", "*"],
+  ["9", "("],
+  ["0", ")"],
+  ["`", "~"],
+  ["-", "_"],
+  ["=", "+"],
+  ["[", "{"],
+  ["]", "}"],
+  ["\\", "|"],
+  [";", ":"],
+  ["'", '"'],
+  [",", "<"],
+  [".", ">"],
+  ["/", "?"],
+]);
 
 /** Playwright's code names for the punctuation keys (`press("Comma")`). */
-const CDP_CODE_TO_CHAR: Record<string, string> = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-};
+const CDP_CODE_TO_CHAR = new Map<string, string>([
+  ["Backquote", "`"],
+  ["Minus", "-"],
+  ["Equal", "="],
+  ["BracketLeft", "["],
+  ["BracketRight", "]"],
+  ["Backslash", "\\"],
+  ["Semicolon", ";"],
+  ["Quote", "'"],
+  ["Comma", ","],
+  ["Period", "."],
+  ["Slash", "/"],
+]);
 
-const MODIFIER_BIT_MAP: Readonly<Record<string, number>> = {
-  alt: 1,
-  option: 1,
-  control: 2,
-  ctrl: 2,
-  meta: 4,
-  cmd: 4,
-  command: 4,
-  shift: 8,
-};
+const MODIFIER_BIT_MAP = new Map<string, number>([
+  ["alt", 1],
+  ["option", 1],
+  ["control", 2],
+  ["ctrl", 2],
+  ["meta", 4],
+  ["cmd", 4],
+  ["command", 4],
+  ["shift", 8],
+]);
 
-const EDITING_COMMAND_MAP: Readonly<Record<string, string>> = {
-  a: "selectAll",
-  c: "copy",
-  v: "paste",
-  x: "cut",
-  z: "undo",
-};
+const EDITING_COMMAND_MAP = new Map<string, string>([
+  ["a", "selectAll"],
+  ["c", "copy"],
+  ["v", "paste"],
+  ["x", "cut"],
+  ["z", "undo"],
+]);
 
 export function modifierBitForName(name: string): number {
   const lower = name.toLowerCase();
   if (lower === "controlormeta") return process.platform === "darwin" ? 4 : 2;
-  return MODIFIER_BIT_MAP[lower] ?? 0;
+  return MODIFIER_BIT_MAP.get(lower) ?? 0;
 }
 
 export interface CdpKeyDescriptor {
@@ -588,10 +611,12 @@ export interface CdpKeyDescriptor {
   commands?: string[];
 }
 
-function splitKeyCombo(
-  rawKey: string,
-  extraModifiers: number,
-): { baseKey: string; modifiers: number } {
+interface SplitKeyComboResult {
+  readonly baseKey: string;
+  readonly modifiers: number;
+}
+
+function splitKeyCombo(rawKey: string, extraModifiers: number): SplitKeyComboResult {
   // "Control++" / "Shift++" press "+" itself (Playwright): a trailing "+" after a "+" is the key.
   const plusKey = rawKey.length > 1 && rawKey.endsWith("++");
   const parts = (plusKey ? rawKey.slice(0, -2) : rawKey).split("+");
@@ -624,25 +649,25 @@ function normalizeKeyBase(rawBase: string, modifiers: number): string {
 
   // A held Shift types the shifted character (US layout), as Playwright's keyboard does:
   // "Shift+a" → "A", "Shift+1" → "!", "Shift+Comma" → "<".
-  const mapped = CDP_CODE_TO_CHAR[baseKey] ?? baseKey;
+  const mapped = CDP_CODE_TO_CHAR.get(baseKey) ?? baseKey;
   if ((modifiers & 8) === 0) return mapped;
   if (/^[a-z]$/.test(mapped)) return mapped.toUpperCase();
-  return CDP_SHIFTED_CHAR[mapped] ?? mapped;
+  return CDP_SHIFTED_CHAR.get(mapped) ?? mapped;
 }
 
-function resolveSingleCharCode(baseKey: string): { code: string; keyCode: number } {
+function resolveSingleCharCode(baseKey: string): SingleCharCode {
   const upper = baseKey.toUpperCase();
   const charCode = upper.charCodeAt(0);
   if (charCode >= 65 && charCode <= 90) return { code: `Key${upper}`, keyCode: charCode };
   if (charCode >= 48 && charCode <= 57) return { code: `Digit${baseKey}`, keyCode: charCode };
-  const punct = CDP_PUNCTUATION_CHAR_MAP[baseKey];
+  const punct = CDP_PUNCTUATION_CHAR_MAP.get(baseKey);
   return { code: punct?.code ?? "", keyCode: punct?.keyCode ?? 0 };
 }
 
 function buildSingleCharKeyDescriptor(baseKey: string, modifiers: number): CdpKeyDescriptor {
   const { code, keyCode } = resolveSingleCharCode(baseKey);
   const editCmd =
-    (modifiers & (2 | 4)) !== 0 ? EDITING_COMMAND_MAP[baseKey.toLowerCase()] : undefined;
+    (modifiers & (2 | 4)) !== 0 ? EDITING_COMMAND_MAP.get(baseKey.toLowerCase()) : undefined;
   return {
     key: baseKey,
     code,
@@ -658,7 +683,7 @@ export function parseCdpKeyDescriptor(rawKey: string, extraModifiers = 0): CdpKe
   const baseKey = normalizeKeyBase(split.baseKey, split.modifiers);
   const modifiers = split.modifiers;
 
-  const special = CDP_SPECIAL_KEYS[baseKey];
+  const special = CDP_SPECIAL_KEYS.get(baseKey);
   if (special) {
     const emitText =
       special.text && (modifiers === 0 || modifiers === 8 || baseKey === "Enter")
@@ -685,39 +710,34 @@ export function parseCdpKeyDescriptor(rawKey: string, extraModifiers = 0): CdpKe
   };
 }
 
-function headerValueToString(v: unknown): string {
+function headerValueToString(v: CdpJsonValue): string {
   if (typeof v === "string") return v;
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   if (v === null || v === undefined) return "";
   return JSON.stringify(v);
 }
 
-export function normalizeCdpHeaders(raw: unknown): Record<string, string> {
-  const rawHeaders = isRecord(raw) ? raw : {};
-  const headers: Record<string, string> = {};
-  for (const [k, v] of Object.entries(rawHeaders)) {
+export function normalizeCdpHeaders(raw: CdpJsonValue): HeaderMap {
+  const headers: HeaderMap = {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return headers;
+  for (const [k, v] of Object.entries(raw)) {
     headers[k.toLowerCase()] = headerValueToString(v);
   }
   return headers;
 }
 
-export function parseHttpOrigin(url: unknown): string | undefined {
+export function parseHttpOrigin(url: CdpJsonValue): string | undefined {
   if (typeof url !== "string" || url.length === 0) return undefined;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : undefined;
-  } catch {
-    return undefined;
-  }
+  const parsed = URL.parse(url);
+  if (!parsed) return undefined;
+  return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : undefined;
 }
 
-export function parseJsonOrNull<T = unknown>(text: string | null): T | null {
+const JsonFromString = Schema.fromJsonString(Schema.Json);
+
+export function parseJsonOrNull(text: string | null): Schema.Json | null {
   if (!text) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
+  return Option.getOrNull(Schema.decodeOption(JsonFromString)(text));
 }
 
 export function buildAcceptLanguage(locale: string | undefined): string | undefined {
@@ -772,7 +792,7 @@ export function buildCorsPreflightHeaders(
 export function buildFulfillRequestHeaders(
   resp: BrowserMockResponse,
 ): Array<{ name: string; value: string }> {
-  const headersObj: Record<string, string> = { ...resp.headers };
+  const headersObj: HeaderMap = { ...resp.headers };
   const hasContentType = Object.keys(headersObj).some((k) => k.toLowerCase() === "content-type");
   if (!hasContentType) {
     if (resp.contentType) {
@@ -784,13 +804,14 @@ export function buildFulfillRequestHeaders(
   return Object.entries(headersObj).map(([name, value]) => ({ name, value }));
 }
 
-export function parseFetchResponseHeaders(rawRespHeaders: unknown): Record<string, string> {
-  const outHeaders: Record<string, string> = {};
-  if (!Array.isArray(rawRespHeaders)) return outHeaders;
+export function parseFetchResponseHeaders(
+  rawRespHeaders: ReadonlyArray<{ readonly name?: string; readonly value?: string }> | undefined,
+): HeaderMap {
+  const outHeaders: HeaderMap = {};
+  if (!rawRespHeaders) return outHeaders;
   for (const h of rawRespHeaders) {
-    if (!isRecord(h)) continue;
-    const name = asOptString(h["name"]);
-    const value = asOptString(h["value"]);
+    const name = h.name;
+    const value = h.value;
     if (name === undefined || value === undefined) continue;
     const key = name.toLowerCase();
     const existing = outHeaders[key];
@@ -800,14 +821,14 @@ export function parseFetchResponseHeaders(rawRespHeaders: unknown): Record<strin
   return outHeaders;
 }
 
-const MOUSE_BUTTON_MASK: Readonly<Record<string, number>> = {
-  left: 1,
-  right: 2,
-  middle: 4,
-};
+const MOUSE_BUTTON_MASK = new Map<string, number>([
+  ["left", 1],
+  ["right", 2],
+  ["middle", 4],
+]);
 
 function resolveMouseButtonMask(button: string): number {
-  return MOUSE_BUTTON_MASK[button] ?? 4;
+  return MOUSE_BUTTON_MASK.get(button) ?? 4;
 }
 
 export function resolveActiveMouseButton(
@@ -819,20 +840,22 @@ export function resolveActiveMouseButton(
   return "none";
 }
 
+interface ResolvedMouseInputArgs {
+  readonly targetX: number;
+  readonly targetY: number;
+  readonly button: "left" | "right" | "middle";
+  readonly mask: number;
+  readonly hasExplicitCoords: boolean;
+}
+
 export function resolveMouseInputArgs(
   x: number | { button?: "left" | "right" | "middle" } | undefined,
   y: number | undefined,
   opts: { button?: "left" | "right" | "middle" } | undefined,
   lastMouseX: number,
   lastMouseY: number,
-): {
-  targetX: number;
-  targetY: number;
-  button: "left" | "right" | "middle";
-  mask: number;
-  hasExplicitCoords: boolean;
-} {
-  const resolvedOpts = typeof x === "object" && x !== null ? x : opts;
+): ResolvedMouseInputArgs {
+  const resolvedOpts = typeof x === "object" ? x : opts;
   const targetX = typeof x === "number" && Number.isFinite(x) ? x : lastMouseX;
   const targetY = typeof y === "number" && Number.isFinite(y) ? y : lastMouseY;
   const button = resolvedOpts?.button ?? "left";
@@ -863,6 +886,13 @@ export function resolveAgainstBaseUrl(rawUrl: string, baseUrl: string): string {
   }
 }
 
+const WARM_RESOURCE_TYPES: ReadonlySet<unknown> = new Set<WarmResourceType>([
+  "Script",
+  "Stylesheet",
+  "Font",
+  "Image",
+]);
+
 export function isWarmResourceType(type: unknown): type is WarmResourceType {
-  return type === "Script" || type === "Stylesheet" || type === "Font" || type === "Image";
+  return WARM_RESOURCE_TYPES.has(type);
 }

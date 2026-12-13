@@ -1,14 +1,12 @@
 import { startIproxy } from "../../device/ios.js";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allocatePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 
-const __dirname = fileURLToPath(new URL(".", import.meta.url));
-const nodeRequire = createRequire(import.meta.url);
+const MODULE_DIR = fileURLToPath(new URL(".", import.meta.url));
 
 export interface WDASetupOptions {
   /** Reuse a healthy warm WDA daemon if already running, and leave it up between runs */
@@ -17,22 +15,41 @@ export interface WDASetupOptions {
   daemonStateFile?: string;
 }
 
-function resolveOptionalPackageDir(packageName: string): string | null {
-  try {
-    const packageJsonPath = nodeRequire.resolve(`${packageName}/package.json`);
-    return dirname(packageJsonPath);
-  } catch {
-    return null;
+interface WDASetupResult {
+  host: string;
+  port: number;
+  cleanup: () => void;
+  reusedWarmDaemon?: boolean;
+  warmSessionId?: string;
+}
+
+function findPackageDirUpwards(startDir: string, packageName: string): string | null {
+  let dir = resolve(startDir);
+  for (;;) {
+    const pkgDir = join(dir, "node_modules", packageName);
+    if (existsSync(join(pkgDir, "package.json"))) {
+      return pkgDir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
   }
+}
+
+function resolveOptionalPackageDir(packageName: string): string | null {
+  return (
+    findPackageDirUpwards(MODULE_DIR, packageName) ??
+    findPackageDirUpwards(process.cwd(), packageName)
+  );
 }
 
 /** Find the WDA Xcode project directory */
 function findWDAProject(): string | null {
   const appiumWDA = resolveOptionalPackageDir("appium-webdriveragent");
   const projectWDA = resolve(process.cwd(), "drivers/ios/WebDriverAgent");
-  const provWDA = resolve(__dirname, "../../../../drivers/ios/WebDriverAgent");
+  const provWDA = resolve(MODULE_DIR, "../../../../drivers/ios/WebDriverAgent");
   const maestroRunnerWDA = resolve(
-    __dirname,
+    MODULE_DIR,
     "../../../../../../maestro-runner/drivers/ios/WebDriverAgent",
   );
 
@@ -53,13 +70,14 @@ function findWDAProject(): string | null {
 export function findXctestrunFile(derivedDataPath: string): string | null {
   const productsDir = resolve(derivedDataPath, "Build", "Products");
   if (!existsSync(productsDir)) return null;
+  let files: string[] = [];
   try {
-    const files = readdirSync(productsDir);
-    const xctestrun = files.find((f) => f.endsWith(".xctestrun") && !f.startsWith("._"));
-    return xctestrun ? join(productsDir, xctestrun) : null;
+    files = readdirSync(productsDir);
   } catch {
-    return null;
+    files = [];
   }
+  const xctestrun = files.find((f) => f.endsWith(".xctestrun") && !f.startsWith("._"));
+  return xctestrun ? join(productsDir, xctestrun) : null;
 }
 
 /** Build WDA for a specific simulator using build-for-testing */
@@ -256,6 +274,85 @@ function startWDAOnDevice(
   return child;
 }
 
+async function tryReuseWarmWda(
+  udid: string,
+  options: WDASetupOptions,
+): Promise<WDASetupResult | null> {
+  const existing = await getHealthyWarmDaemon("wda", udid, {
+    stateFile: options.daemonStateFile,
+  });
+  if (!existing) return null;
+  console.log(`Reusing warm WebDriverAgent daemon on ${existing.host}:${existing.port}`);
+  return {
+    host: existing.host,
+    port: existing.port,
+    reusedWarmDaemon: true,
+    warmSessionId: existing.sessionId,
+    cleanup: () => {
+      // Intentionally keep warm daemon running across runs
+    },
+  };
+}
+
+async function pollWdaStatusReady(
+  port: number,
+  deadline: number,
+  intervalMs: number,
+): Promise<boolean> {
+  const ok = await fetch(`http://localhost:${port}/status`)
+    .then((res) => res.ok)
+    .catch(() => false);
+  if (ok) return true;
+  if (Date.now() >= deadline) return false;
+  await new Promise((r) => setTimeout(r, intervalMs));
+  return pollWdaStatusReady(port, deadline, intervalMs);
+}
+
+function registerWarmWdaIfRequested(params: {
+  warm: boolean;
+  deviceId: string;
+  host: string;
+  port: number;
+  pid: number | undefined;
+  derivedDataPath: string;
+  daemonStateFile?: string;
+}): void {
+  if (!params.warm) return;
+  registerWarmDaemon(
+    {
+      kind: "wda",
+      deviceId: params.deviceId,
+      host: params.host,
+      port: params.port,
+      pid: params.pid,
+      xctestrunPath: findXctestrunFile(params.derivedDataPath) ?? undefined,
+      startedAt: new Date().toISOString(),
+    },
+    params.daemonStateFile,
+  );
+}
+
+function terminateStaleSimulatorWda(simulatorUDID: string): void {
+  // Terminate any stale WDA runner (e.g. left behind by an earlier Appium
+  // session) before launching ours so its port doesn't fool the /status check.
+  try {
+    execSync(
+      `xcrun simctl terminate "${simulatorUDID}" com.facebook.WebDriverAgentRunner.xctrunner`,
+      {
+        stdio: "ignore",
+        timeout: 5000,
+      },
+    );
+  } catch {
+    // Ignore — runner may not be running
+  }
+}
+
+function resolveSimulatorWdaTimeoutSec(): number {
+  const launchTimeout = Number(process.env["SPANA_WDA_LAUNCH_TIMEOUT_SECONDS"]);
+  return Number.isSafeInteger(launchTimeout) && launchTimeout > 0 ? launchTimeout : 60;
+}
+
 /** Full setup for physical device: reuse warm daemon or build, start WDA, tunnel via iproxy, wait for ready */
 export async function setupWDAForDevice(
   deviceUDID: string,
@@ -263,31 +360,12 @@ export async function setupWDAForDevice(
   teamId: string,
   signingIdentity?: string,
   options: WDASetupOptions = {},
-): Promise<{
-  host: string;
-  port: number;
-  cleanup: () => void;
-  reusedWarmDaemon?: boolean;
-  warmSessionId?: string;
-}> {
+): Promise<WDASetupResult> {
   const warm = options.warm ?? process.env["SPANA_WARM_DAEMON"] === "1";
 
   if (warm) {
-    const existing = await getHealthyWarmDaemon("wda", deviceUDID, {
-      stateFile: options.daemonStateFile,
-    });
-    if (existing) {
-      console.log(`Reusing warm WebDriverAgent daemon on ${existing.host}:${existing.port}`);
-      return {
-        host: existing.host,
-        port: existing.port,
-        reusedWarmDaemon: true,
-        warmSessionId: existing.sessionId,
-        cleanup: () => {
-          // Intentionally keep warm daemon running across runs
-        },
-      };
-    }
+    const reused = await tryReuseWarmWda(deviceUDID, options);
+    if (reused) return reused;
   }
 
   let wdaProcess: ChildProcess | null = null;
@@ -305,50 +383,37 @@ export async function setupWDAForDevice(
     }
 
     wdaProcess = startWDAOnDevice(deviceUDID, 8100, derivedDataPath);
-
     tunnel = startIproxy(deviceUDID, port, 8100);
 
     const maxRetries = 45;
-    for (let i = 0; i < maxRetries; i++) {
-      try {
-        const res = await fetch(`http://localhost:${tunnel.port}/status`);
-        if (res.ok) {
-          console.log(`WebDriverAgent ready on physical device (port ${tunnel.port})`);
-          const activeProcess = wdaProcess;
-          const activeTunnel = tunnel;
-          if (warm) {
-            registerWarmDaemon(
-              {
-                kind: "wda",
-                deviceId: deviceUDID,
-                host: activeTunnel.host,
-                port: activeTunnel.port,
-                pid: activeProcess.pid,
-                xctestrunPath: findXctestrunFile(derivedDataPath) ?? undefined,
-                startedAt: new Date().toISOString(),
-              },
-              options.daemonStateFile,
-            );
-          }
-          return {
-            host: activeTunnel.host,
-            port: activeTunnel.port,
-            reusedWarmDaemon: false,
-            cleanup: () => {
-              if (warm) return;
-              stopWDA(activeProcess);
-              activeTunnel.cleanup();
-              releasePort(port);
-            },
-          };
-        }
-      } catch {
-        // Not ready yet
-      }
-      await new Promise((r) => setTimeout(r, 1000));
+    const ready = await pollWdaStatusReady(tunnel.port, Date.now() + maxRetries * 1000, 1000);
+    if (!ready) {
+      throw new Error(`WebDriverAgent did not start on device within ${maxRetries} seconds`);
     }
 
-    throw new Error(`WebDriverAgent did not start on device within ${maxRetries} seconds`);
+    console.log(`WebDriverAgent ready on physical device (port ${tunnel.port})`);
+    const activeProcess = wdaProcess;
+    const activeTunnel = tunnel;
+    registerWarmWdaIfRequested({
+      warm,
+      deviceId: deviceUDID,
+      host: activeTunnel.host,
+      port: activeTunnel.port,
+      pid: activeProcess.pid,
+      derivedDataPath,
+      daemonStateFile: options.daemonStateFile,
+    });
+    return {
+      host: activeTunnel.host,
+      port: activeTunnel.port,
+      reusedWarmDaemon: false,
+      cleanup: () => {
+        if (warm) return;
+        stopWDA(activeProcess);
+        activeTunnel.cleanup();
+        releasePort(port);
+      },
+    };
   } catch (error) {
     stopWDA(wdaProcess);
     tunnel?.cleanup();
@@ -362,31 +427,12 @@ export async function setupWDA(
   simulatorUDID: string,
   port?: number,
   options: WDASetupOptions = {},
-): Promise<{
-  host: string;
-  port: number;
-  cleanup: () => void;
-  reusedWarmDaemon?: boolean;
-  warmSessionId?: string;
-}> {
+): Promise<WDASetupResult> {
   const warm = options.warm ?? process.env["SPANA_WARM_DAEMON"] === "1";
 
   if (warm) {
-    const existing = await getHealthyWarmDaemon("wda", simulatorUDID, {
-      stateFile: options.daemonStateFile,
-    });
-    if (existing) {
-      console.log(`Reusing warm WebDriverAgent daemon on ${existing.host}:${existing.port}`);
-      return {
-        host: existing.host,
-        port: existing.port,
-        reusedWarmDaemon: true,
-        warmSessionId: existing.sessionId,
-        cleanup: () => {
-          // Keep warm daemon alive between runs
-        },
-      };
-    }
+    const reused = await tryReuseWarmWda(simulatorUDID, options);
+    if (reused) return reused;
   }
 
   const actualPort = port ?? allocatePort(8100);
@@ -402,60 +448,32 @@ export async function setupWDA(
     buildWDA(simulatorUDID);
   }
 
-  // Terminate any stale WDA runner (e.g. left behind by an earlier Appium
-  // session) before launching ours so its port doesn't fool the /status check.
-  try {
-    execSync(
-      `xcrun simctl terminate "${simulatorUDID}" com.facebook.WebDriverAgentRunner.xctrunner`,
-      {
-        stdio: "ignore",
-        timeout: 5000,
-      },
-    );
-  } catch {
-    // Ignore — runner may not be running
-  }
-
+  terminateStaleSimulatorWda(simulatorUDID);
   const wdaProcess = startWDA(simulatorUDID, actualPort, derivedDataPath);
+  const timeoutSec = resolveSimulatorWdaTimeoutSec();
+  const ready = await pollWdaStatusReady(actualPort, Date.now() + timeoutSec * 1000, 250);
 
-  const launchTimeout = Number(process.env["SPANA_WDA_LAUNCH_TIMEOUT_SECONDS"]);
-  const timeoutSec = Number.isSafeInteger(launchTimeout) && launchTimeout > 0 ? launchTimeout : 60;
-  const pollMs = 250;
-  const deadline = Date.now() + timeoutSec * 1000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`http://localhost:${actualPort}/status`);
-      if (res.ok) {
-        console.log(`WebDriverAgent ready on port ${actualPort}`);
-        if (warm) {
-          registerWarmDaemon(
-            {
-              kind: "wda",
-              deviceId: simulatorUDID,
-              host: "localhost",
-              port: actualPort,
-              pid: wdaProcess.pid,
-              xctestrunPath: findXctestrunFile(derivedDataPath) ?? undefined,
-              startedAt: new Date().toISOString(),
-            },
-            options.daemonStateFile,
-          );
-        }
-        return {
-          host: "localhost",
-          port: actualPort,
-          reusedWarmDaemon: false,
-          cleanup: () => {
-            if (warm) return;
-            stopWDA(wdaProcess);
-            releasePort(actualPort);
-          },
-        };
-      }
-    } catch {
-      // Not ready yet
-    }
-    await new Promise((r) => setTimeout(r, pollMs));
+  if (ready) {
+    console.log(`WebDriverAgent ready on port ${actualPort}`);
+    registerWarmWdaIfRequested({
+      warm,
+      deviceId: simulatorUDID,
+      host: "localhost",
+      port: actualPort,
+      pid: wdaProcess.pid,
+      derivedDataPath,
+      daemonStateFile: options.daemonStateFile,
+    });
+    return {
+      host: "localhost",
+      port: actualPort,
+      reusedWarmDaemon: false,
+      cleanup: () => {
+        if (warm) return;
+        stopWDA(wdaProcess);
+        releasePort(actualPort);
+      },
+    };
   }
 
   stopWDA(wdaProcess);

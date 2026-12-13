@@ -14,10 +14,15 @@
  * stall: the browser reports the navigation's start long before the response.
  */
 
+import { isCdpJsonObject, type CdpJsonObject, type CdpJsonValue } from "../channels/cdp-client.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
 
-function parseNavigateResult(value: unknown): NavigateResult | null {
+function asCdpObject(value: CdpJsonValue): CdpJsonObject | undefined {
+  return isCdpJsonObject(value) ? value : undefined;
+}
+
+function parseNavigateResult(value: CdpJsonValue): NavigateResult | null {
   if (!isRecord(value)) return null;
   return {
     frameId: asOptString(value["frameId"]),
@@ -36,8 +41,11 @@ export interface NavigateChannel {
     params?: NavigateCommandParams,
     sessionId?: string | null,
     timeoutMs?: number,
-  ): Promise<unknown>;
-  onEvent(method: string, listener: (params: unknown, sessionId?: string) => void): () => void;
+  ): Promise<CdpJsonValue>;
+  onEvent(
+    method: string,
+    listener: (params: CdpJsonObject, sessionId?: string) => void,
+  ): () => void;
 }
 
 export interface NavigateResult {
@@ -72,6 +80,8 @@ const PROGRESS_EVENTS = [
   "Network.requestWillBeSent",
 ] as const;
 
+type ProgressEventMethod = (typeof PROGRESS_EVENTS)[number];
+
 const DEFAULT_NAVIGATE_STALL_MS = 3_000;
 
 function navigateStallMsFromEnv(): number | undefined {
@@ -79,6 +89,218 @@ function navigateStallMsFromEnv(): number | undefined {
   if (raw === undefined || raw.trim() === "") return undefined;
   const ms = Number(raw);
   return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
+function matchesEventSession(eventSid: string | undefined, fromSid: string | undefined): boolean {
+  return !eventSid || !fromSid || fromSid === eventSid;
+}
+
+function isMainFrameMatch(
+  mainFrameId: string | undefined,
+  frameId: CdpJsonValue,
+  parentId?: CdpJsonValue,
+): boolean {
+  if (parentId) return false;
+  if (!mainFrameId || typeof frameId !== "string") return true;
+  return frameId === mainFrameId;
+}
+
+function sameUrl(a: CdpJsonValue, b: string): boolean {
+  if (typeof a !== "string") return false;
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return a === b;
+  }
+}
+
+function isProgressEvent(
+  method: ProgressEventMethod,
+  params: CdpJsonObject,
+  mainFrameId: string | undefined,
+): boolean {
+  if (method === "Page.frameNavigated") {
+    const frame = asCdpObject(params["frame"]);
+    return isMainFrameMatch(mainFrameId, frame?.["id"], frame?.["parentId"]);
+  }
+  if (method === "Network.requestWillBeSent") {
+    return params["type"] === "Document" && isMainFrameMatch(mainFrameId, params["frameId"]);
+  }
+  return isMainFrameMatch(mainFrameId, params["frameId"]);
+}
+
+interface NavigateTracker {
+  resetAttempt(): void;
+  hasProgressed(): boolean;
+  hasStarted(): boolean;
+  setOnSuperseded(cb: (() => void) | undefined): void;
+  dispose(): void;
+}
+
+function createNavigateTracker(
+  channel: NavigateChannel,
+  url: string,
+  eventSid: string | undefined,
+  mainFrameId: string | undefined,
+): NavigateTracker {
+  let progressed = false;
+  let ourLoaderId: string | undefined;
+  let committed = false;
+  let onSuperseded: (() => void) | undefined;
+
+  const offs = PROGRESS_EVENTS.map((method) =>
+    channel.onEvent(method, (params, fromSid) => {
+      if (!matchesEventSession(eventSid, fromSid)) return;
+      if (isProgressEvent(method, params, mainFrameId)) progressed = true;
+    }),
+  );
+
+  offs.push(
+    channel.onEvent("Page.frameStartedNavigating", (params, fromSid) => {
+      if (!matchesEventSession(eventSid, fromSid) || ourLoaderId) return;
+      const loaderId = asOptString(params["loaderId"]);
+      if (loaderId !== undefined && sameUrl(params["url"], url)) {
+        ourLoaderId = loaderId;
+      }
+    }),
+    channel.onEvent("Page.frameNavigated", (params, fromSid) => {
+      if (!matchesEventSession(eventSid, fromSid) || !ourLoaderId || committed) return;
+      const frame = asCdpObject(params["frame"]);
+      if (!frame || frame["parentId"]) return;
+      if (frame["loaderId"] === ourLoaderId) committed = true;
+      else onSuperseded?.();
+    }),
+  );
+
+  return {
+    resetAttempt() {
+      progressed = false;
+      ourLoaderId = undefined;
+      committed = false;
+    },
+    hasProgressed: () => progressed,
+    hasStarted: () => ourLoaderId !== undefined,
+    setOnSuperseded(cb) {
+      onSuperseded = cb;
+    },
+    dispose() {
+      for (const off of offs) off();
+    },
+  };
+}
+
+/** Wait for the current document's DOMContentLoaded (at most 2 s). */
+function waitForDomContentLoaded(
+  channel: NavigateChannel,
+  eventSid: string | undefined,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(done, 2_000);
+    const off = channel.onEvent("Page.domContentEventFired", (_p, fromSid) => {
+      if (!matchesEventSession(eventSid, fromSid)) return;
+      done();
+    });
+    function done() {
+      clearTimeout(timer);
+      off();
+      resolve();
+    }
+  });
+}
+
+function stopLoadingBestEffort(channel: NavigateChannel, sid: string | undefined): Promise<void> {
+  return channel.sendCommand("Page.stopLoading", {}, sid, 2_000).then(
+    () => undefined,
+    (error) => {
+      ignoreBestEffortFailure(error);
+    },
+  );
+}
+
+type NavigateRaceOutcome =
+  | { readonly kind: "reply"; readonly result: NavigateResult | null }
+  | { readonly kind: "stall" }
+  | { readonly kind: "superseded" };
+
+function raceNavigateAttempt(
+  reply: Promise<NavigateResult | null>,
+  stallMs: number,
+  tracker: NavigateTracker,
+): Promise<NavigateRaceOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<NavigateRaceOutcome>((resolve) => {
+    timer = setTimeout(() => {
+      if (!tracker.hasProgressed()) resolve({ kind: "stall" });
+    }, stallMs);
+  });
+  const superseded = new Promise<NavigateRaceOutcome>((resolve) => {
+    tracker.setOnSuperseded(() => resolve({ kind: "superseded" }));
+  });
+  const replyOutcome = reply.then((result): NavigateRaceOutcome => ({ kind: "reply", result }));
+  return Promise.race([replyOutcome, stalled, superseded]).finally(() => {
+    clearTimeout(timer);
+    tracker.setOnSuperseded(undefined);
+  });
+}
+
+interface NavigateAttemptContext {
+  readonly channel: NavigateChannel;
+  readonly url: string;
+  readonly options: NavigateOptions;
+  readonly sid: string | undefined;
+  readonly eventSid: string | undefined;
+  readonly stallMs: number;
+  readonly maxRetries: number;
+  readonly deadline: number;
+  readonly tracker: NavigateTracker;
+}
+
+async function runNavigateAttempt(
+  ctx: NavigateAttemptContext,
+  attempt: number,
+): Promise<NavigateResult | null> {
+  ctx.tracker.resetAttempt();
+  const remaining = Math.max(1, ctx.deadline - Date.now());
+  const reply = ctx.channel
+    .sendCommand("Page.navigate", { url: ctx.url }, ctx.sid, remaining)
+    .then(parseNavigateResult);
+  if (attempt >= ctx.maxRetries || remaining <= ctx.stallMs) return await reply;
+
+  const outcome = await raceNavigateAttempt(reply, ctx.stallMs, ctx.tracker);
+  if (outcome.kind === "reply") {
+    // Aborted before it ever started: another navigation's commit cancelled it. Try again
+    // once that document is in (a 204 or a download starts first, so it is not retried).
+    if (outcome.result?.errorText === "net::ERR_ABORTED" && !ctx.tracker.hasStarted()) {
+      ctx.options.log?.(
+        `[spana] Page.navigate to ${ctx.url} was aborted before it started; navigating again ` +
+          `(retry ${attempt + 1} of ${ctx.maxRetries})`,
+      );
+      await waitForDomContentLoaded(ctx.channel, ctx.eventSid);
+      await stopLoadingBestEffort(ctx.channel, ctx.sid);
+      return runNavigateAttempt(ctx, attempt + 1);
+    }
+    return outcome.result;
+  }
+
+  // The abandoned command may still reply or time out later; neither matters now.
+  reply.catch(ignoreBestEffortFailure);
+  if (outcome.kind === "superseded") {
+    ctx.options.log?.(
+      `[spana] Page.navigate to ${ctx.url} was superseded by the page's own navigation; ` +
+        `navigating again (retry ${attempt + 1} of ${ctx.maxRetries})`,
+    );
+    // Our first request is still pending in the browser (its reply would come after 30 s),
+    // and a new Page.navigate is aborted at once until the load is stopped (seen on the shell).
+    await waitForDomContentLoaded(ctx.channel, ctx.eventSid);
+    await stopLoadingBestEffort(ctx.channel, ctx.sid);
+    return runNavigateAttempt(ctx, attempt + 1);
+  }
+  ctx.options.log?.(
+    `[spana] Page.navigate to ${ctx.url} got no reply and did not start within ${ctx.stallMs}ms; ` +
+      `stopping the load and navigating again (retry ${attempt + 1} of ${ctx.maxRetries})`,
+  );
+  await stopLoadingBestEffort(ctx.channel, ctx.sid);
+  return runNavigateAttempt(ctx, attempt + 1);
 }
 
 export async function navigateWithStallRecovery(
@@ -91,144 +313,21 @@ export async function navigateWithStallRecovery(
   const maxRetries = stallMs > 0 ? (options.maxRetries ?? 2) : 0;
   const sid = options.sessionId;
   const eventSid = options.eventSessionId ?? sid;
-  const deadline = Date.now() + options.timeoutMs;
-  let progressed = false;
-
-  const isMainFrame = (frameId: unknown, parentId?: unknown): boolean => {
-    if (parentId) return false;
-    if (!options.mainFrameId || typeof frameId !== "string") return true;
-    return frameId === options.mainFrameId;
+  const tracker = createNavigateTracker(channel, url, eventSid, options.mainFrameId);
+  const ctx: NavigateAttemptContext = {
+    channel,
+    url,
+    options,
+    sid,
+    eventSid,
+    stallMs,
+    maxRetries,
+    deadline: Date.now() + options.timeoutMs,
+    tracker,
   };
-  const offs = PROGRESS_EVENTS.map((method) =>
-    channel.onEvent(method, (params, fromSid) => {
-      if (eventSid && fromSid && fromSid !== eventSid) return;
-      if (!isRecord(params)) return;
-      if (method === "Page.frameNavigated") {
-        const frame = isRecord(params["frame"]) ? params["frame"] : undefined;
-        if (isMainFrame(frame?.["id"], frame?.["parentId"])) progressed = true;
-      } else if (method === "Network.requestWillBeSent") {
-        if (params["type"] === "Document" && isMainFrame(params["frameId"])) progressed = true;
-      } else if (isMainFrame(params["frameId"])) {
-        progressed = true;
-      }
-    }),
-  );
-
-  // Our navigation's loaderId (from its start), whether it committed, and whether another
-  // main-frame navigation committed first.
-  let ourLoaderId: string | undefined;
-  let committed = false;
-  let onSuperseded: (() => void) | undefined;
-  const sameUrl = (a: unknown, b: string): boolean => {
-    if (typeof a !== "string") return false;
-    try {
-      return new URL(a).href === new URL(b).href;
-    } catch {
-      return a === b;
-    }
-  };
-  offs.push(
-    channel.onEvent("Page.frameStartedNavigating", (params, fromSid) => {
-      if (eventSid && fromSid && fromSid !== eventSid) return;
-      if (!isRecord(params)) return;
-      const loaderId = asOptString(params["loaderId"]);
-      if (!ourLoaderId && loaderId !== undefined && sameUrl(params["url"], url)) {
-        ourLoaderId = loaderId;
-      }
-    }),
-    channel.onEvent("Page.frameNavigated", (params, fromSid) => {
-      if (eventSid && fromSid && fromSid !== eventSid) return;
-      if (!isRecord(params)) return;
-      const frame = isRecord(params["frame"]) ? params["frame"] : undefined;
-      if (!frame || frame["parentId"] || !ourLoaderId || committed) return;
-      if (frame["loaderId"] === ourLoaderId) committed = true;
-      else onSuperseded?.();
-    }),
-  );
-
-  /** Wait for the current document's DOMContentLoaded (at most 2 s). */
-  const settle = () =>
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(done, 2_000);
-      const off = channel.onEvent("Page.domContentEventFired", (_p, fromSid) => {
-        if (eventSid && fromSid && fromSid !== eventSid) return;
-        done();
-      });
-      function done() {
-        clearTimeout(timer);
-        off();
-        resolve();
-      }
-    });
-
   try {
-    for (let attempt = 0; ; attempt++) {
-      progressed = false;
-      ourLoaderId = undefined;
-      committed = false;
-      const remaining = Math.max(1, deadline - Date.now());
-      const reply: Promise<NavigateResult | null> = channel
-        .sendCommand("Page.navigate", { url }, sid, remaining)
-        .then(parseNavigateResult);
-      if (attempt >= maxRetries || remaining <= stallMs) return await reply;
-      const startedBefore = () => ourLoaderId !== undefined;
-
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stalled = new Promise<"stall">((resolve) => {
-        const check = () => {
-          if (progressed) return; // started: wait for the reply as before
-          resolve("stall");
-        };
-        timer = setTimeout(check, stallMs);
-      });
-      const superseded = new Promise<"superseded">((resolve) => {
-        onSuperseded = () => resolve("superseded");
-      });
-      const first = await Promise.race([reply.then((r) => ({ r })), stalled, superseded]).finally(
-        () => {
-          clearTimeout(timer);
-          onSuperseded = undefined;
-        },
-      );
-      if (first !== "stall" && first !== "superseded") {
-        // Aborted before it ever started: another navigation's commit cancelled it. Try again
-        // once that document is in (a 204 or a download starts first, so it is not retried).
-        if (first.r?.errorText === "net::ERR_ABORTED" && !startedBefore()) {
-          options.log?.(
-            `[spana] Page.navigate to ${url} was aborted before it started; navigating again ` +
-              `(retry ${attempt + 1} of ${maxRetries})`,
-          );
-          await settle();
-          await channel
-            .sendCommand("Page.stopLoading", {}, sid, 2_000)
-            .catch(ignoreBestEffortFailure);
-          continue;
-        }
-        return first.r;
-      }
-
-      // The abandoned command may still reply or time out later; neither matters now.
-      reply.catch(ignoreBestEffortFailure);
-      if (first === "superseded") {
-        options.log?.(
-          `[spana] Page.navigate to ${url} was superseded by the page's own navigation; ` +
-            `navigating again (retry ${attempt + 1} of ${maxRetries})`,
-        );
-        // Our first request is still pending in the browser (its reply would come after 30 s),
-        // and a new Page.navigate is aborted at once until the load is stopped (seen on the shell).
-        await settle();
-        await channel
-          .sendCommand("Page.stopLoading", {}, sid, 2_000)
-          .catch(ignoreBestEffortFailure);
-        continue;
-      }
-      options.log?.(
-        `[spana] Page.navigate to ${url} got no reply and did not start within ${stallMs}ms; ` +
-          `stopping the load and navigating again (retry ${attempt + 1} of ${maxRetries})`,
-      );
-      await channel.sendCommand("Page.stopLoading", {}, sid, 2_000).catch(ignoreBestEffortFailure);
-    }
+    return await runNavigateAttempt(ctx, 0);
   } finally {
-    for (const off of offs) off();
+    tracker.dispose();
   }
 }

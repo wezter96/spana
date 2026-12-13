@@ -326,14 +326,23 @@ function serializeObjectArg(val: object, seen: WeakSet<object>): string {
   }
 }
 
+function serializeScalarArg(val: boolean | number | bigint | string): string {
+  if (Predicate.isBoolean(val)) return val ? "true" : "false";
+  if (Predicate.isNumber(val)) return serializeNumberArg(val);
+  if (Predicate.isBigInt(val)) return `${val.toString()}n`;
+  return JSON.stringify(val).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+}
+
 export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new WeakSet()): string {
   if (val === undefined) return "undefined";
   if (val === null) return "null";
-  if (typeof val === "boolean") return val ? "true" : "false";
-  if (typeof val === "number") return serializeNumberArg(val);
-  if (typeof val === "bigint") return `${val.toString()}n`;
-  if (typeof val === "string") {
-    return JSON.stringify(val).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  if (
+    Predicate.isBoolean(val) ||
+    Predicate.isNumber(val) ||
+    Predicate.isBigInt(val) ||
+    Predicate.isString(val)
+  ) {
+    return serializeScalarArg(val);
   }
   if (typeof val === "object") return serializeObjectArg(val, seen);
   return "undefined";
@@ -390,21 +399,26 @@ function bracketDepthDelta(ch: string): number {
  * `"Download the VAT return (file)"` inside serialized selectors from being mistaken for a
  * bare function body needing `(function(){ ... })()` wrapping.
  */
+function skipCommentOrLiteral(code: string, index: number, ch: string): number | null {
+  if (ch === "/" && code.charAt(index + 1) === "/") {
+    return skipLineComment(code, index);
+  }
+  if (ch === "/" && code.charAt(index + 1) === "*") {
+    return skipBlockComment(code, index);
+  }
+  if (ch === '"' || ch === "'" || ch === "`") {
+    return skipStringLiteral(code, index, ch);
+  }
+  return null;
+}
+
 function hasTopLevelReturn(code: string): boolean {
   let depth = 0;
   for (let i = 0; i < code.length; i++) {
     const ch = code.charAt(i);
-    const next = code.charAt(i + 1);
-    if (ch === "/" && next === "/") {
-      i = skipLineComment(code, i);
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i = skipBlockComment(code, i);
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      i = skipStringLiteral(code, i, ch);
+    const skipped = skipCommentOrLiteral(code, i, ch);
+    if (skipped !== null) {
+      i = skipped;
       continue;
     }
     const delta = bracketDepthDelta(ch);
@@ -486,31 +500,35 @@ interface SerializedDomObject {
  * Convert a `Selector` (which may contain RegExp values in `name`, `hasText`, `hasNotText`,
  * and nested `within` / `frame` selectors) into a JSON-safe payload for remote DOM evaluation.
  */
-export function serializeSelectorForDom(sel: unknown): SerializedDomValue {
+function serializeSelectorObject(sel: object): SerializedDomValue {
   if (Predicate.isRegExp(sel)) {
     return { __spanaRegex: sel.source, flags: sel.flags };
   }
   if (Array.isArray(sel)) {
     return sel.map((item) => serializeSelectorForDom(item));
   }
-  if (sel && typeof sel === "object") {
-    const out: SerializedDomObject = {};
-    for (const [k, v] of Object.entries(sel)) {
-      if (v !== undefined) {
-        out[k] = serializeSelectorForDom(v);
-      }
+  const out: SerializedDomObject = {};
+  for (const [k, v] of Object.entries(sel)) {
+    if (v !== undefined) {
+      out[k] = serializeSelectorForDom(v);
     }
-    return out;
   }
-  if (
-    sel === null ||
-    sel === undefined ||
-    typeof sel === "string" ||
-    typeof sel === "number" ||
-    typeof sel === "boolean"
-  ) {
-    return sel;
-  }
+  return out;
+}
+
+function isSerializedDomPrimitive(val: unknown): val is SerializedDomPrimitive {
+  return (
+    val === null ||
+    val === undefined ||
+    Predicate.isString(val) ||
+    Predicate.isNumber(val) ||
+    Predicate.isBoolean(val)
+  );
+}
+
+export function serializeSelectorForDom(sel: unknown): SerializedDomValue {
+  if (isSerializedDomPrimitive(sel)) return sel;
+  if (typeof sel === "object") return serializeSelectorObject(sel);
   return undefined;
 }
 
@@ -3497,7 +3515,10 @@ const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, 
     });
   })`;
 
-function jsonOrDefault(value: unknown, fallback: unknown = null): string {
+function jsonOrDefault(
+  value: SerializedDomPrimitive,
+  fallback: SerializedDomPrimitive = null,
+): string {
   return JSON.stringify(value ?? fallback);
 }
 
@@ -3519,7 +3540,7 @@ export function buildDomWaitForMatchScript(
     String(Boolean(opts.visibleOnly)),
     String(Boolean(opts.ignoreCase)),
     jsonOrDefault(opts.propertyName),
-    jsonOrDefault(opts.expectedValue),
+    JSON.stringify(opts.expectedValue ?? null),
     jsonOrDefault(opts.viewportRatio, 0),
   ];
   return `${DOM_WAIT_FOR_MATCH_SCRIPT_FN}(${args.join(", ")})`;
@@ -4626,8 +4647,7 @@ export function buildDomSelectEditableContentsScript(selector: Selector): string
 /** Build an in-page script that arms the moving-target tap guard directly on the matched selector element. */
 export function buildDomArmTapGuardBySelectorScript(selector: Selector): string {
   const script = buildDomArmTapGuardInDocumentScript(selector);
-  const framed =
-    typeof selector === "object" && selector !== null && "frame" in selector && selector.frame;
+  const framed = typeof selector === "object" && "frame" in selector && Boolean(selector.frame);
   return framed ? `(${script}) || ${FRAME_TAP_MISS_GUARD_SCRIPT}` : script;
 }
 

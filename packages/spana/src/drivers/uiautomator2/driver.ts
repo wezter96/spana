@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schedule, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import {
   adbLaunchApp,
@@ -41,30 +41,309 @@ export interface UiAutomator2DriverOptions {
   fastWebViewReset?: boolean;
 }
 
-export const createUiAutomator2Driver = Effect.fn("Spana.createUiAutomator2Driver")(function* (
-  host: string,
-  port: number,
+interface UiAutomator2State {
+  readonly host: string;
+  readonly port: number;
+  readonly serial: string;
+  readonly packageName: string;
+  readonly client: UiAutomator2Client;
+  readonly domChannel: DomChannel | undefined;
+  readonly driverOptions: UiAutomator2DriverOptions | undefined;
+  currentContext: string;
+  hasLaunchedOnce: boolean;
+  appStopped: boolean;
+}
+
+const CLEAR_STORAGE_ALL = {
+  localStorage: true,
+  sessionStorage: true,
+  cookies: true,
+  indexedDB: true,
+  capacitorPreferences: true,
+} as const;
+
+const SYSTEM_ALERT_PACKAGES = new Set([
+  "com.android.permissioncontroller",
+  "com.google.android.permissioncontroller",
+  "android",
+]);
+
+const ACCEPT_ALERT_IDS = new Set([
+  "com.android.permissioncontroller:id/permission_allow_button",
+  "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
+  "com.android.permissioncontroller:id/permission_allow_one_time_button",
+  "com.android.packageinstaller:id/permission_allow_button",
+  "android:id/button1",
+]);
+
+const DENY_ALERT_IDS = new Set([
+  "com.android.permissioncontroller:id/permission_deny_button",
+  "com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button",
+  "com.android.packageinstaller:id/permission_deny_button",
+  "android:id/button2",
+]);
+
+function ui2Effect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, DriverError> {
+  return Effect.tryPromise({
+    try: fn,
+    catch: (e) => new DriverError({ message: `${label}: ${formatError(e)}` }),
+  });
+}
+
+function waitForAndroidReady(client: UiAutomator2Client, maxMs: number): Effect.Effect<void> {
+  return Effect.tryPromise({
+    try: () => client.getWindowSize(),
+    catch: () => "not-ready" as const,
+  }).pipe(
+    Effect.retry({
+      schedule: Schedule.spaced("40 millis"),
+      times: Math.max(1, Math.ceil(maxMs / 40)),
+    }),
+    Effect.timeoutOption(maxMs),
+    Effect.ignore,
+  );
+}
+
+function waitForPackageForeground(
+  client: UiAutomator2Client,
+  packageName: string,
+  maxMs: number,
+): Effect.Effect<void> {
+  const check = Effect.tryPromise({
+    try: () => client.getSource(),
+    catch: () => "source-failed" as const,
+  }).pipe(
+    Effect.filterOrFail(
+      (src) => !packageName || src.includes(`package="${packageName}"`),
+      () => "not-foreground" as const,
+    ),
+  );
+  return Effect.sleep("40 millis").pipe(
+    Effect.andThen(
+      check.pipe(
+        Effect.retry({
+          schedule: Schedule.spaced("40 millis"),
+          times: Math.max(1, Math.ceil(maxMs / 40)),
+        }),
+      ),
+    ),
+    Effect.timeoutOption(maxMs),
+    Effect.ignore,
+  );
+}
+
+function canFastResetUi2WebView(state: UiAutomator2State, opts?: LaunchOptions): boolean {
+  if (!state.hasLaunchedOnce || state.appStopped) return false;
+  if (state.driverOptions?.fastWebViewReset === false) return false;
+  if (!state.domChannel?.isConnected()) return false;
+  if (opts?.deepLink || opts?.clearKeychain || hasLaunchDeviceState(opts?.deviceState)) {
+    return false;
+  }
+  return !(opts?.launchArguments && Object.keys(opts.launchArguments).length > 0);
+}
+
+function tryFastResetWebView(
+  domChannel: DomChannel,
+  opts?: LaunchOptions,
+): Effect.Effect<void, string> {
+  if (!opts?.clearState) return Effect.void;
+  return Effect.tryPromise({
+    try: async () => {
+      if (domChannel.clearStorage) {
+        await domChannel.clearStorage(CLEAR_STORAGE_ALL);
+      }
+      if (domChannel.reload) {
+        await domChannel.reload();
+      } else {
+        await domChannel.evaluate("window.location.reload()");
+      }
+    },
+    catch: (e) => formatError(e),
+  });
+}
+
+function warnUnsupportedAndroidLaunchOptions(opts?: LaunchOptions): void {
+  if (opts?.clearKeychain) {
+    console.warn("clearKeychain is not supported on Android, skipping.");
+  }
+  if (hasLaunchDeviceState(opts?.deviceState)) {
+    console.warn(
+      "deviceState launch overrides are not supported in local Android mode yet. " +
+        "Use Appium Android mode for language/locale/timeZone session defaults.",
+    );
+  }
+}
+
+async function launchAndroidActivity(
+  serial: string,
+  bundleId: string,
+  opts?: LaunchOptions,
+): Promise<void> {
+  const launchArgs = opts?.launchArguments;
+  if (!launchArgs || Object.keys(launchArgs).length === 0) {
+    adbLaunchApp(serial, bundleId);
+    return;
+  }
+  const { execFileSync } = await import("node:child_process");
+  const { findADB } = await import("../../device/android.js");
+  const adb = findADB();
+  if (!adb) throw new Error("adb not found");
+  const startArgs = [
+    "-s",
+    serial,
+    "shell",
+    "am",
+    "start",
+    "-a",
+    "android.intent.action.MAIN",
+    "-c",
+    "android.intent.category.LAUNCHER",
+    bundleId,
+  ];
+  for (const [k, v] of Object.entries(launchArgs)) {
+    startArgs.push("--es", k, String(v));
+  }
+  execFileSync(adb, startArgs, { stdio: "ignore" });
+}
+
+function launchUi2AppEffect(
+  state: UiAutomator2State,
+  bundleId: string,
+  opts?: LaunchOptions,
+): Effect.Effect<void, DriverError> {
+  return Effect.gen(function* () {
+    const { domChannel } = state;
+    // Fast WebView reset path: skip cold adbForceStop + APK restart (~1–2s) when
+    // a DOM channel is live and no native relaunch flags are requested.
+    if (domChannel && canFastResetUi2WebView(state, opts)) {
+      const reset = yield* Effect.option(tryFastResetWebView(domChannel, opts));
+      if (Option.isSome(reset)) return;
+    }
+
+    yield* ui2Effect("Launch app failed", async () => {
+      if (opts?.clearState) {
+        await domChannel?.disconnect().catch(() => {});
+        adbClearApp(state.serial, bundleId);
+      }
+      warnUnsupportedAndroidLaunchOptions(opts);
+      if (opts?.deepLink) {
+        adbOpenLink(state.serial, opts.deepLink, bundleId);
+        return;
+      }
+      // Disconnect old WebView CDP forward before force-stopping so dead
+      // `adb forward` entries don't leak across relaunches.
+      await domChannel?.disconnect().catch(() => {});
+      adbForceStop(state.serial, bundleId);
+      await launchAndroidActivity(state.serial, bundleId, opts);
+    });
+
+    yield* waitForAndroidReady(state.client, opts?.deepLink ? 500 : 800);
+    state.hasLaunchedOnce = true;
+    state.appStopped = false;
+  });
+}
+
+async function tapAndroidSystemAlertButton(
+  client: UiAutomator2Client,
+  buttonIds: ReadonlySet<string>,
+  textPattern: RegExp,
+): Promise<boolean> {
+  const xml = await client.getSource();
+  const all = flattenElements(parseAndroidHierarchy(xml));
+  const match = all.find((el) => {
+    if (el.visible === false) return false;
+    if (el.id !== undefined && buttonIds.has(el.id)) return true;
+    const pkg = el.attributes?.["package"];
+    return (
+      Boolean(el.clickable) &&
+      el.text !== undefined &&
+      textPattern.test(el.text.trim()) &&
+      pkg !== undefined &&
+      SYSTEM_ALERT_PACKAGES.has(pkg)
+    );
+  });
+  if (!match) return false;
+  const { x, y } = centerOf(match);
+  await client.performTap(x, y);
+  return true;
+}
+
+async function executeUi2Script<T>(
+  client: UiAutomator2Client,
+  script: string | ((...args: unknown[]) => T),
+  args: unknown[],
+): Promise<T> {
+  const source =
+    typeof script === "function" ? `return (${script.toString()})(...arguments)` : script;
+  return uncheckedCast<T>(await client.executeScript(source, args));
+}
+
+function hasNetworkThrottling(conditions: NetworkConditions): boolean {
+  return (
+    conditions.profile !== undefined ||
+    conditions.latencyMs !== undefined ||
+    conditions.downloadThroughputKbps !== undefined ||
+    conditions.uploadThroughputKbps !== undefined
+  );
+}
+
+function applyAndroidOffline(serial: string, isEmulator: boolean): void {
+  if (isEmulator) {
+    adbSetWifi(serial, false);
+    adbSetData(serial, false);
+  } else {
+    adbSetAirplaneMode(serial, true);
+  }
+}
+
+function applyAndroidThrottling(
+  serial: string,
+  isEmulator: boolean,
+  conditions: NetworkConditions,
+  resolved: ReturnType<typeof resolveNetworkConditions>,
+): void {
+  if (!isEmulator) {
+    throw new DriverError({
+      message:
+        "Network throttling is not supported on physical Android devices. " +
+        "Use an emulator or a cloud provider.",
+    });
+  }
+  adbSetWifi(serial, true);
+  adbSetData(serial, true);
+  if (conditions.profile) {
+    adbSetNetworkProfile(serial, conditions.profile);
+  } else {
+    adbSetCustomNetwork(
+      serial,
+      resolved.downloadThroughputKbps,
+      resolved.uploadThroughputKbps,
+      resolved.latencyMs,
+    );
+  }
+}
+
+function applyAndroidNetworkConditions(serial: string, conditions: NetworkConditions): void {
+  const isEmulator = serial.startsWith("emulator-");
+  const resolved = resolveNetworkConditions(conditions);
+  const throttling = hasNetworkThrottling(conditions);
+  if (!resolved.offline && !throttling) {
+    if (isEmulator) adbResetNetwork(serial);
+    else adbSetAirplaneMode(serial, false);
+    return;
+  }
+  if (resolved.offline) {
+    applyAndroidOffline(serial, isEmulator);
+    return;
+  }
+  applyAndroidThrottling(serial, isEmulator, conditions, resolved);
+}
+
+function createUi2DomChannel(
   serial: string,
   packageName: string,
   driverOptions?: UiAutomator2DriverOptions,
-): Effect.fn.Return<RawDriverService, DriverError> {
-  const client = new UiAutomator2Client(host, port);
-  let currentContext = "NATIVE_APP";
-  let hasLaunchedOnce = false;
-  let appStopped = false;
-
-  const waitForAndroidReady = async (maxMs: number): Promise<void> => {
-    const deadline = Date.now() + maxMs;
-    while (Date.now() < deadline) {
-      try {
-        await client.getWindowSize();
-        return;
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      }
-    }
-  };
-
+): DomChannel | undefined {
   const cdpChannel =
     driverOptions?.enableWebViewCdp === false
       ? undefined
@@ -73,23 +352,73 @@ export const createUiAutomator2Driver = Effect.fn("Spana.createUiAutomator2Drive
           packageName: packageName || undefined,
           localPort: driverOptions?.cdpPort,
         });
-
   const channels: DomChannel[] = [];
   if (driverOptions?.domChannel) channels.push(driverOptions.domChannel);
   if (cdpChannel) channels.push(cdpChannel);
-  const domChannel: DomChannel | undefined =
-    channels.length > 1 ? createCompositeDomChannel(channels) : channels[0];
+  return channels.length > 1 ? createCompositeDomChannel(channels) : channels[0];
+}
 
-  // Create session — must succeed before we can do anything
-  yield* Effect.tryPromise({
-    try: () => client.createSession(packageName),
-    catch: (e) =>
-      new DriverError({
-        message: `Failed to create UiAutomator2 session: ${formatError(e)}`,
-      }),
-  });
+function queryAndroidAppState(serial: string, pkg: string) {
+  if (!pkg) return "unknown" as const;
+  const pids = adbShell(serial, `pidof ${pkg}`).trim();
+  if (!pids) {
+    const installed = adbShell(serial, `pm list packages ${pkg}`).trim();
+    return installed.includes(pkg) ? ("not_running" as const) : ("not_installed" as const);
+  }
+  const focus = adbShell(serial, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'");
+  return focus.includes(pkg) ? ("foreground" as const) : ("background" as const);
+}
 
-  const service: RawDriverService = {
+async function listUi2Contexts(
+  client: UiAutomator2Client,
+  domChannel: DomChannel | undefined,
+): Promise<string[]> {
+  const contexts = new Set<string>(["NATIVE_APP"]);
+  if (domChannel?.listTargets) {
+    try {
+      const targets = await domChannel.listTargets();
+      for (const target of targets) contexts.add(`WEBVIEW_${target.id}`);
+    } catch {
+      // Ignore if no debuggable webview is active
+    }
+  }
+  if (typeof client.getContexts === "function") {
+    try {
+      const uaContexts = await client.getContexts();
+      for (const ctx of uaContexts) contexts.add(ctx);
+    } catch {
+      // Direct UiAutomator2 server may not implement /contexts
+    }
+  }
+  return Array.from(contexts);
+}
+
+async function switchUi2Context(state: UiAutomator2State, contextId: string): Promise<void> {
+  const { client, domChannel } = state;
+  if (contextId === "NATIVE_APP") {
+    state.currentContext = "NATIVE_APP";
+    if (typeof client.setContext === "function") {
+      await client.setContext("NATIVE_APP").catch(() => {});
+    }
+    return;
+  }
+  if (contextId.startsWith("WEBVIEW_") && domChannel?.selectTarget) {
+    try {
+      await domChannel.selectTarget(contextId.slice("WEBVIEW_".length));
+      state.currentContext = contextId;
+      return;
+    } catch {
+      // Fall through to client.setContext
+    }
+  }
+  await client.setContext(contextId);
+  state.currentContext = contextId;
+}
+
+function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
+  const { client, serial, packageName, domChannel } = state;
+
+  return {
     domChannel,
     ...androidDeviceControls(serial),
     setOrientation: (orientation) =>
@@ -97,626 +426,244 @@ export const createUiAutomator2Driver = Effect.fn("Spana.createUiAutomator2Drive
         client.setOrientation(orientation === "portrait" ? "PORTRAIT" : "LANDSCAPE"),
       ),
 
-    // Hierarchy
-    dumpHierarchy: Effect.tryPromise({
-      try: () => client.getSource(),
-      catch: (e) => new DriverError({ message: `Failed to get page source: ${formatError(e)}` }),
-    }),
-
-    // Coordinate-level actions
-    tapAtCoordinate: (x, y) =>
-      Effect.tryPromise({
-        try: () => client.performTap(x, y),
-        catch: (e) => new DriverError({ message: `Tap failed: ${formatError(e)}` }),
-      }),
+    dumpHierarchy: ui2Effect("Failed to get page source", () => client.getSource()),
+    tapAtCoordinate: (x, y) => ui2Effect("Tap failed", () => client.performTap(x, y)),
 
     doubleTapAtCoordinate: (x, y) =>
-      Effect.tryPromise({
-        try: async () => {
-          // Use two quick taps instead of native double-click gesture,
-          // because React Native Pressable treats onPress as individual taps
-          // and the native double_click gesture doesn't fire onPress twice.
-          // Send both taps as fast as possible — the React handler
-          // checks Date.now() gap < 400ms between onPress events.
-          // Network latency to UiAutomator2 server adds ~100-200ms per tap,
-          // so we don't add any extra delay.
-          await client.performTap(x, y);
-          await client.performTap(x, y);
-        },
-        catch: (e) => new DriverError({ message: `Double tap failed: ${formatError(e)}` }),
+      ui2Effect("Double tap failed", async () => {
+        // Two quick taps fire React Native Pressable onPress twice; native double_click does not.
+        await client.performTap(x, y);
+        await client.performTap(x, y);
       }),
 
     longPressAtCoordinate: (x, y, duration) =>
-      Effect.tryPromise({
-        try: () => client.performLongPress(x, y, duration),
-        catch: (e) => new DriverError({ message: `Long press failed: ${formatError(e)}` }),
-      }),
-
+      ui2Effect("Long press failed", () => client.performLongPress(x, y, duration)),
     swipe: (sx, sy, ex, ey, dur) =>
-      Effect.tryPromise({
-        try: () => client.performSwipe(sx, sy, ex, ey, dur),
-        catch: (e) => new DriverError({ message: `Swipe failed: ${formatError(e)}` }),
-      }),
-
+      ui2Effect("Swipe failed", () => client.performSwipe(sx, sy, ex, ey, dur)),
     pinch: (cx, cy, scale, duration) =>
-      Effect.tryPromise({
-        try: () => client.performPinch(cx, cy, scale, duration),
-        catch: (e) => new DriverError({ message: `Pinch failed: ${formatError(e)}` }),
-      }),
-
+      ui2Effect("Pinch failed", () => client.performPinch(cx, cy, scale, duration)),
     zoom: (cx, cy, scale, duration) =>
-      Effect.tryPromise({
-        try: () => client.performZoom(cx, cy, scale, duration),
-        catch: (e) => new DriverError({ message: `Zoom failed: ${formatError(e)}` }),
-      }),
-
+      ui2Effect("Zoom failed", () => client.performZoom(cx, cy, scale, duration)),
     multiTouch: (sequences) =>
-      Effect.tryPromise({
-        try: () => client.performMultiTouch(sequences),
-        catch: (e) => new DriverError({ message: `Multi-touch failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("Multi-touch failed", () => client.performMultiTouch(sequences)),
 
-    // Text input
-    inputText: (text) =>
-      Effect.tryPromise({
-        try: () => client.sendKeys(text),
-        catch: (e) => new DriverError({ message: `Input text failed: ${formatError(e)}` }),
-      }),
-
+    inputText: (text) => ui2Effect("Input text failed", () => client.sendKeys(text)),
     replaceFocusedText: (text) =>
-      Effect.tryPromise({
-        try: () => client.setFocusedText(text),
-        catch: (e) =>
-          new DriverError({ message: `Replace focused text failed: ${formatError(e)}` }),
-      }),
-
+      ui2Effect("Replace focused text failed", () => client.setFocusedText(text)),
     pressKey: (key) =>
-      Effect.tryPromise({
-        try: () => client.pressKeyCode(resolveAndroidKeyCode(key)),
-        catch: (e) => new DriverError({ message: `Press key failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("Press key failed", () => client.pressKeyCode(resolveAndroidKeyCode(key))),
+    hideKeyboard: ui2Effect("Hide keyboard failed", () => client.hideKeyboard()),
 
-    hideKeyboard: Effect.tryPromise({
-      try: () => client.hideKeyboard(),
-      catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
+    takeScreenshot: ui2Effect("Screenshot failed", async () => {
+      const base64 = await client.getScreenshot();
+      return new Uint8Array(Buffer.from(base64, "base64"));
     }),
 
-    // Queries
-    takeScreenshot: Effect.tryPromise({
-      try: async () => {
-        const base64 = await client.getScreenshot();
-        return new Uint8Array(Buffer.from(base64, "base64"));
-      },
-      catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
+    getDeviceInfo: ui2Effect("Get device info failed", async () => {
+      const size = await client.getWindowSize();
+      return {
+        platform: "android" as const,
+        deviceId: `${state.host}:${state.port}`,
+        name: "Android Device",
+        isEmulator: state.host === "localhost" || state.host === "127.0.0.1",
+        screenWidth: size.width,
+        screenHeight: size.height,
+        driverType: "uiautomator2" as const,
+      };
     }),
 
-    getDeviceInfo: Effect.tryPromise({
-      try: async () => {
-        const size = await client.getWindowSize();
-        return {
-          platform: "android" as const,
-          deviceId: `${host}:${port}`,
-          name: "Android Device",
-          isEmulator: host === "localhost" || host === "127.0.0.1",
-          screenWidth: size.width,
-          screenHeight: size.height,
-          driverType: "uiautomator2" as const,
-        };
-      },
-      catch: (e) => new DriverError({ message: `Get device info failed: ${formatError(e)}` }),
-    }),
-
-    // App lifecycle
-    launchApp: (bundleId, opts?: LaunchOptions) =>
-      Effect.tryPromise({
-        try: async () => {
-          // Fast WebView reset path: skip cold adbForceStop + APK restart (~1–2s) when
-          // a DOM channel is live and no native relaunch flags are requested.
-          // Only reload when `clearState` explicitly requests a reset.
-          const canFastReset =
-            hasLaunchedOnce &&
-            !appStopped &&
-            driverOptions?.fastWebViewReset !== false &&
-            domChannel?.isConnected() &&
-            !opts?.deepLink &&
-            !opts?.clearKeychain &&
-            !hasLaunchDeviceState(opts?.deviceState) &&
-            !(opts?.launchArguments && Object.keys(opts.launchArguments).length > 0);
-          if (canFastReset && domChannel) {
-            if (!opts?.clearState) {
-              return;
-            }
-            try {
-              if (domChannel.clearStorage) {
-                await domChannel.clearStorage({
-                  localStorage: true,
-                  sessionStorage: true,
-                  cookies: true,
-                  indexedDB: true,
-                  capacitorPreferences: true,
-                });
-              }
-              if (domChannel.reload) {
-                await domChannel.reload();
-              } else {
-                await domChannel.evaluate("window.location.reload()");
-              }
-              return;
-            } catch {
-              // Fall back to full native relaunch if WebView reload fails
-            }
-          }
-
-          if (opts?.clearState) {
-            await domChannel?.disconnect().catch(() => {});
-            adbClearApp(serial, bundleId);
-          }
-          if (opts?.clearKeychain) {
-            console.warn("clearKeychain is not supported on Android, skipping.");
-          }
-          if (hasLaunchDeviceState(opts?.deviceState)) {
-            console.warn(
-              "deviceState launch overrides are not supported in local Android mode yet. " +
-                "Use Appium Android mode for language/locale/timeZone session defaults.",
-            );
-          }
-          if (opts?.deepLink) {
-            adbOpenLink(serial, opts.deepLink, bundleId);
-            await waitForAndroidReady(500);
-          } else {
-            // Disconnect old WebView CDP forward before force-stopping so dead
-            // `adb forward` entries don't leak across relaunches.
-            await domChannel?.disconnect().catch(() => {});
-            adbForceStop(serial, bundleId);
-            if (opts?.launchArguments && Object.keys(opts.launchArguments).length > 0) {
-              const { execFileSync } = await import("node:child_process");
-              const { findADB } = await import("../../device/android.js");
-              const adb = findADB();
-              if (!adb) throw new Error("adb not found");
-              const startArgs = [
-                "-s",
-                serial,
-                "shell",
-                "am",
-                "start",
-                "-a",
-                "android.intent.action.MAIN",
-                "-c",
-                "android.intent.category.LAUNCHER",
-                bundleId,
-              ];
-              for (const [k, v] of Object.entries(opts.launchArguments)) {
-                startArgs.push("--es", k, String(v));
-              }
-              execFileSync(adb, startArgs, { stdio: "ignore" });
-            } else {
-              adbLaunchApp(serial, bundleId);
-            }
-            await waitForAndroidReady(800);
-          }
-          hasLaunchedOnce = true;
-          appStopped = false;
-        },
-        catch: (e) => new DriverError({ message: `Launch app failed: ${formatError(e)}` }),
-      }),
+    launchApp: (bundleId, opts) => launchUi2AppEffect(state, bundleId, opts),
 
     stopApp: (bundleId) =>
-      Effect.tryPromise({
-        try: async () => {
-          appStopped = true;
-          await domChannel?.disconnect().catch(() => {});
-          adbForceStop(serial, bundleId);
-        },
-        catch: (e) => new DriverError({ message: `Stop app failed: ${formatError(e)}` }),
+      ui2Effect("Stop app failed", async () => {
+        state.appStopped = true;
+        await domChannel?.disconnect().catch(() => {});
+        adbForceStop(serial, bundleId);
       }),
 
-    backgroundApp: () =>
-      Effect.tryPromise({
-        try: () => client.pressKeyCode(3),
-        catch: (e) => new DriverError({ message: `Background app failed: ${formatError(e)}` }),
-      }),
+    backgroundApp: () => ui2Effect("Background app failed", () => client.pressKeyCode(3)),
 
     activateApp: (targetPackage) =>
-      Effect.tryPromise({
-        try: async () => {
-          const pkg = targetPackage ?? packageName;
-          if (!pkg) return;
-          try {
-            await client.activateApp(pkg);
-          } catch {
-            adbLaunchApp(serial, pkg);
-          }
-        },
-        catch: (e) => new DriverError({ message: `Activate app failed: ${formatError(e)}` }),
+      ui2Effect("Activate app failed", async () => {
+        const pkg = targetPackage ?? packageName;
+        if (!pkg) return;
+        try {
+          await client.activateApp(pkg);
+        } catch {
+          adbLaunchApp(serial, pkg);
+        }
       }),
 
     getAppState: (targetPackage) =>
-      Effect.tryPromise({
-        try: async () => {
-          const pkg = targetPackage ?? packageName;
-          if (!pkg) return "unknown" as const;
-          const pids = adbShell(serial, `pidof ${pkg}`).trim();
-          if (!pids) {
-            const installed = adbShell(serial, `pm list packages ${pkg}`).trim();
-            return installed.includes(pkg) ? ("not_running" as const) : ("not_installed" as const);
-          }
-          const focus = adbShell(serial, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'");
-          if (focus.includes(pkg)) return "foreground" as const;
-          return "background" as const;
-        },
-        catch: (e) => new DriverError({ message: `Get app state failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("Get app state failed", async () =>
+        queryAndroidAppState(serial, targetPackage ?? packageName),
+      ),
 
     acceptSystemAlert: () =>
-      Effect.tryPromise({
-        try: async () => {
-          const xml = await client.getSource();
-          const root = parseAndroidHierarchy(xml);
-          const all = flattenElements(root);
-          const acceptIds = new Set([
-            "com.android.permissioncontroller:id/permission_allow_button",
-            "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
-            "com.android.permissioncontroller:id/permission_allow_one_time_button",
-            "com.android.packageinstaller:id/permission_allow_button",
-            "android:id/button1",
-          ]);
-          const match = all.find(
-            (el) =>
-              el.visible !== false &&
-              ((el.id !== undefined && acceptIds.has(el.id)) ||
-                (el.clickable &&
-                  el.text !== undefined &&
-                  /^(allow|while using the app|ok)$/i.test(el.text.trim()) &&
-                  (el.attributes?.["package"] === "com.android.permissioncontroller" ||
-                    el.attributes?.["package"] === "com.google.android.permissioncontroller" ||
-                    el.attributes?.["package"] === "android"))),
-          );
-          if (!match) return false;
-          const { x, y } = centerOf(match);
-          await client.performTap(x, y);
-          return true;
-        },
-        catch: (e) => new DriverError({ message: `Accept system alert failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("Accept system alert failed", () =>
+        tapAndroidSystemAlertButton(client, ACCEPT_ALERT_IDS, /^(allow|while using the app|ok)$/i),
+      ),
 
     dismissSystemAlert: () =>
-      Effect.tryPromise({
-        try: async () => {
-          const xml = await client.getSource();
-          const root = parseAndroidHierarchy(xml);
-          const all = flattenElements(root);
-          const denyIds = new Set([
-            "com.android.permissioncontroller:id/permission_deny_button",
-            "com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button",
-            "com.android.packageinstaller:id/permission_deny_button",
-            "android:id/button2",
-          ]);
-          const match = all.find(
-            (el) =>
-              el.visible !== false &&
-              ((el.id !== undefined && denyIds.has(el.id)) ||
-                (el.clickable &&
-                  el.text !== undefined &&
-                  /^(don't allow|deny|cancel)$/i.test(el.text.trim()) &&
-                  (el.attributes?.["package"] === "com.android.permissioncontroller" ||
-                    el.attributes?.["package"] === "com.google.android.permissioncontroller" ||
-                    el.attributes?.["package"] === "android"))),
-          );
-          if (!match) return false;
-          const { x, y } = centerOf(match);
-          await client.performTap(x, y);
-          return true;
-        },
-        catch: (e) =>
-          new DriverError({ message: `Dismiss system alert failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("Dismiss system alert failed", () =>
+        tapAndroidSystemAlertButton(client, DENY_ALERT_IDS, /^(don't allow|deny|cancel)$/i),
+      ),
 
     killApp: (bundleId) =>
-      Effect.tryPromise({
-        try: async () => {
-          await domChannel?.disconnect().catch(() => {});
-          if (!bundleId) return;
-          appStopped = true;
-          adbForceStop(serial, bundleId);
-        },
-        catch: (e) => new DriverError({ message: `Kill app failed: ${formatError(e)}` }),
+      ui2Effect("Kill app failed", async () => {
+        await domChannel?.disconnect().catch(() => {});
+        if (!bundleId) return;
+        state.appStopped = true;
+        adbForceStop(serial, bundleId);
       }),
 
     clearAppState: (bundleId) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (domChannel?.isConnected() && domChannel.clearStorage) {
-            await domChannel.clearStorage({
-              localStorage: true,
-              sessionStorage: true,
-              cookies: true,
-              indexedDB: true,
-              capacitorPreferences: true,
-            });
-            if (domChannel.reload) {
-              await domChannel.reload();
-            }
-            return;
-          }
-          adbForceStop(serial, bundleId);
-          adbClearApp(serial, bundleId);
-        },
-        catch: (e) => new DriverError({ message: `Clear app state failed: ${formatError(e)}` }),
+      ui2Effect("Clear app state failed", async () => {
+        if (domChannel?.isConnected() && domChannel.clearStorage) {
+          await domChannel.clearStorage(CLEAR_STORAGE_ALL);
+          if (domChannel.reload) await domChannel.reload();
+          return;
+        }
+        adbForceStop(serial, bundleId);
+        adbClearApp(serial, bundleId);
       }),
 
     resetFast: () =>
-      Effect.tryPromise({
-        try: async () => {
-          if (!domChannel) {
-            throw new Error("resetFast() requires a connected DOM channel (spana-bridge or CDP)");
-          }
-          if (domChannel.clearStorage) {
-            await domChannel.clearStorage({
-              localStorage: true,
-              sessionStorage: true,
-              cookies: true,
-              indexedDB: true,
-              capacitorPreferences: true,
-            });
-          } else {
-            await domChannel.evaluate(`(() => {
-                try { localStorage.clear(); } catch {}
-                try { sessionStorage.clear(); } catch {}
-              })()`);
-          }
-          if (domChannel.reload) {
-            await domChannel.reload();
-          } else {
-            await domChannel.evaluate("window.location.reload()");
-          }
-        },
-        catch: (e) => new DriverError({ message: `Fast reset failed: ${formatError(e)}` }),
+      ui2Effect("Fast reset failed", async () => {
+        if (!domChannel) {
+          throw new Error("resetFast() requires a connected DOM channel (spana-bridge or CDP)");
+        }
+        if (domChannel.clearStorage) {
+          await domChannel.clearStorage(CLEAR_STORAGE_ALL);
+        } else {
+          await domChannel.evaluate(`(() => {
+            try { localStorage.clear(); } catch {}
+            try { sessionStorage.clear(); } catch {}
+          })()`);
+        }
+        if (domChannel.reload) {
+          await domChannel.reload();
+        } else {
+          await domChannel.evaluate("window.location.reload()");
+        }
       }),
 
-    // Navigation
     openLink: (url) =>
-      Effect.tryPromise({
-        try: async () => {
+      Effect.gen(function* () {
+        yield* ui2Effect("Open link failed", async () => {
           adbOpenLink(serial, url, packageName);
-          // Poll briefly for the target package to foreground instead of sleeping a fixed 1000 ms.
-          const deadline = Date.now() + 1000;
-          while (Date.now() < deadline) {
-            await new Promise((resolve) => setTimeout(resolve, 40));
-            try {
-              const src = await client.getSource();
-              if (!packageName || src.includes(`package="${packageName}"`)) break;
-            } catch {
-              // Keep polling until the intent finishes settling.
-            }
-          }
-        },
-        catch: (e) => new DriverError({ message: `Open link failed: ${formatError(e)}` }),
+        });
+        yield* waitForPackageForeground(client, packageName, 1000);
       }),
 
-    back: Effect.tryPromise({
-      // KEYCODE_BACK = 4
-      try: () => client.pressKeyCode(4),
-      catch: (e) => new DriverError({ message: `Back failed: ${formatError(e)}` }),
-    }),
+    back: ui2Effect("Back failed", () => client.pressKeyCode(4)),
 
-    // Direct DOM evaluation via spana-bridge or Android WebView CDP,
-    // falling back to UiAutomator2 /execute/sync when no DOM channel attaches.
     evaluate: <T = unknown>(script: string | ((...args: unknown[]) => T), ...args: unknown[]) =>
-      Effect.tryPromise({
-        try: async () => {
-          const runExecuteScript = async (): Promise<T> =>
-            uncheckedCast<T>(
-              await client.executeScript(
-                typeof script === "function"
-                  ? `return (${script.toString()})(...arguments)`
-                  : script,
-                args,
-              ),
-            );
-          if (domChannel) {
-            try {
-              return await domChannel.evaluate<T>(script, ...args);
-            } catch (domErr) {
-              // Fall back to UiAutomator2 executeScript if direct CDP/bridge isn't reachable
-              if (typeof client.executeScript === "function") {
-                try {
-                  return await runExecuteScript();
-                } catch {
-                  throw domErr;
-                }
-              }
-              throw domErr;
-            }
+      ui2Effect("evaluate() failed", async () => {
+        if (!domChannel) return executeUi2Script(client, script, args);
+        try {
+          return await domChannel.evaluate<T>(script, ...args);
+        } catch (domErr) {
+          if (typeof client.executeScript !== "function") throw domErr;
+          try {
+            return await executeUi2Script(client, script, args);
+          } catch {
+            throw domErr;
           }
-          return await runExecuteScript();
-        },
-        catch: (e) => new DriverError({ message: `evaluate() failed: ${formatError(e)}` }),
+        }
       }),
 
-    getContexts: () =>
-      Effect.tryPromise({
-        try: async () => {
-          const contexts = new Set<string>(["NATIVE_APP"]);
-          if (domChannel?.listTargets) {
-            try {
-              const targets = await domChannel.listTargets();
-              for (const target of targets) {
-                contexts.add(`WEBVIEW_${target.id}`);
-              }
-            } catch {
-              // Ignore if no debuggable webview is active
-            }
-          }
-          if (typeof client.getContexts === "function") {
-            try {
-              const uaContexts = await client.getContexts();
-              for (const ctx of uaContexts) contexts.add(ctx);
-            } catch {
-              // Direct UiAutomator2 server may not implement /contexts
-            }
-          }
-          return Array.from(contexts);
-        },
-        catch: (e) => new DriverError({ message: `getContexts failed: ${formatError(e)}` }),
-      }),
+    getContexts: () => ui2Effect("getContexts failed", () => listUi2Contexts(client, domChannel)),
 
     getCurrentContext: () =>
-      Effect.tryPromise({
-        try: async () => {
-          if (currentContext !== "NATIVE_APP") return currentContext;
-          if (typeof client.getCurrentContext === "function") {
-            try {
-              return await client.getCurrentContext();
-            } catch {
-              return currentContext;
-            }
-          }
-          return currentContext;
-        },
-        catch: (e) => new DriverError({ message: `getCurrentContext failed: ${formatError(e)}` }),
+      ui2Effect("getCurrentContext failed", async () => {
+        if (
+          state.currentContext !== "NATIVE_APP" ||
+          typeof client.getCurrentContext !== "function"
+        ) {
+          return state.currentContext;
+        }
+        try {
+          return await client.getCurrentContext();
+        } catch {
+          return state.currentContext;
+        }
       }),
 
     setContext: (contextId: string) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (contextId === "NATIVE_APP") {
-            currentContext = "NATIVE_APP";
-            if (typeof client.setContext === "function") {
-              await client.setContext("NATIVE_APP").catch(() => {});
-            }
-            return;
-          }
-          if (contextId.startsWith("WEBVIEW_") && domChannel) {
-            const targetId = contextId.slice("WEBVIEW_".length);
-            if (domChannel.selectTarget) {
-              try {
-                await domChannel.selectTarget(targetId);
-                currentContext = contextId;
-                return;
-              } catch {
-                // Fall through to client.setContext
-              }
-            }
-          }
-          await client.setContext(contextId);
-          currentContext = contextId;
-        },
-        catch: (e) => new DriverError({ message: `setContext failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("setContext failed", () => switchUi2Context(state, contextId)),
 
     mockNetwork: (matcher, response) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (!domChannel?.mockNetwork) {
-            throw new Error(
-              "mockNetwork() is not supported on native Android traffic; enable WebView debugging or install spana-bridge for WebView requests",
-            );
-          }
-          await domChannel.mockNetwork(matcher, response);
-        },
-        catch: (e) => new DriverError({ message: `mockNetwork failed: ${formatError(e)}` }),
+      ui2Effect("mockNetwork failed", async () => {
+        if (!domChannel?.mockNetwork) {
+          throw new Error(
+            "mockNetwork() is not supported on native Android traffic; enable WebView debugging or install spana-bridge for WebView requests",
+          );
+        }
+        await domChannel.mockNetwork(matcher, response);
       }),
 
     blockNetwork: (matcher) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (!domChannel?.blockNetwork) {
-            throw new Error(
-              "blockNetwork() is not supported on native Android traffic; enable WebView debugging or install spana-bridge for WebView requests",
-            );
-          }
-          await domChannel.blockNetwork(matcher);
-        },
-        catch: (e) => new DriverError({ message: `blockNetwork failed: ${formatError(e)}` }),
+      ui2Effect("blockNetwork failed", async () => {
+        if (!domChannel?.blockNetwork) {
+          throw new Error(
+            "blockNetwork() is not supported on native Android traffic; enable WebView debugging or install spana-bridge for WebView requests",
+          );
+        }
+        await domChannel.blockNetwork(matcher);
       }),
 
     clearNetworkMocks: () =>
-      Effect.tryPromise({
-        try: async () => {
-          if (domChannel?.clearNetworkMocks) {
-            await domChannel.clearNetworkMocks();
-          }
-        },
-        catch: (e) => new DriverError({ message: `clearNetworkMocks failed: ${formatError(e)}` }),
+      ui2Effect("clearNetworkMocks failed", async () => {
+        if (domChannel?.clearNetworkMocks) await domChannel.clearNetworkMocks();
       }),
 
     getConsoleLogs: () =>
-      Effect.tryPromise({
-        try: async () => (domChannel?.getConsoleLogs ? domChannel.getConsoleLogs() : []),
-        catch: (e) => new DriverError({ message: `getConsoleLogs failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("getConsoleLogs failed", async () =>
+        domChannel?.getConsoleLogs ? domChannel.getConsoleLogs() : [],
+      ),
 
     getJSErrors: () =>
-      Effect.tryPromise({
-        try: async () => (domChannel?.getJSErrors ? domChannel.getJSErrors() : []),
-        catch: (e) => new DriverError({ message: `getJSErrors failed: ${formatError(e)}` }),
-      }),
+      ui2Effect("getJSErrors failed", async () =>
+        domChannel?.getJSErrors ? domChannel.getJSErrors() : [],
+      ),
 
-    // Network conditions
     setNetworkConditions: (conditions: NetworkConditions) =>
-      Effect.tryPromise({
-        try: async () => {
-          const isEmulator = serial.startsWith("emulator-");
-          const resolved = resolveNetworkConditions(conditions);
-          const hasThrottling =
-            conditions.profile !== undefined ||
-            conditions.latencyMs !== undefined ||
-            conditions.downloadThroughputKbps !== undefined ||
-            conditions.uploadThroughputKbps !== undefined;
-
-          // Reset case: no profile, no offline, no custom values
-          if (!resolved.offline && !hasThrottling) {
-            if (isEmulator) {
-              adbResetNetwork(serial);
-            } else {
-              adbSetAirplaneMode(serial, false);
-            }
-            return;
-          }
-
-          // Offline
-          if (resolved.offline) {
-            if (isEmulator) {
-              adbSetWifi(serial, false);
-              adbSetData(serial, false);
-            } else {
-              adbSetAirplaneMode(serial, true);
-            }
-            return;
-          }
-
-          // Throttling
-          if (hasThrottling) {
-            if (!isEmulator) {
-              throw new DriverError({
-                message:
-                  "Network throttling is not supported on physical Android devices. " +
-                  "Use an emulator or a cloud provider.",
-              });
-            }
-
-            // Ensure wifi/data are on
-            adbSetWifi(serial, true);
-            adbSetData(serial, true);
-
-            if (conditions.profile) {
-              adbSetNetworkProfile(serial, conditions.profile);
-            } else {
-              adbSetCustomNetwork(
-                serial,
-                resolved.downloadThroughputKbps,
-                resolved.uploadThroughputKbps,
-                resolved.latencyMs,
-              );
-            }
-          }
-        },
-        catch: (e) => {
-          if (Schema.is(DriverError)(e)) return e;
-          return new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` });
-        },
+      Effect.try({
+        try: () => applyAndroidNetworkConditions(serial, conditions),
+        catch: (e) =>
+          Schema.is(DriverError)(e)
+            ? e
+            : new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` }),
       }),
   };
+}
 
-  return service;
+export const createUiAutomator2Driver = Effect.fn("Spana.createUiAutomator2Driver")(function* (
+  host: string,
+  port: number,
+  serial: string,
+  packageName: string,
+  driverOptions?: UiAutomator2DriverOptions,
+): Effect.fn.Return<RawDriverService, DriverError> {
+  const client = new UiAutomator2Client(host, port);
+  const domChannel = createUi2DomChannel(serial, packageName, driverOptions);
+
+  // Create session — must succeed before we can do anything
+  yield* ui2Effect("Failed to create UiAutomator2 session", () =>
+    client.createSession(packageName),
+  );
+
+  return buildUiAutomator2Service({
+    host,
+    port,
+    serial,
+    packageName,
+    client,
+    domChannel,
+    driverOptions,
+    currentContext: "NATIVE_APP",
+    hasLaunchedOnce: false,
+    appStopped: false,
+  });
 });

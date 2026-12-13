@@ -2,6 +2,11 @@ import { ifDefined, whenObj } from "../../core/compact.js";
 import type { Element } from "../../schemas/element.js";
 import { tokenizeXML, type RawNode } from "../common/xml-tokenizer.js";
 
+const ANDROID_INPUT_CLASSES = new Set([
+  "android.widget.EditText",
+  "android.widget.AutoCompleteTextView",
+]);
+
 /**
  * Parses Android UiAutomator2 bounds string "[x1,y1][x2,y2]" into {x, y, width, height}.
  */
@@ -39,6 +44,26 @@ function stripResourceIdPrefix(resourceId: string): string {
   return resourceId;
 }
 
+function parseOptionalBoolAttr(attrs: Record<string, string>, key: string): boolean | undefined {
+  const raw = attrs[key];
+  return raw !== undefined ? raw === "true" : undefined;
+}
+
+function parseOptionalNonEmptyAttr(attrs: Record<string, string>, key: string): string | undefined {
+  const raw = attrs[key];
+  return raw || undefined;
+}
+
+function extractPassThroughAttributes(
+  attrs: Record<string, string>,
+): NonNullable<Element["attributes"]> {
+  const attributes: Record<string, string> = {};
+  for (const [key, val] of Object.entries(attrs)) {
+    if (key !== "bounds") attributes[key] = val;
+  }
+  return attributes;
+}
+
 /**
  * Post-processes RawNodes from the shared tokenizer for Android.
  * Sets attrs["class"] from tagName if not already present (Appium <node class="..."> pattern).
@@ -55,29 +80,21 @@ function prepareAndroidNode(node: RawNode): void {
 function rawNodeToElement(node: RawNode): Element {
   const a = node.attrs;
 
-  const rawId = a["resource-id"] ?? "";
+  const rawId = parseOptionalNonEmptyAttr(a, "resource-id");
   const id = rawId ? stripResourceIdPrefix(rawId) : undefined;
-  const text = a["text"] || undefined;
-  const accessibilityLabel = a["content-desc"] || undefined;
-  const elementType = a["class"] || undefined;
-  const boundsStr = a["bounds"] ?? "[0,0][0,0]";
-  const bounds = parseBounds(boundsStr);
-  const enabled = a["enabled"] !== undefined ? a["enabled"] === "true" : undefined;
-  const focused = a["focused"] !== undefined ? a["focused"] === "true" : undefined;
-  const clickable = a["clickable"] !== undefined ? a["clickable"] === "true" : undefined;
+  const text = parseOptionalNonEmptyAttr(a, "text");
+  const accessibilityLabel = parseOptionalNonEmptyAttr(a, "content-desc");
+  const elementType = parseOptionalNonEmptyAttr(a, "class");
+  const bounds = parseBounds(a["bounds"] ?? "[0,0][0,0]");
+  const enabled = parseOptionalBoolAttr(a, "enabled");
+  const focused = parseOptionalBoolAttr(a, "focused");
+  const clickable = parseOptionalBoolAttr(a, "clickable");
 
   // For input elements, text is the current value
-  const isInput =
-    elementType === "android.widget.EditText" ||
-    elementType === "android.widget.AutoCompleteTextView";
-  const value = isInput ? text : undefined;
+  const value = elementType && ANDROID_INPUT_CLASSES.has(elementType) ? text : undefined;
 
   // Pass through raw attributes for getAttribute() introspection
-  const attributes: Record<string, string> = {};
-  for (const [key, val] of Object.entries(a)) {
-    if (key !== "bounds") attributes[key] = val;
-  }
-
+  const attributes = extractPassThroughAttributes(a);
   const children = node.children.length > 0 ? node.children.map(rawNodeToElement) : undefined;
 
   return {

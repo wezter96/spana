@@ -1,5 +1,4 @@
 import { ifDefined, ifTruthy, ifTruthyItems, whenObj } from "../core/compact.js";
-import type { Frame as PlaywrightFrame, Response as PlaywrightResponse } from "playwright-core";
 import { spawn } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
@@ -35,10 +34,12 @@ import type {
   BrowserContext,
   CDPSession,
   Download,
+  Frame as PlaywrightFrame,
   FrameLocator,
   Locator,
   Page,
   Request,
+  Response as PlaywrightResponse,
   Route,
 } from "playwright-core";
 import { DriverError, formatError } from "../errors.js";
@@ -174,9 +175,16 @@ export interface PlaywrightConfig {
  * for 2+ args we serialize a CSP-safe call expression evaluated via the browser protocol
  * (avoiding runtime `(0, eval)` which strict page CSP blocks).
  */
-function isCallable(value: unknown): value is (this: unknown, ...args: unknown[]) => unknown {
-  return typeof value === "function";
+type DynamicCdpEventListener = (params: object | undefined) => void;
+
+interface DynamicCdpSession {
+  send(method: string, params?: object): Promise<object | undefined>;
+  on(event: string, listener: DynamicCdpEventListener): void;
+  off(event: string, listener: DynamicCdpEventListener): void;
 }
+
+const PlaywrightJsonSchema = Schema.fromJsonString(Schema.Json);
+const CookieListJsonSchema = Schema.fromJsonString(Schema.Array(Schema.Json));
 
 async function evaluateOnPage<T = unknown>(
   activePage: Page,
@@ -191,8 +199,8 @@ async function evaluateOnPage<T = unknown>(
     return await activePage.evaluate<T>(zeroArgFn);
   }
   if (args.length === 1) {
-    const oneArgFn = uncheckedCast<(arg: unknown) => T>(script);
-    return await activePage.evaluate<T, unknown>(oneArgFn, args[0]);
+    const oneArgFn = uncheckedCast<(arg: never) => T>(script);
+    return await activePage.evaluate<T, never>(oneArgFn, uncheckedCast<never>(args[0]));
   }
   const serializedArgs = args.map((arg) => serializeEvaluateArg(arg)).join(", ");
   return uncheckedCast<T>(await activePage.evaluate(`(${script.toString()})(${serializedArgs})`));
@@ -210,13 +218,31 @@ function resolveWarmBrowserKey(scope?: string): string {
  */
 async function loadPlaywrightCore() {
   try {
-    return await import("playwright-core");
+    const playwrightCore = await import("playwright-core");
+    return playwrightCore;
   } catch (cause) {
     throw new Error(
       'This feature requires the optional "playwright-core" add-on (used for Firefox/WebKit, engine: "playwright", wsEndpoint, channel, artifacts.har, and Electron). Install it with: npm install playwright-core — or set execution.web.engine = "cdp" for zero-dependency Direct CDP.',
       { cause },
     );
   }
+}
+
+type ChromiumLaunchPick = Pick<
+  PlaywrightConfig,
+  "browser" | "headless" | "channel" | "executablePath" | "chromiumBinary"
+>;
+
+interface PlaywrightChromiumLaunchOptions {
+  readonly channel?: string;
+  readonly executablePath?: string;
+}
+
+function shouldPassthroughChromiumLaunch(config: ChromiumLaunchPick): boolean {
+  if ((config.browser ?? "chromium") !== "chromium") return true;
+  if (config.channel || config.executablePath) return true;
+  // Headed Playwright Chromium already launches the full build.
+  return config.headless === false && (config.chromiumBinary ?? "auto") !== "headless-shell";
 }
 
 /**
@@ -226,20 +252,13 @@ async function loadPlaywrightCore() {
  * `SPANA_HEADLESS_SHELL_PATH` when set.
  */
 export function resolvePlaywrightChromiumLaunch(
-  config: Pick<
-    PlaywrightConfig,
-    "browser" | "headless" | "channel" | "executablePath" | "chromiumBinary"
-  >,
-): { channel?: string; executablePath?: string } {
-  const passthrough = {
-    ...ifTruthy(config.channel, (v) => ({ channel: v })),
-    ...ifTruthy(config.executablePath, (v) => ({ executablePath: v })),
-  };
-  if ((config.browser ?? "chromium") !== "chromium") return passthrough;
-  if (config.channel || config.executablePath) return passthrough;
-  // Headed Playwright Chromium already launches the full build.
-  if (config.headless === false && (config.chromiumBinary ?? "auto") !== "headless-shell") {
-    return passthrough;
+  config: ChromiumLaunchPick,
+): PlaywrightChromiumLaunchOptions {
+  if (shouldPassthroughChromiumLaunch(config)) {
+    return {
+      ...ifTruthy(config.channel, (v) => ({ channel: v })),
+      ...ifTruthy(config.executablePath, (v) => ({ executablePath: v })),
+    };
   }
   const picked = resolveChromiumBinary({
     chromiumBinary: config.chromiumBinary,
@@ -256,26 +275,60 @@ async function getBrowserLauncher(browserName: BrowserName) {
   return pw[browserName];
 }
 
+interface WarmBrowserDaemonHandle {
+  readonly browser: Browser;
+  readonly cdpUrl: string;
+  readonly reused: boolean;
+}
+
+async function tryConnectExistingWarmDaemon(
+  chromium: Awaited<ReturnType<typeof loadPlaywrightCore>>["chromium"],
+  daemonKey: string,
+): Promise<WarmBrowserDaemonHandle | undefined> {
+  const existing = await getHealthyWarmDaemon("chromium", daemonKey, {
+    statusPath: "/json/version",
+  });
+  if (!existing) return undefined;
+  const cdpUrl = `http://${existing.host}:${existing.port}`;
+  return chromium
+    .connectOverCDP(cdpUrl)
+    .then((browser): WarmBrowserDaemonHandle => ({ browser, cdpUrl, reused: true }))
+    .catch(() => undefined);
+}
+
+async function probeWarmDaemonVersion(cdpUrl: string): Promise<boolean> {
+  return fetch(`${cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) }).then(
+    (res) => res.ok,
+    () => false,
+  );
+}
+
+async function waitForWarmDaemonReady(cdpUrl: string, deadline: number): Promise<boolean> {
+  if (Date.now() >= deadline) return false;
+  if (await probeWarmDaemonVersion(cdpUrl)) return true;
+  await new Promise((r) => setTimeout(r, 80));
+  return waitForWarmDaemonReady(cdpUrl, deadline);
+}
+
+function cleanupFailedWarmDaemon(child: ReturnType<typeof spawn>, userDataDir: string): void {
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // already exited
+  }
+  rmSync(userDataDir, { recursive: true, force: true });
+}
+
 export async function ensureWarmBrowserDaemon(
   config: Pick<
     PlaywrightConfig,
     "executablePath" | "chromiumBinary" | "headless" | "warmBrowserScope"
   > = {},
-): Promise<{ browser: Browser; cdpUrl: string; reused: boolean }> {
+): Promise<WarmBrowserDaemonHandle> {
   const { chromium } = await loadPlaywrightCore();
   const daemonKey = resolveWarmBrowserKey(config.warmBrowserScope);
-  const existing = await getHealthyWarmDaemon("chromium", daemonKey, {
-    statusPath: "/json/version",
-  });
-  if (existing) {
-    const cdpUrl = `http://${existing.host}:${existing.port}`;
-    try {
-      const browser = await chromium.connectOverCDP(cdpUrl);
-      return { browser, cdpUrl, reused: true };
-    } catch {
-      // Fall through to launch fresh warm daemon
-    }
-  }
+  const reused = await tryConnectExistingWarmDaemon(chromium, daemonKey);
+  if (reused) return reused;
 
   const port = await allocateFreePort(9322);
   const rawTmp = tmpdir();
@@ -304,27 +357,9 @@ export async function ensureWarmBrowserDaemon(
   child.unref();
 
   const cdpUrl = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 10_000;
-  let ready = false;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) });
-      if (res.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // booting
-    }
-    await new Promise((r) => setTimeout(r, 80));
-  }
+  const ready = await waitForWarmDaemonReady(cdpUrl, Date.now() + 10_000);
   if (!ready) {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // already exited
-    }
-    rmSync(userDataDir, { recursive: true, force: true });
+    cleanupFailedWarmDaemon(child, userDataDir);
     throw new Error(`Warm Chromium daemon failed to start on ${cdpUrl}`);
   }
 
@@ -387,12 +422,14 @@ function hasContentTypeHeader(headers: Record<string, string>): boolean {
   return Object.keys(headers).some((key) => key.toLowerCase() === "content-type");
 }
 
-function buildMockResponse(response: BrowserMockResponse): {
-  status: number;
-  body?: string | Buffer;
-  json?: unknown;
-  headers: Record<string, string>;
-} {
+interface PlaywrightFulfillOptions {
+  readonly status: number;
+  readonly body?: string | Buffer;
+  readonly json?: BrowserMockResponse["json"];
+  readonly headers: Record<string, string>;
+}
+
+function buildMockResponse(response: BrowserMockResponse): PlaywrightFulfillOptions {
   if (response.body !== undefined && response.json !== undefined) {
     throw new DriverError({
       message: "mockNetwork() response cannot include both body and json.",
@@ -443,14 +480,11 @@ function toHarHeaders(headers: Record<string, string>): BrowserHARHeader[] {
 }
 
 function toHarQueryString(url: string): BrowserHARHeader[] {
-  try {
-    return Array.from(new URL(url).searchParams.entries()).map(([name, value]) => ({
-      name,
-      value,
-    }));
-  } catch {
-    return [];
-  }
+  if (!URL.canParse(url)) return [];
+  return Array.from(new URL(url).searchParams.entries()).map(([name, value]) => ({
+    name,
+    value,
+  }));
 }
 
 function timingDuration(start: number, end: number): number {
@@ -464,15 +498,10 @@ function timingDuration(start: number, end: number): number {
 type RequestTiming = ReturnType<Request["timing"]>;
 
 function totalHarTime(timing: RequestTiming): number {
-  const end =
-    timing.responseEnd >= 0
-      ? timing.responseEnd
-      : timing.responseStart >= 0
-        ? timing.responseStart
-        : timing.requestStart >= 0
-          ? timing.requestStart
-          : 0;
-  return Math.max(Math.round(end), 0);
+  if (timing.responseEnd >= 0) return Math.max(Math.round(timing.responseEnd), 0);
+  if (timing.responseStart >= 0) return Math.max(Math.round(timing.responseStart), 0);
+  if (timing.requestStart >= 0) return Math.max(Math.round(timing.requestStart), 0);
+  return 0;
 }
 
 function selectorToFrameCss(frameSel: Selector): string {
@@ -617,19 +646,124 @@ function isDomElementMatch(value: unknown): value is DomElementMatch {
   );
 }
 
-function parseDomElementMatches(value: unknown): DomElementMatch[] {
+function parseDomElementMatches(
+  value: DomElementMatch[] | object | string | boolean | null | undefined,
+): DomElementMatch[] {
   if (!Array.isArray(value)) return [];
-  return value.filter(isDomElementMatch);
+  const items: readonly unknown[] = value;
+  return items.filter(isDomElementMatch);
 }
 
 function isDomWaitForMatchResult(value: unknown): value is DomWaitForMatchResult {
   return isRecord(value) && typeof value["matched"] === "boolean";
 }
 
-function resolvePlaywrightLocator(
-  root: Page | Locator | FrameLocator,
-  selector: Selector,
+type PlaywrightLocatorScope = Page | Locator | FrameLocator;
+type NonPointObjectSelector = Exclude<Selector, string | { point: unknown }>;
+
+const ELEMENT_TYPE_CSS_MAP = new Map<string, string>([
+  [
+    "textField",
+    'input:not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea',
+  ],
+  ["secureTextField", 'input[type="password"]'],
+  ["button", 'button, input[type="button"], input[type="submit"], [role="button"]'],
+  ["switch", 'input[type="checkbox"], [role="switch"]'],
+  ["link", 'a[href], [role="link"]'],
+  ["text", "p, span, label, h1, h2, h3, h4, h5, h6"],
+]);
+
+function resolveRoleLocator(
+  scope: PlaywrightLocatorScope,
+  selector: Extract<NonPointObjectSelector, { role: string }>,
 ): Locator {
+  if (!isPlaywrightAriaRole(selector.role)) {
+    return scope.locator(`[role="${selector.role.replaceAll('"', '\\"')}"]`);
+  }
+  return scope.getByRole(selector.role, {
+    ...ifDefined(selector.name, (v) => ({ name: v })),
+    ...ifDefined(selector.exact, (v) => ({ exact: v })),
+    ...ifDefined(selector.level, (v) => ({ level: v })),
+    ...ifDefined(selector.pressed, (v) => ({ pressed: v })),
+    ...ifDefined(selector.checked, (v) => ({ checked: v })),
+    ...ifDefined(selector.selected, (v) => ({ selected: v })),
+    ...ifDefined(selector.expanded, (v) => ({ expanded: v })),
+    ...ifDefined(selector.disabled, (v) => ({ disabled: v })),
+    ...ifDefined(selector.includeHidden, (v) => ({ includeHidden: v })),
+  });
+}
+
+function resolveFormTextLocator(
+  scope: PlaywrightLocatorScope,
+  selector: NonPointObjectSelector,
+): Locator | undefined {
+  const exactOpts =
+    "exact" in selector && selector.exact !== undefined ? { exact: selector.exact } : undefined;
+  if ("label" in selector) return scope.getByLabel(selector.label, exactOpts);
+  if ("placeholder" in selector) return scope.getByPlaceholder(selector.placeholder, exactOpts);
+  if ("altText" in selector) return scope.getByAltText(selector.altText, exactOpts);
+  if ("title" in selector) return scope.getByTitle(selector.title, exactOpts);
+  return undefined;
+}
+
+function resolveSimpleAttributeLocator(
+  scope: PlaywrightLocatorScope,
+  selector: NonPointObjectSelector,
+): Locator | undefined {
+  const formLocator = resolveFormTextLocator(scope, selector);
+  if (formLocator) return formLocator;
+  if ("testID" in selector) return scope.getByTestId(selector.testID);
+  if ("accessibilityLabel" in selector) {
+    return scope.getByLabel(selector.accessibilityLabel, { exact: true });
+  }
+  if ("type" in selector) {
+    return scope.locator(ELEMENT_TYPE_CSS_MAP.get(selector.type) ?? "*");
+  }
+  return undefined;
+}
+
+function resolveBaseLocator(
+  scope: PlaywrightLocatorScope,
+  selector: NonPointObjectSelector,
+): Locator {
+  if ("anyOf" in selector) {
+    const branches = selector.anyOf.map((branch) => resolvePlaywrightLocator(scope, branch));
+    return branches.reduce((acc, next) => acc.or(next));
+  }
+  if ("allOf" in selector) {
+    const branches = selector.allOf.map((branch) => resolvePlaywrightLocator(scope, branch));
+    return branches.reduce((acc, next) => acc.and(next));
+  }
+  if ("css" in selector) return scope.locator(selector.css);
+  if ("role" in selector) return resolveRoleLocator(scope, selector);
+  const simple = resolveSimpleAttributeLocator(scope, selector);
+  if (simple) return simple;
+  return "text" in selector ? scope.getByLabel(selector.text, { exact: true }) : scope.locator("*");
+}
+
+function applyLocatorModifiers(
+  scope: PlaywrightLocatorScope,
+  initial: Locator,
+  selector: NonPointObjectSelector,
+): Locator {
+  let locator = initial;
+  if (selector.hasText !== undefined) locator = locator.filter({ hasText: selector.hasText });
+  if (selector.hasNotText !== undefined) {
+    locator = locator.filter({ hasNotText: selector.hasNotText });
+  }
+  if (selector.has !== undefined) {
+    locator = locator.filter({ has: resolvePlaywrightLocator(scope, selector.has) });
+  }
+  if (selector.hasNot !== undefined) {
+    locator = locator.filter({ hasNot: resolvePlaywrightLocator(scope, selector.hasNot) });
+  }
+  if (selector.first) return locator.first();
+  if (selector.last) return locator.last();
+  if (typeof selector.nth === "number") return locator.nth(selector.nth);
+  return locator;
+}
+
+function resolvePlaywrightLocator(root: PlaywrightLocatorScope, selector: Selector): Locator {
   if (typeof selector === "string") {
     return root.getByLabel(selector, { exact: true });
   }
@@ -640,144 +774,373 @@ function resolvePlaywrightLocator(
     });
   }
 
-  let scope: Page | Locator | FrameLocator = root;
+  let scope: PlaywrightLocatorScope = root;
   if (selector.frame) {
     scope = scope.frameLocator(selectorToFrameCss(selector.frame));
   }
   if (selector.within) {
     scope = resolvePlaywrightLocator(scope, selector.within);
   }
-
-  let locator: Locator;
-  if ("anyOf" in selector) {
-    const branches = selector.anyOf.map((branch) => resolvePlaywrightLocator(scope, branch));
-    locator = branches.reduce((acc, next) => acc.or(next));
-  } else if ("allOf" in selector) {
-    const branches = selector.allOf.map((branch) => resolvePlaywrightLocator(scope, branch));
-    locator = branches.reduce((acc, next) => acc.and(next));
-  } else if ("css" in selector) {
-    locator = scope.locator(selector.css);
-  } else if ("role" in selector) {
-    if (isPlaywrightAriaRole(selector.role)) {
-      locator = scope.getByRole(selector.role, {
-        ...ifDefined(selector.name, (v) => ({ name: v })),
-        ...ifDefined(selector.exact, (v) => ({ exact: v })),
-        ...ifDefined(selector.level, (v) => ({ level: v })),
-        ...ifDefined(selector.pressed, (v) => ({ pressed: v })),
-        ...ifDefined(selector.checked, (v) => ({ checked: v })),
-        ...ifDefined(selector.selected, (v) => ({ selected: v })),
-        ...ifDefined(selector.expanded, (v) => ({ expanded: v })),
-        ...ifDefined(selector.disabled, (v) => ({ disabled: v })),
-        ...ifDefined(selector.includeHidden, (v) => ({ includeHidden: v })),
-      });
-    } else {
-      locator = scope.locator(`[role="${selector.role.replaceAll('"', '\\"')}"]`);
-    }
-  } else if ("label" in selector) {
-    locator = scope.getByLabel(
-      selector.label,
-      selector.exact !== undefined ? { exact: selector.exact } : undefined,
-    );
-  } else if ("placeholder" in selector) {
-    locator = scope.getByPlaceholder(
-      selector.placeholder,
-      selector.exact !== undefined ? { exact: selector.exact } : undefined,
-    );
-  } else if ("altText" in selector) {
-    locator = scope.getByAltText(
-      selector.altText,
-      selector.exact !== undefined ? { exact: selector.exact } : undefined,
-    );
-  } else if ("title" in selector) {
-    locator = scope.getByTitle(
-      selector.title,
-      selector.exact !== undefined ? { exact: selector.exact } : undefined,
-    );
-  } else if ("testID" in selector) {
-    locator = scope.getByTestId(selector.testID);
-  } else if ("accessibilityLabel" in selector) {
-    locator = scope.getByLabel(selector.accessibilityLabel, { exact: true });
-  } else if ("type" in selector) {
-    const cssMap: Record<string, string> = {
-      textField:
-        'input:not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea',
-      secureTextField: 'input[type="password"]',
-      button: 'button, input[type="button"], input[type="submit"], [role="button"]',
-      switch: 'input[type="checkbox"], [role="switch"]',
-      link: 'a[href], [role="link"]',
-      text: "p, span, label, h1, h2, h3, h4, h5, h6",
-    };
-    locator = scope.locator(cssMap[selector.type] ?? "*");
-  } else {
-    locator = scope.getByLabel(selector.text, { exact: true });
-  }
-
-  if (selector.hasText !== undefined) {
-    locator = locator.filter({ hasText: selector.hasText });
-  }
-  if (selector.hasNotText !== undefined) {
-    locator = locator.filter({ hasNotText: selector.hasNotText });
-  }
-  if (selector.has !== undefined) {
-    locator = locator.filter({ has: resolvePlaywrightLocator(scope, selector.has) });
-  }
-  if (selector.hasNot !== undefined) {
-    locator = locator.filter({ hasNot: resolvePlaywrightLocator(scope, selector.hasNot) });
-  }
-  if (selector.first) {
-    locator = locator.first();
-  } else if (selector.last) {
-    locator = locator.last();
-  } else if (typeof selector.nth === "number") {
-    locator = locator.nth(selector.nth);
-  }
-  return locator;
+  const base = resolveBaseLocator(scope, selector);
+  return applyLocatorModifiers(scope, base, selector);
 }
 
-export function makePlaywrightDriver(
+function acquirePlaywrightBrowser(
   config: PlaywrightConfig,
-): Effect.Effect<RawDriverService, DriverError> {
-  return Effect.gen(function* () {
+  browserName: BrowserName,
+): Effect.Effect<Browser, DriverError> {
+  if (config.sharedBrowser) return Effect.succeed(config.sharedBrowser);
+  if (config.wsEndpoint) {
+    const wsEndpoint = config.wsEndpoint;
+    return Effect.tryPromise({
+      try: async () => (await getBrowserLauncher(browserName)).connect(wsEndpoint),
+      catch: (e) =>
+        new DriverError({
+          message: `Failed to connect to remote Playwright server (${wsEndpoint}): ${formatError(e)}`,
+        }),
+    });
+  }
+  if (config.cdpEndpoint) {
+    const cdpEndpoint = config.cdpEndpoint;
+    return Effect.tryPromise({
+      try: async () => (await loadPlaywrightCore()).chromium.connectOverCDP(cdpEndpoint),
+      catch: (e) =>
+        new DriverError({
+          message: `Failed to connect to browser over CDP (${cdpEndpoint}): ${formatError(e)}`,
+        }),
+    });
+  }
+  if (config.warmBrowser && browserName === "chromium") {
+    return Effect.tryPromise({
+      try: async () => (await ensureWarmBrowserDaemon(config)).browser,
+      catch: (e) =>
+        new DriverError({
+          message: `Failed to connect to warm Chromium daemon: ${formatError(e)}`,
+        }),
+    });
+  }
+  return Effect.tryPromise({
+    try: async () =>
+      (await getBrowserLauncher(browserName)).launch({
+        headless: config.headless ?? true,
+        ...resolvePlaywrightChromiumLaunch(config),
+        ...whenObj(config.args && config.args.length > 0, { args: config.args }),
+      }),
+    catch: (e) => new DriverError({ message: `Failed to launch browser: ${formatError(e)}` }),
+  });
+}
+
+function toBrowserRequestInfo(request: Request): BrowserRequestInfo {
+  return {
+    url: request.url(),
+    method: request.method(),
+    headers: request.headers(),
+    resourceType: request.resourceType(),
+    postData: () => request.postData(),
+    postDataJSON: () => {
+      const raw = request.postData();
+      if (!raw) return null;
+      const decoded = Schema.decodeOption(PlaywrightJsonSchema)(raw);
+      return Option.isSome(decoded) ? uncheckedCast(decoded.value) : null;
+    },
+  };
+}
+
+function normalizePlaywrightFiles(input: UploadFileInput): PlaywrightInputFiles {
+  if (typeof input === "string") return input;
+  const items = Array.isArray(input) ? input : [input];
+  if (items.every((item): item is string => typeof item === "string")) {
+    return items;
+  }
+  return items.map((item) =>
+    typeof item === "string"
+      ? {
+          name: basename(item),
+          mimeType: "application/octet-stream",
+          buffer: readFileSync(item),
+        }
+      : {
+          name: item.name,
+          mimeType: item.mimeType,
+          buffer: Buffer.from(item.buffer),
+        },
+  );
+}
+
+function hasViewportMobileOptions(viewport: WebViewportConfig): boolean {
+  return (
+    viewport.deviceScaleFactor !== undefined ||
+    viewport.mobile !== undefined ||
+    viewport.isMobile !== undefined ||
+    viewport.hasTouch !== undefined
+  );
+}
+
+function buildViewportMetricsOverride(viewport: WebViewportConfig, config: PlaywrightConfig) {
+  return {
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: viewport.deviceScaleFactor ?? config.deviceScaleFactor ?? 1,
+    mobile: viewport.isMobile ?? viewport.mobile ?? config.isMobile ?? config.mobile ?? false,
+  };
+}
+
+function hasSelectorModifiers(selector: NonPointObjectSelector): boolean {
+  return Boolean(
+    selector.within ||
+    selector.frame ||
+    selector.hasText !== undefined ||
+    selector.hasNotText !== undefined ||
+    selector.nth !== undefined ||
+    selector.first ||
+    selector.last,
+  );
+}
+
+type PwDomResult = DomElementMatch[] | object | string | boolean | null | undefined;
+
+interface PlaywrightDomEvalTarget {
+  evaluate(script: string): Promise<PwDomResult>;
+}
+
+async function invokePwDom(
+  target: PlaywrightDomEvalTarget,
+  method: InjectedRuntimeMethod,
+  args: unknown[],
+): Promise<PwDomResult> {
+  const callExpr = buildInjectedCallScript(method, ...args);
+  const res = await target.evaluate(callExpr);
+  if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res;
+  await target.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+  return await target.evaluate(callExpr);
+}
+
+function isAbsoluteOrSpecialUrl(raw: string): boolean {
+  return (
+    raw.startsWith("http://") ||
+    raw.startsWith("https://") ||
+    raw === "about:blank" ||
+    raw.startsWith("data:") ||
+    raw.startsWith("file:")
+  );
+}
+
+function resolveNavTargetUrl(raw: string, baseUrl: string | undefined, activePage: Page): string {
+  if (isAbsoluteOrSpecialUrl(raw)) return raw;
+  if (baseUrl && baseUrl !== "about:blank") {
+    if (URL.canParse(raw, baseUrl)) return new URL(raw, baseUrl).toString();
+    return `${baseUrl.replace(/\/$/, "")}/${raw.replace(/^\//, "")}`;
+  }
+  const cur = currentPageUrl(activePage);
+  if ((cur.startsWith("http://") || cur.startsWith("https://")) && URL.canParse(cur)) {
+    const origin = new URL(cur).origin;
+    if (URL.canParse(raw, origin)) return new URL(raw, origin).toString();
+  }
+  return raw;
+}
+
+function buildNavigationOptions(
+  waitUntil: PlaywrightConfig["waitUntil"],
+  timeout: number | undefined,
+) {
+  const opts = {
+    ...ifTruthy(waitUntil, (val) => ({ waitUntil: val })),
+    ...ifDefined(timeout, (val) => ({ timeout: val })),
+  };
+  return Object.keys(opts).length > 0 ? opts : undefined;
+}
+
+function routeMatchersEqual(a: BrowserRouteMatcher, b: BrowserRouteMatcher): boolean {
+  if (a === b) return true;
+  if (Predicate.isRegExp(a) && Predicate.isRegExp(b)) {
+    return a.source === b.source && a.flags === b.flags;
+  }
+  return false;
+}
+
+function matchPlaywrightResponse(
+  res: PlaywrightResponse,
+  matcher: string | RegExp | ((res: BrowserResponseInfo) => boolean),
+): BrowserResponseInfo | null {
+  const info: BrowserResponseInfo = {
+    url: res.url(),
+    status: res.status(),
+    statusText: res.statusText(),
+    headers: res.headers(),
+    method: res.request().method(),
+    body: () => res.text(),
+    json: async <T = unknown>(): Promise<T> =>
+      uncheckedCast<T>(Schema.decodeSync(PlaywrightJsonSchema)(await res.text())),
+  };
+  const ok =
+    typeof matcher === "function"
+      ? matcher(info)
+      : Predicate.isRegExp(matcher)
+        ? matcher.test(info.url)
+        : info.url.includes(matcher);
+  return ok ? info : null;
+}
+
+interface HarFinishedMetadata {
+  readonly pageref: string;
+  readonly requestHeaders: Record<string, string>;
+  readonly responseHeaders: Record<string, string>;
+  readonly sizes: {
+    readonly requestBodySize: number;
+    readonly requestHeadersSize: number;
+    readonly responseBodySize: number;
+    readonly responseHeadersSize: number;
+  };
+  readonly httpVersion: string;
+  readonly serverIp?: string;
+}
+
+function buildFinishedHarEntry(
+  request: Request,
+  response: PlaywrightResponse,
+  meta: HarFinishedMetadata,
+): BrowserHAREntry {
+  const timing = request.timing();
+  const responseContentType =
+    meta.responseHeaders["content-type"] ??
+    response.headers()["content-type"] ??
+    "application/octet-stream";
+  const redirectURL = meta.responseHeaders["location"] ?? response.headers()["location"] ?? "";
+  const requestContentType = meta.requestHeaders["content-type"] ?? "";
+  const postData = request.postData();
+  return {
+    pageref: meta.pageref,
+    startedDateTime:
+      timing.startTime > 0 ? new Date(timing.startTime).toISOString() : new Date().toISOString(),
+    time: totalHarTime(timing),
+    request: {
+      method: request.method(),
+      url: request.url(),
+      httpVersion: meta.httpVersion,
+      headers: toHarHeaders(meta.requestHeaders),
+      queryString: toHarQueryString(request.url()),
+      headersSize: meta.sizes.requestHeadersSize,
+      bodySize: meta.sizes.requestBodySize,
+      ...ifTruthy(postData, (val) => ({
+        postData: {
+          mimeType: requestContentType || "application/octet-stream",
+          text: val,
+        },
+      })),
+    },
+    response: {
+      status: response.status(),
+      statusText: response.statusText(),
+      httpVersion: meta.httpVersion,
+      headers: toHarHeaders(meta.responseHeaders),
+      redirectURL,
+      headersSize: meta.sizes.responseHeadersSize,
+      bodySize: meta.sizes.responseBodySize,
+      content: {
+        size: meta.sizes.responseBodySize,
+        mimeType: responseContentType,
+      },
+    },
+    cache: {},
+    timings: {
+      blocked: 0,
+      dns: timingDuration(timing.domainLookupStart, timing.domainLookupEnd),
+      connect: timingDuration(timing.connectStart, timing.connectEnd),
+      ssl: timingDuration(timing.secureConnectionStart, timing.connectEnd),
+      send: 0,
+      wait: timingDuration(timing.requestStart, timing.responseStart),
+      receive: timingDuration(timing.responseStart, timing.responseEnd),
+    },
+    ...ifTruthy(meta.serverIp, (serverIPAddress) => ({ serverIPAddress })),
+    _resourceType: request.resourceType(),
+  };
+}
+
+async function applyContextInitScripts(ctx: BrowserContext, config: PlaywrightConfig) {
+  if (typeof ctx.addInitScript !== "function") return;
+  // Inject Spana's DOM runtime once per document so DOM calls send ~100 B instead of ~85 KB.
+  await ctx.addInitScript(SPANA_INJECTED_RUNTIME_SCRIPT).catch(ignoreBestEffortFailure);
+  if (config.instantAnimations) {
+    await ctx.addInitScript(INSTANT_ANIMATIONS_INIT_SCRIPT);
+  }
+  if (config.profiling) {
+    await ctx.addInitScript(WEB_PERF_INIT_SCRIPT);
+  }
+  if (config.readyExpression) {
+    const expr = config.readyExpression;
+    await ctx.addInitScript(
+      `(() => { window.__SPANA_APP_READY__ = () => { try { return Boolean(${expr}); } catch { return false; } }; })();`,
+    );
+  }
+}
+
+async function applyContextResourceBlocking(
+  ctx: BrowserContext,
+  config: PlaywrightConfig,
+  pageBlockReady: WeakMap<Page, Promise<void>>,
+) {
+  if (
+    !config.blockResources ||
+    config.blockResources.length === 0 ||
+    typeof ctx.route !== "function"
+  ) {
+    return;
+  }
+  if ((config.browser ?? "chromium") === "chromium" && typeof ctx.newCDPSession === "function") {
+    // Chromium: block in the network stack with Network.setBlockedURLs, per page. A
+    // ctx.route("**/*") handler pauses EVERY request (Fetch interception) for a round trip
+    // to Node just to let most of them continue, which made suites slower, not faster.
+    const urls = resourceBlockPatterns(config.blockResources);
+    const blockOn = async (p: Page) => {
+      try {
+        const session = await ctx.newCDPSession(p);
+        await session.send("Network.enable");
+        await session.send("Network.setBlockedURLs", { urls });
+      } catch {
+        // The page closed first: nothing to block.
+      }
+    };
+    ctx.on("page", (p) => {
+      pageBlockReady.set(p, blockOn(p));
+    });
+    await Promise.all(ctx.pages().map(blockOn));
+    return;
+  }
+  const blocked = new Set<string>(config.blockResources);
+  await ctx.route("**/*", async (route) => {
+    if (blocked.has(route.request().resourceType())) {
+      await route.abort();
+    } else {
+      await route.continue();
+    }
+  });
+}
+
+async function waitForIframeContentFrame(
+  activePage: Page,
+  frameCss: string,
+  deadline: number,
+): Promise<PlaywrightFrame | null> {
+  if (Date.now() >= deadline) return null;
+  const iframeHandle = await activePage
+    .locator(frameCss)
+    .first()
+    .elementHandle()
+    .catch(() => null);
+  const cf = iframeHandle ? await iframeHandle.contentFrame().catch(() => null) : null;
+  if (cf) return cf;
+  await new Promise((r) => setTimeout(r, 40));
+  return waitForIframeContentFrame(activePage, frameCss, deadline);
+}
+
+export const makePlaywrightDriver: (
+  config: PlaywrightConfig,
+) => Effect.Effect<RawDriverService, DriverError> = Effect.fn("Spana.makePlaywrightDriver")(
+  function* (config: PlaywrightConfig) {
     const browserName = config.browser ?? "chromium";
     const ownsBrowser =
       !config.sharedBrowser && !config.cdpEndpoint && !config.wsEndpoint && !config.warmBrowser;
-    const { wsEndpoint, cdpEndpoint } = config;
-    const browser = config.sharedBrowser
-      ? config.sharedBrowser
-      : wsEndpoint
-        ? yield* Effect.tryPromise({
-            try: async () => (await getBrowserLauncher(browserName)).connect(wsEndpoint),
-            catch: (e) =>
-              new DriverError({
-                message: `Failed to connect to remote Playwright server (${wsEndpoint}): ${formatError(e)}`,
-              }),
-          })
-        : cdpEndpoint
-          ? yield* Effect.tryPromise({
-              try: async () => (await loadPlaywrightCore()).chromium.connectOverCDP(cdpEndpoint),
-              catch: (e) =>
-                new DriverError({
-                  message: `Failed to connect to browser over CDP (${cdpEndpoint}): ${formatError(e)}`,
-                }),
-            })
-          : config.warmBrowser && browserName === "chromium"
-            ? yield* Effect.tryPromise({
-                try: async () => (await ensureWarmBrowserDaemon(config)).browser,
-                catch: (e) =>
-                  new DriverError({
-                    message: `Failed to connect to warm Chromium daemon: ${formatError(e)}`,
-                  }),
-              })
-            : yield* Effect.tryPromise({
-                try: async () =>
-                  (await getBrowserLauncher(browserName)).launch({
-                    headless: config.headless ?? true,
-                    ...resolvePlaywrightChromiumLaunch(config),
-                    ...whenObj(config.args && config.args.length > 0, { args: config.args }),
-                  }),
-                catch: (e) =>
-                  new DriverError({ message: `Failed to launch browser: ${formatError(e)}` }),
-              });
+    const browser = yield* acquirePlaywrightBrowser(config, browserName);
 
     let context!: BrowserContext;
     let page!: Page;
@@ -815,20 +1178,6 @@ export function makePlaywrightDriver(
     let activeLocale = config.locale;
     let activeUserAgent = config.userAgent;
     const requestListeners = new Set<(req: BrowserRequestInfo) => void>();
-    const toBrowserRequestInfo = (request: Request): BrowserRequestInfo => ({
-      url: request.url(),
-      method: request.method(),
-      headers: request.headers(),
-      resourceType: request.resourceType(),
-      postData: () => request.postData(),
-      postDataJSON: () => {
-        try {
-          return uncheckedCast(request.postDataJSON());
-        } catch {
-          return null;
-        }
-      },
-    });
 
     const resetWebDiagnostics = () => {
       consoleLogs = [];
@@ -911,64 +1260,17 @@ export function makePlaywrightDriver(
         response.serverAddr().catch(() => Promise.resolve(null)),
       ]);
 
-      const timing = request.timing();
-      const responseContentType =
-        responseHeaders["content-type"] ??
-        response.headers()["content-type"] ??
-        "application/octet-stream";
-      const redirectURL = responseHeaders.location ?? response.headers().location ?? "";
-      const requestContentType = requestHeaders["content-type"] ?? "";
-      const postData = request.postData();
-
       updateHarPage(activePage);
-      harEntries.push({
-        pageref: getTabId(activePage),
-        startedDateTime:
-          timing.startTime > 0
-            ? new Date(timing.startTime).toISOString()
-            : new Date().toISOString(),
-        time: totalHarTime(timing),
-        request: {
-          method: request.method(),
-          url: request.url(),
+      harEntries.push(
+        buildFinishedHarEntry(request, response, {
+          pageref: getTabId(activePage),
+          requestHeaders,
+          responseHeaders,
+          sizes,
           httpVersion,
-          headers: toHarHeaders(requestHeaders),
-          queryString: toHarQueryString(request.url()),
-          headersSize: sizes.requestHeadersSize,
-          bodySize: sizes.requestBodySize,
-          ...ifTruthy(postData, (val) => ({
-            postData: {
-              mimeType: requestContentType || "application/octet-stream",
-              text: val,
-            },
-          })),
-        },
-        response: {
-          status: response.status(),
-          statusText: response.statusText(),
-          httpVersion,
-          headers: toHarHeaders(responseHeaders),
-          redirectURL,
-          headersSize: sizes.responseHeadersSize,
-          bodySize: sizes.responseBodySize,
-          content: {
-            size: sizes.responseBodySize,
-            mimeType: responseContentType,
-          },
-        },
-        cache: {},
-        timings: {
-          blocked: 0,
-          dns: timingDuration(timing.domainLookupStart, timing.domainLookupEnd),
-          connect: timingDuration(timing.connectStart, timing.connectEnd),
-          ssl: timingDuration(timing.secureConnectionStart, timing.connectEnd),
-          send: 0,
-          wait: timingDuration(timing.requestStart, timing.responseStart),
-          receive: timingDuration(timing.responseStart, timing.responseEnd),
-        },
-        ...ifTruthy(serverAddr?.ipAddress, (serverIPAddress) => ({ serverIPAddress })),
-        _resourceType: request.resourceType(),
-      });
+          serverIp: serverAddr?.ipAddress,
+        }),
+      );
 
       debugLog("network", request.method(), response.status(), request.url());
     };
@@ -1286,7 +1588,8 @@ export function makePlaywrightDriver(
                 headers: res.headers(),
                 method: overrides?.method ?? reqInfo.method,
                 body: () => res.text(),
-                json: () => res.json(),
+                json: async <T = unknown>(): Promise<T> =>
+                  uncheckedCast<T>(Schema.decodeSync(PlaywrightJsonSchema)(await res.text())),
               };
             },
           };
@@ -1324,29 +1627,9 @@ export function makePlaywrightDriver(
 
     const reapplyRoutes = async () => {
       appliedRoutes = [];
-      for (const definition of routeDefinitions) {
-        await applyRouteDefinition(definition);
-      }
-    };
-
-    const normalizePlaywrightFiles = (input: UploadFileInput): PlaywrightInputFiles => {
-      if (typeof input === "string") return input;
-      const items = Array.isArray(input) ? input : [input];
-      if (items.every((item): item is string => typeof item === "string")) {
-        return items;
-      }
-      return items.map((item) =>
-        typeof item === "string"
-          ? {
-              name: basename(item),
-              mimeType: "application/octet-stream",
-              buffer: readFileSync(item),
-            }
-          : {
-              name: item.name,
-              mimeType: item.mimeType,
-              buffer: Buffer.from(item.buffer),
-            },
+      await routeDefinitions.reduce<Promise<void>>(
+        (chain, definition) => chain.then(() => applyRouteDefinition(definition)),
+        Promise.resolve(),
       );
     };
 
@@ -1372,116 +1655,55 @@ export function makePlaywrightDriver(
       await chooser.setFiles(pwFiles);
     };
 
+    const setFilesByLabelOrText = async (label: string | RegExp, pwFiles: PlaywrightInputFiles) => {
+      try {
+        await setFilesOn(page.getByLabel(label, { exact: true }), pwFiles);
+      } catch {
+        await setFilesOn(page.getByText(label, { exact: true }), pwFiles);
+      }
+    };
+
+    const trySetFilesSimpleSelector = async (
+      selector: NonPointObjectSelector,
+      pwFiles: PlaywrightInputFiles,
+    ): Promise<boolean> => {
+      if (hasSelectorModifiers(selector)) return false;
+      if ("testID" in selector) {
+        await setFilesOn(page.getByTestId(selector.testID), pwFiles);
+        return true;
+      }
+      if ("accessibilityLabel" in selector) {
+        await setFilesOn(page.getByLabel(selector.accessibilityLabel, { exact: true }), pwFiles);
+        return true;
+      }
+      if ("text" in selector) {
+        await setFilesByLabelOrText(selector.text, pwFiles);
+        return true;
+      }
+      return false;
+    };
+
     const setInputFiles = async (selector: Selector, path: UploadFileInput) => {
       const pwFiles = normalizePlaywrightFiles(path);
       if (typeof selector === "string") {
-        try {
-          await setFilesOn(page.getByLabel(selector, { exact: true }), pwFiles);
-          return;
-        } catch {
-          await setFilesOn(page.getByText(selector, { exact: true }), pwFiles);
-          return;
-        }
+        await setFilesByLabelOrText(selector, pwFiles);
+        return;
       }
-
       if ("point" in selector) {
         throw new DriverError({
           message:
             "uploadFile() does not support point selectors on the web platform. Use testID, css, role, text, or accessibilityLabel.",
         });
       }
-
-      const hasModifiers = Boolean(
-        selector.within ||
-        selector.frame ||
-        selector.hasText !== undefined ||
-        selector.hasNotText !== undefined ||
-        selector.nth !== undefined ||
-        selector.first ||
-        selector.last,
-      );
-
-      if (!hasModifiers) {
-        if ("testID" in selector) {
-          await setFilesOn(page.getByTestId(selector.testID), pwFiles);
-          return;
-        }
-
-        if ("accessibilityLabel" in selector) {
-          await setFilesOn(page.getByLabel(selector.accessibilityLabel, { exact: true }), pwFiles);
-          return;
-        }
-
-        if ("text" in selector) {
-          try {
-            await setFilesOn(page.getByLabel(selector.text, { exact: true }), pwFiles);
-            return;
-          } catch {
-            await setFilesOn(page.getByText(selector.text, { exact: true }), pwFiles);
-            return;
-          }
-        }
-      }
-
+      if (await trySetFilesSimpleSelector(selector, pwFiles)) return;
       await setFilesOn(resolvePlaywrightLocator(page, selector), pwFiles);
     };
 
     // Resolves once a new page's resource blocking is in place (before spana navigates it).
     const pageBlockReady = new WeakMap<Page, Promise<void>>();
     const applyContextSpeedOptions = async (ctx: BrowserContext) => {
-      if (typeof ctx.addInitScript === "function") {
-        // Inject Spana's DOM runtime once per document so DOM calls send ~100 B instead of ~85 KB.
-        await ctx.addInitScript(SPANA_INJECTED_RUNTIME_SCRIPT).catch(ignoreBestEffortFailure);
-      }
-      if (config.instantAnimations && typeof ctx.addInitScript === "function") {
-        await ctx.addInitScript(INSTANT_ANIMATIONS_INIT_SCRIPT);
-      }
-      if (config.profiling && typeof ctx.addInitScript === "function") {
-        await ctx.addInitScript(WEB_PERF_INIT_SCRIPT);
-      }
-      if (config.readyExpression && typeof ctx.addInitScript === "function") {
-        const expr = config.readyExpression;
-        await ctx.addInitScript(
-          `(() => { window.__SPANA_APP_READY__ = () => { try { return Boolean(${expr}); } catch { return false; } }; })();`,
-        );
-      }
-      if (
-        config.blockResources &&
-        config.blockResources.length > 0 &&
-        typeof ctx.route === "function"
-      ) {
-        if (
-          (config.browser ?? "chromium") === "chromium" &&
-          typeof ctx.newCDPSession === "function"
-        ) {
-          // Chromium: block in the network stack with Network.setBlockedURLs, per page. A
-          // ctx.route("**/*") handler pauses EVERY request (Fetch interception) for a round trip
-          // to Node just to let most of them continue, which made suites slower, not faster.
-          const urls = resourceBlockPatterns(config.blockResources);
-          const blockOn = async (p: Page) => {
-            try {
-              const session = await ctx.newCDPSession(p);
-              await session.send("Network.enable");
-              await session.send("Network.setBlockedURLs", { urls });
-            } catch {
-              // The page closed first: nothing to block.
-            }
-          };
-          ctx.on("page", (p) => {
-            pageBlockReady.set(p, blockOn(p));
-          });
-          await Promise.all(ctx.pages().map(blockOn));
-        } else {
-          const blocked = new Set<string>(config.blockResources);
-          await ctx.route("**/*", async (route) => {
-            if (blocked.has(route.request().resourceType())) {
-              await route.abort();
-            } else {
-              await route.continue();
-            }
-          });
-        }
-      }
+      await applyContextInitScripts(ctx, config);
+      await applyContextResourceBlocking(ctx, config, pageBlockReady);
     };
 
     const ensureCdpSession = async (
@@ -1510,7 +1732,7 @@ export function makePlaywrightDriver(
       }
       const session = await ensureCdpSession(targetCtx, targetPage);
       await session.send("WebAuthn.enable", { enableUI: false });
-      const res = (await session.send("WebAuthn.addVirtualAuthenticator", {
+      const res: unknown = await session.send("WebAuthn.addVirtualAuthenticator", {
         options: {
           protocol: opts?.protocol ?? "ctap2",
           transport: opts?.transport ?? "internal",
@@ -1519,8 +1741,12 @@ export function makePlaywrightDriver(
           isUserVerified: opts?.isUserVerified ?? true,
           automaticPresenceSimulation: opts?.automaticPresenceSimulation ?? true,
         },
-      })) as { authenticatorId?: string };
-      return { session, authenticatorId: res.authenticatorId ?? "virtual-auth-1" };
+      });
+      const authenticatorId =
+        isRecord(res) && typeof res["authenticatorId"] === "string"
+          ? res["authenticatorId"]
+          : "virtual-auth-1";
+      return { session, authenticatorId };
     };
 
     const closeContextInBackground = (oldContext: BrowserContext, oldPage?: Page, delayMs = 0) => {
@@ -1694,9 +1920,9 @@ export function makePlaywrightDriver(
         iframeHandle.boundingBox().catch(() => null),
       ]);
       if (!contentFrame) return [];
-      const rawMatches: unknown = await contentFrame
-        .evaluate(buildDomQueryScript(innerSel))
-        .catch(() => []);
+      const rawMatches = await contentFrame
+        .evaluate<PwDomResult>(buildDomQueryScript(innerSel))
+        .catch(() => null);
       const matches = parseDomElementMatches(rawMatches);
       if (matches.length === 0) return [];
       const ox = frameBox?.x ?? 0;
@@ -1709,16 +1935,66 @@ export function makePlaywrightDriver(
       );
     };
 
-    const invokePwDom = async (
-      target: { evaluate: (script: string) => Promise<unknown> },
-      method: InjectedRuntimeMethod,
-      args: unknown[],
-    ): Promise<unknown> => {
-      const callExpr = buildInjectedCallScript(method, ...args);
-      const res = await target.evaluate(callExpr);
-      if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res;
-      await target.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
-      return await target.evaluate(callExpr);
+    const pollFrameSelector = async (
+      selector: Selector,
+      forAction: boolean,
+      deadline: number,
+    ): Promise<DomElementMatch[]> => {
+      if (Date.now() >= deadline) return [];
+      const res = parseDomElementMatches(await invokePwDom(page, "query", [selector]));
+      const hits = res.length > 0 ? res : await queryCrossOriginPlaywrightFrames(selector);
+      const filtered = hits.filter((m) => m.visible && (!forAction || m.enabled));
+      if (filtered.length > 0) return filtered;
+      await new Promise((r) => setTimeout(r, 50));
+      return pollFrameSelector(selector, forAction, deadline);
+    };
+
+    const waitForSelectorWhenIdle = async (
+      selector: Selector,
+      opts: NonNullable<Parameters<NonNullable<DomChannel["waitForSelector"]>>[1]>,
+      tracker: NetworkIdleTracker,
+      deadline: number,
+      quietMs: number,
+    ): Promise<DomElementMatch[]> => {
+      const hits = parseDomElementMatches(
+        await invokePwDom(page, "waitForSelector", [
+          selector,
+          {
+            ...opts,
+            timeoutMs: Math.max(10, deadline - Date.now()),
+            hostTracksNetwork: true,
+          },
+        ]),
+      );
+      if (hits.length > 0 || Date.now() >= deadline) return hits;
+      const busyMs = tracker.busyForMs(quietMs, opts.idleStreams);
+      if (busyMs <= 0) return hits;
+      await new Promise((r) => setTimeout(r, Math.min(busyMs, Math.max(0, deadline - Date.now()))));
+      return waitForSelectorWhenIdle(selector, opts, tracker, deadline, quietMs);
+    };
+
+    const waitForMatchInFrame = async (
+      split: { frame: Selector; inner: Selector },
+      opts: Parameters<NonNullable<DomChannel["waitForMatch"]>>[1],
+    ): Promise<DomWaitForMatchResult> => {
+      const timeoutMs = opts.timeoutMs ?? 5000;
+      const deadline = Date.now() + timeoutMs;
+      const cf = await waitForIframeContentFrame(page, selectorToFrameCss(split.frame), deadline);
+      if (!cf) {
+        throw new Error(
+          `Iframe matching ${JSON.stringify(split.frame)} not found within ${timeoutMs}ms`,
+        );
+      }
+      const remaining = Math.max(50, deadline - Date.now());
+      const frameRes: unknown = await cf
+        .evaluate(
+          buildDomWaitForMatchScript(split.inner, {
+            ...opts,
+            timeoutMs: remaining,
+          }),
+        )
+        .catch(() => null);
+      return isDomWaitForMatchResult(frameRes) ? frameRes : { matched: false };
     };
 
     const domChannel: DomChannel | undefined =
@@ -1751,7 +2027,7 @@ export function makePlaywrightDriver(
               if (
                 parentRes !== null &&
                 typeof parentRes === "object" &&
-                parentRes.__spanaFrameEvalOk === true
+                parentRes["__spanaFrameEvalOk"] === true
               ) {
                 return parentRes.value;
               }
@@ -1769,7 +2045,7 @@ export function makePlaywrightDriver(
                 typeof script === "function"
                   ? `(${script.toString()})(document, window${serializedArgs ? `, ${serializedArgs}` : ""})`
                   : script;
-              return (await cf.evaluate(expr)) as T;
+              return uncheckedCast<T>(await cf.evaluate(expr));
             },
             query: async (selector) => {
               const res = parseDomElementMatches(await invokePwDom(page, "query", [selector]));
@@ -1778,17 +2054,8 @@ export function makePlaywrightDriver(
             },
             waitForSelector: async (selector, opts) => {
               if (typeof selector === "object" && "frame" in selector && selector.frame) {
-                const start = Date.now();
-                const timeoutMs = opts?.timeoutMs ?? 5000;
-                while (Date.now() - start < timeoutMs) {
-                  const res = parseDomElementMatches(await invokePwDom(page, "query", [selector]));
-                  const hits =
-                    res.length > 0 ? res : await queryCrossOriginPlaywrightFrames(selector);
-                  const filtered = hits.filter((m) => m.visible && (!opts?.forAction || m.enabled));
-                  if (filtered.length > 0) return filtered;
-                  await new Promise((r) => setTimeout(r, 50));
-                }
-                return [];
+                const deadline = Date.now() + (opts?.timeoutMs ?? 5000);
+                return pollFrameSelector(selector, Boolean(opts?.forAction), deadline);
               }
               if (!opts?.failFastWhenIdle) {
                 return parseDomElementMatches(
@@ -1800,94 +2067,26 @@ export function makePlaywrightDriver(
               const tracker = await idleTrackerFor(page);
               const deadline = Date.now() + (opts.timeoutMs ?? 5000);
               const quietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
-              for (;;) {
-                const hits = parseDomElementMatches(
-                  await invokePwDom(page, "waitForSelector", [
-                    selector,
-                    {
-                      ...opts,
-                      timeoutMs: Math.max(10, deadline - Date.now()),
-                      hostTracksNetwork: true,
-                    },
-                  ]),
-                );
-                if (hits.length > 0 || Date.now() >= deadline) return hits;
-                const busyMs = tracker.busyForMs(quietMs, opts.idleStreams);
-                if (busyMs <= 0) return hits;
-                await new Promise((r) =>
-                  setTimeout(r, Math.min(busyMs, Math.max(0, deadline - Date.now()))),
-                );
-              }
+              return waitForSelectorWhenIdle(selector, opts, tracker, deadline, quietMs);
             },
-            waitForHidden: async (selector, opts) => {
-              const callExpr = buildInjectedCallScript("waitForHidden", selector, opts ?? {});
-              let res = await page.evaluate(callExpr);
-              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
-                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
-                res = await page.evaluate(callExpr);
-              }
-              return Boolean(res);
-            },
+            waitForHidden: async (selector, opts) =>
+              Boolean(await invokePwDom(page, "waitForHidden", [selector, opts ?? {}])),
             supportsInlineTapGuard: () => true,
-            checkTapGuard: async () => {
-              try {
-                return Boolean(
-                  await page.evaluate(
-                    `(() => {
+            checkTapGuard: async () =>
+              page
+                .evaluate(
+                  `(() => {
                       const missed = Boolean(window.__spanaTapMissed);
                       if (window.__spanaTapGuardCleanup) window.__spanaTapGuardCleanup();
                       delete window.__spanaTapMissed;
                       return missed;
                     })()`,
-                  ),
-                );
-              } catch {
-                return false;
-              }
-            },
+                )
+                .then(Boolean, () => false),
             waitForMatch: async (selector, opts) => {
               const split = splitFrameSelector(selector);
-              if (split) {
-                const { frame: frameSel, inner: innerSel } = split;
-                const frameCss = selectorToFrameCss(frameSel);
-                const timeoutMs = opts.timeoutMs ?? 5000;
-                const deadline = Date.now() + timeoutMs;
-                let cf: PlaywrightFrame | null = null;
-                while (Date.now() < deadline) {
-                  const iframeHandle = await page
-                    .locator(frameCss)
-                    .first()
-                    .elementHandle()
-                    .catch(() => null);
-                  cf = iframeHandle ? await iframeHandle.contentFrame().catch(() => null) : null;
-                  if (cf) break;
-                  await new Promise((r) => setTimeout(r, 40));
-                }
-                if (!cf) {
-                  throw new Error(
-                    `Iframe matching ${JSON.stringify(frameSel)} not found within ${timeoutMs}ms`,
-                  );
-                }
-                const remaining = Math.max(50, deadline - Date.now());
-                const frameRes: unknown = await cf
-                  .evaluate(
-                    buildDomWaitForMatchScript(innerSel, {
-                      ...opts,
-                      timeoutMs: remaining,
-                    }),
-                  )
-                  .catch(() => null);
-                if (isDomWaitForMatchResult(frameRes)) {
-                  return frameRes;
-                }
-                return { matched: false };
-              }
-              const callExpr = buildInjectedCallScript("waitForMatch", selector, opts);
-              let res: unknown = await page.evaluate(callExpr);
-              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
-                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
-                res = await page.evaluate(callExpr);
-              }
+              if (split) return waitForMatchInFrame(split, opts);
+              const res = await invokePwDom(page, "waitForMatch", [selector, opts]);
               return isDomWaitForMatchResult(res) ? res : { matched: false };
             },
             fillDom: async (selector, value, opts) => {
@@ -1954,6 +2153,56 @@ export function makePlaywrightDriver(
               return false;
             },
           };
+
+    const applyChromiumViewportMetrics = async (viewport: WebViewportConfig) => {
+      if (browserName !== "chromium" || !hasViewportMobileOptions(viewport)) return;
+      const session = await ensureCdpSession();
+      await session
+        .send("Emulation.setDeviceMetricsOverride", buildViewportMetricsOverride(viewport, config))
+        .catch(() => {});
+      if (viewport.hasTouch !== undefined) {
+        await session
+          .send("Emulation.setTouchEmulationEnabled", {
+            enabled: viewport.hasTouch,
+            ...whenObj(viewport.hasTouch, { maxTouchPoints: 5 }),
+          })
+          .catch(() => {});
+      }
+    };
+
+    const resolveEffectiveUa = async (): Promise<string> => {
+      if (activeUserAgent) return activeUserAgent;
+      const currentUa = await page.evaluate(() => navigator.userAgent).catch(() => "");
+      return currentUa ? currentUa.replaceAll("HeadlessChrome/", "Chrome/") : "";
+    };
+
+    const applyChromiumEmulationOverrides = async (emulationOpts: BrowserEmulationOptions) => {
+      const hasCdpOverrides =
+        emulationOpts.locale !== undefined ||
+        emulationOpts.timezoneId !== undefined ||
+        emulationOpts.userAgent !== undefined;
+      if (browserName !== "chromium" || !hasCdpOverrides) return;
+      const session = await ensureCdpSession();
+      if (emulationOpts.locale !== undefined) {
+        await session
+          .send("Emulation.setLocaleOverride", { locale: emulationOpts.locale })
+          .catch(() => {});
+      }
+      if (emulationOpts.timezoneId !== undefined) {
+        await session
+          .send("Emulation.setTimezoneOverride", { timezoneId: emulationOpts.timezoneId })
+          .catch(() => {});
+      }
+      if (emulationOpts.userAgent !== undefined || emulationOpts.locale !== undefined) {
+        const uaToUse = await resolveEffectiveUa();
+        await session
+          .send("Emulation.setUserAgentOverride", {
+            userAgent: uaToUse,
+            ...ifTruthy(activeLocale, (val) => ({ acceptLanguage: val })),
+          })
+          .catch(() => {});
+      }
+    };
 
     let coveragePage: Page | undefined;
     const service: RawDriverService = {
@@ -2183,34 +2432,7 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const rawTarget = opts?.deepLink || url || config.baseUrl || "about:blank";
-            const resolveTargetUrl = (raw: string): string => {
-              if (
-                raw.startsWith("http://") ||
-                raw.startsWith("https://") ||
-                raw === "about:blank" ||
-                raw.startsWith("data:") ||
-                raw.startsWith("file:")
-              ) {
-                return raw;
-              }
-              if (config.baseUrl && config.baseUrl !== "about:blank") {
-                try {
-                  return new URL(raw, config.baseUrl).toString();
-                } catch {
-                  return `${config.baseUrl.replace(/\/$/, "")}/${raw.replace(/^\//, "")}`;
-                }
-              }
-              const cur = currentPageUrl(page);
-              if (cur.startsWith("http://") || cur.startsWith("https://")) {
-                try {
-                  return new URL(raw, new URL(cur).origin).toString();
-                } catch {
-                  // fall through
-                }
-              }
-              return raw;
-            };
-            const targetUrl = resolveTargetUrl(rawTarget);
+            const targetUrl = resolveNavTargetUrl(rawTarget, config.baseUrl, page);
             if (opts?.clearState) {
               await clearStorage();
             }
@@ -2220,13 +2442,10 @@ export function makePlaywrightDriver(
                   "Use browser-specific emulation when execution.web adds that support.",
               );
             }
-            const navOpts: {
-              waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
-              timeout?: number;
-            } = {};
-            if (config.waitUntil) navOpts.waitUntil = config.waitUntil;
-            if (config.navigationTimeout !== undefined) navOpts.timeout = config.navigationTimeout;
-            await page.goto(targetUrl, Object.keys(navOpts).length > 0 ? navOpts : undefined);
+            await page.goto(
+              targetUrl,
+              buildNavigationOptions(config.waitUntil, config.navigationTimeout),
+            );
             updateHarPage(page);
             schedulePrefetchNextContext();
             debugLog("launchApp", targetUrl);
@@ -2286,40 +2505,10 @@ export function makePlaywrightDriver(
       openLink: (url) =>
         Effect.tryPromise({
           try: async () => {
-            let targetUrl = url;
-            if (
-              !url.startsWith("http://") &&
-              !url.startsWith("https://") &&
-              url !== "about:blank" &&
-              !url.startsWith("data:") &&
-              !url.startsWith("file:")
-            ) {
-              if (config.baseUrl && config.baseUrl !== "about:blank") {
-                try {
-                  targetUrl = new URL(url, config.baseUrl).toString();
-                } catch {
-                  targetUrl = `${config.baseUrl.replace(/\/$/, "")}/${url.replace(/^\//, "")}`;
-                }
-              } else {
-                const cur = currentPageUrl(page);
-                if (cur.startsWith("http://") || cur.startsWith("https://")) {
-                  try {
-                    targetUrl = new URL(url, new URL(cur).origin).toString();
-                  } catch {
-                    // keep raw url
-                  }
-                }
-              }
-            }
-            const navOpts: {
-              waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
-              timeout?: number;
-            } = {};
-            if (config.waitUntil) navOpts.waitUntil = config.waitUntil;
-            if (config.navigationTimeout !== undefined) navOpts.timeout = config.navigationTimeout;
+            const targetUrl = resolveNavTargetUrl(url, config.baseUrl, page);
             const navRes = await page.goto(
               targetUrl,
-              Object.keys(navOpts).length > 0 ? navOpts : undefined,
+              buildNavigationOptions(config.waitUntil, config.navigationTimeout),
             );
             lastNavigationStatus = navRes ? navRes.status() : null;
             updateHarPage(page);
@@ -2363,16 +2552,8 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const waitUntil = reloadOpts?.waitUntil ?? config.waitUntil;
-            const reloadArg: {
-              waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
-              timeout?: number;
-            } = {};
-            if (waitUntil) reloadArg.waitUntil = waitUntil;
-            if (config.navigationTimeout !== undefined) {
-              reloadArg.timeout = config.navigationTimeout;
-            }
             const navRes = await page.reload(
-              Object.keys(reloadArg).length > 0 ? reloadArg : undefined,
+              buildNavigationOptions(waitUntil, config.navigationTimeout),
             );
             if (navRes) lastNavigationStatus = navRes.status();
             updateHarPage(page);
@@ -2524,43 +2705,31 @@ export function makePlaywrightDriver(
         if (browserName !== "chromium") return undefined;
         return {
           send: async (method, params) => {
-            const session = await ensureCdpSession();
-            const sendFn: unknown = Reflect.get(session, "send");
-            if (!isCallable(sendFn)) {
-              throw new Error("CDP session does not support send()");
-            }
-            const result = await sendFn.apply(
-              session,
-              params !== undefined ? [method, params] : [method],
-            );
+            const raw = uncheckedCast<DynamicCdpSession>(await ensureCdpSession());
+            const result =
+              params !== undefined ? await raw.send(method, params) : await raw.send(method);
             return uncheckedCast(result);
           },
           on: (event, listener) => {
             let unsubscribed = false;
-            let attachedSession: CDPSession | undefined;
-            const wrapped = (params: unknown) => {
+            let attachedSession: DynamicCdpSession | undefined;
+            const wrapped: DynamicCdpEventListener = (params) => {
               if (!unsubscribed) listener(isRecord(params) ? params : {});
             };
             void ensureCdpSession()
               .then((session) => {
-                if (unsubscribed) return;
-                attachedSession = session;
-                const onFn: unknown = Reflect.get(session, "on");
-                if (typeof onFn === "function") {
-                  Reflect.apply(onFn, session, [event, wrapped]);
-                }
+                if (unsubscribed) return undefined;
+                const raw = uncheckedCast<DynamicCdpSession>(session);
+                attachedSession = raw;
+                raw.on(event, wrapped);
+                return undefined;
               })
               .catch((err) => {
                 console.debug("[spana] Failed to attach CDP event listener:", err);
               });
             return () => {
               unsubscribed = true;
-              const offFn: unknown = attachedSession
-                ? Reflect.get(attachedSession, "off")
-                : undefined;
-              if (attachedSession && typeof offFn === "function") {
-                Reflect.apply(offFn, attachedSession, [event, wrapped]);
-              }
+              attachedSession?.off(event, wrapped);
             };
           },
         };
@@ -2604,6 +2773,7 @@ export function makePlaywrightDriver(
             const id = authenticatorId ?? activeAuthenticatorId;
             if (!id) return [];
             const session = await ensureCdpSession();
+            // SAFETY: Chrome DevTools Protocol WebAuthn.getCredentials returns { credentials: VirtualCredential[] }.
             const res = (await session.send("WebAuthn.getCredentials", {
               authenticatorId: id,
             })) as { credentials?: VirtualCredential[] };
@@ -2676,18 +2846,11 @@ export function makePlaywrightDriver(
       unroute: (matcher, handler) =>
         Effect.tryPromise({
           try: async () => {
-            const matchesSame = (a: BrowserRouteMatcher, b: BrowserRouteMatcher): boolean => {
-              if (a === b) return true;
-              if (Predicate.isRegExp(a) && Predicate.isRegExp(b)) {
-                return a.source === b.source && a.flags === b.flags;
-              }
-              return false;
-            };
             const toRemove: AppliedRoute[] = [];
             const remainingApplied: AppliedRoute[] = [];
             const removedDefs = new Set<RouteDefinition>();
             for (const appliedRoute of appliedRoutes) {
-              const sameMatcher = matchesSame(appliedRoute.matcher, matcher);
+              const sameMatcher = routeMatchersEqual(appliedRoute.matcher, matcher);
               const sameHandler = handler === undefined || appliedRoute.userHandler === handler;
               if (sameMatcher && sameHandler) {
                 toRemove.push(appliedRoute);
@@ -2778,12 +2941,12 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const contents = await readFile(path, "utf8");
-            const cookies: unknown = JSON.parse(contents);
-            if (!Array.isArray(cookies)) {
+            const decoded = Schema.decodeOption(CookieListJsonSchema)(contents);
+            if (Option.isNone(decoded)) {
               throw new Error("Cookie file must contain an array of cookies.");
             }
             await context.addCookies(
-              uncheckedCast<Parameters<BrowserContext["addCookies"]>[0]>(cookies),
+              uncheckedCast<Parameters<BrowserContext["addCookies"]>[0]>(decoded.value),
             );
             debugLog("loadCookies", path);
           },
@@ -2823,31 +2986,12 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             const timeout = waitOpts?.timeout ?? 15_000;
-            const matches = (res: PlaywrightResponse): BrowserResponseInfo | null => {
-              const info: BrowserResponseInfo = {
-                url: res.url(),
-                status: res.status(),
-                statusText: res.statusText(),
-                headers: res.headers(),
-                method: res.request().method(),
-                body: () => res.text(),
-                json: () => res.json(),
-              };
-              const ok =
-                typeof matcher === "function"
-                  ? matcher(info)
-                  : Predicate.isRegExp(matcher)
-                    ? matcher.test(info.url)
-                    : info.url.includes(matcher);
-              return ok ? info : null;
-            };
-
             return await new Promise<BrowserResponseInfo>((resolve, reject) => {
               const watchedPages = new Set<Page>();
               let settled = false;
               const onResponse = (res: PlaywrightResponse) => {
                 if (settled) return;
-                const hit = matches(res);
+                const hit = matchPlaywrightResponse(res, matcher);
                 if (hit) {
                   cleanup();
                   resolve(hit);
@@ -2897,9 +3041,8 @@ export function makePlaywrightDriver(
         Effect.gen(function* () {
           const timeout = waitOpts?.timeout ?? 15_000;
           const request = yield* fromListener<BrowserRequestInfo>((emit) => {
-            const listener = (req: BrowserRequestInfo) => emit(req);
-            requestListeners.add(listener);
-            return () => requestListeners.delete(listener);
+            requestListeners.add(emit);
+            return () => requestListeners.delete(emit);
           }).pipe(
             Stream.filter((req) =>
               typeof matcher === "function"
@@ -3008,33 +3151,7 @@ export function makePlaywrightDriver(
         Effect.tryPromise({
           try: async () => {
             await page.setViewportSize({ width: viewport.width, height: viewport.height });
-            const hasMobileOpts =
-              viewport.deviceScaleFactor !== undefined ||
-              viewport.mobile !== undefined ||
-              viewport.isMobile !== undefined ||
-              viewport.hasTouch !== undefined;
-            if (hasMobileOpts && browserName === "chromium") {
-              const session = await ensureCdpSession();
-              const dpr = viewport.deviceScaleFactor ?? config.deviceScaleFactor ?? 1;
-              const isMob =
-                viewport.isMobile ?? viewport.mobile ?? config.isMobile ?? config.mobile ?? false;
-              await session
-                .send("Emulation.setDeviceMetricsOverride", {
-                  width: viewport.width,
-                  height: viewport.height,
-                  deviceScaleFactor: dpr,
-                  mobile: isMob,
-                })
-                .catch(() => {});
-              if (viewport.hasTouch !== undefined) {
-                await session
-                  .send("Emulation.setTouchEmulationEnabled", {
-                    enabled: viewport.hasTouch,
-                    ...whenObj(viewport.hasTouch, { maxTouchPoints: 5 }),
-                  })
-                  .catch(() => {});
-              }
-            }
+            await applyChromiumViewportMetrics(viewport);
           },
           catch: (e) => new DriverError({ message: `Failed to set viewport: ${formatError(e)}` }),
         }),
@@ -3051,43 +3168,9 @@ export function makePlaywrightDriver(
                 ...ifDefined(emulationOpts.reducedMotion, (v) => ({ reducedMotion: v })),
               });
             }
-            if (emulationOpts.locale !== undefined) {
-              activeLocale = emulationOpts.locale;
-            }
-            if (emulationOpts.userAgent !== undefined) {
-              activeUserAgent = emulationOpts.userAgent;
-            }
-            if (
-              browserName === "chromium" &&
-              (emulationOpts.locale !== undefined ||
-                emulationOpts.timezoneId !== undefined ||
-                emulationOpts.userAgent !== undefined)
-            ) {
-              const session = await ensureCdpSession();
-              if (emulationOpts.locale !== undefined) {
-                await session
-                  .send("Emulation.setLocaleOverride", { locale: emulationOpts.locale })
-                  .catch(() => {});
-              }
-              if (emulationOpts.timezoneId !== undefined) {
-                await session
-                  .send("Emulation.setTimezoneOverride", { timezoneId: emulationOpts.timezoneId })
-                  .catch(() => {});
-              }
-              if (emulationOpts.userAgent !== undefined || emulationOpts.locale !== undefined) {
-                let uaToUse = activeUserAgent;
-                if (!uaToUse) {
-                  const currentUa = await page.evaluate(() => navigator.userAgent).catch(() => "");
-                  uaToUse = currentUa ? currentUa.replaceAll("HeadlessChrome/", "Chrome/") : "";
-                }
-                await session
-                  .send("Emulation.setUserAgentOverride", {
-                    userAgent: uaToUse,
-                    ...ifTruthy(activeLocale, (val) => ({ acceptLanguage: val })),
-                  })
-                  .catch(() => {});
-              }
-            }
+            if (emulationOpts.locale !== undefined) activeLocale = emulationOpts.locale;
+            if (emulationOpts.userAgent !== undefined) activeUserAgent = emulationOpts.userAgent;
+            await applyChromiumEmulationOverrides(emulationOpts);
           },
           catch: (e) => new DriverError({ message: `Failed to set emulation: ${formatError(e)}` }),
         }),
@@ -3280,8 +3363,8 @@ export function makePlaywrightDriver(
     };
 
     return service;
-  }).pipe(Effect.withSpan("Spana.makePlaywrightDriver"));
-}
+  },
+);
 
 export function createPlaywrightDriver(
   config: PlaywrightConfig = {},

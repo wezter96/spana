@@ -1,4 +1,4 @@
-import { Predicate } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { createInterface } from "node:readline";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
@@ -18,7 +18,7 @@ export interface McpToolDefinition {
   description: string;
   inputSchema: {
     type: "object";
-    properties: Record<string, unknown>;
+    properties: Record<string, Schema.Json>;
     required?: string[];
   };
 }
@@ -39,7 +39,7 @@ export interface JsonRpcRequest {
   jsonrpc: "2.0";
   id?: string | number | null;
   method: string;
-  params?: Record<string, unknown>;
+  params?: Schema.JsonObject;
 }
 
 export interface JsonRpcResponse {
@@ -86,18 +86,28 @@ function isWebPerfReport(value: unknown): value is WebPerfReport {
   );
 }
 
-function parseJsonRpcRequest(raw: unknown): JsonRpcRequest {
-  if (!isRecord(raw) || typeof raw["method"] !== "string") {
+const JsonPayloadSchema = Schema.fromJsonString(Schema.Json);
+const JsonObjectPayloadSchema = Schema.fromJsonString(Schema.JsonObject);
+
+function parseJsonRpcRequest(rawLine: string): JsonRpcRequest {
+  const parsed = Schema.decodeOption(JsonObjectPayloadSchema)(rawLine);
+  if (Option.isNone(parsed)) {
+    throw new Error("Parse error");
+  }
+  const raw = parsed.value;
+  if (typeof raw["method"] !== "string") {
     throw new Error("Invalid JSON-RPC request");
   }
   const rawId = raw["id"];
   const id =
     typeof rawId === "string" || typeof rawId === "number" || rawId === null ? rawId : undefined;
+  const rawParams = raw["params"];
+  const params = isRecord(rawParams) && !Array.isArray(rawParams) ? rawParams : undefined;
   return {
     jsonrpc: "2.0",
     ...ifDefined(id, (v) => ({ id: v })),
     method: raw["method"],
-    ...ifDefined(isRecord(raw["params"]) ? raw["params"] : undefined, (params) => ({ params })),
+    ...ifDefined(params, (value) => ({ params: value })),
   };
 }
 
@@ -107,9 +117,7 @@ export function formatSelectorCode(selector: ExtendedSelector): string {
     return JSON.stringify(selector);
   }
   if ("systemUI" in selector && selector.systemUI === true) {
-    const rest: Record<string, unknown> = Object.fromEntries(
-      Object.entries(selector).filter(([k]) => k !== "systemUI"),
-    );
+    const rest = Object.fromEntries(Object.entries(selector).filter(([k]) => k !== "systemUI"));
     return `systemUI(${JSON.stringify(rest)})`;
   }
   return JSON.stringify(selector);
@@ -431,7 +439,7 @@ const SPANA_MCP_INSTRUCTIONS =
  * web, iOS, Android, Electron, and Electrobun sessions, inspect unified
  * DOM/native + console/error diagnostics, and receive verified `.flow.ts` lines.
  */
-type McpArgs = Record<string, unknown>;
+type McpArgs = Schema.JsonObject;
 type McpToolHandler = (args: McpArgs) => Promise<McpToolResult>;
 type SessionElement = Awaited<ReturnType<Session["selectors"]>>[number];
 type SessionHar = Awaited<ReturnType<Session["getHAR"]>>;
@@ -473,11 +481,13 @@ function matchesSelectorElement(el: SessionElement, selector: ExtendedSelector):
   return false;
 }
 
+type ObservedSelector = { testID: string; nth: number } | ExtendedSelector | Record<string, never>;
+
 function buildObservedSelector(
   el: SessionElement,
   counts: Map<string, number>,
   seen: Map<string, number>,
-): Record<string, unknown> {
+): ObservedSelector {
   if (el.id && (counts.get(el.id) ?? 0) > 1) {
     const nth = seen.get(el.id) ?? 0;
     seen.set(el.id, nth + 1);
@@ -493,7 +503,11 @@ function formatObservedElementLine(
 ): string {
   const selector = buildObservedSelector(el, counts, seen);
   const label = el.text ?? el.accessibilityLabel ?? "";
-  const sameAsSelector = Object.keys(selector).length === 1 && selector["text"] === label;
+  const sameAsSelector =
+    isRecord(selector) &&
+    Object.keys(selector).length === 1 &&
+    "text" in selector &&
+    selector.text === label;
   const parts = [
     el.elementType,
     label && !sameAsSelector ? JSON.stringify(label.slice(0, 80)) : undefined,
@@ -520,9 +534,9 @@ function mapHarEntry(e: SessionHar["log"]["entries"][number]): NetworkLogRow {
     status: e.response.status,
     statusText: e.response.statusText,
     durationMs: e.time,
-    resourceType: e._resourceType,
-    failed: e.response.status === 0 || e.response.status >= 400 || Boolean(e._failureText),
-    errorText: e._failureText,
+    resourceType: e["_resourceType"],
+    failed: e.response.status === 0 || e.response.status >= 400 || Boolean(e["_failureText"]),
+    errorText: e["_failureText"],
   };
 }
 
@@ -543,7 +557,7 @@ function filterNetworkEntries(entries: NetworkLogRow[], args: McpArgs): NetworkL
     .slice(-Math.max(1, limit));
 }
 
-const BATCH_ACTION_HANDLERS: Record<string, BatchActionHandler> = {
+const BATCH_ACTION_HANDLERS = {
   tap: async ({ app, requireSelector }) => {
     const sel = requireSelector();
     await app.tap(sel);
@@ -589,7 +603,14 @@ const BATCH_ACTION_HANDLERS: Record<string, BatchActionHandler> = {
     }
     return `await expect(${formatSelectorCode(sel)}).toContainText(${JSON.stringify(value)});`;
   },
-};
+} satisfies Record<string, BatchActionHandler>;
+
+function getBatchActionHandler(action: string): BatchActionHandler | undefined {
+  for (const [key, handler] of Object.entries(BATCH_ACTION_HANDLERS)) {
+    if (key === action) return handler;
+  }
+  return undefined;
+}
 
 async function executeBatchStep(app: BatchFlowApp, step: McpArgs, index: number): Promise<string> {
   const action = asStringArg(step, "action");
@@ -599,9 +620,7 @@ async function executeBatchStep(app: BatchFlowApp, step: McpArgs, index: number)
     if (!selector) throw new Error(`step ${index + 1} (${action}) needs a selector`);
     return selector;
   };
-  const handler = Object.hasOwn(BATCH_ACTION_HANDLERS, action)
-    ? BATCH_ACTION_HANDLERS[action]
-    : undefined;
+  const handler = getBatchActionHandler(action);
   if (!handler) {
     throw new Error(`unknown action "${action}"`);
   }
@@ -678,35 +697,36 @@ export class SpanaMcpServer {
     req: JsonRpcRequest,
     id: string | number | null,
   ): Promise<JsonRpcResponse> {
-    if (req.method === "initialize") {
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: "2024-11-05",
-          capabilities: { tools: {} },
-          serverInfo: { name: "spana-mcp", version: "1.0.0" },
-          instructions: SPANA_MCP_INSTRUCTIONS,
-        },
-      };
+    switch (req.method) {
+      case "initialize":
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: "2024-11-05",
+            capabilities: { tools: {} },
+            serverInfo: { name: "spana-mcp", version: "1.0.0" },
+            instructions: SPANA_MCP_INSTRUCTIONS,
+          },
+        };
+      case "ping":
+        return { jsonrpc: "2.0", id, result: {} };
+      case "tools/list":
+        return { jsonrpc: "2.0", id, result: { tools: SPANA_MCP_TOOLS } };
+      case "tools/call": {
+        const name = typeof req.params?.["name"] === "string" ? req.params["name"] : "";
+        const rawArgs = req.params?.["arguments"];
+        const args: McpArgs = isRecord(rawArgs) ? rawArgs : {};
+        const toolResult = await this.callTool(name, args);
+        return { jsonrpc: "2.0", id, result: toolResult };
+      }
+      default:
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32601, message: `Method not found: ${req.method}` },
+        };
     }
-    if (req.method === "ping") {
-      return { jsonrpc: "2.0", id, result: {} };
-    }
-    if (req.method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools: SPANA_MCP_TOOLS } };
-    }
-    if (req.method === "tools/call") {
-      const name = typeof req.params?.["name"] === "string" ? req.params["name"] : "";
-      const args = isRecord(req.params?.["arguments"]) ? req.params["arguments"] : {};
-      const toolResult = await this.callTool(name, args);
-      return { jsonrpc: "2.0", id, result: toolResult };
-    }
-    return {
-      jsonrpc: "2.0",
-      id,
-      error: { code: -32601, message: `Method not found: ${req.method}` },
-    };
   }
 
   async handleRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
@@ -757,7 +777,9 @@ export class SpanaMcpServer {
   private async handleSessionStart(args: McpArgs): Promise<McpToolResult> {
     await this.disconnectSession();
     if (!isPlatform(args["platform"])) {
-      throw new Error(`Invalid platform: ${String(args["platform"])}`);
+      const rawPlatform = args["platform"];
+      const label = typeof rawPlatform === "string" ? rawPlatform : JSON.stringify(rawPlatform);
+      throw new Error(`Invalid platform: ${label}`);
     }
     const platform = args["platform"];
     this.session = await this.connectFn({
@@ -1013,7 +1035,7 @@ export class SpanaMcpServer {
         : ".spana/perf-report.json";
     const absPath = resolve(process.cwd(), relPath);
     const raw = await readFile(absPath, "utf-8");
-    const parsedReport: unknown = JSON.parse(raw);
+    const parsedReport = Schema.decodeSync(JsonPayloadSchema)(raw);
     if (!isWebPerfReport(parsedReport)) {
       throw new Error(`Invalid performance report at ${absPath}`);
     }
@@ -1030,7 +1052,7 @@ export class SpanaMcpServer {
   }
 
   // Compact JSON: indentation costs agent tokens and carries no information.
-  private jsonResult(payload: unknown): McpToolResult {
+  private jsonResult(payload: object): McpToolResult {
     return {
       content: [{ type: "text", text: JSON.stringify(payload) }],
     };
@@ -1086,34 +1108,49 @@ export class SpanaMcpServer {
     return [...head, ...lines, ...tail].join("\n");
   }
 
+  private async runBatchFrom(
+    session: Session,
+    app: BatchFlowApp,
+    steps: readonly McpArgs[],
+    index: number,
+    done: string[],
+  ): Promise<McpToolResult | null> {
+    const step = steps[index];
+    if (!step) return null;
+    const action = asStringArg(step, "action");
+    if (action === "observe") {
+      // A mid-batch screen, so the model can read a page and move on in the same call.
+      done.push(`screen after step ${index}:\n${await this.observeText(session)}`);
+      return this.runBatchFrom(session, app, steps, index + 1, done);
+    }
+    try {
+      const codeLine = await executeBatchStep(app, step, index);
+      this.recordedLines.push(codeLine);
+      done.push(`ok: ${codeLine}`);
+    } catch (err) {
+      const message = Predicate.isError(err) ? err.message : String(err);
+      const screen = await this.observeText(session).catch(() => "");
+      return this.textResult(
+        [
+          `failed at step ${index + 1} of ${steps.length} (${action}): ${message}`,
+          ...done,
+          screen,
+        ].join("\n"),
+        true,
+      );
+    }
+    return this.runBatchFrom(session, app, steps, index + 1, done);
+  }
+
   private async runBatch(session: Session, args: McpArgs): Promise<McpToolResult> {
-    const steps = Array.isArray(args["steps"]) ? args["steps"].filter(isRecord) : [];
+    const rawSteps = args["steps"];
+    const steps: McpArgs[] = Array.isArray(rawSteps)
+      ? rawSteps.filter((step): step is Schema.JsonObject => isRecord(step))
+      : [];
     const app = await session.flowApp();
     const done: string[] = [];
-    for (const [i, step] of steps.entries()) {
-      const action = asStringArg(step, "action");
-      if (action === "observe") {
-        // A mid-batch screen, so the model can read a page and move on in the same call.
-        done.push(`screen after step ${i}:\n${await this.observeText(session)}`);
-        continue;
-      }
-      try {
-        const codeLine = await executeBatchStep(app, step, i);
-        this.recordedLines.push(codeLine);
-        done.push(`ok: ${codeLine}`);
-      } catch (err) {
-        const message = Predicate.isError(err) ? err.message : String(err);
-        const screen = await this.observeText(session).catch(() => "");
-        return this.textResult(
-          [
-            `failed at step ${i + 1} of ${steps.length} (${action}): ${message}`,
-            ...done,
-            screen,
-          ].join("\n"),
-          true,
-        );
-      }
-    }
+    const failure = await this.runBatchFrom(session, app, steps, 0, done);
+    if (failure) return failure;
     if (args["observe"] === false) return this.textResult(done.join("\n"));
     return this.textResult([...done, await this.observeText(session)].join("\n"));
   }
@@ -1145,7 +1182,7 @@ export class SpanaMcpServer {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
-        const req = parseJsonRpcRequest(JSON.parse(trimmed));
+        const req = parseJsonRpcRequest(trimmed);
         const res = await this.handleRequest(req);
         if (res) send(res);
       } catch (err) {

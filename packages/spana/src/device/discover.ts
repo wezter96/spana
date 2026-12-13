@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import type { Platform } from "../schemas/selector.js";
 import { listAndroidDevices } from "./android.js";
 import { listHarmonyTargets } from "./harmony.js";
@@ -11,6 +11,30 @@ export interface DiscoveredDevice {
   type: "emulator" | "simulator" | "device" | "browser" | "desktop";
   state: string;
 }
+
+const STATIC_LOCAL_DEVICES = {
+  web: {
+    platform: "web",
+    id: "playwright-chromium",
+    name: "Chromium (Playwright)",
+    type: "browser",
+    state: "available",
+  },
+  electron: {
+    platform: "electron",
+    id: "electron-local",
+    name: "Electron (Direct CDP)",
+    type: "desktop",
+    state: "available",
+  },
+  electrobun: {
+    platform: "electrobun",
+    id: "electrobun-local",
+    name: "Electrobun (Native WebView / CEF)",
+    type: "desktop",
+    state: "available",
+  },
+} satisfies Record<"web" | "electron" | "electrobun", DiscoveredDevice>;
 
 /**
  * Parse `agent-sim status` output (`<name>\t<state>\t<model>`) into `DiscoveredDevice` entries.
@@ -39,103 +63,93 @@ export function parseAgentSimStatusOutput(output: string): DiscoveredDevice[] {
 /** List running Linux iOS Simulators managed by `agent-sim` (`x86Sim`). */
 function listAgentSimDevices(binaryPath = "agent-sim"): DiscoveredDevice[] {
   if (process.platform !== "linux") return [];
-  try {
-    const output = execFileSync(binaryPath, ["status"], {
-      encoding: "utf8",
-      timeout: 3000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return parseAgentSimStatusOutput(output);
-  } catch {
-    return [];
-  }
+  const res = spawnSync(binaryPath, ["status"], {
+    encoding: "utf8",
+    timeout: 3000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.error || res.status !== 0 || !res.stdout) return [];
+  return parseAgentSimStatusOutput(res.stdout);
 }
+
+function discoverAndroidDevices(): DiscoveredDevice[] {
+  const devices: DiscoveredDevice[] = [];
+  for (const d of listAndroidDevices()) {
+    if (d.state !== "device") continue;
+    devices.push({
+      platform: "android",
+      id: d.serial,
+      name: d.serial,
+      type: d.type === "emulator" ? "emulator" : "device",
+      state: d.state,
+    });
+  }
+  return devices;
+}
+
+function discoverIOSDevices(): DiscoveredDevice[] {
+  const devices: DiscoveredDevice[] = [];
+
+  for (const device of listIOSPhysicalDevices()) {
+    devices.push({
+      platform: "ios",
+      id: device.udid,
+      name: device.name,
+      type: "device",
+      state: "connected",
+    });
+  }
+
+  for (const s of listIOSSimulators()) {
+    if (!s.isAvailable) continue;
+    devices.push({
+      platform: "ios",
+      id: s.udid,
+      name: `${s.name} (${s.runtime})`,
+      type: "simulator",
+      state: s.state,
+    });
+  }
+
+  if (process.platform === "linux") {
+    devices.push(...listAgentSimDevices());
+  }
+
+  return devices;
+}
+
+function discoverHarmonyDevices(): DiscoveredDevice[] {
+  const devices: DiscoveredDevice[] = [];
+  for (const target of listHarmonyTargets()) {
+    const isEmulator = target.startsWith("127.0.0.1:") || target.startsWith("localhost:");
+    devices.push({
+      platform: "harmonyos",
+      id: target,
+      name: `HarmonyOS (${target})`,
+      type: isEmulator ? "emulator" : "device",
+      state: "connected",
+    });
+  }
+  return devices;
+}
+
+const PLATFORM_DISCOVERERS: ReadonlyArray<readonly [Platform, () => DiscoveredDevice[]]> = [
+  ["web", () => [{ ...STATIC_LOCAL_DEVICES.web }]],
+  ["electron", () => [{ ...STATIC_LOCAL_DEVICES.electron }]],
+  ["electrobun", () => [{ ...STATIC_LOCAL_DEVICES.electrobun }]],
+  ["android", discoverAndroidDevices],
+  ["ios", discoverIOSDevices],
+  ["harmonyos", discoverHarmonyDevices],
+];
 
 /** Discover all available devices across requested platforms */
 export function discoverDevices(platforms: Platform[]): DiscoveredDevice[] {
+  const requested = new Set(platforms);
   const devices: DiscoveredDevice[] = [];
 
-  if (platforms.includes("web")) {
-    devices.push({
-      platform: "web",
-      id: "playwright-chromium",
-      name: "Chromium (Playwright)",
-      type: "browser",
-      state: "available",
-    });
-  }
-
-  if (platforms.includes("electron")) {
-    devices.push({
-      platform: "electron",
-      id: "electron-local",
-      name: "Electron (Direct CDP)",
-      type: "desktop",
-      state: "available",
-    });
-  }
-
-  if (platforms.includes("electrobun")) {
-    devices.push({
-      platform: "electrobun",
-      id: "electrobun-local",
-      name: "Electrobun (Native WebView / CEF)",
-      type: "desktop",
-      state: "available",
-    });
-  }
-
-  if (platforms.includes("android")) {
-    for (const d of listAndroidDevices()) {
-      if (d.state === "device") {
-        devices.push({
-          platform: "android",
-          id: d.serial,
-          name: d.serial,
-          type: d.type === "emulator" ? "emulator" : "device",
-          state: d.state,
-        });
-      }
-    }
-  }
-
-  if (platforms.includes("ios")) {
-    for (const device of listIOSPhysicalDevices()) {
-      devices.push({
-        platform: "ios",
-        id: device.udid,
-        name: device.name,
-        type: "device",
-        state: "connected",
-      });
-    }
-
-    for (const s of listIOSSimulators()) {
-      if (!s.isAvailable) continue;
-      devices.push({
-        platform: "ios",
-        id: s.udid,
-        name: `${s.name} (${s.runtime})`,
-        type: "simulator",
-        state: s.state,
-      });
-    }
-
-    if (process.platform === "linux") {
-      devices.push(...listAgentSimDevices());
-    }
-  }
-
-  if (platforms.includes("harmonyos")) {
-    for (const target of listHarmonyTargets()) {
-      const isEmulator = target.startsWith("127.0.0.1:") || target.startsWith("localhost:");
-      devices.push({
-        platform: "harmonyos",
-        id: target,
-        name: `HarmonyOS (${target})`,
-        type: isEmulator ? "emulator" : "device",
-        state: "connected",
-      });
+  for (const [platform, discover] of PLATFORM_DISCOVERERS) {
+    if (requested.has(platform)) {
+      devices.push(...discover());
     }
   }
 

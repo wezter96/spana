@@ -18,10 +18,16 @@ import {
 } from "../runtime/local.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { createCoordinator, resetObscuraAxeWarningForTest } from "../smart/coordinator.js";
-import type { DomChannel } from "../channels/dom-channel.js";
+import type { DomChannel, DomWaitForSelectorOptions } from "../channels/dom-channel.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { DriverError } from "../errors.js";
 import type { RawDriverService } from "./raw-driver.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+
+function actionStableFramesFor(config: ProvConfig): number | undefined {
+  return buildEngineConfig("", "web", JSON.parse, config).coordinatorConfig.defaults
+    ?.actionStableFrames;
+}
 
 function createObscuraTestDriver(overrides: Partial<RawDriverService>): RawDriverService {
   return {
@@ -104,8 +110,8 @@ sleep 5
   });
 
   test("runs on the Direct CDP path, never warm, in its own launch group", () => {
-    const obscura = { execution: { web: { engine: "obscura", warmBrowser: true } } } as ProvConfig;
-    const chromium = { execution: { web: { engine: "cdp", warmBrowser: false } } } as ProvConfig;
+    const obscura: ProvConfig = { execution: { web: { engine: "obscura", warmBrowser: true } } };
+    const chromium: ProvConfig = { execution: { web: { engine: "cdp", warmBrowser: false } } };
     expect(resolveWebEngine(obscura)).toBe("cdp");
     expect(resolveCdpWarmBrowser(obscura)).toBe(false);
     expect(getWebLaunchGroupKey(obscura)).not.toBe(getWebLaunchGroupKey(chromium));
@@ -115,15 +121,12 @@ sleep 5
     const savedFrames = process.env["SPANA_ACTION_STABLE_FRAMES"];
     delete process.env["SPANA_ACTION_STABLE_FRAMES"];
     try {
-      const frames = (config: ProvConfig) =>
-        buildEngineConfig("", "web", JSON.parse, config).coordinatorConfig.defaults
-          ?.actionStableFrames;
-      const obscura = { execution: { web: { engine: "obscura" } } } as ProvConfig;
-      expect(frames(obscura)).toBe(0);
-      expect(frames({ execution: { web: { engine: "cdp" } } })).toBeUndefined();
-      expect(frames({ ...obscura, defaults: { actionStableFrames: 2 } })).toBe(2);
+      const obscura: ProvConfig = { execution: { web: { engine: "obscura" } } };
+      expect(actionStableFramesFor(obscura)).toBe(0);
+      expect(actionStableFramesFor({ execution: { web: { engine: "cdp" } } })).toBeUndefined();
+      expect(actionStableFramesFor({ ...obscura, defaults: { actionStableFrames: 2 } })).toBe(2);
       process.env["SPANA_ACTION_STABLE_FRAMES"] = "1";
-      expect(frames(obscura)).toBeUndefined();
+      expect(actionStableFramesFor(obscura)).toBeUndefined();
     } finally {
       if (savedFrames === undefined) delete process.env["SPANA_ACTION_STABLE_FRAMES"];
       else process.env["SPANA_ACTION_STABLE_FRAMES"] = savedFrames;
@@ -131,10 +134,10 @@ sleep 5
   });
 
   test("obscura defaults checkHitTest: false and webEngine: 'obscura', and forwards caCertPath via SSL_CERT_FILE", () => {
-    const obscura = {
+    const obscura: ProvConfig = {
       execution: { web: { engine: "obscura", caCertPath: "/tmp/dev-ca.pem" } },
-    } as ProvConfig;
-    const chromium = { execution: { web: { engine: "cdp" } } } as ProvConfig;
+    };
+    const chromium: ProvConfig = { execution: { web: { engine: "cdp" } } };
 
     const obsCfg = buildEngineConfig("", "web", JSON.parse, obscura).coordinatorConfig;
     const chrCfg = buildEngineConfig("", "web", JSON.parse, chromium).coordinatorConfig;
@@ -149,12 +152,12 @@ sleep 5
     expect(baseEnv["SSL_CERT_FILE"]).toBeUndefined();
     expect(buildObscuraSpawnEnv(undefined, baseEnv)).toBe(baseEnv);
 
-    const obscuraNoCa = { execution: { web: { engine: "obscura" } } } as ProvConfig;
+    const obscuraNoCa: ProvConfig = { execution: { web: { engine: "obscura" } } };
     expect(getWebLaunchGroupKey(obscura)).not.toBe(getWebLaunchGroupKey(obscuraNoCa));
   });
 
   test("coordinator skips elementFromPoint hit-test and post-tap guard when checkHitTest is false", async () => {
-    const waitOptsSeen: Array<Record<string, unknown>> = [];
+    const waitOptsSeen: DomWaitForSelectorOptions[] = [];
     let checkTapGuardCalls = 0;
     let tapCalls = 0;
 
@@ -212,8 +215,8 @@ sleep 5
     expect(tapCalls).toBe(1);
     expect(checkTapGuardCalls).toBe(0);
     expect(waitOptsSeen).toHaveLength(1);
-    expect(waitOptsSeen[0]?.["checkHitTest"]).toBe(false);
-    expect(waitOptsSeen[0]?.["armTapGuard"]).toBeUndefined();
+    expect(waitOptsSeen[0]?.checkHitTest).toBe(false);
+    expect(waitOptsSeen[0]?.armTapGuard).toBeUndefined();
   });
 
   test("runAccessibilityAudit warns once on engine 'obscura' that layout-dependent axe rules cannot be trusted", async () => {
@@ -228,7 +231,7 @@ sleep 5
         disconnect: async () => {},
         query: async () => [],
         tapDom: async () => false,
-        evaluate: async () => JSON.parse("[]"),
+        evaluate: async () => uncheckedCast([]),
       };
       const fakeDriver = createObscuraTestDriver({
         domChannel,

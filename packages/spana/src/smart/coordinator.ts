@@ -1,10 +1,15 @@
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { isFocusable, normalizeRole } from "../core/accessibility-audit.js";
+import { fileURLToPath } from "node:url";
+import {
+  filterViolations,
+  formatViolationSummary,
+  isFocusable,
+  normalizeRole,
+  type AccessibilityViolation,
+} from "../core/accessibility-audit.js";
 import { ifDefined, optionalItems, whenObj } from "../core/compact.js";
-import type { TouchSequence } from "../drivers/raw-driver.js";
 import { Duration, Effect, Predicate, Result } from "effect";
-import type { RawDriverService } from "../drivers/raw-driver.js";
+import type { RawDriverService, TouchSequence } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
 import type {
   ExtendedSelector,
@@ -14,14 +19,13 @@ import type {
   SelectorModifiers,
   TapMode,
 } from "../schemas/selector.js";
-import type { DomWaitForMatchOptions, SelectOptionInput } from "../channels/dom-channel.js";
-import type { WaitTimeoutError } from "../errors.js";
-import { DriverError, ElementNotFoundError, TextMismatchError } from "../errors.js";
 import {
-  filterViolations,
-  formatViolationSummary,
-  type AccessibilityViolation,
-} from "../core/accessibility-audit.js";
+  domMatchToElement,
+  type DomWaitForMatchOptions,
+  type SelectOptionInput,
+} from "../channels/dom-channel.js";
+import type { TextMismatchError, WaitTimeoutError } from "../errors.js";
+import { DriverError, ElementNotFoundError } from "../errors.js";
 import { splitGraphemes } from "../core/graphemes.js";
 import { centerOf, findElements, formatSelector } from "./element-matcher.js";
 import {
@@ -32,7 +36,6 @@ import {
   type WaitOptions,
 } from "./auto-wait.js";
 import { resolveElementAcrossChannels } from "./channel-resolver.js";
-import { domMatchToElement } from "../channels/dom-channel.js";
 import {
   createHierarchyCache,
   type HierarchyCacheConfig,
@@ -97,16 +100,19 @@ export interface BackUntilVisibleOptions<_T extends string = string> extends Wai
 
 const DEFAULT_SCROLL_SEARCH_DIRECTION: Direction = "down";
 
-let cachedAxeSource: string | null = null;
-export async function loadCachedAxeSource(): Promise<string> {
-  if (cachedAxeSource !== null) return cachedAxeSource;
-  const require = createRequire(import.meta.url);
-  let axePath: string;
+interface AxeModuleState {
+  cachedSource: string | null;
+  warnedObscura: boolean;
+}
+
+const axeModuleState: AxeModuleState = { cachedSource: null, warnedObscura: false };
+
+function resolveAxeModulePath(): string {
   try {
-    axePath = require.resolve("axe-core/axe.min.js");
+    return fileURLToPath(import.meta.resolve("axe-core/axe.min.js"));
   } catch {
     try {
-      axePath = require.resolve("axe-core/axe.js");
+      return fileURLToPath(import.meta.resolve("axe-core/axe.js"));
     } catch (cause) {
       throw new Error(
         'Accessibility audits (toPassAccessibilityAudit / auditAccessibility) require the optional "axe-core" add-on. Install it with: npm install axe-core',
@@ -114,8 +120,13 @@ export async function loadCachedAxeSource(): Promise<string> {
       );
     }
   }
-  cachedAxeSource = readFileSync(axePath, "utf-8");
-  return cachedAxeSource;
+}
+
+export async function loadCachedAxeSource(): Promise<string> {
+  if (axeModuleState.cachedSource !== null) return axeModuleState.cachedSource;
+  const axePath = resolveAxeModulePath();
+  axeModuleState.cachedSource = readFileSync(axePath, "utf-8");
+  return axeModuleState.cachedSource;
 }
 
 function toPlatform(value: string): Platform {
@@ -141,22 +152,16 @@ function withIncludeHiddenObjectSelector(selector: ObjectSelector): ObjectSelect
     ...ifDefined(selector.hasNot, (v) => ({ hasNot: withIncludeHiddenSelector(v) })),
   };
   if ("anyOf" in selector) {
-    return Object.assign(
-      {},
-      selector,
-      modifiers,
-      { anyOf: selector.anyOf.map((s) => withIncludeHiddenSelector(s)) },
-      { includeHidden: true },
-    );
+    return Object.assign({}, selector, modifiers, {
+      anyOf: selector.anyOf.map((s) => withIncludeHiddenSelector(s)),
+      includeHidden: true,
+    });
   }
   if ("allOf" in selector) {
-    return Object.assign(
-      {},
-      selector,
-      modifiers,
-      { allOf: selector.allOf.map((s) => withIncludeHiddenSelector(s)) },
-      { includeHidden: true },
-    );
+    return Object.assign({}, selector, modifiers, {
+      allOf: selector.allOf.map((s) => withIncludeHiddenSelector(s)),
+      includeHidden: true,
+    });
   }
   // Always set top-level includeHidden so slicing/query paths skip hidden pruning
   return Object.assign({}, selector, modifiers, { includeHidden: true });
@@ -184,10 +189,53 @@ function withIncludeHiddenSelector(selector: ExtendedSelector): ExtendedSelector
   }
   return withIncludeHiddenObjectSelector(selector);
 }
-let warnedObscuraAxe = false;
 /** Reset the one-time obscura axe warning flag (for tests). */
 export function resetObscuraAxeWarningForTest(): void {
-  warnedObscuraAxe = false;
+  axeModuleState.warnedObscura = false;
+}
+
+function maybeWarnObscuraAxeForEngine(webEngine: string | undefined): void {
+  if (webEngine === "obscura" && !axeModuleState.warnedObscura) {
+    axeModuleState.warnedObscura = true;
+    console.warn(
+      '[spana] axe-core on engine "obscura" only verifies DOM/ARIA rules — layout-dependent checks (color-contrast, target-size, computed visibility) cannot be trusted without a rendering engine. Run accessibility audits on Chromium for full coverage.',
+    );
+  }
+}
+
+interface TextTreeNode {
+  readonly visible?: boolean;
+  readonly text?: string;
+  readonly children?: readonly TextTreeNode[];
+}
+
+function gestureDirectionForSearch(direction: Direction): Direction {
+  const directionMap: Record<Direction, Direction> = {
+    up: "down",
+    down: "up",
+    left: "right",
+    right: "left",
+  };
+  return directionMap[direction];
+}
+
+function normalizeWhitespace(s: string): string {
+  return s.replaceAll(/[\s\u00a0\u202f]+/g, " ").trim();
+}
+
+function collectContainerText(el: TextTreeNode): string {
+  if (el.text) return el.text;
+  const parts: string[] = [];
+  const stack: TextTreeNode[] = [...optionalItems(el.children)].toReversed();
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || node.visible === false) continue;
+    if (node.text) parts.push(node.text);
+    if (node.children && node.children.length > 0) {
+      stack.push(...node.children.toReversed());
+    }
+  }
+  return parts.join(" ").trim();
 }
 
 const DEFAULT_MAX_SCROLLS = 5;
@@ -373,7 +421,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           forAction: false,
           platform: config.platform,
         });
-        return found?.element?.bounds ? [found.element.bounds] : [];
+        return found ? [found.element.bounds] : [];
       }
       const connected = getConnectedDomChannel(driver, selector);
       if (connected) {
@@ -387,37 +435,6 @@ export function createCoordinator<T extends string = string, R extends string = 
         .filter((el) => el.visible !== false)
         .map((el) => el.bounds);
     });
-
-  const gestureDirectionForSearch = (direction: Direction): Direction => {
-    const directionMap: Record<Direction, Direction> = {
-      up: "down",
-      down: "up",
-      left: "right",
-      right: "left",
-    };
-
-    return directionMap[direction];
-  };
-
-  const normalizeWhitespace = (s: string): string => s.replaceAll(/[\s\u00a0\u202f]+/g, " ").trim();
-
-  const collectContainerText = (el: Element): string => {
-    if (el.text) return el.text;
-    const parts: string[] = [];
-    const stack: Element[] = [...optionalItems(el.children)].toReversed();
-    while (stack.length > 0) {
-      const node = stack.pop();
-      if (!node) continue;
-      if (node.visible === false) continue;
-      if (node.text) parts.push(node.text);
-      if (node.children) {
-        for (let i = node.children.length - 1; i >= 0; i--) {
-          stack.push(node.children[i]);
-        }
-      }
-    }
-    return parts.join(" ").trim();
-  };
 
   const pollUntilMatch = (
     selector: ExtendedSelector,
@@ -521,14 +538,7 @@ export function createCoordinator<T extends string = string, R extends string = 
 
   const createAssertions = () => {
     const axeState = { hasInjectedAxe: false };
-    const maybeWarnObscuraAxe = (): void => {
-      if (config.webEngine === "obscura" && !warnedObscuraAxe) {
-        warnedObscuraAxe = true;
-        console.warn(
-          '[spana] axe-core on engine "obscura" only verifies DOM/ARIA rules — layout-dependent checks (color-contrast, target-size, computed visibility) cannot be trusted without a rendering engine. Run accessibility audits on Chromium for full coverage.',
-        );
-      }
-    };
+
     const auditWithAxe = (options: {
       rules?: string[];
       disableRules?: string[];
@@ -542,7 +552,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         options,
         state: axeState,
         loadAxeSource: loadCachedAxeSource,
-        maybeWarnObscura: maybeWarnObscuraAxe,
+        maybeWarnObscura: () => maybeWarnObscuraAxeForEngine(config.webEngine),
       });
 
     return {
@@ -905,7 +915,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       assertJSProperty: (
         selector: ExtendedSelector,
         propertyName: string,
-        expectedValue: unknown,
+        expectedValue: DomWaitForMatchOptions["expectedValue"],
         opts?: WaitOptions,
         negate: boolean = false,
       ): Effect.Effect<
@@ -916,7 +926,8 @@ export function createCoordinator<T extends string = string, R extends string = 
           selector,
           opts,
           (el) => {
-            const raw: unknown = Reflect.get(el, propertyName);
+            const entry = Object.entries(el).find(([key]) => key === propertyName);
+            const raw: unknown = entry?.[1];
             const matched = JSON.stringify(raw) === JSON.stringify(expectedValue);
             return {
               matched,
@@ -1088,8 +1099,8 @@ export function createCoordinator<T extends string = string, R extends string = 
           },
           (actual, timeout) => ({
             message: negate
-              ? `Expected accessible name NOT to match ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected accessible name ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+              ? `Expected accessible name NOT to match ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+              : `Expected accessible name ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
           Predicate.isRegExp(expected)
@@ -1123,8 +1134,8 @@ export function createCoordinator<T extends string = string, R extends string = 
           },
           (actual, timeout) => ({
             message: negate
-              ? `Expected accessible description NOT to match ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected accessible description ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+              ? `Expected accessible description NOT to match ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+              : `Expected accessible description ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? "(none)"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
           Predicate.isRegExp(expected)
@@ -1268,8 +1279,8 @@ export function createCoordinator<T extends string = string, R extends string = 
           },
           (actual, timeout) => ({
             message: negate
-              ? `Expected class NOT to match ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected class ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+              ? `Expected class NOT to match ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+              : `Expected class ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
           Predicate.isRegExp(expected)
@@ -1300,8 +1311,8 @@ export function createCoordinator<T extends string = string, R extends string = 
           },
           (actual, timeout) => ({
             message: negate
-              ? `Expected CSS "${property}" NOT to match ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`
-              : `Expected CSS "${property}" to be ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+              ? `Expected CSS "${property}" NOT to match ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+              : `Expected CSS "${property}" to be ${Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected)} but got "${actual ?? ""}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
             expected: negate ? `not ${String(expected)}` : String(expected),
           }),
           Predicate.isRegExp(expected)
@@ -1545,7 +1556,7 @@ export function createCoordinator<T extends string = string, R extends string = 
     ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
       Effect.asVoid(
         runGuardedPointerAction(selector, opts, "doubleTap", (x, y) =>
-          driver.domChannel && driver.doubleTapAtCoordinate
+          driver.domChannel
             ? driver.doubleTapAtCoordinate(x, y)
             : Effect.gen(function* () {
                 yield* driver.tapAtCoordinate(x, y);

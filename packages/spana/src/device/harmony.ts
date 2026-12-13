@@ -1,35 +1,43 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
-let cachedHdcPath: string | null | undefined;
+interface HdcPathCache {
+  value: string | null | undefined;
+}
+const hdcPathCache: HdcPathCache = { value: undefined };
+
+function envHdcPath(envKey: string, suffix: string): string {
+  const base = process.env[envKey];
+  return base ? `${base}${suffix}` : "";
+}
+
+function buildHdcCandidates(): string[] {
+  return [
+    process.env["SPANA_HDC_PATH"] ?? "",
+    "hdc",
+    envHdcPath("DEVECO_SDK_HOME", "/default/openharmony/toolchains/hdc"),
+    envHdcPath("OHOS_SDK_HOME", "/toolchains/hdc"),
+    envHdcPath("HARMONY_HOME", "/toolchains/hdc"),
+    envHdcPath("HOME", "/Library/OpenHarmony/Sdk/toolchains/hdc"),
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc",
+  ].filter(Boolean);
+}
+
+function probeHdcBinary(candidate: string): boolean {
+  const result = spawnSync(candidate, ["-v"], { stdio: "ignore", timeout: 3000 });
+  return !result.error && result.status === 0;
+}
 
 /** Find the HarmonyOS `hdc` CLI binary (memoized per process). */
 export function findHDC(): string | null {
-  if (cachedHdcPath !== undefined) return cachedHdcPath;
+  if (hdcPathCache.value !== undefined) return hdcPathCache.value;
 
-  const home = process.env["HOME"] ?? "";
-  const candidates = [
-    process.env["SPANA_HDC_PATH"] ?? "",
-    "hdc",
-    process.env["DEVECO_SDK_HOME"]
-      ? `${process.env["DEVECO_SDK_HOME"]}/default/openharmony/toolchains/hdc`
-      : "",
-    process.env["OHOS_SDK_HOME"] ? `${process.env["OHOS_SDK_HOME"]}/toolchains/hdc` : "",
-    process.env["HARMONY_HOME"] ? `${process.env["HARMONY_HOME"]}/toolchains/hdc` : "",
-    home ? `${home}/Library/OpenHarmony/Sdk/toolchains/hdc` : "",
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc",
-  ];
-
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    try {
-      execFileSync(candidate, ["-v"], { stdio: "ignore", timeout: 3000 });
-      cachedHdcPath = candidate;
+  for (const candidate of buildHdcCandidates()) {
+    if (probeHdcBinary(candidate)) {
+      hdcPathCache.value = candidate;
       return candidate;
-    } catch {
-      // try next
     }
   }
-  cachedHdcPath = null;
+  hdcPathCache.value = null;
   return null;
 }
 
@@ -48,15 +56,12 @@ export function parseHdcTargets(output: string): string[] {
 export function listHarmonyTargets(): string[] {
   const hdc = findHDC();
   if (!hdc) return [];
-  try {
-    const output = execFileSync(hdc, ["list", "targets"], {
-      encoding: "utf8",
-      timeout: 5000,
-    });
-    return parseHdcTargets(output);
-  } catch {
-    return [];
-  }
+  const result = spawnSync(hdc, ["list", "targets"], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if (result.error || result.status !== 0) return [];
+  return parseHdcTargets(result.stdout);
 }
 
 /** Return the first available HarmonyOS target, or `null` if none is connected. */

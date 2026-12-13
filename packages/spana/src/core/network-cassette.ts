@@ -1,3 +1,4 @@
+import { Option, Schema } from "effect";
 import { ifDefined, whenObj } from "./compact.js";
 /**
  * Per-flow network cassettes (`execution.web.networkCassette`): record the backend calls a flow
@@ -12,9 +13,9 @@ import { ifDefined, whenObj } from "./compact.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isRecord } from "./type-guards.js";
 import type {
   BrowserMockResponse,
+  BrowserRoute,
   BrowserRouteHandler,
   BrowserRouteMatcher,
 } from "../drivers/raw-driver.js";
@@ -46,34 +47,37 @@ interface CassetteFile {
   entries: CassetteEntry[];
 }
 
-function parseCassetteEntries(raw: unknown): CassetteEntry[] {
-  if (!isRecord(raw) || !Array.isArray(raw["entries"])) return [];
+const RawCassetteFileSchema = Schema.fromJsonString(
+  Schema.Struct({
+    entries: Schema.optional(Schema.Array(Schema.Unknown)),
+  }),
+);
+
+const RawCassetteEntrySchema = Schema.Struct({
+  key: Schema.String,
+  n: Schema.Finite,
+  status: Schema.Finite,
+  body: Schema.String,
+  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  base64: Schema.optional(Schema.Boolean),
+});
+
+function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
+  const decoded = Schema.decodeSync(RawCassetteFileSchema)(jsonText);
+  if (!decoded.entries) return [];
+
   const out: CassetteEntry[] = [];
-  for (const item of raw["entries"]) {
-    if (
-      !isRecord(item) ||
-      typeof item["key"] !== "string" ||
-      typeof item["n"] !== "number" ||
-      typeof item["status"] !== "number" ||
-      typeof item["body"] !== "string"
-    ) {
-      continue;
-    }
-    const headers: Record<string, string> = {};
-    if (isRecord(item["headers"])) {
-      for (const [k, v] of Object.entries(item["headers"])) {
-        if (typeof v === "string") headers[k] = v;
-      }
-    }
+  for (const item of decoded.entries) {
+    const parsed = Schema.decodeUnknownOption(RawCassetteEntrySchema)(item);
+    if (Option.isNone(parsed)) continue;
+    const entry = parsed.value;
     out.push({
-      key: item["key"],
-      n: item["n"],
-      status: item["status"],
-      headers,
-      body: item["body"],
-      ...ifDefined(typeof item["base64"] === "boolean" ? item["base64"] : undefined, (base64) => ({
-        base64,
-      })),
+      key: entry.key,
+      n: entry.n,
+      status: entry.status,
+      headers: { ...entry.headers },
+      body: entry.body,
+      ...ifDefined(entry.base64, (base64) => ({ base64 })),
     });
   }
   return out;
@@ -100,6 +104,8 @@ const CREDENTIAL_HEADERS = new Set([
   "x-auth-token",
   "x-csrf-token",
 ]);
+const RECORD_DROP_HEADERS = new Set([...HOP_HEADERS, ...CREDENTIAL_HEADERS]);
+
 const without = (headers: Record<string, string>, drop: Set<string>) =>
   Object.fromEntries(Object.entries(headers).filter(([h]) => !drop.has(h.toLowerCase())));
 
@@ -107,6 +113,75 @@ function cassettePath(dir: string, flowKey: string): string {
   const hash = createHash("sha256").update(flowKey).digest("hex").slice(0, 12);
   const slug = flowKey.replaceAll(/[^a-zA-Z0-9-_]+/g, "_").slice(-60);
   return join(dir, `${slug}-${hash}.json`);
+}
+
+function isCassetteResourceType(resourceType: string | undefined): boolean {
+  const type = (resourceType ?? "").toLowerCase();
+  return !type || type === "fetch" || type === "xhr";
+}
+
+function buildRequestKey(method: string, url: string, postData: string | undefined): string {
+  const body = postData ?? "";
+  const bodyHash = body ? createHash("sha256").update(body).digest("hex").slice(0, 12) : "";
+  return `${method.toUpperCase()} ${url} ${bodyHash}`;
+}
+
+function toMockResponse(hit: CassetteEntry): BrowserMockResponse {
+  return hit.base64
+    ? { status: hit.status, headers: hit.headers, bodyBase64: hit.body }
+    : { status: hit.status, headers: hit.headers, body: hit.body };
+}
+
+function indexEntriesByKey(entries: CassetteEntry[]): Map<string, CassetteEntry[]> {
+  const byKey = new Map<string, CassetteEntry[]>();
+  for (const e of entries) {
+    const list = byKey.get(e.key) ?? [];
+    list[e.n] = e;
+    byKey.set(e.key, list);
+  }
+  return byKey;
+}
+
+async function readFetchedResponseBody(
+  res: Awaited<ReturnType<BrowserRoute["fetch"]>>,
+): Promise<{ isText: boolean; body: string }> {
+  const contentType = res.headers["content-type"] ?? "";
+  const isText = TEXT_TYPE.test(contentType) || !res.bodyBytes;
+  if (!isText && res.bodyBytes) {
+    return { isText, body: Buffer.from(await res.bodyBytes()).toString("base64") };
+  }
+  const body = res.body ? await res.body() : "";
+  return { isText, body };
+}
+
+async function recordAndFulfillRoute(
+  route: BrowserRoute,
+  key: string,
+  n: number,
+  recorded: CassetteEntry[],
+  stats: AttachedCassette["stats"],
+): Promise<void> {
+  // Through the browser (on Direct CDP): the request keeps the page's cookies, and the page
+  // gets the live response itself, Set-Cookie and bytes included.
+  const res = await route.fetch();
+  const { isText, body: resBody } = await readFetchedResponseBody(res);
+  recorded.push({
+    key,
+    n,
+    status: res.status,
+    headers: without(res.headers, RECORD_DROP_HEADERS),
+    body: resBody,
+    ...whenObj(!isText, { base64: true }),
+  });
+  stats.recorded++;
+  // Direct CDP: continue hands the fetched response to the page unchanged. Without bodyBytes
+  // (Playwright engine) continue would send the request again, so answer with what was fetched.
+  if (res.bodyBytes) return route.continue();
+  return route.fulfill({
+    status: res.status,
+    headers: without(res.headers, HOP_HEADERS),
+    body: resBody,
+  });
 }
 
 export interface AttachedCassette {
@@ -130,25 +205,17 @@ export async function attachNetworkCassette(
   const path = cassettePath(dir, flowKey);
   const existing: CassetteEntry[] =
     config.mode !== "record" && existsSync(path)
-      ? parseCassetteEntries(JSON.parse(readFileSync(path, "utf8")))
+      ? parseCassetteEntriesFromJson(readFileSync(path, "utf8"))
       : [];
-  const byKey = new Map<string, CassetteEntry[]>();
-  for (const e of existing) {
-    const list = byKey.get(e.key) ?? [];
-    list[e.n] = e;
-    byKey.set(e.key, list);
-  }
+  const byKey = indexEntriesByKey(existing);
   const seen = new Map<string, number>();
   const recorded: CassetteEntry[] = [];
-  const stats = { replayed: 0, recorded: 0, missed: [] as string[] };
+  const stats: AttachedCassette["stats"] = { replayed: 0, recorded: 0, missed: [] };
 
   const handler: BrowserRouteHandler = async (route) => {
     const req = route.request();
-    const type = (req.resourceType ?? "").toLowerCase();
-    if (type && type !== "fetch" && type !== "xhr") return route.fallback();
-    const body = req.postData() ?? "";
-    const bodyHash = body ? createHash("sha256").update(body).digest("hex").slice(0, 12) : "";
-    const key = `${req.method.toUpperCase()} ${req.url} ${bodyHash}`;
+    if (!isCassetteResourceType(req.resourceType)) return route.fallback();
+    const key = buildRequestKey(req.method, req.url, req.postData() ?? undefined);
     const n = seen.get(key) ?? 0;
     seen.set(key, n + 1);
 
@@ -156,43 +223,13 @@ export async function attachNetworkCassette(
     const hit = list?.[n] ?? list?.findLast(Boolean);
     if (hit && config.mode !== "record") {
       stats.replayed++;
-      const response: BrowserMockResponse = hit.base64
-        ? { status: hit.status, headers: hit.headers, bodyBase64: hit.body }
-        : { status: hit.status, headers: hit.headers, body: hit.body };
-      return route.fulfill(response);
+      return route.fulfill(toMockResponse(hit));
     }
     if (config.mode === "replay") {
       stats.missed.push(key);
       return route.abort("failed");
     }
-    // Through the browser (on Direct CDP): the request keeps the page's cookies, and the page
-    // gets the live response itself, Set-Cookie and bytes included.
-    const res = await route.fetch();
-    const contentType = res.headers["content-type"] ?? "";
-    const isText = TEXT_TYPE.test(contentType) || !res.bodyBytes;
-    const resBody =
-      !isText && res.bodyBytes
-        ? Buffer.from(await res.bodyBytes()).toString("base64")
-        : res.body
-          ? await res.body()
-          : "";
-    recorded.push({
-      key,
-      n,
-      status: res.status,
-      headers: without(res.headers, new Set([...HOP_HEADERS, ...CREDENTIAL_HEADERS])),
-      body: resBody,
-      ...whenObj(!isText, { base64: true }),
-    });
-    stats.recorded++;
-    // Direct CDP: continue hands the fetched response to the page unchanged. Without bodyBytes
-    // (Playwright engine) continue would send the request again, so answer with what was fetched.
-    if (res.bodyBytes) return route.continue();
-    return route.fulfill({
-      status: res.status,
-      headers: without(res.headers, HOP_HEADERS),
-      body: resBody,
-    });
+    return recordAndFulfillRoute(route, key, n, recorded, stats);
   };
   await app.route(config.match, handler);
 

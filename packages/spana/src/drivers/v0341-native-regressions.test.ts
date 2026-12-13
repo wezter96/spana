@@ -5,7 +5,9 @@ import {
   encodeWebInspectorPacket,
   parseWebInspectorXmlFrame,
 } from "../channels/apple-webinspector.js";
+import type { MinimalWebSocketEvent } from "../channels/cdp-client.js";
 import { WebKitInspectorChannel } from "../channels/webkit-inspector.js";
+import { isRecord } from "../core/type-guards.js";
 import { canFastResetLaunch, settleSystemAlertAction } from "./wda/driver.js";
 import { driverName } from "../report/html.js";
 import { rejectionOf } from "../testing/rejection-of.js";
@@ -71,32 +73,34 @@ describe("v0.34.1 native iOS & Android regression fixes", () => {
     const channel = new WebKitInspectorChannel({
       webSocketUrl: "ws://fake",
       createWebSocket: () => {
-        const listeners = new Map<string, Array<(ev: any) => void>>();
+        const listeners = new Map<string, Array<(ev: MinimalWebSocketEvent) => void>>();
         return {
           readyState: 1,
-          addEventListener(type: string, fn: (ev: any) => void) {
+          addEventListener(type: string, fn: (ev: MinimalWebSocketEvent) => void) {
             const list = listeners.get(type) ?? [];
             list.push(fn);
             listeners.set(type, list);
           },
           send(raw: string) {
-            const msg = JSON.parse(raw);
-            const expr = String(msg.params?.expression ?? "");
-            expressions.push(expr);
-            let result: unknown;
-            if (expr.includes("globalThis.__spanaPendingPromises")) {
-              // Wrapped expression: simulate SyntaxError for statement program
-              result = {
-                wasThrown: true,
-                result: { description: "SyntaxError: Unexpected token ';'" },
-              };
-            } else {
-              // Direct retry: return completion value
-              result = { result: { type: "number", value: 3 } };
+            const parsed: unknown = JSON.parse(raw);
+            if (!isRecord(parsed) || typeof parsed["id"] !== "number") {
+              throw new Error(`Invalid WebKit RPC message: ${raw}`);
             }
+            const params = isRecord(parsed["params"]) ? parsed["params"] : undefined;
+            const expr = typeof params?.["expression"] === "string" ? params["expression"] : "";
+            expressions.push(expr);
+            const result = expr.includes("globalThis.__spanaPendingPromises")
+              ? // Wrapped expression: simulate SyntaxError for statement program
+                {
+                  wasThrown: true,
+                  result: { description: "SyntaxError: Unexpected token ';'" },
+                }
+              : // Direct retry: return completion value
+                { result: { type: "number", value: 3 } };
+            const msgId = parsed["id"];
             queueMicrotask(() => {
               for (const fn of listeners.get("message") ?? []) {
-                fn({ data: JSON.stringify({ id: msg.id, result }) });
+                fn({ data: JSON.stringify({ id: msgId, result }) });
               }
             });
           },

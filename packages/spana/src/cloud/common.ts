@@ -1,3 +1,4 @@
+import { Option, Schema } from "effect";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
@@ -6,37 +7,75 @@ import { isRecord } from "../core/type-guards.js";
 
 type ReadyMatcher = RegExp | string;
 
+type CloudOptionValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | readonly CloudOptionValue[]
+  | { readonly [key: string]: CloudOptionValue };
+
+type CloudOptionRecord = Record<string, CloudOptionValue>;
+
+interface AppiumCredentials {
+  url: URL;
+  username: string;
+  password: string;
+}
+
+const UploadResponseJsonSchema = Schema.fromJsonString(Schema.JsonObject);
+
 function matchesReady(output: string, readyWhen: ReadyMatcher[]): boolean {
   return readyWhen.some((matcher) =>
     typeof matcher === "string" ? output.includes(matcher) : matcher.test(output),
   );
 }
 
-function normalizeRecord(value: unknown, fieldName: string): Record<string, unknown> | undefined {
+function isCloudOptionValue(value: unknown): value is CloudOptionValue {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.every(isCloudOptionValue);
+  }
+  if (isRecord(value)) {
+    return Object.values(value).every(isCloudOptionValue);
+  }
+  return false;
+}
+
+function isCloudOptionRecord(value: unknown): value is CloudOptionRecord {
+  return isRecord(value) && Object.values(value).every(isCloudOptionValue);
+}
+
+export function readOptionRecord(value: unknown, fieldName: string): CloudOptionRecord {
   if (value === undefined) {
-    return undefined;
+    return {};
   }
 
-  if (isRecord(value)) {
+  if (isCloudOptionRecord(value)) {
     return value;
   }
 
   throw new Error(`${fieldName} must be an object.`);
 }
 
-export function readOptionRecord(value: unknown, fieldName: string): Record<string, unknown> {
-  return normalizeRecord(value, fieldName) ?? {};
+export function hasConfig(value: object | undefined): boolean {
+  if (value === undefined) {
+    return false;
+  }
+
+  return Object.keys(value).length > 0;
 }
 
-export function hasConfig(value: unknown): boolean {
-  const record = normalizeRecord(value, "config");
-  return record !== undefined && Object.keys(record).length > 0;
-}
-
-export function parseAppiumCredentials(
-  appiumUrl: string,
-  label: string,
-): { url: URL; username: string; password: string } {
+export function parseAppiumCredentials(appiumUrl: string, label: string): AppiumCredentials {
   const url = new URL(appiumUrl);
   const username = decodeURIComponent(url.username);
   const password = decodeURIComponent(url.password);
@@ -48,6 +87,24 @@ export function parseAppiumCredentials(
   return { url, username, password };
 }
 
+function parseUploadResponseJson(text: string): Schema.JsonObject {
+  const parsed = Schema.decodeOption(UploadResponseJsonSchema)(text);
+  if (Option.isNone(parsed)) {
+    throw new Error(`Upload request returned invalid JSON: ${text}`);
+  }
+  return parsed.value;
+}
+
+function extractUploadErrorMessage(json: Schema.JsonObject, fallback: string): string {
+  if (typeof json["message"] === "string" && json["message"]) {
+    return json["message"];
+  }
+  if (typeof json["error"] === "string" && json["error"]) {
+    return json["error"];
+  }
+  return fallback;
+}
+
 export async function uploadMultipartJson(options: {
   url: string;
   auth: string;
@@ -55,7 +112,7 @@ export async function uploadMultipartJson(options: {
   filePath: string;
   fileName?: string;
   fields?: Record<string, string>;
-}): Promise<Record<string, unknown>> {
+}): Promise<Schema.JsonObject> {
   const body = new FormData();
   const bytes = await readFile(options.filePath);
   body.set(options.fileField, new Blob([bytes]), options.fileName ?? basename(options.filePath));
@@ -73,23 +130,12 @@ export async function uploadMultipartJson(options: {
   });
 
   const text = await response.text();
-  let json: Record<string, unknown>;
-  try {
-    const raw: unknown = JSON.parse(text);
-    if (!isRecord(raw)) {
-      throw new Error(`Upload request returned invalid JSON: ${text}`);
-    }
-    json = raw;
-  } catch {
-    throw new Error(`Upload request returned invalid JSON: ${text}`);
-  }
+  const json = parseUploadResponseJson(text);
 
   if (!response.ok) {
-    const message =
-      (typeof json["message"] === "string" && json["message"]) ||
-      (typeof json["error"] === "string" && json["error"]) ||
-      text;
-    throw new Error(`Upload request failed with ${response.status}: ${message}`);
+    throw new Error(
+      `Upload request failed with ${response.status}: ${extractUploadErrorMessage(json, text)}`,
+    );
   }
 
   return json;
@@ -182,14 +228,14 @@ export async function startManagedProcess(options: {
 
     const cleanup = () => {
       clearTimeout(timeout);
-      child.stdout?.off("data", onData);
-      child.stderr?.off("data", onData);
+      child.stdout.off("data", onData);
+      child.stderr.off("data", onData);
       child.off("error", onError);
       child.off("exit", onExit);
     };
 
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
     child.once("error", onError);
     child.once("exit", onExit);
   });

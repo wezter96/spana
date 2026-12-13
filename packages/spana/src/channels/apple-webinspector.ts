@@ -1,11 +1,11 @@
-import { Predicate } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { execFileSync, execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { isBinaryPlist, parseBinaryPlist } from "./bplist.js";
-import { asOptString, isRecord } from "../core/type-guards.js";
+import { asOptString } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 
 /**
@@ -54,6 +54,22 @@ export interface PlistDict {
   readonly [key: string]: PlistValue;
 }
 
+type DecodedPlistValue =
+  | string
+  | number
+  | boolean
+  | Date
+  | Buffer
+  | Uint8Array
+  | readonly DecodedPlistValue[]
+  | DecodedPlistDict
+  | null
+  | undefined;
+
+interface DecodedPlistDict {
+  readonly [key: string]: DecodedPlistValue;
+}
+
 export interface WebInspectorJsonRpcMessage {
   id?: number;
   method?: string;
@@ -65,8 +81,8 @@ export interface WebInspectorJsonRpcMessage {
       type?: string;
     };
   };
-  result?: unknown;
-  error?: unknown;
+  result?: Schema.Json;
+  error?: Schema.Json;
 }
 
 export interface WebInspectorRpcMessage {
@@ -83,20 +99,77 @@ export interface ParsedWebInspectorFrame {
   pages?: WebInspectorListingPage[];
 }
 
-function parseJsonRpcMessage(value: unknown): WebInspectorJsonRpcMessage | undefined {
-  if (!isRecord(value)) return undefined;
+interface WebInspectorRawFramesResult {
+  frames: Buffer[];
+  remaining: Buffer;
+}
+
+interface WebInspectorFramesResult {
+  frames: string[];
+  remaining: Buffer;
+}
+
+interface WebInspectorDiagnostics {
+  socketPath: string;
+  pages: WebInspectorListingPage[];
+}
+
+const JsonFromString = Schema.fromJsonString(Schema.Json);
+
+const PLIST_PRIMITIVE_TYPES = new Set(["string", "number", "boolean", "undefined"]);
+
+function isDecodedPlistValue(input: unknown): input is DecodedPlistValue {
+  if (input === null || PLIST_PRIMITIVE_TYPES.has(typeof input)) return true;
+  if (Buffer.isBuffer(input) || Predicate.isUint8Array(input) || Predicate.isDate(input)) {
+    return true;
+  }
+  if (Array.isArray(input)) return input.every(isDecodedPlistValue);
+  return typeof input === "object" && Object.values(input).every(isDecodedPlistValue);
+}
+
+function isDecodedPlistDictInput(input: unknown): input is DecodedPlistDict {
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    !Array.isArray(input) &&
+    !Buffer.isBuffer(input) &&
+    !Predicate.isUint8Array(input) &&
+    !Predicate.isDate(input) &&
+    Object.values(input).every(isDecodedPlistValue)
+  );
+}
+
+const DecodedPlistDictSchema = Schema.declare(isDecodedPlistDictInput);
+
+function isDecodedPlistDict(value: DecodedPlistValue): value is DecodedPlistDict {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !Buffer.isBuffer(value) &&
+    !Predicate.isUint8Array(value) &&
+    !Predicate.isDate(value)
+  );
+}
+
+function isJsonObject(value: Schema.Json | undefined): value is Schema.JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseJsonRpcMessage(value: Schema.Json): WebInspectorJsonRpcMessage | undefined {
+  if (!isJsonObject(value)) return undefined;
   const msg: WebInspectorJsonRpcMessage = {};
   if (typeof value["id"] === "number") msg.id = value["id"];
   if (typeof value["method"] === "string") msg.method = value["method"];
   const rawParams = value["params"];
-  if (isRecord(rawParams)) {
+  if (isJsonObject(rawParams)) {
     const params: NonNullable<WebInspectorJsonRpcMessage["params"]> = {};
     const targetId = asOptString(rawParams["targetId"]);
     if (targetId !== undefined) params.targetId = targetId;
     const message = asOptString(rawParams["message"]);
     if (message !== undefined) params.message = message;
     const rawInfo = rawParams["targetInfo"];
-    if (isRecord(rawInfo)) {
+    if (isJsonObject(rawInfo)) {
       params.targetInfo = {
         targetId: asOptString(rawInfo["targetId"]),
         type: asOptString(rawInfo["type"]),
@@ -110,16 +183,12 @@ function parseJsonRpcMessage(value: unknown): WebInspectorJsonRpcMessage | undef
 }
 
 function parseJsonRpcText(text: string): WebInspectorJsonRpcMessage | undefined {
-  try {
-    const parsedMsg: unknown = JSON.parse(text);
-    return parseJsonRpcMessage(parsedMsg);
-  } catch {
-    return undefined;
-  }
+  const decoded = Schema.decodeOption(JsonFromString)(text);
+  return Option.isSome(decoded) ? parseJsonRpcMessage(decoded.value) : undefined;
 }
 
-function formatRpcError(err: unknown): string {
-  if (isRecord(err) && typeof err["message"] === "string") {
+function formatRpcError(err: Schema.Json): string {
+  if (isJsonObject(err) && typeof err["message"] === "string") {
     return err["message"];
   }
   return JSON.stringify(err);
@@ -133,27 +202,36 @@ function escapeXml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function encodePlistValue(value: unknown): string {
-  if (typeof value === "string") {
-    return `<string>${escapeXml(value)}</string>`;
-  }
-  if (typeof value === "number") {
-    return Number.isInteger(value) ? `<integer>${value}</integer>` : `<real>${value}</real>`;
-  }
-  if (typeof value === "boolean") {
-    return value ? "<true/>" : "<false/>";
-  }
+function encodePlistObjectValue(
+  value: Buffer | Uint8Array | readonly PlistValue[] | PlistDict | null,
+): string {
+  if (value === null) return "<string></string>";
   if (Buffer.isBuffer(value) || Predicate.isUint8Array(value)) {
     return `<data>${Buffer.from(value).toString("base64")}</data>`;
   }
   if (Array.isArray(value)) {
     return `<array>${value.map(encodePlistValue).join("")}</array>`;
   }
-  if (isRecord(value)) {
-    const entries = Object.entries(value)
-      .map(([k, v]) => `<key>${escapeXml(k)}</key>${encodePlistValue(v)}`)
-      .join("");
-    return `<dict>${entries}</dict>`;
+  const entries = Object.entries(value)
+    .map(([k, v]) => `<key>${escapeXml(k)}</key>${encodePlistValue(v)}`)
+    .join("");
+  return `<dict>${entries}</dict>`;
+}
+
+function encodePlistPrimitive(value: string | number | boolean): string {
+  if (Predicate.isString(value)) return `<string>${escapeXml(value)}</string>`;
+  if (Predicate.isNumber(value)) {
+    return Number.isInteger(value) ? `<integer>${value}</integer>` : `<real>${value}</real>`;
+  }
+  return value ? "<true/>" : "<false/>";
+}
+
+function encodePlistValue(value: PlistValue): string {
+  if (Predicate.isString(value) || Predicate.isNumber(value) || Predicate.isBoolean(value)) {
+    return encodePlistPrimitive(value);
+  }
+  if (typeof value === "object") {
+    return encodePlistObjectValue(value);
   }
   return "<string></string>";
 }
@@ -183,10 +261,7 @@ export function encodeWebInspectorPacket(selector: string, args: PlistDict): Buf
  * Decode complete 4-byte length-prefixed raw payload buffers from a streaming byte buffer.
  * Preserves binary plist payloads without corrupting them via UTF-8 decoding.
  */
-export function decodeWebInspectorRawFrames(buffer: Buffer): {
-  frames: Buffer[];
-  remaining: Buffer;
-} {
+export function decodeWebInspectorRawFrames(buffer: Buffer): WebInspectorRawFramesResult {
   const frames: Buffer[] = [];
   let offset = 0;
 
@@ -207,10 +282,7 @@ export function decodeWebInspectorRawFrames(buffer: Buffer): {
  * Decode complete 4-byte length-prefixed frames from a streaming byte buffer.
  * Returns decoded UTF-8 XML strings plus any trailing incomplete bytes.
  */
-export function decodeWebInspectorFrames(buffer: Buffer): {
-  frames: string[];
-  remaining: Buffer;
-} {
+export function decodeWebInspectorFrames(buffer: Buffer): WebInspectorFramesResult {
   const { frames: rawFrames, remaining } = decodeWebInspectorRawFrames(buffer);
   return {
     frames: rawFrames.map((f) => f.toString("utf-8")),
@@ -220,9 +292,9 @@ export function decodeWebInspectorFrames(buffer: Buffer): {
 
 function parseConnectedAppEntry(
   fallbackAppId: string | undefined,
-  raw: unknown,
+  raw: DecodedPlistValue,
 ): WebInspectorConnectedApp | null {
-  if (!isRecord(raw)) return null;
+  if (!isDecodedPlistDict(raw)) return null;
   const obj = raw;
   const appId =
     typeof obj["WIRApplicationIdentifierKey"] === "string"
@@ -247,10 +319,10 @@ function parseConnectedAppEntry(
 function extractBinaryConnectedApps(
   selector: string | null,
   appId: string | undefined,
-  arg: Record<string, unknown>,
+  arg: DecodedPlistDict,
 ): WebInspectorConnectedApp[] | undefined {
   const appDict = arg["WIRApplicationDictionaryKey"];
-  if (selector === "_rpc_reportConnectedApplicationList:" && isRecord(appDict)) {
+  if (selector === "_rpc_reportConnectedApplicationList:" && isDecodedPlistDict(appDict)) {
     const connectedApps: WebInspectorConnectedApp[] = [];
     for (const [key, val] of Object.entries(appDict)) {
       const entry = parseConnectedAppEntry(key, val);
@@ -267,7 +339,9 @@ function extractBinaryConnectedApps(
   return undefined;
 }
 
-function extractBinaryMessageData(msgData: unknown): WebInspectorJsonRpcMessage | undefined {
+function extractBinaryMessageData(
+  msgData: DecodedPlistValue,
+): WebInspectorJsonRpcMessage | undefined {
   if (Buffer.isBuffer(msgData) || Predicate.isUint8Array(msgData)) {
     return parseJsonRpcText(Buffer.from(msgData).toString("utf-8"));
   }
@@ -277,8 +351,11 @@ function extractBinaryMessageData(msgData: unknown): WebInspectorJsonRpcMessage 
   return undefined;
 }
 
-function parseBinaryListingPage(appId: string, value: unknown): WebInspectorListingPage | null {
-  if (!isRecord(value)) return null;
+function parseBinaryListingPage(
+  appId: string,
+  value: DecodedPlistValue,
+): WebInspectorListingPage | null {
+  if (!isDecodedPlistDict(value)) return null;
   const pageId = value["WIRPageIdentifierKey"];
   if (typeof pageId !== "number") return null;
   return {
@@ -293,14 +370,14 @@ function parseBinaryListingPage(appId: string, value: unknown): WebInspectorList
 function extractBinaryListingPages(
   selector: string | null,
   appId: string | undefined,
-  arg: Record<string, unknown>,
+  arg: DecodedPlistDict,
 ): WebInspectorListingPage[] | undefined {
   if (selector !== "_rpc_applicationSentListing:" || !appId) {
     return undefined;
   }
   const pages: WebInspectorListingPage[] = [];
   const listing = arg["WIRListingKey"];
-  if (!isRecord(listing)) return pages;
+  if (!isDecodedPlistDict(listing)) return pages;
 
   for (const value of Object.values(listing)) {
     const page = parseBinaryListingPage(appId, value);
@@ -313,12 +390,14 @@ function extractBinaryListingPages(
  * Extract fields from a decoded binary plist dictionary (`__selector` + `__argument`).
  */
 export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWebInspectorFrame {
-  const decoded = parseBinaryPlist(raw);
-  if (!isRecord(decoded)) {
+  const decodedOpt = Schema.decodeUnknownOption(DecodedPlistDictSchema)(parseBinaryPlist(raw));
+  if (Option.isNone(decodedOpt)) {
     return { selector: null };
   }
+  const decoded = decodedOpt.value;
   const selector = asOptString(decoded["__selector"]) ?? null;
-  const arg = isRecord(decoded["__argument"]) ? decoded["__argument"] : {};
+  const rawArg = decoded["__argument"];
+  const arg: DecodedPlistDict = isDecodedPlistDict(rawArg) ? rawArg : {};
   const appId = asOptString(arg["WIRApplicationIdentifierKey"]);
   const bundleId = asOptString(arg["WIRApplicationBundleIdentifierKey"]);
 
@@ -492,15 +571,16 @@ function findSocketFromEnv(): string | null {
 
 function findSocketFromLaunchctl(): string | null {
   // Ask launchctl for CoreSimulator webinspector socket path
+  let out = "";
   try {
-    const out = execSync("launchctl getenv SIMULATOR_WEBINSPECTOR_SOCKET 2>/dev/null || true", {
+    out = execSync("launchctl getenv SIMULATOR_WEBINSPECTOR_SOCKET 2>/dev/null || true", {
       encoding: "utf-8",
       timeout: 2000,
     }).trim();
-    return out && existsSync(out) ? out : null;
   } catch {
-    return null;
+    out = "";
   }
+  return out && existsSync(out) ? out : null;
 }
 
 function findSocketFromDeviceTmpDir(udid: string | undefined): string | null {
@@ -509,18 +589,21 @@ function findSocketFromDeviceTmpDir(udid: string | undefined): string | null {
   if (!udid || !home) return null;
   const tmpDir = join(home, "Library/Developer/CoreSimulator/Devices", udid, "data/tmp");
   if (!existsSync(tmpDir)) return null;
+  let entries: string[] = [];
   try {
-    const entry = readdirSync(tmpDir).find((f) => f.includes("webinspector"));
-    return entry ? join(tmpDir, entry) : null;
+    entries = readdirSync(tmpDir);
   } catch {
-    return null;
+    entries = [];
   }
+  const entry = entries.find((f) => f.includes("webinspector"));
+  return entry ? join(tmpDir, entry) : null;
 }
 
 function findSocketFromLaunchdSim(udid: string | undefined): string | null {
   // Modern Xcode (Xcode 16+/26+/27+): each booted simulator's `launchd_sim`
   // (whose argv names the device's CoreSimulator data directory) listens on
   // `/private/var/tmp/com.apple.launchd.<rand>/com.apple.webinspectord_sim.socket`.
+  let sockPath: string | null = null;
   try {
     const psOut = execFileSync("ps", ["-axo", "pid=,args="], {
       encoding: "utf-8",
@@ -535,11 +618,11 @@ function findSocketFromLaunchdSim(udid: string | undefined): string | null {
       timeout: 2000,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    const sockPath = parseWebInspectorSocketFromLsof(lsofOut);
-    return sockPath && existsSync(sockPath) ? sockPath : null;
+    sockPath = parseWebInspectorSocketFromLsof(lsofOut);
   } catch {
-    return null;
+    sockPath = null;
   }
+  return sockPath && existsSync(sockPath) ? sockPath : null;
 }
 
 /**
@@ -592,7 +675,7 @@ export class AppleWebInspectorClient {
   private pendingRpc = new Map<
     number,
     {
-      resolve: (val: unknown) => void;
+      resolve: (val: Schema.Json | undefined) => void;
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
     }
@@ -624,7 +707,7 @@ export class AppleWebInspectorClient {
   }
 
   /** Diagnostics snapshot for actionable error messages on simulators. */
-  getDiagnostics(): { socketPath: string; pages: WebInspectorListingPage[] } {
+  getDiagnostics(): WebInspectorDiagnostics {
     return {
       socketPath: this.socketPath,
       pages: this.getAllKnownPages(),
@@ -733,7 +816,7 @@ export class AppleWebInspectorClient {
       const innerId = this.outerToInnerRpc.get(id);
       if (innerId !== undefined) {
         this.outerToInnerRpc.delete(id);
-        if (msg.error) {
+        if (msg.error !== undefined) {
           const innerEntry = this.pendingRpc.get(innerId);
           if (innerEntry) {
             this.pendingRpc.delete(innerId);
@@ -746,7 +829,7 @@ export class AppleWebInspectorClient {
     }
     this.pendingRpc.delete(id);
     clearTimeout(entry.timer);
-    if (msg.error) {
+    if (msg.error !== undefined) {
       entry.reject(new Error(formatRpcError(msg.error)));
     } else {
       entry.resolve(msg.result);
@@ -833,7 +916,7 @@ export class AppleWebInspectorClient {
     const info = msg.params?.targetInfo;
     const targetId = info?.targetId;
     if (!targetId) return;
-    const targetType = info?.type;
+    const targetType = info.type;
     const isPage = targetType === "page" || targetType === "web-page" || !targetType;
     if (this.activeTargetId && !isPage) return;
 

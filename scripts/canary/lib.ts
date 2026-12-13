@@ -49,77 +49,176 @@ export interface CanaryResult {
   clients: ClientResult[];
 }
 
+type StatusValue = "pass" | "fail";
+
+interface TarballInfo {
+  file: string;
+  sha512: string;
+}
+
+interface ClientIdentity {
+  name: string;
+  repo: string;
+  ref: string;
+  sha: string;
+}
+
+interface CanaryMetadata {
+  version: string;
+  gitSha: string;
+  sourceDigest: string;
+  cleanTree: boolean;
+  host: string;
+}
+
+interface CanaryTiming {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function parseCanaryResult(raw: unknown): CanaryResult | undefined {
+function readString(obj: object, key: string): string | undefined {
+  if (!isRecord(obj)) return undefined;
+  const val = obj[key];
+  return typeof val === "string" ? val : undefined;
+}
+
+function readNumber(obj: object, key: string): number | undefined {
+  if (!isRecord(obj)) return undefined;
+  const val = obj[key];
+  return typeof val === "number" ? val : undefined;
+}
+
+function readBoolean(obj: object, key: string): boolean | undefined {
+  if (!isRecord(obj)) return undefined;
+  const val = obj[key];
+  return typeof val === "boolean" ? val : undefined;
+}
+
+function readStatus(obj: object): StatusValue | undefined {
+  if (!isRecord(obj)) return undefined;
+  const val = obj["status"];
+  return val === "pass" || val === "fail" ? val : undefined;
+}
+
+function parseTarball(obj: object): TarballInfo | undefined {
+  if (!isRecord(obj)) return undefined;
+  const raw = obj["tarball"];
   if (!isRecord(raw)) return undefined;
-  const tarball = raw["tarball"];
+  const file = readString(raw, "file");
+  const sha512 = readString(raw, "sha512");
+  if (file === undefined || sha512 === undefined) return undefined;
+  return { file, sha512 };
+}
+
+function parseClientIdentity(obj: object): ClientIdentity | undefined {
+  const name = readString(obj, "name");
+  const repo = readString(obj, "repo");
+  const ref = readString(obj, "ref");
+  const sha = readString(obj, "sha");
+  if (name !== undefined && repo !== undefined && ref !== undefined && sha !== undefined) {
+    return { name, repo, ref, sha };
+  }
+  return undefined;
+}
+
+function parseClientResult(obj: object): ClientResult | undefined {
+  if (!isRecord(obj)) return undefined;
+  const identity = parseClientIdentity(obj);
+  const status = readStatus(obj);
+  const exitCode = obj["exitCode"];
+  const timedOut = readBoolean(obj, "timedOut");
+  const durationMs = readNumber(obj, "durationMs");
+  const summary = readString(obj, "summary");
+  const covers = obj["covers"];
+  const validExitCode = exitCode === null || typeof exitCode === "number";
   if (
-    raw["schema"] !== 1 ||
-    raw["package"] !== "spana-test" ||
-    typeof raw["version"] !== "string" ||
-    typeof raw["gitSha"] !== "string" ||
-    typeof raw["sourceDigest"] !== "string" ||
-    typeof raw["cleanTree"] !== "boolean" ||
-    !isRecord(tarball) ||
-    typeof tarball["file"] !== "string" ||
-    typeof tarball["sha512"] !== "string" ||
-    typeof raw["host"] !== "string" ||
-    typeof raw["startedAt"] !== "string" ||
-    typeof raw["finishedAt"] !== "string" ||
-    typeof raw["durationMs"] !== "number" ||
-    (raw["status"] !== "pass" && raw["status"] !== "fail") ||
-    !Array.isArray(raw["clients"])
+    !identity ||
+    !status ||
+    !validExitCode ||
+    timedOut === undefined ||
+    durationMs === undefined ||
+    summary === undefined ||
+    !Array.isArray(covers)
   ) {
     return undefined;
   }
-  const clients: ClientResult[] = [];
-  for (const item of raw["clients"]) {
-    if (
-      !isRecord(item) ||
-      typeof item["name"] !== "string" ||
-      typeof item["repo"] !== "string" ||
-      typeof item["ref"] !== "string" ||
-      typeof item["sha"] !== "string" ||
-      (item["status"] !== "pass" && item["status"] !== "fail") ||
-      (item["exitCode"] !== null && typeof item["exitCode"] !== "number") ||
-      typeof item["timedOut"] !== "boolean" ||
-      typeof item["durationMs"] !== "number" ||
-      typeof item["summary"] !== "string" ||
-      !Array.isArray(item["covers"])
-    ) {
-      return undefined;
-    }
-    clients.push({
-      name: item["name"],
-      repo: item["repo"],
-      ref: item["ref"],
-      sha: item["sha"],
-      status: item["status"],
-      exitCode: item["exitCode"],
-      timedOut: item["timedOut"],
-      durationMs: item["durationMs"],
-      summary: item["summary"],
-      covers: item["covers"].filter((c): c is string => typeof c === "string"),
-    });
-  }
   return {
-    schema: 1,
-    package: "spana-test",
-    version: raw["version"],
-    gitSha: raw["gitSha"],
-    sourceDigest: raw["sourceDigest"],
-    cleanTree: raw["cleanTree"],
-    tarball: { file: tarball["file"], sha512: tarball["sha512"] },
-    host: raw["host"],
-    startedAt: raw["startedAt"],
-    finishedAt: raw["finishedAt"],
-    durationMs: raw["durationMs"],
-    status: raw["status"],
-    clients,
+    ...identity,
+    status,
+    exitCode,
+    timedOut,
+    durationMs,
+    summary,
+    covers: covers.filter((c): c is string => typeof c === "string"),
   };
+}
+
+function parseClientsList(obj: object): ClientResult[] | undefined {
+  if (!isRecord(obj) || !Array.isArray(obj["clients"])) return undefined;
+  const clients: ClientResult[] = [];
+  for (const item of obj["clients"]) {
+    if (!isRecord(item)) return undefined;
+    const parsed = parseClientResult(item);
+    if (!parsed) return undefined;
+    clients.push(parsed);
+  }
+  return clients;
+}
+
+function parseCanaryMetadata(obj: object): CanaryMetadata | undefined {
+  const version = readString(obj, "version");
+  const gitSha = readString(obj, "gitSha");
+  const sourceDigestValue = readString(obj, "sourceDigest");
+  const cleanTree = readBoolean(obj, "cleanTree");
+  const host = readString(obj, "host");
+  if (
+    version !== undefined &&
+    gitSha !== undefined &&
+    sourceDigestValue !== undefined &&
+    cleanTree !== undefined &&
+    host !== undefined
+  ) {
+    return { version, gitSha, sourceDigest: sourceDigestValue, cleanTree, host };
+  }
+  return undefined;
+}
+
+function parseCanaryTiming(obj: object): CanaryTiming | undefined {
+  const startedAt = readString(obj, "startedAt");
+  const finishedAt = readString(obj, "finishedAt");
+  const durationMs = readNumber(obj, "durationMs");
+  if (startedAt !== undefined && finishedAt !== undefined && durationMs !== undefined) {
+    return { startedAt, finishedAt, durationMs };
+  }
+  return undefined;
+}
+
+export function parseCanaryResult(raw: unknown): CanaryResult | undefined {
+  if (!isRecord(raw) || raw["schema"] !== 1 || raw["package"] !== "spana-test") {
+    return undefined;
+  }
+  const meta = parseCanaryMetadata(raw);
+  const timing = parseCanaryTiming(raw);
+  const tarball = parseTarball(raw);
+  const status = readStatus(raw);
+  const clients = parseClientsList(raw);
+  if (meta && timing && tarball && status && clients) {
+    return {
+      schema: 1,
+      package: "spana-test",
+      ...meta,
+      ...timing,
+      tarball,
+      status,
+      clients,
+    };
+  }
+  return undefined;
 }
 
 export function git(args: string[], cwd = repoRoot): string {
@@ -190,63 +289,58 @@ export interface VerifyOutcome {
   result?: CanaryResult;
 }
 
-/**
- * The release gate: a signed, passing result for this version whose source digest matches `rev`,
- * produced from a clean tree, covering every required client.
- */
-export async function verifyCanary(
-  opts: { rev?: string; version?: string } = {},
-): Promise<VerifyOutcome> {
-  const rev = opts.rev ?? "HEAD";
-  const version = opts.version ?? packageVersion(rev);
-  const file = resultFile(version);
-  const sig = `${file}.sig`;
-  const problems: string[] = [];
-  if (!existsSync(file)) {
-    return {
-      ok: false,
-      problems: [
-        `no canary result for v${version} (${resultsDir}/v${version}.json) — run \`bun run canary\``,
-      ],
-    };
+function verifyResultSignature(file: string, sig: string, version: string, problems: string[]) {
+  if (!existsSync(sig)) {
+    problems.push(`missing signature ${resultsDir}/v${version}.json.sig`);
+    return;
   }
-  if (!existsSync(sig)) problems.push(`missing signature ${resultsDir}/v${version}.json.sig`);
-  else {
-    const res = spawnSync(
-      "ssh-keygen",
-      [
-        "-Y",
-        "verify",
-        "-f",
-        allowedSignersPath,
-        "-I",
-        signerIdentity,
-        "-n",
-        signatureNamespace,
-        "-s",
-        sig,
-      ],
-      { input: readFileSync(file), encoding: "utf8" },
+  const res = spawnSync(
+    "ssh-keygen",
+    [
+      "-Y",
+      "verify",
+      "-f",
+      allowedSignersPath,
+      "-I",
+      signerIdentity,
+      "-n",
+      signatureNamespace,
+      "-s",
+      sig,
+    ],
+    { input: readFileSync(file), encoding: "utf8" },
+  );
+  if (res.status !== 0) {
+    problems.push(
+      `signature does not verify against scripts/canary/allowed_signers: ${(res.stderr || res.stdout).trim()}`,
     );
-    if (res.status !== 0) {
-      problems.push(
-        `signature does not verify against scripts/canary/allowed_signers: ${(res.stderr || res.stdout).trim()}`,
-      );
-    }
   }
-  let result: CanaryResult | undefined;
+}
+
+function readVerifiedResult(file: string, problems: string[]): CanaryResult | undefined {
+  let parsedJson: unknown;
   try {
-    result = parseCanaryResult(JSON.parse(readFileSync(file, "utf8")));
+    parsedJson = JSON.parse(readFileSync(file, "utf8"));
   } catch (e) {
     problems.push(`result is not JSON: ${String(e)}`);
-    return { ok: false, problems };
+    return undefined;
   }
+  const result = parseCanaryResult(parsedJson);
   if (!result) {
     problems.push("result JSON does not match CanaryResult schema");
-    return { ok: false, problems };
   }
-  if (result.version !== version)
+  return result;
+}
+
+function validateResultIntegrity(
+  result: CanaryResult,
+  version: string,
+  rev: string,
+  problems: string[],
+) {
+  if (result.version !== version) {
     problems.push(`result is for v${result.version}, package is v${version}`);
+  }
   if (result.status !== "pass") {
     const failed = result.clients.filter((c) => c.status !== "pass").map((c) => c.name);
     problems.push(`canary did not pass (failed: ${failed.join(", ") || "?"})`);
@@ -258,11 +352,42 @@ export async function verifyCanary(
       `canary ran on other sources (result ${result.sourceDigest.slice(0, 12)} from ${result.gitSha.slice(0, 10)}, ${rev} is ${digest.slice(0, 12)}) — re-run \`bun run canary\``,
     );
   }
+}
+
+async function validateRequiredClients(result: CanaryResult, problems: string[]) {
   const required = await requiredClientNames();
   for (const name of required) {
     const c = result.clients.find((x) => x.name === name);
     if (!c) problems.push(`client ${name} missing from the result`);
     else if (c.status !== "pass") problems.push(`client ${name} failed`);
   }
+}
+
+/**
+ * The release gate: a signed, passing result for this version whose source digest matches `rev`,
+ * produced from a clean tree, covering every required client.
+ */
+export async function verifyCanary(
+  opts: { rev?: string; version?: string } = {},
+): Promise<VerifyOutcome> {
+  const rev = opts.rev ?? "HEAD";
+  const version = opts.version ?? packageVersion(rev);
+  const file = resultFile(version);
+  if (!existsSync(file)) {
+    return {
+      ok: false,
+      problems: [
+        `no canary result for v${version} (${resultsDir}/v${version}.json) — run \`bun run canary\``,
+      ],
+    };
+  }
+
+  const problems: string[] = [];
+  verifyResultSignature(file, `${file}.sig`, version, problems);
+  const result = readVerifiedResult(file, problems);
+  if (!result) return { ok: false, problems };
+
+  validateResultIntegrity(result, version, rev, problems);
+  await validateRequiredClients(result, problems);
   return { ok: problems.length === 0, problems, result };
 }

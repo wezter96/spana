@@ -12,6 +12,57 @@ export interface GitHubPrReporterOptions {
   writeStepSummary?: boolean;
 }
 
+function formatFilterSavings(filterSummaries: readonly string[]): string[] {
+  if (filterSummaries.length === 0) return [];
+  return ["", "**CI Filter Savings:**", ...filterSummaries.map((note) => `- \`${note}\``)];
+}
+
+function formatPlatformBreakdown(results: readonly FlowResult[]): string[] {
+  const byPlatform = new Map<string, FlowResult[]>();
+  for (const r of results) {
+    const arr = byPlatform.get(r.platform) ?? [];
+    arr.push(r);
+    byPlatform.set(r.platform, arr);
+  }
+  if (byPlatform.size === 0) return [];
+
+  const lines = [
+    "",
+    "### Platform Breakdown",
+    "",
+    "| Platform | Passed | Failed | Skipped |",
+    "| --- | ---: | ---: | ---: |",
+  ];
+  for (const [platform, platformResults] of byPlatform) {
+    const p = platformResults.filter((r) => r.status === "passed").length;
+    const f = platformResults.filter((r) => r.status === "failed").length;
+    const s = platformResults.filter((r) => r.status === "skipped").length;
+    lines.push(`| \`${platform}\` | ${p} | ${f} | ${s} |`);
+  }
+  return lines;
+}
+
+function formatFailuresSection(results: readonly FlowResult[]): string[] {
+  const failures = results.filter((r) => r.status === "failed");
+  if (failures.length === 0) return [];
+
+  const lines = ["", "### Failures"];
+  for (const f of failures) {
+    lines.push(
+      "",
+      `<details>`,
+      `<summary>❌ <code>${f.platform}</code> — ${f.name} (${f.durationMs}ms)</summary>`,
+      "",
+      "```text",
+      f.error?.message ?? "Unknown failure",
+      "```",
+      ...ifTruthyItems(f.error?.suggestion, (suggestion) => ["", `**Suggestion:** ${suggestion}`]),
+      `</details>`,
+    );
+  }
+  return lines;
+}
+
 /**
  * Format a concise Markdown summary suitable for GitHub Actions Job Summaries
  * and Pull Request comments (inspired by `@e2e-dev/github`).
@@ -30,58 +81,11 @@ export function formatGitHubPrMarkdown(
     `| Passed | Failed | Skipped | Duration |`,
     `| ---: | ---: | ---: | ---: |`,
     `| ${summary.passed} | ${summary.failed} | ${summary.skipped} | ${durationSec}s |`,
+    ...formatFilterSavings(filterSummaries),
+    ...formatPlatformBreakdown(summary.results),
+    ...formatFailuresSection(summary.results),
+    "",
   ];
-
-  if (filterSummaries.length > 0) {
-    lines.push("", "**CI Filter Savings:**");
-    for (const note of filterSummaries) {
-      lines.push(`- \`${note}\``);
-    }
-  }
-
-  // Group by platform
-  const byPlatform = new Map<string, FlowResult[]>();
-  for (const r of summary.results) {
-    const arr = byPlatform.get(r.platform) ?? [];
-    arr.push(r);
-    byPlatform.set(r.platform, arr);
-  }
-
-  if (byPlatform.size > 0) {
-    lines.push(
-      "",
-      "### Platform Breakdown",
-      "",
-      "| Platform | Passed | Failed | Skipped |",
-      "| --- | ---: | ---: | ---: |",
-    );
-    for (const [platform, results] of byPlatform) {
-      const p = results.filter((r) => r.status === "passed").length;
-      const f = results.filter((r) => r.status === "failed").length;
-      const s = results.filter((r) => r.status === "skipped").length;
-      lines.push(`| \`${platform}\` | ${p} | ${f} | ${s} |`);
-    }
-  }
-
-  const failures = summary.results.filter((r) => r.status === "failed");
-  if (failures.length > 0) {
-    lines.push("", "### Failures");
-    for (const f of failures) {
-      lines.push(
-        "",
-        `<details>`,
-        `<summary>❌ <code>${f.platform}</code> — ${f.name} (${f.durationMs}ms)</summary>`,
-        "",
-        "```text",
-        f.error?.message ?? "Unknown failure",
-        "```",
-        ...ifTruthyItems(f.error?.suggestion, (suggestion) => ["", `**Suggestion:** ${suggestion}`]),
-        `</details>`,
-      );
-    }
-  }
-
-  lines.push("");
   return lines.join("\n");
 }
 

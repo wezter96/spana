@@ -30,11 +30,17 @@ function sanitizeSnapshotName(name: string): string {
   );
 }
 
-function serializeSnapshotValue(value: unknown): { text: string; defaultExt: string } {
-  if (typeof value === "string") {
-    return { text: value.replaceAll("\r\n", "\n"), defaultExt: ".txt" };
+function appendUnifiedLineDiff(
+  out: string[],
+  expectedLine: string | undefined,
+  actualLine: string | undefined,
+): void {
+  if (expectedLine === actualLine) {
+    if (out.length < 40) out.push(`  ${expectedLine ?? ""}`);
+    return;
   }
-  return { text: `${JSON.stringify(value, null, 2)}\n`, defaultExt: ".json" };
+  if (expectedLine !== undefined) out.push(`- ${expectedLine}`);
+  if (actualLine !== undefined) out.push(`+ ${actualLine}`);
 }
 
 function buildUnifiedLineDiff(expected: string, actual: string): string {
@@ -43,14 +49,7 @@ function buildUnifiedLineDiff(expected: string, actual: string): string {
   const max = Math.max(expLines.length, actLines.length);
   const out: string[] = [];
   for (let i = 0; i < max; i++) {
-    const e = expLines[i];
-    const a = actLines[i];
-    if (e === a) {
-      if (out.length < 40) out.push(`  ${e ?? ""}`);
-    } else {
-      if (e !== undefined) out.push(`- ${e}`);
-      if (a !== undefined) out.push(`+ ${a}`);
-    }
+    appendUnifiedLineDiff(out, expLines[i], actLines[i]);
     if (out.length >= 60) {
       out.push("... (diff truncated)");
       break;
@@ -67,7 +66,11 @@ export function matchDataSnapshot(
   name: string,
   options: DataSnapshotOptions = {},
 ): DataSnapshotResult {
-  const { text: actual, defaultExt } = serializeSnapshotValue(actualValue);
+  const isString = typeof actualValue === "string";
+  const actual = isString
+    ? actualValue.replaceAll("\r\n", "\n")
+    : `${JSON.stringify(actualValue, null, 2)}\n`;
+  const defaultExt = isString ? ".txt" : ".json";
   const ext = options.extension ?? (name.includes(".") ? "" : defaultExt);
   const dir = resolve(options.snapshotsDir ?? ".spana/snapshots");
   const snapshotPath = join(dir, `${sanitizeSnapshotName(name)}${ext}`);

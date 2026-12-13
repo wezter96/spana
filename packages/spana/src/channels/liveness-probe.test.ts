@@ -1,6 +1,5 @@
-import { ifDefined } from "../core/compact.js";
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
-import { CdpDomChannel, type MinimalWebSocket } from "./cdp-client.js";
+import { CdpDomChannel, type MinimalWebSocket, type MinimalWebSocketEvent } from "./cdp-client.js";
 import * as cdpClient from "./cdp-client.js";
 import { isRecord } from "../core/type-guards.js";
 import { rejectionOf } from "../testing/rejection-of.js";
@@ -10,17 +9,22 @@ import { rejectionOf } from "../testing/rejection-of.js";
 // heavy host load a busy but alive browser (or a stalled Node event loop) can answer later than
 // that: lingo saw 8 flows fail at once with "spana lost its CDP connection" while the browser lived.
 
-type Request = { id: number; method: string; params?: Record<string, unknown> };
+type Request = { id: number; method: string };
+type FakeSocket = MinimalWebSocket & {
+  readyState: number;
+  reply(id: number, result?: object): void;
+  event(method: string, params?: object): void;
+};
 
 /** A browser-level CDP socket; `respond` returns a reply, or `null` to send none (yet). */
 function fakeBrowserSocket(
   respond: (req: Request, socket: { reply(id: number, result?: object): void }) => object | null,
-) {
-  const listeners = new Map<string, Array<(e: any) => void>>();
-  const emit = (type: string, event: any = {}) => {
+): FakeSocket {
+  const listeners = new Map<string, Array<(e: MinimalWebSocketEvent) => void>>();
+  const emit = (type: string, event: MinimalWebSocketEvent = {}) => {
     for (const fn of listeners.get(type) ?? []) fn(event);
   };
-  const socket = {
+  const socket: FakeSocket = {
     readyState: 0,
     reply(id: number, result: object = {}) {
       emit("message", { data: JSON.stringify({ id, result }) });
@@ -28,7 +32,7 @@ function fakeBrowserSocket(
     event(method: string, params: object = {}) {
       emit("message", { data: JSON.stringify({ method, params }) });
     },
-    addEventListener(type: string, listener: (e: any) => void) {
+    addEventListener(type: string, listener: (e: MinimalWebSocketEvent) => void) {
       const list = listeners.get(type) ?? [];
       list.push(listener);
       listeners.set(type, list);
@@ -51,7 +55,6 @@ function fakeBrowserSocket(
       const req: Request = {
         id: parsed["id"],
         method: parsed["method"],
-        ...ifDefined(isRecord(parsed["params"]) ? parsed["params"] : undefined, (params) => ({ params })),
       };
       const result = respond(req, socket);
       if (result) queueMicrotask(() => socket.reply(req.id, result));
@@ -60,8 +63,7 @@ function fakeBrowserSocket(
       emit("close");
     },
   };
-  type FakeSocket = typeof socket;
-  return socket as FakeSocket & MinimalWebSocket;
+  return socket;
 }
 
 function channelOn(socket: MinimalWebSocket) {
@@ -73,16 +75,19 @@ function channelOn(socket: MinimalWebSocket) {
 }
 
 /** Let queued promise reactions (replies, probe steps) run; fake timers do not move. */
-async function settle(): Promise<void> {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+async function settle(ticks = 20): Promise<void> {
+  if (ticks <= 0) return;
+  await Promise.resolve();
+  return settle(ticks - 1);
 }
 
 /** Move the fake clock in small steps so each timer's promise chain runs before the next fires. */
 async function advance(ms: number): Promise<void> {
-  for (let left = ms; left > 0; left -= 50) {
-    jest.advanceTimersByTime(Math.min(50, left));
-    await settle();
-  }
+  if (ms <= 0) return;
+  const step = Math.min(50, ms);
+  jest.advanceTimersByTime(step);
+  await settle();
+  return advance(ms - step);
 }
 
 /** Send a command that gets no reply and let it time out (that starts the liveness probe). */
@@ -143,10 +148,14 @@ describe("0.29.1: the liveness probe does not declare a busy browser lost", () =
 
     await timeOutOneCommand(channel);
     // The browser keeps sending events (a page loading) but answers no probe in time.
-    for (let t = 0; t < 40_000; t += 1_000) {
-      socket.event("Network.dataReceived");
-      await advance(1_000);
-    }
+    await Array.from({ length: 40 }).reduce<Promise<void>>(
+      (chain) =>
+        chain.then(() => {
+          socket.event("Network.dataReceived");
+          return advance(1_000);
+        }),
+      Promise.resolve(),
+    );
 
     expect(probes).toBe(1);
     expect(channel.isConnectionLost()).toBe(false);

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { Option, Predicate, Schema } from "effect";
 import { ifDefined, whenObj } from "../src/core/compact.js";
 import { runEffectPromise } from "../src/effect/runtime.js";
 /**
@@ -10,7 +11,7 @@ import { runEffectPromise } from "../src/effect/runtime.js";
  * in headless Google Chrome + a REAL local Ollama decision model (qwen2.5:1.5b)
  * running on this MacBook!
  */
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -35,7 +36,7 @@ import {
 } from "../src/core/filters.js";
 import { ReplayCacheStore, ReplaySession } from "../src/core/replay-cache.js";
 import { createPromiseApp } from "../src/api/app.js";
-import { asOptNumber, asOptString, isRecord } from "../src/core/type-guards.js";
+import { asOptString, isRecord } from "../src/core/type-guards.js";
 
 function isCdpScreencastCapable(channel: unknown): channel is CdpScreencastLike {
   return (
@@ -434,6 +435,42 @@ async function startTestAppServer(bridgeUrl: string): Promise<{ server: Server; 
   return { server, baseUrl: `http://127.0.0.1:${port}` };
 }
 
+const W3CBridgeBodySchema = Schema.fromJsonString(
+  Schema.Struct({
+    url: Schema.optional(Schema.String),
+    value: Schema.optional(Schema.String),
+    text: Schema.optional(Schema.String),
+    script: Schema.optional(Schema.String),
+  }),
+);
+
+const WdioResponseSchema = Schema.fromJsonString(
+  Schema.Struct({
+    value: Schema.optional(Schema.Json),
+  }),
+);
+
+const OllamaGenerateUsageSchema = Schema.fromJsonString(
+  Schema.Struct({
+    prompt_eval_count: Schema.optional(Schema.Finite),
+    eval_count: Schema.optional(Schema.Finite),
+  }),
+);
+
+const OllamaTagsResponseSchema = Schema.fromJsonString(
+  Schema.Struct({
+    models: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          name: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+  }),
+);
+
+const JsonDocumentSchema = Schema.fromJsonString(Schema.Json);
+
 interface W3CBridgeBody {
   readonly url?: string;
   readonly value?: string;
@@ -441,102 +478,190 @@ interface W3CBridgeBody {
   readonly script?: string;
 }
 
+interface W3CSessionState {
+  page: Page;
+  context: BrowserContext;
+  elements: Map<string, string>;
+}
+
+interface W3CBridgeContext {
+  browser: Browser;
+  sessions: Map<string, W3CSessionState>;
+  nextSession: number;
+  nextEl: number;
+}
+
+function sendW3CJson(
+  res: ServerResponse,
+  status: number,
+  value: Schema.Json,
+  sessionId?: string,
+): void {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(sessionId ? { value, sessionId } : { value }));
+}
+
+async function readW3CBody(req: IncomingMessage): Promise<W3CBridgeBody> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const bodyText = Buffer.concat(chunks).toString("utf-8");
+  if (!bodyText) return {};
+  const decoded = Schema.decodeOption(W3CBridgeBodySchema)(bodyText);
+  return Option.getOrElse(decoded, () => ({}));
+}
+
+async function executeW3CElementAction(
+  method: string | undefined,
+  action: string | undefined,
+  css: string,
+  sess: W3CSessionState,
+  body: W3CBridgeBody,
+  res: ServerResponse,
+): Promise<boolean> {
+  const key = `${method ?? ""}:${action ?? ""}`;
+  switch (key) {
+    case "POST:click":
+      await sess.page.click(css);
+      sendW3CJson(res, 200, null);
+      return true;
+    case "POST:value":
+      await sess.page.fill(css, body.text ?? "");
+      sendW3CJson(res, 200, null);
+      return true;
+    case "GET:text": {
+      const txt = await sess.page.textContent(css);
+      sendW3CJson(res, 200, txt ?? "");
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+async function handleW3CElementCommand(
+  method: string | undefined,
+  rest: string,
+  sess: W3CSessionState,
+  body: W3CBridgeBody,
+  res: ServerResponse,
+): Promise<boolean> {
+  const match = /^\/element\/([^/]+)\/(click|value|text)$/.exec(rest);
+  if (!match) return false;
+  const elKey = match[1];
+  const css = elKey !== undefined ? sess.elements.get(elKey) : undefined;
+  if (!css) {
+    sendW3CJson(res, 404, { error: "unknown element" });
+    return true;
+  }
+  return executeW3CElementAction(method, match[2], css, sess, body, res);
+}
+
+async function handleW3CFindElement(
+  sess: W3CSessionState,
+  bridgeCtx: W3CBridgeContext,
+  body: W3CBridgeBody,
+  res: ServerResponse,
+): Promise<void> {
+  const css = body.value ?? "";
+  await sess.page.waitForSelector(css, { timeout: 5000 });
+  const elId = `el-${bridgeCtx.nextEl++}`;
+  sess.elements.set(elId, css);
+  sendW3CJson(res, 200, { "element-6066-11e4-a52e-4f735466cecf": elId });
+}
+
+async function handleW3CExecuteSync(
+  sess: W3CSessionState,
+  body: W3CBridgeBody,
+  res: ServerResponse,
+): Promise<void> {
+  const rawVal: unknown = await sess.page.evaluate(body.script ?? "");
+  const val = Option.getOrElse(Schema.decodeUnknownOption(Schema.Json)(rawVal), () => null);
+  sendW3CJson(res, 200, val);
+}
+
+async function handleW3CSessionCommand(
+  method: string | undefined,
+  sessId: string,
+  rest: string,
+  sess: W3CSessionState,
+  bridgeCtx: W3CBridgeContext,
+  body: W3CBridgeBody,
+  res: ServerResponse,
+): Promise<void> {
+  const routeKey = `${method ?? ""}:${rest}`;
+  switch (routeKey) {
+    case "DELETE:":
+      await sess.page.close();
+      await sess.context.close();
+      bridgeCtx.sessions.delete(sessId);
+      sendW3CJson(res, 200, null);
+      return;
+    case "POST:/url":
+      await sess.page.goto(body.url ?? "");
+      sendW3CJson(res, 200, null);
+      return;
+    case "POST:/element":
+      await handleW3CFindElement(sess, bridgeCtx, body, res);
+      return;
+    case "POST:/execute/sync":
+      await handleW3CExecuteSync(sess, body, res);
+      return;
+    default:
+      break;
+  }
+  if (await handleW3CElementCommand(method, rest, sess, body, res)) return;
+  sendW3CJson(res, 404, { error: `unhandled ${method} ${rest}` });
+}
+
+async function handleW3CBridgeRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  bridgeCtx: W3CBridgeContext,
+): Promise<void> {
+  try {
+    const body = await readW3CBody(req);
+    const url = req.url ?? "/";
+
+    if (req.method === "POST" && url === "/session") {
+      const ctx = await bridgeCtx.browser.newContext();
+      const page = await ctx.newPage();
+      const id = `wdio-sess-${bridgeCtx.nextSession++}`;
+      bridgeCtx.sessions.set(id, { page, context: ctx, elements: new Map() });
+      sendW3CJson(res, 200, { sessionId: id, capabilities: { browserName: "chrome" } }, id);
+      return;
+    }
+
+    const sessMatch = /^\/session\/([^/]+)(.*)$/.exec(url);
+    const sessId = sessMatch?.[1];
+    const rest = sessMatch?.[2];
+    if (sessId === undefined || rest === undefined) {
+      sendW3CJson(res, 404, { error: "unknown command" });
+      return;
+    }
+    const sess = bridgeCtx.sessions.get(sessId);
+    if (!sess) {
+      sendW3CJson(res, 404, { error: "invalid session id" });
+      return;
+    }
+
+    await handleW3CSessionCommand(req.method, sessId, rest, sess, bridgeCtx, body, res);
+  } catch (err) {
+    sendW3CJson(res, 500, { error: String(err) });
+  }
+}
+
 async function startW3CWebDriverBridge(
   browser: Browser,
 ): Promise<{ server: Server; baseUrl: string }> {
-  const sessions = new Map<
-    string,
-    { page: Page; context: BrowserContext; elements: Map<string, string> }
-  >();
-  let nextSession = 1;
-  let nextEl = 1;
+  const bridgeCtx: W3CBridgeContext = {
+    browser,
+    sessions: new Map(),
+    nextSession: 1,
+    nextEl: 1,
+  };
 
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const bodyText = Buffer.concat(chunks).toString("utf-8");
-    const rawBody: unknown = bodyText ? JSON.parse(bodyText) : {};
-    const body: W3CBridgeBody = isRecord(rawBody)
-      ? {
-          url: asOptString(rawBody["url"]),
-          value: asOptString(rawBody["value"]),
-          text: asOptString(rawBody["text"]),
-          script: asOptString(rawBody["script"]),
-        }
-      : {};
-    const url = req.url ?? "/";
-
-    const json = (status: number, value: unknown, sessionId?: string) => {
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(sessionId ? { value, sessionId } : { value }));
-    };
-
-    try {
-      if (req.method === "POST" && url === "/session") {
-        const ctx = await browser.newContext();
-        const page = await ctx.newPage();
-        const id = `wdio-sess-${nextSession++}`;
-        sessions.set(id, { page, context: ctx, elements: new Map() });
-        return json(200, { sessionId: id, capabilities: { browserName: "chrome" } }, id);
-      }
-
-      const sessMatch = url.match(/^\/session\/([^/]+)(.*)$/);
-      const sessId = sessMatch?.[1];
-      const rest = sessMatch?.[2];
-      if (sessId === undefined || rest === undefined)
-        return json(404, { error: "unknown command" });
-      const sess = sessions.get(sessId);
-      if (!sess) return json(404, { error: "invalid session id" });
-
-      if (req.method === "DELETE" && rest === "") {
-        await sess.page.close();
-        await sess.context.close();
-        sessions.delete(sessId);
-        return json(200, null);
-      }
-      if (req.method === "POST" && rest === "/url") {
-        await sess.page.goto(body.url ?? "");
-        return json(200, null);
-      }
-      if (req.method === "POST" && rest === "/element") {
-        const css = body.value ?? "";
-        await sess.page.waitForSelector(css, { timeout: 5000 });
-        const elId = `el-${nextEl++}`;
-        sess.elements.set(elId, css);
-        return json(200, { "element-6066-11e4-a52e-4f735466cecf": elId });
-      }
-      const clickMatch = rest.match(/^\/element\/([^/]+)\/click$/);
-      if (req.method === "POST" && clickMatch) {
-        const elKey = clickMatch[1];
-        const css = elKey !== undefined ? sess.elements.get(elKey) : undefined;
-        if (!css) return json(404, { error: "unknown element" });
-        await sess.page.click(css);
-        return json(200, null);
-      }
-      const valMatch = rest.match(/^\/element\/([^/]+)\/value$/);
-      if (req.method === "POST" && valMatch) {
-        const elKey = valMatch[1];
-        const css = elKey !== undefined ? sess.elements.get(elKey) : undefined;
-        if (!css) return json(404, { error: "unknown element" });
-        await sess.page.fill(css, body.text ?? "");
-        return json(200, null);
-      }
-      const textMatch = rest.match(/^\/element\/([^/]+)\/text$/);
-      if (req.method === "GET" && textMatch) {
-        const elKey = textMatch[1];
-        const css = elKey !== undefined ? sess.elements.get(elKey) : undefined;
-        if (!css) return json(404, { error: "unknown element" });
-        const txt = await sess.page.textContent(css);
-        return json(200, txt ?? "");
-      }
-      if (req.method === "POST" && rest === "/execute/sync") {
-        const val = await sess.page.evaluate(body.script ?? "");
-        return json(200, val);
-      }
-      return json(404, { error: `unhandled ${req.method} ${rest}` });
-    } catch (err) {
-      return json(500, { error: String(err) });
-    }
+  const server = createServer((req, res) => {
+    void handleW3CBridgeRequest(req, res, bridgeCtx);
   });
 
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
@@ -554,16 +679,22 @@ async function runWdioMultiStepSuite(
   skipLoginAfterFirst: boolean,
 ): Promise<{ totalMs: number; avgFlowMs: number; httpCalls: number; flowCount: number }> {
   let httpCalls = 0;
-  const req = async (method: string, path: string, body?: unknown): Promise<unknown> => {
+  const req = async (
+    method: string,
+    path: string,
+    body?: Schema.Json,
+  ): Promise<Schema.Json | undefined> => {
     httpCalls += 1;
     const res = await fetch(`${wdBaseUrl}${path}`, {
       method,
       headers: { "Content-Type": "application/json" },
       ...ifDefined(body, (val) => ({ body: JSON.stringify(val) })),
     });
-    const parsed: unknown = await res.json();
-    if (!res.ok) throw new Error(`WDIO ${method} ${path} failed: ${JSON.stringify(parsed)}`);
-    return isRecord(parsed) ? parsed["value"] : undefined;
+    const rawText = await res.text();
+    const decoded = Schema.decodeOption(WdioResponseSchema)(rawText);
+    const parsed = Option.getOrElse(decoded, () => ({ value: undefined }));
+    if (!res.ok) throw new Error(`WDIO ${method} ${path} failed: ${rawText}`);
+    return parsed.value;
   };
   const find = async (sid: string, testId: string): Promise<string> => {
     const el: unknown = await req("POST", `/session/${sid}/element`, {
@@ -671,9 +802,7 @@ async function runPlaywrightMultiStepSuite(
   const remaining = flows.slice(1);
   await Promise.all(
     Array.from({ length: Math.min(workerCount, Math.max(1, remaining.length)) }, async () => {
-      while (true) {
-        const flow = remaining.shift();
-        if (!flow) break;
+      for (let flow = remaining.shift(); flow; flow = remaining.shift()) {
         const ctx = await browser.newContext({ storageState: sharedStorageState });
         const page = await ctx.newPage();
         await page.goto(`${appUrl}/dashboard`);
@@ -783,9 +912,7 @@ async function runSpanaSharedPoolMultiStepSuite(
         platform: "web",
         defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
       });
-      while (true) {
-        const flow = queue.shift();
-        if (!flow) break;
+      for (let flow = queue.shift(); flow; flow = queue.shift()) {
         const runUiOAuth = !didFirstLogin;
         didFirstLogin = true;
 
@@ -862,9 +989,7 @@ async function runSpanaDirectCdpMultiStepSuite(
         platform: "web",
         defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
       });
-      while (true) {
-        const flow = queue.shift();
-        if (!flow) break;
+      for (let flow = queue.shift(); flow; flow = queue.shift()) {
         const runUiOAuth = !didFirstLogin;
         didFirstLogin = true;
 
@@ -928,13 +1053,15 @@ async function runSpanaDirectCdpMultiStepSuite(
   };
 }
 
-function benchmarkRustVsJsPngDiff(): {
-  nativeActive: boolean;
-  resolution: string;
-  jsMs: number;
-  rustMs: number | null;
-  speedup: number | null;
-} {
+interface PngDiffBenchResult {
+  readonly nativeActive: boolean;
+  readonly resolution: string;
+  readonly jsMs: number;
+  readonly rustMs: number | null;
+  readonly speedup: number | null;
+}
+
+function benchmarkRustVsJsPngDiff(): PngDiffBenchResult {
   const width = 1920;
   const height = 1080;
   const imgA = new PNG({ width, height });
@@ -1053,11 +1180,13 @@ async function runAgenticVsReplayCacheBenchmark(
                 options: { temperature: 0, num_predict: 180 },
               }),
             });
-            const rawData: unknown = await res.json();
-            const data = isRecord(rawData) ? rawData : {};
-            llmTokens =
-              (asOptNumber(data["prompt_eval_count"]) ?? 0) +
-              (asOptNumber(data["eval_count"]) ?? 0);
+            const rawText = await res.text();
+            const decoded = Schema.decodeOption(OllamaGenerateUsageSchema)(rawText);
+            const data = Option.getOrElse(decoded, () => ({
+              prompt_eval_count: undefined,
+              eval_count: undefined,
+            }));
+            llmTokens = (data.prompt_eval_count ?? 0) + (data.eval_count ?? 0);
           }
 
           const actions = [
@@ -1116,11 +1245,16 @@ async function checkOllamaModelReady(): Promise<boolean> {
   try {
     const res = await fetch(`${OLLAMA_BASE_URL}/api/tags`, { signal: AbortSignal.timeout(2000) });
     if (!res.ok) return false;
-    const rawData: unknown = await res.json();
-    const models = isRecord(rawData) && Array.isArray(rawData["models"]) ? rawData["models"] : [];
+    const rawText = await res.text();
+    const decoded = Schema.decodeOption(OllamaTagsResponseSchema)(rawText);
+    const models = Option.getOrElse(decoded, () => ({ models: undefined })).models ?? [];
     const prefix = OLLAMA_MODEL.split(":")[0] ?? OLLAMA_MODEL;
-    return models.some((m) => isRecord(m) && (asOptString(m["name"])?.startsWith(prefix) ?? false));
-  } catch {
+    return models.some((m) => m.name?.startsWith(prefix) ?? false);
+  } catch (err) {
+    console.warn(
+      "Ollama readiness check failed:",
+      Predicate.isError(err) ? err.message : String(err),
+    );
     return false;
   }
 }
@@ -1318,8 +1452,11 @@ try {
     import.meta.dirname,
     "../../../benchmarks/framework-comparison/mobile-devices.json",
   );
-  const mobileMeasured: unknown = existsSync(mobileDevicesPath)
-    ? JSON.parse(readFileSync(mobileDevicesPath, "utf8"))
+  const mobileMeasured = existsSync(mobileDevicesPath)
+    ? Option.getOrElse(
+        Schema.decodeOption(JsonDocumentSchema)(readFileSync(mobileDevicesPath, "utf8")),
+        () => null,
+      )
     : null;
 
   const results = {

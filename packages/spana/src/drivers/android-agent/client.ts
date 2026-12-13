@@ -1,6 +1,9 @@
-import { ifDefined } from "../../core/compact.js";
+import { Effect, Option, Schema } from "effect";
 import { createConnection, type Socket } from "node:net";
-import { asOptString, isRecord } from "../../core/type-guards.js";
+import { ifDefined } from "../../core/compact.js";
+import { uncheckedCast } from "../../core/unchecked-generic.js";
+import { runEffectPromise } from "../../effect/runtime.js";
+import { DriverError } from "../../errors.js";
 import type { Element } from "../../schemas/element.js";
 import type { TouchSequence } from "../raw-driver.js";
 
@@ -16,8 +19,18 @@ export interface AndroidAgentClientOptions {
   timeoutMs?: number;
 }
 
+type AndroidAgentParamValue = Schema.Json | ReadonlyArray<TouchSequence> | undefined;
+type AndroidAgentParams = Record<string, AndroidAgentParamValue>;
+
+const AgentResponseSchema = Schema.Struct({
+  id: Schema.Finite,
+  error: Schema.optional(Schema.NullOr(Schema.String)),
+  result: Schema.optional(Schema.Json),
+});
+const AgentResponseFromJson = Schema.fromJsonString(AgentResponseSchema);
+
 interface PendingRequest {
-  resolve: (value: any) => void;
+  resolve: (value: Schema.Json | undefined) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -121,28 +134,23 @@ export class AndroidAgentClient {
   }
 
   private handleLine(line: string): void {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (!isRecord(parsed) || typeof parsed["id"] !== "number") return;
-    const entry = this.pending.get(parsed["id"]);
+    const decoded = Schema.decodeOption(AgentResponseFromJson)(line);
+    if (Option.isNone(decoded)) return;
+    const response = decoded.value;
+    const entry = this.pending.get(response.id);
     if (!entry) return;
-    this.pending.delete(parsed["id"]);
+    this.pending.delete(response.id);
     clearTimeout(entry.timer);
-    const errorMsg = asOptString(parsed["error"]);
-    if (errorMsg !== undefined) {
-      entry.reject(new Error(`AndroidAgent error: ${errorMsg}`));
+    if (typeof response.error === "string") {
+      entry.reject(new Error(`AndroidAgent error: ${response.error}`));
     } else {
-      entry.resolve(parsed["result"]);
+      entry.resolve(response.result);
     }
   }
 
-  async call<T = unknown>(
+  async call<T = Schema.Json | undefined>(
     method: string,
-    params: Record<string, unknown> = {},
+    params: AndroidAgentParams = {},
     timeoutOverrideMs?: number,
   ): Promise<T> {
     const sock = await this.ensureConnected();
@@ -156,7 +164,11 @@ export class AndroidAgentClient {
         reject(new Error(`AndroidAgent "${method}" timed out after ${timeout}ms`));
       }, timeout);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, {
+        resolve: (value) => resolve(uncheckedCast<T>(value)),
+        reject,
+        timer,
+      });
       sock.write(payload, (err) => {
         if (err) {
           this.pending.delete(id);
@@ -168,12 +180,13 @@ export class AndroidAgentClient {
   }
 
   async ping(timeoutMs = 500): Promise<boolean> {
-    try {
-      const res = await this.call<{ ok?: boolean }>("ping", {}, timeoutMs);
-      return res?.ok === true;
-    } catch {
-      return false;
-    }
+    const res = await runEffectPromise(
+      Effect.tryPromise({
+        try: () => this.call<{ ok?: boolean } | null | undefined>("ping", {}, timeoutMs),
+        catch: (cause) => new DriverError({ message: String(cause) }),
+      }).pipe(Effect.option),
+    );
+    return Option.isSome(res) && res.value?.ok === true;
   }
 
   async getWindowSize(): Promise<{ width: number; height: number }> {
@@ -185,7 +198,7 @@ export class AndroidAgentClient {
   }
 
   async findElements(query: AndroidAgentFindQuery): Promise<Element[]> {
-    const params: Record<string, unknown> = {
+    const params = {
       ...ifDefined(query.id, (v) => ({ id: v })),
       ...ifDefined(query.text, (v) => ({ text: v })),
       ...ifDefined(query.exact, (v) => ({ exact: v })),

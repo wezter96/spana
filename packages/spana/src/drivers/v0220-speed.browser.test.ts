@@ -5,7 +5,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import http from "node:http";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import type { Selector } from "../schemas/selector.js";
 import {
   byCss,
   createPromiseApp,
@@ -37,13 +38,56 @@ import { resolveCdpWarmBrowser } from "../runtime/local.js";
 const scope = `v022-${process.pid}-${Date.now()}`;
 const opened: DirectCdpBrowserHandle[] = [];
 
+const ImpactAttachmentSchema = Schema.Struct({
+  files: Schema.Array(Schema.String),
+});
+
+function requireInitialized<T>(value: T | undefined, label: string): T {
+  if (value === undefined) throw new Error(`expected initialized ${label}`);
+  return value;
+}
+
+async function runImpactFlow(
+  driver: RawDriverService,
+  base: string,
+  outDir: string,
+  flowName: string,
+  url: string,
+  readySelector: Selector,
+  checkPassed: boolean,
+): Promise<string[]> {
+  const f = flow(flowName, { autoLaunch: false }, async ({ app, expect: flowExpect }) => {
+    await app.openLink(url);
+    await flowExpect(readySelector).toBeVisible();
+  });
+  const res = await executeFlow(f, driver, {
+    appId: base,
+    platform: "web",
+    coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
+    artifactConfig: {
+      outputDir: outDir,
+      jsCoverage: true,
+      recordImpact: true,
+      captureOnFailure: false,
+    },
+  });
+  if (checkPassed) bunExpect(res.status).toBe("passed");
+  const att = res.attachments?.find((a) => a.name === "impact-sources");
+  if (!att) throw new Error("expected impact-sources attachment");
+  const decoded = Schema.decodeUnknownSync(ImpactAttachmentSchema)(
+    JSON.parse(readFileSync(att.path, "utf8")),
+  );
+  return [...decoded.files];
+}
+
 describe("0.22 warm browser by default (item 2)", () => {
   // A stand-in daemon process for the reaper test.
-  let daemon: ChildProcess;
-  let daemonExited: Promise<string | null>;
+  let daemon: ChildProcess | undefined;
+  let daemonExited: Promise<string | null> | undefined;
   beforeAll(() => {
-    daemon = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
-    daemonExited = new Promise((r) => daemon.once("exit", (_c, sig) => r(sig)));
+    const child = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+    daemon = child;
+    daemonExited = new Promise((r) => child.once("exit", (_c, sig) => r(sig)));
   });
 
   afterAll(() => {
@@ -95,12 +139,12 @@ describe("0.22 warm browser by default (item 2)", () => {
       deviceId,
       host: "127.0.0.1",
       port: 1,
-      pid: daemon.pid,
+      pid: requireInitialized(daemon, "daemon").pid,
       startedAt: new Date().toISOString(),
     });
     try {
       spawnWarmDaemonReaper("chromium", deviceId, 300);
-      bunExpect(await daemonExited).toBe("SIGTERM");
+      bunExpect(await requireInitialized(daemonExited, "daemonExited")).toBe("SIGTERM");
     } finally {
       unregisterWarmDaemon("chromium", deviceId);
     }
@@ -134,8 +178,8 @@ describe("0.22 warm browser by default (item 2)", () => {
 });
 
 describe("0.22 Direct CDP by default (item 3)", () => {
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   beforeAll(async () => {
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await runEffectPromise(
@@ -149,14 +193,15 @@ describe("0.22 Direct CDP by default (item 3)", () => {
   });
 
   const makeApp = () => {
+    const activeDriver = requireInitialized(driver, "driver");
     const cfg = {
       parse: parseWebHierarchy,
       platform: "web" as const,
       defaults: { timeout: 2_000 },
     };
     return {
-      app: createPromiseApp(driver, "", cfg, undefined, { platform: "web" }),
-      expect: createPromiseExpect(driver, cfg),
+      app: createPromiseApp(activeDriver, "", cfg, undefined, { platform: "web" }),
+      expect: createPromiseExpect(activeDriver, cfg),
     };
   };
 
@@ -192,8 +237,8 @@ describe("0.22 Direct CDP by default (item 3)", () => {
 });
 
 describe("0.22 no page dump after a DOM miss on web (item 4)", () => {
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   beforeAll(async () => {
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await runEffectPromise(
@@ -207,12 +252,13 @@ describe("0.22 no page dump after a DOM miss on web (item 4)", () => {
   });
 
   test("a check for a missing element does not dump the page", async () => {
+    const activeDriver = requireInitialized(driver, "driver");
     let dumps = 0;
     const counting: RawDriverService = {
-      ...driver,
+      ...activeDriver,
       dumpHierarchy: Effect.suspend(() => {
         dumps++;
-        return driver.dumpHierarchy;
+        return activeDriver.dumpHierarchy;
       }),
     };
     const cfg = { parse: parseWebHierarchy, platform: "web" as const, defaults: { timeout: 500 } };
@@ -224,10 +270,10 @@ describe("0.22 no page dump after a DOM miss on web (item 4)", () => {
 });
 
 describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let base = "";
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   const PAGE = `<!doctype html><html><body><div id="root"></div><script>
     const root = document.getElementById("root");
     const show = () => {
@@ -258,12 +304,13 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
   </script></body></html>`;
 
   beforeAll(async () => {
-    server = http.createServer((_req, res) => {
+    const created = http.createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(PAGE);
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
@@ -283,18 +330,19 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
 
   let flowNo = 0;
   const startFlow = async () => {
-    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    const activeDriver = requireInitialized(driver, "driver");
+    if (!activeDriver.beginFlow) throw new Error("expected driver.beginFlow");
     // What the engine does at a flow boundary: begin the flow (hot-cache reset), then launch.
-    await runEffectPromise(driver.beginFlow(`snapshot-flow-${++flowNo}`));
-    await runEffectPromise(driver.launchApp(base));
+    await runEffectPromise(activeDriver.beginFlow(`snapshot-flow-${++flowNo}`));
+    await runEffectPromise(activeDriver.launchApp(base));
     const cfg = {
       parse: parseWebHierarchy,
       platform: "web" as const,
       defaults: { timeout: 2_000 },
     };
     return {
-      app: createPromiseApp(driver, base, cfg, undefined, { platform: "web" }),
-      expect: createPromiseExpect(driver, cfg),
+      app: createPromiseApp(activeDriver, base, cfg, undefined, { platform: "web" }),
+      expect: createPromiseExpect(activeDriver, cfg),
     };
   };
 
@@ -330,10 +378,10 @@ describe("0.22 app.snapshot: set up once, restore after (item 6)", () => {
 });
 
 describe("0.22 coverage impact map (item 8)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let base = "";
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   let outDir = "";
   // Three app sources in one bundle; an inline source map says which line came from which.
   const APP = [
@@ -352,7 +400,7 @@ describe("0.22 coverage impact map (item 8)", () => {
     '(()=>{var t="Sign in";function r(n){n.innerHTML=`<h1>${t}</h1>`}var i="Cart";function e(n){n.innerHTML=`<h1>${i}</h1><p>3 items</p>`}var o=document.body;location.hash==="#cart"?e(o):r(o);})();\n//# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsic3JjL2xvZ2luLnRzIiwgInNyYy9jYXJ0LnRzIiwgInNyYy9tYWluLnRzIl0sCiAgInNvdXJjZXNDb250ZW50IjogWyJleHBvcnQgY29uc3QgTE9HSU5fVElUTEUgPSBcIlNpZ24gaW5cIjtcbmV4cG9ydCBmdW5jdGlvbiByZW5kZXJMb2dpbihyb290OiBIVE1MRWxlbWVudCkgeyByb290LmlubmVySFRNTCA9IGA8aDE+JHtMT0dJTl9USVRMRX08L2gxPmA7IH1cbiIsICJleHBvcnQgY29uc3QgQ0FSVF9USVRMRSA9IFwiQ2FydFwiO1xuZXhwb3J0IGZ1bmN0aW9uIHJlbmRlckNhcnQocm9vdDogSFRNTEVsZW1lbnQpIHsgcm9vdC5pbm5lckhUTUwgPSBgPGgxPiR7Q0FSVF9USVRMRX08L2gxPjxwPjMgaXRlbXM8L3A+YDsgfVxuIiwgImltcG9ydCB7IHJlbmRlckxvZ2luIH0gZnJvbSBcIi4vbG9naW5cIjtcbmltcG9ydCB7IHJlbmRlckNhcnQgfSBmcm9tIFwiLi9jYXJ0XCI7XG5jb25zdCByb290ID0gZG9jdW1lbnQuYm9keTtcbmlmIChsb2NhdGlvbi5oYXNoID09PSBcIiNjYXJ0XCIpIHJlbmRlckNhcnQocm9vdCk7IGVsc2UgcmVuZGVyTG9naW4ocm9vdCk7XG4iXSwKICAibWFwcGluZ3MiOiAiTUFBTyxJQUFNQSxFQUFjLFVBQ3BCLFNBQVNDLEVBQVlDLEVBQW1CLENBQUVBLEVBQUssVUFBWSxPQUFPRixDQUFXLE9BQVMsQ0NEdEYsSUFBTUcsRUFBYSxPQUNuQixTQUFTQyxFQUFXQyxFQUFtQixDQUFFQSxFQUFLLFVBQVksT0FBT0YsQ0FBVSxxQkFBdUIsQ0NDekcsSUFBTUcsRUFBTyxTQUFTLEtBQ2xCLFNBQVMsT0FBUyxRQUFTQyxFQUFXRCxDQUFJLEVBQVFFLEVBQVlGLENBQUkiLAogICJuYW1lcyI6IFsiTE9HSU5fVElUTEUiLCAicmVuZGVyTG9naW4iLCAicm9vdCIsICJDQVJUX1RJVExFIiwgInJlbmRlckNhcnQiLCAicm9vdCIsICJyb290IiwgInJlbmRlckNhcnQiLCAicmVuZGVyTG9naW4iXQp9Cg==\n';
 
   beforeAll(async () => {
-    server = http.createServer((req, res) => {
+    const created = http.createServer((req, res) => {
       if (req.url === "/app.js" || req.url === "/esbuild.js") {
         res.writeHead(200, { "content-type": "text/javascript" });
         res.end(req.url === "/app.js" ? SCRIPT : ESBUILD_BUNDLE);
@@ -368,8 +416,9 @@ describe("0.22 coverage impact map (item 8)", () => {
         '<!doctype html><body><p data-testid="ok">ok</p><script src="/app.js"></script></body>',
       );
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
     outDir = mkdtempSync(join(tmpdir(), "spana-impact-"));
@@ -390,31 +439,27 @@ describe("0.22 coverage impact map (item 8)", () => {
   });
 
   test("a flow records only the app sources it ran, and the filter picks flows by them", async () => {
-    const recorded: Record<string, string[]> = {};
-    for (const [name, url] of [
-      ["login", base],
-      ["cart", `${base}/#cart`],
-    ] as const) {
-      const f = flow(`impact ${name}`, { autoLaunch: false }, async ({ app, expect }) => {
-        await app.openLink(url);
-        await expect({ testID: "ok" }).toBeVisible();
-      });
-      const res = await executeFlow(f, driver, {
-        appId: base,
-        platform: "web",
-        coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
-        artifactConfig: {
-          outputDir: outDir,
-          jsCoverage: true,
-          recordImpact: true,
-          captureOnFailure: false,
-        },
-      });
-      bunExpect(res.status).toBe("passed");
-      const att = res.attachments?.find((a) => a.name === "impact-sources");
-      if (!att) throw new Error("expected impact-sources attachment");
-      recorded[`flows/${name}.flow.ts`] = JSON.parse(readFileSync(att.path, "utf8")).files;
-    }
+    const activeDriver = requireInitialized(driver, "driver");
+    const recorded = {
+      "flows/login.flow.ts": await runImpactFlow(
+        activeDriver,
+        base,
+        outDir,
+        "impact login",
+        base,
+        { testID: "ok" },
+        true,
+      ),
+      "flows/cart.flow.ts": await runImpactFlow(
+        activeDriver,
+        base,
+        outDir,
+        "impact cart",
+        `${base}/#cart`,
+        { testID: "ok" },
+        true,
+      ),
+    };
     // main.ts is top-level code only: every load runs it, so it is in no flow's map.
     bunExpect(recorded["flows/login.flow.ts"]).toEqual(["src/Login.ts"]);
     bunExpect(recorded["flows/cart.flow.ts"]).toEqual(["src/Cart.ts"]);
@@ -431,41 +476,38 @@ describe("0.22 coverage impact map (item 8)", () => {
   });
 
   test("a real esbuild bundle maps each flow to the route module it ran", async () => {
-    const files: Record<string, string[]> = {};
-    for (const [name, url] of [
-      ["login", `${base}/esb`],
-      ["cart", `${base}/esb#cart`],
-    ] as const) {
-      const f = flow(`esbuild ${name}`, { autoLaunch: false }, async ({ app, expect }) => {
-        await app.openLink(url);
-        await expect({ css: "h1" }).toBeVisible();
-      });
-      const res = await executeFlow(f, driver, {
-        appId: base,
-        platform: "web",
-        coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
-        artifactConfig: {
-          outputDir: outDir,
-          jsCoverage: true,
-          recordImpact: true,
-          captureOnFailure: false,
-        },
-      });
-      const att = res.attachments?.find((a) => a.name === "impact-sources");
-      if (!att) throw new Error("expected impact-sources attachment");
-      files[name] = JSON.parse(readFileSync(att.path, "utf8")).files;
-    }
+    const activeDriver = requireInitialized(driver, "driver");
+    const files = {
+      login: await runImpactFlow(
+        activeDriver,
+        base,
+        outDir,
+        "esbuild login",
+        `${base}/esb`,
+        { css: "h1" },
+        false,
+      ),
+      cart: await runImpactFlow(
+        activeDriver,
+        base,
+        outDir,
+        "esbuild cart",
+        `${base}/esb#cart`,
+        { css: "h1" },
+        false,
+      ),
+    };
     bunExpect(files).toEqual({ login: ["src/login.ts"], cart: ["src/cart.ts"] });
   });
 });
 
 describe("0.22 per-flow network cassettes (item 9)", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let base = "";
   let apiHits = 0;
   let items: string[] = [];
-  let browser: DirectCdpBrowserHandle;
-  let driver: RawDriverService;
+  let browser: DirectCdpBrowserHandle | undefined;
+  let driver: RawDriverService | undefined;
   let dir = "";
   const PAGE = `<!doctype html><body><ul id="list"></ul><button data-testid="add">Add</button><script>
     const load = async () => {
@@ -480,7 +522,7 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
   </script></body>`;
 
   beforeAll(async () => {
-    server = http.createServer((req, res) => {
+    const created = http.createServer((req, res) => {
       if (req.url === "/api/items") {
         apiHits++;
         if (req.method === "POST") items.push(`item ${items.length + 1}`);
@@ -491,8 +533,9 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(PAGE);
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const addr = server.address();
+    server = created;
+    await new Promise<void>((r) => created.listen(0, "127.0.0.1", () => r()));
+    const addr = created.address();
     if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
     base = `http://127.0.0.1:${addr.port}`;
     dir = mkdtempSync(join(tmpdir(), "spana-cassette-"));
@@ -512,15 +555,15 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  const addTwice = flow("cassette add twice", async ({ app, expect }) => {
-    await expect({ testID: "add" }).toBeVisible();
+  const addTwice = flow("cassette add twice", async ({ app, expect: flowExpect }) => {
+    await flowExpect({ testID: "add" }).toBeVisible();
     await app.tap({ testID: "add" });
-    await expect({ testID: "item" }).toHaveCount(1);
+    await flowExpect({ testID: "item" }).toHaveCount(1);
     await app.tap({ testID: "add" });
-    await expect({ testID: "item" }).toHaveCount(2);
+    await flowExpect({ testID: "item" }).toHaveCount(2);
   });
   const run = (mode: "record" | "replay") =>
-    executeFlow(addTwice, driver, {
+    executeFlow(addTwice, requireInitialized(driver, "driver"), {
       appId: base,
       platform: "web",
       coordinatorConfig: {
@@ -556,7 +599,7 @@ describe("0.22 per-flow network cassettes (item 9)", () => {
     const other = flow("cassette never recorded", async ({ app }) => {
       await app.evaluate("fetch('/api/items?page=2').catch(() => {})");
     });
-    const res = await executeFlow(other, driver, {
+    const res = await executeFlow(other, requireInitialized(driver, "driver"), {
       appId: base,
       platform: "web",
       coordinatorConfig: {

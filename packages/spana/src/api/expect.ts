@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { runInRetryScope } from "./retry-scope.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve as resolvePath } from "node:path";
-import { type Effect, Predicate } from "effect";
+import { Predicate } from "effect";
 import { isRecord } from "../core/type-guards.js";
 import { assertDataSnapshot, type DataSnapshotOptions } from "./snapshots.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -206,44 +206,69 @@ export interface PromiseExpectFn<T extends string = string> {
   toMatchSnapshot(actual: unknown, name: string, opts?: DataSnapshotOptions): Promise<void>;
 }
 
+function formatExpectedLabel(expected: string | number | RegExp): string {
+  return Predicate.isRegExp(expected) ? String(expected) : JSON.stringify(expected);
+}
+
+function formatUrlExpectedLabel(expected: UrlExpectation): string {
+  if (typeof expected === "function") return "<predicate>";
+  return formatExpectedLabel(expected);
+}
+
 function selectorToCss<T extends string = string>(sel: ExtendedSelector<T>): string {
   if (typeof sel === "string") return sel;
-  if (typeof sel === "object" && sel !== null && "css" in sel && sel.css) return sel.css;
-  if (typeof sel === "object" && sel !== null && "testID" in sel && sel.testID)
-    return `[data-testid="${sel.testID}"]`;
-  if (
-    typeof sel === "object" &&
-    sel !== null &&
-    "accessibilityLabel" in sel &&
-    sel.accessibilityLabel
-  )
+  if ("css" in sel && sel.css) return sel.css;
+  if ("testID" in sel && sel.testID) return `[data-testid="${sel.testID}"]`;
+  if ("accessibilityLabel" in sel && sel.accessibilityLabel) {
     return `[aria-label="${sel.accessibilityLabel}"]`;
+  }
   return "";
+}
+
+function compareSpecialObjects(a: object, b: object): boolean | undefined {
+  if (Predicate.isRegExp(a) && Predicate.isRegExp(b)) {
+    return a.source === b.source && a.flags === b.flags;
+  }
+  if (Predicate.isDate(a) && Predicate.isDate(b)) {
+    return a.getTime() === b.getTime();
+  }
+  return undefined;
+}
+
+function isNonNullObject(value: unknown): value is object {
+  return typeof value === "object" && value !== null;
+}
+
+function compareArrays(a: object, b: object): boolean | undefined {
+  const aIsArr = Array.isArray(a);
+  const bIsArr = Array.isArray(b);
+  if (!aIsArr && !bIsArr) return undefined;
+  if (!aIsArr || !bIsArr || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!deepEqual(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function recordsDeepEqual(a: object, b: object): boolean {
+  const aEntries = Object.entries(a);
+  const bMap = new Map(Object.entries(b));
+  if (aEntries.length !== bMap.size) return false;
+  for (const [k, v] of aEntries) {
+    if (!bMap.has(k) || !deepEqual(v, bMap.get(k))) return false;
+  }
+  return true;
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (Predicate.isRegExp(a) && Predicate.isRegExp(b))
-    return a.source === b.source && a.flags === b.flags;
-  if (Predicate.isDate(a) && Predicate.isDate(b)) return a.getTime() === b.getTime();
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!deepEqual(a[i], b[i])) return false;
-    }
-    return true;
-  }
+  if (!isNonNullObject(a) || !isNonNullObject(b)) return false;
+  const special = compareSpecialObjects(a, b);
+  if (special !== undefined) return special;
+  const arrResult = compareArrays(a, b);
+  if (arrResult !== undefined) return arrResult;
   if (!isRecord(a) || !isRecord(b)) return false;
-  const aKeys = Object.keys(a);
-  const bKeys = Object.keys(b);
-  if (aKeys.length !== bKeys.length) return false;
-  for (const k of aKeys) {
-    if (!Object.prototype.hasOwnProperty.call(b, k) || !deepEqual(a[k], b[k])) {
-      return false;
-    }
-  }
-  return true;
+  return recordsDeepEqual(a, b);
 }
 
 const retryScope = new AsyncLocalStorage<boolean>();
@@ -260,11 +285,14 @@ function normalizeAriaSnapshot(snapshot: string): string {
   return lines.map((line) => line.slice(indentation)).join("\n");
 }
 
-async function retryAssertion(
-  check: () => unknown,
-  timeout: number,
-  intervals: readonly number[] = defaultRetryIntervals,
-): Promise<void> {
+interface RetryState {
+  expired: boolean;
+  lastFailure: unknown;
+  delayTimer: ReturnType<typeof setTimeout> | undefined;
+  timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+}
+
+function validateRetryTiming(timeout: number, intervals: readonly number[]): void {
   if (
     !Number.isFinite(timeout) ||
     timeout < 0 ||
@@ -272,45 +300,61 @@ async function retryAssertion(
   ) {
     throw new RangeError("Assertion timeout and intervals must be finite, non-negative numbers");
   }
-  if (intervals.length === 0) intervals = defaultRetryIntervals;
-  let lastFailure: unknown;
-  let expired = false;
-  let delayTimer: ReturnType<typeof setTimeout> | undefined;
-  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+}
+
+async function retryAssertion(
+  check: () => Promise<void> | void,
+  timeout: number,
+  intervals: readonly number[] = defaultRetryIntervals,
+): Promise<void> {
+  validateRetryTiming(timeout, intervals);
+  const resolvedIntervals = intervals.length === 0 ? defaultRetryIntervals : intervals;
+  const state: RetryState = {
+    expired: false,
+    lastFailure: undefined,
+    delayTimer: undefined,
+    timeoutTimer: undefined,
+  };
+
   const deadline = new Promise<never>((_, reject) => {
-    timeoutTimer = setTimeout(() => {
-      expired = true;
-      const detail = Predicate.isError(lastFailure) ? lastFailure.message : String(lastFailure);
+    state.timeoutTimer = setTimeout(() => {
+      state.expired = true;
+      const detail = Predicate.isError(state.lastFailure)
+        ? state.lastFailure.message
+        : String(state.lastFailure);
       reject(
         new Error(
-          `Assertion timed out after ${timeout}ms${lastFailure === undefined ? "" : `: ${detail}`}`,
-          { cause: lastFailure },
+          `Assertion timed out after ${timeout}ms${state.lastFailure === undefined ? "" : `: ${detail}`}`,
+          { cause: state.lastFailure },
         ),
       );
     }, timeout);
   });
-  const attempts = async () => {
-    for (let attempt = 0; ; attempt++) {
-      if (expired) return;
-      try {
-        await retryScope.run(true, check);
-        return;
-      } catch (error) {
-        if (expired) return;
-        lastFailure = error;
-        const interval =
-          intervals[Math.min(attempt, intervals.length - 1)] ?? defaultRetryIntervals[0];
-        await new Promise<void>((resolve) => {
-          delayTimer = setTimeout(resolve, interval);
-        });
-      }
+
+  const isExpired = (): boolean => state.expired;
+
+  const runAttempt = async (attempt: number): Promise<void> => {
+    if (isExpired()) return;
+    try {
+      await retryScope.run(true, check);
+    } catch (error) {
+      if (isExpired()) return;
+      state.lastFailure = error;
+      const interval =
+        resolvedIntervals[Math.min(attempt, resolvedIntervals.length - 1)] ??
+        defaultRetryIntervals[0];
+      await new Promise<void>((resolve) => {
+        state.delayTimer = setTimeout(resolve, interval);
+      });
+      await runAttempt(attempt + 1);
     }
   };
+
   try {
-    await Promise.race([deadline, attempts()]);
+    await Promise.race([deadline, runAttempt(0)]);
   } finally {
-    clearTimeout(timeoutTimer);
-    clearTimeout(delayTimer);
+    clearTimeout(state.timeoutTimer);
+    clearTimeout(state.delayTimer);
   }
 }
 
@@ -339,7 +383,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
     name: string,
     options?: ScreenshotAssertionOptions<T>,
   ) =>
-    run(
+    runEffectPromise(
       coord.assertScreenshot(selector, name, ctx.flowFilePath, ctx.flowName, ctx.platform, {
         threshold: options?.threshold ?? visualRegression?.threshold,
         maxDiffPixelRatio: options?.maxDiffPixelRatio ?? visualRegression?.maxDiffPixelRatio,
@@ -360,8 +404,6 @@ export function createPromiseExpect<T extends string = string, R extends string 
     }
     return defaultTimeout;
   };
-
-  const run = <A, E>(effect: Effect.Effect<A, E>) => runEffectPromise(effect);
 
   const recordSoft = async (action: () => Promise<void>) => {
     if (!ctx.recordSoftFailure || retryScope.getStore()) return action();
@@ -394,100 +436,100 @@ export function createPromiseExpect<T extends string = string, R extends string 
     runStep: typeof runSelectorStep,
   ): NegatedPromiseExpectation => ({
     toBeVisible: (opts) =>
-      runStep("expect.not.toBeVisible", selector, () => run(coord.assertHidden(selector, opts))),
+      runStep("expect.not.toBeVisible", selector, () =>
+        runEffectPromise(coord.assertHidden(selector, opts)),
+      ),
     toBeHidden: (opts) =>
       runStep("expect.not.toBeHidden", selector, () =>
-        run(coord.assertVisible(selector, opts)).then(() => {}),
+        runEffectPromise(coord.assertVisible(selector, opts)).then(() => undefined),
       ),
     toBeAttached: (opts) =>
       runStep("expect.not.toBeAttached", selector, () =>
-        run(coord.assertAttached(selector, opts, true)),
+        runEffectPromise(coord.assertAttached(selector, opts, true)),
       ),
     toBeInViewport: (opts) =>
       runStep("expect.not.toBeInViewport", selector, () =>
-        run(coord.assertInViewport(selector, opts, true)),
+        runEffectPromise(coord.assertInViewport(selector, opts, true)),
       ),
     toHaveText: (expected, opts) =>
-      runStep(
-        `expect.not.toHaveText(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertText(selector, expected, opts, true)),
+      runStep(`expect.not.toHaveText(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertText(selector, expected, opts, true)),
       ),
     toMatchText: (pattern, opts) =>
       runStep(`expect.not.toMatchText(${pattern})`, selector, () =>
-        run(coord.assertMatchesText(selector, pattern, opts, true)),
+        runEffectPromise(coord.assertMatchesText(selector, pattern, opts, true)),
       ),
     toHaveValue: (expected, opts) =>
-      runStep(
-        `expect.not.toHaveValue(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertValue(selector, expected, opts, true)),
+      runStep(`expect.not.toHaveValue(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertValue(selector, expected, opts, true)),
       ),
     toHaveAttribute: (name, value, opts) =>
       runStep(`expect.not.toHaveAttribute(${JSON.stringify(name)})`, selector, () =>
-        run(coord.assertAttribute(selector, name, value, opts, true)),
+        runEffectPromise(coord.assertAttribute(selector, name, value, opts, true)),
       ),
     toHaveJSProperty: (name, value, opts) =>
       runStep(`expect.not.toHaveJSProperty(${JSON.stringify(name)})`, selector, () =>
-        run(coord.assertJSProperty(selector, name, value, opts, true)),
+        runEffectPromise(coord.assertJSProperty(selector, name, value, opts, true)),
       ),
     toBeEnabled: (opts) =>
-      runStep("expect.not.toBeEnabled", selector, () => run(coord.assertDisabled(selector, opts))),
+      runStep("expect.not.toBeEnabled", selector, () =>
+        runEffectPromise(coord.assertDisabled(selector, opts)),
+      ),
     toBeDisabled: (opts) =>
-      runStep("expect.not.toBeDisabled", selector, () => run(coord.assertEnabled(selector, opts))),
+      runStep("expect.not.toBeDisabled", selector, () =>
+        runEffectPromise(coord.assertEnabled(selector, opts)),
+      ),
     toContainText: (expected, opts) =>
       runStep(`expect.not.toContainText(${JSON.stringify(expected)})`, selector, () =>
-        run(coord.assertContainsText(selector, expected, opts, true)),
+        runEffectPromise(coord.assertContainsText(selector, expected, opts, true)),
       ),
     toHaveCount: (expected, opts) =>
       runStep(`expect.not.toHaveCount(${expected})`, selector, () =>
-        run(coord.assertCount(selector, expected, opts, true)),
+        runEffectPromise(coord.assertCount(selector, expected, opts, true)),
       ),
     toHaveVisibleCount: (expected, opts) =>
       runStep(`expect.not.toHaveVisibleCount(${expected})`, selector, () =>
-        run(coord.assertCount(selector, expected, { ...opts, visible: true }, true)),
+        runEffectPromise(coord.assertCount(selector, expected, { ...opts, visible: true }, true)),
       ),
     toBeFocused: (opts) =>
       runStep("expect.not.toBeFocused", selector, () =>
-        run(coord.assertFocused(selector, opts, true)),
+        runEffectPromise(coord.assertFocused(selector, opts, true)),
       ),
     toBeChecked: (opts) =>
       runStep("expect.not.toBeChecked", selector, () =>
-        run(coord.assertChecked(selector, opts, true)),
+        runEffectPromise(coord.assertChecked(selector, opts, true)),
       ),
     toBeEditable: (opts) =>
       runStep("expect.not.toBeEditable", selector, () =>
-        run(coord.assertEditable(selector, opts, true)),
+        runEffectPromise(coord.assertEditable(selector, opts, true)),
       ),
     toBeEmpty: (opts) =>
-      runStep("expect.not.toBeEmpty", selector, () => run(coord.assertEmpty(selector, opts, true))),
+      runStep("expect.not.toBeEmpty", selector, () =>
+        runEffectPromise(coord.assertEmpty(selector, opts, true)),
+      ),
     toHaveClass: (expected, opts) =>
-      runStep(
-        `expect.not.toHaveClass(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertClass(selector, expected, opts, true)),
+      runStep(`expect.not.toHaveClass(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertClass(selector, expected, opts, true)),
       ),
     toHaveCSS: (property, expected, opts) =>
       runStep(
-        `expect.not.toHaveCSS(${JSON.stringify(property)}, ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
+        `expect.not.toHaveCSS(${JSON.stringify(property)}, ${formatExpectedLabel(expected)})`,
         selector,
-        () => run(coord.assertCss(selector, property, expected, opts, true)),
+        () => runEffectPromise(coord.assertCss(selector, property, expected, opts, true)),
       ),
     toHaveAccessibleName: (expected, opts) =>
-      runStep(
-        `expect.not.toHaveAccessibleName(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertAccessibleName(selector, expected, opts, true)),
+      runStep(`expect.not.toHaveAccessibleName(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertAccessibleName(selector, expected, opts, true)),
       ),
     toHaveAccessibleDescription: (expected, opts) =>
       runStep(
-        `expect.not.toHaveAccessibleDescription(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
+        `expect.not.toHaveAccessibleDescription(${formatExpectedLabel(expected)})`,
         selector,
-        () => run(coord.assertAccessibleDescription(selector, expected, opts, true)),
+        () => runEffectPromise(coord.assertAccessibleDescription(selector, expected, opts, true)),
       ),
     toHaveRole: (expected, opts) =>
       runStep(`expect.not.toHaveRole(${JSON.stringify(expected)})`, selector, () =>
-        run(coord.assertRole(selector, expected, ctx.platform, opts, true)),
+        runEffectPromise(coord.assertRole(selector, expected, ctx.platform, opts, true)),
       ),
   });
 
@@ -549,7 +591,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
         ),
       toMatch: (pattern) =>
         check(
-          `toMatch(${pattern instanceof RegExp ? String(pattern) : JSON.stringify(pattern)})`,
+          `toMatch(${formatExpectedLabel(pattern)})`,
           (v) => {
             const str = String(v ?? "");
             return Predicate.isRegExp(pattern) ? pattern.test(str) : str.includes(pattern);
@@ -664,85 +706,95 @@ export function createPromiseExpect<T extends string = string, R extends string 
   ): PromiseExpectation<T> => ({
     toBeVisible: (opts) =>
       runStep("expect.toBeVisible", selector, () =>
-        run(coord.assertVisible(selector, opts)).then(() => {}),
+        runEffectPromise(coord.assertVisible(selector, opts)).then(() => undefined),
       ),
     toBeHidden: (opts) =>
-      runStep("expect.toBeHidden", selector, () => run(coord.assertHidden(selector, opts))),
+      runStep("expect.toBeHidden", selector, () =>
+        runEffectPromise(coord.assertHidden(selector, opts)),
+      ),
     toBeAttached: (opts) =>
-      runStep("expect.toBeAttached", selector, () => run(coord.assertAttached(selector, opts))),
+      runStep("expect.toBeAttached", selector, () =>
+        runEffectPromise(coord.assertAttached(selector, opts)),
+      ),
     toBeInViewport: (opts) =>
-      runStep("expect.toBeInViewport", selector, () => run(coord.assertInViewport(selector, opts))),
+      runStep("expect.toBeInViewport", selector, () =>
+        runEffectPromise(coord.assertInViewport(selector, opts)),
+      ),
     toHaveText: (expected, opts) =>
-      runStep(
-        `expect.toHaveText(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertText(selector, expected, opts)),
+      runStep(`expect.toHaveText(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertText(selector, expected, opts)),
       ),
     toMatchText: (pattern, opts) =>
       runStep(`expect.toMatchText(${pattern})`, selector, () =>
-        run(coord.assertMatchesText(selector, pattern, opts)),
+        runEffectPromise(coord.assertMatchesText(selector, pattern, opts)),
       ),
     toHaveValue: (expected, opts) =>
-      runStep(
-        `expect.toHaveValue(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertValue(selector, expected, opts)),
+      runStep(`expect.toHaveValue(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertValue(selector, expected, opts)),
       ),
     toHaveAttribute: (name, value, opts) =>
       runStep(`expect.toHaveAttribute(${JSON.stringify(name)})`, selector, () =>
-        run(coord.assertAttribute(selector, name, value, opts)),
+        runEffectPromise(coord.assertAttribute(selector, name, value, opts)),
       ),
     toHaveJSProperty: (name, value, opts) =>
       runStep(`expect.toHaveJSProperty(${JSON.stringify(name)})`, selector, () =>
-        run(coord.assertJSProperty(selector, name, value, opts)),
+        runEffectPromise(coord.assertJSProperty(selector, name, value, opts)),
       ),
     toBeEnabled: (opts) =>
-      runStep("expect.toBeEnabled", selector, () => run(coord.assertEnabled(selector, opts))),
+      runStep("expect.toBeEnabled", selector, () =>
+        runEffectPromise(coord.assertEnabled(selector, opts)),
+      ),
     toBeDisabled: (opts) =>
-      runStep("expect.toBeDisabled", selector, () => run(coord.assertDisabled(selector, opts))),
+      runStep("expect.toBeDisabled", selector, () =>
+        runEffectPromise(coord.assertDisabled(selector, opts)),
+      ),
     toContainText: (expected, opts) =>
       runStep(`expect.toContainText(${JSON.stringify(expected)})`, selector, () =>
-        run(coord.assertContainsText(selector, expected, opts)),
+        runEffectPromise(coord.assertContainsText(selector, expected, opts)),
       ),
     toHaveCount: (expected, opts) =>
       runStep(`expect.toHaveCount(${expected})`, selector, () =>
-        run(coord.assertCount(selector, expected, opts)),
+        runEffectPromise(coord.assertCount(selector, expected, opts)),
       ),
     toHaveVisibleCount: (expected, opts) =>
       runStep(`expect.toHaveVisibleCount(${expected})`, selector, () =>
-        run(coord.assertCount(selector, expected, { ...opts, visible: true })),
+        runEffectPromise(coord.assertCount(selector, expected, { ...opts, visible: true })),
       ),
     toBeFocused: (opts) =>
-      runStep("expect.toBeFocused", selector, () => run(coord.assertFocused(selector, opts))),
+      runStep("expect.toBeFocused", selector, () =>
+        runEffectPromise(coord.assertFocused(selector, opts)),
+      ),
     toBeChecked: (opts) =>
-      runStep("expect.toBeChecked", selector, () => run(coord.assertChecked(selector, opts))),
+      runStep("expect.toBeChecked", selector, () =>
+        runEffectPromise(coord.assertChecked(selector, opts)),
+      ),
     toBeEditable: (opts) =>
-      runStep("expect.toBeEditable", selector, () => run(coord.assertEditable(selector, opts))),
+      runStep("expect.toBeEditable", selector, () =>
+        runEffectPromise(coord.assertEditable(selector, opts)),
+      ),
     toBeEmpty: (opts) =>
-      runStep("expect.toBeEmpty", selector, () => run(coord.assertEmpty(selector, opts))),
+      runStep("expect.toBeEmpty", selector, () =>
+        runEffectPromise(coord.assertEmpty(selector, opts)),
+      ),
     toHaveClass: (expected, opts) =>
-      runStep(
-        `expect.toHaveClass(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertClass(selector, expected, opts)),
+      runStep(`expect.toHaveClass(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertClass(selector, expected, opts)),
       ),
     toHaveCSS: (property, expected, opts) =>
       runStep(
-        `expect.toHaveCSS(${JSON.stringify(property)}, ${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
+        `expect.toHaveCSS(${JSON.stringify(property)}, ${formatExpectedLabel(expected)})`,
         selector,
-        () => run(coord.assertCss(selector, property, expected, opts)),
+        () => runEffectPromise(coord.assertCss(selector, property, expected, opts)),
       ),
     toHaveAccessibleName: (expected, opts) =>
-      runStep(
-        `expect.toHaveAccessibleName(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
-        selector,
-        () => run(coord.assertAccessibleName(selector, expected, opts)),
+      runStep(`expect.toHaveAccessibleName(${formatExpectedLabel(expected)})`, selector, () =>
+        runEffectPromise(coord.assertAccessibleName(selector, expected, opts)),
       ),
     toHaveAccessibleDescription: (expected, opts) =>
       runStep(
-        `expect.toHaveAccessibleDescription(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`,
+        `expect.toHaveAccessibleDescription(${formatExpectedLabel(expected)})`,
         selector,
-        () => run(coord.assertAccessibleDescription(selector, expected, opts)),
+        () => runEffectPromise(coord.assertAccessibleDescription(selector, expected, opts)),
       ),
     not: buildNegatedExpectation(selector, runStep),
 
@@ -764,7 +816,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
         } else {
           const snapshotPath = resolvePath(dirname(ctx.flowFilePath), expected.path);
           if (ctx.updateBaselines) {
-            const actual = await run(driver.getAriaSnapshot(selector, timeout));
+            const actual = await runEffectPromise(driver.getAriaSnapshot(selector, timeout));
             await mkdir(dirname(snapshotPath), { recursive: true });
             await writeFile(snapshotPath, `${normalizeAriaSnapshot(actual)}\n`, "utf8");
             return;
@@ -778,7 +830,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
               throw new Error("getAriaSnapshot() is not supported by the current driver");
             }
             const actual = normalizeAriaSnapshot(
-              await run(driver.getAriaSnapshot(selector, timeout)),
+              await runEffectPromise(driver.getAriaSnapshot(selector, timeout)),
             );
             if (actual !== baseline)
               throw new Error(
@@ -800,7 +852,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
       const excludeCss = options?.exclude?.map(selectorToCss).filter(Boolean) ?? [];
       const targetCss = selectorToCss(selector);
       return runStep("expect.toPassAccessibilityAudit", selector, () =>
-        run(
+        runEffectPromise(
           coord.assertAccessibilityAudit(ctx.platform, {
             severity: options?.severity,
             rules: options?.rules,
@@ -818,22 +870,22 @@ export function createPromiseExpect<T extends string = string, R extends string 
       runStep(
         `expect.toHaveAccessibilityLabel(${expected !== undefined ? JSON.stringify(expected) : ""})`,
         selector,
-        () => run(coord.assertAccessibilityLabel(selector, expected)),
+        () => runEffectPromise(coord.assertAccessibilityLabel(selector, expected)),
       ),
 
     toBeFocusable: () =>
       runStep("expect.toBeFocusable", selector, () =>
-        run(coord.assertFocusable(selector, ctx.platform)),
+        runEffectPromise(coord.assertFocusable(selector, ctx.platform)),
       ),
 
     toHaveRole: (expected, opts) =>
       runStep(`expect.toHaveRole(${JSON.stringify(expected)})`, selector, () =>
-        run(coord.assertRole(selector, expected, ctx.platform, opts)),
+        runEffectPromise(coord.assertRole(selector, expected, ctx.platform, opts)),
       ),
 
     toHaveMinTouchTarget: (size = 44) =>
       runStep(`expect.toHaveMinTouchTarget(${size})`, selector, () =>
-        run(coord.assertMinTouchTarget(selector, size)),
+        runEffectPromise(coord.assertMinTouchTarget(selector, size)),
       ),
   });
 
@@ -849,7 +901,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
       toPass: (opts?: RetryAssertionOptions) =>
         recordStep("expect.toPass", () =>
           retryAssertion(
-            () => runInRetryScope("expect(fn).toPass()", () => selectorOrFn()),
+            async () => {
+              await runInRetryScope("expect(fn).toPass()", () => selectorOrFn());
+            },
             resolveRetryTimeout(opts?.timeout),
             opts?.intervals,
           ),
@@ -858,29 +912,33 @@ export function createPromiseExpect<T extends string = string, R extends string 
   }
 
   const toHaveURL = (expected: UrlExpectation, opts?: WaitOptions) => {
-    const label = `expect.toHaveURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
-    return recordStep(label, () => run(coord.waitForURL(expected, opts)));
+    const label = `expect.toHaveURL(${formatUrlExpectedLabel(expected)})`;
+    return recordStep(label, () => runEffectPromise(coord.waitForURL(expected, opts)));
   };
   const toHaveTitle = (expected: string | RegExp, opts?: WaitOptions) => {
-    const label = `expect.toHaveTitle(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
-    return recordStep(label, () => run(coord.waitForTitle(expected, opts)));
+    const label = `expect.toHaveTitle(${formatExpectedLabel(expected)})`;
+    return recordStep(label, () => runEffectPromise(coord.waitForTitle(expected, opts)));
   };
   const noWasmTraps = () =>
     recordStep("expect.noWasmTraps()", async () => {
       let traps: WasmTrap[] = [];
       if (driver.getWasmTraps) {
-        traps = await run(driver.getWasmTraps());
+        traps = await runEffectPromise(driver.getWasmTraps());
       } else if (driver.getJSErrors) {
-        const errs = await run(driver.getJSErrors());
-        traps = errs
-          .filter((e) => isWasmTrapError(e))
-          .map((e) => ({
-            name: e.name ?? "WebAssembly.RuntimeError",
-            message: e.message,
-            source: "main" as const,
-            stack: e.stack,
-            timestamp: Date.now(),
-          }));
+        const errs = await runEffectPromise(driver.getJSErrors());
+        traps = errs.flatMap((e) =>
+          isWasmTrapError(e)
+            ? [
+                {
+                  name: e.name ?? "WebAssembly.RuntimeError",
+                  message: e.message,
+                  source: "main" as const,
+                  stack: e.stack,
+                  timestamp: Date.now(),
+                },
+              ]
+            : [],
+        );
       }
       if (traps.length > 0) {
         const summary = traps.map((t) => `[${t.source}] ${t.name}: ${t.message}`).join("\n  - ");
@@ -892,13 +950,11 @@ export function createPromiseExpect<T extends string = string, R extends string 
   const wasmMemoryBelow = (limit: number | string) =>
     recordStep(`expect.wasmMemoryBelow(${JSON.stringify(limit)})`, async () => {
       const limitBytes = parseByteSize(limit);
-      let metrics: WasmMetrics;
-      if (driver.getWasmMetrics) {
-        metrics = await run(driver.getWasmMetrics());
-      } else if (driver.evaluate) {
-        metrics = await run(
-          driver.evaluate<WasmMetrics>(
-            `(() => globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics() : {
+      const metrics: WasmMetrics = driver.getWasmMetrics
+        ? await runEffectPromise(driver.getWasmMetrics())
+        : await runEffectPromise(
+            driver.evaluate<WasmMetrics>(
+              `(() => globalThis.__spanaWasm ? globalThis.__spanaWasm.getMetrics() : {
               moduleCount: 0,
               pendingCount: 0,
               wasmMemoryBytes: 0,
@@ -909,11 +965,8 @@ export function createPromiseExpect<T extends string = string, R extends string 
               traps: [],
               modules: []
             })()`,
-          ),
-        );
-      } else {
-        throw new Error("Driver does not support WebAssembly memory inspection");
-      }
+            ),
+          );
       if (metrics.wasmMemoryBytes > limitBytes) {
         throw new Error(
           `Expected WebAssembly linear memory to be below ${formatByteSize(limitBytes)}, but measured ${formatByteSize(metrics.wasmMemoryBytes)} (${metrics.wasmMemoryPages} pages, peak ${formatByteSize(metrics.peakWasmMemoryBytes)})`,
@@ -923,10 +976,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
   const minFps = (requiredFps: number, opts?: { durationMs?: number }) =>
     recordStep(`expect.minFps(${requiredFps})`, async () => {
       const durationMs = Math.max(100, Math.round(opts?.durationMs ?? 500));
-      if (!driver.evaluate) {
-        throw new Error("Driver does not support FPS sampling");
-      }
-      const measured = await run(
+      const measured = await runEffectPromise(
         driver.evaluate<number>(
           `(() => new Promise((resolve) => {
             if (typeof requestAnimationFrame !== "function") { resolve(0); return; }
@@ -977,12 +1027,12 @@ export function createPromiseExpect<T extends string = string, R extends string 
     // Configurable own property, so the per-flow call timing can wrap it (and count expect.not.* calls).
     not: {
       toHaveURL: (expected: UrlExpectation, opts?: WaitOptions) => {
-        const label = `expect.not.toHaveURL(${typeof expected === "function" ? "<predicate>" : expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
-        return recordStep(label, () => run(coord.waitForURL(expected, opts, true)));
+        const label = `expect.not.toHaveURL(${formatUrlExpectedLabel(expected)})`;
+        return recordStep(label, () => runEffectPromise(coord.waitForURL(expected, opts, true)));
       },
       toHaveTitle: (expected: string | RegExp, opts?: WaitOptions) => {
-        const label = `expect.not.toHaveTitle(${expected instanceof RegExp ? String(expected) : JSON.stringify(expected)})`;
-        return recordStep(label, () => run(coord.waitForTitle(expected, opts, true)));
+        const label = `expect.not.toHaveTitle(${formatExpectedLabel(expected)})`;
+        return recordStep(label, () => runEffectPromise(coord.waitForTitle(expected, opts, true)));
       },
     },
     poll: <V>(fn: () => V | Promise<V>, opts?: RetryAssertionOptions): PollExpectation<V> => ({

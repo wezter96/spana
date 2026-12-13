@@ -26,6 +26,21 @@ export interface CapacitorBridgeOptions extends Omit<SpanaBridgeClientOptions, "
   androidEmulatorHost?: string;
 }
 
+function isPlatformGetter(value: unknown): value is () => string | null | undefined {
+  return typeof value === "function";
+}
+
+function detectCapacitorPlatform(): string | undefined {
+  const win: unknown = typeof window !== "undefined" ? window : undefined;
+  const capacitor =
+    typeof win === "object" && win !== null && "Capacitor" in win ? win.Capacitor : undefined;
+  const getPlatform =
+    typeof capacitor === "object" && capacitor !== null && "getPlatform" in capacitor
+      ? capacitor.getPlatform
+      : undefined;
+  return isPlatformGetter(getPlatform) ? String(getPlatform()) : undefined;
+}
+
 /**
  * Resolve the runner host automatically for Capacitor apps:
  * - When `useAdbReverse` is true (physical Android USB devices + emulators), uses `127.0.0.1`
@@ -40,20 +55,8 @@ export function resolveCapacitorBridgeHost(
   if (useAdbReverse) {
     return "127.0.0.1";
   }
-  const win: unknown = typeof window !== "undefined" ? window : undefined;
-  const capacitor =
-    typeof win === "object" && win !== null && "Capacitor" in win ? win.Capacitor : undefined;
-  const getPlatform =
-    typeof capacitor === "object" && capacitor !== null && "getPlatform" in capacitor
-      ? capacitor.getPlatform
-      : undefined;
-  const detected =
-    platform ?? (typeof getPlatform === "function" ? String(getPlatform()) : undefined);
-
-  if (detected === "android") {
-    return androidEmulatorHost;
-  }
-  return "127.0.0.1";
+  const detected = platform ?? detectCapacitorPlatform();
+  return detected === "android" ? androidEmulatorHost : "127.0.0.1";
 }
 
 /**

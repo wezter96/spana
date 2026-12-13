@@ -1,16 +1,21 @@
+import { isCdpJsonObject, type CdpJsonObject, type CdpJsonValue } from "../channels/cdp-client.js";
 import { ifTruthy, whenObj } from "../core/compact.js";
 /**
  * HAR 1.2 recording for the Direct CDP engine, built from `Network.*` events, so
  * `artifacts.har` and `app.getHAR()` work without Playwright. Same entry shape as the Playwright
  * driver's HAR (no response bodies).
  */
-import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
+import { asOptNumber, asOptString } from "../core/type-guards.js";
 import type {
   BrowserHAR,
   BrowserHAREntry,
   BrowserHARHeader,
   BrowserHARPage,
 } from "./raw-driver.js";
+
+interface HeaderMap {
+  [name: string]: string;
+}
 
 interface CdpHarTiming {
   requestTime?: number;
@@ -28,7 +33,7 @@ interface CdpHarTiming {
 interface CdpHarRequest {
   url: string;
   method: string;
-  headers: Record<string, string>;
+  headers: HeaderMap;
   postData?: string;
 }
 
@@ -39,7 +44,7 @@ interface CdpHarResponse {
   mimeType?: string;
   remoteIPAddress?: string;
   encodedDataLength?: number;
-  headers: Record<string, string>;
+  headers: HeaderMap;
   timing?: CdpHarTiming;
 }
 
@@ -47,87 +52,98 @@ interface Pending {
   pageref: string;
   wallTimeMs: number;
   request: CdpHarRequest;
-  requestHeaders: Record<string, string>;
+  requestHeaders: HeaderMap;
   resourceType?: string;
   response?: CdpHarResponse;
-  responseHeaders?: Record<string, string>;
+  responseHeaders?: HeaderMap;
 }
 
-const toScalarString = (value: unknown, fallback: string): string => {
+interface ComputedHarTimings {
+  readonly timings: BrowserHAREntry["timings"];
+  readonly totalTime: number;
+}
+
+function asCdpObject(value: CdpJsonValue): CdpJsonObject | undefined {
+  return isCdpJsonObject(value) ? value : undefined;
+}
+
+const toScalarString = (value: CdpJsonValue, fallback: string): string => {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   return fallback;
 };
 
-const toOptScalarString = (value: unknown): string | undefined => {
+const toOptScalarString = (value: CdpJsonValue): string | undefined => {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   return undefined;
 };
 
-const toHeaders = (value: unknown): Record<string, string> => {
-  const out: Record<string, string> = {};
-  if (!isRecord(value)) return out;
-  for (const [k, v] of Object.entries(value)) out[k] = toScalarString(v, "");
+const toHeaders = (value: CdpJsonValue): HeaderMap => {
+  const out: HeaderMap = {};
+  const obj = asCdpObject(value);
+  if (!obj) return out;
+  for (const [k, v] of Object.entries(obj)) out[k] = toScalarString(v, "");
   return out;
 };
 
-const parseTiming = (value: unknown): CdpHarTiming | undefined => {
-  if (!isRecord(value)) return undefined;
+const parseTiming = (value: CdpJsonValue): CdpHarTiming | undefined => {
+  const obj = asCdpObject(value);
+  if (!obj) return undefined;
   return {
-    requestTime: asOptNumber(value["requestTime"]),
-    dnsStart: asOptNumber(value["dnsStart"]),
-    dnsEnd: asOptNumber(value["dnsEnd"]),
-    connectStart: asOptNumber(value["connectStart"]),
-    connectEnd: asOptNumber(value["connectEnd"]),
-    sslStart: asOptNumber(value["sslStart"]),
-    sslEnd: asOptNumber(value["sslEnd"]),
-    sendStart: asOptNumber(value["sendStart"]),
-    sendEnd: asOptNumber(value["sendEnd"]),
-    receiveHeadersEnd: asOptNumber(value["receiveHeadersEnd"]),
+    requestTime: asOptNumber(obj["requestTime"]),
+    dnsStart: asOptNumber(obj["dnsStart"]),
+    dnsEnd: asOptNumber(obj["dnsEnd"]),
+    connectStart: asOptNumber(obj["connectStart"]),
+    connectEnd: asOptNumber(obj["connectEnd"]),
+    sslStart: asOptNumber(obj["sslStart"]),
+    sslEnd: asOptNumber(obj["sslEnd"]),
+    sendStart: asOptNumber(obj["sendStart"]),
+    sendEnd: asOptNumber(obj["sendEnd"]),
+    receiveHeadersEnd: asOptNumber(obj["receiveHeadersEnd"]),
   };
 };
 
-const parseRequest = (value: unknown): CdpHarRequest => {
-  if (!isRecord(value)) {
+const parseRequest = (value: CdpJsonValue): CdpHarRequest => {
+  const obj = asCdpObject(value);
+  if (!obj) {
     return { url: "", method: "GET", headers: {} };
   }
   return {
-    url: toScalarString(value["url"], ""),
-    method: toScalarString(value["method"], "GET"),
-    headers: toHeaders(value["headers"]),
-    postData: asOptString(value["postData"]),
+    url: toScalarString(obj["url"], ""),
+    method: toScalarString(obj["method"], "GET"),
+    headers: toHeaders(obj["headers"]),
+    postData: asOptString(obj["postData"]),
   };
 };
 
-const parseResponse = (value: unknown): CdpHarResponse | undefined => {
-  if (!isRecord(value)) return undefined;
-  const rawStatus = value["status"];
-  const remoteIp = toOptScalarString(value["remoteIPAddress"]);
+const parseResponse = (value: CdpJsonValue): CdpHarResponse | undefined => {
+  const obj = asCdpObject(value);
+  if (!obj) return undefined;
+  const rawStatus = obj["status"];
+  const remoteIp = toOptScalarString(obj["remoteIPAddress"]);
   return {
     status: rawStatus !== undefined && rawStatus !== null ? Number(rawStatus) : 0,
-    statusText: toScalarString(value["statusText"], ""),
-    protocol: asOptString(value["protocol"]),
-    mimeType: toOptScalarString(value["mimeType"]),
+    statusText: toScalarString(obj["statusText"], ""),
+    protocol: asOptString(obj["protocol"]),
+    mimeType: toOptScalarString(obj["mimeType"]),
     remoteIPAddress: remoteIp !== undefined && remoteIp !== "" ? remoteIp : undefined,
-    encodedDataLength: asOptNumber(value["encodedDataLength"]),
-    headers: toHeaders(value["headers"]),
-    timing: parseTiming(value["timing"]),
+    encodedDataLength: asOptNumber(obj["encodedDataLength"]),
+    headers: toHeaders(obj["headers"]),
+    timing: parseTiming(obj["timing"]),
   };
 };
 
-const harHeaders = (h: Record<string, string>): BrowserHARHeader[] =>
+const harHeaders = (h: HeaderMap): BrowserHARHeader[] =>
   Object.entries(h).map(([name, value]) => ({ name, value }));
 
 const queryString = (url: string): BrowserHARHeader[] => {
-  try {
-    return [...new URL(url).searchParams].map(([name, value]) => ({ name, value }));
-  } catch {
-    return [];
-  }
+  const parsed = URL.parse(url);
+  if (!parsed) return [];
+  return [...parsed.searchParams].map(([name, value]) => ({ name, value }));
 };
 
-const header = (h: Record<string, string> | undefined, name: string): string | undefined => {
+const header = (h: HeaderMap | undefined, name: string): string | undefined => {
   if (!h) return undefined;
   const key = Object.keys(h).find((k) => k.toLowerCase() === name);
   return key === undefined ? undefined : h[key];
@@ -136,20 +152,43 @@ const header = (h: Record<string, string> | undefined, name: string): string | u
 const span = (a: number | undefined, b: number | undefined): number =>
   a !== undefined && b !== undefined && a >= 0 && b >= a ? b - a : -1;
 
-const httpVersion = (protocol: unknown): string => {
-  const p = typeof protocol === "string" ? protocol.toLowerCase() : "";
+const httpVersion = (protocol: string | undefined): string => {
+  const p = protocol ? protocol.toLowerCase() : "";
   if (p === "h2") return "HTTP/2.0";
   if (p === "h3" || p.startsWith("h3-")) return "HTTP/3.0";
   return p ? p.toUpperCase() : "HTTP/1.1";
 };
+
+function computeHarTimings(
+  t: CdpHarTiming | undefined,
+  endTimestamp: CdpJsonValue,
+): ComputedHarTimings {
+  const startMs = t?.requestTime !== undefined ? t.requestTime * 1000 : undefined;
+  const endMs = typeof endTimestamp === "number" ? endTimestamp * 1000 : undefined;
+  const dns = span(t?.dnsStart, t?.dnsEnd);
+  const connect = span(t?.connectStart, t?.connectEnd);
+  const ssl = span(t?.sslStart, t?.sslEnd);
+  const send = Math.max(0, span(t?.sendStart, t?.sendEnd));
+  const receiveHeadersEnd = t?.receiveHeadersEnd;
+  const wait = span(t?.sendEnd, receiveHeadersEnd);
+  const receive =
+    startMs !== undefined && endMs !== undefined && receiveHeadersEnd !== undefined
+      ? Math.max(0, endMs - (startMs + receiveHeadersEnd))
+      : -1;
+  const totalTime = [dns, connect, send, wait, receive].reduce((a, b) => a + Math.max(0, b), 0);
+  return {
+    timings: { blocked: 0, dns, connect, ssl, send, wait, receive },
+    totalTime,
+  };
+}
 
 export class CdpHarRecorder {
   private pending = new Map<string, Pending>();
   private entries: BrowserHAREntry[] = [];
   private pages = new Map<string, BrowserHARPage>();
   /** Request extra info can arrive before or after the main event; kept until both are seen. */
-  private extraRequestHeaders = new Map<string, Record<string, string>>();
-  private extraResponseHeaders = new Map<string, Record<string, string>>();
+  private extraRequestHeaders = new Map<string, HeaderMap>();
+  private extraResponseHeaders = new Map<string, HeaderMap>();
 
   constructor(private readonly browserName = "Chromium") {}
 
@@ -162,8 +201,8 @@ export class CdpHarRecorder {
   }
 
   /** `key` must be unique per request across sessions (e.g. `${sessionId}:${requestId}`). */
-  onRequestWillBeSent(key: string, pageref: string, rawParams: unknown): void {
-    const p = isRecord(rawParams) ? rawParams : {};
+  onRequestWillBeSent(key: string, pageref: string, rawParams: CdpJsonObject): void {
+    const p = rawParams;
     const prior = this.pending.get(key);
     const redirectResponse = parseResponse(p["redirectResponse"]);
     if (prior && redirectResponse) {
@@ -197,19 +236,17 @@ export class CdpHarRecorder {
     this.extraRequestHeaders.delete(key);
   }
 
-  onRequestExtraInfo(key: string, rawParams: unknown): void {
-    const p = isRecord(rawParams) ? rawParams : {};
-    const headers = toHeaders(p["headers"]);
+  onRequestExtraInfo(key: string, rawParams: CdpJsonObject): void {
+    const headers = toHeaders(rawParams["headers"]);
     const entry = this.pending.get(key);
     if (entry) Object.assign(entry.requestHeaders, headers);
     else this.extraRequestHeaders.set(key, headers);
   }
 
-  onResponseReceived(key: string, rawParams: unknown): void {
-    const p = isRecord(rawParams) ? rawParams : {};
+  onResponseReceived(key: string, rawParams: CdpJsonObject): void {
     const entry = this.pending.get(key);
     if (!entry) return;
-    const response = parseResponse(p["response"]);
+    const response = parseResponse(rawParams["response"]);
     entry.response = response;
     entry.responseHeaders = {
       ...response?.headers,
@@ -218,9 +255,8 @@ export class CdpHarRecorder {
     this.extraResponseHeaders.delete(key);
   }
 
-  onResponseExtraInfo(key: string, rawParams: unknown): void {
-    const p = isRecord(rawParams) ? rawParams : {};
-    const headers = toHeaders(p["headers"]);
+  onResponseExtraInfo(key: string, rawParams: CdpJsonObject): void {
+    const headers = toHeaders(rawParams["headers"]);
     const entry = this.pending.get(key);
     if (entry?.response) {
       entry.responseHeaders = { ...entry.responseHeaders, ...headers };
@@ -229,27 +265,25 @@ export class CdpHarRecorder {
     }
   }
 
-  onLoadingFinished(key: string, rawParams: unknown): void {
-    const p = isRecord(rawParams) ? rawParams : {};
+  onLoadingFinished(key: string, rawParams: CdpJsonObject): void {
     const entry = this.pending.get(key);
     if (!entry) return;
     this.pending.delete(key);
-    if (entry.response) this.finish(key, entry, p["timestamp"], p["encodedDataLength"]);
+    if (entry.response)
+      this.finish(key, entry, rawParams["timestamp"], rawParams["encodedDataLength"]);
   }
 
-  onLoadingFailed(key: string, rawParams: unknown): void {
-    const p = isRecord(rawParams) ? rawParams : {};
+  onLoadingFailed(key: string, rawParams: CdpJsonObject): void {
     const entry = this.pending.get(key);
     if (!entry) return;
     this.pending.delete(key);
     this.extraResponseHeaders.delete(key);
-    const req = entry.request;
-    const postData = req.postData;
+    const postData = entry.request.postData;
     this.entries.push({
       ...this.requestPart(entry, postData, ""),
       response: {
         status: 0,
-        statusText: toScalarString(p["errorText"], "Request failed"),
+        statusText: toScalarString(rawParams["errorText"], "Request failed"),
         httpVersion: "",
         headers: [],
         redirectURL: "",
@@ -307,31 +341,22 @@ export class CdpHarRecorder {
     };
   }
 
-  protected finish(key: string, entry: Pending, endTimestamp: unknown, encoded: unknown): void {
+  protected finish(
+    key: string,
+    entry: Pending,
+    endTimestamp: CdpJsonValue,
+    encoded: CdpJsonValue,
+  ): void {
     this.pending.delete(key);
     const res = entry.response;
     if (!res) return;
     const headers = entry.responseHeaders ?? {};
     const version = httpVersion(res.protocol);
-    const t = res.timing;
-    const requestTime = t?.requestTime;
-    const startMs = requestTime !== undefined ? requestTime * 1000 : undefined;
-    const endMs = typeof endTimestamp === "number" ? endTimestamp * 1000 : undefined;
-    const dns = span(t?.dnsStart, t?.dnsEnd);
-    const connect = span(t?.connectStart, t?.connectEnd);
-    const ssl = span(t?.sslStart, t?.sslEnd);
-    const send = Math.max(0, span(t?.sendStart, t?.sendEnd));
-    const receiveHeadersEnd = t?.receiveHeadersEnd;
-    const wait = span(t?.sendEnd, receiveHeadersEnd);
-    const receive =
-      startMs !== undefined && endMs !== undefined && receiveHeadersEnd !== undefined
-        ? Math.max(0, endMs - (startMs + receiveHeadersEnd))
-        : -1;
+    const { timings, totalTime } = computeHarTimings(res.timing, endTimestamp);
     const size = typeof encoded === "number" ? encoded : 0;
-    const postData = entry.request.postData;
     this.entries.push({
-      ...this.requestPart(entry, postData, version),
-      time: [dns, connect, send, wait, receive].reduce((a, b) => a + Math.max(0, b), 0),
+      ...this.requestPart(entry, entry.request.postData, version),
+      time: totalTime,
       response: {
         status: res.status,
         statusText: res.statusText,
@@ -346,7 +371,7 @@ export class CdpHarRecorder {
         },
       },
       cache: {},
-      timings: { blocked: 0, dns, connect, ssl, send, wait, receive },
+      timings,
       ...whenObj(res.remoteIPAddress, { serverIPAddress: res.remoteIPAddress }),
       ...ifTruthy(entry.resourceType, (v) => ({ _resourceType: v })),
     });

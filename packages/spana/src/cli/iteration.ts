@@ -1,3 +1,4 @@
+import { Option, Schema } from "effect";
 import { execFileSync } from "node:child_process";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -23,6 +24,19 @@ export interface LastRunState {
   failedSourcePaths: string[];
   flows: LastRunFlowRecord[];
 }
+
+const LastRunStateEnvelopeJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    schemaVersion: Schema.Literal(SCHEMA_VERSION),
+    flowDir: Schema.String,
+    platforms: Schema.Array(Schema.String),
+    failedFlowNames: Schema.Array(Schema.String),
+    failedSourcePaths: Schema.Array(Schema.String),
+    flows: Schema.Array(Schema.Json),
+  }),
+);
+
+const DurationHintsJsonSchema = Schema.fromJsonString(Schema.JsonObject);
 
 export function buildLastRunState(options: {
   flowDir: string;
@@ -61,61 +75,42 @@ export function buildLastRunState(options: {
   };
 }
 
-function toStringArray(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string") return null;
-    out.push(item);
-  }
-  return out;
+function parseLastRunFlowRecord(item: Schema.Json): LastRunFlowRecord | null {
+  if (!isRecord(item)) return null;
+  const name = asOptString(item["name"]);
+  const platform = asOptString(item["platform"]);
+  const passed = item["passed"];
+  if (name === undefined || platform === undefined || typeof passed !== "boolean") return null;
+  return {
+    name,
+    platform,
+    passed,
+    durationMs: asOptNumber(item["durationMs"]),
+    sourcePath: asOptString(item["sourcePath"]),
+  };
 }
 
 export async function readLastRunState(filePath: string): Promise<LastRunState | null> {
-  try {
-    const raw = await readFile(filePath, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed) || parsed["schemaVersion"] !== SCHEMA_VERSION) return null;
-    const flowDir = asOptString(parsed["flowDir"]);
-    const platforms = toStringArray(parsed["platforms"]);
-    const failedFlowNames = toStringArray(parsed["failedFlowNames"]);
-    const failedSourcePaths = toStringArray(parsed["failedSourcePaths"]);
-    const rawFlows = parsed["flows"];
-    if (
-      flowDir === undefined ||
-      !platforms ||
-      !failedFlowNames ||
-      !failedSourcePaths ||
-      !Array.isArray(rawFlows)
-    ) {
-      return null;
-    }
-    const flows: LastRunFlowRecord[] = [];
-    for (const item of rawFlows) {
-      if (!isRecord(item)) continue;
-      const name = asOptString(item["name"]);
-      const platform = asOptString(item["platform"]);
-      const passed = item["passed"];
-      if (name === undefined || platform === undefined || typeof passed !== "boolean") continue;
-      flows.push({
-        name,
-        platform,
-        passed,
-        durationMs: asOptNumber(item["durationMs"]),
-        sourcePath: asOptString(item["sourcePath"]),
-      });
-    }
-    return {
-      schemaVersion: SCHEMA_VERSION,
-      flowDir,
-      platforms,
-      failedFlowNames,
-      failedSourcePaths,
-      flows,
-    };
-  } catch {
-    return null;
+  const raw = await readFile(filePath, "utf8").catch(() => null);
+  if (raw === null) return null;
+
+  const parsed = Schema.decodeOption(LastRunStateEnvelopeJsonSchema)(raw);
+  if (Option.isNone(parsed)) return null;
+
+  const flows: LastRunFlowRecord[] = [];
+  for (const item of parsed.value.flows) {
+    const record = parseLastRunFlowRecord(item);
+    if (record !== null) flows.push(record);
   }
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    flowDir: parsed.value.flowDir,
+    platforms: [...parsed.value.platforms],
+    failedFlowNames: [...parsed.value.failedFlowNames],
+    failedSourcePaths: [...parsed.value.failedSourcePaths],
+    flows,
+  };
 }
 
 /**
@@ -123,14 +118,14 @@ export async function readLastRunState(filePath: string): Promise<LastRunState |
  * previous run's `last-run.json` so `--parallel` schedules the slowest flows first.
  */
 export function extractDurationHints(state: LastRunState | null): Record<string, number> {
-  const hints: Record<string, number> = {};
-  if (!state?.flows) return hints;
+  const hints = new Map<string, number>();
+  if (!state?.flows) return Object.fromEntries(hints);
   for (const entry of state.flows) {
     if (typeof entry.durationMs === "number" && entry.durationMs > 0) {
-      hints[entry.name] = Math.max(hints[entry.name] ?? 0, entry.durationMs);
+      hints.set(entry.name, Math.max(hints.get(entry.name) ?? 0, entry.durationMs));
     }
   }
-  return hints;
+  return Object.fromEntries(hints);
 }
 
 export async function writeLastRunState(filePath: string, state: LastRunState): Promise<void> {
@@ -139,26 +134,42 @@ export async function writeLastRunState(filePath: string, state: LastRunState): 
   await writeFile(filePath, JSON.stringify(state, null, 2), "utf8");
 }
 
-function mergeParsedDurationHints(raw: unknown, out: Record<string, number>): void {
-  if (!isRecord(raw)) return;
-  const obj = raw;
-  if (Array.isArray(obj["flows"])) {
-    for (const entry of obj["flows"]) {
-      if (!isRecord(entry)) continue;
-      const name = asOptString(entry["name"]);
-      const durationMs = asOptNumber(entry["durationMs"]);
-      if (name !== undefined && durationMs !== undefined && durationMs > 0) {
-        out[name] = Math.max(out[name] ?? 0, Math.round(durationMs));
-      }
+function mergeFlowArrayDurationHints(
+  flows: readonly Schema.Json[],
+  out: Map<string, number>,
+): void {
+  for (const entry of flows) {
+    if (!isRecord(entry)) continue;
+    const name = asOptString(entry["name"]);
+    const durationMs = asOptNumber(entry["durationMs"]);
+    if (name !== undefined && durationMs !== undefined && durationMs > 0) {
+      out.set(name, Math.max(out.get(name) ?? 0, Math.round(durationMs)));
     }
+  }
+}
+
+function mergeDurationRecordHints(source: Schema.JsonObject, out: Map<string, number>): void {
+  for (const [name, val] of Object.entries(source)) {
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      out.set(name, Math.max(out.get(name) ?? 0, Math.round(val)));
+    }
+  }
+}
+
+function mergeParsedDurationHints(raw: string, out: Map<string, number>): void {
+  const parsed = Schema.decodeOption(DurationHintsJsonSchema)(raw);
+  if (Option.isNone(parsed)) return;
+
+  const obj = parsed.value;
+  const rawFlows = obj["flows"];
+  if (Array.isArray(rawFlows)) {
+    mergeFlowArrayDurationHints(rawFlows, out);
     return;
   }
-  const mapSource = isRecord(obj["durations"]) ? obj["durations"] : obj;
-  for (const [name, val] of Object.entries(mapSource)) {
-    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-      out[name] = Math.max(out[name] ?? 0, Math.round(val));
-    }
-  }
+
+  const rawDurations = obj["durations"];
+  const mapSource = isRecord(rawDurations) ? rawDurations : obj;
+  mergeDurationRecordHints(mapSource, out);
 }
 
 /**
@@ -168,30 +179,26 @@ function mergeParsedDurationHints(raw: unknown, out: Record<string, number>): vo
  * - a directory of shard timing JSON files (merged taking max duration per flow).
  */
 export async function readDurationHintsFile(filePath: string): Promise<Record<string, number>> {
-  const out: Record<string, number> = {};
-  try {
-    const info = await stat(filePath);
-    if (info.isDirectory()) {
-      const entries = (await readdir(filePath)).filter((f) => f.endsWith(".json")).toSorted();
-      const rawFiles = await Promise.all(
-        entries.map((name) => readFile(join(filePath, name), "utf8").catch(() => null)),
-      );
-      for (const raw of rawFiles) {
-        if (raw === null) continue;
-        try {
-          mergeParsedDurationHints(JSON.parse(raw), out);
-        } catch {
-          // ignore unreadable or malformed shard file
-        }
-      }
-      return out;
+  const out = new Map<string, number>();
+  const info = await stat(filePath).catch(() => null);
+  if (info === null) return Object.fromEntries(out);
+
+  if (info.isDirectory()) {
+    const entries = (await readdir(filePath).catch(() => []))
+      .filter((f) => f.endsWith(".json"))
+      .toSorted();
+    const rawFiles = await Promise.all(
+      entries.map((name) => readFile(join(filePath, name), "utf8").catch(() => null)),
+    );
+    for (const raw of rawFiles) {
+      if (raw !== null) mergeParsedDurationHints(raw, out);
     }
-    const raw = await readFile(filePath, "utf8");
-    mergeParsedDurationHints(JSON.parse(raw), out);
-  } catch {
-    // missing or unreadable timings file — fail open with empty hints
+    return Object.fromEntries(out);
   }
-  return out;
+
+  const raw = await readFile(filePath, "utf8").catch(() => null);
+  if (raw !== null) mergeParsedDurationHints(raw, out);
+  return Object.fromEntries(out);
 }
 
 /**
@@ -204,19 +211,15 @@ export async function writeDurationHintsFile(
   results: FlowResult[],
   existingHints?: Record<string, number>,
 ): Promise<Record<string, number>> {
-  const merged: Record<string, number> = {
-    ...(existingHints ?? (await readDurationHintsFile(filePath))),
-  };
+  const baseHints = existingHints ?? (await readDurationHintsFile(filePath));
+  const merged = new Map<string, number>(Object.entries(baseHints));
   for (const r of results) {
     if (typeof r.durationMs === "number" && Number.isFinite(r.durationMs) && r.durationMs > 0) {
-      merged[r.name] = Math.round(r.durationMs);
+      merged.set(r.name, Math.round(r.durationMs));
     }
   }
-  const sorted: Record<string, number> = {};
-  for (const key of Object.keys(merged).toSorted()) {
-    const duration = merged[key];
-    if (duration !== undefined) sorted[key] = duration;
-  }
+  const sortedEntries = [...merged.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const sorted = Object.fromEntries(sortedEntries);
   const dir = dirname(filePath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   await writeFile(filePath, `${JSON.stringify(sorted, null, 2)}\n`, "utf8");

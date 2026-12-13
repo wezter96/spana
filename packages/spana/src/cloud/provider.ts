@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { isRecord } from "../core/type-guards.js";
 import type { AppConfig, AppiumExecutionConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import { BrowserStackProvider } from "./browserstack.js";
@@ -32,18 +33,16 @@ export interface CloudProvider {
 }
 
 export function detectProvider(appiumUrl: string): CloudProvider | null {
-  let hostname: string;
-  try {
-    hostname = new URL(appiumUrl).hostname;
-  } catch {
+  const parsed = URL.parse(appiumUrl);
+  if (!parsed) {
     return null;
   }
 
-  if (hostname.includes("browserstack.com")) {
+  if (parsed.hostname.includes("browserstack.com")) {
     return new BrowserStackProvider();
   }
 
-  if (hostname.includes("saucelabs.com")) {
+  if (parsed.hostname.includes("saucelabs.com")) {
     return new SauceLabsProvider();
   }
 
@@ -55,16 +54,26 @@ const noopHelper: CloudProviderHelper = {
   cleanup: async () => {},
 };
 
+function isCloudProvider(candidate: unknown): candidate is CloudProvider {
+  return (
+    isRecord(candidate) &&
+    typeof candidate["name"] === "function" &&
+    typeof candidate["createHelper"] === "function" &&
+    typeof candidate["extractMeta"] === "function" &&
+    typeof candidate["reportResult"] === "function"
+  );
+}
+
 async function loadCustomProvider(modulePath: string): Promise<CloudProvider> {
   const resolved = resolve(process.cwd(), modulePath);
-  const mod = await import(resolved);
-  const provider: CloudProvider = mod.default;
-  if (!provider || typeof provider.name !== "function") {
+  const mod: unknown = await import(resolved);
+  const candidate = isRecord(mod) ? mod["default"] : undefined;
+  if (!isCloudProvider(candidate)) {
     throw new Error(
       `Custom cloud provider module "${modulePath}" must have a default export conforming to the CloudProvider interface.`,
     );
   }
-  return provider;
+  return candidate;
 }
 
 export async function createCloudProviderHelper(

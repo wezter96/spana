@@ -1,41 +1,66 @@
 import { Predicate } from "effect";
-import type { Element } from "../schemas/element.js";
-import type {
-  Selector,
-  ExtendedSelector,
-  RelativeSelector,
-  SystemUIElementType,
-} from "../schemas/selector.js";
-import { isRelativeSelector } from "../schemas/selector.js";
 import { isRecord } from "../core/type-guards.js";
+import type { Element } from "../schemas/element.js";
+import {
+  isRelativeSelector,
+  type ExtendedSelector,
+  type ObjectSelector,
+  type RelativeSelector,
+  type Selector,
+  type SelectorModifiers,
+  type SystemUIElementType,
+} from "../schemas/selector.js";
 
-const SYSTEM_UI_ELEMENT_TYPES: Record<SystemUIElementType, ReadonlySet<string>> = {
-  textField: new Set([
-    "xcuielementtypetextfield",
-    "xcuielementtypesearchfield",
-    "xcuielementtypetextview",
-    "android.widget.edittext",
-    "android.widget.autocompletetextview",
-    "input",
-    "textarea",
-  ]),
-  secureTextField: new Set(["xcuielementtypesecuretextfield", "android.widget.edittext"]),
-  button: new Set([
-    "xcuielementtypebutton",
-    "android.widget.button",
-    "android.widget.imagebutton",
+const SYSTEM_UI_ELEMENT_TYPES: ReadonlyMap<string, ReadonlySet<string>> = new Map<
+  SystemUIElementType,
+  ReadonlySet<string>
+>([
+  [
+    "textField",
+    new Set([
+      "xcuielementtypetextfield",
+      "xcuielementtypesearchfield",
+      "xcuielementtypetextview",
+      "android.widget.edittext",
+      "android.widget.autocompletetextview",
+      "input",
+      "textarea",
+    ]),
+  ],
+  ["secureTextField", new Set(["xcuielementtypesecuretextfield", "android.widget.edittext"])],
+  [
     "button",
-  ]),
-  switch: new Set([
-    "xcuielementtypeswitch",
-    "xcuielementtypetoggle",
-    "android.widget.switch",
-    "android.widget.checkbox",
-    "android.widget.togglebutton",
-  ]),
-  link: new Set(["xcuielementtypelink", "a"]),
-  text: new Set(["xcuielementtypestatictext", "android.widget.textview"]),
-};
+    new Set([
+      "xcuielementtypebutton",
+      "android.widget.button",
+      "android.widget.imagebutton",
+      "button",
+    ]),
+  ],
+  [
+    "switch",
+    new Set([
+      "xcuielementtypeswitch",
+      "xcuielementtypetoggle",
+      "android.widget.switch",
+      "android.widget.checkbox",
+      "android.widget.togglebutton",
+    ]),
+  ],
+  ["link", new Set(["xcuielementtypelink", "a"])],
+  ["text", new Set(["xcuielementtypestatictext", "android.widget.textview"])],
+]);
+
+type RoleSelector = Extract<ObjectSelector, { role: string }>;
+type NonPointObjectSelector = Exclude<ObjectSelector, { point: { x: number; y: number } }>;
+
+function pushChildrenReversed(stack: Element[], children: readonly Element[] | undefined): void {
+  if (!children) return;
+  for (let i = children.length - 1; i >= 0; i--) {
+    const child = children[i];
+    if (child) stack.push(child);
+  }
+}
 
 /** Flatten an element tree into a list (iterative DFS — avoids recursive spread allocation) */
 export function flattenElements(root: Element): Element[] {
@@ -45,12 +70,7 @@ export function flattenElements(root: Element): Element[] {
     const node = stack.pop();
     if (!node) continue;
     result.push(node);
-    if (node.children) {
-      // Push in reverse so left-most children are visited first (preserves DFS order)
-      for (let i = node.children.length - 1; i >= 0; i--) {
-        stack.push(node.children[i]);
-      }
-    }
+    pushChildrenReversed(stack, node.children);
   }
   return result;
 }
@@ -59,9 +79,14 @@ const WS_RUN_RE = /[\s\u00a0\u202f]+/g;
 const NEEDS_WS_NORM_RE = /[\t\n\r\v\f\u00a0\u202f]|  |^ | $/;
 
 function normalizeWs(s: string): string {
-  if (s.length === 0) return "";
-  if (!NEEDS_WS_NORM_RE.test(s)) return s;
+  if (s.length === 0 || !NEEDS_WS_NORM_RE.test(s)) return s;
   return s.replaceAll(WS_RUN_RE, " ").trim();
+}
+
+function normalizeNonEmpty(s: string | undefined): string | undefined {
+  if (!s) return undefined;
+  const norm = normalizeWs(s);
+  return norm.length > 0 ? norm : undefined;
 }
 
 interface CompiledTextSpec {
@@ -71,14 +96,9 @@ interface CompiledTextSpec {
 }
 
 function compileTextSpec(spec: string | RegExp, exact?: boolean): CompiledTextSpec {
-  if (Predicate.isRegExp(spec)) {
-    return { regex: spec, exact: Boolean(exact) };
-  }
+  if (Predicate.isRegExp(spec)) return { regex: spec, exact: Boolean(exact) };
   const norm = normalizeWs(spec);
-  return {
-    needle: exact ? norm : norm.toLowerCase(),
-    exact: Boolean(exact),
-  };
+  return { needle: exact ? norm : norm.toLowerCase(), exact: Boolean(exact) };
 }
 
 function matchCompiledTextSpec(actual: string, compiled: CompiledTextSpec): boolean {
@@ -91,51 +111,44 @@ function matchCompiledTextSpec(actual: string, compiled: CompiledTextSpec): bool
     : normActual.toLowerCase().includes(compiled.needle ?? "");
 }
 
-function computeAccessibleName(element: Element): string {
-  if (element.accessibilityLabel) {
-    const norm = normalizeWs(element.accessibilityLabel);
-    if (norm.length > 0) return norm;
-  }
-  const ariaLabel = element.attributes?.["aria-label"];
-  if (ariaLabel) {
-    const norm = normalizeWs(ariaLabel);
-    if (norm.length > 0) return norm;
-  }
-  if (element.text) {
-    const norm = normalizeWs(element.text);
-    if (norm.length > 0) return norm;
-  }
-  if (!element.children || element.children.length === 0) {
-    return "";
-  }
+function getOwnAccessibleName(element: Element): string | undefined {
+  return (
+    normalizeNonEmpty(element.accessibilityLabel) ??
+    normalizeNonEmpty(element.attributes?.["aria-label"]) ??
+    normalizeNonEmpty(element.text)
+  );
+}
+
+function collectDescendantNames(children: readonly Element[]): string[] {
   const parts: string[] = [];
   const stack: Element[] = [];
-  for (let i = element.children.length - 1; i >= 0; i--) {
-    stack.push(element.children[i]);
-  }
+  pushChildrenReversed(stack, children);
+
   while (stack.length > 0) {
     const child = stack.pop();
-    if (!child) continue;
-    if (child.attributes?.["aria-hidden"] === "true") continue;
-    if (child.visible === false) continue;
-    const childLabel = child.accessibilityLabel ?? child.attributes?.["aria-label"];
-    if (childLabel) {
-      const norm = normalizeWs(childLabel);
-      if (norm.length > 0) {
-        parts.push(norm);
-        continue;
-      }
+    if (!child || child.attributes?.["aria-hidden"] === "true" || child.visible === false) {
+      continue;
     }
-    if (child.text) {
-      const norm = normalizeWs(child.text);
-      if (norm.length > 0) parts.push(norm);
+    const directLabel = normalizeNonEmpty(
+      child.accessibilityLabel ?? child.attributes?.["aria-label"],
+    );
+    if (directLabel) {
+      parts.push(directLabel);
+      continue;
     }
-    if (child.children && child.children.length > 0) {
-      for (let i = child.children.length - 1; i >= 0; i--) {
-        stack.push(child.children[i]);
-      }
-    }
+    const text = normalizeNonEmpty(child.text);
+    if (text) parts.push(text);
+    pushChildrenReversed(stack, child.children);
   }
+
+  return parts;
+}
+
+function computeAccessibleName(element: Element): string {
+  const ownName = getOwnAccessibleName(element);
+  if (ownName !== undefined) return ownName;
+  if (!element.children || element.children.length === 0) return "";
+  const parts = collectDescendantNames(element.children);
   const onlyPart = parts[0];
   return parts.length === 1 && onlyPart !== undefined ? onlyPart : normalizeWs(parts.join(" "));
 }
@@ -143,104 +156,107 @@ function computeAccessibleName(element: Element): string {
 function hasMatchingDescendant(element: Element, predicate: (el: Element) => boolean): boolean {
   if (!element.children || element.children.length === 0) return false;
   const stack: Element[] = [];
-  for (let i = element.children.length - 1; i >= 0; i--) {
-    stack.push(element.children[i]);
-  }
+  pushChildrenReversed(stack, element.children);
   while (stack.length > 0) {
     const node = stack.pop();
     if (!node) continue;
     if (predicate(node)) return true;
-    if (node.children) {
-      for (let i = node.children.length - 1; i >= 0; i--) {
-        stack.push(node.children[i]);
-      }
-    }
+    pushChildrenReversed(stack, node.children);
   }
   return false;
+}
+
+function matchesPressedState(element: Element, pressed: boolean | undefined): boolean {
+  if (pressed === undefined) return true;
+  const ariaPressed = (element.attributes?.["aria-pressed"] ?? "").trim().toLowerCase();
+  return pressed ? ariaPressed === "true" : ariaPressed === "false";
+}
+
+function compileRoleMatcher(selector: RoleSelector): (element: Element) => boolean {
+  const roleLower = selector.role.toLowerCase();
+  const includeHidden = Boolean(selector.includeHidden);
+  const pressed = selector.pressed;
+  const compiledName =
+    selector.name !== undefined ? compileTextSpec(selector.name, selector.exact) : undefined;
+
+  return (element) => {
+    if (!includeHidden && element.attributes?.["aria-hidden"] === "true") return false;
+    const elRole = (element.attributes?.role ?? element.elementType ?? "").toLowerCase();
+    if (elRole !== roleLower || !matchesPressedState(element, pressed)) return false;
+    return compiledName === undefined
+      ? true
+      : matchCompiledTextSpec(computeAccessibleName(element), compiledName);
+  };
+}
+
+function compileIdentityMatcher(
+  selector: NonPointObjectSelector,
+): ((element: Element) => boolean) | undefined {
+  if ("testID" in selector) return (el) => el.id === selector.testID;
+  if ("text" in selector) {
+    const compiled = compileTextSpec(selector.text, selector.exact);
+    return (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled);
+  }
+  if ("accessibilityLabel" in selector) {
+    return (el) => el.accessibilityLabel === selector.accessibilityLabel;
+  }
+  if ("type" in selector) {
+    const allowed = SYSTEM_UI_ELEMENT_TYPES.get(selector.type);
+    return allowed ? (el) => allowed.has((el.elementType ?? "").toLowerCase()) : () => false;
+  }
+  return undefined;
+}
+
+function compileBaseMatcher(selector: NonPointObjectSelector): (element: Element) => boolean {
+  const identityMatcher = compileIdentityMatcher(selector);
+  if (identityMatcher) return identityMatcher;
+  if ("role" in selector) return compileRoleMatcher(selector);
+  if ("css" in selector) return () => false;
+  if ("anyOf" in selector && Array.isArray(selector.anyOf)) {
+    const branches = selector.anyOf.map(compileSelectorMatcher);
+    return (el) => branches.some((branch) => branch(el));
+  }
+  return () => false;
+}
+
+function compileModifierChecks(selector: SelectorModifiers): Array<(element: Element) => boolean> {
+  const checks: Array<(element: Element) => boolean> = [];
+  if (selector.hasText !== undefined) {
+    const compiled = compileTextSpec(selector.hasText, false);
+    checks.push((el) => matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled));
+  }
+  if (selector.hasNotText !== undefined) {
+    const compiled = compileTextSpec(selector.hasNotText, false);
+    checks.push((el) => !matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled));
+  }
+  if (selector.has !== undefined) {
+    const desc = compileSelectorMatcher(selector.has);
+    checks.push((el) => hasMatchingDescendant(el, desc));
+  }
+  if (selector.hasNot !== undefined) {
+    const desc = compileSelectorMatcher(selector.hasNot);
+    checks.push((el) => !hasMatchingDescendant(el, desc));
+  }
+  return checks;
 }
 
 /** Compile a selector into a reusable per-element predicate so specs are normalized once per search. */
 function compileSelectorMatcher(selector: Selector): (element: Element) => boolean {
   if (typeof selector === "string") {
     const compiled = compileTextSpec(selector, false);
-    return (element) => element.text !== undefined && matchCompiledTextSpec(element.text, compiled);
+    return (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled);
   }
-
-  let baseMatcher: (element: Element) => boolean;
-  if ("testID" in selector) {
-    const testID = selector.testID;
-    baseMatcher = (element) => element.id === testID;
-  } else if ("text" in selector) {
-    const compiled = compileTextSpec(selector.text, selector.exact);
-    baseMatcher = (element) =>
-      element.text !== undefined && matchCompiledTextSpec(element.text, compiled);
-  } else if ("accessibilityLabel" in selector) {
-    const accessibilityLabel = selector.accessibilityLabel;
-    baseMatcher = (element) => element.accessibilityLabel === accessibilityLabel;
-  } else if ("type" in selector) {
-    const allowed = SYSTEM_UI_ELEMENT_TYPES[selector.type];
-    baseMatcher = allowed
-      ? (element) => allowed.has((element.elementType ?? "").toLowerCase())
-      : () => false;
-  } else if ("role" in selector) {
-    const roleLower = selector.role.toLowerCase();
-    const includeHidden = Boolean(selector.includeHidden);
-    const pressed = selector.pressed;
-    const compiledName =
-      selector.name !== undefined ? compileTextSpec(selector.name, selector.exact) : undefined;
-    baseMatcher = (element) => {
-      // Playwright's role engine hides aria-hidden="true" subtrees but never reads `inert`.
-      if (!includeHidden && element.attributes?.["aria-hidden"] === "true") {
-        return false;
-      }
-      const elRole = (element.attributes?.role ?? element.elementType ?? "").toLowerCase();
-      if (elRole !== roleLower) return false;
-      if (pressed !== undefined) {
-        const ariaPressed = (element.attributes?.["aria-pressed"] ?? "").trim().toLowerCase();
-        if (pressed ? ariaPressed !== "true" : ariaPressed !== "false") return false;
-      }
-      if (compiledName === undefined) return true;
-      return matchCompiledTextSpec(computeAccessibleName(element), compiledName);
-    };
-  } else if ("css" in selector) {
-    // Native hierarchy fallback cannot evaluate arbitrary CSS; DOM channel handles `{ css }`.
-    baseMatcher = () => false;
-  } else if ("anyOf" in selector && Array.isArray(selector.anyOf)) {
-    const branches = selector.anyOf.map(compileSelectorMatcher);
-    baseMatcher = (element) => branches.some((branch) => branch(element));
-  } else if ("point" in selector) {
+  if ("point" in selector) {
     const { x, y } = selector.point;
-    return (element) => {
-      const b = element.bounds;
+    return (el) => {
+      const b = el.bounds;
       return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
     };
-  } else {
-    baseMatcher = () => false;
   }
-
-  const hasTextCompiled =
-    selector.hasText !== undefined ? compileTextSpec(selector.hasText, false) : undefined;
-  const hasNotTextCompiled =
-    selector.hasNotText !== undefined ? compileTextSpec(selector.hasNotText, false) : undefined;
-  const hasCompiled = selector.has !== undefined ? compileSelectorMatcher(selector.has) : undefined;
-  const hasNotCompiled =
-    selector.hasNot !== undefined ? compileSelectorMatcher(selector.hasNot) : undefined;
-
-  if (!hasTextCompiled && !hasNotTextCompiled && !hasCompiled && !hasNotCompiled) {
-    return baseMatcher;
-  }
-
-  return (element) => {
-    if (!baseMatcher(element)) return false;
-    if (hasTextCompiled || hasNotTextCompiled) {
-      const text = element.text ?? element.accessibilityLabel ?? "";
-      if (hasTextCompiled && !matchCompiledTextSpec(text, hasTextCompiled)) return false;
-      if (hasNotTextCompiled && matchCompiledTextSpec(text, hasNotTextCompiled)) return false;
-    }
-    if (hasCompiled && !hasMatchingDescendant(element, hasCompiled)) return false;
-    if (hasNotCompiled && hasMatchingDescendant(element, hasNotCompiled)) return false;
-    return true;
-  };
+  const baseMatcher = compileBaseMatcher(selector);
+  const modifierChecks = compileModifierChecks(selector);
+  if (modifierChecks.length === 0) return baseMatcher;
+  return (el) => baseMatcher(el) && modifierChecks.every((check) => check(el));
 }
 
 /** Check if an element matches a selector */
@@ -248,55 +264,49 @@ export function matchesSelector(element: Element, selector: Selector): boolean {
   return compileSelectorMatcher(selector)(element);
 }
 
+function pickSingleMatch(item: Element | undefined): Element[] {
+  return item ? [item] : [];
+}
+
+function sliceMatchedElements(matched: Element[], selector: Selector): Element[] {
+  if (typeof selector !== "object" || "point" in selector) return matched;
+  if (selector.first) return pickSingleMatch(matched[0]);
+  if (selector.last) return pickSingleMatch(matched.at(-1));
+  if (selector.nth !== undefined) {
+    const idx = selector.nth < 0 ? matched.length + selector.nth : selector.nth;
+    return pickSingleMatch(idx >= 0 ? matched[idx] : undefined);
+  }
+  return matched;
+}
+
+function shouldSkipAriaHidden(selector: Selector): boolean {
+  return typeof selector === "object" && "role" in selector && !selector.includeHidden;
+}
+
+function isFirstOnlySelector(selector: Selector): boolean {
+  return typeof selector === "object" && !("point" in selector) && Boolean(selector.first);
+}
+
 /** Find all elements matching a selector */
 export function findElements(root: Element, selector: Selector): Element[] {
-  const skipAriaHidden =
-    typeof selector === "object" &&
-    selector !== null &&
-    "role" in selector &&
-    !selector.includeHidden;
+  const skipAriaHidden = shouldSkipAriaHidden(selector);
   const matcher = compileSelectorMatcher(selector);
-  const stopOnFirst =
-    typeof selector === "object" &&
-    selector !== null &&
-    !("point" in selector) &&
-    Boolean(selector.first);
+  const stopOnFirst = isFirstOnlySelector(selector);
 
   const matched: Element[] = [];
   const stack: Element[] = [root];
   while (stack.length > 0) {
     const node = stack.pop();
     if (!node) continue;
-    if (skipAriaHidden && node.attributes?.["aria-hidden"] === "true") {
-      continue;
-    }
+    if (skipAriaHidden && node.attributes?.["aria-hidden"] === "true") continue;
     if (matcher(node)) {
       matched.push(node);
       if (stopOnFirst) return matched;
     }
-    if (node.children) {
-      for (let i = node.children.length - 1; i >= 0; i--) {
-        stack.push(node.children[i]);
-      }
-    }
+    pushChildrenReversed(stack, node.children);
   }
 
-  if (typeof selector === "object" && selector !== null && !("point" in selector)) {
-    if (selector.first) {
-      const first = matched[0];
-      return first ? [first] : [];
-    }
-    if (selector.last) {
-      const last = matched.at(-1);
-      return last ? [last] : [];
-    }
-    if (selector.nth !== undefined) {
-      const idx = selector.nth < 0 ? matched.length + selector.nth : selector.nth;
-      const item = idx >= 0 && idx < matched.length ? matched[idx] : undefined;
-      return item ? [item] : [];
-    }
-  }
-  return matched;
+  return sliceMatchedElements(matched, selector);
 }
 
 interface ElementPath {
@@ -307,47 +317,36 @@ interface ElementPath {
 function isProbablyOnScreen(element: Element): boolean {
   const centerX = element.bounds.x + element.bounds.width / 2;
   const centerY = element.bounds.y + element.bounds.height / 2;
-
   return element.bounds.width > 0 && element.bounds.height > 0 && centerX >= 0 && centerY >= 0;
 }
 
 function isElementNode(value: unknown): value is Element {
   if (!isRecord(value)) return false;
-  const bounds = value["bounds"];
+  const b = value["bounds"];
   return (
-    isRecord(bounds) &&
-    typeof bounds["x"] === "number" &&
-    typeof bounds["y"] === "number" &&
-    typeof bounds["width"] === "number" &&
-    typeof bounds["height"] === "number"
+    isRecord(b) &&
+    typeof b["x"] === "number" &&
+    typeof b["y"] === "number" &&
+    typeof b["width"] === "number" &&
+    typeof b["height"] === "number"
   );
 }
 
 function findPathToElement(root: Element, target: Element): ElementPath | undefined {
   const stack: ElementPath[] = [{ element: root, ancestors: [] }];
-
   while (stack.length > 0) {
     const current = stack.pop();
     if (!current) continue;
-    if (current.element === target) {
-      return current;
-    }
-
+    if (current.element === target) return current;
     const children: readonly unknown[] | undefined = current.element.children;
-    if (!children) {
-      continue;
-    }
-
-    for (let index = children.length - 1; index >= 0; index -= 1) {
-      const child = children[index];
-      if (!isElementNode(child)) continue;
-      stack.push({
-        element: child,
-        ancestors: [...current.ancestors, current.element],
-      });
+    if (!children) continue;
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      const child = children[i];
+      if (isElementNode(child)) {
+        stack.push({ element: child, ancestors: [...current.ancestors, current.element] });
+      }
     }
   }
-
   return undefined;
 }
 
@@ -362,27 +361,17 @@ function isActionable(element: Element): boolean {
 
 function resolveActionTarget(root: Element, element: Element): Element {
   const path = findPathToElement(root, element);
-  if (!path) {
-    return element;
-  }
-
-  const candidates = [path.element, ...path.ancestors.toReversed()];
-  return candidates.find(isActionable) ?? element;
+  if (!path) return element;
+  return [path.element, ...path.ancestors.toReversed()].find(isActionable) ?? element;
 }
 
 /** Find the best matching element — prefer clickable, then deepest */
 export function findElement(root: Element, selector: Selector): Element | undefined {
-  const matches = findElements(root, selector).filter((el) => el.visible !== false);
-  if (matches.length === 0) return undefined;
-
-  const visibleMatches = matches.filter(isProbablyOnScreen);
+  const visibleMatches = findElements(root, selector).filter(
+    (el) => el.visible !== false && isProbablyOnScreen(el),
+  );
   if (visibleMatches.length === 0) return undefined;
-
-  // Prefer clickable elements
-  const clickable = visibleMatches.filter((el) => el.clickable);
-  const lastClickable = clickable.at(-1);
-  if (lastClickable) return lastClickable; // deepest clickable
-  return visibleMatches.at(-1); // deepest match
+  return visibleMatches.findLast((el) => el.clickable) ?? visibleMatches.at(-1);
 }
 
 /** Find the best actionable target for touch-style interactions. */
@@ -392,7 +381,7 @@ export function findActionElement(root: Element, selector: Selector): Element | 
 }
 
 /** Calculate the center point of an element's bounds */
-export function centerOf(element: Element): { x: number; y: number } {
+export function centerOf(element: Element) {
   return {
     x: Math.round(element.bounds.x + element.bounds.width / 2),
     y: Math.round(element.bounds.y + element.bounds.height / 2),
@@ -401,59 +390,70 @@ export function centerOf(element: Element): { x: number; y: number } {
 
 /** Format a selector (simple or extended) as a human-readable string for error messages */
 export function formatSelector(sel: ExtendedSelector): string {
-  if (isRelativeSelector(sel)) {
-    const parts = [formatSimpleSelector(sel.selector)];
-    if (sel.below) parts.push(`below ${formatSimpleSelector(sel.below)}`);
-    if (sel.above) parts.push(`above ${formatSimpleSelector(sel.above)}`);
-    if (sel.leftOf) parts.push(`leftOf ${formatSimpleSelector(sel.leftOf)}`);
-    if (sel.rightOf) parts.push(`rightOf ${formatSimpleSelector(sel.rightOf)}`);
-    if (sel.childOf) parts.push(`childOf ${formatSimpleSelector(sel.childOf)}`);
-    return parts.join(" ");
-  }
-  return formatSimpleSelector(sel);
+  if (!isRelativeSelector(sel)) return formatSimpleSelector(sel);
+  const parts = [formatSimpleSelector(sel.selector)];
+  if (sel.below) parts.push(`below ${formatSimpleSelector(sel.below)}`);
+  if (sel.above) parts.push(`above ${formatSimpleSelector(sel.above)}`);
+  if (sel.leftOf) parts.push(`leftOf ${formatSimpleSelector(sel.leftOf)}`);
+  if (sel.rightOf) parts.push(`rightOf ${formatSimpleSelector(sel.rightOf)}`);
+  if (sel.childOf) parts.push(`childOf ${formatSimpleSelector(sel.childOf)}`);
+  return parts.join(" ");
+}
+
+function formatTextPattern(spec: string | RegExp): string {
+  return Predicate.isRegExp(spec) ? spec.toString() : JSON.stringify(spec);
+}
+
+function formatRoleSelector(sel: RoleSelector): string {
+  const parts = [`role: "${sel.role}"`];
+  if (sel.name !== undefined) parts.push(`name: ${formatTextPattern(sel.name)}`);
+  if (sel.level !== undefined) parts.push(`level: ${sel.level}`);
+  return parts.join(", ");
+}
+
+function formatIdentitySelectorBase(sel: NonPointObjectSelector): string | undefined {
+  if ("testID" in sel) return `testID: "${sel.testID}"`;
+  if ("text" in sel) return `text: ${formatTextPattern(sel.text)}`;
+  if ("accessibilityLabel" in sel) return `accessibilityLabel: "${sel.accessibilityLabel}"`;
+  if ("type" in sel) return `type: "${sel.type}"`;
+  return undefined;
+}
+
+function formatSelectorBase(sel: NonPointObjectSelector): string | undefined {
+  const identity = formatIdentitySelectorBase(sel);
+  if (identity !== undefined) return identity;
+  if ("role" in sel) return formatRoleSelector(sel);
+  if ("css" in sel) return `css: "${sel.css}"`;
+  if ("anyOf" in sel) return `or(${sel.anyOf.map(formatSimpleSelector).join(", ")})`;
+  return undefined;
+}
+
+function formatIndexModifier(sel: SelectorModifiers): string | undefined {
+  if (sel.first) return "first";
+  if (sel.last) return "last";
+  if (sel.nth !== undefined) return `nth(${sel.nth})`;
+  return undefined;
+}
+
+function formatSelectorModifiers(sel: SelectorModifiers): string[] {
+  const mods: string[] = [];
+  if (sel.frame) mods.push(`inFrame(${formatSimpleSelector(sel.frame)})`);
+  if (sel.within) mods.push(`within(${formatSimpleSelector(sel.within)})`);
+  if (sel.hasText !== undefined) mods.push(`hasText(${formatTextPattern(sel.hasText)})`);
+  if (sel.hasNotText !== undefined) mods.push(`hasNotText(${formatTextPattern(sel.hasNotText)})`);
+  if (sel.has !== undefined) mods.push(`has(${formatSimpleSelector(sel.has)})`);
+  if (sel.hasNot !== undefined) mods.push(`hasNot(${formatSimpleSelector(sel.hasNot)})`);
+  const indexMod = formatIndexModifier(sel);
+  if (indexMod !== undefined) mods.push(indexMod);
+  return mods;
 }
 
 function formatSimpleSelector(sel: Selector): string {
   if (typeof sel === "string") return `"${sel}"`;
-  let base: string;
-  if ("testID" in sel) base = `testID: "${sel.testID}"`;
-  else if ("text" in sel)
-    base = `text: ${sel.text instanceof RegExp ? sel.text.toString() : JSON.stringify(sel.text)}`;
-  else if ("accessibilityLabel" in sel) base = `accessibilityLabel: "${sel.accessibilityLabel}"`;
-  else if ("type" in sel) base = `type: "${sel.type}"`;
-  else if ("role" in sel) {
-    const parts = [`role: "${sel.role}"`];
-    if (sel.name !== undefined) {
-      parts.push(
-        `name: ${sel.name instanceof RegExp ? sel.name.toString() : JSON.stringify(sel.name)}`,
-      );
-    }
-    if (sel.level !== undefined) parts.push(`level: ${sel.level}`);
-    base = parts.join(", ");
-  } else if ("css" in sel) base = `css: "${sel.css}"`;
-  else if ("anyOf" in sel) base = `or(${sel.anyOf.map(formatSimpleSelector).join(", ")})`;
-  else if ("point" in sel) return `point: (${sel.point.x}, ${sel.point.y})`;
-  else return JSON.stringify(sel);
-
-  const mods: string[] = [];
-  if (sel.frame) mods.push(`inFrame(${formatSimpleSelector(sel.frame)})`);
-  if (sel.within) mods.push(`within(${formatSimpleSelector(sel.within)})`);
-  if (sel.hasText !== undefined) {
-    mods.push(
-      `hasText(${sel.hasText instanceof RegExp ? sel.hasText.toString() : JSON.stringify(sel.hasText)})`,
-    );
-  }
-  if (sel.hasNotText !== undefined) {
-    mods.push(
-      `hasNotText(${sel.hasNotText instanceof RegExp ? sel.hasNotText.toString() : JSON.stringify(sel.hasNotText)})`,
-    );
-  }
-  if (sel.has !== undefined) mods.push(`has(${formatSimpleSelector(sel.has)})`);
-  if (sel.hasNot !== undefined) mods.push(`hasNot(${formatSimpleSelector(sel.hasNot)})`);
-  if (sel.first) mods.push("first");
-  else if (sel.last) mods.push("last");
-  else if (sel.nth !== undefined) mods.push(`nth(${sel.nth})`);
-
+  if ("point" in sel) return `point: (${sel.point.x}, ${sel.point.y})`;
+  const base = formatSelectorBase(sel);
+  if (base === undefined) return JSON.stringify(sel);
+  const mods = formatSelectorModifiers(sel);
   return mods.length > 0 ? `${base} [${mods.join(", ")}]` : base;
 }
 
@@ -462,11 +462,9 @@ export function findElementExtended(
   root: Element,
   selector: ExtendedSelector,
 ): Element | undefined {
-  if (!isRelativeSelector(selector)) {
-    return findElement(root, selector);
-  }
-
-  return findRelativeElement(root, selector);
+  return isRelativeSelector(selector)
+    ? findRelativeElement(root, selector)
+    : findElement(root, selector);
 }
 
 /** Find the best actionable element for a simple or relative selector. */
@@ -478,58 +476,79 @@ export function findActionElementExtended(
   return match ? resolveActionTarget(root, match) : undefined;
 }
 
-function findRelativeElement(root: Element, rel: RelativeSelector): Element | undefined {
-  // Find all candidates matching the base selector
-  const all = flattenElements(root).filter((el) => el.visible !== false && isProbablyOnScreen(el));
-  let candidates = all.filter((el) => matchesSelector(el, rel.selector));
+interface DirectionalConstraint {
+  readonly anchor: Selector;
+  readonly filter: (el: Element, anchor: Element) => boolean;
+  readonly sort: (a: Element, b: Element) => number;
+}
 
-  if (candidates.length === 0) return undefined;
-
-  // Apply each relative constraint
+function collectDirectionalConstraints(rel: RelativeSelector): DirectionalConstraint[] {
+  const constraints: DirectionalConstraint[] = [];
   if (rel.below) {
-    const anchor = findElement(root, rel.below);
-    if (!anchor) return undefined;
-    const anchorBottom = anchor.bounds.y + anchor.bounds.height;
-    candidates = candidates.filter((el) => el.bounds.y >= anchorBottom);
-    // Sort by proximity (closest below first)
-    candidates.sort((a, b) => a.bounds.y - b.bounds.y);
+    constraints.push({
+      anchor: rel.below,
+      filter: (el, a) => el.bounds.y >= a.bounds.y + a.bounds.height,
+      sort: (a, b) => a.bounds.y - b.bounds.y,
+    });
   }
-
   if (rel.above) {
-    const anchor = findElement(root, rel.above);
-    if (!anchor) return undefined;
-    const anchorTop = anchor.bounds.y;
-    candidates = candidates.filter((el) => el.bounds.y + el.bounds.height <= anchorTop);
-    // Sort by proximity (closest above first = highest y)
-    candidates.sort((a, b) => b.bounds.y - a.bounds.y);
+    constraints.push({
+      anchor: rel.above,
+      filter: (el, a) => el.bounds.y + el.bounds.height <= a.bounds.y,
+      sort: (a, b) => b.bounds.y - a.bounds.y,
+    });
   }
-
   if (rel.leftOf) {
-    const anchor = findElement(root, rel.leftOf);
-    if (!anchor) return undefined;
-    const anchorLeft = anchor.bounds.x;
-    candidates = candidates.filter((el) => el.bounds.x + el.bounds.width <= anchorLeft);
-    // Sort by proximity (closest left first = highest x)
-    candidates.sort((a, b) => b.bounds.x - a.bounds.x);
+    constraints.push({
+      anchor: rel.leftOf,
+      filter: (el, a) => el.bounds.x + el.bounds.width <= a.bounds.x,
+      sort: (a, b) => b.bounds.x - a.bounds.x,
+    });
   }
-
   if (rel.rightOf) {
-    const anchor = findElement(root, rel.rightOf);
+    constraints.push({
+      anchor: rel.rightOf,
+      filter: (el, a) => el.bounds.x >= a.bounds.x + a.bounds.width,
+      sort: (a, b) => a.bounds.x - b.bounds.x,
+    });
+  }
+  return constraints;
+}
+
+function applyDirectionalConstraints(
+  root: Element,
+  candidates: Element[],
+  constraints: readonly DirectionalConstraint[],
+): Element[] | undefined {
+  let narrowed = candidates;
+  for (const constraint of constraints) {
+    const anchor = findElement(root, constraint.anchor);
     if (!anchor) return undefined;
-    const anchorRight = anchor.bounds.x + anchor.bounds.width;
-    candidates = candidates.filter((el) => el.bounds.x >= anchorRight);
-    // Sort by proximity (closest right first)
-    candidates.sort((a, b) => a.bounds.x - b.bounds.x);
+    narrowed = narrowed.filter((el) => constraint.filter(el, anchor)).toSorted(constraint.sort);
   }
+  return narrowed;
+}
 
-  if (rel.childOf) {
-    const parent = findElement(root, rel.childOf);
-    if (!parent) return undefined;
-    // Filter to elements that are descendants of the parent
-    const descendants = flattenElements(parent);
-    const descendantSet = new Set(descendants);
-    candidates = candidates.filter((el) => descendantSet.has(el) && el !== parent);
-  }
+function applyChildOfConstraint(
+  root: Element,
+  candidates: Element[],
+  childOf: Selector,
+): Element[] | undefined {
+  const parent = findElement(root, childOf);
+  if (!parent) return undefined;
+  const descendantSet = new Set(flattenElements(parent));
+  return candidates.filter((el) => descendantSet.has(el) && el !== parent);
+}
 
-  return candidates[0];
+function findRelativeElement(root: Element, rel: RelativeSelector): Element | undefined {
+  const initial = flattenElements(root).filter(
+    (el) => el.visible !== false && isProbablyOnScreen(el) && matchesSelector(el, rel.selector),
+  );
+  if (initial.length === 0) return undefined;
+  const narrowed = applyDirectionalConstraints(root, initial, collectDirectionalConstraints(rel));
+  if (!narrowed) return undefined;
+  const finalCandidates = rel.childOf
+    ? applyChildOfConstraint(root, narrowed, rel.childOf)
+    : narrowed;
+  return finalCandidates?.[0];
 }

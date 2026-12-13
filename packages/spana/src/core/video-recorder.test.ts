@@ -6,7 +6,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChildProcess } from "node:child_process";
-import { Effect } from "effect";
+import { Effect, type Schema } from "effect";
+import { uncheckedCast } from "./unchecked-generic.js";
 import {
   buildPlaybackTraceFromSteps,
   startAndroidVideoRecorder,
@@ -23,13 +24,17 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-function createMockCdp(): {
+type CdpEventListener = Parameters<CdpScreencastLike["onEvent"]>[1];
+
+interface MockCdpHandle {
   cdp: CdpScreencastLike & DomChannel;
-  commands: Array<{ method: string; params?: Record<string, unknown> }>;
-  emit: (method: string, params: unknown) => void;
-} {
-  const commands: Array<{ method: string; params?: Record<string, unknown> }> = [];
-  const listeners = new Map<string, Set<(params: unknown, sid?: string) => void>>();
+  commands: Array<{ method: string; params?: Record<string, Schema.Json> }>;
+  emit: (method: string, params: Schema.Json) => void;
+}
+
+function createMockCdp(): MockCdpHandle {
+  const commands: Array<{ method: string; params?: Record<string, Schema.Json> }> = [];
+  const listeners = new Map<string, Set<CdpEventListener>>();
 
   const cdp: CdpScreencastLike & DomChannel = {
     kind: "cdp",
@@ -41,19 +46,22 @@ function createMockCdp(): {
     },
     query: async () => [],
     tapDom: async () => false,
-    async sendCommand(method, params) {
+    async sendCommand<T = Schema.Json>(
+      method: string,
+      params?: Record<string, Schema.Json>,
+    ): Promise<T> {
       commands.push({ method, params });
-      return JSON.parse("{}");
+      return uncheckedCast<T>({});
     },
     onEvent(method, listener) {
-      let set = listeners.get(method);
-      if (!set) {
-        set = new Set();
+      const existing = listeners.get(method);
+      const set = existing ?? new Set<CdpEventListener>();
+      if (!existing) {
         listeners.set(method, set);
       }
       set.add(listener);
       return () => {
-        set?.delete(listener);
+        set.delete(listener);
       };
     },
   };
@@ -130,8 +138,10 @@ describe("video-recorder", () => {
       if (!isRecord(rawTrace)) throw new Error("Expected playback trace object");
       expect(rawTrace["version"]).toBe(1);
       expect(rawTrace["frames"]).toHaveLength(2);
-      const steps = Array.isArray(rawTrace["steps"]) ? rawTrace["steps"] : [];
-      const firstStep = steps[0];
+      const rawSteps: readonly unknown[] = Array.isArray(rawTrace["steps"])
+        ? rawTrace["steps"]
+        : [];
+      const firstStep = rawSteps[0];
       expect(isRecord(firstStep) ? firstStep["tapPoint"] : undefined).toEqual({ x: 320, y: 240 });
     } finally {
       rmSync(tmp, { recursive: true, force: true });

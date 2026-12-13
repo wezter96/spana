@@ -1,5 +1,4 @@
-import { whenObj } from "./compact.js";
-import { Predicate } from "effect";
+import { Predicate, Schema } from "effect";
 /**
  * Where a flow's time goes (1.33, 3.38): spana's own setup and artifact work, and every call the
  * flow makes into `app` / `expect`, counted by name with the time it took. Calls that are not
@@ -13,6 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { whenObj } from "./compact.js";
 import { isRecord } from "./type-guards.js";
 
 /** One place a flow lost idle time: a fixed sleep, a wait that ran to its timeout, a slow evaluate. */
@@ -76,7 +76,22 @@ export interface FlowTimings {
   sinks?: FlowTimeSinks;
 }
 
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+interface CapturedStack {
+  stack?: string;
+}
+
+interface ParsedStackFrame {
+  readonly file: string;
+  readonly lineNo: string;
+}
+
+type JsValue = object | string | number | boolean | symbol | bigint | null | undefined;
+type DynamicFn = (...args: readonly JsValue[]) => JsValue;
+
+const JsValueSchema = Schema.declare((_value): _value is JsValue => true);
+const decodeJsValue = Schema.decodeUnknownSync(JsValueSchema);
+
+function isPromiseLike<T>(value: T): value is T & PromiseLike<JsValue> {
   return (
     (typeof value === "object" || typeof value === "function") &&
     value !== null &&
@@ -92,17 +107,33 @@ interface TimerScopes {
   userScope: AsyncLocalStorage<FlowTimer>;
 }
 
-function isTimerScopes(value: unknown): value is TimerScopes {
+function isAsyncLocalStorageLike(value: JsValue): boolean {
   return (
-    isRecord(value) &&
-    value["inCall"] instanceof AsyncLocalStorage &&
-    value["userScope"] instanceof AsyncLocalStorage
+    typeof value === "object" &&
+    value !== null &&
+    "getStore" in value &&
+    typeof value.getStore === "function" &&
+    "run" in value &&
+    typeof value.run === "function"
   );
 }
 
+const TimerScopesSchema = Schema.declare((value): value is TimerScopes => {
+  if (!isRecord(value)) return false;
+  const inCallVal = decodeJsValue(value["inCall"]);
+  const userScopeVal = decodeJsValue(value["userScope"]);
+  return isAsyncLocalStorageLike(inCallVal) && isAsyncLocalStorageLike(userScopeVal);
+});
+
+function readGlobalOwnProp(key: symbol | string): JsValue {
+  const desc = Object.getOwnPropertyDescriptor(globalThis, key);
+  const raw: unknown = desc ? desc.value : undefined;
+  return decodeJsValue(raw);
+}
+
 function getOrCreateScopes(): TimerScopes {
-  const existing: unknown = Reflect.get(globalThis, SCOPES_KEY);
-  if (isTimerScopes(existing)) {
+  const existing = readGlobalOwnProp(SCOPES_KEY);
+  if (Schema.is(TimerScopesSchema)(existing)) {
     return existing;
   }
   const created: TimerScopes = {
@@ -151,7 +182,7 @@ function callCategory(name: string): "navigation" | "action" | "assertion" {
   return "action";
 }
 
-function isTimeoutError(error: unknown): boolean {
+function isTimeoutError(error: JsValue): boolean {
   if (!error || typeof error !== "object") return false;
   if (
     Predicate.isTagged(error, "WaitTimeoutError") ||
@@ -163,27 +194,59 @@ function isTimeoutError(error: unknown): boolean {
   const message = "message" in error ? error.message : undefined;
   return typeof message === "string" && /timed? ?out|timeout|within \d+ ?ms/i.test(message);
 }
+
 // Call sites
 
 const SPANA_DIR = (() => {
+  let result: string | undefined;
   try {
     const dir = dirname(fileURLToPath(import.meta.url));
-    return basename(dir) === "core" ? dirname(dir) : dir;
-  } catch {
-    return undefined;
+    result = basename(dir) === "core" ? dirname(dir) : dir;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to resolve SPANA_DIR: ${String(err)}\n`);
+    }
   }
+  return result;
 })();
 const USER_FILE_IN_SPANA = /\.(flow|test|spec)\.[cm]?[jt]sx?$/;
 const FRAME_RE = /\(?((?:file:\/\/)?[^\s()]+?):(\d+):\d+\)?$/;
 
 /** A stack captured now, formatted only if it is ever needed. */
-function captureStack(): { stack?: string } {
-  const holder: { stack?: string } = {};
+function captureStack(): CapturedStack {
+  const holder: CapturedStack = {};
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = 30;
   Error.captureStackTrace(holder, captureStack);
   Error.stackTraceLimit = limit;
   return holder;
+}
+
+function parseStackFrameLine(line: string): ParsedStackFrame | undefined {
+  const m = FRAME_RE.exec(line.trim());
+  const rawFile = m?.[1];
+  const lineNo = m?.[2];
+  if (!rawFile || !lineNo) return undefined;
+  let file: string | undefined = rawFile;
+  if (file.startsWith("file://")) {
+    let resolved: string | undefined;
+    try {
+      resolved = fileURLToPath(file);
+    } catch (err) {
+      if (process.env["SPANA_DEBUG"]) {
+        process.stderr.write(`[spana] Failed to convert file URL ${file}: ${String(err)}\n`);
+      }
+    }
+    file = resolved;
+  }
+  return file ? { file, lineNo } : undefined;
+}
+
+function isUserSourceFile(file: string): boolean {
+  if (!file.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(file)) return false; // node:, native, [eval]
+  if (file.includes("/node_modules/") || file.includes("\\node_modules\\")) return false;
+  if (SPANA_DIR && file.startsWith(SPANA_DIR) && !USER_FILE_IN_SPANA.test(file)) return false;
+  return true;
 }
 
 /**
@@ -195,22 +258,10 @@ function userFrame(stack: string | undefined, preferPath?: string): string | und
   if (!stack) return undefined;
   let first: string | undefined;
   for (const line of stack.split("\n").slice(1)) {
-    const m = FRAME_RE.exec(line.trim());
-    const rawFile = m?.[1];
-    if (!m || !rawFile) continue;
-    let file = rawFile;
-    if (file.startsWith("file://")) {
-      try {
-        file = fileURLToPath(file);
-      } catch {
-        continue;
-      }
-    }
-    if (!file.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(file)) continue; // node:, native, [eval]
-    if (file.includes("/node_modules/") || file.includes("\\node_modules\\")) continue;
-    if (SPANA_DIR && file.startsWith(SPANA_DIR) && !USER_FILE_IN_SPANA.test(file)) continue;
-    const site = `${relative(process.cwd(), file) || file}:${m[2]}`;
-    if (preferPath && file === preferPath) return site;
+    const frame = parseStackFrameLine(line);
+    if (!frame || !isUserSourceFile(frame.file)) continue;
+    const site = `${relative(process.cwd(), frame.file) || frame.file}:${frame.lineNo}`;
+    if (preferPath && frame.file === preferPath) return site;
     first ??= site;
   }
   return first;
@@ -237,79 +288,90 @@ function copyProps(from: object, to: object) {
 
 const PATCHED = Symbol.for("spana.timeSinks.patched");
 
+type TimerCallback = (...cbArgs: JsValue[]) => void;
+type PromiseSleepFn = (ms?: number, ...rest: JsValue[]) => PromiseLike<JsValue> | void;
+type RawSetTimeoutFn = typeof globalThis.setTimeout;
+
+const TimerCallbackSchema = Schema.declare(
+  (value): value is TimerCallback => typeof value === "function",
+);
+
+const PromiseSleepFnSchema = Schema.declare(
+  (value): value is PromiseSleepFn => typeof value === "function",
+);
+
+function wrapPromiseSleep(orig: PromiseSleepFn): PromiseSleepFn {
+  const wrapped = function (
+    this: object | undefined,
+    ms?: number,
+    ...rest: JsValue[]
+  ): PromiseLike<JsValue> | void {
+    const timer = trackedTimer();
+    const delay = Number(ms) || 0;
+    // Outside the flow's scope: Bun's timers/promises sleep calls the global setTimeout, which
+    // would count the same sleep a second time.
+    const result = timer
+      ? inCall.run(true, () => orig.call(this, ms, ...rest))
+      : orig.call(this, ms, ...rest);
+    if (timer && delay >= MIN_SLEEP_MS && isPromiseLike(result)) {
+      const started = performance.now();
+      const stack = captureStack();
+      // The flow awaits this promise: an aborted sleep still rejects there, and is not counted.
+      return result.then((value) => {
+        timer.recordSleep(started, performance.now(), delay, stack);
+        return value;
+      });
+    }
+    return result;
+  };
+  copyProps(orig, wrapped);
+  return wrapped;
+}
+
 function installTimerTracking() {
-  if (Reflect.get(globalThis, PATCHED) || process.env.SPANA_TIME_SINKS === "0") return;
+  if (Boolean(readGlobalOwnProp(PATCHED)) || process.env.SPANA_TIME_SINKS === "0") return;
   Reflect.set(globalThis, PATCHED, true);
 
-  type TimerCallback = (...cbArgs: unknown[]) => unknown;
-  type PromiseSleepFn = (ms?: number, ...rest: unknown[]) => unknown;
-  const isTimerCallback = (value: unknown): value is TimerCallback => typeof value === "function";
-  const isPromiseSleepFn = (value: unknown): value is PromiseSleepFn => typeof value === "function";
-
-  const origSetTimeout = globalThis.setTimeout;
+  const origSetTimeout: RawSetTimeoutFn = globalThis.setTimeout;
   const wrappedSetTimeout = function (
-    this: unknown,
-    fn: unknown,
+    this: object | undefined,
+    fn: TimerCallback,
     ms?: number,
-    ...args: unknown[]
-  ): unknown {
-    const timer = isTimerCallback(fn) ? trackedTimer() : undefined;
+    ...args: JsValue[]
+  ): ReturnType<typeof globalThis.setTimeout> {
+    const isCallback = Schema.is(TimerCallbackSchema)(fn);
+    const timer = isCallback ? trackedTimer() : undefined;
     const delay = Number(ms) || 0;
-    if (!timer || delay < MIN_SLEEP_MS || !isTimerCallback(fn)) {
-      const result: unknown = Reflect.apply(origSetTimeout, this, [fn, ms, ...args]);
-      return result;
+    if (!timer || delay < MIN_SLEEP_MS || !isCallback) {
+      return origSetTimeout.call(this, fn, ms, ...args);
     }
     const started = performance.now();
     const stack = captureStack();
-    const result: unknown = Reflect.apply(origSetTimeout, this, [
-      function (this: unknown, ...cbArgs: unknown[]): unknown {
+    return origSetTimeout.call(
+      this,
+      function (this: object | undefined, ...cbArgs: JsValue[]): void {
         timer.recordSleep(started, performance.now(), delay, stack);
-        return fn.apply(this, cbArgs);
+        fn.call(this, ...cbArgs);
       },
       ms,
       ...args,
-    ]);
-    return result;
+    );
   };
   copyProps(origSetTimeout, wrappedSetTimeout);
   Reflect.set(globalThis, "setTimeout", wrappedSetTimeout);
 
-  const wrapPromiseSleep = (orig: PromiseSleepFn) => {
-    const wrapped = function (this: unknown, ms?: number, ...rest: unknown[]): unknown {
-      const timer = trackedTimer();
-      const delay = Number(ms) || 0;
-      // Outside the flow's scope: Bun's timers/promises sleep calls the global setTimeout, which
-      // would count the same sleep a second time.
-      const result: unknown = timer
-        ? inCall.run(true, () => orig.apply(this, [ms, ...rest]))
-        : orig.apply(this, [ms, ...rest]);
-      if (timer && delay >= MIN_SLEEP_MS && isPromiseLike(result)) {
-        const started = performance.now();
-        const stack = captureStack();
-        // The flow awaits this promise: an aborted sleep still rejects there, and is not counted.
-        return result.then((value: unknown) => {
-          timer.recordSleep(started, performance.now(), delay, stack);
-          return value;
-        });
-      }
-      return result;
-    };
-    copyProps(orig, wrapped);
-    return wrapped;
-  };
-
   try {
     // Patched on the builtin module object, before flow files are imported: an ESM named import of
     // `node:timers/promises` reads this object (Bun) or is synced from it (Node).
-    const timersPromises: unknown = process.getBuiltinModule?.("node:timers/promises");
-    if (isRecord(timersPromises) && isPromiseSleepFn(timersPromises["setTimeout"])) {
+    const timersPromises = process.getBuiltinModule("node:timers/promises");
+    if (isRecord(timersPromises) && Schema.is(PromiseSleepFnSchema)(timersPromises["setTimeout"])) {
       Reflect.set(timersPromises, "setTimeout", wrapPromiseSleep(timersPromises["setTimeout"]));
     }
     syncBuiltinESMExports();
   } catch {}
 
-  const bun: unknown = Reflect.get(globalThis, "Bun");
-  if (isRecord(bun) && isPromiseSleepFn(bun["sleep"])) {
+  const bun = readGlobalOwnProp("Bun");
+  if (isRecord(bun) && Schema.is(PromiseSleepFnSchema)(bun["sleep"])) {
     try {
       Reflect.set(bun, "sleep", wrapPromiseSleep(bun["sleep"]));
     } catch {}
@@ -337,6 +399,18 @@ function addSite(
   entry.ms += ms;
   sites.set(key, entry);
 }
+
+function readObjectProperty(obj: object, prop: string | symbol, receiver: object): JsValue {
+  const raw: unknown = Reflect.get(obj, prop, receiver);
+  return decodeJsValue(raw);
+}
+
+function isReadOnlyNonConfigurable(obj: object, prop: string): boolean {
+  const own = Object.getOwnPropertyDescriptor(obj, prop);
+  return Boolean(own && !own.configurable && !own.writable && "value" in own);
+}
+
+const DynamicFnSchema = Schema.declare((value): value is DynamicFn => typeof value === "function");
 
 export class FlowTimer {
   private phases = { setupMs: 0, hooksMs: 0, bodyMs: 0, artifactsMs: 0 };
@@ -387,7 +461,7 @@ export class FlowTimer {
   }
 
   /** @internal Called by the timer patch when a sleep the flow scheduled fires. */
-  recordSleep(started: number, ended: number, delayMs: number, stack: { stack?: string }) {
+  recordSleep(started: number, ended: number, delayMs: number, stack: CapturedStack) {
     this.sleepIntervals.push([started, ended]);
     addSite(this.sites, "sleep", ended - started, {
       site: userFrame(stack.stack, this.sourcePath),
@@ -416,7 +490,7 @@ export class FlowTimer {
   private record(
     name: string,
     ms: number,
-    outcome?: { timedOut?: boolean; stack?: { stack?: string } },
+    outcome?: { timedOut?: boolean; stack?: CapturedStack },
   ) {
     const entry = (this.calls[name] ??= { count: 0, ms: 0 });
     entry.count++;
@@ -445,44 +519,52 @@ export class FlowTimer {
       return target;
     }
     if (isPromiseLike(target)) return target;
-    const cache = new WeakMap<object, unknown>();
+    const cache = new WeakMap<object, object>();
     const proxy = this.createProxy(target, prefix, cache);
     cache.set(target, proxy);
     return proxy;
   }
 
+  private resolveProxyProperty(
+    obj: object,
+    prop: string | symbol,
+    receiver: object,
+    prefix: string,
+    cache: WeakMap<object, object>,
+  ): JsValue {
+    const member = readObjectProperty(obj, prop, receiver);
+    if (typeof prop !== "string" || prop === "constructor") return member;
+    // A proxy must return a read-only, non-configurable property as it is (0.26.0 threw
+    // "'get' on proxy: property 'not' is a read-only and non-configurable data property").
+    if (isReadOnlyNonConfigurable(obj, prop)) return member;
+    const name = `${prefix}.${prop}`;
+    if (Schema.is(DynamicFnSchema)(member)) {
+      return (...args: JsValue[]) => this.call(name, () => member.apply(obj, args), cache, args);
+    }
+    // Sub-objects like `expect(sel).not` or `app.keyboard`.
+    if (member && typeof member === "object" && !Array.isArray(member)) {
+      return this.wrap(member, name, cache);
+    }
+    return member;
+  }
+
   private createProxy<V extends object>(
     value: V,
     prefix: string,
-    cache: WeakMap<object, unknown>,
+    cache: WeakMap<object, object>,
   ): V {
     return new Proxy(value, {
       apply: (fn, thisArg, args) => {
-        if (typeof fn !== "function") return undefined;
-        return this.call(prefix, () => Reflect.apply(fn, thisArg, args), cache, args);
+        if (!Schema.is(DynamicFnSchema)(fn)) return undefined;
+        const jsArgs: JsValue[] = [];
+        for (const a of args) jsArgs.push(decodeJsValue(a));
+        return this.call(prefix, () => fn.apply(thisArg, jsArgs), cache, jsArgs);
       },
-      get: (obj, prop, receiver) => {
-        const member = Reflect.get(obj, prop, receiver);
-        if (typeof prop !== "string" || prop === "constructor") return member;
-        // A proxy must return a read-only, non-configurable property as it is (0.26.0 threw
-        // "'get' on proxy: property 'not' is a read-only and non-configurable data property").
-        const own = Object.getOwnPropertyDescriptor(obj, prop);
-        if (own && !own.configurable && !own.writable && "value" in own) return member;
-        const name = `${prefix}.${prop}`;
-        if (typeof member === "function") {
-          return (...args: unknown[]) =>
-            this.call(name, () => Reflect.apply(member, obj, args), cache, args);
-        }
-        // Sub-objects like `expect(sel).not` or `app.keyboard`.
-        if (member && typeof member === "object" && !Array.isArray(member)) {
-          return this.wrap(member, name, cache);
-        }
-        return member;
-      },
+      get: (obj, prop, receiver) => this.resolveProxyProperty(obj, prop, receiver, prefix, cache),
     });
   }
 
-  private wrap(value: unknown, prefix: string, cache: WeakMap<object, unknown>): unknown {
+  private wrap(value: JsValue, prefix: string, cache: WeakMap<object, object>): JsValue {
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
     if (isPromiseLike(value)) return value;
     const cached = cache.get(value);
@@ -494,18 +576,21 @@ export class FlowTimer {
 
   private call(
     name: string,
-    run: () => unknown,
-    cache: WeakMap<object, unknown>,
-    args: unknown[] = [],
-  ): unknown {
+    run: () => JsValue,
+    cache: WeakMap<object, object>,
+    args: readonly JsValue[] = [],
+  ): JsValue {
     if (inCall.getStore()) return run();
     const started = performance.now();
     const stack = captureStack();
-    let result: unknown;
+    let result: JsValue;
     try {
       result = inCall.run(true, run);
     } catch (error) {
-      this.record(name, performance.now() - started, { timedOut: isTimeoutError(error), stack });
+      this.record(name, performance.now() - started, {
+        timedOut: isTimeoutError(decodeJsValue(error)),
+        stack,
+      });
       throw error;
     }
     if (isPromiseLike(result)) {
@@ -520,9 +605,9 @@ export class FlowTimer {
           });
           return value;
         },
-        (error: unknown) => {
+        (error) => {
           this.record(name, performance.now() - started, {
-            timedOut: isTimeoutError(error),
+            timedOut: isTimeoutError(decodeJsValue(error)),
             stack,
           });
           throw error;
@@ -593,10 +678,10 @@ export class FlowTimer {
   }
 }
 
-function optionTimeout(args: unknown[]): number | undefined {
+function optionTimeout(args: readonly JsValue[]): number | undefined {
   for (const arg of args) {
-    if (arg && typeof arg === "object" && !Array.isArray(arg)) {
-      const t = (arg as { timeout?: unknown }).timeout;
+    if (isRecord(arg)) {
+      const t = arg["timeout"];
       if (typeof t === "number" && t >= MIN_TIMEOUT_MS) return t;
     }
   }

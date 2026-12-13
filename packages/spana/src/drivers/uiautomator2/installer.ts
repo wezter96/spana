@@ -1,14 +1,17 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, resolve, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findADB, adbShell, adbInstall, adbForward } from "../../device/android.js";
 import { allocatePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 
-const __dirname = fileURLToPath(new URL(".", import.meta.url));
-const nodeRequire = createRequire(import.meta.url);
+const MODULE_DIR = fileURLToPath(new URL(".", import.meta.url));
+const HIDDEN_API_KEYS = [
+  "hidden_api_policy",
+  "hidden_api_policy_pre_p_apps",
+  "hidden_api_policy_p_apps",
+];
 
 export interface UiAutomator2SetupOptions {
   /** Reuse a healthy warm UiAutomator2 server if already running, and leave it up between runs */
@@ -17,22 +20,40 @@ export interface UiAutomator2SetupOptions {
   daemonStateFile?: string;
 }
 
-function resolveOptionalPackageDir(packageName: string, subpath: string): string | null {
-  try {
-    const packageJsonPath = nodeRequire.resolve(`${packageName}/package.json`);
-    return resolve(dirname(packageJsonPath), subpath);
-  } catch {
-    return null;
+interface UiAutomator2SetupResult {
+  host: string;
+  port: number;
+  cleanup: () => void;
+  reusedWarmDaemon?: boolean;
+}
+
+function findPackageDirUpwards(startDir: string, packageName: string): string | null {
+  let dir = resolve(startDir);
+  for (;;) {
+    const pkgDir = join(dir, "node_modules", packageName);
+    if (existsSync(join(pkgDir, "package.json"))) {
+      return pkgDir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
   }
+}
+
+function resolveOptionalPackageDir(packageName: string, subpath: string): string | null {
+  const pkgDir =
+    findPackageDirUpwards(MODULE_DIR, packageName) ??
+    findPackageDirUpwards(process.cwd(), packageName);
+  return pkgDir ? resolve(pkgDir, subpath) : null;
 }
 
 /** Find the UiAutomator2 server APKs */
 function findUiAutomator2APK(): { serverApk: string; testApk: string } | null {
   const appiumServerApks = resolveOptionalPackageDir("appium-uiautomator2-server", "apks");
   const projectDrivers = resolve(process.cwd(), "drivers/android");
-  const provDrivers = resolve(__dirname, "../../../../drivers/android");
+  const provDrivers = resolve(MODULE_DIR, "../../../../drivers/android");
   const maestroRunnerDrivers = resolve(
-    __dirname,
+    MODULE_DIR,
     "../../../../../../maestro-runner/drivers/android",
   );
 
@@ -71,12 +92,13 @@ export function installUiAutomator2(serial: string): void {
 
 /** Check if UiAutomator2 server is installed on device */
 export function isUiAutomator2Installed(serial: string): boolean {
+  let output = "";
   try {
-    const output = adbShell(serial, "pm list packages io.appium.uiautomator2.server");
-    return output.includes("io.appium.uiautomator2.server");
+    output = adbShell(serial, "pm list packages io.appium.uiautomator2.server");
   } catch {
-    return false;
+    output = "";
   }
+  return output.includes("io.appium.uiautomator2.server");
 }
 
 /** Start UiAutomator2 server on device via adb instrument */
@@ -107,29 +129,89 @@ export function startUiAutomator2Server(serial: string): void {
   }
 }
 
+function bestEffort(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Best-effort device setup/teardown
+  }
+}
+
+function removeAdbForward(adb: string | null, serial: string, port: number): void {
+  if (!adb) return;
+  bestEffort(() => {
+    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], { stdio: "ignore" });
+  });
+}
+
+function relaxHiddenApiPolicy(serial: string): void {
+  // Android 16 (API 36)+ enforces hidden-API restrictions that break
+  // AccessibilityNodeInfo's `mSealed` reflection inside UiAutomator2 server.
+  // Relax the policy for the run (matching Appium's driver) and restore on exit.
+  for (const key of HIDDEN_API_KEYS) {
+    bestEffort(() => {
+      adbShell(serial, `settings put global ${key} 1`);
+    });
+  }
+}
+
+function restoreUiAutomator2DeviceState(serial: string): void {
+  for (const pkg of ["io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test"]) {
+    bestEffort(() => {
+      adbShell(serial, `am force-stop ${pkg}`);
+    });
+  }
+  for (const key of HIDDEN_API_KEYS) {
+    bestEffort(() => {
+      adbShell(serial, `settings delete global ${key}`);
+    });
+  }
+}
+
+async function tryReuseWarmUiAutomator2(
+  serial: string,
+  options: UiAutomator2SetupOptions,
+): Promise<UiAutomator2SetupResult | null> {
+  const existing = await getHealthyWarmDaemon("uiautomator2", serial, {
+    stateFile: options.daemonStateFile,
+  });
+  if (!existing) return null;
+  console.log(`Reusing warm UiAutomator2 daemon on ${existing.host}:${existing.port}`);
+  return {
+    host: existing.host,
+    port: existing.port,
+    reusedWarmDaemon: true,
+    cleanup: () => {
+      // Keep warm daemon alive between runs
+    },
+  };
+}
+
+async function pollHttpStatusReady(
+  url: string,
+  deadline: number,
+  pollMs: number,
+): Promise<boolean> {
+  const ok = await fetch(url)
+    .then((res) => res.ok)
+    .catch(() => false);
+  if (ok) return true;
+  if (Date.now() >= deadline) return false;
+  await new Promise((r) => setTimeout(r, pollMs));
+  return pollHttpStatusReady(url, deadline, pollMs);
+}
+
 /** Full setup: reuse warm daemon or install, start server, forward port */
 export async function setupUiAutomator2(
   serial: string,
   hostPort?: number,
   options: UiAutomator2SetupOptions = {},
-): Promise<{ host: string; port: number; cleanup: () => void; reusedWarmDaemon?: boolean }> {
+): Promise<UiAutomator2SetupResult> {
   const warm = options.warm ?? process.env["SPANA_WARM_DAEMON"] === "1";
 
   if (warm) {
-    const existing = await getHealthyWarmDaemon("uiautomator2", serial, {
-      stateFile: options.daemonStateFile,
-    });
-    if (existing) {
-      console.log(`Reusing warm UiAutomator2 daemon on ${existing.host}:${existing.port}`);
-      return {
-        host: existing.host,
-        port: existing.port,
-        reusedWarmDaemon: true,
-        cleanup: () => {
-          // Keep warm daemon alive between runs
-        },
-      };
-    }
+    const reused = await tryReuseWarmUiAutomator2(serial, options);
+    if (reused) return reused;
   }
 
   const port = hostPort ?? allocatePort(8200);
@@ -139,47 +221,8 @@ export async function setupUiAutomator2(
   }
 
   const adb = findADB();
-  if (adb) {
-    try {
-      execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], { stdio: "ignore" });
-    } catch {
-      /* ignore — may not exist */
-    }
-  }
-
-  // Android 16 (API 36)+ enforces hidden-API restrictions that break
-  // AccessibilityNodeInfo's `mSealed` reflection inside UiAutomator2 server.
-  // Relax the policy for the run (matching Appium's driver) and restore on exit.
-  const hiddenApiKeys = [
-    "hidden_api_policy",
-    "hidden_api_policy_pre_p_apps",
-    "hidden_api_policy_p_apps",
-  ];
-  for (const key of hiddenApiKeys) {
-    try {
-      adbShell(serial, `settings put global ${key} 1`);
-    } catch {
-      // Best-effort — older Android versions may ignore some keys
-    }
-  }
-
-  const restoreDeviceState = () => {
-    for (const pkg of ["io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test"]) {
-      try {
-        adbShell(serial, `am force-stop ${pkg}`);
-      } catch {
-        /* ignore */
-      }
-    }
-    for (const key of hiddenApiKeys) {
-      try {
-        adbShell(serial, `settings delete global ${key}`);
-      } catch {
-        /* ignore */
-      }
-    }
-  };
-
+  removeAdbForward(adb, serial, port);
+  relaxHiddenApiPolicy(serial);
   startUiAutomator2Server(serial);
 
   const devicePort = 6790;
@@ -187,47 +230,36 @@ export async function setupUiAutomator2(
 
   // Poll /status every 250ms from the start instead of sleeping a fixed 2s.
   const timeoutSec = 12;
-  const pollMs = 250;
-  const deadline = Date.now() + timeoutSec * 1000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`http://localhost:${port}/status`);
-      if (res.ok) {
-        console.log(`UiAutomator2 server ready on port ${port}`);
-        if (warm) {
-          registerWarmDaemon(
-            {
-              kind: "uiautomator2",
-              deviceId: serial,
-              host: "localhost",
-              port,
-              startedAt: new Date().toISOString(),
-            },
-            options.daemonStateFile,
-          );
-        }
-        const cleanup = () => {
-          if (warm) return;
-          restoreDeviceState();
-          try {
-            if (adb)
-              execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], {
-                stdio: "ignore",
-              });
-          } catch {
-            /* ignore */
-          }
-          releasePort(port);
-        };
-        return { host: "localhost", port, cleanup, reusedWarmDaemon: false };
-      }
-    } catch {
-      // Not ready yet
+  const ready = await pollHttpStatusReady(
+    `http://localhost:${port}/status`,
+    Date.now() + timeoutSec * 1000,
+    250,
+  );
+
+  if (ready) {
+    console.log(`UiAutomator2 server ready on port ${port}`);
+    if (warm) {
+      registerWarmDaemon(
+        {
+          kind: "uiautomator2",
+          deviceId: serial,
+          host: "localhost",
+          port,
+          startedAt: new Date().toISOString(),
+        },
+        options.daemonStateFile,
+      );
     }
-    await new Promise((r) => setTimeout(r, pollMs));
+    const cleanup = () => {
+      if (warm) return;
+      restoreUiAutomator2DeviceState(serial);
+      removeAdbForward(adb, serial, port);
+      releasePort(port);
+    };
+    return { host: "localhost", port, cleanup, reusedWarmDaemon: false };
   }
 
-  restoreDeviceState();
+  restoreUiAutomator2DeviceState(serial);
   releasePort(port);
   throw new Error(`UiAutomator2 server did not start within ${timeoutSec} seconds`);
 }

@@ -1,9 +1,9 @@
-import { ifTruthy } from "./compact.js";
+import { Option, Schema } from "effect";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserMockResponse, BrowserRouteMatcher } from "../drivers/raw-driver.js";
-import { asOptNumber, asOptString, isRecord } from "./type-guards.js";
+import { ifTruthy } from "./compact.js";
 
 export type NetworkCacheMode = "record" | "replay" | "auto";
 
@@ -22,6 +22,46 @@ export interface CachedNetworkEntry {
 export interface NetworkReplayCacheOptions {
   /** Directory where recorded API responses are stored. Default: `.spana/network-cache`. */
   cacheDir?: string;
+}
+
+const CachedNetworkEntryFromJson = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    key: Schema.String,
+    method: Schema.String,
+    url: Schema.String,
+    status: Schema.Finite,
+    contentType: Schema.String,
+    headers: Schema.optional(Schema.Json),
+    body: Schema.String,
+    recordedAt: Schema.String,
+  }),
+);
+
+function extractStringHeaders(raw: Schema.Json | undefined): Record<string, string> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string") {
+      headers[k] = v;
+    }
+  }
+  return headers;
+}
+
+function readRawCacheFile(filePath: string): Option.Option<string> {
+  if (!existsSync(filePath)) return Option.none();
+  let content: string | undefined;
+  try {
+    content = readFileSync(filePath, "utf8");
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to read network cache ${filePath}: ${String(err)}\n`);
+    }
+  }
+  return Option.fromNullishOr(content);
 }
 
 export function buildNetworkCacheKey(method: string, url: string): string {
@@ -52,51 +92,22 @@ export class NetworkReplayCache {
   }
 
   get(method: string, url: string): CachedNetworkEntry | null {
-    const key = buildNetworkCacheKey(method, url);
-    const filePath = this.entryPath(key);
-    if (!existsSync(filePath)) return null;
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
-      if (!isRecord(parsed) || parsed["version"] !== 1) return null;
-      const entryKey = asOptString(parsed["key"]);
-      const entryMethod = asOptString(parsed["method"]);
-      const entryUrl = asOptString(parsed["url"]);
-      const status = asOptNumber(parsed["status"]);
-      const contentType = asOptString(parsed["contentType"]);
-      const body = asOptString(parsed["body"]);
-      const recordedAt = asOptString(parsed["recordedAt"]);
-      if (
-        entryKey !== undefined &&
-        entryMethod !== undefined &&
-        entryUrl !== undefined &&
-        status !== undefined &&
-        contentType !== undefined &&
-        body !== undefined &&
-        recordedAt !== undefined
-      ) {
-        let headers: Record<string, string> | undefined;
-        if (isRecord(parsed["headers"])) {
-          headers = {};
-          for (const [k, v] of Object.entries(parsed["headers"])) {
-            if (typeof v === "string") headers[k] = v;
-          }
-        }
-        return {
-          version: 1,
-          key: entryKey,
-          method: entryMethod,
-          url: entryUrl,
-          status,
-          contentType,
-          ...ifTruthy(headers, (v) => ({ headers: v })),
-          body,
-          recordedAt,
-        };
-      }
-    } catch {
-      // corrupt cache entry
-    }
-    return null;
+    const raw = readRawCacheFile(this.entryPath(buildNetworkCacheKey(method, url)));
+    const decoded = Option.flatMap(raw, Schema.decodeOption(CachedNetworkEntryFromJson));
+    if (Option.isNone(decoded)) return null;
+    const entry = decoded.value;
+    const headers = extractStringHeaders(entry.headers);
+    return {
+      version: 1,
+      key: entry.key,
+      method: entry.method,
+      url: entry.url,
+      status: entry.status,
+      contentType: entry.contentType,
+      ...ifTruthy(headers, (v) => ({ headers: v })),
+      body: entry.body,
+      recordedAt: entry.recordedAt,
+    };
   }
 
   set(entry: Omit<CachedNetworkEntry, "version" | "key" | "recordedAt">): CachedNetworkEntry {

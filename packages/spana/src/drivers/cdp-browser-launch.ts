@@ -1,10 +1,12 @@
-import { whenItems, whenItemsLazy, whenObj } from "../core/compact.js";
+import { Effect, Option, Schedule, Schema } from "effect";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asOptString, isRecord } from "../core/type-guards.js";
+import { whenItems, whenItemsLazy, whenObj } from "../core/compact.js";
+import { runEffectPromise } from "../effect/runtime.js";
+import { DriverError } from "../errors.js";
 import {
   getHealthyWarmDaemon,
   registerWarmDaemon,
@@ -81,57 +83,125 @@ interface ChildExitState {
   signal: NodeJS.Signals | null;
 }
 
-function resolveDirectCdpScopeKey(scope?: string): string {
-  if (scope && scope.trim().length > 0) return scope.trim();
-  const cwdHash = createHash("sha256").update(process.cwd()).digest("hex").slice(0, 10);
-  return `cdp-${cwdHash}`;
+interface PreparedLaunchProfile {
+  rawTmp: string;
+  safeTmpDir: string;
+  userDataDir: string;
+  chromeArgs: string[];
 }
 
-function resolveChromiumExecutable(explicit?: string): string {
-  if (explicit && existsSync(explicit)) return explicit;
-  const candidatesByPlatform: Record<string, string[]> = {
-    darwin: [
+interface ChildProcessWatchers {
+  stderrWsPromise: Promise<BoundDevToolsEndpoint>;
+  exitPromise: Promise<void>;
+  getExitState: () => ChildExitState;
+  getStderr: () => string;
+}
+
+interface ActivePortWaitContext {
+  activePortFile: string;
+  child: ChildProcess;
+  watchers: ChildProcessWatchers;
+  deadline: number;
+  timeoutMs: number;
+  isCancelled: () => boolean;
+}
+
+const CdpVersionFromJson = Schema.fromJsonString(
+  Schema.Struct({ webSocketDebuggerUrl: Schema.optional(Schema.String) }),
+);
+
+const DISABLED_CHROMIUM_FEATURES =
+  "Translate,BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints," +
+  "AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,HttpsUpgrades," +
+  "HttpsFirstBalancedModeAutoEnable,LensOverlay,PaintHolding,ThirdPartyStoragePartitioning," +
+  "AvoidCorsURLLoaderRestartOnRedirect,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch";
+
+const BASE_AUTOMATION_FLAGS = (
+  "--no-first-run --no-default-browser-check --password-store=basic --use-mock-keychain " +
+  "--no-service-autorun --disable-background-networking --disable-background-timer-throttling " +
+  "--disable-backgrounding-occluded-windows --disable-breakpad --disable-component-update " +
+  "--disable-renderer-backgrounding --disable-ipc-flooding-protection --disable-hang-monitor " +
+  "--disable-default-apps --disable-extensions --disable-sync"
+).split(" ");
+
+// Match Playwright's launch: without these Chromium runs two component-extension service workers,
+// field-trial features and extra renderers (~110 MiB).
+const EXTRA_PLAYWRIGHT_PARITY_FLAGS =
+  `--metrics-recording-only --disable-component-extensions-with-background-pages --disable-field-trial-config --disable-features=${DISABLED_CHROMIUM_FEATURES}`.split(
+    " ",
+  );
+
+const toDriverError = (cause: unknown): DriverError => new DriverError({ message: String(cause) });
+
+function resolveDirectCdpScopeKey(scope?: string): string {
+  const trimmed = scope?.trim();
+  return trimmed || `cdp-${createHash("sha256").update(process.cwd()).digest("hex").slice(0, 10)}`;
+}
+
+function resolvePlatformChromeCandidates(platform: NodeJS.Platform): readonly string[] {
+  if (platform === "darwin") {
+    return [
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
       "/Applications/Chromium.app/Contents/MacOS/Chromium",
       "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    ],
-    linux: [
+    ];
+  }
+  if (platform === "linux") {
+    return [
       "/usr/bin/google-chrome",
       "/usr/bin/google-chrome-stable",
       "/usr/bin/chromium",
       "/usr/bin/chromium-browser",
-    ],
-  };
-  const candidates = candidatesByPlatform[process.platform] ?? [
+    ];
+  }
+  return [
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
   ];
-  for (const path of candidates) {
-    if (existsSync(path)) return path;
-  }
-  return explicit ?? "google-chrome";
+}
+
+function resolveChromiumExecutable(explicit?: string): string {
+  if (explicit && existsSync(explicit)) return explicit;
+  return (
+    resolvePlatformChromeCandidates(process.platform).find((path) => existsSync(path)) ??
+    explicit ??
+    "google-chrome"
+  );
+}
+
+async function fetchVersionWsUrl(
+  httpEndpoint: string,
+  requestTimeoutMs: number,
+): Promise<{ ok: boolean; wsUrl: string | undefined }> {
+  const res = await fetch(`${httpEndpoint}/json/version`, {
+    signal: AbortSignal.timeout(requestTimeoutMs),
+  });
+  if (!res.ok) return { ok: false, wsUrl: undefined };
+  const decoded = Schema.decodeOption(CdpVersionFromJson)(await res.text());
+  return {
+    ok: true,
+    wsUrl: Option.isSome(decoded) ? decoded.value.webSocketDebuggerUrl : undefined,
+  };
+}
+
+function pollBrowserWsUrlOption(
+  httpEndpoint: string,
+  timeoutMs: number,
+): Effect.Effect<Option.Option<string>, DriverError> {
+  return Effect.tryPromise({
+    try: async () => {
+      const version = await fetchVersionWsUrl(httpEndpoint, 500);
+      if (!version.ok || !version.wsUrl) throw new Error("CDP /json/version not ready");
+      return version.wsUrl;
+    },
+    catch: toDriverError,
+  }).pipe(Effect.retry(Schedule.spaced("50 millis")), Effect.timeoutOption(timeoutMs));
 }
 
 export async function fetchBrowserWsUrl(httpEndpoint: string, timeoutMs = 10_000): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${httpEndpoint}/json/version`, {
-        signal: AbortSignal.timeout(500),
-      });
-      if (res.ok) {
-        const data: unknown = await res.json();
-        const wsDebuggerUrl = isRecord(data)
-          ? asOptString(data["webSocketDebuggerUrl"])
-          : undefined;
-        if (wsDebuggerUrl) return wsDebuggerUrl;
-      }
-    } catch {
-      // booting
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  const found = await runEffectPromise(pollBrowserWsUrlOption(httpEndpoint, timeoutMs));
+  if (Option.isSome(found)) return found.value;
   throw new Error(`Direct CDP browser did not expose /json/version on ${httpEndpoint}`);
 }
 
@@ -146,16 +216,12 @@ function formatPrematureExitHint(tail: string): string {
 }
 
 function parseActivePortFile(activePortFile: string): { port: number; wsPath: string } | null {
-  const lines = readFileSync(activePortFile, "utf8")
+  const [portLine, wsPath = ""] = readFileSync(activePortFile, "utf8")
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  const port = Number.parseInt(lines[0] ?? "", 10);
-  const wsPath = lines[1] ?? "";
-  if (!Number.isFinite(port) || port <= 0 || !wsPath.startsWith("/")) {
-    return null;
-  }
-  return { port, wsPath };
+  const port = Number.parseInt(portLine ?? "", 10);
+  return !Number.isFinite(port) || port <= 0 || !wsPath.startsWith("/") ? null : { port, wsPath };
 }
 
 async function tryReadActivePortEndpoint(
@@ -167,14 +233,9 @@ async function tryReadActivePortEndpoint(
     if (!parsed) return null;
     const { port, wsPath } = parsed;
     const httpEndpoint = `http://127.0.0.1:${port}`;
-    const res = await fetch(`${httpEndpoint}/json/version`, {
-      signal: AbortSignal.timeout(1000),
-    });
-    if (!res.ok) return null;
-    const data: unknown = await res.json();
-    const wsUrl =
-      (isRecord(data) ? asOptString(data["webSocketDebuggerUrl"]) : undefined) ??
-      `ws://127.0.0.1:${port}${wsPath}`;
+    const version = await fetchVersionWsUrl(httpEndpoint, 1000);
+    if (!version.ok) return null;
+    const wsUrl = version.wsUrl ?? `ws://127.0.0.1:${port}${wsPath}`;
     if (wsUrl.includes(wsPath) || wsUrl.startsWith(`ws://127.0.0.1:${port}/`)) {
       return { port, wsPath, browserWsUrl: wsUrl, httpEndpoint };
     }
@@ -184,59 +245,38 @@ async function tryReadActivePortEndpoint(
   return null;
 }
 
-async function waitForDevToolsActivePort(
-  userDataDir: string,
-  child: ChildProcess,
-  getExitInfo: () => ChildExitState,
-  getStderr: () => string,
-  timeoutMs: number,
-  isCancelled: () => boolean = () => false,
-): Promise<BoundDevToolsEndpoint> {
-  const activePortFile = join(userDataDir, "DevToolsActivePort");
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() < deadline && !isCancelled()) {
-    const exit = getExitInfo();
-    if (exit.exited) {
-      const tail = getStderr().trim();
-      const hint = formatPrematureExitHint(tail);
-      throw new Error(
-        `Direct CDP browser exited prematurely (code=${exit.code}, signal=${exit.signal})${hint}${tail ? `\nstderr:\n${tail}` : ""}`,
-      );
-    }
-
-    const endpoint = await tryReadActivePortEndpoint(activePortFile);
-    if (endpoint) return endpoint;
-    if (isCancelled()) return new Promise(() => {});
-    await new Promise((r) => setTimeout(r, 40));
+async function pollActivePortEndpoint(ctx: ActivePortWaitContext): Promise<BoundDevToolsEndpoint> {
+  if (ctx.isCancelled()) return new Promise(() => {});
+  const exit = ctx.watchers.getExitState();
+  if (exit.exited) {
+    const tail = ctx.watchers.getStderr().trim();
+    throw new Error(
+      `Direct CDP browser exited prematurely (code=${exit.code}, signal=${exit.signal})${formatPrematureExitHint(tail)}${tail ? `\nstderr:\n${tail}` : ""}`,
+    );
   }
-  if (isCancelled()) return new Promise(() => {});
-
-  const tail = getStderr().trim();
-  throw new Error(
-    `Direct CDP browser did not expose DevToolsActivePort / /json/version within ${timeoutMs}ms (pid=${child.pid ?? "unknown"})${tail ? `\nstderr:\n${tail}` : ""}`,
-  );
+  const endpoint = await tryReadActivePortEndpoint(ctx.activePortFile);
+  if (endpoint) return endpoint;
+  if (ctx.isCancelled()) return new Promise(() => {});
+  if (Date.now() >= ctx.deadline) {
+    const tail = ctx.watchers.getStderr().trim();
+    throw new Error(
+      `Direct CDP browser did not expose DevToolsActivePort / /json/version within ${ctx.timeoutMs}ms (pid=${ctx.child.pid ?? "unknown"})${tail ? `\nstderr:\n${tail}` : ""}`,
+    );
+  }
+  await new Promise((r) => setTimeout(r, 40));
+  return pollActivePortEndpoint(ctx);
 }
 
-export interface DirectChromiumLaunchArgsOptions {
+export interface DirectChromiumLaunchArgsOptions extends Pick<
+  DirectCdpBrowserLaunchOptions,
+  "headless" | "chromiumSandbox" | "gpu" | "webgpu" | "args" | "startupWindow"
+> {
   /** Fresh throwaway profile directory path. */
   userDataDir: string;
   /** Remote debugging port (`0` lets Chromium pick a free ephemeral port). */
   remoteDebuggingPort?: number;
-  /** Run headless (default: true). */
-  headless?: boolean;
-  /** Enable Chromium OS sandbox (default: false — passes `--no-sandbox`, matching Playwright's default). */
-  chromiumSandbox?: boolean;
-  /** GPU rendering mode (`"auto" | "swiftshader" | "hardware" | "disabled"`). */
-  gpu?: WebGpuMode;
-  /** Enable WebGPU flags (`--enable-unsafe-webgpu`, deterministic SwiftShader when headless). */
-  webgpu?: boolean;
-  /** Extra Chrome launch flags. */
-  args?: string[];
   /** The binary is `chrome-headless-shell`: add the flags that make it behave like full Chrome. */
   headlessShell?: boolean;
-  /** Open the startup `about:blank` window (default: true); false passes `--no-startup-window`. */
-  startupWindow?: boolean;
 }
 
 /**
@@ -267,36 +307,9 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
     `--remote-debugging-port=${options.remoteDebuggingPort ?? 0}`,
     "--remote-debugging-address=127.0.0.1",
     `--user-data-dir=${options.userDataDir}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--password-store=basic",
-    "--use-mock-keychain",
-    "--no-service-autorun",
-    "--disable-background-networking",
-    "--disable-background-timer-throttling",
-    "--disable-backgrounding-occluded-windows",
-    "--disable-breakpad",
-    "--disable-component-update",
-    "--disable-renderer-backgrounding",
-    "--disable-ipc-flooding-protection",
-    "--disable-hang-monitor",
-    "--disable-default-apps",
-    "--disable-extensions",
-    "--disable-sync",
-    ...resolveChromiumGpuArgs({
-      headless: options.headless,
-      gpu: options.gpu,
-      webgpu: options.webgpu,
-    }),
-    "--metrics-recording-only",
-    // These two and the feature list below match Playwright's launch: without them Chromium runs
-    // two component-extension service workers, field-trial features and extra renderers (~110 MiB).
-    "--disable-component-extensions-with-background-pages",
-    "--disable-field-trial-config",
-    "--disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints," +
-      "AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,HttpsUpgrades," +
-      "HttpsFirstBalancedModeAutoEnable,LensOverlay,PaintHolding,ThirdPartyStoragePartitioning," +
-      "AvoidCorsURLLoaderRestartOnRedirect,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch",
+    ...BASE_AUTOMATION_FLAGS,
+    ...resolveChromiumGpuArgs(options),
+    ...EXTRA_PLAYWRIGHT_PARITY_FLAGS,
     ...whenItemsLazy(options.headlessShell, () => headlessShellParityArgs(extraArgs)),
     ...extraArgs,
     options.startupWindow === false ? "--no-startup-window" : "about:blank",
@@ -313,21 +326,12 @@ export async function resolveDirectCdpExecutable(
     "executablePath" | "chromiumBinary" | "headless" | "extensions" | "gpu"
   >,
 ): Promise<string> {
-  const picked = resolveChromiumBinary({
-    chromiumBinary: options.chromiumBinary,
-    executablePath: options.executablePath,
-    headless: options.headless,
-    extensions: options.extensions,
-    gpu: options.gpu,
-  });
-  let execPath = picked.executablePath;
+  let execPath = resolveChromiumBinary(options).executablePath;
   if (!execPath) {
     try {
       const { chromium } = await import("playwright-core");
       const pwPath = chromium.executablePath();
-      if (pwPath && existsSync(pwPath)) {
-        execPath = pwPath;
-      }
+      if (pwPath && existsSync(pwPath)) execPath = pwPath;
     } catch {
       // ignore — fall back to system Chrome
     }
@@ -361,23 +365,21 @@ async function warmLaunchIdentity(
   // A warm browser is reused only by runs with the same launch options: a run that changes
   // headless, args, extensions or the binary gets its own daemon instead of a stale one.
   const execPath = await resolveDirectCdpExecutable(options);
-  const launchHash = createHash("sha256")
-    .update(
-      JSON.stringify([
-        execPath,
-        isHeadlessShellPath(execPath) ? headlessShellParityArgs(options.args) : [],
-        options.headless ?? true,
-        options.chromiumSandbox ?? false,
-        options.extensions ?? [],
-        options.gpu ?? "",
-        options.webgpu ?? false,
-        options.args ?? [],
-      ]),
-    )
-    .digest("hex")
-    .slice(0, 8);
-  const daemonKey = `${resolveDirectCdpScopeKey(options.warmBrowserScope)}-${launchHash}`;
-  return { execPath, daemonKey };
+  const payload = JSON.stringify([
+    execPath,
+    isHeadlessShellPath(execPath) ? headlessShellParityArgs(options.args) : [],
+    options.headless ?? true,
+    options.chromiumSandbox ?? false,
+    options.extensions ?? [],
+    options.gpu ?? "",
+    options.webgpu ?? false,
+    options.args ?? [],
+  ]);
+  const launchHash = createHash("sha256").update(payload).digest("hex").slice(0, 8);
+  return {
+    execPath,
+    daemonKey: `${resolveDirectCdpScopeKey(options.warmBrowserScope)}-${launchHash}`,
+  };
 }
 
 function startWarmKeepAlive(daemonKey: string): () => Promise<void> {
@@ -400,24 +402,21 @@ async function tryAttachExistingWarmBrowser(
   });
   if (!existing) return null;
   const httpEndpoint = `http://${existing.host}:${existing.port}`;
-  try {
-    const browserWsUrl = await fetchBrowserWsUrl(httpEndpoint, 1500);
-    return {
-      httpEndpoint,
-      browserWsUrl,
-      reused: true,
-      pid: existing.pid,
-      close: startWarmKeepAlive(daemonKey),
-    };
-  } catch {
-    return null;
-  }
+  const wsUrl = await runEffectPromise(pollBrowserWsUrlOption(httpEndpoint, 1500));
+  if (Option.isNone(wsUrl)) return null;
+  return {
+    httpEndpoint,
+    browserWsUrl: wsUrl.value,
+    reused: true,
+    pid: existing.pid,
+    close: startWarmKeepAlive(daemonKey),
+  };
 }
 
 function prepareLaunchProfile(
   options: DirectCdpBrowserLaunchOptions,
   execPath: string,
-): { rawTmp: string; safeTmpDir: string; userDataDir: string; chromeArgs: string[] } {
+): PreparedLaunchProfile {
   // Fresh throwaway profile: never expose the user's real Chrome profile (cookies, logins) over CDP.
   // Use `--remote-debugging-port=0` so Chromium atomically claims an OS-assigned port (zero TOCTOU race!).
   // On Linux, Chromium creates a `SingletonSocket` Unix domain socket under TMPDIR / userDataDir, which
@@ -427,63 +426,45 @@ function prepareLaunchProfile(
     process.platform === "linux" && rawTmp.length > 40 && existsSync("/tmp") ? "/tmp" : rawTmp;
   const userDataDir = mkdtempSync(join(safeTmpDir, "spana-cdp-"));
   const baseChromeArgs = buildDirectChromiumLaunchArgs({
+    ...options,
     userDataDir,
     remoteDebuggingPort: 0,
-    headless: options.headless,
     // Parity flags only for a shell spana picked: a binary the user pinned launches as given, the
     // way Playwright launches it (3.39).
     headlessShell: !options.executablePath && isHeadlessShellPath(execPath),
-    chromiumSandbox: options.chromiumSandbox,
-    gpu: options.gpu,
-    webgpu: options.webgpu,
-    args: options.args,
     startupWindow: options.startupWindow ?? false,
   });
-  const resolvedExts =
-    options.extensions && options.extensions.length > 0
-      ? resolveBrowserExtensions(options.extensions)
-      : [];
-  const chromeArgs =
-    resolvedExts.length > 0
-      ? applyExtensionChromeArgs(baseChromeArgs, resolvedExts)
-      : baseChromeArgs;
+  const chromeArgs = options.extensions?.length
+    ? applyExtensionChromeArgs(baseChromeArgs, resolveBrowserExtensions(options.extensions))
+    : baseChromeArgs;
   return { rawTmp, safeTmpDir, userDataDir, chromeArgs };
 }
 
-function attachChildProcessWatchers(child: ChildProcess): {
-  stderrWsPromise: Promise<BoundDevToolsEndpoint>;
-  exitPromise: Promise<void>;
-  getExitState: () => ChildExitState;
-  getStderr: () => string;
-} {
+function attachChildProcessWatchers(child: ChildProcess): ChildProcessWatchers {
   let stderrBuf = "";
   const MAX_STDERR = 8192;
   let resolveStderrWs: ((bound: BoundDevToolsEndpoint) => void) | undefined;
-  const stderrWsPromise = new Promise<BoundDevToolsEndpoint>((resolve) => {
-    resolveStderrWs = resolve;
+  const stderrWsPromise = new Promise<BoundDevToolsEndpoint>((r) => {
+    resolveStderrWs = r;
   });
 
   child.stderr?.on("data", (chunk: Buffer | string) => {
     stderrBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (stderrBuf.length > MAX_STDERR) {
-      stderrBuf = stderrBuf.slice(-MAX_STDERR);
-    }
+    if (stderrBuf.length > MAX_STDERR) stderrBuf = stderrBuf.slice(-MAX_STDERR);
     if (!resolveStderrWs) return;
     const m = /DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)(\/[^\s]+))/.exec(stderrBuf);
     if (m?.[1] && m[2] && m[3]) {
-      const browserWsUrl = m[1];
       const port = Number.parseInt(m[2], 10);
-      const wsPath = m[3];
       const done = resolveStderrWs;
       resolveStderrWs = undefined;
-      done({ port, wsPath, browserWsUrl, httpEndpoint: `http://127.0.0.1:${port}` });
+      done({ port, wsPath: m[3], browserWsUrl: m[1], httpEndpoint: `http://127.0.0.1:${port}` });
     }
   });
 
   let exitState: ChildExitState = { exited: false, code: null, signal: null };
   let resolveExit: (() => void) | undefined;
-  const exitPromise = new Promise<void>((resolve) => {
-    resolveExit = resolve;
+  const exitPromise = new Promise<void>((r) => {
+    resolveExit = r;
   });
   child.once("exit", (code, signal) => {
     exitState = { exited: true, code, signal };
@@ -529,29 +510,36 @@ function finalizeWarmChildProcess(
   return startWarmKeepAlive(daemonKey);
 }
 
+function tryKillSignal(child: ChildProcess, signal: NodeJS.Signals): void {
+  try {
+    child.kill(signal);
+  } catch {
+    // already exited
+  }
+}
+
+async function killAndWait(
+  child: ChildProcess,
+  signal: NodeJS.Signals,
+  exitPromise: Promise<void>,
+  waitMs: number,
+): Promise<void> {
+  tryKillSignal(child, signal);
+  await Promise.race([exitPromise, new Promise((r) => setTimeout(r, waitMs))]);
+}
+
 function createChildBrowserCloser(
   child: ChildProcess,
   userDataDir: string,
-  getExitState: () => ChildExitState,
-  exitPromise: Promise<void>,
+  watchers: ChildProcessWatchers,
   releaseWarm: (() => Promise<void>) | undefined,
 ): () => Promise<void> {
   return async () => {
     if (releaseWarm) return releaseWarm();
-    if (!getExitState().exited) {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // already exited
-      }
-      await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 500))]);
-      if (!getExitState().exited) {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // already exited
-        }
-        await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 150))]);
+    if (!watchers.getExitState().exited) {
+      await killAndWait(child, "SIGTERM", watchers.exitPromise, 500);
+      if (!watchers.getExitState().exited) {
+        await killAndWait(child, "SIGKILL", watchers.exitPromise, 150);
       }
     }
     rmSync(userDataDir, { recursive: true, force: true });
@@ -573,29 +561,23 @@ async function launchDirectCdpBrowserUnlocked(
     ...whenObj(safeTmpDir !== rawTmp, { env: { ...process.env, TMPDIR: safeTmpDir } }),
   });
 
-  const { stderrWsPromise, exitPromise, getExitState, getStderr } =
-    attachChildProcessWatchers(child);
-
+  const watchers = attachChildProcessWatchers(child);
   let bound: BoundDevToolsEndpoint;
   let activePortCancelled = false;
   try {
     bound = await Promise.race([
-      stderrWsPromise,
-      waitForDevToolsActivePort(
-        userDataDir,
+      watchers.stderrWsPromise,
+      pollActivePortEndpoint({
+        activePortFile: join(userDataDir, "DevToolsActivePort"),
         child,
-        getExitState,
-        getStderr,
-        launchTimeoutMs,
-        () => activePortCancelled,
-      ),
+        watchers,
+        deadline: Date.now() + launchTimeoutMs,
+        timeoutMs: launchTimeoutMs,
+        isCancelled: () => activePortCancelled,
+      }),
     ]);
   } catch (err) {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // ignore
-    }
+    tryKillSignal(child, "SIGKILL");
     rmSync(userDataDir, { recursive: true, force: true });
     throw err;
   } finally {
@@ -611,6 +593,6 @@ async function launchDirectCdpBrowserUnlocked(
     browserWsUrl: bound.browserWsUrl,
     reused: Boolean(options.warmBrowser),
     pid: child.pid,
-    close: createChildBrowserCloser(child, userDataDir, getExitState, exitPromise, releaseWarm),
+    close: createChildBrowserCloser(child, userDataDir, watchers, releaseWarm),
   };
 }

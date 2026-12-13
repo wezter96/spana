@@ -1,13 +1,14 @@
-import { ifDefined, ifTruthy } from "../core/compact.js";
+import { Option, Schema } from "effect";
 import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
-import { asOptString, isRecord } from "../core/type-guards.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
+import { isRecord } from "../core/type-guards.js";
 import type { StepResult, FlowError, Attachment } from "./types.js";
 
 interface BundleStep {
   index: number;
   command: string;
-  selector: unknown;
+  selector: StepResult["selector"];
   durationMs: number;
   error?: string;
 }
@@ -37,7 +38,7 @@ export interface FailureBundle {
     codeFrame?: string;
   };
   selectorContext?: {
-    attempted: unknown;
+    attempted: StepResult["selector"];
     nearbyAlternatives: string[];
   };
   /** Argent-inspired inline runtime diagnostics (console errors + JS exceptions) for rapid agent triage. */
@@ -47,6 +48,53 @@ export interface FailureBundle {
   durationMs: number;
   selectorWarnings?: Array<{ rule: string; stepIndex?: number; message: string }>;
 }
+
+const JsonFromString = Schema.fromJsonString(Schema.Json);
+
+function isJsonObject(value: Schema.Json | undefined): value is Schema.JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asJsonString(value: Schema.Json | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+interface HierarchyIdentifiers {
+  testIDs: string[];
+  texts: string[];
+}
+
+interface StepPair {
+  failedStep: BundleStep | null;
+  lastPassedStep: BundleStep | null;
+}
+
+interface ClassifiedConsoleEntry {
+  kind: "error" | "warn" | "other";
+  text: string;
+}
+
+interface ConsoleLogDiagnostics {
+  errorCount: number;
+  warnCount: number;
+  recentErrors: string[];
+}
+
+interface JsErrorDiagnostics {
+  errorCount: number;
+  recentErrors: string[];
+}
+
+type ArtifactMap = FailureBundle["artifacts"];
+
+const ARTIFACT_KEY_BY_FILENAME = new Map<string, string>([
+  ["screenshot.png", "screenshot"],
+  ["hierarchy.json", "hierarchy"],
+  ["console-logs.json", "consoleLogs"],
+  ["js-errors.json", "jsErrors"],
+  ["network.har", "har"],
+  ["driver-logs.txt", "driverLogs"],
+]);
 
 /**
  * Compute Levenshtein distance between two strings.
@@ -70,27 +118,25 @@ function levenshtein(a: string, b: string): number {
 /**
  * Extract all testID and text values from a hierarchy JSON string via DFS.
  */
-function extractIdentifiers(hierarchyJson: string): { testIDs: string[]; texts: string[] } {
+function extractIdentifiers(hierarchyJson: string): HierarchyIdentifiers {
   const testIDs: string[] = [];
   const texts: string[] = [];
 
-  try {
-    const root: unknown = JSON.parse(hierarchyJson);
-    const queue: unknown[] = [root];
-    while (queue.length > 0) {
-      const node = queue.pop();
-      if (!isRecord(node)) continue;
-      const testID = asOptString(node["testID"]);
-      if (testID) testIDs.push(testID);
-      const text = asOptString(node["text"]);
-      if (text) texts.push(text);
-      const children = node["children"];
-      if (Array.isArray(children)) {
-        for (const child of children) queue.push(child);
-      }
+  const parsed = Schema.decodeOption(JsonFromString)(hierarchyJson);
+  if (Option.isNone(parsed)) return { testIDs, texts };
+
+  const queue: Schema.Json[] = [parsed.value];
+  while (queue.length > 0) {
+    const node = queue.pop();
+    if (!isJsonObject(node)) continue;
+    const testID = asJsonString(node["testID"]);
+    if (testID) testIDs.push(testID);
+    const text = asJsonString(node["text"]);
+    if (text) texts.push(text);
+    const children = node["children"];
+    if (Array.isArray(children)) {
+      for (const child of children) queue.push(child);
     }
-  } catch {
-    // Invalid JSON — return empty
   }
 
   return { testIDs, texts };
@@ -100,77 +146,80 @@ function extractIdentifiers(hierarchyJson: string): { testIDs: string[]; texts: 
  * Find selectors in the hierarchy that are similar to the attempted selector.
  * Returns up to 5 matches ranked by relevance.
  */
-export function findNearbySelectors(attempted: unknown, hierarchyJson: string | null): string[] {
-  if (!hierarchyJson) return [];
+interface NearbySearch {
+  readonly target: string;
+  readonly candidates: readonly string[];
+}
 
-  const { testIDs, texts } = extractIdentifiers(hierarchyJson);
-
-  let target: string;
-  let candidates: string[];
-
+function resolveNearbySearch(
+  attempted: StepResult["selector"],
+  identifiers: HierarchyIdentifiers,
+): NearbySearch | undefined {
   if (typeof attempted === "string") {
-    // Bare string — search both testIDs and texts
-    target = attempted.toLowerCase();
-    candidates = [...testIDs, ...texts];
-  } else if (isRecord(attempted)) {
-    const sel = attempted;
-    if (typeof sel.testID === "string") {
-      target = sel.testID.toLowerCase();
-      candidates = testIDs;
-    } else if (typeof sel.text === "string") {
-      target = sel.text.toLowerCase();
-      candidates = texts;
-    } else if (typeof sel.accessibilityLabel === "string") {
-      target = sel.accessibilityLabel.toLowerCase();
-      candidates = [...testIDs, ...texts];
-    } else {
-      return [];
-    }
-  } else {
-    return [];
+    return {
+      target: attempted.toLowerCase(),
+      candidates: [...identifiers.testIDs, ...identifiers.texts],
+    };
   }
+  if (!isRecord(attempted)) return undefined;
+  if (typeof attempted.testID === "string") {
+    return { target: attempted.testID.toLowerCase(), candidates: identifiers.testIDs };
+  }
+  if (typeof attempted.text === "string") {
+    return { target: attempted.text.toLowerCase(), candidates: identifiers.texts };
+  }
+  if (typeof attempted.accessibilityLabel === "string") {
+    return {
+      target: attempted.accessibilityLabel.toLowerCase(),
+      candidates: [...identifiers.testIDs, ...identifiers.texts],
+    };
+  }
+  return undefined;
+}
 
-  // Score each candidate: substring match (score 0) beats edit distance
-  const scored = candidates
-    .filter((c) => c !== target) // exclude exact match
-    .map((c) => {
-      const cl = c.toLowerCase();
-      const substringMatch = cl.includes(target) || target.includes(cl);
-      const dist = levenshtein(target, cl);
-      return { value: c, score: substringMatch ? 0 : dist };
-    })
-    .filter((s) => s.score <= 5)
-    .toSorted((a, b) => a.score - b.score);
+function rankNearbyCandidates(target: string, candidates: readonly string[]): string[] {
+  const scored: Array<{ value: string; score: number }> = [];
+  for (const c of candidates) {
+    if (c === target) continue;
+    const cl = c.toLowerCase();
+    const substringMatch = cl.includes(target) || target.includes(cl);
+    const score = substringMatch ? 0 : levenshtein(target, cl);
+    if (score <= 5) scored.push({ value: c, score });
+  }
+  scored.sort((a, b) => a.score - b.score);
 
-  // Deduplicate and take top 5
   const seen = new Set<string>();
   const results: string[] = [];
   for (const s of scored) {
-    if (!seen.has(s.value)) {
-      seen.add(s.value);
-      results.push(s.value);
-      if (results.length >= 5) break;
-    }
+    if (seen.has(s.value)) continue;
+    seen.add(s.value);
+    results.push(s.value);
+    if (results.length >= 5) break;
   }
-
   return results;
+}
+
+export function findNearbySelectors(
+  attempted: StepResult["selector"],
+  hierarchyJson: string | null,
+): string[] {
+  if (!hierarchyJson) return [];
+  const search = resolveNearbySearch(attempted, extractIdentifiers(hierarchyJson));
+  if (!search) return [];
+  return rankNearbyCandidates(search.target, search.candidates);
 }
 
 /**
  * Build the artifact map from attachment list — maps type to relative filename.
  */
-function buildArtifactMap(attachments: Attachment[] | undefined): Record<string, string> {
-  const map: Record<string, string> = {};
+function buildArtifactMap(attachments: Attachment[] | undefined): ArtifactMap {
+  const map: ArtifactMap = {};
   if (!attachments) return map;
 
   for (const att of attachments) {
     const filename = basename(att.path);
-    if (filename === "screenshot.png") map.screenshot = filename;
-    else if (filename === "hierarchy.json") map.hierarchy = filename;
-    else if (filename === "console-logs.json") map.consoleLogs = filename;
-    else if (filename === "js-errors.json") map.jsErrors = filename;
-    else if (filename === "network.har") map.har = filename;
-    else if (filename === "driver-logs.txt") map.driverLogs = filename;
+    const key = ARTIFACT_KEY_BY_FILENAME.get(filename);
+    if (key !== undefined) map[key] = filename;
   }
 
   return map;
@@ -191,10 +240,7 @@ function toBundleStep(
   return includeError ? { ...base, error: entry.error } : base;
 }
 
-function findStepPair(steps: StepResult[]): {
-  failedStep: BundleStep | null;
-  lastPassedStep: BundleStep | null;
-} {
+function findStepPair(steps: StepResult[]): StepPair {
   const failedStepIndex = steps.findLastIndex((s) => s.status === "failed");
   const failedEntry = failedStepIndex >= 0 ? steps[failedStepIndex] : undefined;
   const lastPassedIndex =
@@ -210,11 +256,15 @@ function findStepPair(steps: StepResult[]): {
 
 function readOptionalFile(path: string): string | null {
   if (!existsSync(path)) return null;
+  let content: string | null = null;
   try {
-    return readFileSync(path, "utf-8");
-  } catch {
-    return null;
+    content = readFileSync(path, "utf-8");
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to read optional file ${path}: ${String(err)}\n`);
+    }
   }
+  return content;
 }
 
 function buildSelectorContext(
@@ -242,77 +292,65 @@ function buildReproCommand(flowName: string, platform: string, flowPath?: string
   return `spana test ${shellQuote(flowFile)} --platform ${platform} --grep ${shellQuote(flowName)}`;
 }
 
-function extractConsoleLevel(entry: Record<string, unknown>): string {
-  return (asOptString(entry["type"]) ?? asOptString(entry["level"]) ?? "").toLowerCase();
+function extractConsoleLevel(entry: Schema.JsonObject): string {
+  return (asJsonString(entry["type"]) ?? asJsonString(entry["level"]) ?? "").toLowerCase();
 }
 
-function classifyConsoleLogEntry(entry: unknown): { kind: "error" | "warn" | "other"; text: string } {
-  if (!isRecord(entry)) return { kind: "other", text: "" };
+function classifyConsoleLogEntry(entry: Schema.Json): ClassifiedConsoleEntry {
+  if (!isJsonObject(entry)) return { kind: "other", text: "" };
   const lvl = extractConsoleLevel(entry);
-  const text = asOptString(entry["text"]) ?? asOptString(entry["message"]) ?? "";
+  const text = asJsonString(entry["text"]) ?? asJsonString(entry["message"]) ?? "";
   if (lvl === "error") return { kind: "error", text };
   if (lvl === "warn" || lvl === "warning") return { kind: "warn", text };
   return { kind: "other", text };
 }
 
-function parseConsoleLogDiagnostics(consolePath: string): {
-  errorCount: number;
-  warnCount: number;
-  recentErrors: string[];
-} {
+function parseConsoleLogDiagnostics(consolePath: string): ConsoleLogDiagnostics {
   const raw = readOptionalFile(consolePath);
   if (!raw) return { errorCount: 0, warnCount: 0, recentErrors: [] };
 
   let errorCount = 0;
   let warnCount = 0;
   const recentErrors: string[] = [];
-  try {
-    const logs: unknown = JSON.parse(raw);
-    if (!Array.isArray(logs)) return { errorCount, warnCount, recentErrors };
-    for (const entry of logs) {
-      const classified = classifyConsoleLogEntry(entry);
-      if (classified.kind === "error") {
-        errorCount++;
-        if (classified.text) recentErrors.push(classified.text);
-      } else if (classified.kind === "warn") {
-        warnCount++;
-      }
+  const parsed = Schema.decodeOption(JsonFromString)(raw);
+  if (Option.isNone(parsed) || !Array.isArray(parsed.value)) {
+    return { errorCount, warnCount, recentErrors };
+  }
+  for (const entry of parsed.value) {
+    const classified = classifyConsoleLogEntry(entry);
+    if (classified.kind === "error") {
+      errorCount++;
+      if (classified.text) recentErrors.push(classified.text);
+    } else if (classified.kind === "warn") {
+      warnCount++;
     }
-  } catch {
-    // Ignore malformed console log artifact
   }
   return { errorCount, warnCount, recentErrors: recentErrors.slice(-5) };
 }
 
-function formatJsErrorEntry(entry: unknown): string | undefined {
-  if (isRecord(entry)) {
-    const msg = asOptString(entry["message"]) ?? asOptString(entry["text"]);
+function formatJsErrorEntry(entry: Schema.Json): string | undefined {
+  if (isJsonObject(entry)) {
+    const msg = asJsonString(entry["message"]) ?? asJsonString(entry["text"]);
     if (msg) return msg;
   }
   return JSON.stringify(entry);
 }
 
-function parseJsErrorDiagnostics(jsErrPath: string): {
-  errorCount: number;
-  recentErrors: string[];
-} {
+function parseJsErrorDiagnostics(jsErrPath: string): JsErrorDiagnostics {
   const raw = readOptionalFile(jsErrPath);
   if (!raw) return { errorCount: 0, recentErrors: [] };
 
-  let errorCount = 0;
-  const recentErrors: string[] = [];
-  try {
-    const errs: unknown = JSON.parse(raw);
-    if (!Array.isArray(errs)) return { errorCount, recentErrors };
-    errorCount = errs.length;
-    for (const e of errs.slice(-5)) {
-      const msg = formatJsErrorEntry(e);
-      if (msg) recentErrors.push(msg);
-    }
-  } catch {
-    // Ignore malformed js error artifact
+  const parsed = Schema.decodeOption(JsonFromString)(raw);
+  if (Option.isNone(parsed) || !Array.isArray(parsed.value)) {
+    return { errorCount: 0, recentErrors: [] };
   }
-  return { errorCount, recentErrors };
+  const errs = parsed.value;
+  const recentErrors: string[] = [];
+  for (const e of errs.slice(-5)) {
+    const msg = formatJsErrorEntry(e);
+    if (msg) recentErrors.push(msg);
+  }
+  return { errorCount: errs.length, recentErrors };
 }
 
 function collectRuntimeDiagnostics(artifactDir: string): RuntimeDiagnosticsSummary | undefined {

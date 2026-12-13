@@ -65,35 +65,65 @@ const signingKey = option("key") ?? process.env["SPANA_CANARY_KEY"] ?? defaultSi
 
 const log = (msg: string) => console.log(`[canary] ${msg}`);
 
-async function main(): Promise<number> {
-  const startedAt = new Date();
-  const runId = `${startedAt.toISOString().replaceAll(/[-:]/g, "").replace(/\..*/, "").replace("T", "_").toLowerCase()}_${randomBytes(2).toString("hex")}`;
-  const runDir = join(cacheRoot, "runs", runId);
-  mkdirSync(runDir, { recursive: true });
+interface PackedCandidate {
+  readonly packed: string;
+  readonly sha512: string;
+  readonly extracted: string;
+}
 
-  const dirty = dirtyPaths();
-  if (dirty.length > 0 && !allowDirty) {
-    console.error(
-      `[canary] the tree has uncommitted changes (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}).\n` +
-        "Commit first (a result is bound to committed sources) or pass --allow-dirty for a non-releasable run.",
-    );
-    return 2;
-  }
-  const version = packageVersion();
-  const gitSha = git(["rev-parse", "HEAD"]);
-  const digest = sourceDigest();
-  const selected = only ? clients.filter((c) => only.includes(c.name)) : clients;
-  if (only && selected.length !== only.length) {
+interface RunHandle {
+  readonly runId: string;
+  readonly runDir: string;
+  readonly extracted: string;
+}
+
+interface ClientStepOutcome {
+  readonly status: "pass" | "fail";
+  readonly extra: Partial<ClientResult>;
+}
+
+function selectClients(): CanaryClient[] | undefined {
+  if (!only) return clients;
+  const selected = clients.filter((c) => only.includes(c.name));
+  if (selected.length !== only.length) {
     const known = clients.map((c) => c.name).join(", ");
     console.error(`[canary] unknown client in --only (known: ${known})`);
-    return 2;
+    return undefined;
   }
-  log(
-    `spana-test ${version} @ ${gitSha.slice(0, 10)} (digest ${digest.slice(0, 12)})${dirty.length ? " DIRTY" : ""}`,
-  );
-  log(`run dir ${runDir}`);
+  return selected;
+}
 
-  // 1. Pack the candidate exactly as `npm publish` would.
+function readPackedFilename(packStdout: string): string {
+  const packJson: unknown = JSON.parse(packStdout);
+  const firstPack: unknown = Array.isArray(packJson) ? packJson[0] : undefined;
+  const packed =
+    isRecord(firstPack) && typeof firstPack["filename"] === "string"
+      ? firstPack["filename"]
+      : undefined;
+  if (!packed) throw new Error(`npm pack output missing filename: ${packStdout}`);
+  return packed;
+}
+
+function markBinsExecutable(extracted: string) {
+  // A package manager marks the `bin` targets executable on install (the tarball has them 0644);
+  // our copy has to do the same, or `node_modules/.bin/spana` fails with exit 126.
+  const rawManifest: unknown = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8"));
+  const rawBin = isRecord(rawManifest) ? rawManifest["bin"] : undefined;
+  const bins =
+    typeof rawBin === "string"
+      ? [rawBin]
+      : isRecord(rawBin)
+        ? Object.values(rawBin).filter((v): v is string => typeof v === "string")
+        : [];
+  for (const bin of bins) chmodSync(join(extracted, bin), 0o755);
+}
+
+async function packCandidate(
+  runId: string,
+  runDir: string,
+  gitSha: string,
+  digest: string,
+): Promise<PackedCandidate> {
   const pkgDir = join(repoRoot, "packages/spana");
   if (!skipBuild) {
     await mustRun(
@@ -109,33 +139,106 @@ async function main(): Promise<number> {
     encoding: "utf8",
   });
   if (packOut.status !== 0) throw new Error(`npm pack failed: ${packOut.stderr}`);
-  const packJson: unknown = JSON.parse(packOut.stdout);
-  const firstPack = Array.isArray(packJson) ? packJson[0] : undefined;
-  const packed =
-    isRecord(firstPack) && typeof firstPack["filename"] === "string"
-      ? firstPack["filename"]
-      : undefined;
-  if (!packed) throw new Error(`npm pack output missing filename: ${packOut.stdout}`);
+  const packed = readPackedFilename(packOut.stdout);
   const tarball = join(runDir, packed);
   const sha512 = createHash("sha512").update(readFileSync(tarball)).digest("base64");
   const extracted = join(runDir, "candidate");
   mkdirSync(extracted, { recursive: true });
-  const untar = spawnSync("tar", ["-xzf", tarball, "-C", extracted, "--strip-components=1"]);
-  if (untar.status !== 0) throw new Error(`tar failed: ${untar.stderr?.toString("utf8") ?? ""}`);
-  // A package manager marks the `bin` targets executable on install (the tarball has them 0644);
-  // our copy has to do the same, or `node_modules/.bin/spana` fails with exit 126.
-  const rawManifest: unknown = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8"));
-  const rawBin = isRecord(rawManifest) ? rawManifest["bin"] : undefined;
-  const bins =
-    typeof rawBin === "string"
-      ? [rawBin]
-      : isRecord(rawBin)
-        ? Object.values(rawBin).filter((v): v is string => typeof v === "string")
-        : [];
-  for (const bin of bins) chmodSync(join(extracted, bin), 0o755);
+  const untar = spawnSync("tar", ["-xzf", tarball, "-C", extracted, "--strip-components=1"], {
+    encoding: "utf8",
+  });
+  if (untar.status !== 0) throw new Error(`tar failed: ${untar.stderr}`);
+  markBinsExecutable(extracted);
   // Lets each client prove at run time that it resolved this build.
   writeFileSync(join(extracted, "canary.json"), JSON.stringify({ runId, gitSha, digest }));
   log(`packed ${packed} (sha512-${sha512.slice(0, 16)}…)`);
+  return { packed, sha512, extracted };
+}
+
+function printSummary(result: CanaryResult, runDir: string) {
+  console.log("");
+  for (const r of result.clients) {
+    const mark = r.status === "pass" ? "PASS" : "FAIL";
+    console.log(
+      `  ${mark}  ${r.name.padEnd(22)} ${(r.durationMs / 1000).toFixed(0).padStart(4)}s  ${r.summary}`,
+    );
+  }
+  console.log(
+    `  ${result.status.toUpperCase()} in ${(result.durationMs / 1000).toFixed(0)}s — ${join(runDir, "result.json")}`,
+  );
+}
+
+function signAndWriteReleaseResult(target: string, json: string): boolean {
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, json);
+  rmSync(`${target}.sig`, { force: true });
+  const sign = spawnSync(
+    "ssh-keygen",
+    ["-Y", "sign", "-q", "-f", signingKey, "-n", signatureNamespace, target],
+    { encoding: "utf8" },
+  );
+  if (sign.status !== 0) {
+    console.error(`[canary] signing failed (${signingKey}): ${sign.stderr}`);
+    return false;
+  }
+  log(
+    `signed ${relative(repoRoot, target)} — commit it with the release (\`bun run release:tag\` does)`,
+  );
+  return true;
+}
+
+function revokePriorPassIfMatching(target: string, version: string, digest: string) {
+  const prior = parseCanaryResult(JSON.parse(readFileSync(target, "utf8")));
+  if (prior?.sourceDigest === digest) {
+    rmSync(target, { force: true });
+    rmSync(`${target}.sig`, { force: true });
+    log(`removed the earlier pass for these sources (${resultsDir}/v${version}.json)`);
+  }
+}
+
+function finalizeReleaseArtifact(result: CanaryResult, json: string): number {
+  // A stale dist (--no-build) or a subset never vouches for a release.
+  const releasable = result.status === "pass" && result.cleanTree && !only && !skipBuild;
+  const target = resultFile(result.version);
+  if (releasable) {
+    return signAndWriteReleaseResult(target, json) ? 0 : 1;
+  }
+  if (result.status !== "pass" && existsSync(target)) {
+    // A pass for these exact sources no longer stands once a run of them failed.
+    revokePriorPassIfMatching(target, result.version, result.sourceDigest);
+  } else {
+    log("not releasable (subset, --no-build or dirty tree): no result written into the repo");
+  }
+  return result.status === "pass" ? 0 : 1;
+}
+
+async function main(): Promise<number> {
+  const startedAt = new Date();
+  const runId = `${startedAt.toISOString().replaceAll(/[-:]/g, "").replace(/\..*/, "").replace("T", "_").toLowerCase()}_${randomBytes(2).toString("hex")}`;
+  const runDir = join(cacheRoot, "runs", runId);
+  mkdirSync(runDir, { recursive: true });
+
+  const dirty = dirtyPaths();
+  if (dirty.length > 0 && !allowDirty) {
+    console.error(
+      `[canary] the tree has uncommitted changes (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}).\n` +
+        "Commit first (a result is bound to committed sources) or pass --allow-dirty for a non-releasable run.",
+    );
+    return 2;
+  }
+  const selected = selectClients();
+  if (!selected) return 2;
+
+  const version = packageVersion();
+  const gitSha = git(["rev-parse", "HEAD"]);
+  const digest = sourceDigest();
+  log(
+    `spana-test ${version} @ ${gitSha.slice(0, 10)} (digest ${digest.slice(0, 12)})${dirty.length ? " DIRTY" : ""}`,
+  );
+  log(`run dir ${runDir}`);
+
+  // 1. Pack the candidate exactly as `npm publish` would.
+  const { packed, sha512, extracted } = await packCandidate(runId, runDir, gitSha, digest);
 
   // 2. Each client in a clean worktree, one after the other.
   const results: ClientResult[] = [];
@@ -163,57 +266,52 @@ async function main(): Promise<number> {
   };
   const json = `${JSON.stringify(result, null, 2)}\n`;
   writeFileSync(join(runDir, "result.json"), json);
-
-  console.log("");
-  for (const r of results) {
-    const mark = r.status === "pass" ? "PASS" : "FAIL";
-    console.log(
-      `  ${mark}  ${r.name.padEnd(22)} ${(r.durationMs / 1000).toFixed(0).padStart(4)}s  ${r.summary}`,
-    );
-  }
-  console.log(
-    `  ${status.toUpperCase()} in ${(result.durationMs / 1000).toFixed(0)}s — ${join(runDir, "result.json")}`,
-  );
-
-  // A stale dist (--no-build) or a subset never vouches for a release.
-  const releasable = status === "pass" && result.cleanTree && !only && !skipBuild;
-  const target = resultFile(version);
-  if (releasable) {
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, json);
-    rmSync(`${target}.sig`, { force: true });
-    const sign = spawnSync(
-      "ssh-keygen",
-      ["-Y", "sign", "-q", "-f", signingKey, "-n", signatureNamespace, target],
-      {
-        encoding: "utf8",
-      },
-    );
-    if (sign.status !== 0) {
-      console.error(`[canary] signing failed (${signingKey}): ${sign.stderr}`);
-      return 1;
-    }
-    log(
-      `signed ${relative(repoRoot, target)} — commit it with the release (\`bun run release:tag\` does)`,
-    );
-  } else if (status !== "pass" && existsSync(target)) {
-    // A pass for these exact sources no longer stands once a run of them failed.
-    const prior = parseCanaryResult(JSON.parse(readFileSync(target, "utf8")));
-    if (prior?.sourceDigest === digest) {
-      rmSync(target, { force: true });
-      rmSync(`${target}.sig`, { force: true });
-      log(`removed the earlier pass for these sources (${resultsDir}/v${version}.json)`);
-    }
-  } else if (!releasable) {
-    log("not releasable (subset, --no-build or dirty tree): no result written into the repo");
-  }
-  return status === "pass" ? 0 : 1;
+  printSummary(result, runDir);
+  return finalizeReleaseArtifact(result, json);
 }
 
-async function runClient(
+function checkoutClientWorktree(client: CanaryClient, worktree: string): string {
+  if (client.ref.startsWith("origin/")) git(["fetch", "--quiet", "origin"], client.repo);
+  const sha = git(["rev-parse", `${client.ref}^{commit}`], client.repo);
+  if (existsSync(join(worktree, ".git"))) {
+    git(["checkout", "--quiet", "--detach", "--force", sha], worktree);
+    // Untracked files go; ignored ones (node_modules, build caches) stay for speed.
+    git(["clean", "-fdq"], worktree);
+  } else {
+    mkdirSync(dirname(worktree), { recursive: true });
+    git(["worktree", "add", "--quiet", "--detach", worktree, sha], client.repo);
+  }
+  return sha;
+}
+
+async function runClientSteps(
   client: CanaryClient,
-  run: { runId: string; runDir: string; extracted: string },
-): Promise<ClientResult> {
+  ctx: CanaryContext,
+  worktree: string,
+  logPath: string,
+): Promise<ClientStepOutcome> {
+  if (setupOnly) {
+    return { status: "fail", extra: { summary: "setup only (no suite run)" } };
+  }
+  const steps = await client.steps(ctx);
+  for (const step of steps) {
+    const res = await runStep(step, worktree, logPath);
+    if (res.code !== 0) {
+      const detail = res.timedOut ? `timed out after ${step.timeoutSec}s` : `exit ${res.code}`;
+      return {
+        status: "fail",
+        extra: {
+          exitCode: res.code,
+          timedOut: res.timedOut,
+          summary: `${step.name}: ${detail}; ${client.summarize(readFileSync(logPath, "utf8"))}`,
+        },
+      };
+    }
+  }
+  return { status: "pass", extra: { exitCode: 0 } };
+}
+
+async function runClient(client: CanaryClient, run: RunHandle): Promise<ClientResult> {
   const started = Date.now();
   const logPath = join(run.runDir, `${client.name}.log`);
   const worktree = join(cacheRoot, "worktrees", client.name);
@@ -240,42 +338,59 @@ async function runClient(
   };
   log(`${client.name}: ${client.repo} ${client.ref}`);
   try {
-    if (client.ref.startsWith("origin/")) git(["fetch", "--quiet", "origin"], client.repo);
-    sha = git(["rev-parse", `${client.ref}^{commit}`], client.repo);
-    if (existsSync(join(worktree, ".git"))) {
-      git(["checkout", "--quiet", "--detach", "--force", sha], worktree);
-      // Untracked files go; ignored ones (node_modules, build caches) stay for speed.
-      git(["clean", "-fdq"], worktree);
-    } else {
-      mkdirSync(dirname(worktree), { recursive: true });
-      git(["worktree", "add", "--quiet", "--detach", worktree, sha], client.repo);
-    }
+    sha = checkoutClientWorktree(client, worktree);
     await mustRun("bun install", "bun install --frozen-lockfile", worktree, logPath);
     for (const consumer of client.consumers) {
       installCandidate(worktree, consumer, run.extracted);
       assertResolvesCandidate(worktree, consumer, run.runId);
     }
-    if (setupOnly) return finish("fail", { summary: "setup only (no suite run)" });
-    const steps = await client.steps(ctx);
-    for (const step of steps) {
-      const res = await runStep(step, worktree, logPath);
-      if (res.code !== 0) {
-        return finish("fail", {
-          exitCode: res.code,
-          timedOut: res.timedOut,
-          summary: `${step.name}: ${res.timedOut ? `timed out after ${step.timeoutSec}s` : `exit ${res.code}`}; ${client.summarize(readFileSync(logPath, "utf8"))}`,
-        });
-      }
-    }
-    return finish("pass", { exitCode: 0 });
+    const outcome = await runClientSteps(client, ctx, worktree, logPath);
+    return finish(outcome.status, outcome.extra);
   } catch (e) {
-    appendLog(logPath, `\n[canary] ${String(e instanceof Error ? e.stack : e)}\n`);
-    return finish("fail", {
-      summary: `setup failed: ${e instanceof Error ? e.message : String(e)}`,
-    });
+    const stack = isRecord(e) && typeof e["stack"] === "string" ? e["stack"] : String(e);
+    const message = isRecord(e) && typeof e["message"] === "string" ? e["message"] : String(e);
+    appendLog(logPath, `\n[canary] ${stack}\n`);
+    return finish("fail", { summary: `setup failed: ${message}` });
   } finally {
     await client.cleanup?.(ctx).catch(() => {});
   }
+}
+
+function linkScopedEntry(storeDir: string, ownDir: string) {
+  mkdirSync(ownDir, { recursive: true });
+  for (const sub of readdirSync(storeDir)) {
+    symlinkSync(realpathSync(join(storeDir, sub)), join(ownDir, sub));
+  }
+}
+
+function linkStoreSiblings(storeModules: string, ownModules: string) {
+  for (const entry of readdirSync(storeModules)) {
+    if (entry === "spana-test" || entry === ".bin") continue;
+    const from = join(storeModules, entry);
+    if (entry.startsWith("@")) {
+      linkScopedEntry(from, join(ownModules, entry));
+    } else {
+      symlinkSync(realpathSync(from), join(ownModules, entry));
+    }
+  }
+}
+
+function installSymlinkedCandidate(
+  link: string,
+  worktree: string,
+  consumer: string,
+  extracted: string,
+) {
+  const storeModules = dirname(realpathSync(link));
+  const slug = consumer === "." ? "root" : consumer.replaceAll(/[^a-z0-9]+/gi, "-");
+  const ownStore = join(worktree, "node_modules/.spana-canary", slug);
+  rmSync(ownStore, { recursive: true, force: true });
+  const ownModules = join(ownStore, "node_modules");
+  mkdirSync(ownModules, { recursive: true });
+  linkStoreSiblings(storeModules, ownModules);
+  cpSync(extracted, join(ownModules, "spana-test"), { recursive: true });
+  unlinkSync(link);
+  symlinkSync(join(ownModules, "spana-test"), link);
 }
 
 /**
@@ -286,35 +401,16 @@ async function runClient(
  */
 function installCandidate(worktree: string, consumer: string, extracted: string) {
   const link = join(worktree, consumer, "node_modules/spana-test");
-  if (!existsSync(link))
+  if (!existsSync(link)) {
     throw new Error(`${consumer} has no node_modules/spana-test after install`);
-  if (lstatSync(link).isSymbolicLink()) {
-    const storeModules = dirname(realpathSync(link));
-    const slug = consumer === "." ? "root" : consumer.replaceAll(/[^a-z0-9]+/gi, "-");
-    const ownStore = join(worktree, "node_modules/.spana-canary", slug);
-    rmSync(ownStore, { recursive: true, force: true });
-    const ownModules = join(ownStore, "node_modules");
-    mkdirSync(ownModules, { recursive: true });
-    for (const entry of readdirSync(storeModules)) {
-      if (entry === "spana-test" || entry === ".bin") continue;
-      const from = join(storeModules, entry);
-      if (entry.startsWith("@")) {
-        mkdirSync(join(ownModules, entry), { recursive: true });
-        for (const sub of readdirSync(from)) {
-          symlinkSync(realpathSync(join(from, sub)), join(ownModules, entry, sub));
-        }
-      } else {
-        symlinkSync(realpathSync(from), join(ownModules, entry));
-      }
-    }
-    cpSync(extracted, join(ownModules, "spana-test"), { recursive: true });
-    unlinkSync(link);
-    symlinkSync(join(ownModules, "spana-test"), link);
-  } else {
-    // Hoisted layout: files may be hardlinks into bun's cache, so remove rather than overwrite.
-    rmSync(link, { recursive: true, force: true });
-    cpSync(extracted, link, { recursive: true });
   }
+  if (lstatSync(link).isSymbolicLink()) {
+    installSymlinkedCandidate(link, worktree, consumer, extracted);
+    return;
+  }
+  // Hoisted layout: files may be hardlinks into bun's cache, so remove rather than overwrite.
+  rmSync(link, { recursive: true, force: true });
+  cpSync(extracted, link, { recursive: true });
 }
 
 function assertResolvesCandidate(worktree: string, consumer: string, runId: string) {
@@ -410,7 +506,10 @@ function freePort(): Promise<number> {
   });
 }
 
-process.exitCode = await main().catch((e: unknown) => {
-  console.error(`[canary] ${e instanceof Error ? e.stack : String(e)}`);
-  return 1;
-});
+try {
+  process.exitCode = await main();
+} catch (e) {
+  const detail = isRecord(e) && typeof e["stack"] === "string" ? e["stack"] : String(e);
+  console.error(`[canary] ${detail}`);
+  process.exitCode = 1;
+}

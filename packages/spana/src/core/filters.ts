@@ -1,9 +1,9 @@
+import { Option, Predicate, Schema } from "effect";
 import { ifTruthy } from "./compact.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import type { FlowDefinition } from "../api/flow.js";
-import { asOptNumber, asOptString, isRecord } from "./type-guards.js";
 import type { Platform } from "../schemas/selector.js";
 
 /** A file changed between `baseRef` and `HEAD` (or working tree). */
@@ -120,22 +120,54 @@ function defaultExecGit(args: string[], workdir: string): string {
   });
 }
 
+const JsonFromString = Schema.fromJsonString(Schema.Json);
+
+function isJsonArray(value: Schema.Json | undefined): value is readonly Schema.Json[] {
+  return Array.isArray(value);
+}
+
+function isJsonObject(value: Schema.Json | undefined): value is Schema.JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asJsonString(value: Schema.Json | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function asJsonNumber(value: Schema.Json | undefined): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+async function decodeJsonResponseObject(res: Response): Promise<Schema.JsonObject | undefined> {
+  const text = await res.text();
+  const decoded = Schema.decodeOption(JsonFromString)(text);
+  return Option.isSome(decoded) && isJsonObject(decoded.value) ? decoded.value : undefined;
+}
+
+interface ParsedGitNameStatus {
+  entries: ChangedFile[];
+  files: string[];
+}
+
 function resolveGitMergeBase(
   execGit: (args: string[], workdir: string) => string,
   baseRef: string,
   cwd: string,
 ): string | undefined {
+  let mergeBase: string | undefined;
   try {
-    return execGit(["merge-base", baseRef, "HEAD"], cwd).trim() || undefined;
-  } catch {
-    return undefined;
+    mergeBase = execGit(["merge-base", baseRef, "HEAD"], cwd).trim() || undefined;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(
+        `[spana] Failed to resolve git merge-base for ${baseRef}: ${String(err)}\n`,
+      );
+    }
   }
+  return mergeBase;
 }
 
-function parseGitNameStatus(nameStatusRaw: string): {
-  entries: ChangedFile[];
-  files: string[];
-} {
+function parseGitNameStatus(nameStatusRaw: string): ParsedGitNameStatus {
   const entries: ChangedFile[] = [];
   const files: string[] = [];
 
@@ -196,12 +228,10 @@ export function buildFilterCandidates(
     const rel = normalizePath(relative(cwd, resolve(cwd, entry.sourcePath)));
     if (!sourceCache.has(entry.sourcePath)) {
       let src: string | undefined;
-      if (existsSync(entry.sourcePath)) {
-        try {
-          src = readFileSync(entry.sourcePath, "utf-8");
-        } catch {
-          src = undefined;
-        }
+      try {
+        src = readFileSync(entry.sourcePath, "utf-8");
+      } catch {
+        src = undefined;
       }
       sourceCache.set(entry.sourcePath, src);
     }
@@ -318,14 +348,14 @@ function selectEligibleDecisionFlows(
   return eligible;
 }
 
-function isBelowDecisionThreshold(prob: unknown, threshold: number): prob is number {
+function isBelowDecisionThreshold(prob: number | undefined, threshold: number): prob is number {
   return typeof prob === "number" && !Number.isNaN(prob) && prob >= 0 && prob < threshold;
 }
 
 function recordDecisionExclusion(
   exclude: Record<string, string>,
   candidateId: string,
-  prob: unknown,
+  prob: number | undefined,
   threshold: number,
   reason?: string,
 ): void {
@@ -374,12 +404,17 @@ async function runPerFlowDecisionJudge(
 ): Promise<FilterDecisionOutput> {
   const verdicts = await Promise.all(
     eligible.map(async (candidate) => {
+      let result: { candidate: FilterCandidate; verdict: DecisionJudgeResult } | null = null;
       try {
-        return { candidate, verdict: await judge({ candidate, changes }) };
-      } catch {
-        // Fail open on any model/network error
-        return null;
+        result = { candidate, verdict: await judge({ candidate, changes }) };
+      } catch (err) {
+        if (process.env["SPANA_DEBUG"]) {
+          process.stderr.write(
+            `[spana] Decision judge failed for ${candidate.id}: ${String(err)}\n`,
+          );
+        }
       }
+      return result;
     }),
   );
 
@@ -489,27 +524,24 @@ function buildOllamaBatchPrompt(candidates: FilterCandidate[], changes: GitChang
 
 function parseOllamaBatchProbabilities(
   candidates: FilterCandidate[],
-  parsed: Record<string, unknown>,
-): Record<string, number> {
-  const probabilities: Record<string, number> = {};
+  parsed: Schema.JsonObject,
+): DecisionBatchJudgeResult["probabilities"] {
+  const probabilities: DecisionBatchJudgeResult["probabilities"] = {};
   for (const [i, cand] of candidates.entries()) {
     const val = parsed[String(i)] ?? parsed[cand.id] ?? parsed[cand.name];
-    if (typeof val === "number" && !Number.isNaN(val)) {
-      probabilities[cand.id] = Math.max(0, Math.min(1, val));
-    } else {
-      // Missing index -> fail open (1.0)
-      probabilities[cand.id] = 1;
-    }
+    // Missing index -> fail open (1.0)
+    probabilities[cand.id] =
+      typeof val === "number" && !Number.isNaN(val) ? Math.max(0, Math.min(1, val)) : 1;
   }
   return probabilities;
 }
 
 function sumTokenFields(
-  record: Record<string, unknown> | undefined,
+  record: Schema.JsonObject | undefined,
   promptKey: string,
   completionKey: string,
 ): number {
-  return (asOptNumber(record?.[promptKey]) ?? 0) + (asOptNumber(record?.[completionKey]) ?? 0);
+  return (asJsonNumber(record?.[promptKey]) ?? 0) + (asJsonNumber(record?.[completionKey]) ?? 0);
 }
 
 /**
@@ -541,11 +573,11 @@ export function createOllamaDecisionJudge(options: OllamaDecisionJudgeOptions): 
       throw new Error(`Ollama returned HTTP ${res.status}`);
     }
 
-    const rawPayload: unknown = await res.json();
-    const payload = isRecord(rawPayload) ? rawPayload : undefined;
-    const rawJson = (asOptString(payload?.["response"]) ?? "{}").trim();
-    const parsedRaw: unknown = JSON.parse(rawJson);
-    const parsed = isRecord(parsedRaw) ? parsedRaw : {};
+    const payload = await decodeJsonResponseObject(res);
+    const rawJson = (asJsonString(payload?.["response"]) ?? "{}").trim();
+    const decodedInner = Schema.decodeOption(JsonFromString)(rawJson);
+    const parsed =
+      Option.isSome(decodedInner) && isJsonObject(decodedInner.value) ? decodedInner.value : {};
 
     return {
       probabilities: parseOllamaBatchProbabilities(candidates, parsed),
@@ -613,10 +645,24 @@ function buildLogprobPrompt(candidate: FilterCandidate, changes: GitChanges): st
   ].join("\n");
 }
 
-function isTopLogprobEntry(entry: unknown): entry is { token: string; logprob: number } {
-  return (
-    isRecord(entry) && typeof entry["token"] === "string" && typeof entry["logprob"] === "number"
-  );
+interface TopLogprobEntry {
+  token: string;
+  logprob: number;
+}
+
+function extractTopLogprobEntries(rawTop: Schema.Json | undefined): TopLogprobEntry[] | undefined {
+  if (!Array.isArray(rawTop)) return undefined;
+  const out: TopLogprobEntry[] = [];
+  for (const entry of rawTop) {
+    if (
+      isJsonObject(entry) &&
+      typeof entry["token"] === "string" &&
+      typeof entry["logprob"] === "number"
+    ) {
+      out.push({ token: entry["token"], logprob: entry["logprob"] });
+    }
+  }
+  return out;
 }
 
 function fallbackProbabilityFromToken(rawResponse: string | undefined): number {
@@ -625,8 +671,11 @@ function fallbackProbabilityFromToken(rawResponse: string | undefined): number {
   return 0.95; // fail open on ambiguous token
 }
 
-function resolveLogprobProbability(rawTop: unknown, fallbackToken: string | undefined): number {
-  const top = Array.isArray(rawTop) ? rawTop.filter(isTopLogprobEntry) : undefined;
+function resolveLogprobProbability(
+  rawTop: Schema.Json | undefined,
+  fallbackToken: string | undefined,
+): number {
+  const top = extractTopLogprobEntries(rawTop);
   const prob = top ? probabilityFromTopLogprobs(top) : null;
   return prob ?? fallbackProbabilityFromToken(fallbackToken);
 }
@@ -658,13 +707,13 @@ async function judgeWithOllamaLogprobs(
   });
   if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
 
-  const rawData: unknown = await res.json();
-  const data = isRecord(rawData) ? rawData : undefined;
-  const firstLogprob = Array.isArray(data?.["logprobs"]) ? data["logprobs"][0] : undefined;
-  const rawTop = isRecord(firstLogprob) ? firstLogprob["top_logprobs"] : undefined;
+  const data = await decodeJsonResponseObject(res);
+  const rawLogprobs = data?.["logprobs"];
+  const firstLogprob = isJsonArray(rawLogprobs) ? rawLogprobs[0] : undefined;
+  const rawTop = isJsonObject(firstLogprob) ? firstLogprob["top_logprobs"] : undefined;
 
   return {
-    probability: resolveLogprobProbability(rawTop, asOptString(data?.["response"])),
+    probability: resolveLogprobProbability(rawTop, asJsonString(data?.["response"])),
     usage: {
       calls: 1,
       tokens: sumTokenFields(data, "prompt_eval_count", "eval_count"),
@@ -673,17 +722,19 @@ async function judgeWithOllamaLogprobs(
   };
 }
 
-function extractOpenAiChoice(
-  data: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  const firstChoice = Array.isArray(data?.["choices"]) ? data["choices"][0] : undefined;
-  return isRecord(firstChoice) ? firstChoice : undefined;
+function extractOpenAiChoice(data: Schema.JsonObject | undefined): Schema.JsonObject | undefined {
+  const rawChoices = data?.["choices"];
+  const firstChoice = isJsonArray(rawChoices) ? rawChoices[0] : undefined;
+  return isJsonObject(firstChoice) ? firstChoice : undefined;
 }
 
-function extractOpenAiTopLogprobs(choiceRec: Record<string, unknown> | undefined): unknown {
-  const logprobs = isRecord(choiceRec?.["logprobs"]) ? choiceRec["logprobs"] : undefined;
-  const firstContent = Array.isArray(logprobs?.["content"]) ? logprobs["content"][0] : undefined;
-  return isRecord(firstContent) ? firstContent["top_logprobs"] : undefined;
+function extractOpenAiTopLogprobs(
+  choiceRec: Schema.JsonObject | undefined,
+): Schema.Json | undefined {
+  const logprobs = isJsonObject(choiceRec?.["logprobs"]) ? choiceRec["logprobs"] : undefined;
+  const rawContent = logprobs?.["content"];
+  const firstContent = isJsonArray(rawContent) ? rawContent[0] : undefined;
+  return isJsonObject(firstContent) ? firstContent["top_logprobs"] : undefined;
 }
 
 async function judgeWithOpenAiLogprobs(
@@ -709,16 +760,15 @@ async function judgeWithOpenAiLogprobs(
   });
   if (!res.ok) throw new Error(`Decision endpoint returned HTTP ${res.status}`);
 
-  const rawData: unknown = await res.json();
-  const data = isRecord(rawData) ? rawData : undefined;
+  const data = await decodeJsonResponseObject(res);
   const choiceRec = extractOpenAiChoice(data);
-  const message = isRecord(choiceRec?.["message"]) ? choiceRec["message"] : undefined;
-  const usageRec = isRecord(data?.["usage"]) ? data["usage"] : undefined;
+  const message = isJsonObject(choiceRec?.["message"]) ? choiceRec["message"] : undefined;
+  const usageRec = isJsonObject(data?.["usage"]) ? data["usage"] : undefined;
 
   return {
     probability: resolveLogprobProbability(
       extractOpenAiTopLogprobs(choiceRec),
-      asOptString(message?.["content"]),
+      asJsonString(message?.["content"]),
     ),
     usage: {
       calls: 1,
@@ -945,11 +995,16 @@ export function collectTransitiveImports(
   return visited;
 }
 
+interface FlowImportGraph {
+  flowDeps: Map<string, Set<string>>;
+  allKnownFiles: Set<string>;
+}
+
 function buildFlowImportGraph(
   flows: FilterCandidate[],
   cwd: string,
   maxDepth: number,
-): { flowDeps: Map<string, Set<string>>; allKnownFiles: Set<string> } {
+): FlowImportGraph {
   const fileCache = new Map<string, string[]>();
   const flowDeps = new Map<string, Set<string>>();
   const allKnownFiles = new Set<string>();
@@ -1064,64 +1119,88 @@ export function deterministicImpactFilter(
  * Run a chain of `TestFilter`s sequentially over candidate flows.
  * Any filter that throws fails open (keeps all remaining flows) and logs a note.
  */
+interface FilterItemEntry<T> {
+  item: T;
+  candidate: FilterCandidate;
+}
+
+async function applySingleFilter<T>(
+  filter: TestFilter,
+  remaining: FilterItemEntry<T>[],
+  excluded: ApplyFiltersResult<T>["excluded"],
+  reports: AppliedFilterReport[],
+  context: FilterContext,
+): Promise<FilterItemEntry<T>[]> {
+  const activeCandidates = remaining.map((entry) => entry.candidate);
+  const totalBefore = activeCandidates.length;
+
+  try {
+    const output = await filter.filter(activeCandidates, context);
+    const excludeMap = output.exclude;
+    const nextRemaining: FilterItemEntry<T>[] = [];
+    let excludedCount = 0;
+
+    for (const entry of remaining) {
+      const reason = excludeMap[entry.candidate.id];
+      if (reason !== undefined) {
+        excludedCount += 1;
+        excluded.push({
+          item: entry.item,
+          candidate: entry.candidate,
+          filterName: filter.name,
+          reason,
+        });
+      } else {
+        nextRemaining.push(entry);
+      }
+    }
+
+    reports.push({
+      filterName: filter.name,
+      total: totalBefore,
+      kept: nextRemaining.length,
+      excluded: excludedCount,
+      note: output.note,
+      usage: output.usage,
+    });
+    return nextRemaining;
+  } catch (err) {
+    reports.push({
+      filterName: filter.name,
+      total: totalBefore,
+      kept: totalBefore,
+      excluded: 0,
+      failedOpen: true,
+      note: `filter error (${Predicate.isError(err) ? err.message : String(err)}) — failed open`,
+    });
+    return remaining;
+  }
+}
+
 export async function applyTestFilters<T>(
   items: T[],
   candidates: FilterCandidate[],
   filters: TestFilter[],
   context: FilterContext,
 ): Promise<ApplyFiltersResult<T>> {
-  let remaining: Array<{ item: T; candidate: FilterCandidate }> = items.flatMap((item, i) => {
+  const initialRemaining: FilterItemEntry<T>[] = items.flatMap((item, i) => {
     const candidate = candidates[i];
     return candidate ? [{ item, candidate }] : [];
   });
   const excluded: ApplyFiltersResult<T>["excluded"] = [];
   const reports: AppliedFilterReport[] = [];
 
-  for (const filter of filters) {
-    const activeCandidates = remaining.map((entry) => entry.candidate);
-    const totalBefore = activeCandidates.length;
+  const runNext = async (
+    index: number,
+    current: FilterItemEntry<T>[],
+  ): Promise<FilterItemEntry<T>[]> => {
+    const filter = filters[index];
+    if (!filter) return current;
+    const next = await applySingleFilter(filter, current, excluded, reports, context);
+    return runNext(index + 1, next);
+  };
 
-    try {
-      const output = await filter.filter(activeCandidates, context);
-      const excludeMap = output.exclude ?? {};
-      const nextRemaining: Array<{ item: T; candidate: FilterCandidate }> = [];
-      let excludedCount = 0;
-
-      for (const entry of remaining) {
-        const reason = excludeMap[entry.candidate.id];
-        if (reason !== undefined) {
-          excludedCount += 1;
-          excluded.push({
-            item: entry.item,
-            candidate: entry.candidate,
-            filterName: filter.name,
-            reason,
-          });
-        } else {
-          nextRemaining.push(entry);
-        }
-      }
-
-      remaining = nextRemaining;
-      reports.push({
-        filterName: filter.name,
-        total: totalBefore,
-        kept: remaining.length,
-        excluded: excludedCount,
-        note: output.note,
-        usage: output.usage,
-      });
-    } catch (err) {
-      reports.push({
-        filterName: filter.name,
-        total: totalBefore,
-        kept: totalBefore,
-        excluded: 0,
-        failedOpen: true,
-        note: `filter error (${err instanceof Error ? err.message : String(err)}) — failed open`,
-      });
-    }
-  }
+  const remaining = await runNext(0, initialRemaining);
 
   return {
     kept: remaining.map((entry) => entry.item),

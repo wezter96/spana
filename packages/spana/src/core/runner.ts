@@ -50,6 +50,18 @@ function isFlowDefinition(value: unknown): value is FlowDefinition {
   );
 }
 
+function applyFlowExportMetadata(
+  def: FlowDefinition,
+  absolutePath: string,
+  settings: object | undefined,
+): FlowDefinition {
+  if (settings) {
+    Object.assign(def.config, settings);
+  }
+  def.sourcePath ??= absolutePath;
+  return def;
+}
+
 export async function loadFlowFile(filePath: string): Promise<FlowDefinition> {
   const absolutePath = resolve(filePath);
   const mod: unknown = await import(absolutePath);
@@ -63,14 +75,9 @@ export async function loadFlowFile(filePath: string): Promise<FlowDefinition> {
     throw new Error(`Invalid flow definition in ${filePath}`);
   }
 
-  // Merge exported settings if present
-  const settings = isRecord(mod) ? mod["settings"] : undefined;
-  if (isRecord(settings)) {
-    Object.assign(defaultExport.config, settings);
-  }
-
-  defaultExport.sourcePath ??= absolutePath;
-  return defaultExport;
+  const rawSettings = isRecord(mod) ? mod["settings"] : undefined;
+  const settings = isRecord(rawSettings) ? rawSettings : undefined;
+  return applyFlowExportMetadata(defaultExport, absolutePath, settings);
 }
 
 /**
@@ -90,31 +97,22 @@ export async function loadTestSource(filePath: string): Promise<FlowDefinition[]
     throw new Error(`No default export found in ${filePath}`);
   }
 
-  const settings = isRecord(mod) ? mod["settings"] : undefined;
+  const rawSettings = isRecord(mod) ? mod["settings"] : undefined;
+  const settings = isRecord(rawSettings) ? rawSettings : undefined;
 
   if (Array.isArray(defaultExport)) {
-    const definitions: FlowDefinition[] = [];
-    for (const def of defaultExport) {
+    return defaultExport.map((def) => {
       if (!isFlowDefinition(def)) {
         throw new Error(`Invalid flow definition in suite export from ${filePath}`);
       }
-      if (isRecord(settings)) {
-        Object.assign(def.config, settings);
-      }
-      def.sourcePath ??= absolutePath;
-      definitions.push(def);
-    }
-    return definitions;
+      return applyFlowExportMetadata(def, absolutePath, settings);
+    });
   }
 
   if (!isFlowDefinition(defaultExport)) {
     throw new Error(`Invalid flow definition in ${filePath}`);
   }
-  if (isRecord(settings)) {
-    Object.assign(defaultExport.config, settings);
-  }
-  defaultExport.sourcePath ??= absolutePath;
-  return [defaultExport];
+  return [applyFlowExportMetadata(defaultExport, absolutePath, settings)];
 }
 
 async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {
@@ -136,11 +134,18 @@ async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {
  * Load step definition files so their Given/When/Then registrations
  * are available before feature compilation.
  */
-export async function loadStepFiles(paths: string[]): Promise<void> {
-  for (const p of paths) {
-    const stepModule: unknown = await import(resolve(p));
-    if (stepModule === undefined) continue;
+async function loadStepFile(path: string): Promise<void> {
+  const stepModule: unknown = await import(resolve(path));
+  if (stepModule === null) {
+    throw new Error(`Invalid step module: ${path}`);
   }
+}
+
+export async function loadStepFiles(paths: string[]): Promise<void> {
+  await paths.reduce<Promise<void>>(async (chain, p) => {
+    await chain;
+    await loadStepFile(p);
+  }, Promise.resolve());
 }
 
 export async function discoverFlows(pathOrDir: string): Promise<string[]> {
@@ -193,10 +198,11 @@ export async function discoverStepFiles(pathOrDir: string): Promise<string[]> {
       const fullPath = join(dir, entry.name);
       if (entry.isDirectory()) {
         subdirs.push(walk(fullPath));
-      } else if (entry.name.endsWith(".steps.ts") || dir.includes("/steps")) {
-        if (entry.name.endsWith(".ts")) {
-          results.push(fullPath);
-        }
+      } else if (
+        entry.name.endsWith(".steps.ts") ||
+        (dir.includes("/steps") && entry.name.endsWith(".ts"))
+      ) {
+        results.push(fullPath);
       }
     }
     if (subdirs.length > 0) await Promise.all(subdirs);
@@ -206,40 +212,50 @@ export async function discoverStepFiles(pathOrDir: string): Promise<string[]> {
   return results.toSorted();
 }
 
+function matchesTagFilter(flow: FlowDefinition, tags: string[] | undefined): boolean {
+  if (!tags || tags.length === 0) return true;
+  const flowTags = flow.config.tags ?? [];
+  return tags.some((t) => flowTags.includes(t));
+}
+
+function matchesGrepFilter(
+  flow: FlowDefinition,
+  grepRe: RegExp | undefined,
+  grepInvertRe: RegExp | undefined,
+): boolean {
+  if (!grepRe && !grepInvertRe) return true;
+  const haystack = flowGrepHaystack(flow);
+  if (grepRe && !grepRe.test(haystack)) return false;
+  if (grepInvertRe && grepInvertRe.test(haystack)) return false;
+  return true;
+}
+
+function matchesPlatformFilter(flow: FlowDefinition, platforms: Platform[] | undefined): boolean {
+  if (!platforms || platforms.length === 0) return true;
+  const flowPlatforms = flow.config.platforms;
+  return !flowPlatforms || platforms.some((p) => flowPlatforms.includes(p));
+}
+
+function matchesWhenCondition(flow: FlowDefinition, platforms: Platform[] | undefined): boolean {
+  const when = flow.config.when;
+  if (!when) return true;
+  if (when.platform && platforms && platforms.length > 0) {
+    const allowedPlatforms = Array.isArray(when.platform) ? when.platform : [when.platform];
+    if (!platforms.some((p) => allowedPlatforms.includes(p))) return false;
+  }
+  return !when.env || Boolean(process.env[when.env]);
+}
+
 export function filterFlows(flows: FlowDefinition[], opts: DiscoverOptions): FlowDefinition[] {
   const grepRe = opts.grep ? compileGrepPattern(opts.grep) : undefined;
   const grepInvertRe = opts.grepInvert ? compileGrepPattern(opts.grepInvert) : undefined;
-  return flows.filter((flow) => {
-    if (opts.tags && opts.tags.length > 0) {
-      const flowTags = flow.config.tags ?? [];
-      if (!opts.tags.some((t) => flowTags.includes(t))) return false;
-    }
-    if (grepRe || grepInvertRe) {
-      const haystack = flowGrepHaystack(flow);
-      if (grepRe && !grepRe.test(haystack)) return false;
-      if (grepInvertRe && grepInvertRe.test(haystack)) return false;
-    }
-    if (opts.platforms && opts.platforms.length > 0) {
-      const flowPlatforms = flow.config.platforms;
-      if (flowPlatforms && !opts.platforms.some((p) => flowPlatforms.includes(p))) return false;
-    }
-    // Evaluate when conditions
-    if (flow.config.when) {
-      const when = flow.config.when;
-
-      if (when.platform) {
-        const allowedPlatforms = Array.isArray(when.platform) ? when.platform : [when.platform];
-        if (opts.platforms && opts.platforms.length > 0) {
-          if (!opts.platforms.some((p) => allowedPlatforms.includes(p))) return false;
-        }
-      }
-
-      if (when.env && !process.env[when.env]) {
-        return false;
-      }
-    }
-    return true;
-  });
+  return flows.filter(
+    (flow) =>
+      matchesTagFilter(flow, opts.tags) &&
+      matchesGrepFilter(flow, grepRe, grepInvertRe) &&
+      matchesPlatformFilter(flow, opts.platforms) &&
+      matchesWhenCondition(flow, opts.platforms),
+  );
 }
 
 export function focusFlows(flows: FlowDefinition[]): FlowDefinition[] {
@@ -282,6 +298,59 @@ export interface BalancedShardOptions<T> {
   getName?: (item: T) => string;
 }
 
+interface ShardBucket<T> {
+  load: number;
+  entries: Array<{ item: T; originalIndex: number }>;
+}
+
+function findLightestBucket<T>(buckets: ShardBucket<T>[]): ShardBucket<T> | undefined {
+  let best = buckets[0];
+  if (!best) return undefined;
+  for (let b = 1; b < buckets.length; b++) {
+    const candidate = buckets[b];
+    if (candidate && candidate.load < best.load) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function applyBalancedShard<T>(
+  items: T[],
+  shard: ShardOptions,
+  hints: Record<string, number>,
+  getName: (item: T) => string,
+): T[] {
+  const knownDurations = Object.values(hints).filter((d) => typeof d === "number" && d > 0);
+  const defaultDuration =
+    knownDurations.length > 0
+      ? knownDurations.reduce((a, b) => a + b, 0) / knownDurations.length
+      : 1000;
+
+  const indexed = items
+    .map((item, originalIndex) => ({
+      item,
+      originalIndex,
+      weight: hints[getName(item)] ?? defaultDuration,
+    }))
+    .toSorted((a, b) => b.weight - a.weight || a.originalIndex - b.originalIndex);
+
+  const buckets: ShardBucket<T>[] = Array.from({ length: shard.total }, () => ({
+    load: 0,
+    entries: [],
+  }));
+
+  for (const entry of indexed) {
+    const bestBucket = findLightestBucket(buckets);
+    if (!bestBucket) break;
+    bestBucket.load += entry.weight;
+    bestBucket.entries.push({ item: entry.item, originalIndex: entry.originalIndex });
+  }
+
+  const chosen = buckets[shard.current - 1]?.entries ?? [];
+  return chosen.toSorted((a, b) => a.originalIndex - b.originalIndex).map((c) => c.item);
+}
+
 /**
  * Partition items across CI shards.
  * When `durationHintsMs` are provided (e.g. from `.spana/last-run.json`), uses
@@ -300,41 +369,7 @@ export function applyShard<T>(
   const hints = options?.durationHintsMs;
   const getName = options?.getName;
   if (hints && getName && Object.keys(hints).length > 0) {
-    const knownDurations = Object.values(hints).filter((d) => typeof d === "number" && d > 0);
-    const defaultDuration =
-      knownDurations.length > 0
-        ? knownDurations.reduce((a, b) => a + b, 0) / knownDurations.length
-        : 1000;
-
-    const indexed = items.map((item, originalIndex) => {
-      const weight = hints[getName(item)] ?? defaultDuration;
-      return { item, originalIndex, weight };
-    });
-
-    // Sort descending by predicted duration (stable tie-breaker by original index)
-    indexed.sort((a, b) => b.weight - a.weight || a.originalIndex - b.originalIndex);
-
-    const buckets: Array<{
-      load: number;
-      entries: Array<{ item: T; originalIndex: number }>;
-    }> = Array.from({ length: shard.total }, () => ({ load: 0, entries: [] }));
-
-    for (const entry of indexed) {
-      let bestBucket = buckets[0];
-      if (!bestBucket) break;
-      for (let b = 1; b < buckets.length; b++) {
-        const candidate = buckets[b];
-        if (candidate && candidate.load < bestBucket.load) {
-          bestBucket = candidate;
-        }
-      }
-      bestBucket.load += entry.weight;
-      bestBucket.entries.push({ item: entry.item, originalIndex: entry.originalIndex });
-    }
-
-    const chosen = buckets[shard.current - 1]?.entries ?? [];
-    chosen.sort((a, b) => a.originalIndex - b.originalIndex);
-    return chosen.map((c) => c.item);
+    return applyBalancedShard(items, shard, hints, getName);
   }
 
   const itemsPerShard = Math.max(Math.ceil(items.length / shard.total), 1);

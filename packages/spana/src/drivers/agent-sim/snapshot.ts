@@ -1,26 +1,27 @@
+import { Option, Schema } from "effect";
 import { ifDefined } from "../../core/compact.js";
 import type { Element } from "../../schemas/element.js";
-import { asOptString, isRecord } from "../../core/type-guards.js";
+import { asOptString } from "../../core/type-guards.js";
 
-const ROLE_TO_XCUI_TYPE: Record<string, string> = {
-  button: "XCUIElementTypeButton",
-  textfield: "XCUIElementTypeTextField",
-  searchfield: "XCUIElementTypeSearchField",
-  link: "XCUIElementTypeLink",
-  switch: "XCUIElementTypeSwitch",
-  toggle: "XCUIElementTypeSwitch",
-  slider: "XCUIElementTypeSlider",
-  adjustable: "XCUIElementTypeSlider",
-  key: "XCUIElementTypeKey",
-  tab: "XCUIElementTypeTab",
-  cell: "XCUIElementTypeCell",
-  image: "XCUIElementTypeImage",
-  heading: "XCUIElementTypeStaticText",
-  header: "XCUIElementTypeStaticText",
-  statictext: "XCUIElementTypeStaticText",
-  text: "XCUIElementTypeStaticText",
-  alert: "XCUIElementTypeAlert",
-};
+const ROLE_TO_XCUI_TYPE = new Map<string, string>([
+  ["button", "XCUIElementTypeButton"],
+  ["textfield", "XCUIElementTypeTextField"],
+  ["searchfield", "XCUIElementTypeSearchField"],
+  ["link", "XCUIElementTypeLink"],
+  ["switch", "XCUIElementTypeSwitch"],
+  ["toggle", "XCUIElementTypeSwitch"],
+  ["slider", "XCUIElementTypeSlider"],
+  ["adjustable", "XCUIElementTypeSlider"],
+  ["key", "XCUIElementTypeKey"],
+  ["tab", "XCUIElementTypeTab"],
+  ["cell", "XCUIElementTypeCell"],
+  ["image", "XCUIElementTypeImage"],
+  ["heading", "XCUIElementTypeStaticText"],
+  ["header", "XCUIElementTypeStaticText"],
+  ["statictext", "XCUIElementTypeStaticText"],
+  ["text", "XCUIElementTypeStaticText"],
+  ["alert", "XCUIElementTypeAlert"],
+]);
 
 const CLICKABLE_ROLES = new Set([
   "button",
@@ -38,6 +39,101 @@ const CLICKABLE_ROLES = new Set([
 
 const TEXT_FIELD_ROLES = new Set(["textfield", "searchfield"]);
 
+const AgentSimRawItemSchema = Schema.Struct({
+  frame: Schema.Array(Schema.Unknown),
+  role: Schema.optionalKey(Schema.Unknown),
+  states: Schema.optionalKey(Schema.Unknown),
+  id: Schema.optionalKey(Schema.Unknown),
+  label: Schema.optionalKey(Schema.Unknown),
+  value: Schema.optionalKey(Schema.Unknown),
+});
+
+type AgentSimRawItem = typeof AgentSimRawItemSchema.Type;
+
+const AgentSimSnapshotSchema = Schema.fromJsonString(
+  Schema.Struct({
+    elements: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  }),
+);
+
+const decodeAgentSimSnapshot = Schema.decodeUnknownOption(AgentSimSnapshotSchema);
+const decodeAgentSimRawItem = Schema.decodeUnknownOption(AgentSimRawItemSchema);
+
+interface SnapshotTextFields {
+  readonly value: string | undefined;
+  readonly text: string | undefined;
+}
+
+function roundFrameCoord(frame: readonly unknown[], index: number): number {
+  const val = frame[index];
+  return Math.round(typeof val === "number" ? val : 0);
+}
+
+function parseFrameBounds(frame: readonly unknown[]): Element["bounds"] {
+  return {
+    x: roundFrameCoord(frame, 0),
+    y: roundFrameCoord(frame, 1),
+    width: roundFrameCoord(frame, 2),
+    height: roundFrameCoord(frame, 3),
+  };
+}
+
+function resolveElementType(role: string, roleKey: string, isSecure: boolean): string | undefined {
+  if (isSecure && TEXT_FIELD_ROLES.has(roleKey)) {
+    return "XCUIElementTypeSecureTextField";
+  }
+  return ROLE_TO_XCUI_TYPE.get(roleKey) ?? (role || undefined);
+}
+
+function hasState(item: AgentSimRawItem, target: string): boolean {
+  return Array.isArray(item.states) && item.states.includes(target);
+}
+
+function resolveSnapshotText(
+  rawVal: string | undefined,
+  accessibilityLabel: string | undefined,
+  isTextField: boolean,
+): SnapshotTextFields {
+  return {
+    value: isTextField ? rawVal : undefined,
+    text: rawVal ?? (!isTextField ? accessibilityLabel : undefined),
+  };
+}
+
+function snapshotItemToElement(item: AgentSimRawItem): Element | undefined {
+  if (item.frame.length < 4) return undefined;
+
+  const role = asOptString(item.role) ?? "";
+  const roleKey = role.toLowerCase();
+  const isSecure = hasState(item, "secure");
+  const elementType = resolveElementType(role, roleKey, isSecure);
+  const bounds = parseFrameBounds(item.frame);
+
+  const id = asOptString(item.id) || undefined;
+  const accessibilityLabel = asOptString(item.label) || undefined;
+  const rawVal = asOptString(item.value) || undefined;
+  const { value, text } = resolveSnapshotText(
+    rawVal,
+    accessibilityLabel,
+    TEXT_FIELD_ROLES.has(roleKey),
+  );
+  const enabled = !hasState(item, "disabled");
+  const visible = bounds.width > 0 && bounds.height > 0;
+  const clickable = CLICKABLE_ROLES.has(roleKey);
+
+  return {
+    ...ifDefined(id, (v) => ({ id: v })),
+    ...ifDefined(text, (v) => ({ text: v })),
+    ...ifDefined(value, (v) => ({ value: v })),
+    ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+    ...ifDefined(elementType, (v) => ({ elementType: v })),
+    bounds,
+    enabled,
+    visible,
+    clickable,
+  };
+}
+
 /**
  * Parse `agent-sim snapshot --json` output into Spana's shared `Element[]` array.
  *
@@ -46,59 +142,17 @@ const TEXT_FIELD_ROLES = new Set(["textfield", "searchfield"]);
  * seamlessly across both macOS WDA and Linux `agent-sim`.
  */
 export function parseAgentSimSnapshot(raw: string): Element[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-
-  const items = isRecord(parsed) && Array.isArray(parsed["elements"]) ? parsed["elements"] : [];
+  const decoded = Option.getOrUndefined(decodeAgentSimSnapshot(raw));
+  const items = decoded?.elements ?? [];
   const elements: Element[] = [];
 
-  for (const item of items) {
-    if (!isRecord(item) || !Array.isArray(item["frame"]) || item["frame"].length < 4) continue;
-    const role = asOptString(item["role"]) ?? "";
-    const roleKey = role.toLowerCase();
-    const states = Array.isArray(item["states"]) ? item["states"] : undefined;
-    const isSecure = states?.includes("secure") ?? false;
-    const elementType =
-      isSecure && TEXT_FIELD_ROLES.has(roleKey)
-        ? "XCUIElementTypeSecureTextField"
-        : (ROLE_TO_XCUI_TYPE[roleKey] ?? (role || undefined));
-
-    const f0 = typeof item["frame"][0] === "number" ? item["frame"][0] : 0;
-    const f1 = typeof item["frame"][1] === "number" ? item["frame"][1] : 0;
-    const f2 = typeof item["frame"][2] === "number" ? item["frame"][2] : 0;
-    const f3 = typeof item["frame"][3] === "number" ? item["frame"][3] : 0;
-    const bounds = {
-      x: Math.round(f0),
-      y: Math.round(f1),
-      width: Math.round(f2),
-      height: Math.round(f3),
-    };
-
-    const id = asOptString(item["id"]) || undefined;
-    const accessibilityLabel = asOptString(item["label"]) || undefined;
-    const rawVal = asOptString(item["value"]) || undefined;
-    const isTextField = TEXT_FIELD_ROLES.has(roleKey);
-    const value = isTextField ? rawVal : undefined;
-    const text = rawVal ?? (!isTextField ? accessibilityLabel : undefined);
-    const enabled = !(states?.includes("disabled") ?? false);
-    const visible = bounds.width > 0 && bounds.height > 0;
-    const clickable = CLICKABLE_ROLES.has(roleKey);
-
-    elements.push({
-      ...ifDefined(id, (v) => ({ id: v })),
-      ...ifDefined(text, (v) => ({ text: v })),
-      ...ifDefined(value, (v) => ({ value: v })),
-      ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
-      ...ifDefined(elementType, (v) => ({ elementType: v })),
-      bounds,
-      enabled,
-      visible,
-      clickable,
-    });
+  for (const rawItem of items) {
+    const parsedItem = Option.getOrUndefined(decodeAgentSimRawItem(rawItem));
+    if (parsedItem === undefined) continue;
+    const element = snapshotItemToElement(parsedItem);
+    if (element !== undefined) {
+      elements.push(element);
+    }
   }
 
   return elements;

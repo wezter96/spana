@@ -6,51 +6,32 @@ import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 const TAG_KEY = "_tag";
 const FIBER_FAILURE_CAUSE_SYMBOL = Symbol.for("effect/Runtime/FiberFailure/Cause");
 
-function toTaggedLike(obj: object): TaggedLike {
-  const get = (key: string): unknown => Reflect.get(obj, key);
-  return {
-    [TAG_KEY]: asOptString(get(TAG_KEY)),
-    message: asOptString(get("message")),
-    selector: get("selector"),
-    timeoutMs: asOptNumber(get("timeoutMs")),
-    expected: asOptString(get("expected")),
-    actual: asOptString(get("actual")),
-    deviceId: asOptString(get("deviceId")),
-    appId: asOptString(get("appId")),
-    command: asOptString(get("command")),
-    platform: asOptString(get("platform")),
-  };
-}
-
-function unwrapTaggedError(error: unknown): TaggedLike {
-  if (!error || typeof error !== "object") return {};
-  if (typeof Reflect.get(error, TAG_KEY) === "string") {
-    return toTaggedLike(error);
-  }
-  const cause: unknown = Reflect.get(error, FIBER_FAILURE_CAUSE_SYMBOL);
-  if (cause && typeof cause === "object") {
-    const inner: unknown = Reflect.get(cause, "error") ?? Reflect.get(cause, "defect");
-    if (inner && typeof inner === "object" && typeof Reflect.get(inner, TAG_KEY) === "string") {
-      return toTaggedLike(inner);
-    }
-  }
-  return toTaggedLike(error);
-}
-
 interface TaggedLike {
-  [TAG_KEY]?: string;
-  message?: string;
-  selector?: unknown;
-  timeoutMs?: number;
-  expected?: string;
-  actual?: string;
-  deviceId?: string;
-  appId?: string;
-  command?: string;
-  platform?: string;
+  readonly [TAG_KEY]?: string;
+  readonly message?: string;
+  readonly selectorText?: string;
+  readonly timeoutMs?: number;
+  readonly expected?: string;
+  readonly actual?: string;
+  readonly deviceId?: string;
+  readonly appId?: string;
+  readonly command?: string;
+  readonly platform?: string;
 }
 
-function selectorHint(selector: unknown): string {
+interface CategorizationResult {
+  readonly category: FailureCategory;
+  readonly suggestion?: string;
+}
+
+interface DriverCategorizationResult {
+  readonly category: FailureCategory;
+  readonly suggestion: string;
+}
+
+function readSelectorText(obj: object): string | undefined {
+  if (!isRecord(obj)) return undefined;
+  const selector = obj["selector"];
   if (isRecord(selector)) {
     const testID = asOptString(selector["testID"]);
     if (testID !== undefined) return `testID="${testID}"`;
@@ -60,6 +41,44 @@ function selectorHint(selector: unknown): string {
     if (accessibilityLabel !== undefined) return `accessibilityLabel="${accessibilityLabel}"`;
   }
   return JSON.stringify(selector);
+}
+
+function toTaggedLike(obj: object): TaggedLike {
+  if (!isRecord(obj)) return {};
+  return {
+    [TAG_KEY]: asOptString(obj[TAG_KEY]),
+    message: asOptString(obj["message"]),
+    selectorText: readSelectorText(obj),
+    timeoutMs: asOptNumber(obj["timeoutMs"]),
+    expected: asOptString(obj["expected"]),
+    actual: asOptString(obj["actual"]),
+    deviceId: asOptString(obj["deviceId"]),
+    appId: asOptString(obj["appId"]),
+    command: asOptString(obj["command"]),
+    platform: asOptString(obj["platform"]),
+  };
+}
+
+function unwrapFiberFailureCause(error: object): object | undefined {
+  if (!(FIBER_FAILURE_CAUSE_SYMBOL in error)) return undefined;
+  const cause = error[FIBER_FAILURE_CAUSE_SYMBOL];
+  if (!isRecord(cause)) return undefined;
+  const inner = cause["error"] ?? cause["defect"];
+  if (isRecord(inner) && typeof inner[TAG_KEY] === "string") {
+    return inner;
+  }
+  return undefined;
+}
+
+function unwrapTaggedError(error: Error): TaggedLike {
+  if (isRecord(error) && typeof error[TAG_KEY] === "string") {
+    return toTaggedLike(error);
+  }
+  const inner = unwrapFiberFailureCause(error);
+  if (inner) {
+    return toTaggedLike(inner);
+  }
+  return toTaggedLike(error);
 }
 
 function categorizeElementFailure(message: string): FailureCategory {
@@ -76,37 +95,48 @@ function categorizeElementFailure(message: string): FailureCategory {
   return "element-not-found";
 }
 
-function elementSuggestion(
-  category: FailureCategory,
-  selector: string,
-  timeoutMs: unknown,
-): string {
-  switch (category) {
-    case "element-not-visible":
-      return [
+const ELEMENT_SUGGESTION_BUILDERS = new Map<FailureCategory, (selector: string) => string>([
+  [
+    "element-not-visible",
+    (selector) =>
+      [
         `Selector ${selector} matched an element, but it is currently hidden.`,
         "Check whether an animation, modal, or loading state is covering it before retrying.",
         "Consider increasing waitTimeout if the element becomes visible after a delay.",
-      ].join("\n");
-    case "element-off-screen":
-      return [
+      ].join("\n"),
+  ],
+  [
+    "element-off-screen",
+    (selector) =>
+      [
         `Selector ${selector} matched an element that is off-screen.`,
         "Use scrollUntilVisible() or scroll to the element before interacting with it.",
         "If the target is above the current viewport, reverse the search direction.",
-      ].join("\n");
-    case "element-not-interactive":
-      return [
+      ].join("\n"),
+  ],
+  [
+    "element-not-interactive",
+    (selector) =>
+      [
         `Selector ${selector} matched an element that is disabled or not interactive.`,
         "Wait for the app to enable it, or verify the prerequisite app state first.",
         "Consider increasing waitTimeout if the control becomes enabled after async work completes.",
-      ].join("\n");
-    default:
-      return [
-        `Selector ${selector} was not found within ${typeof timeoutMs === "number" || typeof timeoutMs === "string" ? timeoutMs : "?"}ms.`,
-        "Run `spana selectors` to inspect the current screen and confirm the best selector.",
-        "Consider increasing waitTimeout if the element appears after a delay.",
-      ].join("\n");
-  }
+      ].join("\n"),
+  ],
+]);
+
+function elementSuggestion(
+  category: FailureCategory,
+  selector: string,
+  timeoutMs: number | undefined,
+): string {
+  const builder = ELEMENT_SUGGESTION_BUILDERS.get(category);
+  if (builder) return builder(selector);
+  return [
+    `Selector ${selector} was not found within ${timeoutMs ?? "?"}ms.`,
+    "Run `spana selectors` to inspect the current screen and confirm the best selector.",
+    "Consider increasing waitTimeout if the element appears after a delay.",
+  ].join("\n");
 }
 
 interface PatternRule {
@@ -116,6 +146,97 @@ interface PatternRule {
   suggestion: string | ((error: TaggedLike, msg: string) => string);
 }
 
+function categorizeElementOrWaitError(error: TaggedLike, msg: string): CategorizationResult {
+  const sel = error.selectorText ?? "undefined";
+  if (msg.includes("scroll(s) toward")) {
+    return {
+      category: "element-not-found",
+      suggestion: [
+        `Selector ${sel} stayed off-screen while scrolling.`,
+        "Try increasing `maxScrolls` or `timeout`, or reverse the search direction",
+        'if the target is actually above the current viewport (for example `{ direction: "up" }`).',
+      ].join("\n"),
+    };
+  }
+
+  if (msg.includes("back action(s)")) {
+    return {
+      category: "element-not-found",
+      suggestion: [
+        `Selector ${sel} was not reached while navigating back.`,
+        "Try increasing `maxBacks` or `timeout`, or prefer an explicit in-app",
+        "back / close control on iOS-style screens instead of relying on system back.",
+      ].join("\n"),
+    };
+  }
+
+  const category = categorizeElementFailure(msg);
+  return {
+    category,
+    suggestion: elementSuggestion(category, sel, error.timeoutMs),
+  };
+}
+
+const DYNAMIC_TAG_HANDLERS = new Map<
+  string,
+  (error: TaggedLike, msg: string) => CategorizationResult
+>([
+  ["ElementNotFoundError", categorizeElementOrWaitError],
+  ["WaitTimeoutError", categorizeElementOrWaitError],
+  [
+    "TextMismatchError",
+    (error) => ({
+      category: "text-mismatch",
+      suggestion: [
+        `Expected text "${error.expected}" but found "${error.actual ?? "(empty)"}".`,
+        "The element exists but its content differs. Check for whitespace, truncation,",
+        "or platform-specific text rendering differences.",
+      ].join("\n"),
+    }),
+  ],
+  [
+    "DeviceDisconnectedError",
+    (error) => {
+      const id = error.deviceId ? ` (${error.deviceId})` : "";
+      return {
+        category: "device-disconnected",
+        suggestion: [
+          `The device${id} disconnected during the test.`,
+          "Check the physical connection or emulator/simulator stability.",
+          "Run `spana devices` to verify available devices.",
+        ].join("\n"),
+      };
+    },
+  ],
+  [
+    "AppCrashedError",
+    (error) => {
+      const app = error.appId ? ` (${error.appId})` : "";
+      return {
+        category: "app-crashed",
+        suggestion: [
+          `The app${app} crashed during the test.`,
+          "Check the device logs for a crash stack trace:",
+          "  Android: `adb logcat -d | grep FATAL`",
+          "  iOS: Check Console.app or `log show --predicate 'process == \"your-app\"'`",
+        ].join("\n"),
+      };
+    },
+  ],
+  [
+    "AppNotInstalledError",
+    (error) => ({
+      category: "app-not-installed",
+      suggestion: [
+        `App "${error.appId}" is not installed on the device.`,
+        "Install it before running tests, or configure `apps.android.appPath`",
+        "/ `apps.ios.appPath` in spana.config.ts for auto-install.",
+      ].join("\n"),
+    }),
+  ],
+  ["DriverError", categorizeDynamicDriver],
+]);
+
 /**
  * Dynamic rules that depend on runtime error properties (selector, deviceId, etc.)
  * and must be checked before the static lookup table.
@@ -124,104 +245,28 @@ function categorizeDynamic(
   error: TaggedLike,
   tag: string | undefined,
   msg: string,
-): { category: FailureCategory; suggestion?: string } | undefined {
-  if (tag === "ElementNotFoundError" || tag === "WaitTimeoutError") {
-    const sel = selectorHint(error.selector);
-    if (msg.includes("scroll(s) toward")) {
-      return {
-        category: "element-not-found",
-        suggestion: [
-          `Selector ${sel} stayed off-screen while scrolling.`,
-          "Try increasing `maxScrolls` or `timeout`, or reverse the search direction",
-          'if the target is actually above the current viewport (for example `{ direction: "up" }`).',
-        ].join("\n"),
-      };
-    }
-
-    if (msg.includes("back action(s)")) {
-      return {
-        category: "element-not-found",
-        suggestion: [
-          `Selector ${sel} was not reached while navigating back.`,
-          "Try increasing `maxBacks` or `timeout`, or prefer an explicit in-app",
-          "back / close control on iOS-style screens instead of relying on system back.",
-        ].join("\n"),
-      };
-    }
-
-    const category = categorizeElementFailure(msg);
-    return {
-      category,
-      suggestion: elementSuggestion(category, sel, error.timeoutMs),
-    };
-  }
-
-  if (tag === "TextMismatchError") {
-    const e = error;
-    return {
-      category: "text-mismatch",
-      suggestion: [
-        `Expected text "${e.expected}" but found "${e.actual ?? "(empty)"}".`,
-        "The element exists but its content differs. Check for whitespace, truncation,",
-        "or platform-specific text rendering differences.",
-      ].join("\n"),
-    };
-  }
-
-  if (tag === "DeviceDisconnectedError") {
-    const id = error.deviceId ? ` (${error.deviceId})` : "";
-    return {
-      category: "device-disconnected",
-      suggestion: [
-        `The device${id} disconnected during the test.`,
-        "Check the physical connection or emulator/simulator stability.",
-        "Run `spana devices` to verify available devices.",
-      ].join("\n"),
-    };
-  }
-
-  if (tag === "AppCrashedError") {
-    const app = error.appId ? ` (${error.appId})` : "";
-    return {
-      category: "app-crashed",
-      suggestion: [
-        `The app${app} crashed during the test.`,
-        "Check the device logs for a crash stack trace:",
-        "  Android: `adb logcat -d | grep FATAL`",
-        "  iOS: Check Console.app or `log show --predicate 'process == \"your-app\"'`",
-      ].join("\n"),
-    };
-  }
-
-  if (tag === "AppNotInstalledError") {
-    return {
-      category: "app-not-installed",
-      suggestion: [
-        `App "${error.appId}" is not installed on the device.`,
-        "Install it before running tests, or configure `apps.android.appPath`",
-        "/ `apps.ios.appPath` in spana.config.ts for auto-install.",
-      ].join("\n"),
-    };
-  }
-
-  if (tag === "DriverError") {
-    return categorizeDynamicDriver(error, msg);
-  }
-
-  return undefined;
+): CategorizationResult | undefined {
+  if (tag === undefined) return undefined;
+  const handler = DYNAMIC_TAG_HANDLERS.get(tag);
+  return handler ? handler(error, msg) : undefined;
 }
 
-function categorizeDynamicDriver(
+function evaluatePatternRule(
+  rule: PatternRule,
   error: TaggedLike,
   msg: string,
-): { category: FailureCategory; suggestion: string } {
+): DriverCategorizationResult {
+  return {
+    category: typeof rule.category === "function" ? rule.category(msg) : rule.category,
+    suggestion:
+      typeof rule.suggestion === "function" ? rule.suggestion(error, msg) : rule.suggestion,
+  };
+}
+
+function categorizeDynamicDriver(error: TaggedLike, msg: string): DriverCategorizationResult {
   for (const rule of driverRules) {
     if (rule.pattern && matchesPattern(msg, rule.pattern)) {
-      return {
-        category: typeof rule.category === "function" ? rule.category(msg) : rule.category,
-        suggestion:
-          typeof rule.suggestion === "function" ? rule.suggestion(error, msg) : rule.suggestion,
-      };
+      return evaluatePatternRule(rule, error, msg);
     }
   }
 
@@ -320,15 +365,11 @@ function matchesPattern(msg: string, pattern: string | RegExp): boolean {
 
 function matchesTag(tag: string | undefined, rule: PatternRule): boolean {
   if (!rule.tag) return true;
-  if (Array.isArray(rule.tag)) return tag != null && (rule.tag as readonly string[]).includes(tag);
-  return tag === rule.tag;
+  if (typeof rule.tag === "string") return tag === rule.tag;
+  return tag !== undefined && rule.tag.includes(tag);
 }
 
-function categorize(error: TaggedLike): { category: FailureCategory; suggestion?: string } {
-  const tag = error[TAG_KEY];
-  const msg = error.message ?? "";
-
-  // 0. A crashed page renderer (PageCrashedError), whatever wrapped it.
+function categorizeBrowserFatal(msg: string): CategorizationResult | undefined {
   if (msg.includes("Page crashed:") || msg.includes("Target crashed")) {
     return {
       category: "app-crashed",
@@ -340,7 +381,6 @@ function categorize(error: TaggedLike): { category: FailureCategory; suggestion?
     };
   }
 
-  // 0b. The browser's CDP connection dropped (browser exited, was killed, or froze).
   if (msg.includes("Browser connection lost:")) {
     return {
       category: "device-disconnected",
@@ -352,33 +392,38 @@ function categorize(error: TaggedLike): { category: FailureCategory; suggestion?
     };
   }
 
-  // 1. Dynamic rules that depend on runtime error properties
-  const dynamic = categorizeDynamic(error, tag, msg);
-  if (dynamic) return dynamic;
+  return undefined;
+}
 
-  // 2. Tag-only rules (no message pattern)
-  for (const rule of tagOnlyRules) {
-    if (matchesTag(tag, rule)) {
-      return {
-        category: typeof rule.category === "function" ? rule.category(msg) : rule.category,
-        suggestion:
-          typeof rule.suggestion === "function" ? rule.suggestion(error, msg) : rule.suggestion,
-      };
+function findMatchingRule(
+  rules: readonly PatternRule[],
+  error: TaggedLike,
+  msg: string,
+  predicate: (rule: PatternRule) => boolean,
+): CategorizationResult | undefined {
+  for (const rule of rules) {
+    if (predicate(rule)) {
+      return evaluatePatternRule(rule, error, msg);
     }
   }
+  return undefined;
+}
 
-  // 3. Heuristic fallbacks for untagged errors
-  for (const rule of heuristicRules) {
-    if (rule.pattern && matchesPattern(msg, rule.pattern)) {
-      return {
-        category: typeof rule.category === "function" ? rule.category(msg) : rule.category,
-        suggestion:
-          typeof rule.suggestion === "function" ? rule.suggestion(error, msg) : rule.suggestion,
-      };
-    }
-  }
+function categorize(error: TaggedLike): CategorizationResult {
+  const tag = error[TAG_KEY];
+  const msg = error.message ?? "";
 
-  return { category: "unknown" };
+  return (
+    categorizeBrowserFatal(msg) ??
+    categorizeDynamic(error, tag, msg) ??
+    findMatchingRule(tagOnlyRules, error, msg, (rule) => matchesTag(tag, rule)) ??
+    findMatchingRule(
+      heuristicRules,
+      error,
+      msg,
+      (rule) => rule.pattern !== undefined && matchesPattern(msg, rule.pattern),
+    ) ?? { category: "unknown" }
+  );
 }
 
 /** Classify an Error into a typed FlowError with category, code frame, and actionable suggestion. */

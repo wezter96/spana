@@ -1,9 +1,50 @@
+import { Schema } from "effect";
 import { readFile } from "node:fs/promises";
-import { isRecord } from "../core/type-guards.js";
 import type { AppiumExecutionConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import type { LaunchOptions } from "../drivers/raw-driver.js";
 import { deviceStateToAppiumCapabilities } from "../drivers/launch-options.js";
+
+type CapabilityValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | readonly CapabilityValue[]
+  | { readonly [key: string]: CapabilityValue };
+
+type CapabilityRecord = Record<string, CapabilityValue>;
+
+const CapabilitiesJsonSchema = Schema.fromJsonString(Schema.Json);
+
+function isJsonObject(value: Schema.Json): value is Schema.JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseJsonCapabilities(raw: string): CapabilityRecord {
+  const parsed = Schema.decodeSync(CapabilitiesJsonSchema)(raw);
+  return isJsonObject(parsed) ? parsed : {};
+}
+
+function selectPlatformCapabilities(
+  config: AppiumExecutionConfig,
+  platform?: Platform,
+): CapabilityRecord {
+  if (platform === "android") return config.platformCapabilities?.android ?? {};
+  if (platform === "ios") return config.platformCapabilities?.ios ?? {};
+  return {};
+}
+
+async function loadFileCapabilities(
+  config: AppiumExecutionConfig,
+  capsPath?: string,
+): Promise<CapabilityRecord> {
+  const capsFilePath = capsPath ?? config.capabilitiesFile;
+  if (!capsFilePath) return {};
+  const raw = await readFile(capsFilePath, "utf-8");
+  return parseJsonCapabilities(raw);
+}
 
 export interface ResolveCapabilitiesOptions {
   capsPath?: string;
@@ -23,36 +64,15 @@ export interface ResolveCapabilitiesOptions {
 export async function resolveCapabilities(
   config: AppiumExecutionConfig,
   opts: ResolveCapabilitiesOptions,
-): Promise<Record<string, unknown>> {
+): Promise<CapabilityRecord> {
   const configCaps = config.capabilities ?? {};
   const launchDeviceCaps =
     opts.platform === "android" || opts.platform === "ios"
       ? deviceStateToAppiumCapabilities(opts.platform, opts.launchOptions?.deviceState)
       : {};
-
-  // Platform-specific capabilities (only applied for android/ios)
-  let platformCaps: Record<string, unknown> = {};
-  if (opts.platform === "android" && config.platformCapabilities?.android) {
-    platformCaps = config.platformCapabilities.android;
-  } else if (opts.platform === "ios" && config.platformCapabilities?.ios) {
-    platformCaps = config.platformCapabilities.ios;
-  }
-
-  // Load file caps from --caps flag or config capabilitiesFile
-  let fileCaps: Record<string, unknown> = {};
-  const capsFilePath = opts.capsPath ?? config.capabilitiesFile;
-  if (capsFilePath) {
-    const raw = await readFile(capsFilePath, "utf-8");
-    const parsed: unknown = JSON.parse(raw);
-    if (isRecord(parsed)) fileCaps = parsed;
-  }
-
-  // Parse inline JSON caps
-  let cliCaps: Record<string, unknown> = {};
-  if (opts.capsJson) {
-    const parsed: unknown = JSON.parse(opts.capsJson);
-    if (isRecord(parsed)) cliCaps = parsed;
-  }
+  const platformCaps = selectPlatformCapabilities(config, opts.platform);
+  const fileCaps = await loadFileCapabilities(config, opts.capsPath);
+  const cliCaps = opts.capsJson ? parseJsonCapabilities(opts.capsJson) : {};
 
   return { ...launchDeviceCaps, ...configCaps, ...platformCaps, ...fileCaps, ...cliCaps };
 }

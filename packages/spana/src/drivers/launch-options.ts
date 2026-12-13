@@ -1,15 +1,24 @@
 import type { Platform } from "../schemas/selector.js";
 import type { DeviceStateConfig, LaunchOptions } from "./raw-driver.js";
 
-function stringifyLaunchValue(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean" || value == null) {
-    return String(value);
-  }
-  return JSON.stringify(value);
+interface SplitLocale {
+  language?: string;
+  remainder?: string;
 }
 
-function splitLocale(locale?: string): { language?: string; remainder?: string } {
+interface AppiumDeviceStateCapabilities {
+  "appium:language"?: string;
+  "appium:locale"?: string;
+  "appium:appTimeZone"?: string;
+  "appium:timeZone"?: string;
+}
+
+interface IOSLaunchConfiguration {
+  arguments?: string[];
+  environment?: Record<string, string>;
+}
+
+function splitLocale(locale?: string): SplitLocale {
   if (!locale) return {};
   const [language, ...rest] = locale.split(/[-_]/).filter(Boolean);
   if (!language || rest.length === 0) {
@@ -46,6 +55,29 @@ function resolveIOSDeviceState(deviceState?: DeviceStateConfig): DeviceStateConf
   };
 }
 
+function validateAndroidDeviceState(normalizedState: DeviceStateConfig): void {
+  const hasLanguage = Boolean(normalizedState.language);
+  const hasLocale = Boolean(normalizedState.locale);
+  if (hasLanguage !== hasLocale) {
+    throw new Error(
+      "Appium Android deviceState requires both language and locale when either is provided.",
+    );
+  }
+}
+
+function appendIOSLaunchArguments(argumentsList: string[], options: LaunchOptions): void {
+  if (!options.launchArguments) return;
+  for (const [key, value] of Object.entries(options.launchArguments)) {
+    const serialized =
+      typeof value === "string"
+        ? value
+        : typeof value === "number" || typeof value === "boolean" || value == null
+          ? String(value)
+          : JSON.stringify(value);
+    argumentsList.push(`-${key}`, serialized);
+  }
+}
+
 export function mergeLaunchOptions<R extends string = string>(
   base?: LaunchOptions<R>,
   override?: LaunchOptions<R>,
@@ -73,24 +105,18 @@ export function hasLaunchDeviceState(deviceState?: DeviceStateConfig): boolean {
 export function deviceStateToAppiumCapabilities(
   platform: Extract<Platform, "android" | "ios">,
   deviceState?: DeviceStateConfig,
-): Record<string, unknown> {
+): AppiumDeviceStateCapabilities {
   const normalizedState =
     platform === "android"
       ? resolveAndroidDeviceState(deviceState)
       : resolveIOSDeviceState(deviceState);
-  if (!normalizedState.language && !normalizedState.locale && !normalizedState.timeZone) return {};
+  if (!hasLaunchDeviceState(normalizedState)) return {};
 
   if (platform === "android") {
-    const hasLanguage = Boolean(normalizedState.language);
-    const hasLocale = Boolean(normalizedState.locale);
-    if (hasLanguage !== hasLocale) {
-      throw new Error(
-        "Appium Android deviceState requires both language and locale when either is provided.",
-      );
-    }
+    validateAndroidDeviceState(normalizedState);
   }
 
-  const capabilities: Record<string, unknown> = {};
+  const capabilities: AppiumDeviceStateCapabilities = {};
   if (normalizedState.language) {
     capabilities["appium:language"] = normalizedState.language;
   }
@@ -98,19 +124,19 @@ export function deviceStateToAppiumCapabilities(
     capabilities["appium:locale"] = normalizedState.locale;
   }
   if (normalizedState.timeZone) {
-    capabilities[platform === "ios" ? "appium:appTimeZone" : "appium:timeZone"] =
-      normalizedState.timeZone;
+    if (platform === "ios") {
+      capabilities["appium:appTimeZone"] = normalizedState.timeZone;
+    } else {
+      capabilities["appium:timeZone"] = normalizedState.timeZone;
+    }
   }
 
   return capabilities;
 }
 
-export function buildIOSLaunchConfiguration(options?: LaunchOptions):
-  | {
-      arguments?: string[];
-      environment?: Record<string, string>;
-    }
-  | undefined {
+export function buildIOSLaunchConfiguration(
+  options?: LaunchOptions,
+): IOSLaunchConfiguration | undefined {
   if (!options) return undefined;
 
   const argumentsList: string[] = [];
@@ -123,21 +149,18 @@ export function buildIOSLaunchConfiguration(options?: LaunchOptions):
   if (normalizedState.locale) {
     argumentsList.push("-AppleLocale", normalizedState.locale);
   }
-  if (options.launchArguments) {
-    for (const [key, value] of Object.entries(options.launchArguments)) {
-      argumentsList.push(`-${key}`, stringifyLaunchValue(value));
-    }
-  }
+  appendIOSLaunchArguments(argumentsList, options);
   if (normalizedState.timeZone) {
     environment.TZ = normalizedState.timeZone;
   }
 
-  if (argumentsList.length === 0 && Object.keys(environment).length === 0) {
+  const hasEnvironment = Object.keys(environment).length > 0;
+  if (argumentsList.length === 0 && !hasEnvironment) {
     return undefined;
   }
 
   return {
     arguments: argumentsList.length > 0 ? argumentsList : undefined,
-    environment: Object.keys(environment).length > 0 ? environment : undefined,
+    environment: hasEnvironment ? environment : undefined,
   };
 }

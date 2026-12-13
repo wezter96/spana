@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { orpc, client } from "@/lib/client";
 import { FlowList } from "@/components/flow-list";
-import { RunProgress, type FlowResult } from "@/components/run-progress";
+import { RunProgress, type Attachment, type FlowResult } from "@/components/run-progress";
 import { DeviceSelector } from "../components/device-selector.js";
 import { Play, RotateCcw } from "lucide-react";
 import { studioTestId } from "@/lib/test-ids";
@@ -10,25 +10,119 @@ import { studioTestId } from "@/lib/test-ids";
 type Platform = "web" | "android" | "ios";
 
 const ALL_PLATFORMS: Platform[] = ["web", "android", "ios"];
-
 const SESSION_KEY = "spana-studio-runner";
 
-function loadSession(): { runId: string | null; results: FlowResult[]; platforms: Platform[] } {
+interface RunnerSessionData {
+  runId: string | null;
+  results: FlowResult[];
+  platforms: Platform[];
+}
+
+function defaultRunnerSession(): RunnerSessionData {
+  return { runId: null, results: [], platforms: ["web"] };
+}
+
+function isPlatform(value: unknown): value is Platform {
+  return value === "web" || value === "android" || value === "ios";
+}
+
+function isPlainObject(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFlowStatus(value: unknown): value is FlowResult["status"] {
+  return value === "passed" || value === "failed" || value === "skipped";
+}
+
+function isFlowResultLike(value: unknown): value is FlowResult {
+  if (!isPlainObject(value)) return false;
+  if (!("name" in value) || typeof value.name !== "string") return false;
+  if (!("platform" in value) || typeof value.platform !== "string") return false;
+  if (!("status" in value) || !isFlowStatus(value.status)) return false;
+  return "durationMs" in value && typeof value.durationMs === "number";
+}
+
+function isRunnerSessionData(value: unknown): value is RunnerSessionData {
+  if (!isPlainObject(value)) return false;
+  if (!("runId" in value) || (value.runId !== null && typeof value.runId !== "string")) {
+    return false;
+  }
+  if (!("platforms" in value) || !Array.isArray(value.platforms)) return false;
+  if (!value.platforms.every(isPlatform)) return false;
+  if (!("results" in value) || !Array.isArray(value.results)) return false;
+  return value.results.every(isFlowResultLike);
+}
+
+function parseJson(raw: string | null): RunnerSessionData {
+  if (!raw) return defaultRunnerSession();
+  const parsed: unknown = JSON.parse(raw);
+  return isRunnerSessionData(parsed) ? parsed : defaultRunnerSession();
+}
+
+function loadSession(): RunnerSessionData {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    if (!raw) return { runId: null, results: [], platforms: ["web"] };
-    return JSON.parse(raw);
+    return parseJson(sessionStorage.getItem(SESSION_KEY));
   } catch {
-    return { runId: null, results: [], platforms: ["web"] };
+    return defaultRunnerSession();
   }
 }
 
-function saveSession(data: { runId: string | null; results: FlowResult[]; platforms: Platform[] }) {
+function saveSession(data: RunnerSessionData) {
   try {
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(data));
   } catch {
     // storage full or unavailable
   }
+}
+
+interface RawAttachment {
+  name: string;
+  contentType: string;
+  path: string;
+  url?: string;
+}
+
+interface RawStatusResult {
+  name: string;
+  platform: string;
+  status: string;
+  durationMs: number;
+  error?: { message: string };
+  attachments?: RawAttachment[];
+  steps?: Array<{
+    command: string;
+    status: string;
+    durationMs: number;
+    error?: string;
+    attachments?: RawAttachment[];
+  }>;
+}
+
+function mapAttachments(attachments: RawAttachment[] | undefined): Attachment[] | undefined {
+  return attachments?.map((a) => ({
+    name: a.name,
+    contentType: a.contentType,
+    url: typeof a.url === "string" ? a.url : a.path,
+  }));
+}
+
+function mapStatusResults(results: RawStatusResult[] | undefined): FlowResult[] {
+  if (!results) return [];
+  return results.map((r) => ({
+    name: r.name,
+    platform: r.platform,
+    status: r.status === "passed" || r.status === "failed" ? r.status : "skipped",
+    durationMs: r.durationMs,
+    error: r.error ? { message: r.error.message } : undefined,
+    attachments: mapAttachments(r.attachments),
+    steps: r.steps?.map((s) => ({
+      command: s.command,
+      status: s.status === "passed" ? "passed" : "failed",
+      durationMs: s.durationMs,
+      error: s.error,
+      attachments: mapAttachments(s.attachments),
+    })),
+  }));
 }
 
 function useRunnerSession() {
@@ -81,9 +175,10 @@ function useRunExecution(opts: {
     setIsStarting(true);
     try {
       const allSelected = opts.selectedFlows.size === opts.flowCount;
-      const devices = [...opts.platforms]
-        .map((p) => ({ platform: p, deviceId: opts.deviceIds[p] }))
-        .filter((d) => d.deviceId);
+      const devices = [...opts.platforms].flatMap((p) => {
+        const deviceId = opts.deviceIds[p];
+        return deviceId ? [{ platform: p, deviceId }] : [];
+      });
       const result = await client.tests.run({
         platforms: [...opts.platforms],
         grep: allSelected ? undefined : [...opts.selectedFlows][0],
@@ -107,7 +202,7 @@ function useRunExecution(opts: {
 
   const handleRerunFailed = useCallback(
     async (failedResults: FlowResult[]) => {
-      const failedNames = failedResults.filter((r) => r.status === "failed").map((r) => r.name);
+      const failedNames = failedResults.flatMap((r) => (r.status === "failed" ? [r.name] : []));
       if (failedNames.length === 0 || opts.platforms.size === 0) return;
       setIsStarting(true);
       try {
@@ -125,6 +220,137 @@ function useRunExecution(opts: {
   );
 
   return { isStarting, handleRun, handleRerunFailed };
+}
+
+interface RunnerToolbarProps {
+  platforms: Set<Platform>;
+  deviceIds: Record<Platform, string | undefined>;
+  captureScreenshots: boolean;
+  captureSteps: boolean;
+  hasFailed: boolean;
+  runCompleted: boolean;
+  isStarting: boolean;
+  isRunning: boolean;
+  canRun: boolean;
+  onTogglePlatform: (p: Platform) => void;
+  onDeviceSelect: (platform: Platform, id: string | undefined) => void;
+  onCaptureScreenshotsChange: (checked: boolean) => void;
+  onCaptureStepsChange: (checked: boolean) => void;
+  onRerunFailed: () => void;
+  onRun: () => void;
+}
+
+function RunnerToolbar({
+  platforms,
+  deviceIds,
+  captureScreenshots,
+  captureSteps,
+  hasFailed,
+  runCompleted,
+  isStarting,
+  isRunning,
+  canRun,
+  onTogglePlatform,
+  onDeviceSelect,
+  onCaptureScreenshotsChange,
+  onCaptureStepsChange,
+  onRerunFailed,
+  onRun,
+}: RunnerToolbarProps) {
+  const runLabel = isStarting ? "Starting..." : isRunning ? "Running..." : "Run";
+  return (
+    <div className="flex items-center gap-4 flex-wrap" {...studioTestId("studio-runner-toolbar")}>
+      <div className="flex items-center gap-2" {...studioTestId("studio-runner-platforms")}>
+        <span className="text-xs text-zinc-400" {...studioTestId("studio-runner-platforms-label")}>
+          Platforms:
+        </span>
+        {ALL_PLATFORMS.map((p) => (
+          <button
+            key={p}
+            onClick={() => onTogglePlatform(p)}
+            {...studioTestId(`studio-runner-platform-${p}`)}
+            className={`px-3 py-1.5 rounded text-sm transition-colors ${
+              platforms.has(p)
+                ? "bg-zinc-800 text-zinc-100 border border-zinc-600"
+                : "text-zinc-500 border border-zinc-800 hover:text-zinc-300 hover:border-zinc-700"
+            }`}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+
+      <div
+        className="flex items-center gap-3 border-l border-zinc-800 pl-4 ml-2"
+        {...studioTestId("studio-runner-device-selectors")}
+      >
+        {[...platforms].map((p) => (
+          <DeviceSelector
+            key={p}
+            platform={p}
+            deviceId={deviceIds[p]}
+            onSelect={onDeviceSelect}
+            testIdPrefix="studio-runner-device"
+          />
+        ))}
+      </div>
+
+      <div
+        className="flex items-center gap-3 border-l border-zinc-800 pl-4 ml-2"
+        {...studioTestId("studio-runner-capture-options")}
+      >
+        <label
+          className="flex items-center gap-1.5 text-xs text-zinc-400 cursor-pointer select-none"
+          {...studioTestId("studio-runner-capture-screenshots")}
+        >
+          <input
+            type="checkbox"
+            checked={captureScreenshots}
+            onChange={(e) => onCaptureScreenshotsChange(e.target.checked)}
+            className="rounded border-zinc-600"
+            {...studioTestId("studio-runner-capture-screenshots-input")}
+          />
+          Screenshots
+        </label>
+        <label
+          className="flex items-center gap-1.5 text-xs text-zinc-400 cursor-pointer select-none"
+          {...studioTestId("studio-runner-capture-steps")}
+        >
+          <input
+            type="checkbox"
+            checked={captureSteps}
+            onChange={(e) => onCaptureStepsChange(e.target.checked)}
+            className="rounded border-zinc-600"
+            {...studioTestId("studio-runner-capture-steps-input")}
+          />
+          Step captures
+        </label>
+      </div>
+
+      <div className="flex items-center gap-2 ml-auto" {...studioTestId("studio-runner-actions")}>
+        {hasFailed && runCompleted && (
+          <button
+            onClick={onRerunFailed}
+            disabled={isStarting || isRunning}
+            {...studioTestId("studio-runner-rerun-failed")}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm bg-zinc-800 text-zinc-400 border border-zinc-700 hover:text-zinc-200 transition-colors disabled:opacity-40"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Re-run Failed
+          </button>
+        )}
+        <button
+          onClick={onRun}
+          disabled={!canRun}
+          {...studioTestId("studio-runner-run")}
+          className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-emerald-600 text-white hover:bg-emerald-500 transition-colors disabled:opacity-40 disabled:cursor-default"
+        >
+          <Play className="w-3.5 h-3.5" />
+          {runLabel}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function RunnerPage() {
@@ -149,11 +375,9 @@ export function RunnerPage() {
     ios: undefined,
   }));
 
-  // Discover flows
   const { data: flowsData } = useQuery(orpc.tests.listFlows.queryOptions({ input: {} }));
   const flows = flowsData?.flows ?? [];
 
-  // Poll run status when we have an active run
   const { data: statusData } = useQuery(
     orpc.tests.status.queryOptions({
       input: { runId: runId ?? "" },
@@ -163,36 +387,11 @@ export function RunnerPage() {
   );
 
   const isRunning = !!runId && statusData?.status === "running";
-  const liveResults: FlowResult[] = (statusData?.results ?? []).map((r) => ({
-    name: r.name,
-    platform: r.platform,
-    status: r.status === "passed" || r.status === "failed" ? r.status : "skipped",
-    durationMs: r.durationMs,
-    error: r.error ? { message: r.error.message } : undefined,
-    attachments: r.attachments?.map((a) => ({
-      name: a.name,
-      contentType: a.contentType,
-      url: "url" in a && typeof a.url === "string" ? a.url : a.path,
-    })),
-    steps: r.steps?.map((s) => ({
-      command: s.command,
-      status: s.status === "passed" ? "passed" : "failed",
-      durationMs: s.durationMs,
-      error: s.error,
-      attachments: s.attachments?.map((a) => ({
-        name: a.name,
-        contentType: a.contentType,
-        url: "url" in a && typeof a.url === "string" ? a.url : a.path,
-      })),
-    })),
-  }));
+  const liveResults = mapStatusResults(statusData?.results);
   const runCompleted = statusData?.status === "completed";
   const progress = statusData?.progress;
-
-  // Use live results when available, fall back to cached
   const results = liveResults.length > 0 ? liveResults : cachedResults;
 
-  // Persist results to sessionStorage when run completes
   useEffect(() => {
     saveResults(liveResults, runCompleted);
   }, [runCompleted, liveResults.length]);
@@ -220,7 +419,6 @@ export function RunnerPage() {
     onRunStarted,
   });
 
-  // Auto-select all flows on first load
   useEffect(() => {
     if (flows.length > 0 && selectedFlows.size === 0) {
       setSelectedFlows(new Set(flows.map((f) => f.name)));
@@ -289,117 +487,39 @@ export function RunnerPage() {
     setSelectedResult(undefined);
   }, [clearSession]);
 
+  const canRun = !isStarting && !isRunning && selectedFlows.size > 0 && platforms.size > 0;
+
   return (
     <div
       className="flex flex-col gap-4 h-[calc(100vh-64px)]"
       {...studioTestId("studio-runner-page")}
     >
-      {/* Toolbar */}
-      <div className="flex items-center gap-4 flex-wrap" {...studioTestId("studio-runner-toolbar")}>
-        <div className="flex items-center gap-2" {...studioTestId("studio-runner-platforms")}>
-          <span
-            className="text-xs text-zinc-400"
-            {...studioTestId("studio-runner-platforms-label")}
-          >
-            Platforms:
-          </span>
-          {ALL_PLATFORMS.map((p) => (
-            <button
-              key={p}
-              onClick={() => togglePlatform(p)}
-              {...studioTestId(`studio-runner-platform-${p}`)}
-              className={`px-3 py-1.5 rounded text-sm transition-colors ${
-                platforms.has(p)
-                  ? "bg-zinc-800 text-zinc-100 border border-zinc-600"
-                  : "text-zinc-500 border border-zinc-800 hover:text-zinc-300 hover:border-zinc-700"
-              }`}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
+      <RunnerToolbar
+        platforms={platforms}
+        deviceIds={deviceIds}
+        captureScreenshots={captureScreenshots}
+        captureSteps={captureSteps}
+        hasFailed={hasFailed}
+        runCompleted={runCompleted}
+        isStarting={isStarting}
+        isRunning={isRunning}
+        canRun={canRun}
+        onTogglePlatform={togglePlatform}
+        onDeviceSelect={handleDeviceSelect}
+        onCaptureScreenshotsChange={setCaptureScreenshots}
+        onCaptureStepsChange={setCaptureSteps}
+        onRerunFailed={() => {
+          void handleRerunFailed();
+        }}
+        onRun={() => {
+          void handleRun();
+        }}
+      />
 
-        <div
-          className="flex items-center gap-3 border-l border-zinc-800 pl-4 ml-2"
-          {...studioTestId("studio-runner-device-selectors")}
-        >
-          {[...platforms].map((p) => (
-            <DeviceSelector
-              key={p}
-              platform={p}
-              deviceId={deviceIds[p]}
-              onSelect={handleDeviceSelect}
-              testIdPrefix="studio-runner-device"
-            />
-          ))}
-        </div>
-
-        <div
-          className="flex items-center gap-3 border-l border-zinc-800 pl-4 ml-2"
-          {...studioTestId("studio-runner-capture-options")}
-        >
-          <label
-            className="flex items-center gap-1.5 text-xs text-zinc-400 cursor-pointer select-none"
-            {...studioTestId("studio-runner-capture-screenshots")}
-          >
-            <input
-              type="checkbox"
-              checked={captureScreenshots}
-              onChange={(e) => setCaptureScreenshots(e.target.checked)}
-              className="rounded border-zinc-600"
-              {...studioTestId("studio-runner-capture-screenshots-input")}
-            />
-            Screenshots
-          </label>
-          <label
-            className="flex items-center gap-1.5 text-xs text-zinc-400 cursor-pointer select-none"
-            {...studioTestId("studio-runner-capture-steps")}
-          >
-            <input
-              type="checkbox"
-              checked={captureSteps}
-              onChange={(e) => setCaptureSteps(e.target.checked)}
-              className="rounded border-zinc-600"
-              {...studioTestId("studio-runner-capture-steps-input")}
-            />
-            Step captures
-          </label>
-        </div>
-
-        <div className="flex items-center gap-2 ml-auto" {...studioTestId("studio-runner-actions")}>
-          {hasFailed && runCompleted && (
-            <button
-              onClick={() => {
-                void handleRerunFailed();
-              }}
-              disabled={isStarting || isRunning}
-              {...studioTestId("studio-runner-rerun-failed")}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm bg-zinc-800 text-zinc-400 border border-zinc-700 hover:text-zinc-200 transition-colors disabled:opacity-40"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Re-run Failed
-            </button>
-          )}
-          <button
-            onClick={() => {
-              void handleRun();
-            }}
-            disabled={isStarting || isRunning || selectedFlows.size === 0 || platforms.size === 0}
-            {...studioTestId("studio-runner-run")}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded text-sm bg-emerald-600 text-white hover:bg-emerald-500 transition-colors disabled:opacity-40 disabled:cursor-default"
-          >
-            <Play className="w-3.5 h-3.5" />
-            {isStarting ? "Starting..." : isRunning ? "Running..." : "Run"}
-          </button>
-        </div>
-      </div>
-
-      {/* 2-column grid */}
       <div
         className="grid grid-cols-1 lg:grid-cols-4 gap-4 flex-1 min-h-0"
         {...studioTestId("studio-runner-layout")}
       >
-        {/* Left: Flow list */}
         <div
           className="bg-zinc-900 rounded-lg border border-zinc-800 min-h-0 overflow-hidden lg:col-span-1"
           {...studioTestId("studio-runner-flows-panel")}
@@ -413,7 +533,6 @@ export function RunnerPage() {
           />
         </div>
 
-        {/* Right: Results with expandable details */}
         <div
           className="bg-zinc-900 rounded-lg border border-zinc-800 min-h-0 overflow-hidden lg:col-span-3"
           {...studioTestId("studio-runner-results-panel")}

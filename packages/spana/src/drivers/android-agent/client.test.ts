@@ -14,10 +14,71 @@ import { validateConfig } from "../../schemas/config.js";
 import { isRecord } from "../../core/type-guards.js";
 import { rejectionOf } from "../../testing/rejection-of.js";
 
+type AgentMockResponse =
+  | { readonly id: number; readonly error: string }
+  | { readonly id: number; readonly result: boolean | string | object };
+
+function handleAgentMethod(id: number, method: string): AgentMockResponse {
+  switch (method) {
+    case "ping":
+      return { id, result: { ok: true, agent: "spana-android-agent" } };
+    case "windowSize":
+      return { id, result: { width: 1080, height: 2400 } };
+    case "dumpHierarchy":
+      return {
+        id,
+        result: {
+          elementType: "android.widget.FrameLayout",
+          bounds: { x: 0, y: 0, width: 1080, height: 2400 },
+          children: [
+            {
+              id: "com.acme:id/email",
+              elementType: "android.widget.EditText",
+              bounds: { x: 40, y: 200, width: 1000, height: 120 },
+              visible: true,
+              enabled: true,
+              clickable: true,
+            },
+          ],
+        },
+      };
+    case "findElements":
+      return {
+        id,
+        result: [
+          {
+            elementType: "android.widget.EditText",
+            bounds: { x: 40, y: 200, width: 1000, height: 120 },
+            visible: true,
+            enabled: true,
+            clickable: true,
+          },
+          {
+            elementType: "android.widget.EditText",
+            bounds: { x: 40, y: 360, width: 1000, height: 120 },
+            visible: true,
+            enabled: true,
+            clickable: true,
+          },
+        ],
+      };
+    case "screenshot":
+      return { id, result: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64") };
+    case "acceptSystemAlert":
+      return { id, result: true };
+    case "dismissSystemAlert":
+      return { id, result: false };
+    case "boom":
+      return { id, error: "simulated agent failure" };
+    default:
+      return { id, result: true };
+  }
+}
+
 describe("Spana lean Android agent", () => {
   let server: Server;
   let port: number;
-  const receivedCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const receivedCalls: Array<{ method: string; params: object }> = [];
 
   beforeAll(async () => {
     server = createServer((socket) => {
@@ -44,67 +105,7 @@ describe("Spana lean Android agent", () => {
             };
             receivedCalls.push({ method: req.method, params: req.params });
 
-            let result: unknown = true;
-            let error: string | undefined;
-
-            switch (req.method) {
-              case "ping":
-                result = { ok: true, agent: "spana-android-agent" };
-                break;
-              case "windowSize":
-                result = { width: 1080, height: 2400 };
-                break;
-              case "dumpHierarchy":
-                result = {
-                  elementType: "android.widget.FrameLayout",
-                  bounds: { x: 0, y: 0, width: 1080, height: 2400 },
-                  children: [
-                    {
-                      id: "com.acme:id/email",
-                      elementType: "android.widget.EditText",
-                      bounds: { x: 40, y: 200, width: 1000, height: 120 },
-                      visible: true,
-                      enabled: true,
-                      clickable: true,
-                    },
-                  ],
-                };
-                break;
-              case "findElements":
-                result = [
-                  {
-                    elementType: "android.widget.EditText",
-                    bounds: { x: 40, y: 200, width: 1000, height: 120 },
-                    visible: true,
-                    enabled: true,
-                    clickable: true,
-                  },
-                  {
-                    elementType: "android.widget.EditText",
-                    bounds: { x: 40, y: 360, width: 1000, height: 120 },
-                    visible: true,
-                    enabled: true,
-                    clickable: true,
-                  },
-                ];
-                break;
-              case "screenshot":
-                result = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
-                break;
-              case "acceptSystemAlert":
-                result = true;
-                break;
-              case "dismissSystemAlert":
-                result = false;
-                break;
-              case "boom":
-                error = "simulated agent failure";
-                break;
-              default:
-                result = true;
-            }
-
-            const resp = error !== undefined ? { id: req.id, error } : { id: req.id, result };
+            const resp = handleAgentMethod(req.id, req.method);
             socket.write(`${JSON.stringify(resp)}\n`);
           }
           nl = buf.indexOf("\n");
@@ -215,7 +216,8 @@ describe("Spana lean Android agent", () => {
     // Direct JSON hierarchy parsing (no XML)
     const raw = await runEffectPromise(driver.dumpHierarchy);
     const root = parseAndroidAgentHierarchy(raw);
-    expect(root.children?.[0]?.id).toBe("com.acme:id/email");
+    const firstChild: unknown = root.children?.[0];
+    expect(isRecord(firstChild) ? firstChild["id"] : undefined).toBe("com.acme:id/email");
 
     // Unified pressKey + atomic replaceFocusedText
     if (!driver.replaceFocusedText) throw new Error("expected driver.replaceFocusedText");

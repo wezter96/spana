@@ -1,4 +1,4 @@
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,6 +111,17 @@ const runTmpDir = `/tmp/spb-${process.pid}`;
 mkdirSync(runTmpDir, { recursive: true });
 
 /**
+ * @param {object} err
+ * @returns {string}
+ */
+function formatErrorObject(err) {
+  if ("message" in err && typeof err.message === "string" && err.message) {
+    return err.message;
+  }
+  return JSON.stringify(err) || "unknown";
+}
+
+/**
  * @param {object} item
  * @returns {string}
  */
@@ -119,20 +130,9 @@ function extractReportErrorMessage(item) {
     return "unknown";
   }
   const err = item.error;
-  if (typeof err === "string") {
-    return err || "unknown";
-  }
-  if (
-    typeof err === "object" &&
-    "message" in err &&
-    typeof err.message === "string" &&
-    err.message
-  ) {
-    return err.message;
-  }
-  if (typeof err === "number" || typeof err === "boolean") {
-    return String(err);
-  }
+  if (typeof err === "string") return err || "unknown";
+  if (typeof err === "object") return formatErrorObject(err);
+  if (typeof err === "number" || typeof err === "boolean") return String(err);
   return JSON.stringify(err) || "unknown";
 }
 
@@ -202,15 +202,13 @@ async function fetchConcurrencyStats(url) {
  * @returns {number}
  */
 function countOrphanSpanaChromes() {
-  try {
-    const out = execFileSync("pgrep", ["-fa", `${runTmpDir}/spana-cdp-`], {
-      encoding: "utf8",
-    }).trim();
-    if (!out) return 0;
-    return out.split("\n").filter((line) => line.trim() && !line.includes("pgrep")).length;
-  } catch {
-    return 0;
-  }
+  const res = spawnSync("pgrep", ["-fa", `${runTmpDir}/spana-cdp-`], {
+    encoding: "utf8",
+  });
+  if (res.status !== 0) return 0;
+  const out = res.stdout.trim();
+  if (!out) return 0;
+  return out.split("\n").filter((line) => line.trim() && !line.includes("pgrep")).length;
 }
 
 /**
@@ -321,14 +319,63 @@ function runCommandWithRss(cmd, args, opts = {}) {
 }
 
 /**
+ * Give Chrome's subprocesses up to 1.5s to finish exiting before flagging true orphans.
+ * @returns {Promise<number>}
+ */
+async function waitForOrphanChromeCount() {
+  let orphanChromes = 0;
+  for (let waitAttempt = 0; waitAttempt < 10; waitAttempt++) {
+    await new Promise((r) => setTimeout(r, 150));
+    orphanChromes = countOrphanSpanaChromes();
+    if (orphanChromes === 0) break;
+  }
+  return orphanChromes;
+}
+
+/**
+ * @param {ReadonlyArray<FlowReportEntry>} results
+ * @returns {Record<string, ProfileSummary>}
+ */
+function summarizeByProfile(results) {
+  /** @type {Record<string, ProfileSummary>} */
+  const byProfile = {};
+  for (let p = 1; p <= 12; p++) {
+    const prefix = `P${p}-`;
+    const profResults = results.filter((r) => r.name.includes(prefix));
+    byProfile[`P${p}`] = {
+      passed: profResults.filter((r) => r.status === "passed").length,
+      failed: profResults.filter((r) => r.status === "failed").length,
+      ...summarizeDurations(profResults.map((r) => r.durationMs || 0)),
+    };
+  }
+  return byProfile;
+}
+
+/**
+ * @param {MatrixResult} result
+ * @param {CommandRunResult} run
+ */
+function logMatrixOutcome(result, run) {
+  console.log(
+    `Result [${result.id}]: ${result.passed}/${result.total} passed, ${result.failed} failed, wall=${(result.wallMs / 1000).toFixed(2)}s, avg=${result.overall.avgMs}ms, p50=${result.overall.p50Ms}ms, p95=${result.overall.p95Ms}ms, overhead~${result.approxLaunchOverheadMs}ms, peakRSS=${result.peakRssMb ?? "n/a"}MB, orphans=${result.orphanChromes}`,
+  );
+  for (const f of result.failures) {
+    console.log(`  FAIL: ${f.name} -> ${f.error.slice(0, 240)}`);
+  }
+  if (run.exitCode !== 0 && result.failures.length === 0) {
+    console.log(
+      `  EXIT=${run.exitCode}\n  STDERR: ${run.stderr.slice(-1000)}\n  STDOUT: ${run.stdout.slice(-1000)}`,
+    );
+  }
+}
+
+/**
  * @param {MatrixEntry} entry
  * @returns {Promise<MatrixResult>}
  */
 async function runMatrixEntry(entry) {
   const reportFile = resolve(here, `.report-${entry.id}.json`);
-  try {
-    rmSync(reportFile, { force: true });
-  } catch {}
+  rmSync(reportFile, { force: true });
 
   const cliArgs = [
     cliPath,
@@ -353,15 +400,7 @@ async function runMatrixEntry(entry) {
     },
   });
 
-  // Give Chrome's subprocesses up to 1.5s to finish exiting before flagging true orphans
-  let orphanChromes = 0;
-  for (let waitAttempt = 0; waitAttempt < 10; waitAttempt++) {
-    await new Promise((r) => setTimeout(r, 150));
-    orphanChromes = countOrphanSpanaChromes();
-    if (orphanChromes === 0) break;
-  }
-
-  /** @type {Array<FlowReportEntry>} */
+  const orphanChromes = await waitForOrphanChromeCount();
   const results = existsSync(reportFile)
     ? parseReportResults(readFileSync(reportFile, "utf8"))
     : [];
@@ -371,41 +410,14 @@ async function runMatrixEntry(entry) {
   const failures = results
     .filter((r) => r.status === "failed")
     .map((r) => ({ name: r.name, error: r.errorMessage }));
-
-  /** @type {Record<string, ProfileSummary>} */
-  const byProfile = {};
-  for (let p = 1; p <= 12; p++) {
-    const prefix = `P${p}-`;
-    const profResults = results.filter((r) => r.name.includes(prefix));
-    byProfile[`P${p}`] = {
-      passed: profResults.filter((r) => r.status === "passed").length,
-      failed: profResults.filter((r) => r.status === "failed").length,
-      ...summarizeDurations(profResults.map((r) => r.durationMs || 0)),
-    };
-  }
-
-  const allDurations = results.map((r) => r.durationMs || 0);
-  const overall = summarizeDurations(allDurations);
+  const overall = summarizeDurations(results.map((r) => r.durationMs || 0));
   const approxLaunchOverheadMs = Math.max(
     0,
     Math.round(run.wallMs - overall.sumMs / Math.max(1, entry.workers)),
   );
 
-  console.log(
-    `Result [${entry.id}]: ${passed}/${results.length} passed, ${failed} failed, wall=${(run.wallMs / 1000).toFixed(2)}s, avg=${overall.avgMs}ms, p50=${overall.p50Ms}ms, p95=${overall.p95Ms}ms, overhead~${approxLaunchOverheadMs}ms, peakRSS=${run.peakRssMb ?? "n/a"}MB, orphans=${orphanChromes}`,
-  );
-  if (failures.length > 0) {
-    for (const f of failures) {
-      console.log(`  FAIL: ${f.name} -> ${f.error.slice(0, 240)}`);
-    }
-  }
-  if (run.exitCode !== 0 && failures.length === 0) {
-    console.log(
-      `  EXIT=${run.exitCode}\n  STDERR: ${run.stderr.slice(-1000)}\n  STDOUT: ${run.stdout.slice(-1000)}`,
-    );
-  }
-
-  return {
+  /** @type {MatrixResult} */
+  const matrixResult = {
     id: entry.id,
     runtime: entry.runtime,
     isolation: entry.isolation,
@@ -420,9 +432,248 @@ async function runMatrixEntry(entry) {
     failed,
     flaky,
     overall,
-    byProfile,
+    byProfile: summarizeByProfile(results),
     failures,
   };
+  logMatrixOutcome(matrixResult, run);
+  return matrixResult;
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkHelpCommand(label, bin) {
+  const helpRes = await runCommandWithRss(bin, [cliPath, "test", "--help"]);
+  return {
+    name: `${label}: spana test --help`,
+    ok: helpRes.exitCode === 0 && helpRes.stdout.includes("Usage: spana test"),
+    detail: `exit=${helpRes.exitCode}`,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @param {string} projectsDir
+ * @param {string} projectsCfg
+ * @param {string} authStateFile
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkSetupDependencyWithTag(label, bin, projectsDir, projectsCfg, authStateFile) {
+  rmSync(authStateFile, { force: true });
+  const depRes = await runCommandWithRss(
+    bin,
+    [cliPath, "test", "--config", projectsCfg, "--tag", "smoke"],
+    { cwd: projectsDir, env: { STRESS_PORT: String(PRIMARY_PORT) } },
+  );
+  return {
+    name: `${label}: dependencies:[setup] with --tag smoke`,
+    ok:
+      depRes.exitCode === 0 &&
+      depRes.stdout.includes("auth.setup") &&
+      depRes.stdout.includes("authed-smoke") &&
+      !depRes.stdout.includes("authed-extra") &&
+      depRes.stdout.includes("web (Direct CDP)"),
+    detail: `exit=${depRes.exitCode}, hasDirectCdp=${depRes.stdout.includes("web (Direct CDP)")}`,
+    errorLog: depRes.stdout + "\n" + depRes.stderr,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkMultiFileArgs(label, bin) {
+  const multiRes = await runCommandWithRss(
+    bin,
+    [
+      cliPath,
+      "test",
+      "--config",
+      configPath,
+      "flows/01-spa-hydration-text.flow.ts",
+      "flows/03-hover-focus-visibility.flow.ts",
+      "--grep",
+      "P1-01|P3-01",
+    ],
+    { env: { STRESS_PORT: String(PRIMARY_PORT), STRESS_ISOLATION: "fresh" } },
+  );
+  return {
+    name: `${label}: multi-file positional CLI args`,
+    ok:
+      multiRes.exitCode === 0 &&
+      multiRes.stdout.includes("P1-01") &&
+      multiRes.stdout.includes("P3-01"),
+    detail: `exit=${multiRes.exitCode}`,
+    errorLog: multiRes.stdout + "\n" + multiRes.stderr,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkDeepTmpdirLaunch(label, bin) {
+  const deepTmp = `/tmp/spana-deep-tmpdir-${"a".repeat(95)}`;
+  mkdirSync(deepTmp, { recursive: true });
+  const deepRes = await runCommandWithRss(
+    bin,
+    [
+      cliPath,
+      "test",
+      "--config",
+      configPath,
+      "flows/10-resilience-chaos.flow.ts",
+      "--grep",
+      "P10-01",
+    ],
+    {
+      env: {
+        TMPDIR: deepTmp,
+        STRESS_PORT: String(PRIMARY_PORT),
+        STRESS_ISOLATION: "fresh",
+      },
+    },
+  );
+  rmSync(deepTmp, { recursive: true, force: true });
+  return {
+    name: `${label}: deep TMPDIR (>108B) Chromium launch`,
+    ok: deepRes.exitCode === 0 && deepRes.stdout.includes("P10-01"),
+    detail: `exit=${deepRes.exitCode}`,
+    errorLog: deepRes.stdout + "\n" + deepRes.stderr,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkValidateReadsConfig(label, bin) {
+  const valRes = await runCommandWithRss(bin, [cliPath, "validate"], { cwd: here });
+  return {
+    name: `${label}: spana validate reads config.flowDir`,
+    ok: valRes.exitCode === 0 && valRes.stdout.includes("12 flow(s) valid"),
+    detail: `exit=${valRes.exitCode}, out=${valRes.stdout.trim()}`,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkRuntimeSkip(label, bin) {
+  const skipFlowPath = resolve(here, `.tmp-skip-${label}.flow.ts`);
+  writeFileSync(
+    skipFlowPath,
+    `import { flow } from "../../packages/spana/dist/index.js";
+export default flow("runtime-skip-check", async (ctx) => {
+  ctx.skip("feature disabled in stress check");
+});
+`,
+  );
+  const skipRes = await runCommandWithRss(
+    bin,
+    [cliPath, "test", "--config", configPath, skipFlowPath],
+    { env: { STRESS_PORT: String(PRIMARY_PORT), STRESS_ISOLATION: "fresh" } },
+  );
+  rmSync(skipFlowPath, { force: true });
+  return {
+    name: `${label}: runtime ctx.skip() exits 0 & reports skipped`,
+    ok:
+      skipRes.exitCode === 0 &&
+      skipRes.stdout.includes("1 skipped") &&
+      skipRes.stdout.includes("feature disabled in stress check"),
+    detail: `exit=${skipRes.exitCode}`,
+    errorLog: skipRes.stdout + "\n" + skipRes.stderr,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @param {string} projectsDir
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkWaveConcurrencyCap(label, bin, projectsDir) {
+  const waveCapDir = resolve(projectsDir, "wave-cap");
+  const waveCapCfg = resolve(waveCapDir, "spana-wavecap.config.ts");
+  await fetch(`http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/reset`);
+  const waveRes = await runCommandWithRss(
+    bin,
+    [cliPath, "test", "--config", waveCapCfg, "--workers", "2"],
+    { cwd: waveCapDir, env: { STRESS_PORT: String(PRIMARY_PORT) } },
+  );
+  const concStats = await fetchConcurrencyStats(
+    `http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`,
+  );
+  return {
+    name: `${label}: 5-project wave caps concurrency to --workers 2`,
+    ok:
+      waveRes.exitCode === 0 &&
+      concStats.totalEntered === 5 &&
+      concStats.peak >= 1 &&
+      concStats.peak <= 2,
+    detail: `exit=${waveRes.exitCode}, entered=${concStats.totalEntered}, peak=${concStats.peak}`,
+    errorLog: waveRes.stdout + "\n" + waveRes.stderr,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @param {string} projectsDir
+ * @returns {Promise<ExtraCheck>}
+ */
+async function checkUnbalancedWaveSaturation(label, bin, projectsDir) {
+  const unbalancedDir = resolve(projectsDir, "wave-unbalanced");
+  const unbalancedCfg = resolve(unbalancedDir, "spana-unbalanced.config.ts");
+  await fetch(`http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/reset`);
+  const unbalRes = await runCommandWithRss(
+    bin,
+    [cliPath, "test", "--config", unbalancedCfg, "--workers", "4"],
+    { cwd: unbalancedDir, env: { STRESS_PORT: String(PRIMARY_PORT) } },
+  );
+  const unbalStats = await fetchConcurrencyStats(
+    `http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`,
+  );
+  return {
+    name: `${label}: unbalanced 5-project wave dynamically saturates --workers 4`,
+    ok:
+      unbalRes.exitCode === 0 &&
+      unbalStats.totalEntered === 20 &&
+      unbalStats.peak >= 3 &&
+      unbalStats.peak <= 4 &&
+      unbalRes.wallMs < 6_800,
+    detail: `exit=${unbalRes.exitCode}, entered=${unbalStats.totalEntered}, peak=${unbalStats.peak}, wall=${(unbalRes.wallMs / 1000).toFixed(2)}s`,
+    errorLog: unbalRes.stdout + "\n" + unbalRes.stderr,
+  };
+}
+
+/**
+ * @param {string} label
+ * @param {string} bin
+ * @param {string} projectsDir
+ * @param {string} projectsCfg
+ * @param {string} authStateFile
+ * @returns {Promise<Array<ExtraCheck>>}
+ */
+async function runRuntimeExtraChecks(label, bin, projectsDir, projectsCfg, authStateFile) {
+  return [
+    await checkHelpCommand(label, bin),
+    await checkSetupDependencyWithTag(label, bin, projectsDir, projectsCfg, authStateFile),
+    await checkMultiFileArgs(label, bin),
+    await checkDeepTmpdirLaunch(label, bin),
+    await checkValidateReadsConfig(label, bin),
+    await checkRuntimeSkip(label, bin),
+    await checkWaveConcurrencyCap(label, bin, projectsDir),
+    await checkUnbalancedWaveSaturation(label, bin, projectsDir),
+  ];
 }
 
 /**
@@ -442,178 +693,9 @@ async function runExtraChecks() {
   ];
 
   for (const [label, bin] of runtimes) {
-    // 1. spana test --help
-    const helpRes = await runCommandWithRss(bin, [cliPath, "test", "--help"]);
-    checks.push({
-      name: `${label}: spana test --help`,
-      ok: helpRes.exitCode === 0 && helpRes.stdout.includes("Usage: spana test"),
-      detail: `exit=${helpRes.exitCode}`,
-    });
-
-    // 2. dependencies: ["setup"] with --tag smoke (auth setup MUST NOT be skipped!)
-    rmSync(authStateFile, { force: true });
-    const depRes = await runCommandWithRss(
-      bin,
-      [cliPath, "test", "--config", projectsCfg, "--tag", "smoke"],
-      {
-        cwd: projectsDir,
-        env: { STRESS_PORT: String(PRIMARY_PORT) },
-      },
+    checks.push(
+      ...(await runRuntimeExtraChecks(label, bin, projectsDir, projectsCfg, authStateFile)),
     );
-    checks.push({
-      name: `${label}: dependencies:[setup] with --tag smoke`,
-      ok:
-        depRes.exitCode === 0 &&
-        depRes.stdout.includes("auth.setup") &&
-        depRes.stdout.includes("authed-smoke") &&
-        !depRes.stdout.includes("authed-extra") &&
-        depRes.stdout.includes("web (Direct CDP)"),
-      detail: `exit=${depRes.exitCode}, hasDirectCdp=${depRes.stdout.includes("web (Direct CDP)")}`,
-      errorLog: depRes.stdout + "\n" + depRes.stderr,
-    });
-
-    // 3. Multi-file positional CLI args
-    const multiRes = await runCommandWithRss(
-      bin,
-      [
-        cliPath,
-        "test",
-        "--config",
-        configPath,
-        "flows/01-spa-hydration-text.flow.ts",
-        "flows/03-hover-focus-visibility.flow.ts",
-        "--grep",
-        "P1-01|P3-01",
-      ],
-      { env: { STRESS_PORT: String(PRIMARY_PORT), STRESS_ISOLATION: "fresh" } },
-    );
-    checks.push({
-      name: `${label}: multi-file positional CLI args`,
-      ok:
-        multiRes.exitCode === 0 &&
-        multiRes.stdout.includes("P1-01") &&
-        multiRes.stdout.includes("P3-01"),
-      detail: `exit=${multiRes.exitCode}`,
-      errorLog: multiRes.stdout + "\n" + multiRes.stderr,
-    });
-
-    // 4. Deep TMPDIR (>108 bytes) Chromium launch resilience
-    const deepTmp = `/tmp/spana-deep-tmpdir-${"a".repeat(95)}`;
-    mkdirSync(deepTmp, { recursive: true });
-    const deepRes = await runCommandWithRss(
-      bin,
-      [
-        cliPath,
-        "test",
-        "--config",
-        configPath,
-        "flows/10-resilience-chaos.flow.ts",
-        "--grep",
-        "P10-01",
-      ],
-      {
-        env: {
-          TMPDIR: deepTmp,
-          STRESS_PORT: String(PRIMARY_PORT),
-          STRESS_ISOLATION: "fresh",
-        },
-      },
-    );
-    rmSync(deepTmp, { recursive: true, force: true });
-    checks.push({
-      name: `${label}: deep TMPDIR (>108B) Chromium launch`,
-      ok: deepRes.exitCode === 0 && deepRes.stdout.includes("P10-01"),
-      detail: `exit=${deepRes.exitCode}`,
-      errorLog: deepRes.stdout + "\n" + deepRes.stderr,
-    });
-
-    // 5. spana validate without path reads config.flowDir
-    const valRes = await runCommandWithRss(bin, [cliPath, "validate"], { cwd: here });
-    checks.push({
-      name: `${label}: spana validate reads config.flowDir`,
-      ok: valRes.exitCode === 0 && valRes.stdout.includes("12 flow(s) valid"),
-      detail: `exit=${valRes.exitCode}, out=${valRes.stdout.trim()}`,
-    });
-
-    // 5b. Runtime ctx.skip() exits 0 and reports skipped flow cleanly
-    const skipFlowPath = resolve(here, `.tmp-skip-${label}.flow.ts`);
-    writeFileSync(
-      skipFlowPath,
-      `import { flow } from "../../packages/spana/dist/index.js";
-export default flow("runtime-skip-check", async (ctx) => {
-  ctx.skip("feature disabled in stress check");
-});
-`,
-    );
-    const skipRes = await runCommandWithRss(
-      bin,
-      [cliPath, "test", "--config", configPath, skipFlowPath],
-      { env: { STRESS_PORT: String(PRIMARY_PORT), STRESS_ISOLATION: "fresh" } },
-    );
-    rmSync(skipFlowPath, { force: true });
-    checks.push({
-      name: `${label}: runtime ctx.skip() exits 0 & reports skipped`,
-      ok:
-        skipRes.exitCode === 0 &&
-        skipRes.stdout.includes("1 skipped") &&
-        skipRes.stdout.includes("feature disabled in stress check"),
-      detail: `exit=${skipRes.exitCode}`,
-      errorLog: skipRes.stdout + "\n" + skipRes.stderr,
-    });
-
-    // 6. Multi-project wave concurrency cap: 5 projects in 1 wave with --workers 2 MUST cap peak <= 2
-    const waveCapDir = resolve(projectsDir, "wave-cap");
-    const waveCapCfg = resolve(waveCapDir, "spana-wavecap.config.ts");
-    await fetch(`http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/reset`);
-    const waveRes = await runCommandWithRss(
-      bin,
-      [cliPath, "test", "--config", waveCapCfg, "--workers", "2"],
-      {
-        cwd: waveCapDir,
-        env: { STRESS_PORT: String(PRIMARY_PORT) },
-      },
-    );
-    const concStats = await fetchConcurrencyStats(
-      `http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`,
-    );
-    checks.push({
-      name: `${label}: 5-project wave caps concurrency to --workers 2`,
-      ok:
-        waveRes.exitCode === 0 &&
-        concStats.totalEntered === 5 &&
-        concStats.peak >= 1 &&
-        concStats.peak <= 2,
-      detail: `exit=${waveRes.exitCode}, entered=${concStats.totalEntered}, peak=${concStats.peak}`,
-      errorLog: waveRes.stdout + "\n" + waveRes.stderr,
-    });
-
-    // 7. Unbalanced 5-project wave (4 small projects + 1 large 20-flow project under --workers 4):
-    //    20 × 350ms sleep = 7.0s minimum single-threaded; dynamic 4-worker pool MUST saturate all 4 workers (peak >= 3, wall < 6.8s)
-    const unbalancedDir = resolve(projectsDir, "wave-unbalanced");
-    const unbalancedCfg = resolve(unbalancedDir, "spana-unbalanced.config.ts");
-    await fetch(`http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/reset`);
-    const unbalRes = await runCommandWithRss(
-      bin,
-      [cliPath, "test", "--config", unbalancedCfg, "--workers", "4"],
-      {
-        cwd: unbalancedDir,
-        env: { STRESS_PORT: String(PRIMARY_PORT) },
-      },
-    );
-    const unbalStats = await fetchConcurrencyStats(
-      `http://127.0.0.1:${PRIMARY_PORT}/api/concurrency/stats`,
-    );
-    checks.push({
-      name: `${label}: unbalanced 5-project wave dynamically saturates --workers 4`,
-      ok:
-        unbalRes.exitCode === 0 &&
-        unbalStats.totalEntered === 20 &&
-        unbalStats.peak >= 3 &&
-        unbalStats.peak <= 4 &&
-        unbalRes.wallMs < 6_800,
-      detail: `exit=${unbalRes.exitCode}, entered=${unbalStats.totalEntered}, peak=${unbalStats.peak}, wall=${(unbalRes.wallMs / 1000).toFixed(2)}s`,
-      errorLog: unbalRes.stdout + "\n" + unbalRes.stderr,
-    });
   }
 
   await new Promise((r) => setTimeout(r, 350));

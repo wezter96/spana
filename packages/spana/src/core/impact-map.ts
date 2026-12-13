@@ -1,3 +1,4 @@
+import { Option, Schema } from "effect";
 import { ifDefined } from "./compact.js";
 /**
  * Change-based flow selection (`spana test --record-impact` / `--changed`).
@@ -8,10 +9,9 @@ import { ifDefined } from "./compact.js";
  * that no flow's map covers (backend code, config, a new module) runs every flow: the map cannot
  * prove it is safe to skip anything then.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { collectTransitiveImports, isConfigOrLockfile, type TestFilter } from "./filters.js";
-import { asOptString, isRecord } from "./type-guards.js";
 
 export interface CoverageRange {
   startOffset: number;
@@ -38,40 +38,95 @@ export interface SourceMapJson {
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64_INDEX = new Map(Array.from(B64, (c, i) => [c, i]));
 
+function decodeVlqSegment(segment: string): number[] {
+  const fields: number[] = [];
+  let value = 0;
+  let shift = 0;
+  for (const ch of segment) {
+    const digit = B64_INDEX.get(ch);
+    if (digit === undefined) throw new Error(`Invalid source map mappings character "${ch}"`);
+    value += (digit & 31) << shift;
+    if (digit & 32) {
+      shift += 5;
+    } else {
+      fields.push(value & 1 ? -(value >>> 1) : value >>> 1);
+      value = 0;
+      shift = 0;
+    }
+  }
+  return fields;
+}
+
+function decodeMappingLine(line: string, state: { sourceIndex: number }): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let column = 0;
+  for (const segment of line.split(",")) {
+    if (!segment) continue;
+    const fields = decodeVlqSegment(segment);
+    column += fields[0] ?? 0;
+    const srcDelta = fields[1];
+    if (fields.length >= 4 && srcDelta !== undefined) {
+      state.sourceIndex += srcDelta;
+      out.push([column, state.sourceIndex]);
+    }
+  }
+  return out;
+}
+
 /** Decode source map `mappings` into, per generated line, `[generatedColumn, sourceIndex]` pairs. */
 export function decodeMappings(mappings: string): Array<Array<[number, number]>> {
-  const lines: Array<Array<[number, number]>> = [];
-  let sourceIndex = 0;
-  for (const line of mappings.split(";")) {
-    const out: Array<[number, number]> = [];
-    let column = 0;
-    for (const segment of line.split(",")) {
-      if (!segment) continue;
-      const fields: number[] = [];
-      let value = 0;
-      let shift = 0;
-      for (const ch of segment) {
-        const digit = B64_INDEX.get(ch);
-        if (digit === undefined) throw new Error(`Invalid source map mappings character "${ch}"`);
-        value += (digit & 31) << shift;
-        if (digit & 32) {
-          shift += 5;
-        } else {
-          fields.push(value & 1 ? -(value >>> 1) : value >>> 1);
-          value = 0;
-          shift = 0;
-        }
-      }
-      column += fields[0] ?? 0;
-      const srcDelta = fields[1];
-      if (fields.length >= 4 && srcDelta !== undefined) {
-        sourceIndex += srcDelta;
-        out.push([column, sourceIndex]);
-      }
-    }
-    lines.push(out);
+  const state = { sourceIndex: 0 };
+  return mappings.split(";").map((line) => decodeMappingLine(line, state));
+}
+
+function computeLineStarts(scriptText: string): number[] {
+  const lineStarts = [0];
+  for (let i = 0; i < scriptText.length; i++) {
+    if (scriptText.charCodeAt(i) === 10) lineStarts.push(i + 1);
   }
-  return lines;
+  return lineStarts;
+}
+
+function buildOffsetSegments(lineStarts: number[], mappings: string): Array<[number, number]> {
+  const segments: Array<[number, number]> = [];
+  const lines = decodeMappings(mappings);
+  const limit = Math.min(lines.length, lineStarts.length);
+  for (let line = 0; line < limit; line++) {
+    const lineEntries = lines[line];
+    const lineStart = lineStarts[line];
+    if (!lineEntries || lineStart === undefined) continue;
+    for (const [column, sourceIndex] of lineEntries) {
+      segments.push([lineStart + column, sourceIndex]);
+    }
+  }
+  return segments;
+}
+
+function findFirstSegmentAtOrAfter(segments: Array<[number, number]>, offset: number): number {
+  let lo = 0;
+  let hi = segments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const midSegment = segments[mid];
+    if (midSegment && midSegment[0] < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function findSingleSourceInRange(
+  segments: Array<[number, number]>,
+  startOffset: number,
+  endOffset: number,
+): number | undefined {
+  let only: number | undefined;
+  for (let i = findFirstSegmentAtOrAfter(segments, startOffset); i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || seg[0] >= endOffset) break;
+    if (only === undefined) only = seg[1];
+    else if (only !== seg[1]) return undefined;
+  }
+  return only;
 }
 
 /**
@@ -85,50 +140,14 @@ export function executedSourceIndices(
   coverage: CoverageEntry,
   map: SourceMapJson,
 ): Set<number> {
-  const lineStarts = [0];
-  for (let i = 0; i < scriptText.length; i++) {
-    if (scriptText.charCodeAt(i) === 10) lineStarts.push(i + 1);
-  }
-  // Mapped segments as [generated offset, source index], in offset order.
-  const segments: Array<[number, number]> = [];
-  const lines = decodeMappings(map.mappings);
-  for (let line = 0; line < lines.length && line < lineStarts.length; line++) {
-    const lineEntries = lines[line];
-    const lineStart = lineStarts[line];
-    if (!lineEntries || lineStart === undefined) continue;
-    for (const [column, sourceIndex] of lineEntries) {
-      segments.push([lineStart + column, sourceIndex]);
-    }
-  }
-  const firstAtOrAfter = (offset: number): number => {
-    let lo = 0;
-    let hi = segments.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      const midSegment = segments[mid];
-      if (midSegment && midSegment[0] < offset) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  };
+  const lineStarts = computeLineStarts(scriptText);
+  const segments = buildOffsetSegments(lineStarts, map.mappings);
   const executed = new Set<number>();
   for (const fn of coverage.functions) {
     const range = fn.ranges[0];
     if (!range || range.count <= 0) continue;
-    let only: number | undefined;
-    let mixed = false;
-    for (let i = firstAtOrAfter(range.startOffset); i < segments.length; i++) {
-      const seg = segments[i];
-      if (!seg) break;
-      const [offset, sourceIndex] = seg;
-      if (offset >= range.endOffset) break;
-      if (only === undefined) only = sourceIndex;
-      else if (only !== sourceIndex) {
-        mixed = true;
-        break;
-      }
-    }
-    if (!mixed && only !== undefined) executed.add(only);
+    const only = findSingleSourceInRange(segments, range.startOffset, range.endOffset);
+    if (only !== undefined) executed.add(only);
   }
   return executed;
 }
@@ -142,13 +161,11 @@ export function normalizeSourcePath(source: string, sourceRoot = ""): string {
   return s;
 }
 
-async function fetchText(url: string): Promise<string | undefined> {
-  try {
-    const res = await fetch(url);
-    return res.ok ? await res.text() : undefined;
-  } catch {
-    return undefined;
-  }
+function fetchText(url: string): Promise<string | undefined> {
+  return fetch(url).then(
+    (res) => (res.ok ? res.text() : undefined),
+    () => undefined,
+  );
 }
 
 /** Does `url` match an ignore pattern (a substring; `*` matches anything)? */
@@ -190,6 +207,86 @@ export interface ExecutedSourceOptions {
   ignoreScripts?: string[];
 }
 
+const SourceMapJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    sources: Schema.Array(Schema.Unknown),
+    mappings: Schema.String,
+    sourceRoot: Schema.optional(Schema.Unknown),
+  }),
+);
+
+function parseSourceMapJson(json: string): SourceMapJson | undefined {
+  const parsed = Schema.decodeOption(SourceMapJsonSchema)(json);
+  if (Option.isNone(parsed)) return undefined;
+  const { sources: rawSources, mappings, sourceRoot: rawSourceRoot } = parsed.value;
+  const sources = rawSources.filter((s): s is string => typeof s === "string");
+  const sourceRoot = typeof rawSourceRoot === "string" ? rawSourceRoot : undefined;
+  return {
+    sources,
+    ...ifDefined(sourceRoot, (v) => ({ sourceRoot: v })),
+    mappings,
+  };
+}
+
+async function fetchSourceMapText(scriptUrl: string, ref: string): Promise<string | undefined> {
+  const inline = /^data:application\/json(?:;charset=[^;,]+)?;base64,(.*)$/.exec(ref);
+  const inlineData = inline?.[1];
+  if (inlineData !== undefined) return Buffer.from(inlineData, "base64").toString("utf8");
+  return fetchText(new URL(ref, scriptUrl).toString());
+}
+
+async function loadScriptWithSourceMap(
+  scriptUrl: string,
+): Promise<{ text: string; map?: SourceMapJson } | undefined> {
+  const text = await fetchText(scriptUrl);
+  if (text === undefined) return undefined;
+  const ref = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(text)?.[1];
+  if (!ref) return { text };
+  const json = await fetchSourceMapText(scriptUrl, ref);
+  if (!json) return { text };
+  const map = parseSourceMapJson(json);
+  return { text, ...ifDefined(map, (v) => ({ map: v })) };
+}
+
+function shouldTrackCoverageEntry(
+  entry: CoverageEntry,
+  ignoreScripts: string[] | undefined,
+): boolean {
+  if (!/^https?:/.test(entry.url)) return false;
+  if (ignoreScripts?.some((p) => matchesScriptPattern(entry.url, p))) return false;
+  return entry.functions.some((f) => f.ranges.some((r) => r.count > 0));
+}
+
+function recordEntrySources(
+  entry: CoverageEntry,
+  script: { text: string; map?: SourceMapJson } | undefined,
+  unknownSources: (url: URL) => string,
+  files: Set<string>,
+): void {
+  if (!script) {
+    // Fail open: without the script its sources are unknown. A url: entry matches no changed
+    // file, so this flow cannot be skipped by a change the map misses.
+    const unknown = unknownSources(new URL(entry.url));
+    files.add(unknown);
+    if (!unknown.startsWith("vendor:")) {
+      console.warn(
+        `spana --record-impact: could not fetch ${entry.url}; flows that ran it will run on any change`,
+      );
+    }
+    return;
+  }
+  if (!script.map) {
+    files.add(unknownSources(new URL(entry.url)));
+    return;
+  }
+  for (const index of executedSourceIndices(script.text, entry, script.map)) {
+    const source = script.map.sources[index];
+    if (source && !/node_modules\//.test(source)) {
+      files.add(normalizeSourcePath(source, script.map.sourceRoot));
+    }
+  }
+}
+
 /**
  * The app source files a flow's coverage ran, through each script's source map. An app script
  * with no source map (or that could not be fetched) counts as its URL path ("url:/assets/app.js"),
@@ -208,76 +305,22 @@ export async function executedSourceFiles(
     appSites.size > 0 && !appSites.has(siteOf(url.hostname))
       ? `vendor:${url.origin}${url.pathname}`
       : `url:${url.pathname}`;
-  const pendingEntries: Array<{
-    entry: CoverageEntry;
-    pending: Promise<{ text: string; map?: SourceMapJson } | undefined>;
-  }> = [];
-  for (const entry of entries) {
-    if (!/^https?:/.test(entry.url)) continue;
-    if (options.ignoreScripts?.some((p) => matchesScriptPattern(entry.url, p))) continue;
-    if (!entry.functions.some((f) => f.ranges.some((r) => r.count > 0))) continue;
+
+  const pendingEntries = entries.flatMap((entry) => {
+    if (!shouldTrackCoverageEntry(entry, options.ignoreScripts)) return [];
     let pending = cache.get(entry.url);
     if (!pending) {
-      pending = (async () => {
-        const text = await fetchText(entry.url);
-        if (text === undefined) return undefined;
-        const ref = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(text)?.[1];
-        if (!ref) return { text };
-        let json: string | undefined;
-        const inline = /^data:application\/json(?:;charset=[^;,]+)?;base64,(.*)$/.exec(ref);
-        const inlineData = inline?.[1];
-        if (inlineData !== undefined) json = Buffer.from(inlineData, "base64").toString("utf8");
-        else json = await fetchText(new URL(ref, entry.url).toString());
-        try {
-          if (!json) return { text, map: undefined };
-          const rawMap: unknown = JSON.parse(json);
-          if (!isRecord(rawMap)) return { text, map: undefined };
-          const rawSources = rawMap["sources"];
-          const mappings = asOptString(rawMap["mappings"]);
-          if (!Array.isArray(rawSources) || mappings === undefined) {
-            return { text, map: undefined };
-          }
-          const sources = rawSources.filter((s): s is string => typeof s === "string");
-          const sourceRoot = asOptString(rawMap["sourceRoot"]);
-          return {
-            text,
-            map: { sources, ...ifDefined(sourceRoot, (v) => ({ sourceRoot: v })), mappings },
-          };
-        } catch {
-          return { text };
-        }
-      })();
+      pending = loadScriptWithSourceMap(entry.url);
       cache.set(entry.url, pending);
     }
-    pendingEntries.push({ entry, pending });
-  }
+    return [{ entry, pending }];
+  });
+
   const resolvedScripts = await Promise.all(pendingEntries.map(({ pending }) => pending));
   for (let i = 0; i < pendingEntries.length; i++) {
     const pendingEntry = pendingEntries[i];
     if (!pendingEntry) continue;
-    const { entry } = pendingEntry;
-    const script = resolvedScripts[i];
-    if (!script) {
-      // Fail open: without the script its sources are unknown. A url: entry matches no changed
-      // file, so this flow cannot be skipped by a change the map misses.
-      const unknown = unknownSources(new URL(entry.url));
-      files.add(unknown);
-      if (unknown.startsWith("vendor:")) continue;
-      console.warn(
-        `spana --record-impact: could not fetch ${entry.url}; flows that ran it will run on any change`,
-      );
-      continue;
-    }
-    if (!script.map) {
-      files.add(unknownSources(new URL(entry.url)));
-      continue;
-    }
-    for (const index of executedSourceIndices(script.text, entry, script.map)) {
-      const source = script.map.sources[index];
-      if (source && !/node_modules\//.test(source)) {
-        files.add(normalizeSourcePath(source, script.map.sourceRoot));
-      }
-    }
+    recordEntrySources(pendingEntry.entry, resolvedScripts[i], unknownSources, files);
   }
   return [...files].toSorted();
 }
@@ -299,20 +342,12 @@ export interface ImpactSelection {
   reason: string;
 }
 
-/**
- * Which flows a change set needs. `flowFiles` and `changedFiles` are relative to `baseDir`
- * (the repo root); changed files matching `ignore` (e.g. docs) never force a full run.
- */
-export function selectImpactedFlows(
-  map: ImpactMap | undefined,
+function collectFlowImpactMatches(
+  map: ImpactMap,
   flowFiles: string[],
-  changedFiles: string[],
-  ignore: (path: string) => boolean = (p) => /\.(md|mdx|txt)$/i.test(p),
-  sourceRoot = "",
-): ImpactSelection {
-  if (!map) return { flows: undefined, reason: "no impact map yet: running all flows" };
-  const relevant = changedFiles.filter((f) => !ignore(f));
-  if (relevant.length === 0) return { flows: [], reason: "no relevant file changed" };
+  relevant: string[],
+  sourceRoot: string,
+) {
   const covered = new Set<string>();
   const selected = new Set<string>();
   for (const flow of flowFiles) {
@@ -330,19 +365,49 @@ export function selectImpactedFlows(
       }
     }
   }
+  return { covered, selected };
+}
+
+function markMapCoveredChanges(
+  map: ImpactMap,
+  relevant: string[],
+  sourceRoot: string,
+  covered: Set<string>,
+): void {
+  const allEntries = Object.values(map.flows);
   for (const changed of relevant) {
-    if (
-      Object.values(map.flows).some((e) => e.files.some((f) => samePath(changed, f, sourceRoot)))
-    ) {
+    if (allEntries.some((e) => e.files.some((f) => samePath(changed, f, sourceRoot)))) {
       covered.add(changed);
     }
   }
+}
+
+function formatUncoveredReason(uncovered: string[]): string {
+  const suffix = uncovered.length > 3 ? ` (+${uncovered.length - 3} more)` : "";
+  return `no flow's map covers ${uncovered.slice(0, 3).join(", ")}${suffix}: running all flows`;
+}
+
+/**
+ * Which flows a change set needs. `flowFiles` and `changedFiles` are relative to `baseDir`
+ * (the repo root); changed files matching `ignore` (e.g. docs) never force a full run.
+ */
+export function selectImpactedFlows(
+  map: ImpactMap | undefined,
+  flowFiles: string[],
+  changedFiles: string[],
+  ignore: (path: string) => boolean = (p) => /\.(md|mdx|txt)$/i.test(p),
+  sourceRoot = "",
+): ImpactSelection {
+  if (!map) return { flows: undefined, reason: "no impact map yet: running all flows" };
+  const relevant = changedFiles.filter((f) => !ignore(f));
+  if (relevant.length === 0) return { flows: [], reason: "no relevant file changed" };
+
+  const { covered, selected } = collectFlowImpactMatches(map, flowFiles, relevant, sourceRoot);
+  markMapCoveredChanges(map, relevant, sourceRoot, covered);
+
   const uncovered = relevant.filter((f) => !covered.has(f));
   if (uncovered.length > 0) {
-    return {
-      flows: undefined,
-      reason: `no flow's map covers ${uncovered.slice(0, 3).join(", ")}${uncovered.length > 3 ? ` (+${uncovered.length - 3} more)` : ""}: running all flows`,
-    };
+    return { flows: undefined, reason: formatUncoveredReason(uncovered) };
   }
   return {
     flows: [...selected].toSorted(),
@@ -352,20 +417,31 @@ export function selectImpactedFlows(
 
 const DEFAULT_IMPACT_MAP_FILE = ".spana/impact-map.json";
 
+const RawImpactMapJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    flows: Schema.Record(Schema.String, Schema.Unknown),
+  }),
+);
+
+const RawImpactFlowEntrySchema = Schema.Struct({
+  files: Schema.Array(Schema.Unknown),
+});
+
 function readImpactMap(path: string): ImpactMap | undefined {
-  if (!existsSync(path)) return undefined;
-  try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!isRecord(raw) || raw["version"] !== 1 || !isRecord(raw["flows"])) return undefined;
-    const flows: Record<string, { files: string[] }> = {};
-    for (const [k, v] of Object.entries(raw["flows"])) {
-      if (!isRecord(v) || !Array.isArray(v["files"])) continue;
-      flows[k] = { files: v["files"].filter((f): f is string => typeof f === "string") };
-    }
-    return { version: 1, flows };
-  } catch {
-    return undefined;
+  if (!existsSync(path) || !statSync(path).isFile()) return undefined;
+  const content = readFileSync(path, "utf8");
+  const parsed = Schema.decodeOption(RawImpactMapJsonSchema)(content);
+  if (Option.isNone(parsed)) return undefined;
+  const flows: Record<string, { files: string[] }> = {};
+  for (const [k, v] of Object.entries(parsed.value.flows)) {
+    const entry = Schema.decodeUnknownOption(RawImpactFlowEntrySchema)(v);
+    if (Option.isNone(entry)) continue;
+    flows[k] = {
+      files: entry.value.files.filter((f): f is string => typeof f === "string"),
+    };
   }
+  return { version: 1, flows };
 }
 
 export interface CoverageImpactFilterOptions {
@@ -424,6 +500,26 @@ export function coverageImpactFilter(options: CoverageImpactFilterOptions = {}):
   };
 }
 
+const ImpactAttachmentJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    files: Schema.optional(Schema.Array(Schema.Unknown)),
+  }),
+);
+
+function readAttachmentImpactFiles(attachmentPath: string): string[] {
+  const parsed = Schema.decodeSync(ImpactAttachmentJsonSchema)(
+    readFileSync(attachmentPath, "utf8"),
+  );
+  if (!parsed.files) return [];
+  return parsed.files.filter((f): f is string => typeof f === "string");
+}
+
+function addFilesToFlowSet(fresh: Map<string, Set<string>>, rel: string, files: string[]): void {
+  const set = fresh.get(rel) ?? new Set<string>();
+  for (const f of files) set.add(f);
+  fresh.set(rel, set);
+}
+
 /**
  * Merge a run's `impact-sources` attachments into the map (flows of this run are replaced, the
  * others kept). Only passed flows count: a failed flow may not have reached all of its code.
@@ -446,13 +542,7 @@ export function mergeImpactMap(
     const att = r.attachments?.find((a) => a.name === "impact-sources");
     if (!source || !att || r.status !== "passed") continue;
     const rel = relative(cwd, resolve(cwd, source)).split("\\").join("/");
-    const rawAtt: unknown = JSON.parse(readFileSync(att.path, "utf8"));
-    const rawFiles = isRecord(rawAtt) && Array.isArray(rawAtt["files"]) ? rawAtt["files"] : [];
-    const set = fresh.get(rel) ?? new Set<string>();
-    for (const f of rawFiles) {
-      if (typeof f === "string") set.add(f);
-    }
-    fresh.set(rel, set);
+    addFilesToFlowSet(fresh, rel, readAttachmentImpactFiles(att.path));
   }
   for (const [flow, files] of fresh) map.flows[flow] = { files: [...files].toSorted() };
   mkdirSync(dirname(mapPath), { recursive: true });

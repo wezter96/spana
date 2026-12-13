@@ -20,6 +20,18 @@ export interface SignInBenchmarkRow {
   nativeDumpsBridge: number;
 }
 
+type ScreenState = "login" | "oauth-sheet" | "profile";
+
+interface BenchmarkHarnessState {
+  screenState: ScreenState;
+  nativeDumpCount: number;
+}
+
+interface BenchmarkDomMatches {
+  signInMatch: DomElementMatch;
+  profileMatch: DomElementMatch;
+}
+
 const IOS_WV_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" x="0" y="0" width="390" height="844" enabled="true" visible="true">
   <XCUIElementTypeWebView type="XCUIElementTypeWebView" x="0" y="59" width="390" height="751" enabled="true" visible="true" />
@@ -118,35 +130,42 @@ const HARNESS_PROFILES: Record<Platform, LatencyProfile> = {
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/**
- * Execute the full sign-in journey benchmark on one target:
- *   - UI sign-in: `tap({ testID: "sign-in" })` -> out-of-process OAuth sheet
- *     `tap(systemUI({ text: "Continue" }))` -> `assertVisible({ testID: "profile-id" })`
- *   - Bridge sign-in: `setStorage({ localStorage: { auth_token } })` -> `reload()`
- *     -> `waitForIdle()` -> `assertVisible({ testID: "profile-id" })`
- */
-async function runSignInJourneyBenchmark(
-  platform: Platform,
-  scaleFactor = 1,
-): Promise<SignInBenchmarkRow> {
-  const p = HARNESS_PROFILES[platform];
-  const s = (ms: number) => Math.max(0, Math.round(ms * scaleFactor));
+function resolveHierarchyParser(platform: Platform): typeof parseWebHierarchy {
+  if (platform === "ios") return parseIOSHierarchy;
+  if (platform === "android") return parseAndroidHierarchy;
+  return parseWebHierarchy;
+}
 
-  const parsers: Record<string, typeof parseWebHierarchy> = {
-    ios: parseIOSHierarchy,
-    android: parseAndroidHierarchy,
-  };
-  const parse = parsers[platform] ?? parseWebHierarchy;
+function resolveBenchmarkDriverType(platform: Platform) {
+  switch (platform) {
+    case "ios":
+      return "wda" as const;
+    case "android":
+      return "uiautomator2" as const;
+    case "electron":
+      return "electron" as const;
+    case "electrobun":
+      return "electrobun" as const;
+    case "web":
+    case "harmonyos":
+    default:
+      return "playwright" as const;
+  }
+}
 
+function resolveNativeHierarchy(platform: Platform, screenState: ScreenState): string {
+  if (platform === "ios") {
+    return screenState === "oauth-sheet" ? IOS_SHEET_XML : IOS_WV_XML;
+  }
+  if (platform === "android") {
+    return screenState === "oauth-sheet" ? ANDROID_CUSTOM_TAB_XML : ANDROID_WV_XML;
+  }
+  return WEB_OAUTH_JSON;
+}
+
+function createBenchmarkDomMatches(platform: Platform): BenchmarkDomMatches {
   const isMobile = platform === "ios" || platform === "android";
-  let screenState: "login" | "oauth-sheet" | "profile" = "login";
-  let nativeDumpCount = 0;
-
-  const signInMatch: DomElementMatch = {
-    id: "sign-in",
-    tag: "button",
-    text: "Sign in",
-    rect: { x: 24, y: 300, width: 342, height: 48 },
+  const shared = {
     scrollX: 0,
     scrollY: 0,
     devicePixelRatio: platform === "android" ? 2.75 : 2,
@@ -154,81 +173,96 @@ async function runSignInJourneyBenchmark(
     viewportHeight: isMobile ? 751 : 800,
     visible: true,
     enabled: true,
-    clickable: true,
   };
-  const profileMatch: DomElementMatch = {
-    id: "profile-id",
-    tag: "span",
-    text: "user_42",
-    rect: { x: 24, y: 120, width: 160, height: 28 },
-    scrollX: 0,
-    scrollY: 0,
-    devicePixelRatio: platform === "android" ? 2.75 : 2,
-    viewportWidth: isMobile ? 390 : 1280,
-    viewportHeight: isMobile ? 751 : 800,
-    visible: true,
-    enabled: true,
-    clickable: false,
+  return {
+    signInMatch: {
+      ...shared,
+      id: "sign-in",
+      tag: "button",
+      text: "Sign in",
+      rect: { x: 24, y: 300, width: 342, height: 48 },
+      clickable: true,
+    },
+    profileMatch: {
+      ...shared,
+      id: "profile-id",
+      tag: "span",
+      text: "user_42",
+      rect: { x: 24, y: 120, width: 160, height: 28 },
+      clickable: false,
+    },
   };
+}
 
-  const domChannel: DomChannel = {
+function createBenchmarkDomChannel(
+  profile: LatencyProfile,
+  scale: (ms: number) => number,
+  state: BenchmarkHarnessState,
+  matches: BenchmarkDomMatches,
+): DomChannel {
+  return {
     kind: "bridge",
     isConnected: () => true,
     connect: async () => {},
     disconnect: async () => {},
     evaluate: () => Promise.reject(new Error("evaluate not implemented in benchmark stub")),
     query: async (sel) => {
-      await wait(s(p.domQueryMs));
-      if (typeof sel === "object" && sel && "testID" in sel) {
-        if (sel.testID === "sign-in" && screenState === "login") return [signInMatch];
-        if (sel.testID === "profile-id" && screenState === "profile") return [profileMatch];
+      await wait(scale(profile.domQueryMs));
+      if (typeof sel === "object" && "testID" in sel) {
+        if (sel.testID === "sign-in" && state.screenState === "login") return [matches.signInMatch];
+        if (sel.testID === "profile-id" && state.screenState === "profile") {
+          return [matches.profileMatch];
+        }
       }
       return [];
     },
     tapDom: async () => {
-      await wait(s(p.domQueryMs));
-      if (screenState === "login") screenState = "oauth-sheet";
+      await wait(scale(profile.domQueryMs));
+      if (state.screenState === "login") state.screenState = "oauth-sheet";
       return true;
     },
     waitForIdle: async () => {
-      await wait(s(2));
+      await wait(scale(2));
     },
     setStorage: async (entries) => {
       if (entries.localStorage?.["auth_token"]) {
-        screenState = "profile";
+        state.screenState = "profile";
       }
     },
     reload: async () => {
-      await wait(s(p.bridgeStorageReloadMs));
+      await wait(scale(profile.bridgeStorageReloadMs));
     },
   };
+}
 
-  const driver: RawDriverService = {
+function createBenchmarkDriver(
+  platform: Platform,
+  profile: LatencyProfile,
+  scale: (ms: number) => number,
+  state: BenchmarkHarnessState,
+  domChannel: DomChannel,
+): RawDriverService {
+  const isMobile = platform === "ios" || platform === "android";
+  return {
     domChannel,
     dumpHierarchy: Effect.tryPromise({
       try: async () => {
-        nativeDumpCount += 1;
-        await wait(s(p.nativeDumpMs));
-        if (platform === "ios") {
-          return screenState === "oauth-sheet" ? IOS_SHEET_XML : IOS_WV_XML;
-        }
-        if (platform === "android") {
-          return screenState === "oauth-sheet" ? ANDROID_CUSTOM_TAB_XML : ANDROID_WV_XML;
-        }
-        return WEB_OAUTH_JSON;
+        state.nativeDumpCount += 1;
+        await wait(scale(profile.nativeDumpMs));
+        return resolveNativeHierarchy(platform, state.screenState);
       },
       catch: (error) => new DriverError({ message: String(error) }),
     }).pipe(Effect.orDie),
     tapAtCoordinate: () =>
       Effect.tryPromise({
         try: async () => {
-          await wait(s(p.nativeTapMs));
-          if (screenState === "login") {
-            await wait(s(p.oauthRedirectMs / 2));
-            screenState = "oauth-sheet";
-          } else if (screenState === "oauth-sheet") {
-            await wait(s(p.oauthRedirectMs / 2));
-            screenState = "profile";
+          await wait(scale(profile.nativeTapMs));
+          if (state.screenState === "login") {
+            await wait(scale(profile.oauthRedirectMs / 2));
+            state.screenState = "oauth-sheet";
+          } else if (state.screenState === "oauth-sheet") {
+            await wait(scale(profile.oauthRedirectMs / 2));
+            state.screenState = "profile";
           }
         },
         catch: (error) => new DriverError({ message: String(error) }),
@@ -247,22 +281,7 @@ async function runSignInJourneyBenchmark(
       isEmulator: isMobile,
       screenWidth: isMobile ? 390 : 1280,
       screenHeight: isMobile ? 844 : 800,
-      driverType: (() => {
-        switch (platform) {
-          case "ios":
-            return "wda";
-          case "android":
-            return "uiautomator2";
-          case "electron":
-            return "electron";
-          case "electrobun":
-            return "electrobun";
-          case "web":
-          case "harmonyos":
-          default:
-            return "playwright";
-        }
-      })(),
+      driverType: resolveBenchmarkDriverType(platform),
     }),
     launchApp: () => Effect.void,
     stopApp: () => Effect.void,
@@ -273,33 +292,51 @@ async function runSignInJourneyBenchmark(
     evaluate: () =>
       Effect.fail(new DriverError({ message: "evaluate not implemented in benchmark stub" })),
   };
+}
 
+/**
+ * Execute the full sign-in journey benchmark on one target:
+ *   - UI sign-in: `tap({ testID: "sign-in" })` -> out-of-process OAuth sheet
+ *     `tap(systemUI({ text: "Continue" }))` -> `assertVisible({ testID: "profile-id" })`
+ *   - Bridge sign-in: `setStorage({ localStorage: { auth_token } })` -> `reload()`
+ *     -> `waitForIdle()` -> `assertVisible({ testID: "profile-id" })`
+ */
+async function runSignInJourneyBenchmark(
+  platform: Platform,
+  scaleFactor = 1,
+): Promise<SignInBenchmarkRow> {
+  const profile = HARNESS_PROFILES[platform];
+  const scale = (ms: number) => Math.max(0, Math.round(ms * scaleFactor));
+  const state: BenchmarkHarnessState = { screenState: "login", nativeDumpCount: 0 };
+  const matches = createBenchmarkDomMatches(platform);
+  const domChannel = createBenchmarkDomChannel(profile, scale, state, matches);
+  const driver = createBenchmarkDriver(platform, profile, scale, state, domChannel);
   const coord = createCoordinator(driver, {
-    parse,
+    parse: resolveHierarchyParser(platform),
     platform,
     defaults: { timeout: 5000, pollInterval: 20, initialPollInterval: 10 },
   });
 
   // 1. UI sign-in journey (through system browser OAuth sheet)
-  screenState = "login";
-  nativeDumpCount = 0;
+  state.screenState = "login";
+  state.nativeDumpCount = 0;
   const uiStart = performance.now();
   await runEffectPromise(coord.tap({ testID: "sign-in" }));
   await runEffectPromise(coord.tap(systemUI({ text: "Continue" })));
   await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
   const uiSignInMs = Math.max(1, Math.round(performance.now() - uiStart));
-  const nativeDumpsUI = nativeDumpCount;
+  const nativeDumpsUI = state.nativeDumpCount;
 
   // 2. Bridge state-injection sign-in journey
-  screenState = "login";
-  nativeDumpCount = 0;
+  state.screenState = "login";
+  state.nativeDumpCount = 0;
   const bridgeStart = performance.now();
   await domChannel.setStorage?.({ localStorage: { auth_token: "bench-jwt-token" } });
   await domChannel.reload?.();
   await domChannel.waitForIdle?.();
   await runEffectPromise(coord.assertVisible({ testID: "profile-id" }));
   const bridgeSignInMs = Math.max(1, Math.round(performance.now() - bridgeStart));
-  const nativeDumpsBridge = nativeDumpCount;
+  const nativeDumpsBridge = state.nativeDumpCount;
 
   return {
     platform,
@@ -316,11 +353,14 @@ export async function runAllTargetsSignInBenchmark(
   platforms: Platform[] = ["web", "android", "ios", "electron", "electrobun"],
   scaleFactor = 1,
 ): Promise<SignInBenchmarkRow[]> {
-  const rows: SignInBenchmarkRow[] = [];
-  for (const platform of platforms) {
-    rows.push(await runSignInJourneyBenchmark(platform, scaleFactor));
-  }
-  return rows;
+  return runEffectPromise(
+    Effect.forEach(platforms, (platform) =>
+      Effect.tryPromise({
+        try: () => runSignInJourneyBenchmark(platform, scaleFactor),
+        catch: (error) => new DriverError({ message: String(error) }),
+      }),
+    ),
+  );
 }
 
 export function formatSignInBenchmarkTable(rows: SignInBenchmarkRow[]): string {

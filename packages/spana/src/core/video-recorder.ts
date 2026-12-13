@@ -1,17 +1,10 @@
-import { ifTruthy } from "./compact.js";
+import { Option, Schema } from "effect";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StepResult } from "../report/types.js";
+import { ifTruthy } from "./compact.js";
 import { isRecord } from "./type-guards.js";
 import { ignoreBestEffortFailure } from "./rejections.js";
 
@@ -26,7 +19,7 @@ export interface PlaybackFrame {
 export interface PlaybackStepMarker {
   index: number;
   command: string;
-  selector?: unknown;
+  selector?: StepResult["selector"];
   /** Relative ms since flow start when this step started. */
   startedAtMs: number;
   durationMs: number;
@@ -66,13 +59,15 @@ export interface VideoRecorderHandle {
   stop(opts: StopRecordingOptions): Promise<StopRecordingResult>;
 }
 
+type CdpCommandParams = Record<string, Schema.Json>;
+
 export interface CdpScreencastLike {
-  sendCommand<T = any>(
+  sendCommand<T = Schema.Json>(
     method: string,
-    params?: Record<string, unknown>,
+    params?: CdpCommandParams,
     sessionId?: string | null,
   ): Promise<T>;
-  onEvent(method: string, listener: (params: any, sessionId?: string) => void): () => void;
+  onEvent(method: string, listener: (params: unknown, sessionId?: string) => void): () => void;
 }
 
 export interface CdpScreencastRecorderOptions {
@@ -90,15 +85,82 @@ export interface CdpScreencastRecorderOptions {
   spawnFn?: typeof spawn;
 }
 
+const ScreencastFrameEventSchema = Schema.Struct({
+  sessionId: Schema.optional(Schema.Json),
+  data: Schema.optional(Schema.String),
+});
+
 function hasFfmpegOnPath(): boolean {
+  let available = false;
   try {
     execFileSync(process.platform === "win32" ? "where" : "which", ["ffmpeg"], {
       stdio: "ignore",
     });
-    return true;
-  } catch {
-    return false;
+    available = true;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] ffmpeg lookup failed: ${String(err)}\n`);
+    }
   }
+  return available;
+}
+
+function writeConcatFramesFile(
+  frames: readonly PlaybackFrame[],
+  tempDir: string,
+  ext: string,
+): string {
+  const listLines: string[] = [];
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (!f) continue;
+    const framePath = join(tempDir, `frame-${String(i).padStart(5, "0")}.${ext}`);
+    writeFileSync(framePath, Buffer.from(f.dataBase64, "base64"));
+    const nextTs = frames[i + 1]?.timestampMs ?? f.timestampMs + 250;
+    const durSec = Math.max(0.05, Math.min(2, (nextTs - f.timestampMs) / 1000));
+    listLines.push(`file '${framePath.replaceAll("'", "'\\''")}'`);
+    listLines.push(`duration ${durSec.toFixed(3)}`);
+  }
+  // ffmpeg concat demuxer requires repeating the final file entry
+  const lastPath = join(tempDir, `frame-${String(frames.length - 1).padStart(5, "0")}.${ext}`);
+  listLines.push(`file '${lastPath.replaceAll("'", "'\\''")}'`);
+
+  const listFile = join(tempDir, "frames.txt");
+  writeFileSync(listFile, listLines.join("\n"), "utf8");
+  return listFile;
+}
+
+function runFfmpegConcat(
+  spawnFn: typeof spawn,
+  listFile: string,
+  outputPath: string,
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const child = spawnFn(
+      "ffmpeg",
+      [
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        listFile,
+        "-vf",
+        "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        outputPath,
+      ],
+      { stdio: "ignore" },
+    );
+    child.on("error", () => resolve(false));
+    child.on("close", (code) => resolve(code === 0));
+  });
 }
 
 /**
@@ -114,56 +176,16 @@ export async function exportFramesToMp4(
   if (!firstFrame || !hasFfmpegOnPath()) return undefined;
 
   const tempDir = mkdtempSync(join(tmpdir(), "spana-vid-"));
+  let resultPath: string | undefined;
   try {
     const ext = firstFrame.mimeType === "image/png" ? "png" : "jpg";
-    const listLines: string[] = [];
-    for (let i = 0; i < frames.length; i++) {
-      const f = frames[i];
-      if (!f) continue;
-      const framePath = join(tempDir, `frame-${String(i).padStart(5, "0")}.${ext}`);
-      writeFileSync(framePath, Buffer.from(f.dataBase64, "base64"));
-      const nextTs = frames[i + 1]?.timestampMs ?? f.timestampMs + 250;
-      const durSec = Math.max(0.05, Math.min(2, (nextTs - f.timestampMs) / 1000));
-      listLines.push(`file '${framePath.replaceAll("'", "'\\''")}'`);
-      listLines.push(`duration ${durSec.toFixed(3)}`);
+    const listFile = writeConcatFramesFile(frames, tempDir, ext);
+    const ok = await runFfmpegConcat(spawnFn, listFile, outputPath);
+    if (ok && existsSync(outputPath)) resultPath = outputPath;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Failed to export mp4 ${outputPath}: ${String(err)}\n`);
     }
-    // ffmpeg concat demuxer requires repeating the final file entry
-    const lastPath = join(tempDir, `frame-${String(frames.length - 1).padStart(5, "0")}.${ext}`);
-    listLines.push(`file '${lastPath.replaceAll("'", "'\\''")}'`);
-
-    const listFile = join(tempDir, "frames.txt");
-    writeFileSync(listFile, listLines.join("\n"), "utf8");
-
-    const ok = await new Promise<boolean>((resolve) => {
-      const child = spawnFn(
-        "ffmpeg",
-        [
-          "-y",
-          "-f",
-          "concat",
-          "-safe",
-          "0",
-          "-i",
-          listFile,
-          "-vf",
-          "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-          "-c:v",
-          "libx264",
-          "-pix_fmt",
-          "yuv420p",
-          "-movflags",
-          "+faststart",
-          outputPath,
-        ],
-        { stdio: "ignore" },
-      );
-      child.on("error", () => resolve(false));
-      child.on("close", (code) => resolve(code === 0));
-    });
-
-    return ok && existsSync(outputPath) ? outputPath : undefined;
-  } catch {
-    return undefined;
   } finally {
     try {
       rmSync(tempDir, { recursive: true, force: true });
@@ -171,6 +193,61 @@ export async function exportFramesToMp4(
       // ignore temp cleanup errors
     }
   }
+  return resultPath;
+}
+
+async function captureFallbackScreencastFrame(
+  cdp: CdpScreencastLike,
+  quality: number,
+  startedAt: number,
+): Promise<PlaybackFrame | undefined> {
+  try {
+    const snap = await cdp.sendCommand<{ data?: string } | undefined>("Page.captureScreenshot", {
+      format: "jpeg",
+      quality,
+    });
+    if (typeof snap?.data === "string" && snap.data.length > 0) {
+      return {
+        timestampMs: Math.max(0, Date.now() - startedAt),
+        dataBase64: snap.data,
+        mimeType: "image/jpeg",
+      };
+    }
+  } catch {
+    // best-effort fallback
+  }
+  return undefined;
+}
+
+async function persistScreencastTrace(
+  frames: PlaybackFrame[],
+  startedAt: number,
+  startedAtIso: string,
+  options: CdpScreencastRecorderOptions,
+  stopOpts: StopRecordingOptions,
+): Promise<StopRecordingResult> {
+  mkdirSync(stopOpts.outputDir, { recursive: true });
+  let videoPath: string | undefined;
+  if (options.exportMp4 !== false) {
+    const mp4Target = join(stopOpts.outputDir, `${stopOpts.fileStem}.mp4`);
+    videoPath = await exportFramesToMp4(frames, mp4Target, options.spawnFn);
+  }
+
+  const trace: FlowPlaybackTrace = {
+    version: 1,
+    flowName: options.flowName,
+    platform: options.platform,
+    startedAtIso,
+    durationMs: Math.max(1, Date.now() - startedAt),
+    viewport: stopOpts.viewport,
+    frames,
+    steps: stopOpts.steps ?? [],
+    ...ifTruthy(videoPath, (v) => ({ videoPath: v })),
+  };
+
+  const playbackJsonPath = join(stopOpts.outputDir, `${stopOpts.fileStem}-playback.json`);
+  writeFileSync(playbackJsonPath, JSON.stringify(trace), "utf8");
+  return { playbackJsonPath, videoPath, frameCount: frames.length };
 }
 
 /**
@@ -189,20 +266,22 @@ export async function startCdpScreencastRecorder(
   const frames: PlaybackFrame[] = [];
   let stopped = false;
 
-  const unsubscribe = cdp.onEvent("Page.screencastFrame", (params) => {
+  const unsubscribe = cdp.onEvent("Page.screencastFrame", (rawParams) => {
     if (stopped) return;
-    const sessionId = params?.sessionId;
+    const decoded = Schema.decodeUnknownOption(ScreencastFrameEventSchema)(rawParams);
+    if (Option.isNone(decoded)) return;
+    const { sessionId, data } = decoded.value;
     if (sessionId !== undefined) {
       void cdp.sendCommand("Page.screencastFrameAck", { sessionId }).catch(ignoreBestEffortFailure);
     }
-    if (typeof params?.data === "string" && params.data.length > 0) {
+    if (data && data.length > 0) {
       if (frames.length >= maxFrames) {
         // Keep evenly spaced timeline by dropping oldest non-initial frame
         frames.splice(1, 1);
       }
       frames.push({
         timestampMs: Math.max(0, Date.now() - startedAt),
-        dataBase64: params.data,
+        dataBase64: data,
         mimeType: "image/jpeg",
       });
     }
@@ -232,54 +311,71 @@ export async function startCdpScreencastRecorder(
       // Ultra-fast flows can finish before Chromium's compositor flushes the first screencast frame.
       // Capture a single final JPEG frame so playback traces are never dropped on fast runs.
       if (frames.length === 0) {
-        try {
-          const snap = await cdp.sendCommand<{ data?: string } | undefined>(
-            "Page.captureScreenshot",
-            {
-              format: "jpeg",
-              quality: options.quality ?? 65,
-            },
-          );
-          if (typeof snap?.data === "string" && snap.data.length > 0) {
-            frames.push({
-              timestampMs: Math.max(0, Date.now() - startedAt),
-              dataBase64: snap.data,
-              mimeType: "image/jpeg",
-            });
-          }
-        } catch {
-          // best-effort fallback
-        }
+        const fallback = await captureFallbackScreencastFrame(
+          cdp,
+          options.quality ?? 65,
+          startedAt,
+        );
+        if (fallback) frames.push(fallback);
       }
 
       if (frames.length === 0) {
         return { frameCount: 0 };
       }
 
-      mkdirSync(stopOpts.outputDir, { recursive: true });
-      let videoPath: string | undefined;
-      if (options.exportMp4 !== false) {
-        const mp4Target = join(stopOpts.outputDir, `${stopOpts.fileStem}.mp4`);
-        videoPath = await exportFramesToMp4(frames, mp4Target, options.spawnFn);
-      }
-
-      const trace: FlowPlaybackTrace = {
-        version: 1,
-        flowName: options.flowName,
-        platform: options.platform,
-        startedAtIso,
-        durationMs: Math.max(1, Date.now() - startedAt),
-        viewport: stopOpts.viewport,
-        frames,
-        steps: stopOpts.steps ?? [],
-        ...ifTruthy(videoPath, (v) => ({ videoPath: v })),
-      };
-
-      const playbackJsonPath = join(stopOpts.outputDir, `${stopOpts.fileStem}-playback.json`);
-      writeFileSync(playbackJsonPath, JSON.stringify(trace), "utf8");
-      return { playbackJsonPath, videoPath, frameCount: frames.length };
+      return persistScreencastTrace(frames, startedAt, startedAtIso, options, stopOpts);
     },
   };
+}
+
+async function stopChildProcess(child: ChildProcess, timeoutMs: number): Promise<void> {
+  try {
+    child.kill("SIGINT");
+  } catch {
+    // already exited
+  }
+
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    child.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+type SyncExecFn = (
+  file: string,
+  args?: ReadonlyArray<string>,
+  options?: { stdio?: "ignore" | "pipe" },
+) => void;
+
+function pullAndroidRecording(
+  execSyncFn: SyncExecFn,
+  serial: string,
+  remotePath: string,
+  outputPath: string,
+): string | undefined {
+  let savedPath: string | undefined;
+  try {
+    execSyncFn("adb", ["-s", serial, "pull", remotePath, outputPath], { stdio: "ignore" });
+    if (existsSync(outputPath)) savedPath = outputPath;
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(
+        `[spana] Failed to pull Android recording ${remotePath}: ${String(err)}\n`,
+      );
+    }
+  }
+  return savedPath;
+}
+
+function cleanupAndroidRecording(execSyncFn: SyncExecFn, serial: string, remotePath: string): void {
+  try {
+    execSyncFn("adb", ["-s", serial, "shell", "rm", "-f", remotePath], { stdio: "ignore" });
+  } catch {
+    // cleanup best-effort
+  }
 }
 
 /**
@@ -295,11 +391,7 @@ export function startAndroidVideoRecorder(
       args: ReadonlyArray<string>,
       options?: { stdio?: "ignore" | "pipe" },
     ) => ChildProcess;
-    execFileSyncFn?: (
-      file: string,
-      args?: ReadonlyArray<string>,
-      options?: { stdio?: "ignore" | "pipe" },
-    ) => unknown;
+    execFileSyncFn?: SyncExecFn;
   },
 ): VideoRecorderHandle {
   const spawnFn = options.spawnFn ?? spawn;
@@ -318,37 +410,11 @@ export function startAndroidVideoRecorder(
       if (stopped) return { frameCount: 0 };
       stopped = true;
 
-      try {
-        child.kill("SIGINT");
-      } catch {
-        // already exited
-      }
-
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1200);
-        child.once("close", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-
-      let savedPath: string | undefined;
-      if (keep) {
-        try {
-          execSyncFn("adb", ["-s", serial, "pull", remotePath, options.outputPath], {
-            stdio: "ignore",
-          });
-          if (existsSync(options.outputPath)) savedPath = options.outputPath;
-        } catch {
-          // pull failed — non-fatal
-        }
-      }
-
-      try {
-        execSyncFn("adb", ["-s", serial, "shell", "rm", "-f", remotePath], { stdio: "ignore" });
-      } catch {
-        // cleanup best-effort
-      }
+      await stopChildProcess(child, 1200);
+      const savedPath = keep
+        ? pullAndroidRecording(execSyncFn, serial, remotePath, options.outputPath)
+        : undefined;
+      cleanupAndroidRecording(execSyncFn, serial, remotePath);
 
       return { videoPath: savedPath, frameCount: savedPath ? 1 : 0 };
     },
@@ -382,32 +448,21 @@ export function startIosSimulatorVideoRecorder(
       if (stopped) return { frameCount: 0 };
       stopped = true;
 
-      try {
-        child.kill("SIGINT");
-      } catch {
-        // already exited
-      }
-
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1500);
-        child.once("close", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      await stopChildProcess(child, 1500);
 
       if (!keep) {
         try {
-          if (existsSync(options.outputPath)) unlinkSync(options.outputPath);
+          rmSync(options.outputPath, { force: true });
         } catch {
           // ignore
         }
         return { frameCount: 0 };
       }
 
+      const exists = existsSync(options.outputPath);
       return {
-        videoPath: existsSync(options.outputPath) ? options.outputPath : undefined,
-        frameCount: existsSync(options.outputPath) ? 1 : 0,
+        videoPath: exists ? options.outputPath : undefined,
+        frameCount: exists ? 1 : 0,
       };
     },
   };

@@ -1,4 +1,4 @@
-import { Predicate } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -119,10 +119,31 @@ interface ExploreStepContext {
 }
 
 type ExploreChatOutcome =
-  | { kind: "reply"; reply: Record<string, unknown> }
+  | { kind: "reply"; reply: Schema.JsonObject }
   | { kind: "retry"; note: string }
   | { kind: "timeout" }
   | { kind: "error"; message: string };
+
+interface SummaryTreeNode {
+  readonly id?: string;
+  readonly resourceId?: string;
+  readonly text?: string;
+  readonly value?: string;
+  readonly accessibilityLabel?: string;
+  readonly elementType?: string;
+  readonly role?: string;
+  readonly enabled?: boolean;
+  readonly children?: readonly SummaryTreeNode[];
+}
+
+const ErrorUsageSchema = Schema.Struct({
+  usage: Schema.Struct({
+    promptTokens: Schema.optional(Schema.Finite),
+    completionTokens: Schema.optional(Schema.Finite),
+    totalTokens: Schema.optional(Schema.Finite),
+    cost: Schema.optional(Schema.Finite),
+  }),
+});
 
 const EXPLORE_DEFAULT_MAX_STEPS = 8;
 const EXPLORE_DEFAULT_TIMEOUT_MS = 600_000;
@@ -145,6 +166,10 @@ const SELECTOR_ACTION_KINDS = new Set<string>([
 ]);
 const SCROLL_DIRECTIONS = new Set<string>(["up", "down", "left", "right"]);
 
+function findingSeverityOrder(finding: ExploreFinding): number {
+  return finding.severity === "issue" ? 0 : 1;
+}
+
 /** True when a change touches only docs, tests or flows, so there is no app change to explore. */
 export function isNonAppChange(files: string[]): boolean {
   return files.every((f) =>
@@ -156,7 +181,7 @@ export function isNonAppChange(files: string[]): boolean {
 
 function appendElementAttributes(
   parts: string[],
-  el: Record<string, unknown>,
+  el: SummaryTreeNode,
   id: string | undefined,
   text: string | undefined,
   label: string | undefined,
@@ -164,15 +189,15 @@ function appendElementAttributes(
   if (id) parts.push(`id=${JSON.stringify(id)}`);
   if (text) parts.push(`text=${JSON.stringify(text.slice(0, 60))}`);
   if (label && label !== text) parts.push(`label=${JSON.stringify(label.slice(0, 60))}`);
-  if (asOptBoolean(el["enabled"]) === false) parts.push("disabled");
+  if (el.enabled === false) parts.push("disabled");
 }
 
-function formatElementNodeLine(el: Record<string, unknown>, depth: number): string | undefined {
-  const id = asOptString(el["id"]) ?? asOptString(el["resourceId"]);
-  const text = asOptString(el["text"]) ?? asOptString(el["value"]);
-  const label = asOptString(el["accessibilityLabel"]);
+function formatElementNodeLine(el: SummaryTreeNode, depth: number): string | undefined {
+  const id = el.id ?? el.resourceId;
+  const text = el.text ?? el.value;
+  const label = el.accessibilityLabel;
   if (!id && !text && !label) return undefined;
-  const kind = asOptString(el["elementType"]) ?? asOptString(el["role"]) ?? "node";
+  const kind = el.elementType ?? el.role ?? "node";
   const parts = [kind];
   appendElementAttributes(parts, el, id, text, label);
   return `${"  ".repeat(Math.min(depth, 6))}${parts.join(" ")}`;
@@ -181,13 +206,12 @@ function formatElementNodeLine(el: Record<string, unknown>, depth: number): stri
 /** Compact one-line-per-node summary of a native hierarchy for the model. */
 export function summarizeElementTree(root: Element, max = 120): string {
   const lines: string[] = [];
-  const walk = (el: unknown, depth: number) => {
-    if (lines.length >= max || !isRecord(el)) return;
+  const walk = (el: SummaryTreeNode, depth: number) => {
+    if (lines.length >= max) return;
     const line = formatElementNodeLine(el, depth);
     if (line) lines.push(line);
-    const children = el["children"];
-    if (!Array.isArray(children)) return;
-    for (const child of children) walk(child, depth + 1);
+    if (!el.children) return;
+    for (const child of el.children) walk(child, depth + 1);
   };
   walk(root, 0);
   return lines.join("\n");
@@ -198,17 +222,16 @@ export function summarizeElementTree(root: Element, max = 120): string {
  * stay on the origin the run started on (a relative path resolves against it).
  * shortcut: custom-scheme deep links are refused, upgrade with an explicit allowlist if a goal needs them.
  */
-export function safeLink(url: unknown, startOrigin: string | undefined): string | undefined {
-  if (typeof url !== "string" || !startOrigin) return undefined;
-  try {
-    const target = new URL(url, startOrigin);
-    return target.origin === startOrigin ? target.href : undefined;
-  } catch {
-    return undefined;
-  }
+export function safeLink(
+  url: Schema.Json | undefined,
+  startOrigin: string | undefined,
+): string | undefined {
+  if (typeof url !== "string" || !startOrigin || !URL.canParse(url, startOrigin)) return undefined;
+  const target = new URL(url, startOrigin);
+  return target.origin === startOrigin ? target.href : undefined;
 }
 
-function extractSelectorModifiers(raw: Record<string, unknown>): SelectorModifiers {
+function extractSelectorModifiers(raw: Schema.JsonObject): SelectorModifiers {
   return {
     ...ifDefined(asOptNumber(raw["nth"]), (v) => ({ nth: v })),
     ...ifDefined(asOptBoolean(raw["first"]), (v) => ({ first: v })),
@@ -217,7 +240,7 @@ function extractSelectorModifiers(raw: Record<string, unknown>): SelectorModifie
 }
 
 function parseRichExploreSelector(
-  raw: Record<string, unknown>,
+  raw: Schema.JsonObject,
   mods: SelectorModifiers,
 ): ExtendedSelector | undefined {
   const text = asOptString(raw["text"]);
@@ -245,7 +268,7 @@ function parseRichExploreSelector(
 }
 
 function parseSimpleExploreSelector(
-  raw: Record<string, unknown>,
+  raw: Schema.JsonObject,
   mods: SelectorModifiers,
 ): ExtendedSelector | undefined {
   const css = asOptString(raw["css"]);
@@ -261,25 +284,27 @@ function parseSimpleExploreSelector(
   return undefined;
 }
 
-function parseExploreSelector(raw: unknown): ExtendedSelector | undefined {
-  if (!isRecord(raw)) return undefined;
-  const mods = extractSelectorModifiers(raw);
-  const testID = asOptString(raw["testID"]);
+function parseExploreSelector(raw: Schema.Json | undefined): ExtendedSelector | undefined {
+  const decoded = Schema.decodeUnknownOption(Schema.JsonObject)(raw);
+  if (Option.isNone(decoded)) return undefined;
+  const obj = decoded.value;
+  const mods = extractSelectorModifiers(obj);
+  const testID = asOptString(obj["testID"]);
   if (testID !== undefined) return { testID, ...mods };
-  return parseRichExploreSelector(raw, mods) ?? parseSimpleExploreSelector(raw, mods);
+  return parseRichExploreSelector(obj, mods) ?? parseSimpleExploreSelector(obj, mods);
 }
 
 function isSelectorActionKind(kind: string): kind is SelectorActionKind {
   return SELECTOR_ACTION_KINDS.has(kind);
 }
 
-function isScrollDirection(dir: unknown): dir is ScrollDirection {
+function isScrollDirection(dir: Schema.Json | undefined): dir is ScrollDirection {
   return typeof dir === "string" && SCROLL_DIRECTIONS.has(dir);
 }
 
 function parseInputOrScrollAction(
   kind: string,
-  raw: Record<string, unknown>,
+  raw: Schema.JsonObject,
 ): RecordedAction | undefined {
   if (kind === "inputText") {
     const text = asOptString(raw["text"]);
@@ -296,19 +321,24 @@ function parseInputOrScrollAction(
   return undefined;
 }
 
-function validAction(raw: unknown, startOrigin: string | undefined): RecordedAction | undefined {
-  if (!isRecord(raw)) return undefined;
-  const kind = asOptString(raw["kind"]);
+function validAction(
+  raw: Schema.Json | undefined,
+  startOrigin: string | undefined,
+): RecordedAction | undefined {
+  const decoded = Schema.decodeUnknownOption(Schema.JsonObject)(raw);
+  if (Option.isNone(decoded)) return undefined;
+  const obj = decoded.value;
+  const kind = asOptString(obj["kind"]);
   if (!kind || !ACTION_KINDS.has(kind)) return undefined;
   if (kind === "openLink") {
-    const url = safeLink(raw["url"], startOrigin);
+    const url = safeLink(obj["url"], startOrigin);
     return url ? { kind: "openLink", url } : undefined;
   }
   if (isSelectorActionKind(kind)) {
-    const selector = parseExploreSelector(raw["selector"]);
+    const selector = parseExploreSelector(obj["selector"]);
     return selector ? { kind, selector } : undefined;
   }
-  return parseInputOrScrollAction(kind, raw);
+  return parseInputOrScrollAction(kind, obj);
 }
 
 function buildSystemPrompt(opts: ExploreRunOptions): string {
@@ -353,18 +383,6 @@ function addChatUsage(usage: AgentChatUsage, u?: AgentChatUsage): void {
   usage.completionTokens += u.completionTokens;
   usage.totalTokens += u.totalTokens;
   if (u.cost !== undefined) usage.cost = (usage.cost ?? 0) + u.cost;
-}
-
-function extractErrorUsage(err: unknown): AgentChatUsage | undefined {
-  const errUsage = isRecord(err) ? err["usage"] : undefined;
-  if (!isRecord(errUsage)) return undefined;
-  const cost = asOptNumber(errUsage["cost"]);
-  return {
-    promptTokens: asOptNumber(errUsage["promptTokens"]) ?? 0,
-    completionTokens: asOptNumber(errUsage["completionTokens"]) ?? 0,
-    totalTokens: asOptNumber(errUsage["totalTokens"]) ?? 0,
-    ...ifDefined(cost, (v) => ({ cost: v })),
-  };
 }
 
 function shouldSkipExploreChanges(changes: ExploreChanges | undefined): boolean {
@@ -421,18 +439,18 @@ function buildStepUserPrompt(
 }
 
 function classifyExploreChatError(
-  err: unknown,
+  err: Error | string,
   aborted: boolean,
   step: number,
 ): ExploreChatOutcome {
   if (aborted) return { kind: "timeout" };
-  if (err instanceof SyntaxError) {
+  if (Predicate.isError(err) && err.name === "SyntaxError") {
     return {
       kind: "retry",
       note: `Step ${step}: your reply was not valid JSON. Reply with JSON only.`,
     };
   }
-  return { kind: "error", message: Predicate.isError(err) ? err.message : String(err) };
+  return { kind: "error", message: Predicate.isError(err) ? err.message : err };
 }
 
 async function requestExploreStepReply(
@@ -449,17 +467,31 @@ async function requestExploreStepReply(
     const res = await chat(system, user, controller.signal);
     clearTimeout(timer);
     addChatUsage(usage, res.usage);
-    if (!isRecord(res.json)) {
+    const decoded = Schema.decodeUnknownOption(Schema.JsonObject)(res.json);
+    if (Option.isNone(decoded)) {
       return {
         kind: "retry",
         note: `Step ${step}: your reply was not a JSON object. Reply with one JSON object.`,
       };
     }
-    return { kind: "reply", reply: res.json };
+    return { kind: "reply", reply: decoded.value };
   } catch (err) {
     clearTimeout(timer);
-    addChatUsage(usage, extractErrorUsage(err));
-    return classifyExploreChatError(err, controller.signal.aborted, step);
+    const parsedUsage = Schema.decodeUnknownOption(ErrorUsageSchema)(err);
+    if (Option.isSome(parsedUsage)) {
+      const u = parsedUsage.value.usage;
+      addChatUsage(usage, {
+        promptTokens: u.promptTokens ?? 0,
+        completionTokens: u.completionTokens ?? 0,
+        totalTokens: u.totalTokens ?? 0,
+        ...ifDefined(u.cost, (cost) => ({ cost })),
+      });
+    }
+    return classifyExploreChatError(
+      Predicate.isError(err) ? err : String(err),
+      controller.signal.aborted,
+      step,
+    );
   }
 }
 
@@ -469,19 +501,23 @@ async function captureFindingScreenshot(
   findingNumber: number,
 ): Promise<string | undefined> {
   if (!outputDir) return undefined;
+  const png = await app.takeScreenshot().catch(() => undefined);
+  if (!png) return undefined;
+  const file = join(outputDir, `finding-${findingNumber}.png`);
   try {
-    const png = await app.takeScreenshot();
-    const file = join(outputDir, `finding-${findingNumber}.png`);
     writeFileSync(file, png);
     return file;
-  } catch {
-    // A screenshot is a nice-to-have; the finding still counts.
+  } catch (err) {
+    // A screenshot is a nice-to-have; log and keep the finding.
+    console.warn(
+      `Failed to save finding screenshot: ${Predicate.isError(err) ? err.message : String(err)}`,
+    );
     return undefined;
   }
 }
 
 function parseExploreFinding(
-  raw: unknown,
+  raw: Schema.Json | undefined,
   url: string | undefined,
   step: number,
   existing: ExploreFinding[],
@@ -500,17 +536,17 @@ function parseExploreFinding(
   };
 }
 
-async function recordExploreFindings(
-  reply: Record<string, unknown>,
+async function recordFindingAt(
+  rawFindings: readonly Schema.Json[],
+  index: number,
+  url: string | undefined,
   step: number,
   opts: ExploreRunOptions,
   findings: ExploreFinding[],
 ): Promise<void> {
-  const rawFindings = Array.isArray(reply["findings"]) ? reply["findings"] : [];
-  const url = await opts.app.url().catch(() => undefined);
-  for (const raw of rawFindings) {
-    const finding = parseExploreFinding(raw, url, step, findings);
-    if (!finding) continue;
+  if (index >= rawFindings.length) return;
+  const finding = parseExploreFinding(rawFindings[index], url, step, findings);
+  if (finding) {
     const screenshot = await captureFindingScreenshot(
       opts.app,
       opts.outputDir,
@@ -520,16 +556,29 @@ async function recordExploreFindings(
     findings.push(finding);
     opts.onEvent?.({ type: "finding", step, message: finding.title, finding });
   }
+  return recordFindingAt(rawFindings, index + 1, url, step, opts, findings);
 }
 
-function formatActionErrorMessage(err: unknown): string {
-  const raw = Predicate.isError(err) ? err.message : String(err);
+async function recordExploreFindings(
+  reply: Schema.JsonObject,
+  step: number,
+  opts: ExploreRunOptions,
+  findings: ExploreFinding[],
+): Promise<void> {
+  const rawFindings = Schema.is(Schema.Array(Schema.Json))(reply["findings"])
+    ? reply["findings"]
+    : [];
+  const url = await opts.app.url().catch(() => undefined);
+  return recordFindingAt(rawFindings, 0, url, step, opts, findings);
+}
+
+function formatActionErrorMessage(raw: string): string {
   const firstLine = raw.split("\n")[0] ?? "";
   return firstLine.slice(0, 200);
 }
 
 async function executeExploreStepActions(
-  reply: Record<string, unknown>,
+  reply: Schema.JsonObject,
   step: number,
   opts: ExploreRunOptions,
   startOrigin: string | undefined,
@@ -537,28 +586,32 @@ async function executeExploreStepActions(
   now: () => number,
   actions: RecordedAction[],
 ): Promise<{ done: number; stepNotes: string[] }> {
-  const rawActions = Array.isArray(reply["actions"]) ? reply["actions"].slice(0, 4) : [];
+  const rawActions = Schema.is(Schema.Array(Schema.Json))(reply["actions"])
+    ? reply["actions"].slice(0, 4)
+    : [];
   let done = 0;
   const stepNotes: string[] = [];
-  for (const raw of rawActions) {
-    if (now() >= deadline) break; // Driver waits are finite, but stop starting new actions past the budget.
+  const runAt = async (index: number): Promise<void> => {
+    if (index >= rawActions.length || now() >= deadline) return;
+    const raw = rawActions[index];
     const action = validAction(raw, startOrigin);
     if (!action) {
       stepNotes.push(`ignored invalid action ${JSON.stringify(raw).slice(0, 120)}`);
-      continue;
+      return runAt(index + 1);
     }
     try {
       await executeSingleAction(opts.app, action);
       actions.push(action);
       done++;
       stepNotes.push(`ok ${JSON.stringify(action)}`);
+      return runAt(index + 1);
     } catch (err) {
-      const msg = formatActionErrorMessage(err);
+      const msg = formatActionErrorMessage(Predicate.isError(err) ? err.message : String(err));
       stepNotes.push(`FAILED ${JSON.stringify(action)}: ${msg}`);
       opts.onEvent?.({ type: "action-error", step, message: msg });
-      break; // Re-plan from the real screen instead of running the rest blind.
     }
-  }
+  };
+  await runAt(0);
   return { done, stepNotes };
 }
 
@@ -583,7 +636,7 @@ async function applyExploreStepReply(
   ctx: ExploreStepContext,
   step: number,
   stepStart: number,
-  reply: Record<string, unknown>,
+  reply: Schema.JsonObject,
 ): Promise<"continue" | "stop"> {
   const { opts, state, now } = ctx;
   if (typeof reply["assessment"] === "string" && reply["assessment"].trim()) {
@@ -638,15 +691,15 @@ async function runExploreStep(
   return applyExploreStepReply(ctx, step, stepStart, outcome.reply);
 }
 
-async function executeExploreSteps(ctx: ExploreStepContext): Promise<void> {
-  for (let step = 1; step <= ctx.maxSteps; step++) {
-    const remaining = ctx.deadline - ctx.now();
-    if (remaining <= 0) {
-      ctx.state.endReason = "timeout";
-      return;
-    }
-    if ((await runExploreStep(ctx, step, remaining)) === "stop") return;
+async function executeExploreSteps(ctx: ExploreStepContext, step = 1): Promise<void> {
+  if (step > ctx.maxSteps) return;
+  const remaining = ctx.deadline - ctx.now();
+  if (remaining <= 0) {
+    ctx.state.endReason = "timeout";
+    return;
   }
+  if ((await runExploreStep(ctx, step, remaining)) === "stop") return;
+  return executeExploreSteps(ctx, step + 1);
 }
 
 /**
@@ -703,7 +756,14 @@ export async function runExploreLoop(opts: ExploreRunOptions): Promise<ExploreRu
 
 /** Markdown report for a finished explore run. */
 export function formatExploreReport(result: ExploreRunResult): string {
-  const order = (f: ExploreFinding) => (f.severity === "issue" ? 0 : 1);
+  const findingLines = result.findings.length
+    ? [...result.findings]
+        .toSorted((a, b) => findingSeverityOrder(a) - findingSeverityOrder(b))
+        .map(
+          (f) =>
+            `- **${f.severity}** (step ${f.step}): ${f.title}${f.detail ? ` — ${f.detail}` : ""}${f.url ? ` [${f.url}]` : ""}${f.screenshot ? ` (${f.screenshot})` : ""}`,
+        )
+    : ["None."];
   const lines = [
     `# Explore: ${result.goal}`,
     "",
@@ -717,14 +777,7 @@ export function formatExploreReport(result: ExploreRunResult): string {
     "",
     "## Findings",
     "",
-    ...(result.findings.length
-      ? [...result.findings]
-          .toSorted((a, b) => order(a) - order(b))
-          .map(
-            (f) =>
-              `- **${f.severity}** (step ${f.step}): ${f.title}${f.detail ? ` — ${f.detail}` : ""}${f.url ? ` [${f.url}]` : ""}${f.screenshot ? ` (${f.screenshot})` : ""}`,
-          )
-      : ["None."]),
+    ...findingLines,
   ];
   return lines.filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n") + "\n";
 }

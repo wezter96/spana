@@ -1,25 +1,144 @@
 import { Predicate } from "effect";
 import { ifDefined } from "../core/compact.js";
 import { Parser, AstBuilder, GherkinClassicTokenMatcher } from "@cucumber/gherkin";
-import { IdGenerator } from "@cucumber/messages";
-import type { FlowDefinition, FlowConfig } from "../api/flow.js";
+import {
+  IdGenerator,
+  type Examples,
+  type FeatureChild,
+  type Scenario,
+  type TableRow,
+} from "@cucumber/messages";
+import type { FlowContext, FlowDefinition, FlowConfig } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
 import type { ScenarioStepResult, ScenarioStepKeyword } from "../report/types.js";
 import { createStepMatcher, type MatchResult } from "./matcher.js";
 import { globalRegistry, type StepContext } from "./registry.js";
 import { getWorldFactory } from "./world.js";
 
-const PLATFORM_TAGS: Record<string, Platform> = {
-  "@web": "web",
-  "@android": "android",
-  "@ios": "ios",
-};
+const SCENARIO_STEPS_KEY = "__scenarioSteps";
+
+type StepMatcherInstance = ReturnType<typeof createStepMatcher>;
+type RegisteredHook = ReturnType<typeof globalRegistry.getHooks>[number];
 
 interface GherkinStep {
   keyword: string;
   text: string;
   dataTable?: { rows: readonly { cells: readonly { value: string }[] }[] };
   docString?: { content: string; mediaType?: string };
+}
+
+interface ExtractedFlowTags {
+  readonly platforms: Platform[];
+  readonly timeout: number | undefined;
+  readonly filteredTags: string[];
+}
+
+interface StepRunOutcome {
+  readonly failed: boolean;
+  readonly error?: Error;
+  readonly rawError?: unknown;
+}
+
+function resolvePlatformTag(tag: string): Platform | undefined {
+  switch (tag.toLowerCase()) {
+    case "@web":
+      return "web";
+    case "@android":
+      return "android";
+    case "@ios":
+      return "ios";
+    default:
+      return undefined;
+  }
+}
+
+function findBackgroundSteps(children: readonly FeatureChild[]): readonly GherkinStep[] {
+  let backgroundSteps: readonly GherkinStep[] = [];
+  for (const child of children) {
+    if (child.background) {
+      backgroundSteps = child.background.steps;
+    }
+  }
+  return backgroundSteps;
+}
+
+function buildOutlineReplacements(headers: readonly string[], row: TableRow): Map<string, string> {
+  const values = row.cells.map((c) => c.value);
+  const replacements = new Map<string, string>();
+  for (let i = 0; i < headers.length; i++) {
+    const header = headers[i];
+    if (header !== undefined) {
+      replacements.set(header, values[i] ?? "");
+    }
+  }
+  return replacements;
+}
+
+function expandExampleTable(
+  featureName: string,
+  baseTags: readonly string[],
+  backgroundSteps: readonly GherkinStep[],
+  scenario: Scenario,
+  example: Examples,
+  filePath?: string,
+): FlowDefinition[] {
+  if (!example.tableHeader) return [];
+  const headers = example.tableHeader.cells.map((c) => c.value);
+  const exampleTags = example.tags.map((t) => t.name);
+  const allTags = [...baseTags, ...exampleTags];
+  const flows: FlowDefinition[] = [];
+
+  for (const row of example.tableBody) {
+    const replacements = buildOutlineReplacements(headers, row);
+    const expandedName = replaceOutlinePlaceholders(scenario.name, replacements);
+    const expandedSteps: GherkinStep[] = scenario.steps.map((s) => ({
+      keyword: s.keyword,
+      text: replaceOutlinePlaceholders(s.text, replacements),
+      dataTable: s.dataTable,
+      docString: s.docString,
+    }));
+
+    flows.push(
+      buildFlowDefinition(
+        `${featureName} — ${expandedName}`,
+        allTags,
+        backgroundSteps,
+        expandedSteps,
+        filePath,
+      ),
+    );
+  }
+
+  return flows;
+}
+
+function compileScenario(
+  featureName: string,
+  featureTags: readonly string[],
+  backgroundSteps: readonly GherkinStep[],
+  scenario: Scenario,
+  filePath?: string,
+): FlowDefinition[] {
+  const baseTags = [...featureTags, ...scenario.tags.map((t) => t.name)];
+  if (scenario.examples.length === 0) {
+    return [
+      buildFlowDefinition(
+        `${featureName} — ${scenario.name}`,
+        baseTags,
+        backgroundSteps,
+        scenario.steps,
+        filePath,
+      ),
+    ];
+  }
+
+  const flows: FlowDefinition[] = [];
+  for (const example of scenario.examples) {
+    flows.push(
+      ...expandExampleTable(featureName, baseTags, backgroundSteps, scenario, example, filePath),
+    );
+  }
+  return flows;
 }
 
 export function compileFeature(source: string, filePath?: string): FlowDefinition[] {
@@ -29,74 +148,119 @@ export function compileFeature(source: string, filePath?: string): FlowDefinitio
   const feature = document.feature;
   if (!feature) return [];
 
-  const featureTags = feature.tags.map((t: { name: string }) => t.name);
+  const featureTags = feature.tags.map((t) => t.name);
+  const backgroundSteps = findBackgroundSteps(feature.children);
   const flows: FlowDefinition[] = [];
-
-  // Find background steps if any
-  let backgroundSteps: readonly GherkinStep[] = [];
-  for (const child of feature.children) {
-    if (child.background) {
-      backgroundSteps = child.background.steps;
-    }
-  }
 
   for (const child of feature.children) {
     if (!child.scenario) continue;
-    const scenario = child.scenario;
-
-    if (scenario.examples.length > 0) {
-      // Scenario Outline — expand each example row
-      for (const example of scenario.examples) {
-        if (!example.tableHeader || !example.tableBody) continue;
-        const headers = example.tableHeader.cells.map((c) => c.value);
-        const exampleTags = example.tags.map((t) => t.name);
-
-        for (const row of example.tableBody) {
-          const values = row.cells.map((c) => c.value);
-          const replacements: Record<string, string> = {};
-          for (let i = 0; i < headers.length; i++) {
-            const header = headers[i];
-            if (header !== undefined) {
-              replacements[header] = values[i] ?? "";
-            }
-          }
-
-          const expandedName = replaceOutlinePlaceholders(scenario.name, replacements);
-          const expandedSteps: GherkinStep[] = scenario.steps.map((s) => ({
-            keyword: s.keyword,
-            text: replaceOutlinePlaceholders(s.text, replacements),
-            dataTable: s.dataTable,
-            docString: s.docString,
-          }));
-
-          const allTags = [...featureTags, ...scenario.tags.map((t) => t.name), ...exampleTags];
-          flows.push(
-            buildFlowDefinition(
-              `${feature.name} — ${expandedName}`,
-              allTags,
-              backgroundSteps,
-              expandedSteps,
-              filePath,
-            ),
-          );
-        }
-      }
-    } else {
-      // Regular Scenario
-      const allTags = [...featureTags, ...scenario.tags.map((t) => t.name)];
-      flows.push(
-        buildFlowDefinition(
-          `${feature.name} — ${scenario.name}`,
-          allTags,
-          backgroundSteps,
-          scenario.steps,
-          filePath,
-        ),
-      );
-    }
+    flows.push(
+      ...compileScenario(feature.name, featureTags, backgroundSteps, child.scenario, filePath),
+    );
   }
 
   return flows;
+}
+
+async function runBeforeHooks(
+  hooks: readonly RegisteredHook[],
+  stepCtx: StepContext,
+  tags: string[],
+  results: ScenarioStepResult[],
+): Promise<void> {
+  for (const hook of hooks) {
+    if (hook.tagExpression && !tagsMatch(tags, hook.tagExpression)) continue;
+    const hookStart = Date.now();
+    try {
+      await hook.fn(stepCtx);
+      results.push({
+        keyword: "Before",
+        text: hook.tagExpression ?? "hook",
+        status: "passed",
+        durationMs: Date.now() - hookStart,
+      });
+    } catch (error) {
+      results.push({
+        keyword: "Before",
+        text: hook.tagExpression ?? "hook",
+        status: "failed",
+        durationMs: Date.now() - hookStart,
+        error: Predicate.isError(error) ? error.message : String(error),
+      });
+      throw error;
+    }
+  }
+}
+
+async function executeSingleStep(
+  step: GherkinStep,
+  keyword: ScenarioStepKeyword,
+  matcher: StepMatcherInstance,
+  stepCtx: StepContext,
+  filePath: string | undefined,
+  results: ScenarioStepResult[],
+): Promise<StepRunOutcome> {
+  const stepStart = Date.now();
+  const match = matcher.match(step.text);
+  if (!match) {
+    const errorMessage = `Undefined step: "${step.keyword.trim()} ${step.text}"${filePath ? ` in ${filePath}` : ""}`;
+    results.push({
+      keyword,
+      text: step.text,
+      status: "failed",
+      durationMs: Date.now() - stepStart,
+      error: errorMessage,
+    });
+    return { failed: true, error: new Error(errorMessage) };
+  }
+
+  try {
+    const args = buildStepArgs(match, step);
+    await match.handler.fn(stepCtx, ...args);
+    results.push({
+      keyword,
+      text: step.text,
+      status: "passed",
+      durationMs: Date.now() - stepStart,
+    });
+    return { failed: false };
+  } catch (error) {
+    results.push({
+      keyword,
+      text: step.text,
+      status: "failed",
+      durationMs: Date.now() - stepStart,
+      error: Predicate.isError(error) ? error.message : String(error),
+    });
+    return { failed: true, rawError: error };
+  }
+}
+
+async function executeScenarioSteps(
+  allSteps: readonly GherkinStep[],
+  matcher: StepMatcherInstance,
+  stepCtx: StepContext,
+  filePath: string | undefined,
+  results: ScenarioStepResult[],
+): Promise<StepRunOutcome> {
+  let outcome: StepRunOutcome = { failed: false };
+
+  for (const step of allSteps) {
+    const keyword = normalizeKeyword(step.keyword);
+    if (outcome.failed) {
+      results.push({
+        keyword,
+        text: step.text,
+        status: "skipped",
+        durationMs: 0,
+      });
+      continue;
+    }
+
+    outcome = await executeSingleStep(step, keyword, matcher, stepCtx, filePath, results);
+  }
+
+  return outcome;
 }
 
 function buildFlowDefinition(
@@ -124,112 +288,39 @@ function buildFlowDefinition(
     fn: async (flowCtx) => {
       const matcher = createStepMatcher(globalRegistry.getSteps());
       const state = new Map<string, unknown>();
-      const worldFactory = getWorldFactory();
-      const world = worldFactory?.instantiate(flowCtx, state);
-
+      const world = getWorldFactory()?.instantiate(flowCtx, state);
       const scenarioStepResults: ScenarioStepResult[] = [];
       const beforeHooks = globalRegistry.getHooks("Before");
       const afterHooks = globalRegistry.getHooks("After");
+      const stepCtx: StepContext = { ...flowCtx, state, ...world };
 
-      const stepCtx: StepContext = {
-        ...flowCtx,
-        state,
-        ...world,
-      };
-
-      // Run Before hooks
-      for (const hook of beforeHooks) {
-        if (hook.tagExpression && !tagsMatch(tags, hook.tagExpression)) continue;
-        const hookStart = Date.now();
-        try {
-          await hook.fn(stepCtx);
-          scenarioStepResults.push({
-            keyword: "Before",
-            text: hook.tagExpression ?? "hook",
-            status: "passed",
-            durationMs: Date.now() - hookStart,
-          });
-        } catch (error) {
-          scenarioStepResults.push({
-            keyword: "Before",
-            text: hook.tagExpression ?? "hook",
-            status: "failed",
-            durationMs: Date.now() - hookStart,
-            error: Predicate.isError(error) ? error.message : String(error),
-          });
-          // Still run After hooks, then rethrow
-          await runAfterHooks(afterHooks, stepCtx, tags, scenarioStepResults);
-          attachScenarioSteps(flowCtx, scenarioStepResults);
-          throw error;
-        }
+      try {
+        await runBeforeHooks(beforeHooks, stepCtx, tags, scenarioStepResults);
+      } catch (error) {
+        await runAfterHooks(afterHooks, stepCtx, tags, scenarioStepResults);
+        attachScenarioSteps(flowCtx, scenarioStepResults);
+        throw error;
       }
 
-      // Run steps — fail fast, skip remaining
-      let failed = false;
-      let failError: unknown;
+      const outcome = await executeScenarioSteps(
+        allSteps,
+        matcher,
+        stepCtx,
+        filePath,
+        scenarioStepResults,
+      );
 
-      for (const step of allSteps) {
-        const keyword = normalizeKeyword(step.keyword);
-        const stepStart = Date.now();
-
-        if (failed) {
-          scenarioStepResults.push({
-            keyword,
-            text: step.text,
-            status: "skipped",
-            durationMs: 0,
-          });
-          continue;
-        }
-
-        const match = matcher.match(step.text);
-        if (!match) {
-          const error = `Undefined step: "${step.keyword.trim()} ${step.text}"${filePath ? ` in ${filePath}` : ""}`;
-          scenarioStepResults.push({
-            keyword,
-            text: step.text,
-            status: "failed",
-            durationMs: Date.now() - stepStart,
-            error,
-          });
-          failed = true;
-          failError = new Error(error);
-          continue;
-        }
-
-        try {
-          const args = buildStepArgs(match, step);
-          await match.handler.fn(stepCtx, ...args);
-          scenarioStepResults.push({
-            keyword,
-            text: step.text,
-            status: "passed",
-            durationMs: Date.now() - stepStart,
-          });
-        } catch (error) {
-          scenarioStepResults.push({
-            keyword,
-            text: step.text,
-            status: "failed",
-            durationMs: Date.now() - stepStart,
-            error: Predicate.isError(error) ? error.message : String(error),
-          });
-          failed = true;
-          failError = error;
-        }
-      }
-
-      // Always run After hooks
       await runAfterHooks(afterHooks, stepCtx, tags, scenarioStepResults);
       attachScenarioSteps(flowCtx, scenarioStepResults);
 
-      if (failError) throw failError;
+      if (outcome.error) throw outcome.error;
+      if (outcome.rawError !== undefined) throw outcome.rawError;
     },
   };
 }
 
 async function runAfterHooks(
-  hooks: readonly { tagExpression?: string; fn: (ctx: StepContext) => Promise<void> }[],
+  hooks: readonly RegisteredHook[],
   stepCtx: StepContext,
   tags: string[],
   results: ScenarioStepResult[],
@@ -257,23 +348,19 @@ async function runAfterHooks(
   }
 }
 
-function attachScenarioSteps(flowCtx: any, scenarioSteps: ScenarioStepResult[]): void {
+function attachScenarioSteps(flowCtx: FlowContext, scenarioSteps: ScenarioStepResult[]): void {
   // The engine collects steps from the step recorder on flowCtx.
   // We attach scenarioSteps to a well-known property so the engine can pick them up.
-  flowCtx.__scenarioSteps = scenarioSteps;
+  Object.assign(flowCtx, { [SCENARIO_STEPS_KEY]: scenarioSteps });
 }
 
-function extractFlowTags(tags: string[]): {
-  platforms: Platform[];
-  timeout: number | undefined;
-  filteredTags: string[];
-} {
+function extractFlowTags(tags: string[]): ExtractedFlowTags {
   const platforms: Platform[] = [];
   const filteredTags: string[] = [];
   let timeout: number | undefined;
 
   for (const tag of tags) {
-    const platform = PLATFORM_TAGS[tag.toLowerCase()];
+    const platform = resolvePlatformTag(tag);
     if (platform) {
       platforms.push(platform);
       continue;
@@ -310,8 +397,14 @@ function normalizeKeyword(keyword: string): ScenarioStepKeyword {
   }
 }
 
-function replaceOutlinePlaceholders(text: string, replacements: Record<string, string>): string {
-  return text.replaceAll(/<([^>]+)>/g, (_, key) => replacements[key] ?? `<${key}>`);
+function replaceOutlinePlaceholders(
+  text: string,
+  replacements: ReadonlyMap<string, string>,
+): string {
+  return text.replaceAll(
+    /<([^>]+)>/g,
+    (_match: string, key: string) => replacements.get(key) ?? `<${key}>`,
+  );
 }
 
 function buildStepArgs(match: MatchResult, step: GherkinStep): unknown[] {

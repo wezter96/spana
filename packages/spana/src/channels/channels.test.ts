@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { Schema } from "effect";
 import { z } from "zod";
 import { createCdpDomChannel, selectCdpTarget, type MinimalWebSocket } from "./cdp-client.js";
 import {
@@ -334,7 +335,7 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
     ws.addEventListener("message", (event) => {
       const raw: unknown = JSON.parse(String(event.data));
       const req = BridgeRequestSchema.parse(raw);
-      let result: unknown;
+      let result: Schema.Json = null;
       switch (req.method) {
         case "query":
           result =

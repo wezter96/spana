@@ -1,6 +1,6 @@
-import { ifTruthy, whenObj } from "./compact.js";
 import { PNG } from "pngjs";
 import pixelmatch from "pixelmatch";
+import { ifTruthy, whenObj } from "./compact.js";
 import { comparePngNative } from "./native-accel.js";
 
 export type ScreenshotCompareMode = "pixel" | "layout-tolerant";
@@ -30,6 +30,45 @@ export interface CompareResult {
   mode?: ScreenshotCompareMode;
 }
 
+type RgbaTuple = [number, number, number, number];
+
+const DEFAULT_MASK_COLOR: RgbaTuple = [128, 128, 128, 255];
+
+function pixelLuminance(data: Buffer, idx: number): number {
+  const r = data[idx] ?? 0;
+  const g = data[idx + 1] ?? 0;
+  const b = data[idx + 2] ?? 0;
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+interface BlockBounds {
+  readonly startX: number;
+  readonly startY: number;
+  readonly endX: number;
+  readonly endY: number;
+}
+
+function isBlockLuminanceDifferent(
+  expectedData: Buffer,
+  actualData: Buffer,
+  width: number,
+  bounds: BlockBounds,
+  luminanceDeltaThreshold: number,
+): boolean {
+  let sumExp = 0;
+  let sumAct = 0;
+  let count = 0;
+  for (let y = bounds.startY; y < bounds.endY; y++) {
+    for (let x = bounds.startX; x < bounds.endX; x++) {
+      const idx = (y * width + x) * 4;
+      sumExp += pixelLuminance(expectedData, idx);
+      sumAct += pixelLuminance(actualData, idx);
+      count++;
+    }
+  }
+  return count > 0 && Math.abs(sumExp / count - sumAct / count) > luminanceDeltaThreshold;
+}
+
 function computeBlockLuminanceDiffRatio(
   expectedData: Buffer,
   actualData: Buffer,
@@ -44,35 +83,72 @@ function computeBlockLuminanceDiffRatio(
   const totalBlocks = blocksX * blocksY;
 
   for (let by = 0; by < blocksY; by++) {
+    const startY = by * blockSize;
+    const endY = Math.min(height, startY + blockSize);
     for (let bx = 0; bx < blocksX; bx++) {
-      let sumExp = 0;
-      let sumAct = 0;
-      let count = 0;
-      const startY = by * blockSize;
       const startX = bx * blockSize;
-      const endY = Math.min(height, startY + blockSize);
       const endX = Math.min(width, startX + blockSize);
-
-      for (let y = startY; y < endY; y++) {
-        for (let x = startX; x < endX; x++) {
-          const idx = (y * width + x) * 4;
-          sumExp +=
-            0.299 * (expectedData[idx] ?? 0) +
-            0.587 * (expectedData[idx + 1] ?? 0) +
-            0.114 * (expectedData[idx + 2] ?? 0);
-          sumAct +=
-            0.299 * (actualData[idx] ?? 0) +
-            0.587 * (actualData[idx + 1] ?? 0) +
-            0.114 * (actualData[idx + 2] ?? 0);
-          count++;
-        }
-      }
-      if (count > 0 && Math.abs(sumExp / count - sumAct / count) > luminanceDeltaThreshold) {
+      if (
+        isBlockLuminanceDifferent(
+          expectedData,
+          actualData,
+          width,
+          { startX, startY, endX, endY },
+          luminanceDeltaThreshold,
+        )
+      ) {
         diffBlocks++;
       }
     }
   }
   return totalBlocks === 0 ? 0 : diffBlocks / totalBlocks;
+}
+
+function compareWithPngJs(
+  expectedBuf: Buffer,
+  actualBuf: Buffer,
+  mode: ScreenshotCompareMode,
+  threshold: number,
+  maxDiffPixelRatio: number,
+): CompareResult {
+  const expectedPng = PNG.sync.read(expectedBuf);
+  const actualPng = PNG.sync.read(actualBuf);
+
+  if (expectedPng.width !== actualPng.width || expectedPng.height !== actualPng.height) {
+    return {
+      match: false,
+      diffPixelCount: 0,
+      diffPixelRatio: 1,
+      sizeMismatch: true,
+      mode,
+    };
+  }
+
+  const { width, height } = expectedPng;
+  const totalPixels = width * height;
+
+  const diffPng = new PNG({ width, height });
+  const diffPixelCount = pixelmatch(expectedPng.data, actualPng.data, diffPng.data, width, height, {
+    threshold,
+    ...whenObj(mode === "layout-tolerant", { includeAA: false }),
+  });
+
+  const pixelRatio = totalPixels === 0 ? 0 : diffPixelCount / totalPixels;
+  const diffPixelRatio =
+    mode === "layout-tolerant"
+      ? Math.min(
+          pixelRatio,
+          computeBlockLuminanceDiffRatio(expectedPng.data, actualPng.data, width, height),
+        )
+      : pixelRatio;
+  const match = diffPixelRatio <= maxDiffPixelRatio;
+
+  if (match) {
+    return { match: true, diffPixelCount, diffPixelRatio, mode };
+  }
+
+  const diffImage = PNG.sync.write(diffPng);
+  return { match: false, diffPixelCount, diffPixelRatio, diffImage, mode };
 }
 
 /**
@@ -116,44 +192,7 @@ export function compareScreenshots(
     };
   }
 
-  const expectedPng = PNG.sync.read(expectedBuf);
-  const actualPng = PNG.sync.read(actualBuf);
-
-  if (expectedPng.width !== actualPng.width || expectedPng.height !== actualPng.height) {
-    return {
-      match: false,
-      diffPixelCount: 0,
-      diffPixelRatio: 1,
-      sizeMismatch: true,
-      mode,
-    };
-  }
-
-  const { width, height } = expectedPng;
-  const totalPixels = width * height;
-
-  const diffPng = new PNG({ width, height });
-  const diffPixelCount = pixelmatch(expectedPng.data, actualPng.data, diffPng.data, width, height, {
-    threshold,
-    ...whenObj(mode === "layout-tolerant", { includeAA: false }),
-  });
-
-  const pixelRatio = totalPixels === 0 ? 0 : diffPixelCount / totalPixels;
-  const diffPixelRatio =
-    mode === "layout-tolerant"
-      ? Math.min(
-          pixelRatio,
-          computeBlockLuminanceDiffRatio(expectedPng.data, actualPng.data, width, height),
-        )
-      : pixelRatio;
-  const match = diffPixelRatio <= maxDiffPixelRatio;
-
-  if (match) {
-    return { match: true, diffPixelCount, diffPixelRatio, mode };
-  }
-
-  const diffImage = PNG.sync.write(diffPng);
-  return { match: false, diffPixelCount, diffPixelRatio, diffImage, mode };
+  return compareWithPngJs(expectedBuf, actualBuf, mode, threshold, maxDiffPixelRatio);
 }
 
 /**
@@ -178,55 +217,67 @@ export async function cropToElement(
   return PNG.sync.write(out);
 }
 
+function clampChannel(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function parseHex3Color(trimmed: string): RgbaTuple | undefined {
+  const hex3 = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
+  const h = hex3?.[1];
+  if (h === undefined || h.length !== 3) return undefined;
+  const c0 = h.charAt(0);
+  const c1 = h.charAt(1);
+  const c2 = h.charAt(2);
+  return [
+    Number.parseInt(c0 + c0, 16),
+    Number.parseInt(c1 + c1, 16),
+    Number.parseInt(c2 + c2, 16),
+    255,
+  ];
+}
+
+function parseHex6Color(trimmed: string): RgbaTuple | undefined {
+  const hex6 = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(trimmed);
+  const rgb = hex6?.[1];
+  if (!hex6 || rgb === undefined) return undefined;
+  const alpha = hex6[2] ? Number.parseInt(hex6[2], 16) : 255;
+  return [
+    Number.parseInt(rgb.slice(0, 2), 16),
+    Number.parseInt(rgb.slice(2, 4), 16),
+    Number.parseInt(rgb.slice(4, 6), 16),
+    alpha,
+  ];
+}
+
+function parseRgbColor(trimmed: string): RgbaTuple | undefined {
+  const rgbMatch =
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
+  if (!rgbMatch) return undefined;
+  const rStr = rgbMatch[1] ?? "";
+  const gStr = rgbMatch[2] ?? "";
+  const bStr = rgbMatch[3] ?? "";
+  const a = rgbMatch[4] !== undefined ? clampChannel(Number.parseFloat(rgbMatch[4]) * 255) : 255;
+  return [
+    clampChannel(Number.parseInt(rStr, 10)),
+    clampChannel(Number.parseInt(gStr, 10)),
+    clampChannel(Number.parseInt(bStr, 10)),
+    a,
+  ];
+}
+
 /**
  * Parse a CSS color string (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(r, g, b)`, `rgba(r, g, b, a)`)
  * into an `[r, g, b, a]` tuple. Falls back to solid neutral gray (`[128, 128, 128, 255]`).
  */
-export function parseMaskColor(color?: string): [number, number, number, number] {
-  if (!color || typeof color !== "string") return [128, 128, 128, 255];
+export function parseMaskColor(color?: string): RgbaTuple {
+  if (!color || typeof color !== "string") return DEFAULT_MASK_COLOR;
   const trimmed = color.trim();
-  const hex3 = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
-  const h = hex3?.[1];
-  if (h !== undefined && h.length === 3) {
-    const c0 = h.charAt(0);
-    const c1 = h.charAt(1);
-    const c2 = h.charAt(2);
-    return [
-      Number.parseInt(c0 + c0, 16),
-      Number.parseInt(c1 + c1, 16),
-      Number.parseInt(c2 + c2, 16),
-      255,
-    ];
-  }
-  const hex6 = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(trimmed);
-  const rgb = hex6?.[1];
-  if (hex6 && rgb !== undefined) {
-    const alpha = hex6[2] ? Number.parseInt(hex6[2], 16) : 255;
-    return [
-      Number.parseInt(rgb.slice(0, 2), 16),
-      Number.parseInt(rgb.slice(2, 4), 16),
-      Number.parseInt(rgb.slice(4, 6), 16),
-      alpha,
-    ];
-  }
-  const rgbMatch =
-    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
-  if (rgbMatch) {
-    const rStr = rgbMatch[1];
-    const gStr = rgbMatch[2];
-    const bStr = rgbMatch[3];
-    if (rStr !== undefined && gStr !== undefined && bStr !== undefined) {
-      const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
-      const a = rgbMatch[4] !== undefined ? clamp(Number.parseFloat(rgbMatch[4]) * 255) : 255;
-      return [
-        clamp(Number.parseInt(rStr, 10)),
-        clamp(Number.parseInt(gStr, 10)),
-        clamp(Number.parseInt(bStr, 10)),
-        a,
-      ];
-    }
-  }
-  return [128, 128, 128, 255];
+  return (
+    parseHex3Color(trimmed) ??
+    parseHex6Color(trimmed) ??
+    parseRgbColor(trimmed) ??
+    DEFAULT_MASK_COLOR
+  );
 }
 
 /**

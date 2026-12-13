@@ -1,6 +1,9 @@
+import { Option, Result, Schema } from "effect";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { asOptString, isRecord } from "../core/type-guards.js";
+import { asOptString } from "../core/type-guards.js";
+
+const CacheFileJsonSchema = Schema.fromJsonString(Schema.JsonObject);
 
 export interface CacheInspectEntry {
   key: string;
@@ -26,6 +29,33 @@ export interface CacheClearResult {
   removedKeys: string[];
 }
 
+function toCacheInspectEntry(
+  parsed: Schema.JsonObject,
+  fullPath: string,
+  file: string,
+): CacheInspectEntry | undefined {
+  const actions = parsed["actions"];
+  if (parsed["schemaVersion"] !== 1 || !Array.isArray(actions)) {
+    return undefined;
+  }
+  return {
+    key: asOptString(parsed["key"]) ?? file.replace(/\.json$/, ""),
+    filePath: fullPath,
+    flowName: asOptString(parsed["flowName"]) ?? "(unknown)",
+    platform: asOptString(parsed["platform"]) ?? "(unknown)",
+    goal: asOptString(parsed["goal"]) ?? "",
+    actionCount: actions.length,
+    recordedAt: asOptString(parsed["recordedAt"]) ?? "",
+    verifiedBy: asOptString(parsed["verifiedBy"]) ?? "",
+  };
+}
+
+function readCacheInspectEntry(fullPath: string, file: string): CacheInspectEntry | undefined {
+  const raw = Result.getOrUndefined(Result.try(() => readFileSync(fullPath, "utf-8")));
+  const decoded = raw === undefined ? Option.none() : Schema.decodeOption(CacheFileJsonSchema)(raw);
+  return Option.isSome(decoded) ? toCacheInspectEntry(decoded.value, fullPath, file) : undefined;
+}
+
 /** Inspect all verified replay cache recordings in `cacheDir` (default: `.spana/cache`). */
 export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResult {
   const resolved = resolve(cacheDir);
@@ -39,25 +69,8 @@ export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResul
 
   const entries: CacheInspectEntry[] = [];
   for (const file of files) {
-    const fullPath = join(resolved, file);
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(fullPath, "utf-8"));
-      if (!isRecord(parsed) || parsed["schemaVersion"] !== 1 || !Array.isArray(parsed["actions"])) {
-        continue;
-      }
-      entries.push({
-        key: asOptString(parsed["key"]) ?? file.replace(/\.json$/, ""),
-        filePath: fullPath,
-        flowName: asOptString(parsed["flowName"]) ?? "(unknown)",
-        platform: asOptString(parsed["platform"]) ?? "(unknown)",
-        goal: asOptString(parsed["goal"]) ?? "",
-        actionCount: parsed["actions"].length,
-        recordedAt: asOptString(parsed["recordedAt"]) ?? "",
-        verifiedBy: asOptString(parsed["verifiedBy"]) ?? "",
-      });
-    } catch {
-      // Ignore malformed cache entries during inspection
-    }
+    const entry = readCacheInspectEntry(join(resolved, file), file);
+    if (entry) entries.push(entry);
   }
 
   return {

@@ -1,4 +1,4 @@
-import { Predicate } from "effect";
+import { Option, Predicate, Result, Schema } from "effect";
 import { ifDefined, ifTruthy } from "../../core/compact.js";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -6,7 +6,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isRecord } from "../../core/type-guards.js";
 
 export interface IosHidReadyInfo {
   transport: "indigo" | "dtuhid";
@@ -34,8 +33,12 @@ export interface IosHidActionOptions {
   holdMs?: number;
 }
 
+type HidParamValue = string | number | boolean | undefined;
+type HidParams = Record<string, HidParamValue>;
+
 const DEFAULT_START_TIMEOUT_MS = 5000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+const HidPayloadJsonSchema = Schema.fromJsonString(Schema.JsonObject);
 
 /** Resolve the bundled `SpanaIosHid.swift` source path from either `src/` or bundled `dist/chunk-*.js`. */
 export function resolveIosHidSourcePath(
@@ -60,30 +63,12 @@ export function resolveIosHidSourcePath(
   return null;
 }
 
-/**
- * Compile `SpanaIosHid.swift` once per source hash into `~/.spana/cache/ios-hid/` and return
- * the cached binary path. Returns `null` on non-macOS hosts or if `swiftc` is unavailable.
- */
-function ensureIosHidBinary(options?: { sourcePath?: string; cacheDir?: string }): string | null {
-  if (process.platform !== "darwin") return null;
+function isNonEmptyFile(filePath: string): boolean {
+  const result = Result.try(() => statSync(filePath).size > 0);
+  return Result.isSuccess(result) && result.success;
+}
 
-  const sourcePath = options?.sourcePath ?? resolveIosHidSourcePath();
-  if (!sourcePath || !existsSync(sourcePath)) return null;
-
-  const source = readFileSync(sourcePath);
-  const hash = createHash("sha256").update(source).digest("hex").slice(0, 12);
-  const cacheDir = options?.cacheDir ?? join(homedir(), ".spana", "cache", "ios-hid");
-  const binPath = join(cacheDir, `spana-ios-hid-${hash}`);
-
-  if (existsSync(binPath)) {
-    try {
-      if (statSync(binPath).size > 0) return binPath;
-    } catch {
-      // Rebuild below
-    }
-  }
-
-  mkdirSync(cacheDir, { recursive: true });
+function compileIosHidBinary(sourcePath: string, binPath: string): string | null {
   const tmpPath = `${binPath}.${process.pid}.tmp`;
   const compile = spawnSync(
     "/usr/bin/swiftc",
@@ -103,8 +88,29 @@ function ensureIosHidBinary(options?: { sourcePath?: string; cacheDir?: string }
   }
 }
 
+/**
+ * Compile `SpanaIosHid.swift` once per source hash into `~/.spana/cache/ios-hid/` and return
+ * the cached binary path. Returns `null` on non-macOS hosts or if `swiftc` is unavailable.
+ */
+function ensureIosHidBinary(options?: { sourcePath?: string; cacheDir?: string }): string | null {
+  if (process.platform !== "darwin") return null;
+
+  const sourcePath = options?.sourcePath ?? resolveIosHidSourcePath();
+  if (!sourcePath || !existsSync(sourcePath)) return null;
+
+  const source = readFileSync(sourcePath);
+  const hash = createHash("sha256").update(source).digest("hex").slice(0, 12);
+  const cacheDir = options?.cacheDir ?? join(homedir(), ".spana", "cache", "ios-hid");
+  const binPath = join(cacheDir, `spana-ios-hid-${hash}`);
+
+  if (isNonEmptyFile(binPath)) return binPath;
+
+  mkdirSync(cacheDir, { recursive: true });
+  return compileIosHidBinary(sourcePath, binPath);
+}
+
 interface PendingCall {
-  resolve: (value: Record<string, unknown>) => void;
+  resolve: (value: Schema.JsonObject) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -136,13 +142,12 @@ export class IosHidClient {
 
     proc.stdout.on("data", (chunk: Buffer) => {
       this.buffer += chunk.toString("utf8");
-      while (true) {
-        const idx = this.buffer.indexOf("\n");
-        if (idx === -1) break;
+      let idx = this.buffer.indexOf("\n");
+      while (idx !== -1) {
         const line = this.buffer.slice(0, idx).trim();
         this.buffer = this.buffer.slice(idx + 1);
-        if (!line) continue;
-        this.handleLine(line);
+        if (line) this.handleLine(line);
+        idx = this.buffer.indexOf("\n");
       }
     });
 
@@ -228,24 +233,15 @@ export class IosHidClient {
         const idx = buf.indexOf("\n");
         if (idx === -1) return;
         const line = buf.slice(0, idx).trim();
-        let rawParsed: unknown;
-        try {
-          rawParsed = JSON.parse(line);
-        } catch {
+        const decoded = Schema.decodeOption(HidPayloadJsonSchema)(line);
+        if (Option.isNone(decoded)) {
           finish(() => {
             proc.kill("SIGKILL");
             rejectReady(new Error(`spana-ios-hid invalid ready payload: ${line}`));
           });
           return;
         }
-        if (!isRecord(rawParsed)) {
-          finish(() => {
-            proc.kill("SIGKILL");
-            rejectReady(new Error(`spana-ios-hid invalid ready payload: ${line}`));
-          });
-          return;
-        }
-        const parsed = rawParsed;
+        const parsed = decoded.value;
         if (parsed["ready"] !== true) {
           finish(() => {
             proc.kill("SIGKILL");
@@ -281,14 +277,9 @@ export class IosHidClient {
   }
 
   private handleLine(line: string): void {
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (!isRecord(rawParsed)) return;
-    const parsed = rawParsed;
+    const decoded = Schema.decodeOption(HidPayloadJsonSchema)(line);
+    if (Option.isNone(decoded)) return;
+    const parsed = decoded.value;
     const id = Number(parsed["id"]);
     const call = this.pending.get(id);
     if (!call) return;
@@ -307,9 +298,9 @@ export class IosHidClient {
 
   private call(
     method: string,
-    params: Record<string, unknown> = {},
+    params: HidParams = {},
     timeoutMs?: number,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<Schema.JsonObject> {
     if (this.closed) {
       return Promise.reject(new Error("spana-ios-hid client is closed"));
     }
