@@ -1,6 +1,6 @@
 import { ifDefined, whenObj } from "../../core/compact.js";
 import type { Element } from "../../schemas/element.js";
-import { tokenizeXML, type RawNode } from "../common/xml-tokenizer.js";
+import { tokenizeXML, type ParsedAttr, type RawNode } from "../common/xml-tokenizer.js";
 
 /**
  * iOS element types that are considered clickable/interactive.
@@ -27,6 +27,18 @@ const CLICKABLE_TYPES = new Set([
   "XCUIElementTypePageIndicator",
 ]);
 
+const TEXT_FIELD_TYPES = new Set([
+  "XCUIElementTypeTextField",
+  "XCUIElementTypeSecureTextField",
+  "XCUIElementTypeTextView",
+  "XCUIElementTypeSearchField",
+]);
+
+interface ResolvedTextAndValue {
+  readonly value: string | undefined;
+  readonly text: string | undefined;
+}
+
 /**
  * Post-processes RawNodes from the shared tokenizer for iOS.
  * Resolves tagName from the `type` attribute (iOS WDA includes both the tag
@@ -39,6 +51,49 @@ function prepareIOSNode(node: RawNode): void {
   }
 }
 
+function parseIntAttr(attrs: ParsedAttr, key: string): number {
+  const raw = attrs[key];
+  return raw !== undefined ? parseInt(raw, 10) : 0;
+}
+
+function parseBoolAttr(attrs: ParsedAttr, key: string): boolean | undefined {
+  const raw = attrs[key];
+  return raw !== undefined ? raw === "true" : undefined;
+}
+
+function parseBounds(attrs: ParsedAttr): Element["bounds"] {
+  return {
+    x: parseIntAttr(attrs, "x"),
+    y: parseIntAttr(attrs, "y"),
+    width: parseIntAttr(attrs, "width"),
+    height: parseIntAttr(attrs, "height"),
+  };
+}
+
+function resolveTextAndValue(
+  attrs: ParsedAttr,
+  elementType: string | undefined,
+  accessibilityLabel: string | undefined,
+): ResolvedTextAndValue {
+  // For text fields, `value` is the input value (never fall back to `label`, which is the placeholder/field name)
+  const isTextField = elementType !== undefined && TEXT_FIELD_TYPES.has(elementType);
+  const rawValue = attrs["value"] || undefined;
+  const value = isTextField ? rawValue : undefined;
+  // On iOS, buttons and static controls expose their visible caption via `label`
+  // with no `value`. Fall back to `label` for non-input elements so `{ text: "Continue" }`
+  // matches buttons on iOS just like Android.
+  const text = rawValue ?? (!isTextField ? accessibilityLabel : undefined);
+  return { value, text };
+}
+
+function copyAttributes(attrs: ParsedAttr): ParsedAttr {
+  const attributes: ParsedAttr = {};
+  for (const [key, val] of Object.entries(attrs)) {
+    attributes[key] = val;
+  }
+  return attributes;
+}
+
 function rawNodeToElement(node: RawNode): Element {
   const a = node.attrs;
   const elementType = node.tagName || undefined;
@@ -47,39 +102,19 @@ function rawNodeToElement(node: RawNode): Element {
   const id = a["name"] || undefined;
   // `label` is the human-readable accessibility label
   const accessibilityLabel = a["label"] || undefined;
+  const { value, text } = resolveTextAndValue(a, elementType, accessibilityLabel);
+  const bounds = parseBounds(a);
 
-  // For text fields, `value` is the input value (never fall back to `label`, which is the placeholder/field name)
-  const isTextField =
-    elementType === "XCUIElementTypeTextField" ||
-    elementType === "XCUIElementTypeSecureTextField" ||
-    elementType === "XCUIElementTypeTextView" ||
-    elementType === "XCUIElementTypeSearchField";
-  const value = isTextField ? a["value"] || undefined : undefined;
-  // On iOS, buttons and static controls expose their visible caption via `label`
-  // with no `value`. Fall back to `label` for non-input elements so `{ text: "Continue" }`
-  // matches buttons on iOS just like Android.
-  const text = a["value"] || (!isTextField ? accessibilityLabel : undefined) || undefined;
-
-  const x = a["x"] !== undefined ? parseInt(a["x"], 10) : 0;
-  const y = a["y"] !== undefined ? parseInt(a["y"], 10) : 0;
-  const width = a["width"] !== undefined ? parseInt(a["width"], 10) : 0;
-  const height = a["height"] !== undefined ? parseInt(a["height"], 10) : 0;
-  const bounds = { x, y, width, height };
-
-  const enabled = a["enabled"] !== undefined ? a["enabled"] === "true" : undefined;
+  const enabled = parseBoolAttr(a, "enabled");
   // iOS uses `visible` for display state
-  const visible = a["visible"] !== undefined ? a["visible"] === "true" : undefined;
-  const focused = a["focused"] !== undefined ? a["focused"] === "true" : undefined;
+  const visible = parseBoolAttr(a, "visible");
+  const focused = parseBoolAttr(a, "focused");
 
   // iOS doesn't expose a clickable attribute — infer from element type
   const clickable = elementType !== undefined ? CLICKABLE_TYPES.has(elementType) : undefined;
 
   // Pass through raw attributes for getAttribute() introspection
-  const attributes: Record<string, string> = {};
-  for (const [key, val] of Object.entries(a)) {
-    attributes[key] = val;
-  }
-
+  const attributes = copyAttributes(a);
   const children = node.children.length > 0 ? node.children.map(rawNodeToElement) : undefined;
 
   return {

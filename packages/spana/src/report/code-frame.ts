@@ -1,3 +1,4 @@
+import { Result } from "effect";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -39,25 +40,36 @@ function normalizeStackFile(raw: string): string {
   return trimmed;
 }
 
+function matchStackLine(rawLine: string): readonly [string, string, string] | undefined {
+  const line = rawLine.trim();
+  if (!line.startsWith("at ")) return undefined;
+  // Matches both "at fn (/path/file.ts:12:5)" and "at /path/file.ts:12:5"
+  const match = line.match(/\((.+):(\d+):(\d+)\)$/) ?? line.match(/^at\s+(.+):(\d+):(\d+)$/);
+  if (!match) return undefined;
+  const [, rawFile, rawLineNum, rawColNum] = match;
+  return rawFile && rawLineNum && rawColNum ? [rawFile, rawLineNum, rawColNum] : undefined;
+}
+
+function parseStackLine(rawLine: string): ParsedStackFrame | undefined {
+  const parts = matchStackLine(rawLine);
+  if (!parts) return undefined;
+  const [rawFile, rawLineNum, rawColNum] = parts;
+  const file = normalizeStackFile(rawFile);
+  const lineNum = Number.parseInt(rawLineNum, 10);
+  const colNum = Number.parseInt(rawColNum, 10);
+  if (!file || !Number.isFinite(lineNum) || lineNum < 1) return undefined;
+  return {
+    file,
+    line: lineNum,
+    column: Number.isFinite(colNum) && colNum > 0 ? colNum : 1,
+  };
+}
+
 function parseStackFrames(stack: string): ParsedStackFrame[] {
   const frames: ParsedStackFrame[] = [];
   for (const rawLine of stack.split("\n")) {
-    const line = rawLine.trim();
-    if (!line.startsWith("at ")) continue;
-    // Matches both "at fn (/path/file.ts:12:5)" and "at /path/file.ts:12:5"
-    const match = line.match(/\((.+):(\d+):(\d+)\)$/) ?? line.match(/^at\s+(.+):(\d+):(\d+)$/);
-    if (!match) continue;
-    const [, rawFile, rawLineNum, rawColNum] = match;
-    if (!rawFile || !rawLineNum || !rawColNum) continue;
-    const file = normalizeStackFile(rawFile);
-    const lineNum = Number.parseInt(rawLineNum, 10);
-    const colNum = Number.parseInt(rawColNum, 10);
-    if (!file || !Number.isFinite(lineNum) || lineNum < 1) continue;
-    frames.push({
-      file,
-      line: lineNum,
-      column: Number.isFinite(colNum) && colNum > 0 ? colNum : 1,
-    });
+    const parsed = parseStackLine(rawLine);
+    if (parsed) frames.push(parsed);
   }
   return frames;
 }
@@ -65,6 +77,29 @@ function parseStackFrames(stack: string): ParsedStackFrame[] {
 function isInternalFrame(file: string): boolean {
   const normalized = file.replaceAll("\\", "/");
   return INTERNAL_FRAME_PATTERNS.some((re) => re.test(normalized));
+}
+
+function pickRelevantFrame(
+  frames: readonly ParsedStackFrame[],
+  preferredFile?: string,
+): ParsedStackFrame | undefined {
+  const normalizedPreferred = preferredFile ? normalizeStackFile(preferredFile) : undefined;
+  // 1. Prefer exact match to the failing flow file
+  const exact = normalizedPreferred
+    ? frames.find(
+        (f) =>
+          (f.file === normalizedPreferred || f.file.endsWith(normalizedPreferred)) &&
+          existsSync(f.file),
+      )
+    : undefined;
+  if (exact) return exact;
+
+  // 2. Next prefer any .flow.ts / .flow.js frame that exists on disk
+  const flowFrame = frames.find((f) => /\.flow\.[cm]?[jt]sx?$/.test(f.file) && existsSync(f.file));
+  if (flowFrame) return flowFrame;
+
+  // 3. Otherwise pick the first non-internal frame that exists on disk
+  return frames.find((f) => !isInternalFrame(f.file) && existsSync(f.file));
 }
 
 export function formatCodeFrame(
@@ -102,42 +137,15 @@ export function extractCodeFrame(
   preferredFile?: string,
   contextLines = 3,
 ): ExtractedCodeFrame | undefined {
-  if (!stack) return undefined;
-  const frames = parseStackFrames(stack);
-  if (frames.length === 0) return undefined;
-
-  const normalizedPreferred = preferredFile ? normalizeStackFile(preferredFile) : undefined;
-
-  // 1. Prefer exact match to the failing flow file
-  let chosen = normalizedPreferred
-    ? frames.find(
-        (f) =>
-          (f.file === normalizedPreferred || f.file.endsWith(normalizedPreferred)) &&
-          existsSync(f.file),
-      )
-    : undefined;
-
-  // 2. Next prefer any .flow.ts / .flow.js frame that exists on disk
-  if (!chosen) {
-    chosen = frames.find((f) => /\.flow\.[cm]?[jt]sx?$/.test(f.file) && existsSync(f.file));
-  }
-
-  // 3. Otherwise pick the first non-internal frame that exists on disk
-  if (!chosen) {
-    chosen = frames.find((f) => !isInternalFrame(f.file) && existsSync(f.file));
-  }
-
+  const chosen = stack ? pickRelevantFrame(parseStackFrames(stack), preferredFile) : undefined;
   if (!chosen) return undefined;
 
-  try {
-    const source = readFileSync(chosen.file, "utf8");
-    const frame = formatCodeFrame(source, chosen.line, chosen.column, contextLines);
-    if (!frame) return undefined;
-    return {
-      location: { file: chosen.file, line: chosen.line, column: chosen.column },
-      frame,
-    };
-  } catch {
-    return undefined;
-  }
+  const source = Result.getOrUndefined(Result.try(() => readFileSync(chosen.file, "utf8")));
+  const frame = source ? formatCodeFrame(source, chosen.line, chosen.column, contextLines) : "";
+  return frame
+    ? {
+        location: { file: chosen.file, line: chosen.line, column: chosen.column },
+        frame,
+      }
+    : undefined;
 }
