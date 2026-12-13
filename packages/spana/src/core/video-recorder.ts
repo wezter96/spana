@@ -1,3 +1,4 @@
+import { ifTruthy } from "./compact.js";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -269,7 +270,7 @@ export async function startCdpScreencastRecorder(
         viewport: stopOpts.viewport,
         frames,
         steps: stopOpts.steps ?? [],
-        ...(videoPath ? { videoPath } : {}),
+        ...ifTruthy(videoPath, (v) => ({ videoPath: v })),
       };
 
       const playbackJsonPath = join(stopOpts.outputDir, `${stopOpts.fileStem}-playback.json`);
@@ -438,7 +439,7 @@ export function buildPlaybackTraceFromSteps(input: {
       durationMs: step.durationMs,
       status: step.status,
       error: step.error,
-      ...(tapPoint ? { tapPoint } : {}),
+      ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
     });
 
     const img = step.attachments?.find(
@@ -470,7 +471,7 @@ export function buildPlaybackTraceFromSteps(input: {
     viewport: input.viewport,
     frames,
     steps: markers,
-    ...(input.videoPath ? { videoPath: input.videoPath } : {}),
+    ...ifTruthy(input.videoPath, (v) => ({ videoPath: v })),
   };
 }
 

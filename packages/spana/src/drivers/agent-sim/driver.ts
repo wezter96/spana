@@ -1,3 +1,4 @@
+import { ifTruthy } from "../../core/compact.js";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -189,7 +190,7 @@ export function createAgentSimDriver(
     };
 
     const service: RawDriverService = {
-      ...(options?.domChannel ? { domChannel: options.domChannel } : {}),
+      ...ifTruthy(options?.domChannel, (domChannel) => ({ domChannel })),
 
       dumpHierarchy: Effect.tryPromise({
         try: async () => {

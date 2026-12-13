@@ -1,3 +1,4 @@
+import { ifTruthy, whenObj } from "./compact.js";
 import { PNG } from "pngjs";
 import pixelmatch from "pixelmatch";
 import { comparePngNative } from "./native-accel.js";
@@ -107,8 +108,8 @@ export function compareScreenshots(
       match: native.match,
       diffPixelCount: native.diffPixelCount,
       diffPixelRatio: native.diffPixelRatio,
-      ...(native.sizeMismatch ? { sizeMismatch: true } : {}),
-      ...(native.diffImage ? { diffImage: native.diffImage } : {}),
+      ...whenObj(native.sizeMismatch, { sizeMismatch: true }),
+      ...ifTruthy(native.diffImage, (v) => ({ diffImage: v })),
       mode,
     };
   }
@@ -132,7 +133,7 @@ export function compareScreenshots(
   const diffPng = new PNG({ width, height });
   const diffPixelCount = pixelmatch(expectedPng.data, actualPng.data, diffPng.data, width, height, {
     threshold,
-    ...(mode === "layout-tolerant" ? { includeAA: false } : {}),
+    ...whenObj(mode === "layout-tolerant", { includeAA: false }),
   });
 
   const pixelRatio = totalPixels === 0 ? 0 : diffPixelCount / totalPixels;

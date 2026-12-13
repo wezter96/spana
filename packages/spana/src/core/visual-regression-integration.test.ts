@@ -11,9 +11,7 @@ import {
 } from "./baseline-manager.js";
 import { compareScreenshots } from "./screenshot-compare.js";
 
-// ---------------------------------------------------------------------------
 // Helpers
-// ---------------------------------------------------------------------------
 
 function makePng(
   width: number,
@@ -45,9 +43,7 @@ function makeTempDir(): string {
   return tempDir;
 }
 
-// ---------------------------------------------------------------------------
 // Test 1: write baseline, read back, compare with same image → match
-// ---------------------------------------------------------------------------
 
 describe("baseline-manager + screenshot-compare: write and compare same image", () => {
   test("red PNG written as baseline matches when compared with itself", () => {
@@ -74,9 +70,7 @@ describe("baseline-manager + screenshot-compare: write and compare same image", 
   });
 });
 
-// ---------------------------------------------------------------------------
 // Test 2: compare baseline with different (blue) image → mismatch with diff
-// ---------------------------------------------------------------------------
 
 describe("baseline-manager + screenshot-compare: mismatch produces diff image", () => {
   test("blue image differs from red baseline, diff image returned", () => {
@@ -105,9 +99,7 @@ describe("baseline-manager + screenshot-compare: mismatch produces diff image", 
   });
 });
 
-// ---------------------------------------------------------------------------
 // Test 3: resolveBaselinePath produces correct paths
-// ---------------------------------------------------------------------------
 
 describe("resolveBaselinePath integration", () => {
   test("path segments are correct for a real temp directory flow", () => {

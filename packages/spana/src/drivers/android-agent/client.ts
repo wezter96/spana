@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { createConnection, type Socket } from "node:net";
 import { asOptString, isRecord } from "../../core/type-guards.js";
 import type { Element } from "../../schemas/element.js";
@@ -183,13 +184,11 @@ export class AndroidAgentClient {
 
   async findElements(query: AndroidAgentFindQuery): Promise<Element[]> {
     const params: Record<string, unknown> = {
-      ...(query.id !== undefined ? { id: query.id } : {}),
-      ...(query.text !== undefined ? { text: query.text } : {}),
-      ...(query.exact !== undefined ? { exact: query.exact } : {}),
-      ...(query.accessibilityLabel !== undefined
-        ? { accessibilityLabel: query.accessibilityLabel }
-        : {}),
-      ...(query.classNames !== undefined ? { classNames: query.classNames } : {}),
+      ...ifDefined(query.id, (v) => ({ id: v })),
+      ...ifDefined(query.text, (v) => ({ text: v })),
+      ...ifDefined(query.exact, (v) => ({ exact: v })),
+      ...ifDefined(query.accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+      ...ifDefined(query.classNames, (v) => ({ classNames: v })),
     };
     const res = await this.call<Element[]>("findElements", params);
     return Array.isArray(res) ? res : [];

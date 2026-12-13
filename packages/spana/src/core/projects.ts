@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { optionalItems } from "./compact.js";
 import type { FlowDefinition } from "../api/flow.js";
 import type {
   BrowserName,
@@ -90,7 +92,7 @@ function globToRegExp(pattern: string): RegExp {
 
 function matchesPattern(target: string, pattern: string | RegExp): boolean {
   const normalized = target.replaceAll("\\", "/");
-  if (pattern instanceof RegExp) return pattern.test(normalized);
+  if (Predicate.isRegExp(pattern)) return pattern.test(normalized);
   if (pattern.includes("*") || pattern.includes("?")) {
     return globToRegExp(pattern).test(normalized);
   }
@@ -225,7 +227,7 @@ export function resolveProjectExecutionPlan(
 
   for (const name of activeNames) {
     const proj = byName.get(name)!;
-    for (const dep of new Set([...(proj.dependencies ?? []), ...(proj.runAfter ?? [])])) {
+    for (const dep of new Set([...optionalItems(proj.dependencies), ...optionalItems(proj.runAfter)])) {
       if (!activeNames.has(dep)) continue;
       inDegree.set(name, (inDegree.get(name) ?? 0) + 1);
       dependents.get(dep)!.push(name);

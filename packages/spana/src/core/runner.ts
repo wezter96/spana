@@ -1,3 +1,6 @@
+import { Predicate } from "effect";
+import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
+import { ifTruthy } from "./compact.js";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isRecord } from "./type-guards.js";
@@ -15,7 +18,7 @@ export interface DiscoverOptions {
 }
 
 function compileGrepPattern(pattern: string | RegExp): RegExp {
-  if (pattern instanceof RegExp) return pattern;
+  if (Predicate.isRegExp(pattern)) return pattern;
   // Support /pattern/flags literal syntax
   const slashMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);
   if (slashMatch) {
@@ -114,7 +117,7 @@ export async function loadTestSource(filePath: string): Promise<FlowDefinition[]
 }
 
 async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {
-  let compileFeature: typeof import("../gherkin/compiler.js").compileFeature;
+  let compileFeature: typeof CompileFeatureFn;
   try {
     const mod = await import("../gherkin/compiler.js");
     compileFeature = mod.compileFeature;
@@ -259,11 +262,11 @@ export function getFlowSkip(flow: FlowDefinition, platform: Platform): FlowResul
         status: "skipped",
         durationMs: 0,
         modifier,
-        ...(flow.config.tags ? { tags: flow.config.tags } : {}),
-        ...(flow.config.annotations ? { annotations: flow.config.annotations } : {}),
-        ...(typeof condition === "object" && condition.reason
-          ? { skipReason: condition.reason }
-          : {}),
+        ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+        ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
+        ...ifTruthy(typeof condition === "object" ? condition.reason : undefined, (skipReason) => ({
+          skipReason,
+        })),
       };
     }
   }

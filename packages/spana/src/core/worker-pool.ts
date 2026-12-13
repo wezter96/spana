@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifTruthy, optionalItems } from "./compact.js";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -114,7 +116,7 @@ export async function startSharedFlowQueueServer(
           body = { flowName: null, flowNames: null };
         } else {
           const leaseId = String(nextLease++);
-          leases.set(leaseId, { release: () => r.release(), ...(claimant ? { claimant } : {}) });
+          leases.set(leaseId, { release: () => r.release(), ...ifTruthy(claimant, (v) => ({ claimant: v })) });
           if (claimant) {
             const list = claimsByClaimant.get(claimant) ?? [];
             list.push(...r.unit);
@@ -145,7 +147,7 @@ export async function startSharedFlowQueueServer(
   return {
     url,
     remaining: () => scheduler.remaining(),
-    claims: (claimant) => [...(claimsByClaimant.get(String(claimant)) ?? [])],
+    claims: (claimant) => [...optionalItems(claimsByClaimant.get(String(claimant)))],
     releaseClaimant: (claimant) => {
       for (const [id, lease] of leases) {
         if (lease.claimant === String(claimant)) releaseLease(id);
@@ -439,7 +441,7 @@ export async function runMultiProcessPool(
           const child = spawnFn(spec.command, spec.args, {
             env: { ...process.env, ...spec.env, SPANA_QUEUE_CLAIMANT: String(shardIdx + 1) },
             stdio: "inherit",
-            ...(spec.cwd ? { cwd: spec.cwd } : {}),
+            ...ifTruthy(spec.cwd, (v) => ({ cwd: v })),
           });
           child.on("error", reject);
           child.on("close", (code) => resolve(code));
@@ -448,7 +450,7 @@ export async function runMultiProcessPool(
           options.queue?.releaseClaimant(shardIdx + 1);
         });
       } catch (err) {
-        spawnError = err instanceof Error ? err.message : String(err);
+        spawnError = Predicate.isError(err) ? err.message : String(err);
       }
 
       let shardResults: TestResult[] = [];
@@ -489,7 +491,7 @@ export async function runMultiProcessPool(
         exitCode,
         durationMs: Date.now() - shardStart,
         results: shardResults,
-        ...(spawnError ? { error: spawnError } : {}),
+        ...ifTruthy(spawnError, (val) => ({ error: val })),
       };
     }),
   );

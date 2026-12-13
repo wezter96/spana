@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { AppiumClient } from "./client.js";
@@ -60,7 +61,7 @@ async function captureError(action: () => Promise<unknown>): Promise<Error> {
     await action();
     throw new Error("Expected action to fail");
   } catch (error) {
-    return error instanceof Error ? error : new Error(String(error));
+    return Predicate.isError(error) ? error : new Error(String(error));
   }
 }
 

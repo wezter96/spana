@@ -1,3 +1,4 @@
+import { ifTruthy } from "../../core/compact.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
@@ -54,6 +55,7 @@ export function uprightToPanelRatio(
       const v = y / h;
       return [clamp01(1 - u), clamp01(1 - v)];
     }
+    case "portrait":
     default:
       return [clamp01(x / w), clamp01(y / h)];
   }
@@ -110,7 +112,7 @@ export function readAgentSimScreenInfo(
       width: Math.round(pxW / scale),
       height: Math.round(pxH / scale),
       scale,
-      ...(modelName ? { deviceName: modelName } : {}),
+      ...ifTruthy(modelName, (val) => ({ deviceName: val })),
     };
   } catch {
     return null;

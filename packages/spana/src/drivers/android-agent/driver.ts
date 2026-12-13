@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import type { Element } from "../../schemas/element.js";
 import { isRecord } from "../../core/type-guards.js";
@@ -667,7 +667,7 @@ export function createAndroidAgentDriver(
             }
           },
           catch: (e) =>
-            e instanceof DriverError
+            Schema.is(DriverError)(e)
               ? e
               : new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` }),
         }),

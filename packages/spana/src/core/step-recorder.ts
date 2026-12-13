@@ -1,5 +1,6 @@
+import { whenObj } from "./compact.js";
 import { DriverError } from "../errors.js";
-import { Cause, Effect, Exit, Option } from "effect";
+import { Cause, Effect, Exit, Option, Predicate } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Attachment, StepResult } from "../report/types.js";
 import type { ResolvedArtifactConfig } from "./artifacts.js";
@@ -43,7 +44,7 @@ export interface StepRecorder {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return Predicate.isError(error) ? error.message : String(error);
 }
 
 function createStepResult(
@@ -62,7 +63,7 @@ function createStepResult(
     durationMs,
     error,
     attachments: attachments && attachments.length > 0 ? attachments : undefined,
-    ...(timings && Object.keys(timings).length > 0 ? { timings } : {}),
+    ...whenObj(timings && Object.keys(timings).length > 0, { timings }),
   };
 }
 
@@ -214,7 +215,7 @@ export function createStepRecorder(
                   ),
                 catch: (error) =>
                   new DriverError({
-                    message: error instanceof Error ? error.message : String(error),
+                    message: Predicate.isError(error) ? error.message : String(error),
                   }),
               }).pipe(Effect.orDie);
               if (attachment) attachments.push(attachment);

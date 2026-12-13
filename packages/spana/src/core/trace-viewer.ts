@@ -1,3 +1,4 @@
+import { ifDefined, ifTruthy } from "./compact.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserConsoleLog, BrowserHAR, BrowserJSError } from "../drivers/raw-driver.js";
@@ -97,9 +98,9 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
       status: step.status,
       startedAtMs,
       durationMs: step.durationMs,
-      ...(step.selector !== undefined ? { selector: step.selector } : {}),
-      ...(step.error ? { error: step.error } : {}),
-      ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
+      ...ifDefined(step.selector, (v) => ({ selector: v })),
+      ...ifTruthy(step.error, (v) => ({ error: v })),
+      ...ifTruthy(screenshotDataUrl, (v) => ({ screenshotDataUrl: v })),
     };
   });
 
@@ -137,14 +138,14 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
     status: input.status,
     startedAt: input.startedAt ?? new Date().toISOString(),
     durationMs: input.durationMs,
-    ...(input.viewport ? { viewport: input.viewport } : {}),
+    ...ifTruthy(input.viewport, (v) => ({ viewport: v })),
     steps,
     consoleLogs: input.consoleLogs ?? [],
     jsErrors: input.jsErrors ?? [],
     network,
-    ...(input.domSnapshot ? { domSnapshot: input.domSnapshot } : {}),
-    ...(input.ariaSnapshot ? { ariaSnapshot: input.ariaSnapshot } : {}),
-    ...(input.error ? { error: input.error } : {}),
+    ...ifTruthy(input.domSnapshot, (v) => ({ domSnapshot: v })),
+    ...ifTruthy(input.ariaSnapshot, (v) => ({ ariaSnapshot: v })),
+    ...ifTruthy(input.error, (v) => ({ error: v })),
   };
 }
 

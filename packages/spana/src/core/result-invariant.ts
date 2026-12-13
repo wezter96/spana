@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+import { ifTruthy } from "./compact.js";
 import type { FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
 import { executeFlow, type EngineConfig, type TestResult } from "./engine.js";
@@ -8,7 +10,7 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 // exited, a result was lost) into a failed result that names the reason.
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return Predicate.isError(error) ? error.message : String(error);
 }
 
 /** A failed result for a flow that has no result of its own. */
@@ -29,7 +31,7 @@ function noResultFailure(
       suggestion:
         "spana counted this flow as started or queued but never got a result for it. The reason above says what stopped it; rerun the flow on its own to see its own error.",
     },
-    ...(flow.config?.tags ? { tags: flow.config.tags } : {}),
+    ...ifTruthy(flow.config?.tags, (tags) => ({ tags })),
   };
 }
 
@@ -54,7 +56,7 @@ export async function executeFlowSafely(
       `the flow engine threw outside the flow body: ${errorMessage(error)}`,
     );
     result.durationMs = Date.now() - started;
-    if (error instanceof Error && error.stack && result.error) result.error.stack = error.stack;
+    if (Predicate.isError(error) && error.stack && result.error) result.error.stack = error.stack;
     return result;
   }
 }
