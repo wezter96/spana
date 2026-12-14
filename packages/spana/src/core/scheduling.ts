@@ -184,53 +184,53 @@ export interface WorkScheduler<T> {
  */
 export type ExclusiveWindow = "start" | "end" | "inline";
 
+interface Chain {
+  total: number;
+}
+
 interface PendingEntry<T> {
   unit: T[];
-  idx: number;
+  resources: Array<{ chain: Chain; contribution: number }>;
   claim: UnitClaim;
   weight: number;
 }
 
 function buildPendingEntries<T>(
   units: T[][],
+  chains: Map<string, Chain>,
   claimOf: (unit: T[]) => UnitClaim,
   weightOf?: (unit: T[]) => number,
 ): PendingEntry<T>[] {
   const pending: PendingEntry<T>[] = [];
   for (const unit of units) {
     if (unit.length === 0) continue;
-    pending.push({
-      unit,
-      idx: pending.length,
-      claim: claimOf(unit),
-      weight: Math.max(0, weightOf?.(unit) ?? 1),
-    });
+    const claim = claimOf(unit);
+    const weight = Math.max(0, weightOf?.(unit) ?? 1);
+    // Resolve each resource name once. All claims on it share a pending total.
+    const resources = isEmptyClaim(claim)
+      ? []
+      : keysOf(claim).map(([key, max]) => {
+          let chain = chains.get(key);
+          if (!chain) {
+            chain = { total: 0 };
+            chains.set(key, chain);
+          }
+          return { chain, contribution: weight / max };
+        });
+    pending.push({ unit, claim, weight, resources });
   }
   return pending;
 }
 
 function isExclusiveTurn<T>(
   window: ExclusiveWindow,
-  exclusivePositions: readonly number[],
-  otherPositions: readonly number[],
+  exclusiveCount: number,
   pending: readonly PendingEntry<T>[],
 ): boolean {
-  if (exclusivePositions.length === 0) return false;
+  if (exclusiveCount === 0) return false;
   if (window === "start") return true;
-  if (window === "end") return otherPositions.length === 0;
+  if (window === "end") return exclusiveCount === pending.length;
   return pending[0]?.claim.exclusive === true;
-}
-
-interface PartitionedPositions {
-  exclusivePositions: number[];
-  otherPositions: number[];
-}
-
-function partitionPendingPositions<T>(pending: readonly PendingEntry<T>[]): PartitionedPositions {
-  const exclusivePositions: number[] = [];
-  const otherPositions: number[] = [];
-  pending.forEach((p, pos) => (p.claim.exclusive ? exclusivePositions : otherPositions).push(pos));
-  return { exclusivePositions, otherPositions };
 }
 
 export function createWorkScheduler<T>(
@@ -245,8 +245,10 @@ export function createWorkScheduler<T>(
 ): WorkScheduler<T> {
   const locks = options.locks ?? new ScheduleLocks();
   const window = options.exclusiveWindow ?? "start";
-  const pending = buildPendingEntries(units, options.claimOf, options.weightOf);
-  const constrained = pending.some((p) => !isEmptyClaim(p.claim));
+  const chains = new Map<string, Chain>();
+  const pending = buildPendingEntries(units, chains, options.claimOf, options.weightOf);
+  let exclusiveCount = pending.filter((p) => p.claim.exclusive).length;
+  const constrained = exclusiveCount > 0 || chains.size > 0;
   const owner = {};
   let closed = false;
 
@@ -256,7 +258,10 @@ export function createWorkScheduler<T>(
       throw new Error(`No pending work unit at index ${pos}`);
     }
     locks.acquire(entry.claim);
-    if (!pending.some((p) => p.claim.exclusive)) locks.setDemand(owner, false);
+    if (entry.claim.exclusive) {
+      exclusiveCount--;
+      if (exclusiveCount === 0) locks.setDemand(owner, false);
+    }
     let released = false;
     return {
       unit: entry.unit,
@@ -268,25 +273,21 @@ export function createWorkScheduler<T>(
     };
   };
 
-  /** Pick among `candidates` (positions in `pending`) the startable one with the highest priority. */
-  const pickByPriority = (candidates: number[]): number | undefined => {
-    // A unit's priority is the longest chain it is part of: its own weight, or the pending work
-    // behind any lock/slot it takes (divided by the slot size). Locked chains start early, so
-    // they do not end up as a serial tail.
-    const chain = new Map<string, number>();
+  const pickByPriority = (): number | undefined => {
+    // Recompute in queue order to preserve floating-point ties after each lease.
+    for (const chain of chains.values()) chain.total = 0;
     for (const p of pending) {
-      for (const [key, max] of keysOf(p.claim)) {
-        chain.set(key, (chain.get(key) ?? 0) + p.weight / max);
-      }
+      for (const r of p.resources) r.chain.total += r.contribution;
     }
     let best: number | undefined;
     let bestPriority = -Infinity;
-    for (const pos of candidates) {
+    for (let pos = 0; pos < pending.length; pos++) {
       const p = pending[pos];
-      if (!p || !locks.canAcquire(p.claim)) continue;
+      if (!p || p.claim.exclusive) continue;
+      // Start long lock chains early so they don't become a serial tail.
       let priority = p.weight;
-      for (const [key] of keysOf(p.claim)) priority = Math.max(priority, chain.get(key) ?? 0);
-      if (priority > bestPriority) {
+      for (const r of p.resources) priority = Math.max(priority, r.chain.total);
+      if (priority > bestPriority && locks.canAcquire(p.claim)) {
         best = pos;
         bestPriority = priority;
       }
@@ -294,12 +295,10 @@ export function createWorkScheduler<T>(
     return best;
   };
 
-  const tryClaimExclusive = (
-    exclusivePositions: readonly number[],
-  ): WorkLease<T> | "wait" | undefined => {
-    const pos = exclusivePositions[0];
-    const entry = pos !== undefined ? pending[pos] : undefined;
-    if (pos === undefined || !entry) return undefined;
+  const tryClaimExclusive = (): WorkLease<T> | "wait" | undefined => {
+    const pos = pending.findIndex((p) => p.claim.exclusive);
+    const entry = pending[pos];
+    if (!entry) return undefined;
     if (locks.canAcquire(entry.claim)) return lease(pos);
     locks.setDemand(owner, true);
     return "wait";
@@ -310,14 +309,13 @@ export function createWorkScheduler<T>(
     if (!constrained) {
       return locks.canAcquire({}) ? lease(0) : "wait";
     }
-    const { exclusivePositions, otherPositions } = partitionPendingPositions(pending);
-    if (isExclusiveTurn(window, exclusivePositions, otherPositions, pending)) {
-      const claimed = tryClaimExclusive(exclusivePositions);
+    if (isExclusiveTurn(window, exclusiveCount, pending)) {
+      const claimed = tryClaimExclusive();
       if (claimed !== undefined) return claimed;
     }
     // Not an exclusive unit's turn: this scheduler is not waiting for the pool to drain.
     locks.setDemand(owner, false);
-    const pos = pickByPriority(otherPositions);
+    const pos = pickByPriority();
     return pos === undefined ? "wait" : lease(pos);
   };
 

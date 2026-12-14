@@ -97,6 +97,31 @@ const overlapping = (group: Span[], all: Span[] = group) =>
     all.filter((b) => a !== b && overlaps(a, b)).map((b) => `${a.name}|${b.name}`),
   );
 
+test("project caps preserve queue ties and reprioritize after each lease", () => {
+  const scheduler = createWorkScheduler([["a1"], ["b1"], ["a2"], ["a3"], ["b2"], ["a4"]], {
+    claimOf: ([name = ""]) => ({ slots: [{ key: name.slice(0, 1), max: 2 }] }),
+  });
+  const take = () => {
+    const lease = scheduler.tryNext();
+    if (!lease || lease === "wait") throw new Error("expected a runnable unit");
+    return lease;
+  };
+  const first = take();
+  const second = take();
+  const third = take();
+  const fourth = take();
+  expect([first.unit, second.unit, third.unit, fourth.unit]).toEqual([
+    ["a1"],
+    ["a2"],
+    ["b1"],
+    ["b2"],
+  ]);
+  expect(scheduler.tryNext()).toBe("wait");
+  first.release();
+  expect(take().unit).toEqual(["a3"]);
+  expect(scheduler.takeRemaining()).toEqual([["a4"]]);
+});
+
 describe("locks: flows sharing a lock never overlap", () => {
   test("locked flows run one at a time while the other workers run other flows", async () => {
     const spans: Span[] = [];
