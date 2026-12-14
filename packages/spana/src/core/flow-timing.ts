@@ -290,7 +290,12 @@ const PATCHED = Symbol.for("spana.timeSinks.patched");
 
 type TimerCallback = (...cbArgs: JsValue[]) => void;
 type PromiseSleepFn = (ms?: number, ...rest: JsValue[]) => PromiseLike<JsValue> | void;
-type RawSetTimeoutFn = typeof globalThis.setTimeout;
+// Select the variadic callback signature for .call across DOM and Node overloads.
+type RawSetTimeoutFn = (
+  fn: TimerCallback,
+  ms?: number,
+  ...args: JsValue[]
+) => ReturnType<typeof globalThis.setTimeout>;
 
 const TimerCallbackSchema = Schema.declare(
   (value): value is TimerCallback => typeof value === "function",
