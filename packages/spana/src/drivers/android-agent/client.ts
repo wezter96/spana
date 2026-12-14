@@ -253,7 +253,7 @@ export class AndroidAgentClient {
       format: opts?.format ?? "png",
       quality: opts?.quality ?? 80,
     });
-    return new Uint8Array(Buffer.from(base64, "base64"));
+    return Buffer.from(base64, "base64");
   }
 
   async setOrientation(orientation: "PORTRAIT" | "LANDSCAPE"): Promise<void> {

@@ -406,6 +406,8 @@ export interface RawDriverService<_T extends string = string, R extends string =
 
   // Queries
   readonly takeScreenshot: Effect.Effect<Uint8Array, DriverError>;
+  /** Lossless capture for assertions when diagnostic screenshots can be JPEG. */
+  readonly takeVisualScreenshot?: Effect.Effect<Uint8Array, DriverError>;
   readonly takeFullPageScreenshot?: () => Effect.Effect<Uint8Array, DriverError>;
   readonly takeClippedScreenshot?: (clip: {
     x: number;

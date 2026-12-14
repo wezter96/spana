@@ -456,7 +456,7 @@ function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
 
     takeScreenshot: ui2Effect("Screenshot failed", async () => {
       const base64 = await client.getScreenshot();
-      return new Uint8Array(Buffer.from(base64, "base64"));
+      return Buffer.from(base64, "base64");
     }),
 
     getDeviceInfo: ui2Effect("Get device info failed", async () => {

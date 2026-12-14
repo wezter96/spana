@@ -1,3 +1,4 @@
+import { screenshotMime } from "../core/screenshot-format.js";
 import { Option, Predicate, Schema } from "effect";
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { createInterface } from "node:readline";
@@ -900,7 +901,7 @@ export class SpanaMcpServer {
         {
           type: "image",
           data: Buffer.from(png).toString("base64"),
-          mimeType: "image/png",
+          mimeType: screenshotMime(png),
         },
       ],
     };
@@ -959,7 +960,7 @@ export class SpanaMcpServer {
         {
           type: "image",
           data: Buffer.from(png).toString("base64"),
-          mimeType: "image/png",
+          mimeType: screenshotMime(png),
         },
       ],
     };

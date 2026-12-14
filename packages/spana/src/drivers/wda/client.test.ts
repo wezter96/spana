@@ -219,6 +219,32 @@ describe("WDA client", () => {
     expect(calls.filter((c) => c.path.endsWith("/appium/settings"))).toHaveLength(1);
   });
 
+  test("lossless visual checks switch WDA to PNG then resume JPEG diagnostics", async () => {
+    const image = { body: { value: "AQID" } };
+    const settings = { body: { value: {} } };
+    queue.push(
+      { body: { sessionId: "visual", value: {} } },
+      settings,
+      image,
+      settings,
+      image,
+      image,
+      settings,
+      image,
+    );
+    const client = new WDAClient("127.0.0.1", port, { screenshotFormat: "jpeg" });
+    await client.createSession("com.example.app");
+    await client.getScreenshot();
+    await Promise.all([
+      client.getScreenshot(true),
+      client.getScreenshot(true),
+      client.getScreenshot(),
+    ]);
+    expect(
+      calls.filter((c) => c.path.endsWith("/appium/settings")).map((c) => JSON.parse(c.body)),
+    ).toEqual([2, 0, 2].map((screenshotQuality) => ({ settings: { screenshotQuality } })));
+  });
+
   test("configureSessionSettings batches quiescence, animationCoolOff, inline attrs, and JPEG into one settings call", async () => {
     queue.push(
       { body: { sessionId: "session-8", value: {} } },

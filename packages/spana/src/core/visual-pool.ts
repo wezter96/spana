@@ -2,8 +2,9 @@ import { Worker } from "node:worker_threads";
 import { createHash } from "node:crypto";
 import {
   compareScreenshots,
-  type CompareOptions,
-  type CompareResult,
+  compareVisualBytes,
+  type VisualOptions,
+  type VisualResult,
 } from "./screenshot-compare.js";
 
 const idle: Worker[] = [];
@@ -13,9 +14,9 @@ function wakeNext() {
   const pos = pending.findIndex((job) => active < job.limit);
   if (pos >= 0) pending.splice(pos, 1)[0]?.start();
 }
-const hits = new Map<string, CompareResult>();
-function workerCompare(expected: Buffer, actual: Buffer, options: CompareOptions, limit: number) {
-  return new Promise<CompareResult>((resolve, reject) => {
+const hits = new Map<string, VisualResult>();
+function workerCompare(expected: Buffer, actual: Buffer, options: VisualOptions, limit: number) {
+  return new Promise<VisualResult>((resolve, reject) => {
     const start = () => {
       let worker: Worker;
       try {
@@ -45,13 +46,15 @@ function workerCompare(expected: Buffer, actual: Buffer, options: CompareOptions
       };
       worker.once("error", failed);
       worker.once("exit", (code) => failed(new Error("Visual comparison worker exited: " + code)));
-      worker.once("message", ({ result, error }: { result: CompareResult; error?: string }) => {
+      worker.once("message", ({ result, error }: { result: VisualResult; error?: string }) => {
         finish(true);
         if (error) {
           reject(new Error(error));
           return;
         }
         if (result.diffImage) result.diffImage = Buffer.from(result.diffImage);
+        if (result.maskedActual) result.maskedActual = Buffer.from(result.maskedActual);
+        if (result.maskedExpected) result.maskedExpected = Buffer.from(result.maskedExpected);
         resolve(result);
       });
       try {
@@ -69,16 +72,25 @@ function workerCompare(expected: Buffer, actual: Buffer, options: CompareOptions
 export async function compareVisual(
   expected: Buffer,
   actual: Buffer,
-  opts: CompareOptions,
+  opts: VisualOptions,
   workers = 0,
-) {
+): Promise<VisualResult> {
   if (!Number.isInteger(workers) || workers < 0 || workers > 8)
     throw new Error("comparisonWorkers must be between 0 and 8");
   if (expected.equals(actual)) return compareScreenshots(expected, actual, opts);
-  const { mode, threshold, maxDiffPixelRatio } = opts;
-  const options = { mode, threshold, maxDiffPixelRatio };
+  const { mode, threshold, maxDiffPixelRatio, mask, maskColor } = opts;
+  const options = { mode, threshold, maxDiffPixelRatio, mask, maskColor };
   const key = createHash("sha256")
-    .update(JSON.stringify([expected.length, mode, String(threshold), String(maxDiffPixelRatio)]))
+    .update(
+      JSON.stringify([
+        expected.length,
+        mode,
+        String(threshold),
+        String(maxDiffPixelRatio),
+        mask,
+        maskColor,
+      ]),
+    )
     .update(expected)
     .update(actual)
     .digest("hex");
@@ -86,7 +98,7 @@ export async function compareVisual(
   if (cached) return { ...cached };
   const result = workers
     ? await workerCompare(expected, actual, options, workers)
-    : compareScreenshots(expected, actual, options);
+    : await compareVisualBytes(expected, actual, options);
   if (result.match) {
     if (hits.size >= 256) hits.delete(hits.keys().next().value ?? "");
     hits.set(key, { ...result });

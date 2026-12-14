@@ -1,3 +1,4 @@
+import { screenshotMime } from "../core/screenshot-format.js";
 import { Option, Schema } from "effect";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, basename, relative } from "node:path";
@@ -22,7 +23,7 @@ function toBase64DataUri(filePath: string): string | null {
   let result: string | null = null;
   try {
     const data = readFileSync(filePath);
-    result = `data:image/png;base64,${data.toString("base64")}`;
+    result = `data:${screenshotMime(data)};base64,${data.toString("base64")}`;
   } catch (err) {
     if (process.env["SPANA_DEBUG"]) {
       process.stderr.write(`[spana] Failed to read image ${filePath}: ${String(err)}\n`);
@@ -72,7 +73,9 @@ function renderStep(step: StepResult, index: number): string {
 function renderScreenshots(steps: StepResult[]): string {
   const cards: string[] = [];
   for (const step of steps) {
-    const img = step.attachments?.find((a) => a.contentType === "image/png");
+    const img = step.attachments?.find(
+      (a) => a.contentType === "image/png" || a.contentType === "image/jpeg",
+    );
     if (!img) continue;
     const dataUri = toBase64DataUri(img.path);
     if (!dataUri) continue;
@@ -85,7 +88,9 @@ function renderScreenshots(steps: StepResult[]): string {
 }
 
 function renderFinalScreenshot(result: FlowResult): string {
-  const img = result.attachments?.find((a) => a.contentType === "image/png");
+  const img = result.attachments?.find(
+    (a) => a.contentType === "image/png" || a.contentType === "image/jpeg",
+  );
   if (!img) return "";
   const dataUri = toBase64DataUri(img.path);
   if (!dataUri) return "";

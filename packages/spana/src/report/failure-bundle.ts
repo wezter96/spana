@@ -89,6 +89,7 @@ type ArtifactMap = FailureBundle["artifacts"];
 
 const ARTIFACT_KEY_BY_FILENAME = new Map<string, string>([
   ["screenshot.png", "screenshot"],
+  ["screenshot.jpg", "screenshot"],
   ["hierarchy.json", "hierarchy"],
   ["console-logs.json", "consoleLogs"],
   ["js-errors.json", "jsErrors"],

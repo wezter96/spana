@@ -1,3 +1,4 @@
+import { decodeScreenshot } from "../../core/screenshot-format.js";
 import { Option, Schema } from "effect";
 import { ifDefined, whenObj } from "../../core/compact.js";
 import { splitGraphemes } from "../../core/graphemes.js";
@@ -184,7 +185,8 @@ export class WDAClient {
   private baseUrl: string;
   private sessionId: string | null = null;
   private inlineAttrsSessionId: string | null = null;
-  private screenshotSettingsSessionId: string | null = null;
+  private appliedScreenshotFormat: "jpeg" | "png" | null = null;
+  private screenshotQueue: Promise<void> = Promise.resolve();
   private cachedWindowSize: { sessionId: string; size: { width: number; height: number } } | null =
     null;
   private tapStrategy: "actions" | "wda";
@@ -277,7 +279,7 @@ export class WDAClient {
 
     this.sessionId = sessionId;
     this.inlineAttrsSessionId = null;
-    this.screenshotSettingsSessionId = null;
+    this.appliedScreenshotFormat = null;
     this.cachedWindowSize = null;
     return sessionId;
   }
@@ -290,7 +292,7 @@ export class WDAClient {
     } finally {
       this.sessionId = null;
       this.inlineAttrsSessionId = null;
-      this.screenshotSettingsSessionId = null;
+      this.appliedScreenshotFormat = null;
       this.cachedWindowSize = null;
     }
   }
@@ -307,7 +309,7 @@ export class WDAClient {
   attachSession(sessionId: string): void {
     this.sessionId = sessionId;
     this.inlineAttrsSessionId = null;
-    this.screenshotSettingsSessionId = null;
+    this.appliedScreenshotFormat = null;
     this.cachedWindowSize = null;
   }
 
@@ -368,7 +370,7 @@ export class WDAClient {
     await this.updateSettings(settings);
     this.inlineAttrsSessionId = this.sessionId;
     if (fmt === "jpeg") {
-      this.screenshotSettingsSessionId = this.sessionId;
+      this.appliedScreenshotFormat = "jpeg";
     }
   }
 
@@ -421,28 +423,28 @@ export class WDAClient {
     return typeof value === "string" ? value : "";
   }
 
-  /**
-   * Configure WDA screenshot encoding once per session when JPEG mode is requested.
-   * WDA `screenshotQuality`: 0 = lossless PNG (default), 2 = fast medium-quality JPEG.
-   */
-  async ensureScreenshotSettings(): Promise<void> {
-    if (this.screenshotFormat !== "jpeg") return;
-    if (!this.sessionId || this.screenshotSettingsSessionId === this.sessionId) return;
-    await this.updateSettings({ screenshotQuality: 2 });
-    this.screenshotSettingsSessionId = this.sessionId;
+  async ensureScreenshotSettings(lossless = false): Promise<void> {
+    const format = lossless ? "png" : this.screenshotFormat;
+    if (!this.sessionId || this.appliedScreenshotFormat === format) return;
+    if (!lossless && format === "png" && this.appliedScreenshotFormat === null) return;
+    const session = this.sessionId;
+    await this.updateSettings({ screenshotQuality: format === "jpeg" ? 2 : 0 });
+    if (this.sessionId === session) this.appliedScreenshotFormat = format;
   }
 
-  /**
-   * Captures the screen and returns PNG (default) or JPEG bytes.
-   *
-   * The Go client calls GET /session/{id}/screenshot (session-prefixed) and
-   * decodes the base64 value. We follow the same pattern.
-   */
-  async getScreenshot(): Promise<Uint8Array> {
-    await this.ensureScreenshotSettings();
-    const value = await this.request("GET", this.sessionPath("/screenshot"));
-    const base64 = typeof value === "string" ? value : "";
-    return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  getScreenshot(lossless = false): Promise<Uint8Array> {
+    // Quality is session-wide. Keep the settings change and GET together even
+    // when an assertion and a diagnostic capture start at the same time.
+    const capture = this.screenshotQueue.then(async () => {
+      await this.ensureScreenshotSettings(lossless);
+      const value = await this.request("GET", this.sessionPath("/screenshot"));
+      return decodeScreenshot(typeof value === "string" ? value : "");
+    });
+    this.screenshotQueue = capture.then(
+      () => undefined,
+      () => undefined,
+    );
+    return capture;
   }
 
   /** Returns the screen dimensions in logical points (cached per session until orientation/session changes). */

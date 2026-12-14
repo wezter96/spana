@@ -12,7 +12,9 @@ function formatDuration(ms: number): string {
 }
 
 function ScreenshotList({ attachments, label }: { attachments: Attachment[]; label?: string }) {
-  const images = attachments.filter((a) => a.contentType === "image/png");
+  const images = attachments.filter(
+    (a) => a.contentType === "image/png" || a.contentType === "image/jpeg",
+  );
   const [expanded, setExpanded] = useState<string | null>(null);
 
   if (images.length === 0) return null;

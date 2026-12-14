@@ -109,7 +109,7 @@ export interface AppConfig {
   hdcTarget?: string;
   /** Wait synchronously for Android's input dispatcher on tap/swipe `ACTION_UP` (lean agent). Default: `false` (faster). */
   syncInput?: boolean;
-  /** Screenshot encoding format: `"png"` (default, lossless) or `"jpeg"` (faster encoding on Android agent and iOS WDA). */
+  /** Diagnostic screenshots use PNG by default. JPEG speeds up Android agent and iOS WDA captures. Visual assertions always request PNG. */
   screenshotFormat?: "png" | "jpeg";
   /** JPEG quality (10–100) when `screenshotFormat: "jpeg"` (Android lean agent). Default: 80. */
   screenshotQuality?: number;

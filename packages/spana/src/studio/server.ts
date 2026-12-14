@@ -81,6 +81,7 @@ export async function startStudio(options: StudioOptions) {
         const ext = filePath.substring(filePath.lastIndexOf("."));
         const mimeByExt: Record<string, string> = {
           ".png": "image/png",
+          ".jpg": "image/jpeg",
           ".json": "application/json",
         };
         const mime = mimeByExt[ext] ?? "application/octet-stream";

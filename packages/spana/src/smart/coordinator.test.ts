@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { PNG } from "pngjs";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { Effect, Result } from "effect";
@@ -400,4 +404,44 @@ describe("coordinator hierarchy cache", () => {
     await runEffectPromise(coordinator.assertVisible({ text: "Button" }));
     expect(getDumpCount()).toBeGreaterThan(1);
   });
+});
+
+test("lossless iOS capture reads metrics only for bounds and clips masks at the crop edge", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "spana-pixels-"));
+  try {
+    let reads = 0;
+    const frame = new PNG({ width: 200, height: 200 });
+    frame.data.fill(255);
+    const { driver } = createDriver(
+      [createElement({ children: [createElement({ text: "Ready" })] })],
+      {
+        takeScreenshot: Effect.fail(new DriverError({ message: "Unexpected diagnostic capture" })),
+        takeVisualScreenshot: Effect.succeed(PNG.sync.write(frame)),
+        getDeviceInfo: Effect.sync(() => {
+          reads++;
+          return { ...deviceInfo, screenWidth: 100, screenHeight: 100 };
+        }),
+      },
+    );
+    const coordinator = createCoordinator(driver, { parse, platform: "ios" });
+    const options = { updateBaselines: true, baselinesDir: dir };
+    await runEffectPromise(
+      coordinator.assertScreenshot(undefined, "full", "", "sample", "ios", options),
+    );
+    expect(reads).toBe(0);
+    await runEffectPromise(
+      coordinator.assertScreenshot({ text: "Ready" }, "shot", "", "sample", "ios", {
+        ...options,
+        mask: [{ x: 15, y: 40, width: 8, height: 8 }],
+        maskColor: "#000000",
+      }),
+    );
+    expect(reads).toBe(1);
+    const shot = PNG.sync.read(readFileSync(join(dir, "sample-ios", "shot.png")));
+    expect([shot.width, shot.height]).toEqual([60, 80]);
+    expect(shot.data[2 * 4]).toBe(0);
+    expect(shot.data[3 * 4]).toBe(255);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

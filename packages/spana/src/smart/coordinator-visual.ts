@@ -193,60 +193,106 @@ function canDirectClipElement<T extends string, R extends string>(
   return typeof driver.takeClippedScreenshot === "function";
 }
 
+interface CaptureMetrics {
+  x: number;
+  y: number;
+  width: number;
+}
+
+const noMetrics = { x: 0, y: 0, width: 0 };
+
+function readCaptureMetrics<T extends string, R extends string>(
+  driver: RawDriverService<T, R>,
+  platform: string,
+  fullPage: boolean,
+): Effect.Effect<CaptureMetrics, DriverError> {
+  if (platform === "ios") {
+    return Effect.map(driver.getDeviceInfo, (info) => ({ ...noMetrics, width: info.screenWidth }));
+  }
+  const dc = driver.domChannel;
+  if (platform !== "web" || !dc?.isConnected()) return Effect.succeed(noMetrics);
+  return Effect.tryPromise({
+    try: () =>
+      dc.evaluate<CaptureMetrics>(
+        fullPage
+          ? "({ x: scrollX, y: scrollY, width: Math.max(innerWidth, document.documentElement.scrollWidth) })"
+          : "({ x: 0, y: 0, width: innerWidth })",
+      ),
+    catch: (error) =>
+      new DriverError({ message: "Screenshot metrics failed: " + formatUnknownError(error) }),
+  });
+}
+
+function pngScale(bytes: Buffer, logicalWidth: number) {
+  if (!(logicalWidth > 0) || bytes.length < 24 || bytes.readUInt32BE(0) !== 0x89504e47) return 1;
+  return bytes.readUInt32BE(16) / logicalWidth;
+}
+
+function scaledBounds(bounds: PixelBox, metrics: CaptureMetrics, scale: number) {
+  return {
+    x: (bounds.x + metrics.x) * scale,
+    y: (bounds.y + metrics.y) * scale,
+    width: bounds.width * scale,
+    height: bounds.height * scale,
+  };
+}
+
 function captureTargetScreenshot<T extends string, R extends string>(
   driver: RawDriverService<T, R>,
   targetElement: Element | undefined,
-  fullPage: boolean | undefined,
-): Effect.Effect<{ screenshotBuf: Buffer; cropOriginX: number; cropOriginY: number }, DriverError> {
+  platform: string,
+  options: ScreenshotOptions,
+) {
   return Effect.gen(function* () {
+    const { fullPage } = options;
     if (
       canDirectClipElement(driver, targetElement, fullPage) &&
       targetElement &&
       driver.takeClippedScreenshot
     ) {
       const clipped = yield* driver.takeClippedScreenshot(targetElement.bounds);
+      const screenshotBuf = Buffer.isBuffer(clipped) ? clipped : Buffer.from(clipped);
+      const scale = pngScale(screenshotBuf, targetElement.bounds.width);
       return {
-        screenshotBuf: Buffer.from(clipped),
-        cropOriginX: targetElement.bounds.x,
-        cropOriginY: targetElement.bounds.y,
+        screenshotBuf,
+        scale,
+        metrics: noMetrics,
+        cropOriginX: targetElement.bounds.x * scale,
+        cropOriginY: targetElement.bounds.y * scale,
       };
     }
-
-    const raw =
+    const metrics =
+      targetElement || options.maskSelectors?.length
+        ? yield* readCaptureMetrics(
+            driver,
+            platform,
+            Boolean(fullPage && driver.takeFullPageScreenshot),
+          )
+        : noMetrics;
+    const capture =
       fullPage && driver.takeFullPageScreenshot
-        ? yield* driver.takeFullPageScreenshot()
-        : yield* driver.takeScreenshot;
-    if (targetElement !== undefined) {
-      const cropped = yield* tryOrDieDriverError(() => cropToElement(raw, targetElement.bounds));
-      return {
-        screenshotBuf: cropped,
-        cropOriginX: targetElement.bounds.x,
-        cropOriginY: targetElement.bounds.y,
-      };
-    }
-    return { screenshotBuf: Buffer.from(raw), cropOriginX: 0, cropOriginY: 0 };
+        ? driver.takeFullPageScreenshot()
+        : (driver.takeVisualScreenshot ?? driver.takeScreenshot);
+    const raw = yield* capture;
+    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+    const scale = pngScale(buf, metrics.width);
+    if (!targetElement)
+      return { screenshotBuf: buf, scale, metrics, cropOriginX: 0, cropOriginY: 0 };
+    const bounds = scaledBounds(targetElement.bounds, metrics, scale);
+    const screenshotBuf = yield* tryOrDieDriverError(() => cropToElement(buf, bounds));
+    return {
+      screenshotBuf,
+      scale,
+      metrics,
+      cropOriginX: Math.max(0, Math.round(bounds.x)),
+      cropOriginY: Math.max(0, Math.round(bounds.y)),
+    };
   });
 }
 
-function readFullPageScrollOffset<T extends string, R extends string>(
-  driver: RawDriverService<T, R>,
-  fullPage: boolean | undefined,
-): Effect.Effect<{ x: number; y: number }> {
-  const dc = driver.domChannel;
-  if (!fullPage || !driver.takeFullPageScreenshot || !dc?.isConnected()) {
-    return Effect.succeed({ x: 0, y: 0 });
-  }
-  return Effect.tryPromise({
-    try: () => dc.evaluate<{ x: number; y: number }>("({ x: window.scrollX, y: window.scrollY })"),
-    catch: () => null,
-  }).pipe(
-    Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-    Effect.orElseSucceed(() => ({ x: 0, y: 0 })),
-  );
-}
-
-function resolveEffectiveMasks<T extends string, R extends string>(params: {
-  driver: RawDriverService<T, R>;
+function resolveEffectiveMasks(params: {
+  metrics: CaptureMetrics;
+  scale: number;
   resolveAllBounds: (selector: ExtendedSelector) => Effect.Effect<Element["bounds"][], DriverError>;
   hasSelector: boolean;
   cropOriginX: number;
@@ -254,22 +300,17 @@ function resolveEffectiveMasks<T extends string, R extends string>(params: {
   options: ScreenshotOptions;
 }): Effect.Effect<PixelBox[], DriverError> {
   return Effect.gen(function* () {
-    const { driver, resolveAllBounds, hasSelector, cropOriginX, cropOriginY, options } = params;
+    const { metrics, scale, resolveAllBounds, hasSelector, cropOriginX, cropOriginY, options } =
+      params;
     const resolvedMasks: PixelBox[] = [...optionalItems(options.mask)];
     if (options.maskSelectors && options.maskSelectors.length > 0) {
-      // A full-page shot starts at the document origin, element rects at the viewport's.
-      const scroll = yield* readFullPageScrollOffset(driver, options.fullPage);
       // Every match of each mask selector is covered (Playwright's `mask: [locator]`).
       yield* Effect.forEach(
         options.maskSelectors,
         (maskSel) =>
           Effect.map(resolveAllBounds(maskSel), (allBounds) => {
             for (const bounds of allBounds) {
-              resolvedMasks.push({
-                ...bounds,
-                x: bounds.x + scroll.x,
-                y: bounds.y + scroll.y,
-              });
+              resolvedMasks.push(scaledBounds(bounds, metrics, scale));
             }
           }),
         { concurrency: 1, discard: true },
@@ -279,8 +320,8 @@ function resolveEffectiveMasks<T extends string, R extends string>(params: {
     if (!hasSelector) return resolvedMasks;
     // Adjust mask coordinates relative to cropped element origin
     return resolvedMasks.map((m) => ({
-      x: Math.max(0, m.x - cropOriginX),
-      y: Math.max(0, m.y - cropOriginY),
+      x: m.x - cropOriginX,
+      y: m.y - cropOriginY,
       width: m.width,
       height: m.height,
     }));
@@ -347,22 +388,14 @@ function compareAndReportScreenshot(params: {
 }): Effect.Effect<void, DriverError> {
   return Effect.gen(function* () {
     const { existing, screenshotBuf, effectiveMasks, name, options, outputPrefix } = params;
-    const actualBuf = yield* maybeApplyScreenshotMask(
-      screenshotBuf,
-      effectiveMasks,
-      options.maskColor,
-    );
-    const expectedBuf = yield* maybeApplyScreenshotMask(
-      existing,
-      effectiveMasks,
-      options.maskColor,
-    );
     const result = yield* Effect.tryPromise({
       try: () =>
         compareVisual(
-          expectedBuf,
-          actualBuf,
+          existing,
+          screenshotBuf,
           {
+            mask: effectiveMasks,
+            maskColor: options.maskColor,
             threshold: options.threshold,
             maxDiffPixelRatio: options.maxDiffPixelRatio,
           },
@@ -374,8 +407,8 @@ function compareAndReportScreenshot(params: {
     if (result.match) return undefined;
 
     const prefix = outputPrefix();
-    writeFileSync(`${prefix}-expected.png`, existing);
-    writeFileSync(`${prefix}-actual.png`, actualBuf);
+    writeFileSync(`${prefix}-expected.png`, result.maskedExpected ?? existing);
+    writeFileSync(`${prefix}-actual.png`, result.maskedActual ?? screenshotBuf);
     if (result.diffImage) {
       writeFileSync(`${prefix}-diff.png`, result.diffImage);
     }
@@ -436,15 +469,13 @@ export const assertScreenshotEffect = Effect.fn("Spana.assertScreenshotEffect")(
       : undefined;
 
   // 2. Take screenshot (clipped compositor-side for element shots when supported)
-  const { screenshotBuf, cropOriginX, cropOriginY } = yield* captureTargetScreenshot(
-    driver,
-    targetElement,
-    options.fullPage,
-  );
+  const { screenshotBuf, cropOriginX, cropOriginY, scale, metrics } =
+    yield* captureTargetScreenshot(driver, targetElement, platform, options);
 
   // Resolve mask selectors to pixel bounds if provided (3.2)
   const effectiveMasks = yield* resolveEffectiveMasks({
-    driver,
+    metrics,
+    scale,
     resolveAllBounds,
     hasSelector: selector !== undefined,
     cropOriginX,

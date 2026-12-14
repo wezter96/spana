@@ -1178,7 +1178,7 @@ async function captureCanvasFrame<T extends string, R extends string>(
   if (usableBounds && typeof driver.takeClippedScreenshot === "function") {
     return await runEffectPromise(driver.takeClippedScreenshot(usableBounds));
   }
-  const full = await runEffectPromise(driver.takeScreenshot);
+  const full = await runEffectPromise(driver.takeVisualScreenshot ?? driver.takeScreenshot);
   if (usableBounds && full.byteLength > 0) {
     return await cropToElement(full, usableBounds);
   }

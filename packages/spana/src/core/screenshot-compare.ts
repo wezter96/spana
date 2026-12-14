@@ -202,7 +202,7 @@ export async function cropToElement(
   screenshot: Buffer | Uint8Array,
   bounds: { x: number; y: number; width: number; height: number },
 ): Promise<Buffer> {
-  const src = PNG.sync.read(Buffer.from(screenshot));
+  const src = PNG.sync.read(Buffer.isBuffer(screenshot) ? screenshot : Buffer.from(screenshot));
   const left = Math.max(0, Math.min(src.width - 1, Math.round(bounds.x)));
   const top = Math.max(0, Math.min(src.height - 1, Math.round(bounds.y)));
   const width = Math.max(1, Math.min(src.width - left, Math.round(bounds.width)));
@@ -289,7 +289,7 @@ export async function applyMask(
   regions: Array<{ x: number; y: number; width: number; height: number }>,
   maskColor?: string,
 ): Promise<Buffer> {
-  const buf = Buffer.from(screenshot);
+  const buf = Buffer.isBuffer(screenshot) ? screenshot : Buffer.from(screenshot);
   if (regions.length === 0) {
     return buf;
   }
@@ -312,4 +312,27 @@ export async function applyMask(
     }
   }
   return PNG.sync.write(png);
+}
+
+export interface VisualOptions extends CompareOptions {
+  mask?: Array<{ x: number; y: number; width: number; height: number }>;
+  maskColor?: string;
+}
+
+export interface VisualResult extends CompareResult {
+  maskedActual?: Buffer;
+  maskedExpected?: Buffer;
+}
+
+/** Mask on the comparison worker when enabled. Only failures need artifact bytes. */
+export async function compareVisualBytes(
+  expected: Uint8Array,
+  actual: Uint8Array,
+  options: VisualOptions,
+): Promise<VisualResult> {
+  if (!options.mask?.length) return compareScreenshots(expected, actual, options);
+  const maskedActual = await applyMask(actual, options.mask, options.maskColor);
+  const maskedExpected = await applyMask(expected, options.mask, options.maskColor);
+  const result = compareScreenshots(maskedExpected, maskedActual, options);
+  return result.match ? result : { ...result, maskedActual, maskedExpected };
 }

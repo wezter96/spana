@@ -468,6 +468,9 @@ function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
       agentEffect("Press key failed", () => client.pressKeyCode(resolveAndroidKeyCode(key))),
     hideKeyboard: agentEffect("Hide keyboard failed", () => client.pressKeyCode(111)),
 
+    takeVisualScreenshot: agentEffect("PNG screenshot failed", () =>
+      client.getScreenshot({ format: "png" }),
+    ),
     takeScreenshot: agentEffect("Screenshot failed", () =>
       client.getScreenshot({
         format: driverOptions?.screenshotFormat ?? "png",

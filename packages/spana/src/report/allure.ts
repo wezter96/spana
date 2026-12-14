@@ -78,9 +78,14 @@ function mapSteps(steps: readonly StepResult[], startTime: number): AllureStep[]
   });
 }
 
+const imageExtensions = new Map([
+  ["image/png", ".png"],
+  ["image/jpeg", ".jpg"],
+]);
+
 function copySingleAttachment(att: Attachment, outputDir: string): AllureAttachment | undefined {
   if (!att.path || !existsSync(att.path)) return undefined;
-  const ext = att.contentType === "image/png" ? ".png" : ".json";
+  const ext = imageExtensions.get(att.contentType) ?? ".json";
   const filename = `${randomUUID()}-attachment${ext}`;
   copyFileSync(att.path, join(outputDir, filename));
   return {

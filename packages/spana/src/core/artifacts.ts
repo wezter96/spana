@@ -1,3 +1,4 @@
+import { screenshotMime } from "./screenshot-format.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -71,6 +72,13 @@ function createAttachment(name: string, contentType: string, path: string): Atta
   return { name, contentType, path };
 }
 
+function writeScreenshot(dir: string, stem: string, name: string, bytes: Uint8Array): Attachment {
+  const mime = screenshotMime(bytes);
+  const path = join(dir, stem + (mime === "image/jpeg" ? ".jpg" : ".png"));
+  writeFileSync(path, bytes);
+  return createAttachment(name, mime, path);
+}
+
 function writeJsonAttachment(
   dir: string,
   fileName: string,
@@ -121,9 +129,7 @@ async function captureScreenshotArtifact(
   if (!config.screenshot) return undefined;
   try {
     const screenshot = await runEffectPromise(Effect.orDie(driver.takeScreenshot));
-    const path = join(dir, "screenshot.png");
-    writeFileSync(path, screenshot);
-    return createAttachment(`${status}-screenshot`, "image/png", path);
+    return writeScreenshot(dir, "screenshot", `${status}-screenshot`, screenshot);
   } catch {
     // Screenshot capture failed — don't block test execution
     return undefined;
@@ -341,11 +347,9 @@ export async function captureStepScreenshot(
   try {
     const dir = join(flowArtifactDir(config, flowName, platform), "steps");
     mkdirSync(dir, { recursive: true });
-    const fileName = `${String(stepIndex).padStart(3, "0")}-${safeName(stepName)}.png`;
-    const path = join(dir, fileName);
+    const stem = `${String(stepIndex).padStart(3, "0")}-${safeName(stepName)}`;
     const bytes = screenshot ?? (await runEffectPromise(Effect.orDie(driver.takeScreenshot)));
-    writeFileSync(path, bytes);
-    return createAttachment(stepName, "image/png", path);
+    return writeScreenshot(dir, stem, stepName, bytes);
   } catch {
     return undefined;
   }

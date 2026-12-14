@@ -27,7 +27,7 @@ import { publicProcedure } from "../procedures.js";
 // Paths can be relative (spana-output/X/file.png) or absolute (/tmp/.../spana-output/X/file.png)
 const mapAttachments = (atts?: readonly Attachment[]) =>
   atts?.flatMap((a) => {
-    if (a.contentType !== "image/png") return [];
+    if (a.contentType !== "image/png" && a.contentType !== "image/jpeg") return [];
     const match = /spana-output\/(.+)$/.exec(a.path);
     const relativePath = match?.[1] ?? a.path;
     return [

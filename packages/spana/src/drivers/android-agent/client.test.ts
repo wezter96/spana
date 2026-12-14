@@ -195,8 +195,17 @@ describe("Spana lean Android agent", () => {
     const driver = await runEffectPromise(
       createAndroidAgentDriver("127.0.0.1", port, "emulator-5554", "com.acme.app", {
         enableWebViewCdp: false,
+        screenshotFormat: "jpeg",
       }),
     );
+    await runEffectPromise(driver.takeScreenshot);
+    if (!driver.takeVisualScreenshot) throw new Error("Missing lossless capture");
+    await runEffectPromise(driver.takeVisualScreenshot);
+    expect(
+      receivedCalls
+        .filter((c) => c.method === "screenshot")
+        .map((c) => (isRecord(c.params) ? c.params["format"] : undefined)),
+    ).toEqual(["jpeg", "png"]);
 
     const info = await runEffectPromise(driver.getDeviceInfo);
     expect(info.driverType).toBe("android-agent");

@@ -1,3 +1,4 @@
+import { decodeScreenshot } from "../../core/screenshot-format.js";
 /**
  * iOS raw driver implemented on top of the generic Appium client.
  *
@@ -208,7 +209,7 @@ export function createAppiumIOSDriver(
     takeScreenshot: Effect.tryPromise({
       try: async () => {
         const base64 = await client.request<string>("GET", client.sessionPath("/screenshot"));
-        return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        return decodeScreenshot(base64);
       },
       catch: (e) => new DriverError({ message: `Screenshot failed: ${formatError(e)}` }),
     }),

@@ -94,6 +94,20 @@ describe("artifacts", () => {
     expect(readFileSync(hierarchyAttachment.path, "utf8")).toBe('{"tree":true}');
   });
 
+  test("JPEG diagnostics keep their encoding in both flow and step attachments", async () => {
+    const bytes = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0);
+    const driver = createDriver({ takeScreenshot: Effect.succeed(bytes) });
+    const config = resolveArtifactConfig({ outputDir: join(tempDir, "jpeg") });
+    const [flow] = await captureArtifacts(driver, config, "JPEG", "ios", "failed");
+    const step = await captureStepScreenshot(driver, config, "JPEG", "ios", 1, "tap", bytes);
+    for (const attachment of [flow, step]) {
+      if (!attachment) throw new Error("Missing screenshot");
+      expect(attachment.contentType).toBe("image/jpeg");
+      expect(attachment.path.endsWith(".jpg")).toBe(true);
+      expect(readFileSync(attachment.path).equals(bytes)).toBe(true);
+    }
+  });
+
   test("captureStepScreenshot uses the provided bytes and names files safely", async () => {
     const attachment = await captureStepScreenshot(
       createDriver(),

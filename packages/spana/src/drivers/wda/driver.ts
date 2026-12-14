@@ -718,7 +718,7 @@ async function captureSimulatorScreenshotPng(simulatorUdid: string): Promise<Uin
         (err) => (err ? reject(err) : resolve()),
       );
     });
-    return new Uint8Array(readFileSync(outPath));
+    return readFileSync(outPath);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -981,6 +981,23 @@ async function clampSwipeY(
   }
 }
 
+async function captureWdaScreenshot(state: WdaDriverState, lossless: boolean) {
+  const { client, simulatorUdid, driverOptions } = state;
+  if (
+    simulatorUdid &&
+    process.platform === "darwin" &&
+    driverOptions?.fastSimulatorScreenshot !== false &&
+    (lossless || driverOptions?.screenshotFormat !== "jpeg")
+  ) {
+    try {
+      return await captureSimulatorScreenshotPng(simulatorUdid);
+    } catch {
+      // Fall back to the session when simctl is unavailable.
+    }
+  }
+  return withSessionRecovery(state, () => client.getScreenshot(lossless));
+}
+
 function buildWdaService(state: WdaDriverState): RawDriverService {
   const { client, bundleId, simulatorUdid, domChannel, driverOptions } = state;
   const typingFreq = driverOptions?.typingFrequency ?? 25;
@@ -1124,21 +1141,10 @@ function buildWdaService(state: WdaDriverState): RawDriverService {
       await sleep(300);
     }),
 
-    takeScreenshot: wdaEffect("Screenshot failed", async () => {
-      const canFastShot =
-        simulatorUdid &&
-        process.platform === "darwin" &&
-        driverOptions?.fastSimulatorScreenshot !== false &&
-        driverOptions?.screenshotFormat !== "jpeg";
-      if (canFastShot) {
-        try {
-          return await captureSimulatorScreenshotPng(simulatorUdid);
-        } catch {
-          // Fall back to WDA /screenshot below
-        }
-      }
-      return await withSessionRecovery(state, () => client.getScreenshot());
-    }),
+    takeScreenshot: wdaEffect("Screenshot failed", () => captureWdaScreenshot(state, false)),
+    takeVisualScreenshot: wdaEffect("PNG screenshot failed", () =>
+      captureWdaScreenshot(state, true),
+    ),
 
     getDeviceInfo: wdaEffect("Get device info failed", async () => {
       const size = await withSessionRecovery(state, () => client.getWindowSize());
