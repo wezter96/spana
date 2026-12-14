@@ -131,6 +131,7 @@ export interface PromiseExpectation<T extends string = string> {
 export interface ScreenshotAssertionOptions<T extends string = string> {
   threshold?: number;
   maxDiffPixelRatio?: number;
+  comparisonWorkers?: number;
   /** Paint over every element matched by each selector before comparing. */
   mask?: ExtendedSelector<T>[];
   /** Fill color for masked regions (CSS hex `#RGB`/`#RRGGBB` or `rgb(r,g,b)`). Default: `#808080`. */
@@ -366,6 +367,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
   visualRegression?: {
     threshold?: number;
     maxDiffPixelRatio?: number;
+    comparisonWorkers?: number;
     baselinesDir?: string;
     missingBaseline?: "write" | "fail";
   },
@@ -387,6 +389,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
       coord.assertScreenshot(selector, name, ctx.flowFilePath, ctx.flowName, ctx.platform, {
         threshold: options?.threshold ?? visualRegression?.threshold,
         maxDiffPixelRatio: options?.maxDiffPixelRatio ?? visualRegression?.maxDiffPixelRatio,
+        comparisonWorkers: options?.comparisonWorkers ?? visualRegression?.comparisonWorkers,
         mask: [],
         maskSelectors: options?.mask,
         maskColor: options?.maskColor,

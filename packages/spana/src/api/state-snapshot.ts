@@ -76,8 +76,7 @@ export const CAPTURE_STATE_SCRIPT = `(async () => {
         const ix = store.index(n);
         return { name: n, keyPath: ix.keyPath, unique: ix.unique, multiEntry: ix.multiEntry };
       });
-      const keys = await req(store.getAllKeys());
-      const values = await req(store.getAll());
+      const [keys, values] = await Promise.all([req(store.getAllKeys()), req(store.getAll())]);
       stores.push({
         name: storeName, keyPath: store.keyPath, autoIncrement: store.autoIncrement, indexes,
         records: keys.map((k, i) => [enc(k), enc(values[i])]),
@@ -86,7 +85,7 @@ export const CAPTURE_STATE_SCRIPT = `(async () => {
     dbs.push({ name: info.name, version: db.version, stores });
     db.close();
   }
-  return { origin: location.origin, localStorage: dump(localStorage), sessionStorage: dump(sessionStorage), indexedDB: dbs };
+  return { href: location.href, origin: location.origin, localStorage: dump(localStorage), sessionStorage: dump(sessionStorage), indexedDB: dbs };
 })()`;
 
 /**
@@ -94,6 +93,8 @@ export const CAPTURE_STATE_SCRIPT = `(async () => {
  * written) rather than deleted: the app may hold it open, and a delete would wait on it.
  */
 export function buildRestoreStateScript(snapshot: StateSnapshot): string {
+  // Only origin storage belongs in the page. Cookies and credentials use driver APIs.
+  const { origin, localStorage, sessionStorage, indexedDB } = snapshot;
   return `(async (s) => {
   ${CODEC}
   if (location.origin !== s.origin) throw new Error("app.snapshot(): the page is on " + location.origin + ", the snapshot is for " + s.origin);
@@ -128,7 +129,7 @@ export function buildRestoreStateScript(snapshot: StateSnapshot): string {
     db.close();
   }
   return true;
-})(${JSON.stringify(snapshot)})`;
+})(${JSON.stringify({ origin, localStorage, sessionStorage, indexedDB })})`;
 }
 
 /** Empty this origin's localStorage, sessionStorage and IndexedDB (before setup runs again). */
@@ -145,3 +146,28 @@ export const CLEAR_ORIGIN_STATE_SCRIPT = `(async () => {
 
 /** Snapshots of this process, by name (and base URL). A pending entry makes concurrent flows wait. */
 export const stateSnapshots = new Map<string, Promise<StateSnapshot | undefined>>();
+
+/** Reserve the key before yielding, including when multiple waiters retry a failed setup. */
+export async function acquireSnapshot(
+  key: string,
+  capture: () => Promise<StateSnapshot>,
+): Promise<StateSnapshot | "created"> {
+  for (;;) {
+    const current = stateSnapshots.get(key);
+    if (current) {
+      const saved = await current;
+      if (saved) return saved;
+      continue;
+    }
+    const pending = Promise.resolve().then(capture);
+    const shared = pending.catch(() => undefined);
+    stateSnapshots.set(key, shared);
+    try {
+      await pending;
+      return "created";
+    } catch (error) {
+      if (stateSnapshots.get(key) === shared) stateSnapshots.delete(key);
+      throw error;
+    }
+  }
+}

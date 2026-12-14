@@ -90,41 +90,13 @@ type ReactiveAttemptOutcome =
   | { readonly kind: "empty" }
   | { readonly kind: "error"; readonly message: string };
 
-function asDumpOnlyDriver<T extends string, R extends string>(
-  driver: RawDriverService<T, R>,
-): RawDriverService {
-  const unsupportedEffect = Effect.fail(
-    new DriverError({ message: "Hierarchy dump-only driver adapter" }),
-  );
-  const unsupported = () => unsupportedEffect;
-  return {
-    dumpHierarchy: driver.dumpHierarchy,
-    tapAtCoordinate: unsupported,
-    doubleTapAtCoordinate: unsupported,
-    longPressAtCoordinate: unsupported,
-    swipe: unsupported,
-    inputText: unsupported,
-    pressKey: unsupported,
-    hideKeyboard: unsupportedEffect,
-    takeScreenshot: unsupportedEffect,
-    getDeviceInfo: driver.getDeviceInfo,
-    launchApp: unsupported,
-    stopApp: unsupported,
-    killApp: unsupported,
-    clearAppState: unsupported,
-    openLink: unsupported,
-    back: unsupportedEffect,
-    evaluate: unsupported,
-  };
-}
-
 /** Get the hierarchy root — uses cache if provided, otherwise dumps fresh. */
 function getHierarchy<T extends string = string, R extends string = string>(
   driver: RawDriverService<T, R>,
   parse: HierarchyParser,
   cache?: HierarchyCache,
 ): Effect.Effect<Element, DriverError> {
-  if (cache) return cache.get(asDumpOnlyDriver(driver), parse);
+  if (cache) return cache.get(driver, parse);
   return Effect.gen(function* () {
     const raw = yield* driver.dumpHierarchy;
     return parse(raw);

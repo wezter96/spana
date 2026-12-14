@@ -176,7 +176,12 @@ function parseGitNameStatus(nameStatusRaw: string): ParsedGitNameStatus {
     if (!trimmed) continue;
     const parts = trimmed.split(/\t+/);
     const status = parts[0]?.[0] ?? "M";
-    // For renames (R100 old new), include the destination path
+    // A rename also removes the old path. Importers of that path still need verification.
+    if (status === "R" && parts.length >= 3 && parts[1]) {
+      const source = normalizePath(parts[1]);
+      entries.push({ path: source, status: "D" });
+      files.push(source);
+    }
     const filePath = normalizePath(parts[parts.length - 1] ?? "");
     if (!filePath) continue;
     entries.push({ path: filePath, status });

@@ -85,8 +85,13 @@ function parseElement(raw: unknown): Element {
     bounds,
     children: Array.isArray(raw["children"]) ? raw["children"].map(parseElement) : [],
     ...ifDefined(typeof raw["text"] === "string" ? raw["text"] : undefined, (text) => ({ text })),
-    ...ifDefined(typeof raw["visible"] === "boolean" ? raw["visible"] : undefined, (visible) => ({ visible })),
-    ...ifDefined(typeof raw["clickable"] === "boolean" ? raw["clickable"] : undefined, (clickable) => ({ clickable })),
+    ...ifDefined(typeof raw["visible"] === "boolean" ? raw["visible"] : undefined, (visible) => ({
+      visible,
+    })),
+    ...ifDefined(
+      typeof raw["clickable"] === "boolean" ? raw["clickable"] : undefined,
+      (clickable) => ({ clickable }),
+    ),
   };
 }
 
@@ -157,4 +162,69 @@ describe("hierarchy cache", () => {
     // Second call should be cached (within 100ms)
     expect(getDumpCount()).toBe(1);
   });
+});
+
+test("concurrent readers share one dump and parsing pass", async () => {
+  const cache = createHierarchyCache();
+  let dumps = 0;
+  let parses = 0;
+  const driver = {
+    dumpHierarchy: Effect.promise(async () => {
+      dumps++;
+      await Promise.resolve();
+      return "screen";
+    }),
+  };
+  const decode = (text: string) => {
+    parses++;
+    return createElement({ text });
+  };
+  const roots = await Promise.all(
+    Array.from({ length: 20 }, () => runEffectPromise(cache.get(driver, decode))),
+  );
+  expect(roots.every((root) => root.text === "screen")).toBe(true);
+  expect([dumps, parses]).toEqual([1, 1]);
+});
+
+test("invalidation detaches a late dump without overwriting the next screen", async () => {
+  const cache = createHierarchyCache({ hierarchyCacheTtl: 10_000 });
+  const slow = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  let dumps = 0;
+  const driver = {
+    dumpHierarchy: Effect.promise(async () => {
+      started.resolve();
+      return ++dumps === 1 ? slow.promise : "new";
+    }),
+  };
+  const decode = (text: string) => createElement({ text });
+  const read = () => runEffectPromise(cache.get(driver, decode));
+  const pending = read();
+  await started.promise;
+  cache.invalidate();
+  expect((await read()).text).toBe("new");
+  slow.resolve("old");
+  expect((await pending).text).toBe("old");
+  expect((await read()).text).toBe("new");
+  expect(dumps).toBe(2);
+});
+
+test("a failed dump can retry immediately and drivers and parsers stay separate", async () => {
+  const cache = createHierarchyCache();
+  let tries = 0;
+  const driver = {
+    dumpHierarchy: Effect.suspend(() =>
+      ++tries === 1
+        ? Effect.fail(new DriverError({ message: "offline" }))
+        : Effect.succeed("recovered"),
+    ),
+  };
+  const decode = (text: string) => createElement({ text });
+  expect(await runEffectPromise(cache.get(driver, decode)).catch(String)).toContain("offline");
+  expect((await runEffectPromise(cache.get(driver, decode))).text).toBe("recovered");
+  const other = { dumpHierarchy: Effect.succeed("other") };
+  expect((await runEffectPromise(cache.get(other, decode))).text).toBe("other");
+  expect(
+    (await runEffectPromise(cache.get(other, () => createElement({ text: "custom" })))).text,
+  ).toBe("custom");
 });

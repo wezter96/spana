@@ -218,13 +218,7 @@ function getNativeHierarchy<T extends string = string, R extends string = string
   parse: (raw: string) => Element,
   cache?: HierarchyCache,
 ): Effect.Effect<Element, DriverError> {
-  if (cache) {
-    const cacheDriver: RawDriverService = {
-      ...driver,
-      launchApp: () => Effect.void,
-    };
-    return cache.get(cacheDriver, parse);
-  }
+  if (cache) return cache.get(driver, parse);
   return Effect.gen(function* () {
     const raw = yield* driver.dumpHierarchy;
     return parse(raw);

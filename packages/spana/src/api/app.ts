@@ -77,6 +77,7 @@ import { formatSelector } from "../smart/element-matcher.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import { buildStorybookUrl, type StorybookOpenOptions } from "./storybook.js";
 import {
+  acquireSnapshot,
   buildRestoreStateScript,
   CAPTURE_STATE_SCRIPT,
   stateSnapshots,
@@ -1084,39 +1085,16 @@ async function captureStateSnapshot<T extends string, R extends string>(
   setup: () => Promise<void>,
 ): Promise<StateSnapshot> {
   await setup();
-  const href = await runEffectPromise(driver.evaluate<string>("location.href"));
-  const cookies = driver.getCookies ? await runEffectPromise(driver.getCookies()) : [];
-  const page = await runEffectPromise(
-    driver.evaluate<Omit<StateSnapshot, "cookies" | "href" | "credentials">>(CAPTURE_STATE_SCRIPT),
-  );
-  // Passkeys of the virtual authenticator, for a later step-up or re-authentication.
-  const credentials = driver.getVirtualCredentials
-    ? await runEffectPromise(driver.getVirtualCredentials()).catch(() => [])
-    : [];
-  return { ...page, cookies, href, credentials };
-}
-
-async function createStateSnapshot<T extends string, R extends string>(
-  driver: RawDriverService<T, R>,
-  key: string,
-  setup: () => Promise<void>,
-): Promise<"created"> {
-  // Other flows of this process that ask meanwhile wait for this setup instead of
-  // running it; if it fails they get undefined and run their own.
-  let settle: ((snap: StateSnapshot | undefined) => void) | undefined;
-  const pending = new Promise<StateSnapshot | undefined>((r) => {
-    settle = r;
-  });
-  stateSnapshots.set(key, pending);
-  try {
-    const snap = await captureStateSnapshot(driver, setup);
-    settle?.(snap);
-    return "created";
-  } catch (e) {
-    stateSnapshots.delete(key);
-    settle?.(undefined);
-    throw e;
-  }
+  const [page, cookies, credentials] = await Promise.all([
+    runEffectPromise(
+      driver.evaluate<Omit<StateSnapshot, "cookies" | "credentials">>(CAPTURE_STATE_SCRIPT),
+    ),
+    driver.getCookies ? runEffectPromise(driver.getCookies()) : [],
+    driver.getVirtualCredentials
+      ? runEffectPromise(driver.getVirtualCredentials()).catch(() => [])
+      : [],
+  ]);
+  return { ...page, cookies, credentials };
 }
 
 async function restoreStateSnapshot<T extends string, R extends string>(
@@ -1145,12 +1123,10 @@ async function restoreStateSnapshot<T extends string, R extends string>(
 async function clearInvalidatedSnapshot<T extends string, R extends string>(
   driver: RawDriverService<T, R>,
   openResolvedLink: (url: string) => Promise<void>,
-  key: string,
   origin: string,
 ): Promise<void> {
   // The saved session is gone (signed out, expired): clear what the restore put in place
   // (cookies, storage, passkeys), then set up again and replace the snapshot.
-  stateSnapshots.delete(key);
   await openSnapshotBlankPage(driver, openResolvedLink, origin, "about:blank");
   await runEffectPromise(driver.evaluate(CLEAR_ORIGIN_STATE_SCRIPT)).catch(() => {});
   if (driver.clearCookies) await runEffectPromise(driver.clearCookies()).catch(() => {});
@@ -2558,16 +2534,25 @@ export function createPromiseApp<T extends string = string, R extends string = s
         // restore each other's session (2.42).
         const baseOrigin = /^https?:\/\//.test(appId) ? new URL(appId).origin : "";
         const key = opts?.scope === "global" ? name : `${name}\u0000${baseOrigin}`;
-        const saved = await stateSnapshots.get(key);
-        if (!saved) return createStateSnapshot(driver, key, setup);
+        const capture = () => captureStateSnapshot(driver, setup);
+        const saved = await acquireSnapshot(key, capture);
+        if (saved === "created") return saved;
         await restoreStateSnapshot(driver, openResolvedLink, saved);
         if (!opts?.validate) return "restored" as const;
         try {
           await opts.validate();
           return "restored" as const;
         } catch {
-          await clearInvalidatedSnapshot(driver, openResolvedLink, key, saved.origin);
-          return createStateSnapshot(driver, key, setup);
+          const current = stateSnapshots.get(key);
+          if (current && (await current) === saved && stateSnapshots.get(key) === current) {
+            stateSnapshots.delete(key);
+          }
+          await clearInvalidatedSnapshot(driver, openResolvedLink, saved.origin);
+          const replacement = await acquireSnapshot(key, capture);
+          if (replacement === "created") return replacement;
+          await restoreStateSnapshot(driver, openResolvedLink, replacement);
+          await opts.validate();
+          return "restored" as const;
         }
       }),
     saveAuthState: (path) =>

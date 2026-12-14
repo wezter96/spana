@@ -1020,6 +1020,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         options: {
           threshold?: number;
           maxDiffPixelRatio?: number;
+          comparisonWorkers?: number;
           mask?: Array<{ x: number; y: number; width: number; height: number }>;
           maskSelectors?: ExtendedSelector[];
           maskColor?: string;

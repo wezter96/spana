@@ -4,7 +4,8 @@ import { Effect, Predicate } from "effect";
 import type { AccessibilityViolation } from "../core/accessibility-audit.js";
 import { readBaseline, resolveBaselinePath, writeBaseline } from "../core/baseline-manager.js";
 import { ifTruthyItems, optionalItems } from "../core/compact.js";
-import { applyMask, compareScreenshots, cropToElement } from "../core/screenshot-compare.js";
+import { compareVisual } from "../core/visual-pool.js";
+import { applyMask, cropToElement } from "../core/screenshot-compare.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import {
   DriverError,
@@ -159,6 +160,7 @@ export const runAxeAuditEffect = Effect.fn("Spana.runAxeAuditEffect")(function* 
 interface ScreenshotOptions {
   threshold?: number;
   maxDiffPixelRatio?: number;
+  comparisonWorkers?: number;
   mask?: Array<{ x: number; y: number; width: number; height: number }>;
   maskSelectors?: ExtendedSelector[];
   maskColor?: string;
@@ -355,9 +357,19 @@ function compareAndReportScreenshot(params: {
       effectiveMasks,
       options.maskColor,
     );
-    const result = compareScreenshots(expectedBuf, actualBuf, {
-      threshold: options.threshold,
-      maxDiffPixelRatio: options.maxDiffPixelRatio,
+    const result = yield* Effect.tryPromise({
+      try: () =>
+        compareVisual(
+          expectedBuf,
+          actualBuf,
+          {
+            threshold: options.threshold,
+            maxDiffPixelRatio: options.maxDiffPixelRatio,
+          },
+          options.comparisonWorkers,
+        ),
+      catch: (error) =>
+        new DriverError({ message: "Screenshot comparison failed: " + formatUnknownError(error) }),
     });
     if (result.match) return undefined;
 

@@ -165,8 +165,8 @@ export function compareScreenshots(
   const threshold = options?.threshold ?? (mode === "layout-tolerant" ? 0.28 : 0.2);
   const maxDiffPixelRatio = options?.maxDiffPixelRatio ?? 0.01;
 
-  const expectedBuf = Buffer.from(expected);
-  const actualBuf = Buffer.from(actual);
+  const expectedBuf = Buffer.isBuffer(expected) ? expected : Buffer.from(expected);
+  const actualBuf = Buffer.isBuffer(actual) ? actual : Buffer.from(actual);
 
   // Instant byte-identical fast path — avoids PNG decoding & pixelmatch altogether
   if (Buffer.compare(expectedBuf, actualBuf) === 0) {

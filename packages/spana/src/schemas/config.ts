@@ -667,6 +667,8 @@ export interface ProvConfig {
   visualRegression?: {
     threshold?: number;
     maxDiffPixelRatio?: number;
+    /** Screenshot comparison worker threads per process, 0 (inline) to 8. */
+    comparisonWorkers?: number;
     baselinesDir?: string;
     mode?: "pixel" | "layout-tolerant";
     /**
@@ -1124,6 +1126,7 @@ const provConfigZodSchema = z
     visualRegression: z
       .object({
         threshold: z.number().min(0).max(1).optional(),
+        comparisonWorkers: z.number().int().min(0).max(8).optional(),
         maxDiffPixelRatio: z.number().min(0).max(1).optional(),
         baselinesDir: z.string().optional(),
         mode: z.enum(["pixel", "layout-tolerant"]).optional(),

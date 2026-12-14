@@ -179,7 +179,7 @@ describe("CI Filters API (--changed-since)", () => {
     });
 
     expect(changes.mergeBase).toBe("deadbeef");
-    expect(changes.files).toEqual(["src/a.ts", "src/new.ts"]);
+    expect(changes.files).toEqual(["src/a.ts", "src/old.ts", "src/new.ts"]);
     expect(changes.truncated).toBe(true);
     expect(changes.diffBytes).toBe(50);
     expect(changes.diff.length).toBe(20);

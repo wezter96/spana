@@ -30,6 +30,7 @@ export default defineConfig({
     "agent/index": "src/agent/index.ts",
     "effect/index": "src/effect/index.ts",
     cli: "src/cli/bin.ts",
+    "visual-worker": "src/core/visual-worker.ts",
   },
   format: ["esm"],
   dts: false,
