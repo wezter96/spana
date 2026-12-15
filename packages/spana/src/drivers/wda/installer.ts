@@ -3,7 +3,7 @@ import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatePort, releasePort } from "../../core/port-allocator.js";
+import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 
 const MODULE_DIR = fileURLToPath(new URL(".", import.meta.url));
@@ -435,7 +435,7 @@ export async function setupWDA(
     if (reused) return reused;
   }
 
-  const actualPort = port ?? allocatePort(8100);
+  const actualPort = port ?? (await allocateFreePort(8100));
   const wdaPath = findWDAProject();
   if (!wdaPath) {
     throw new Error("WebDriverAgent project not found");

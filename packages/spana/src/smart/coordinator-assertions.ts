@@ -440,7 +440,8 @@ function runFallbackPollLoop<T extends string, R extends string>(params: {
     } = params;
     let lastActual: string | undefined;
 
-    while (Date.now() - start < timeout) {
+    // Ends at the deadline check before the sleep below.
+    for (;;) {
       cache.invalidate();
       const element = yield* resolveElementForPoll({
         driver,
@@ -455,7 +456,10 @@ function runFallbackPollLoop<T extends string, R extends string>(params: {
         if (negate ? !result.matched : result.matched) return undefined;
         lastActual = result.actual;
       }
-      yield* Effect.sleep(Duration.millis(pollInterval));
+      // Never sleep past the deadline, and stop only after the poll made at it.
+      const elapsed = Date.now() - start;
+      if (elapsed >= timeout) break;
+      yield* Effect.sleep(Duration.millis(Math.min(pollInterval, timeout - elapsed)));
     }
 
     const err = formatError(lastActual, timeout);

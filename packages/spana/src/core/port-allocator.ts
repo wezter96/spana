@@ -67,10 +67,10 @@ export async function allocateFreePort(
   for (let offset = 0; offset < maxAttempts; offset++) {
     const candidate = preferredBase + offset;
     if (allocated.has(candidate)) continue;
-    if (await isPortAvailable(candidate, host)) {
-      allocated.add(candidate);
-      return candidate;
-    }
+    // Reserve before the probe so parallel callers in this process never share a port.
+    allocated.add(candidate);
+    if (await isPortAvailable(candidate, host)) return candidate;
+    allocated.delete(candidate);
   }
 
   // Fallback: ask the OS kernel for any free ephemeral port

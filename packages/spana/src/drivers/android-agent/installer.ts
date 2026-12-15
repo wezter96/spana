@@ -2,8 +2,8 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adbForward, adbShell, findADB } from "../../device/android.js";
-import { allocatePort, releasePort } from "../../core/port-allocator.js";
+import { adbForward, adbShell, findADB, ADB_TIMEOUT_MS } from "../../device/android.js";
+import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 import { AndroidAgentClient } from "./client.js";
 
@@ -66,7 +66,10 @@ function bestEffort(fn: () => void): void {
 
 function removeAdbForward(adb: string, serial: string, port: number): void {
   bestEffort(() => {
-    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], { stdio: "ignore" });
+    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], {
+      stdio: "ignore",
+      timeout: ADB_TIMEOUT_MS,
+    });
   });
 }
 
@@ -232,7 +235,7 @@ export async function setupAndroidAgent(
     );
   }
 
-  const port = hostPort ?? allocatePort(8300);
+  const port = hostPort ?? (await allocateFreePort(8300));
   const devicePort = options.devicePort ?? DEFAULT_DEVICE_PORT;
 
   removeAdbForward(adb, serial, port);

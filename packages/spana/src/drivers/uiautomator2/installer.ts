@@ -2,8 +2,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findADB, adbShell, adbInstall, adbForward } from "../../device/android.js";
-import { allocatePort, releasePort } from "../../core/port-allocator.js";
+import { findADB, adbShell, adbInstall, adbForward, ADB_TIMEOUT_MS } from "../../device/android.js";
+import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 
 const MODULE_DIR = fileURLToPath(new URL(".", import.meta.url));
@@ -140,7 +140,10 @@ function bestEffort(fn: () => void): void {
 function removeAdbForward(adb: string | null, serial: string, port: number): void {
   if (!adb) return;
   bestEffort(() => {
-    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], { stdio: "ignore" });
+    execFileSync(adb, ["-s", serial, "forward", "--remove", `tcp:${port}`], {
+      stdio: "ignore",
+      timeout: ADB_TIMEOUT_MS,
+    });
   });
 }
 
@@ -214,7 +217,7 @@ export async function setupUiAutomator2(
     if (reused) return reused;
   }
 
-  const port = hostPort ?? allocatePort(8200);
+  const port = hostPort ?? (await allocateFreePort(8200));
 
   if (!isUiAutomator2Installed(serial)) {
     installUiAutomator2(serial);

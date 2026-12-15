@@ -479,9 +479,18 @@ export function findActionElementExtended(
 interface DirectionalConstraint {
   readonly anchor: Selector;
   readonly filter: (el: Element, anchor: Element) => boolean;
-  readonly sort: (a: Element, b: Element) => number;
+  readonly sort: (a: Element, b: Element, anchor: Element) => number;
 }
 
+function centreDistance(a: Element, b: Element): number {
+  return Math.hypot(
+    a.bounds.x + a.bounds.width / 2 - (b.bounds.x + b.bounds.width / 2),
+    a.bounds.y + a.bounds.height / 2 - (b.bounds.y + b.bounds.height / 2),
+  );
+}
+
+// leftOf/rightOf rank by centre distance, as Maestro does: sorting by x alone picks an element
+// in another row (`rightOf: "Sound"` hit the nav bar, not the switch beside the label).
 function collectDirectionalConstraints(rel: RelativeSelector): DirectionalConstraint[] {
   const constraints: DirectionalConstraint[] = [];
   if (rel.below) {
@@ -502,14 +511,14 @@ function collectDirectionalConstraints(rel: RelativeSelector): DirectionalConstr
     constraints.push({
       anchor: rel.leftOf,
       filter: (el, a) => el.bounds.x + el.bounds.width <= a.bounds.x,
-      sort: (a, b) => b.bounds.x - a.bounds.x,
+      sort: (a, b, anchor) => centreDistance(a, anchor) - centreDistance(b, anchor),
     });
   }
   if (rel.rightOf) {
     constraints.push({
       anchor: rel.rightOf,
       filter: (el, a) => el.bounds.x >= a.bounds.x + a.bounds.width,
-      sort: (a, b) => a.bounds.x - b.bounds.x,
+      sort: (a, b, anchor) => centreDistance(a, anchor) - centreDistance(b, anchor),
     });
   }
   return constraints;
@@ -524,7 +533,9 @@ function applyDirectionalConstraints(
   for (const constraint of constraints) {
     const anchor = findElement(root, constraint.anchor);
     if (!anchor) return undefined;
-    narrowed = narrowed.filter((el) => constraint.filter(el, anchor)).toSorted(constraint.sort);
+    narrowed = narrowed
+      .filter((el) => constraint.filter(el, anchor))
+      .toSorted((a, b) => constraint.sort(a, b, anchor));
   }
   return narrowed;
 }

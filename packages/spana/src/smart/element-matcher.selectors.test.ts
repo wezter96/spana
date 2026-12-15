@@ -297,6 +297,56 @@ describe("relative selectors", () => {
     expect(findElementExtended(grid, { selector: "cell", leftOf: "anchor" })?.id).toBe("cell6");
     expect(findElementExtended(grid, { selector: "cell", rightOf: "anchor" })?.id).toBe("cell8");
   });
+  test("rightOf picks the element in the anchor's row, not one further down with a smaller x", () => {
+    // Settings row: "Sound" label, its switch far right; a nav-bar button sits lower and nearer in x.
+    const root = tree(box("label", 0, 500), box("switch1", 300, 500), box("switch2", 20, 1000));
+    expect(findElementExtended(root, { selector: "switch", rightOf: "label" })?.id).toBe("switch1");
+    expect(
+      findElementExtended(root, { selector: "label", leftOf: { testID: "switch1" } })?.id,
+    ).toBe("label");
+  });
+  test("leftOf and rightOf measure between centres, so an element's size counts", () => {
+    // cell1's left edge is nearer, but its centre is far away.
+    const wide = tree(
+      box("anchor", 0, 0),
+      box("cell1", 20, 0, { bounds: { x: 20, y: 0, width: 200, height: 10 } }),
+      box("cell2", 60, 0),
+    );
+    expect(findElementExtended(wide, { selector: "cell", rightOf: "anchor" })?.id).toBe("cell2");
+    // cell2 reaches above the screen top, but its centre is level with the anchor.
+    const tall = tree(
+      box("anchor", 0, 0),
+      box("cell1", 20, 40),
+      box("cell2", 30, -90, { bounds: { x: 30, y: -90, width: 10, height: 200 } }),
+    );
+    expect(findElementExtended(tall, { selector: "cell", rightOf: "anchor" })?.id).toBe("cell2");
+    // The anchor's own size counts too: its centre sits mid-way along it.
+    const tallAnchor = tree(
+      box("anchor", 0, 0, { bounds: { x: 0, y: 0, width: 10, height: 300 } }),
+      box("cell1", 20, 0),
+      box("cell2", 60, 150),
+    );
+    expect(findElementExtended(tallAnchor, { selector: "cell", rightOf: "anchor" })?.id).toBe(
+      "cell2",
+    );
+    const wideAnchor = tree(
+      box("anchor", 300, 0, { bounds: { x: 300, y: 0, width: 300, height: 10 } }),
+      box("cell1", 0, 0),
+      box("cell2", 280, 100),
+    );
+    expect(findElementExtended(wideAnchor, { selector: "cell", leftOf: "anchor" })?.id).toBe(
+      "cell2",
+    );
+  });
+  test("below keeps the nearest top edge, so a full-width field under a label wins", () => {
+    // A short label, the full-width input right under it, and a narrow hint two rows down.
+    const form = tree(
+      box("label", 16, 100, { bounds: { x: 16, y: 100, width: 50, height: 20 } }),
+      box("field1", 0, 130, { bounds: { x: 0, y: 130, width: 400, height: 40 } }),
+      box("field2", 16, 180, { bounds: { x: 16, y: 180, width: 50, height: 20 } }),
+    );
+    expect(findElementExtended(form, { selector: "field", below: "label" })?.id).toBe("field1");
+  });
   test("a missing anchor or no candidate gives undefined", () => {
     for (const key of ["below", "above", "leftOf", "rightOf", "childOf"] as const) {
       expect(findElementExtended(grid, { selector: "cell", [key]: "missing" })).toBeUndefined();

@@ -1196,7 +1196,7 @@ async function pollCanvasUntilStable(
         `Canvas did not stabilize within ${cfg.timeout}ms (quietMs=${cfg.quietMs}, maxDiffPixelRatio=${cfg.maxDiffPixelRatio})`,
       );
     }
-    await new Promise((r) => setTimeout(r, cfg.intervalMs));
+    await new Promise((r) => setTimeout(r, Math.min(cfg.intervalMs, deadline - Date.now())));
     const next = await capture();
     if (prev.byteLength === 0 || next.byteLength === 0) return;
     const diff = compareScreenshots(prev, next, {

@@ -315,6 +315,35 @@ describe("Android WebView CDP channel", () => {
     ]);
     expect(chosen?.id).toBe("app");
   });
+
+  test("selectCdpTarget prefers the Android WebView page that reports itself visible", () => {
+    const desc = (visible: boolean) =>
+      JSON.stringify({ attached: true, empty: false, visible, width: 1080, height: 2000 });
+    const chosen = selectCdpTarget([
+      {
+        id: "hidden",
+        type: "page",
+        url: "https://app/a",
+        description: desc(false),
+        webSocketDebuggerUrl: "ws://a",
+      },
+      {
+        id: "shown",
+        type: "page",
+        url: "https://app/b",
+        description: desc(true),
+        webSocketDebuggerUrl: "ws://b",
+      },
+    ]);
+    expect(chosen?.id).toBe("shown");
+    // A description that is not JSON (desktop Chrome sends "") keeps the old order.
+    expect(
+      selectCdpTarget([
+        { id: "one", type: "page", description: "", webSocketDebuggerUrl: "ws://a" },
+        { id: "two", type: "page", description: "{bad", webSocketDebuggerUrl: "ws://b" },
+      ])?.id,
+    ).toBe("one");
+  });
 });
 
 describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {

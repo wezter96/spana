@@ -61,7 +61,7 @@ import { resolveChromiumGpuArgs } from "../drivers/wasm-utils.js";
 import { browserCountFor, resolveMaxContextsPerBrowser } from "./browser-sharding.js";
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
 import { updateWarmDaemonSession } from "./daemon-manager.js";
-import { allocatePort } from "../core/port-allocator.js";
+import { allocateFreePort } from "../core/port-allocator.js";
 import { handledByLaterAwait } from "../core/rejections.js";
 import type { SpanaBridgeChannel } from "../channels/bridge-server.js";
 import { resolveDriverAdapter, type DriverAdapter } from "../drivers/adapter-registry.js";
@@ -1576,7 +1576,7 @@ async function connectAndroidDriverRuntime(params: {
   resolveFromConfig: (p: string) => string;
 }): Promise<RuntimeResult | null> {
   const { config, serial, packageName, resolveFromConfig } = params;
-  const hostPort = allocatePort(8200);
+  const hostPort = await allocateFreePort(8200);
   const bridge = await maybeStartBridge(config.apps?.android?.bridge, config.execution?.bridge);
 
   // Automatically reverse-forward the bridge port over USB/ADB so both physical
@@ -1819,12 +1819,12 @@ async function connectPhysicalIOSRuntime(
     conn = signing?.teamId
       ? await setupWDAForDevice(
           physicalDevice.udid,
-          allocatePort(8100),
+          await allocateFreePort(8100),
           signing.teamId,
           signing.signingIdentity,
           { warm: warmDaemons?.enabled, daemonStateFile: warmDaemons?.stateFile },
         )
-      : connectPhysicalDevice(physicalDevice.udid);
+      : await connectPhysicalDevice(physicalDevice.udid);
 
     return await createWdaIOSRuntime(ctx, physicalDevice.udid, conn);
   } catch (e) {
@@ -1856,7 +1856,7 @@ async function connectSimulatorIOSRuntime(
   }
   const warmDaemons = ctx.config.execution?.warmDaemons;
   try {
-    const conn = await setupWDA(udid, allocatePort(8100), {
+    const conn = await setupWDA(udid, await allocateFreePort(8100), {
       warm: warmDaemons?.enabled,
       daemonStateFile: warmDaemons?.stateFile,
     });

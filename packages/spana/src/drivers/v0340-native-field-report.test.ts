@@ -681,7 +681,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
     const res = await runEffectPromise(
       Effect.result(
         waitForElement(driver, systemUI({ text: "Missing" }), parseIOSHierarchy, {
-          timeout: 1,
+          timeout: 0, // a single poll
           diagnoseOnTimeout: false,
         }),
       ),

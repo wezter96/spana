@@ -15,6 +15,8 @@ import {
 } from "../core/replay-cache.js";
 
 /** Opaque handle representing a sensitive value that should never be printed in logs or cache files. */
+const REDACTED = "***REDACTED***";
+
 export interface SecretValue {
   readonly __spanaSecret: true;
   readonly envVar?: string;
@@ -39,8 +41,8 @@ export function secret(valueOrEnvName: string, opts?: { fromEnv?: boolean }): Se
     __spanaSecret: true,
     ...whenObj(fromEnv, { envVar: valueOrEnvName }),
     reveal: () => resolved,
-    toString: () => "***REDACTED***",
-    toJSON: () => "***REDACTED***",
+    toString: () => REDACTED,
+    toJSON: () => REDACTED,
   };
 }
 
@@ -94,7 +96,14 @@ export interface FlowAgent {
    */
   act(
     goal: string,
-    opts?: { secrets?: Record<string, SecretValue | string> },
+    opts?: {
+      secrets?: Record<string, SecretValue | string>;
+      /**
+       * Tell the model the secret names so it can type `{{secret:NAME}}`. Off by default: the
+       * screen text the model reads could then ask it to type a secret into any field.
+       */
+      exposeSecretNamesToModel?: boolean;
+    },
   ): Promise<ReplayStepOutcome>;
   /**
    * Ask the agent to evaluate a natural-language assertion about the current screen.
@@ -191,16 +200,53 @@ function parseRecordedActions(raw: Schema.Json | undefined): RecordedAction[] {
   return actions;
 }
 
-function maskSecretsInString(text: string, secrets?: Record<string, SecretValue | string>): string {
-  if (!secrets) return text;
-  let masked = text;
-  for (const val of Object.values(secrets)) {
-    const raw = isSecretValue(val) ? val.reveal() : val;
-    if (raw && raw.length >= 3) {
-      masked = masked.replaceAll(raw, "***REDACTED***");
-    }
+type Secrets = Record<string, SecretValue | string>;
+
+const revealSecret = (val: SecretValue | string): string =>
+  isSecretValue(val) ? val.reveal() : val;
+
+/**
+ * Replace raw secret values with `{{secret:name}}` so recordings never hold them, and list the
+ * names Spana masked: only those may be filled in again on replay.
+ */
+function maskSecrets(text: string, secrets: Secrets): { text: string; masked: string[] } {
+  // Longest first, so a secret that contains another is masked whole.
+  const entries = Object.entries(secrets)
+    .map(([name, val]) => [name, revealSecret(val)] as const)
+    .filter(([, raw]) => raw.length >= 3)
+    .toSorted((a, b) => b[1].length - a[1].length);
+  let out = text;
+  const masked: string[] = [];
+  for (const [name, raw] of entries) {
+    if (!out.includes(raw)) continue;
+    out = out.replaceAll(raw, `{{secret:${name}}}`);
+    masked.push(name);
   }
-  return masked;
+  return { text: out, masked };
+}
+
+const SECRET_PLACEHOLDER = /\{\{secret:([^{}]+)\}\}/g;
+
+/**
+ * Fill in `{{secret:name}}` for the allowed names; any other placeholder is typed as is. Throws
+ * when an allowed secret is missing, or on the `***REDACTED***` marker older recordings stored.
+ */
+function resolveSecretPlaceholders(
+  text: string,
+  allowed: readonly string[],
+  secrets?: Secrets,
+): string {
+  if (text.includes(REDACTED)) {
+    throw new Error("Recorded text holds a redacted secret from an older Spana; re-recording.");
+  }
+  return text.replaceAll(SECRET_PLACEHOLDER, (match, name: string) => {
+    if (!allowed.includes(name)) return match;
+    const val = secrets?.[name];
+    if (val === undefined) {
+      throw new Error(`agent.act() needs secret "${name}": pass it in { secrets }.`);
+    }
+    return revealSecret(val);
+  });
 }
 
 function parseJsonObject(raw: string): Schema.JsonObject {
@@ -342,7 +388,7 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     (await chatWithUsage(systemPrompt, userPrompt)).json;
 
   const executor: AgentActExecutor = {
-    async act({ goal, app, handoffReason }) {
+    async act({ goal, app, handoffReason, secretNames }) {
       const screen = await captureCompactScreenSummary(app);
       const system =
         'You are Spana E2E test planner. Return JSON {"actions": [...]} where each action is one of: ' +
@@ -353,6 +399,9 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
       const user = [
         `Goal: ${goal}`,
         handoffReason ? `Previous cached replay failed because: ${handoffReason}` : "",
+        secretNames?.length
+          ? `To type a secret, use the text {{secret:NAME}}. Available: ${secretNames.join(", ")}`
+          : "",
         screen,
       ]
         .filter(Boolean)
@@ -435,24 +484,42 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
   const rawExecutor = options.executor ?? providerAdapter?.executor;
   const askFn = options.askFn ?? providerAdapter?.ask;
 
-  let activeSecrets: Record<string, SecretValue | string> | undefined;
+  let activeSecrets: Secrets | undefined;
+  let exposeSecretNames = false;
 
-  // Wrap executor so secret placeholders can be resolved at execution time while keeping
-  // recorded cache entries redacted (storing `{{secretKey}}` instead of raw secret text).
+  // With secret names exposed, the model types `{{secret:NAME}}` and this app fills them in.
+  const resolvingApp: PromiseApp = {
+    ...options.app,
+    inputText: (text) =>
+      options.app.inputText(
+        resolveSecretPlaceholders(text, Object.keys(activeSecrets ?? {}), activeSecrets),
+      ),
+  };
+
+  // Recordings store `{{secret:name}}`, never a raw value, plus the names replay may fill in.
   const secretAwareExecutor: AgentActExecutor | undefined = rawExecutor
     ? {
         async act(input) {
-          const result = await rawExecutor.act(input);
-          const sanitizedActions = result.actions.map((a) => {
-            if (a.kind === "inputText" && activeSecrets) {
-              return {
-                kind: "inputText" as const,
-                text: maskSecretsInString(a.text, activeSecrets),
-              };
-            }
-            return a;
+          const secrets = activeSecrets;
+          const expose = exposeSecretNames && secrets !== undefined;
+          const result = await rawExecutor.act({
+            ...input,
+            app: expose ? resolvingApp : options.app,
+            secretNames: expose ? Object.keys(secrets) : undefined,
           });
-          return { actions: sanitizedActions };
+          const actions = result.actions.map((a): RecordedAction => {
+            if (a.kind !== "inputText" || !secrets) return a;
+            const { text, masked } = maskSecrets(a.text, secrets);
+            // A placeholder the model wrote counts only when the caller exposed the names.
+            const written = expose
+              ? [...a.text.matchAll(SECRET_PLACEHOLDER)].map((m) => m[1]!)
+              : [];
+            const secretRefs = [...new Set([...masked, ...written])].filter((n) => n in secrets);
+            return secretRefs.length > 0
+              ? { kind: "inputText", text, secretRefs }
+              : { kind: "inputText", text };
+          });
+          return { actions };
         },
       }
     : undefined;
@@ -464,17 +531,21 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
     store,
     mode: options.cacheMode ?? "read-write",
     executor: secretAwareExecutor,
+    resolveAction: (a) =>
+      a.kind === "inputText"
+        ? { ...a, text: resolveSecretPlaceholders(a.text, a.secretRefs ?? [], activeSecrets) }
+        : a,
   });
 
   return {
     async act(goal, opts) {
       activeSecrets = opts?.secrets;
+      exposeSecretNames = opts?.exposeSecretNamesToModel === true;
       try {
-        // Intercept secret-containing replay actions via placeholder resolution if needed
-        const outcome = await session.act(goal);
-        return outcome;
+        return await session.act(goal);
       } finally {
         activeSecrets = undefined;
+        exposeSecretNames = false;
       }
     },
 

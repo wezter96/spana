@@ -642,7 +642,8 @@ function pollForResolvedElement<T extends string, R extends string>(
     const idleState = { waited: false };
     let isFirstPoll = true;
 
-    while (isFirstPoll || Date.now() - start < timeout) {
+    // Ends at the deadline check before the sleep below.
+    for (;;) {
       if (!isFirstPoll && cache) cache.invalidate();
       isFirstPoll = false;
 
@@ -673,8 +674,10 @@ function pollForResolvedElement<T extends string, R extends string>(
       if (yield* tryWaitForBridgeIdleOnce(driver, start, timeout, idleState)) continue;
 
       const elapsed = Date.now() - start;
+      // Never sleep past the deadline, and stop only after the poll made at it.
+      if (elapsed >= timeout) break;
       const interval = nextInterval(elapsed, timeout, initialPollInterval, pollInterval);
-      yield* Effect.sleep(Duration.millis(interval));
+      yield* Effect.sleep(Duration.millis(Math.min(interval, timeout - elapsed)));
     }
 
     return yield* failPollTimeout(driver, selector, parse, timeout, channelDiag, opts, cache);
@@ -861,7 +864,8 @@ function pollUntilNotVisible<T extends string, R extends string>(
     const idleState = { waited: false };
     let isFirstPoll = true;
 
-    while (isFirstPoll || Date.now() - start < timeout) {
+    // Ends at the deadline check before the sleep below.
+    for (;;) {
       if (!isFirstPoll && cache) cache.invalidate();
       isFirstPoll = false;
 
@@ -874,8 +878,10 @@ function pollUntilNotVisible<T extends string, R extends string>(
       if (yield* tryWaitForBridgeIdleOnce(driver, start, timeout, idleState)) continue;
 
       const elapsed = Date.now() - start;
+      // Never sleep past the deadline, and stop only after the poll made at it.
+      if (elapsed >= timeout) break;
       const interval = nextInterval(elapsed, timeout, initialPollInterval, pollInterval);
-      yield* Effect.sleep(Duration.millis(interval));
+      yield* Effect.sleep(Duration.millis(Math.min(interval, timeout - elapsed)));
     }
     return yield* new WaitTimeoutError({
       message: `Element still visible after ${timeout}ms — selector: ${formatSelector(selector)}`,

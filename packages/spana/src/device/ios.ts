@@ -2,7 +2,7 @@ import { Option, Schema } from "effect";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, unlinkSync } from "node:fs";
 import { optionalItems } from "../core/compact.js";
-import { allocatePort, releasePort } from "../core/port-allocator.js";
+import { allocateFreePort, releasePort } from "../core/port-allocator.js";
 
 export interface IOSSimulator {
   udid: string;
@@ -486,8 +486,8 @@ export function startIproxy(udid: string, localPort: number, devicePort: number)
  * Install with: xcodebuild -project WebDriverAgent.xcodeproj -scheme WebDriverAgentRunner
  *               -destination "id=<UDID>" test
  */
-export function connectPhysicalDevice(udid: string, wdaPort = 8100) {
-  const localPort = allocatePort(8100);
+export async function connectPhysicalDevice(udid: string, wdaPort = 8100) {
+  const localPort = await allocateFreePort(8100);
 
   try {
     const tunnel = startIproxy(udid, localPort, wdaPort);

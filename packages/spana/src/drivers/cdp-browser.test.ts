@@ -2,7 +2,11 @@ import { ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { buildDirectChromiumLaunchArgs, makeLightweightCdpDriver } from "./cdp-browser.js";
+import {
+  buildDirectChromiumLaunchArgs,
+  formatConsoleArg,
+  makeLightweightCdpDriver,
+} from "./cdp-browser.js";
 import type { MinimalWebSocket } from "../channels/cdp-client.js";
 import type { RawDriverService } from "./raw-driver.js";
 
@@ -357,5 +361,44 @@ describe("buildDirectChromiumLaunchArgs", () => {
     });
     expect(noWindowArgs.at(-1)).toBe("--no-startup-window");
     expect(noWindowArgs).not.toContain("about:blank");
+  });
+});
+
+describe("formatConsoleArg", () => {
+  test("prints object and array previews instead of their description", () => {
+    expect(
+      formatConsoleArg({
+        type: "object",
+        description: "Object",
+        preview: {
+          type: "object",
+          properties: [
+            { name: "user", type: "string", value: "ann" },
+            { name: "n", type: "number", value: "2" },
+          ],
+        },
+      }),
+    ).toBe('{user: "ann", n: 2}');
+    expect(
+      formatConsoleArg({
+        type: "object",
+        subtype: "array",
+        description: "Array(3)",
+        preview: {
+          subtype: "array",
+          overflow: true,
+          properties: [{ name: "0", type: "number", value: "1" }],
+        },
+      }),
+    ).toBe("[1, …]");
+  });
+  test("keeps primitives, strings and descriptions", () => {
+    expect(formatConsoleArg({ type: "string", value: "hi" })).toBe("hi");
+    expect(formatConsoleArg({ type: "number", value: 42 })).toBe("42");
+    expect(formatConsoleArg({ type: "object", subtype: "null", value: null })).toBe("null");
+    expect(formatConsoleArg({ type: "number", unserializableValue: "NaN" })).toBe("NaN");
+    expect(formatConsoleArg({ type: "function", description: "function f() {}" })).toBe(
+      "function f() {}",
+    );
   });
 });

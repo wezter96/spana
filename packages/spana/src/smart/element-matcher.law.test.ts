@@ -2,7 +2,12 @@ import { optionalItems } from "../core/compact.js";
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import type { Element } from "../schemas/element.js";
-import { findElement, findElements, matchesSelector } from "./element-matcher.js";
+import {
+  findElement,
+  findElementExtended,
+  findElements,
+  matchesSelector,
+} from "./element-matcher.js";
 import { safeLink } from "../api/explore.js";
 import { splitGraphemes } from "../core/graphemes.js";
 
@@ -110,6 +115,59 @@ describe("splitGraphemes laws", () => {
         expect(parts.join("")).toBe(s);
         expect(parts.every((p) => p.length > 0)).toBe(true);
       }),
+    );
+  });
+
+  test("a relative selector returns the nearest on-side visible match (top edge for below/above, centre for left/right)", () => {
+    const sides = {
+      below: (e: Element, a: Element) => e.bounds.y >= a.bounds.y + a.bounds.height,
+      above: (e: Element, a: Element) => e.bounds.y + e.bounds.height <= a.bounds.y,
+      leftOf: (e: Element, a: Element) => e.bounds.x + e.bounds.width <= a.bounds.x,
+      rightOf: (e: Element, a: Element) => e.bounds.x >= a.bounds.x + a.bounds.width,
+    } as const;
+    const centre = (e: Element) => [
+      e.bounds.x + e.bounds.width / 2,
+      e.bounds.y + e.bounds.height / 2,
+    ];
+    const dist = (e: Element, a: Element) => {
+      const [ex, ey] = centre(e);
+      const [ax, ay] = centre(a);
+      return Math.hypot(ex! - ax!, ey! - ay!);
+    };
+    fc.assert(
+      fc.property(
+        element,
+        fc.constantFrom("below", "above", "leftOf", "rightOf" as const),
+        (root, side) => {
+          const anchor = findElement(root, { testID: "a" });
+          const found = findElementExtended(root, {
+            selector: { testID: "b" },
+            [side]: { testID: "a" },
+          });
+          const eligible = anchor
+            ? flatten(root).filter(
+                (e) =>
+                  e.id === "b" &&
+                  e.visible !== false &&
+                  e.bounds.width > 0 &&
+                  e.bounds.height > 0 &&
+                  centre(e).every((c) => c >= 0) &&
+                  sides[side](e, anchor),
+              )
+            : [];
+          const ranks = {
+            below: (e: Element) => e.bounds.y,
+            above: (e: Element) => -e.bounds.y,
+            leftOf: (e: Element) => dist(e, anchor!),
+            rightOf: (e: Element) => dist(e, anchor!),
+          };
+          const rank = ranks[side];
+          const best = Math.min(...eligible.map(rank));
+          const nearest = eligible.filter((e) => rank(e) === best);
+          // No anchor or no eligible match gives undefined; otherwise one of the nearest.
+          expect(found === undefined ? eligible.length === 0 : nearest.includes(found)).toBe(true);
+        },
+      ),
     );
   });
 });

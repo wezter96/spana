@@ -27,7 +27,12 @@ export type RecordedAction =
   | { kind: "tap"; selector: ExtendedSelector }
   | { kind: "doubleTap"; selector: ExtendedSelector }
   | { kind: "longPress"; selector: ExtendedSelector }
-  | { kind: "inputText"; text: string }
+  | {
+      kind: "inputText";
+      text: string;
+      /** Secrets whose `{{secret:NAME}}` placeholders replay may fill in; others are typed as is. */
+      secretRefs?: string[];
+    }
   | { kind: "pressKey"; key: string }
   | { kind: "scroll"; direction: "up" | "down" | "left" | "right" }
   | { kind: "scrollUntilVisible"; selector: ExtendedSelector }
@@ -75,6 +80,8 @@ export interface AgentActExecutor {
     goal: string;
     app: PromiseApp;
     handoffReason?: string;
+    /** Secrets the executor may type as `{{secret:NAME}}`; their values are never sent. */
+    secretNames?: readonly string[];
   }): Promise<{ actions: RecordedAction[] }>;
 }
 
@@ -175,6 +182,8 @@ export interface ReplaySessionOptions {
   store?: ReplayCacheStore;
   mode?: ReplayCacheMode;
   executor?: AgentActExecutor;
+  /** Prepares each cached action before replay (e.g. fills in secrets); throwing counts as a mismatch. */
+  resolveAction?: (action: RecordedAction) => RecordedAction;
 }
 
 /**
@@ -210,6 +219,7 @@ export class ReplaySession {
   private readonly store: ReplayCacheStore;
   private readonly mode: ReplayCacheMode;
   private readonly executor?: AgentActExecutor;
+  private readonly resolveAction?: (action: RecordedAction) => RecordedAction;
 
   private pendingWrites: Array<{
     entry: ReplayCacheEntry;
@@ -226,6 +236,7 @@ export class ReplaySession {
     this.store = options.store ?? new ReplayCacheStore();
     this.mode = options.mode ?? "read-write";
     this.executor = options.executor;
+    this.resolveAction = options.resolveAction;
   }
 
   /** Execute a natural-language goal using replay cache first, falling back to `executor`. */
@@ -236,7 +247,10 @@ export class ReplaySession {
     // 1. Try deterministic replay first (zero LLM calls)
     if (cached && cached.actions.length > 0) {
       try {
-        await replayActionsSequentially(this.app, cached.actions);
+        // Resolve every action first, so a missing secret fails before anything is typed.
+        const resolve = this.resolveAction;
+        const actions = resolve ? cached.actions.map((a) => resolve(a)) : cached.actions;
+        await replayActionsSequentially(this.app, actions);
         const outcome: ReplayStepOutcome = {
           goal,
           key,
