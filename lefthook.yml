@@ -5,7 +5,8 @@ pre-commit:
   parallel: true
   jobs:
     - name: oxlint
-      run: bun oxlint --fix --no-error-on-unmatched-pattern {staged_files}
+      # Same wrapper as `bun run lint`: plain oxlint cannot load the @effect/tsgo preset.
+      run: bunx effect-tsgo --tsrs-lint oxlint --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     - name: oxfmt
       run: bun oxfmt --write --no-error-on-unmatched-pattern {staged_files}
