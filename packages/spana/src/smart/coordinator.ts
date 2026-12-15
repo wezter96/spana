@@ -385,7 +385,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           return matches.some((m) => m.visible);
         }
       }
-      const probeTimeout = opts?.probeTimeout ?? 1;
+      const probeTimeout = opts?.probeTimeout ?? 0; // one poll, no sleep
       const result = yield* Effect.result(
         waitForElement(
           driver,

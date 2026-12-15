@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { allocatePort, releasePort } from "../core/port-allocator.js";
-import { findADB, adbShell } from "../device/android.js";
+import { allocateFreePort, releasePort } from "../core/port-allocator.js";
+import { findADB, adbShell, ADB_TIMEOUT_MS } from "../device/android.js";
 import type { Selector } from "../schemas/selector.js";
 import type { BrowserMockResponse, BrowserRouteMatcher } from "../drivers/raw-driver.js";
 import { CdpDomChannel, type WebSocketFactory } from "./cdp-client.js";
@@ -140,7 +140,7 @@ export class AndroidWebViewCdpChannel implements DomChannel {
     if (!adb) {
       throw new Error("adb not found on PATH or ANDROID_HOME");
     }
-    return execFileSync(adb, args, { encoding: "utf-8" });
+    return execFileSync(adb, args, { encoding: "utf-8", timeout: ADB_TIMEOUT_MS });
   }
 
   isConnected(): boolean {
@@ -217,7 +217,7 @@ export class AndroidWebViewCdpChannel implements DomChannel {
     if (this.isConnected()) return;
 
     const socketName = await this.resolveTargetSocketName();
-    const port = this.options.localPort ?? allocatePort(9222);
+    const port = this.options.localPort ?? (await allocateFreePort(9222));
     this.allocatedByUs = this.options.localPort === undefined;
     this.forwardedPort = port;
     this.activeSocketName = socketName;

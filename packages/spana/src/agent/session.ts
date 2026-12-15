@@ -30,7 +30,7 @@ import {
 } from "../smart/coordinator.js";
 import { setupUiAutomator2 } from "../drivers/uiautomator2/installer.js";
 import { setupWDA } from "../drivers/wda/installer.js";
-import { allocatePort } from "../core/port-allocator.js";
+import { allocateFreePort } from "../core/port-allocator.js";
 import { firstAndroidDevice } from "../device/android.js";
 import {
   bootSimulator,
@@ -172,7 +172,7 @@ export class Session {
 
   async tap(selector: ExtendedSelector): Promise<void> {
     const coordinator = await this.coordinator();
-    await runEffectPromise(coordinator.tap(selector, { timeout: 1 }));
+    await runEffectPromise(coordinator.tap(selector, { timeout: 0 })); // one try, no wait
   }
 
   async tapXY(x: number, y: number): Promise<void> {
@@ -182,12 +182,12 @@ export class Session {
 
   async doubleTap(selector: ExtendedSelector): Promise<void> {
     const coordinator = await this.coordinator();
-    await runEffectPromise(coordinator.doubleTap(selector, { timeout: 1 }));
+    await runEffectPromise(coordinator.doubleTap(selector, { timeout: 0 })); // one try, no wait
   }
 
   async longPress(selector: ExtendedSelector, opts?: { duration?: number }): Promise<void> {
     const coordinator = await this.coordinator();
-    await runEffectPromise(coordinator.longPress(selector, opts?.duration, { timeout: 1 }));
+    await runEffectPromise(coordinator.longPress(selector, opts?.duration, { timeout: 0 })); // one try, no wait
   }
 
   async longPressXY(x: number, y: number, opts?: { duration?: number }): Promise<void> {
@@ -508,7 +508,7 @@ function resolveAndroidDevice(deviceId?: string) {
 
 async function connectAndroid(opts: ConnectOptions): Promise<Session> {
   const device = resolveAndroidDevice(opts.device);
-  const hostPort = allocatePort(8200);
+  const hostPort = await allocateFreePort(8200);
   const conn = await setupUiAutomator2(device.serial, hostPort);
   const packageName = opts.packageName ?? "";
   const driver = await runEffectPromise(
@@ -518,7 +518,7 @@ async function connectAndroid(opts: ConnectOptions): Promise<Session> {
 }
 
 async function connectIOSPhysical(udid: string, bundleId: string): Promise<Session> {
-  const conn = connectPhysicalDevice(udid);
+  const conn = await connectPhysicalDevice(udid);
   const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId));
   return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);
 }
@@ -528,7 +528,7 @@ async function connectIOSSimulator(
   bundleId: string,
 ): Promise<Session> {
   if (sim.state !== "Booted") bootSimulator(sim.udid);
-  const wdaPort = allocatePort(8100);
+  const wdaPort = await allocateFreePort(8100);
   const conn = await setupWDA(sim.udid, wdaPort);
   const driver = await runEffectPromise(createWDADriver(conn.host, conn.port, bundleId, sim.udid));
   return new Session(driver, "ios", parseIOSHierarchy, bundleId, [conn.cleanup]);

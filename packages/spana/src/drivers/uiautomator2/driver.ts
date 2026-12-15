@@ -12,6 +12,7 @@ import {
   adbResetNetwork,
   adbSetWifi,
   adbSetData,
+  ADB_TIMEOUT_MS,
 } from "../../device/android.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
 import { resolveAndroidKeyCode } from "../native-keys.js";
@@ -203,7 +204,7 @@ async function launchAndroidActivity(
   for (const [k, v] of Object.entries(launchArgs)) {
     startArgs.push("--es", k, String(v));
   }
-  execFileSync(adb, startArgs, { stdio: "ignore" });
+  execFileSync(adb, startArgs, { stdio: "ignore", timeout: ADB_TIMEOUT_MS });
 }
 
 function launchUi2AppEffect(

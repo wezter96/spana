@@ -74,6 +74,33 @@ const STALL_PAGE = `<!doctype html><html><head><style>
   </script>
 </body></html>`;
 
+// A web component whose shadow root runs a 5 s animation; document CSS cannot reach it.
+const SHADOW_PAGE = `<!doctype html><html><body>
+  <x-spin id="host"></x-spin>
+  <x-lit id="lit"></x-lit>
+  <script>
+    customElements.define("x-spin", class extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: "open" }).innerHTML =
+          "<style>@keyframes s { to { opacity: 0.2 } } div { animation: s 5s }</style><div>spin</div>";
+      }
+    });
+    // Lit-style: styles assigned as a fresh adoptedStyleSheets array after attachShadow.
+    customElements.define("x-lit", class extends HTMLElement {
+      constructor() {
+        super();
+        const root = this.attachShadow({ mode: "open" });
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@keyframes t { to { opacity: 0.2 } } div { animation: t 5s }");
+        root.adoptedStyleSheets = [sheet];
+        root.innerHTML = "<div>lit</div>";
+      }
+    });
+  </script>
+</body></html>`;
+const SHADOW_DURATION = `["host", "lit"].map((id) => parseFloat(getComputedStyle(document.getElementById(id).shadowRoot.querySelector("div")).animationDuration))`;
+
 let server: http.Server;
 let base = "";
 let browser: DirectCdpBrowserHandle;
@@ -88,7 +115,13 @@ const driverCleanups: Array<() => Promise<void>> = [];
 beforeAll(async () => {
   server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(req.url?.startsWith("/stall") ? STALL_PAGE : PAGE);
+    res.end(
+      req.url?.startsWith("/stall")
+        ? STALL_PAGE
+        : req.url?.startsWith("/shadow")
+          ? SHADOW_PAGE
+          : PAGE,
+    );
   });
   cleanupServer = () => {
     server.closeAllConnections();
@@ -204,6 +237,17 @@ for (const [engine, driver, plainDriver] of engines) {
             stalled: window.__spanaVtStalled || 0 })`,
       );
       expect(state).toEqual({ tapped: true, skipped: 1, stalled: 0 });
+    });
+  });
+
+  describe(`instantAnimations reaches into shadow roots (${engine})`, () => {
+    test("an animation inside a web component's shadow root is instant", async () => {
+      await appFor(driver()).openLink(`${base}/shadow`);
+      expect(
+        (await appFor(driver()).evaluate<number[]>(SHADOW_DURATION)).every((d) => d < 0.001),
+      ).toBe(true);
+      await appFor(plainDriver()).openLink(`${base}/shadow`);
+      expect(await appFor(plainDriver()).evaluate<number[]>(SHADOW_DURATION)).toEqual([5, 5]);
     });
   });
 

@@ -283,6 +283,8 @@ export interface CdpTargetDescriptor {
   type?: string;
   title?: string;
   url?: string;
+  /** Android WebView sends JSON here, e.g. `{"attached":true,"visible":true,...}`. */
+  description?: string;
   webSocketDebuggerUrl?: string;
 }
 
@@ -398,6 +400,7 @@ function parseCdpTargetList(data: Schema.Json): CdpTargetDescriptor[] | null {
       type: asOptString(item["type"]),
       title: asOptString(item["title"]),
       url: asOptString(item["url"]),
+      description: asOptString(item["description"]),
       webSocketDebuggerUrl: asOptString(item["webSocketDebuggerUrl"]),
     });
   }
@@ -981,12 +984,23 @@ export function selectCdpTarget(
   }
 
   // Prefer visible page / webview targets over service workers or devtools
-  const pageTarget = attachable.find(
+  const pages = attachable.filter(
     (t) =>
       (t.type === "page" || t.type === "webview" || !t.type) &&
       !(t.url ?? "").startsWith("devtools://"),
   );
-  return pageTarget ?? attachable[0];
+  // An Android app can keep hidden WebViews alive; drive the one on screen.
+  return pages.find(reportsVisible) ?? pages[0] ?? attachable[0];
+}
+
+function reportsVisible(target: CdpTargetDescriptor): boolean {
+  if (!target.description?.startsWith("{")) return false;
+  try {
+    const parsed: unknown = JSON.parse(target.description);
+    return isRecord(parsed) && parsed["visible"] === true;
+  } catch {
+    return false;
+  }
 }
 
 export interface CdpChildSessionInfo {

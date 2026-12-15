@@ -10,11 +10,18 @@
  * - Animations the page starts on those pseudo-elements with the Web Animations API (after
  *   `transition.ready`) ignore CSS durations, so the script finishes them.
  *
+ * - Document CSS does not reach into shadow roots (web components, Ionic), so every shadow root
+ *   the page attaches with `attachShadow` adopts the element rule too, and keeps it when the page
+ *   later replaces `adoptedStyleSheets` (as Lit does). Declarative shadow DOM is not covered.
+ *
  * The `<style id="__spana_instant_anim">` marker also tells the in-page wait scripts to skip their
  * stable-frames check.
  */
+const INSTANT_ELEMENT_CSS =
+  "*, *::before, *::after { transition-duration: 0.001ms !important; transition-delay: 0ms !important; animation-duration: 0.001ms !important; animation-delay: 0ms !important; scroll-behavior: auto !important; }";
 const INSTANT_ANIMATIONS_CSS =
-  "*, *::before, *::after { transition-duration: 0.001ms !important; transition-delay: 0ms !important; animation-duration: 0.001ms !important; animation-delay: 0ms !important; scroll-behavior: auto !important; }\n" +
+  INSTANT_ELEMENT_CSS +
+  "\n" +
   "::view-transition-group(*), ::view-transition-image-pair(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 0.001ms !important; animation-delay: 0ms !important; }";
 
 export const INSTANT_ANIMATIONS_INIT_SCRIPT = `
@@ -32,6 +39,33 @@ export const INSTANT_ANIMATIONS_INIT_SCRIPT = `
     } else {
       inject();
     }
+    try {
+      const attach = Element.prototype.attachShadow;
+      if (typeof attach === "function" && !attach.__spanaInstant) {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(${JSON.stringify(INSTANT_ELEMENT_CSS)});
+        const patched = function () {
+          const root = attach.apply(this, arguments);
+          try { root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet]; } catch (_e) {}
+          return root;
+        };
+        patched.__spanaInstant = true;
+        Element.prototype.attachShadow = patched;
+        // Lit and others assign a fresh array after attachShadow; keep our sheet in it.
+        const desc = Object.getOwnPropertyDescriptor(ShadowRoot.prototype, "adoptedStyleSheets");
+        if (desc && desc.set && desc.get) {
+          Object.defineProperty(ShadowRoot.prototype, "adoptedStyleSheets", {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get: desc.get,
+            set(value) {
+              const list = Array.from(value || []);
+              desc.set.call(this, list.indexOf(sheet) === -1 ? list.concat(sheet) : list);
+            },
+          });
+        }
+      }
+    } catch (_e) {}
     try {
       const proto = typeof Document !== "undefined" ? Document.prototype : null;
       const original = proto && proto.startViewTransition;

@@ -1,5 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
 
+// A wedged adb server or offline device would otherwise block the event loop forever.
+export const ADB_TIMEOUT_MS = 30_000;
+const ADB_INSTALL_TIMEOUT_MS = 300_000;
+
 export interface AndroidDevice {
   serial: string;
   state: string; // "device", "offline", "unauthorized"
@@ -23,7 +27,7 @@ export function findADB(): string | null {
   for (const candidate of candidates) {
     if (!candidate) continue;
     try {
-      execFileSync(candidate, ["version"], { stdio: "ignore" });
+      execFileSync(candidate, ["version"], { stdio: "ignore", timeout: ADB_TIMEOUT_MS });
       cachedAdbPath = candidate;
       return candidate;
     } catch {
@@ -40,7 +44,7 @@ export function listAndroidDevices(): AndroidDevice[] {
   if (!adb) return [];
 
   try {
-    const output = execFileSync(adb, ["devices"], { encoding: "utf-8" });
+    const output = execFileSync(adb, ["devices"], { encoding: "utf-8", timeout: ADB_TIMEOUT_MS });
     return parseDeviceList(output);
   } catch {
     return [];
@@ -114,7 +118,7 @@ function findEmulator(): string | null {
   for (const candidate of candidates) {
     if (!candidate) continue;
     try {
-      execFileSync(candidate, ["-version"], { stdio: "ignore" });
+      execFileSync(candidate, ["-version"], { stdio: "ignore", timeout: ADB_TIMEOUT_MS });
       return candidate;
     } catch {
       // try next
@@ -128,7 +132,10 @@ function listAVDs(): string[] {
   const emulator = findEmulator();
   if (!emulator) return [];
   try {
-    const output = execFileSync(emulator, ["-list-avds"], { encoding: "utf-8" });
+    const output = execFileSync(emulator, ["-list-avds"], {
+      encoding: "utf-8",
+      timeout: ADB_TIMEOUT_MS,
+    });
     return output
       .split("\n")
       .map((l) => l.trim())
@@ -203,7 +210,9 @@ export function ensureAndroidDevice(timeoutMs = 60_000): AndroidDevice | null {
 export function adbForward(serial: string, hostPort: number, devicePort: number): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "forward", `tcp:${hostPort}`, `tcp:${devicePort}`]);
+  execFileSync(adb, ["-s", serial, "forward", `tcp:${hostPort}`, `tcp:${devicePort}`], {
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 /**
@@ -216,6 +225,7 @@ export function adbReverse(serial: string, devicePort: number, hostPort = device
   if (!adb) throw new Error("adb not found");
   execFileSync(adb, ["-s", serial, "reverse", `tcp:${devicePort}`, `tcp:${hostPort}`], {
     stdio: "ignore",
+    timeout: ADB_TIMEOUT_MS,
   });
 }
 
@@ -226,6 +236,7 @@ export function adbReverseRemove(serial: string, devicePort: number): void {
   try {
     execFileSync(adb, ["-s", serial, "reverse", "--remove", `tcp:${devicePort}`], {
       stdio: "ignore",
+      timeout: ADB_TIMEOUT_MS,
     });
   } catch {
     // mapping may already be removed
@@ -236,14 +247,20 @@ export function adbReverseRemove(serial: string, devicePort: number): void {
 export function adbShell(serial: string, command: string): string {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  return execFileSync(adb, ["-s", serial, "shell", command], { encoding: "utf-8" });
+  return execFileSync(adb, ["-s", serial, "shell", command], {
+    encoding: "utf-8",
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 /** Install APK on device */
 export function adbInstall(serial: string, apkPath: string): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "install", "-r", apkPath], { stdio: "ignore" });
+  execFileSync(adb, ["-s", serial, "install", "-r", apkPath], {
+    stdio: "ignore",
+    timeout: ADB_INSTALL_TIMEOUT_MS,
+  });
 }
 
 /** Launch an installed app via the launcher intent */
@@ -263,7 +280,7 @@ export function adbLaunchApp(serial: string, packageName: string): void {
       "android.intent.category.LAUNCHER",
       "1",
     ],
-    { stdio: "ignore" },
+    { stdio: "ignore", timeout: ADB_TIMEOUT_MS },
   );
 }
 
@@ -271,14 +288,20 @@ export function adbLaunchApp(serial: string, packageName: string): void {
 export function adbForceStop(serial: string, packageName: string): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "shell", "am", "force-stop", packageName], { stdio: "ignore" });
+  execFileSync(adb, ["-s", serial, "shell", "am", "force-stop", packageName], {
+    stdio: "ignore",
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 /** Clear app data and cache */
 export function adbClearApp(serial: string, packageName: string): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "shell", "pm", "clear", packageName], { stdio: "ignore" });
+  execFileSync(adb, ["-s", serial, "shell", "pm", "clear", packageName], {
+    stdio: "ignore",
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 // ── Network control helpers ──────────────────────────────────────────
@@ -296,29 +319,29 @@ const ADB_PROFILE_MAP: Record<string, { speed: string; delay: string }> = {
 export function adbSetAirplaneMode(serial: string, enable: boolean): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, [
-    "-s",
-    serial,
-    "shell",
-    "cmd",
-    "connectivity",
-    "airplane-mode",
-    enable ? "enable" : "disable",
-  ]);
+  execFileSync(
+    adb,
+    ["-s", serial, "shell", "cmd", "connectivity", "airplane-mode", enable ? "enable" : "disable"],
+    { timeout: ADB_TIMEOUT_MS },
+  );
 }
 
 /** Toggle Wi-Fi on/off */
 export function adbSetWifi(serial: string, enable: boolean): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "shell", "svc", "wifi", enable ? "enable" : "disable"]);
+  execFileSync(adb, ["-s", serial, "shell", "svc", "wifi", enable ? "enable" : "disable"], {
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 /** Toggle mobile data on/off */
 export function adbSetData(serial: string, enable: boolean): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "shell", "svc", "data", enable ? "enable" : "disable"]);
+  execFileSync(adb, ["-s", serial, "shell", "svc", "data", enable ? "enable" : "disable"], {
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 /** Apply a named network profile (emulator only) */
@@ -327,8 +350,12 @@ export function adbSetNetworkProfile(serial: string, profile: string): void {
   if (!adb) throw new Error("adb not found");
   const mapping = ADB_PROFILE_MAP[profile];
   if (!mapping) throw new Error(`Unknown network profile "${profile}"`);
-  execFileSync(adb, ["-s", serial, "emu", "network", "speed", mapping.speed]);
-  execFileSync(adb, ["-s", serial, "emu", "network", "delay", mapping.delay]);
+  execFileSync(adb, ["-s", serial, "emu", "network", "speed", mapping.speed], {
+    timeout: ADB_TIMEOUT_MS,
+  });
+  execFileSync(adb, ["-s", serial, "emu", "network", "delay", mapping.delay], {
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 /** Apply custom network throttling (emulator only) */
@@ -340,18 +367,24 @@ export function adbSetCustomNetwork(
 ): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "emu", "network", "speed", `${downloadKbps}:${uploadKbps}`]);
-  execFileSync(adb, ["-s", serial, "emu", "network", "delay", `${delayMs}:${delayMs}`]);
+  execFileSync(adb, ["-s", serial, "emu", "network", "speed", `${downloadKbps}:${uploadKbps}`], {
+    timeout: ADB_TIMEOUT_MS,
+  });
+  execFileSync(adb, ["-s", serial, "emu", "network", "delay", `${delayMs}:${delayMs}`], {
+    timeout: ADB_TIMEOUT_MS,
+  });
 }
 
 /** Reset network to full speed and disable airplane mode */
 export function adbResetNetwork(serial: string): void {
   const adb = findADB();
   if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "emu", "network", "speed", "full"]);
-  execFileSync(adb, ["-s", serial, "emu", "network", "delay", "none"]);
+  execFileSync(adb, ["-s", serial, "emu", "network", "speed", "full"], { timeout: ADB_TIMEOUT_MS });
+  execFileSync(adb, ["-s", serial, "emu", "network", "delay", "none"], { timeout: ADB_TIMEOUT_MS });
   try {
-    execFileSync(adb, ["-s", serial, "shell", "cmd", "connectivity", "airplane-mode", "disable"]);
+    execFileSync(adb, ["-s", serial, "shell", "cmd", "connectivity", "airplane-mode", "disable"], {
+      timeout: ADB_TIMEOUT_MS,
+    });
   } catch {
     // best-effort: may fail on physical devices
   }
@@ -381,5 +414,8 @@ export function adbOpenLink(serial: string, url: string, packageName?: string): 
     command.push(shellQuote(packageName));
   }
 
-  execFileSync(adb, ["-s", serial, "shell", command.join(" ")], { stdio: "ignore" });
+  execFileSync(adb, ["-s", serial, "shell", command.join(" ")], {
+    stdio: "ignore",
+    timeout: ADB_TIMEOUT_MS,
+  });
 }

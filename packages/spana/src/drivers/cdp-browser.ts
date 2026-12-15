@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Effect, Option, Predicate, Schema, Stream } from "effect";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { DriverError, formatError } from "../errors.js";
-import { isRecord } from "../core/type-guards.js";
+import { asOptString, isRecord } from "../core/type-guards.js";
 import { fromListener } from "../channels/event-stream.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
 import type { Selector } from "../schemas/selector.js";
@@ -209,16 +209,26 @@ function toDialogType(value: string | undefined): BrowserDialogInfo["type"] {
   return "alert";
 }
 
-function formatConsoleArg(arg: {
-  readonly value?: unknown;
-  readonly description?: string;
-}): string {
-  const raw = arg.value ?? arg.description ?? "";
-  if (typeof raw === "string") return raw;
-  if (typeof raw === "number" || typeof raw === "boolean" || typeof raw === "bigint") {
-    return String(raw);
+/**
+ * Text for one `Runtime.consoleAPICalled` argument. Objects arrive as a description ("Object",
+ * "Array(2)") plus a preview, so print the preview the way DevTools does.
+ */
+export function formatConsoleArg(arg: unknown): string {
+  if (!isRecord(arg)) return "";
+  const value = arg["value"];
+  if (value !== undefined) return typeof value === "string" ? value : JSON.stringify(value);
+  const preview = arg["preview"];
+  if (isRecord(preview) && Array.isArray(preview["properties"])) {
+    const isArray = preview["subtype"] === "array";
+    const parts = preview["properties"].filter(isRecord).map((p) => {
+      const raw = asOptString(p["value"]) ?? "";
+      const shown = p["type"] === "string" ? JSON.stringify(raw) : raw;
+      return isArray ? shown : `${String(p["name"])}: ${shown}`;
+    });
+    if (preview["overflow"] === true) parts.push("…");
+    return isArray ? `[${parts.join(", ")}]` : `{${parts.join(", ")}}`;
   }
-  return Object.prototype.toString.call(raw);
+  return asOptString(arg["unserializableValue"]) ?? asOptString(arg["description"]) ?? "";
 }
 
 function buildRequestInfo(

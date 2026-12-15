@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -19,6 +19,7 @@ import {
   formatCacheInspectTable,
   inspectReplayCache,
 } from "../cli/cache-command.js";
+import { buildReplayCacheKey, ReplayCacheStore } from "../core/replay-cache.js";
 
 function makeStubApp(calls: string[]): PromiseApp {
   const driver: RawDriverService = {
@@ -131,6 +132,157 @@ describe("first-class agent fixture, secrets, explore & cache CLI", () => {
       const cleared = clearReplayCache(cacheDir, { match: "checkout" });
       expect(cleared.removedCount).toBe(1);
       expect(inspectReplayCache(cacheDir).entryCount).toBe(0);
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stores secrets as {{secret:name}} and types the real value on replay", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "spana-agent-secret-"));
+    try {
+      const pw = secret("hunter2-long");
+      let seenNames: readonly string[] | undefined = ["unset"];
+      const calls1: string[] = [];
+      const agent1 = createFlowAgent({
+        flowName: "login",
+        platform: "web",
+        app: makeStubApp(calls1),
+        cacheDir,
+        executor: {
+          // A custom executor types the raw value; the second text is what a prompt-injected
+          // model would write without being told the secret names.
+          async act({ app, secretNames }) {
+            seenNames = secretNames;
+            await app.inputText("hunter2-long");
+            await app.inputText("{{secret:password}}");
+            return {
+              actions: [
+                { kind: "inputText", text: "hunter2-long" },
+                { kind: "inputText", text: "{{secret:password}}" },
+              ],
+            };
+          },
+        },
+      });
+      await agent1.act("log in", { secrets: { password: pw } });
+      agent1.finalize(true);
+      expect(seenNames).toBeUndefined();
+      expect(calls1).toEqual(["input:hunter2-long", "input:{{secret:password}}"]);
+      const onDisk = readdirSync(cacheDir)
+        .map((f) => readFileSync(join(cacheDir, f), "utf-8"))
+        .join("\n");
+      expect(onDisk).toContain("{{secret:password}}");
+      expect(onDisk).not.toContain("hunter2-long");
+
+      const calls2: string[] = [];
+      const agent2 = createFlowAgent({
+        flowName: "login",
+        platform: "web",
+        app: makeStubApp(calls2),
+        cacheDir,
+        cacheMode: "strict",
+      });
+      const outcome = await agent2.act("log in", { secrets: { password: pw } });
+      expect(outcome.status).toBe("replayed");
+      // Only the value Spana masked is filled in; the model's placeholder stays literal.
+      expect(calls2).toEqual(["input:hunter2-long", "input:{{secret:password}}"]);
+
+      // Without the secret, replay must fail rather than type the placeholder.
+      const calls3: string[] = [];
+      const agent3 = createFlowAgent({
+        flowName: "login",
+        platform: "web",
+        app: makeStubApp(calls3),
+        cacheDir,
+        cacheMode: "strict",
+      });
+      const missing = await agent3.act("log in").then(
+        () => "",
+        (err: unknown) => String(err),
+      );
+      expect(missing).toMatch(/password/);
+      expect(calls3).toEqual([]);
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("with exposeSecretNamesToModel, the model's {{secret:name}} is filled in live and on replay", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "spana-agent-expose-"));
+    try {
+      let seenNames: readonly string[] | undefined;
+      const calls1: string[] = [];
+      const agent1 = createFlowAgent({
+        flowName: "login",
+        platform: "web",
+        app: makeStubApp(calls1),
+        cacheDir,
+        executor: {
+          async act({ app, secretNames }) {
+            seenNames = secretNames;
+            await app.inputText("{{secret:password}}");
+            return { actions: [{ kind: "inputText", text: "{{secret:password}}" }] };
+          },
+        },
+      });
+      const opts = { secrets: { password: "hunter2-long" }, exposeSecretNamesToModel: true };
+      await agent1.act("log in", opts);
+      agent1.finalize(true);
+      expect(seenNames).toEqual(["password"]);
+      expect(calls1).toEqual(["input:hunter2-long"]);
+
+      const calls2: string[] = [];
+      const agent2 = createFlowAgent({
+        flowName: "login",
+        platform: "web",
+        app: makeStubApp(calls2),
+        cacheDir,
+        cacheMode: "strict",
+      });
+      await agent2.act("log in", { secrets: { password: "hunter2-long" } });
+      expect(calls2).toEqual(["input:hunter2-long"]);
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("re-records a legacy entry that stored ***REDACTED*** instead of typing it", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "spana-agent-legacy-"));
+    try {
+      const store = new ReplayCacheStore(cacheDir);
+      const key = buildReplayCacheKey("login", "web", "log in");
+      store.set({
+        schemaVersion: 1,
+        key,
+        goal: "log in",
+        flowName: "login",
+        platform: "web",
+        actions: [{ kind: "inputText", text: "***REDACTED***" }],
+        recordedAt: new Date().toISOString(),
+        verifiedBy: "flow-passed",
+      });
+      const calls: string[] = [];
+      let llmCalls = 0;
+      const agent = createFlowAgent({
+        flowName: "login",
+        platform: "web",
+        app: makeStubApp(calls),
+        store,
+        executor: {
+          async act({ app }) {
+            llmCalls += 1;
+            await app.inputText("{{secret:password}}");
+            return { actions: [{ kind: "inputText", text: "{{secret:password}}" }] };
+          },
+        },
+      });
+      const outcome = await agent.act("log in", {
+        secrets: { password: "hunter2-long" },
+        exposeSecretNamesToModel: true,
+      });
+      expect(outcome.status).toBe("handed-off");
+      expect(llmCalls).toBe(1);
+      expect(calls).toEqual(["input:hunter2-long"]);
     } finally {
       rmSync(cacheDir, { recursive: true, force: true });
     }

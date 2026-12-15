@@ -105,6 +105,32 @@ describe("auto wait", () => {
     expect(getDumpCount()).toBe(2);
   });
 
+  test("waitForElement polls once more at the deadline instead of sleeping past it", async () => {
+    // Polls at 0, 200 and 400 ms miss; the element appears at 420 ms, before the 500 ms deadline.
+    const target = createElement({ text: "Late" });
+    const start = Date.now();
+    const { driver } = createDriver([createElement()]);
+    const lateDriver: RawDriverService = {
+      ...driver,
+      dumpHierarchy: Effect.sync(() =>
+        JSON.stringify(
+          Date.now() - start >= 420 ? createElement({ children: [target] }) : createElement(),
+        ),
+      ),
+    };
+    const result = await runEffectPromise(
+      Effect.result(
+        waitForElement(lateDriver, { text: "Late" }, parse, {
+          timeout: 500,
+          pollInterval: 200,
+          initialPollInterval: 200,
+          diagnoseOnTimeout: false,
+        }),
+      ),
+    );
+    expect(Result.isSuccess(result)).toBe(true);
+  });
+
   test("waitForElement fails with ElementNotFoundError after the timeout", async () => {
     const { driver } = createDriver([createElement()]);
 

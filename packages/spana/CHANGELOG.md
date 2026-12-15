@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.41.0
+
+- `agent.act()` with `{ secrets }`:
+  - Replaying a cached step typed the literal text `***REDACTED***`. Recordings now store `{{secret:name}}`, and replay types the real value.
+  - New `exposeSecretNamesToModel: true` tells the model the secret names so it can type `{{secret:NAME}}`. It is off by default, because the screen text the model reads could ask it to type a secret into any field. Without it, a placeholder the model writes is typed as is.
+  - Replay fills in only the secrets Spana masked itself, or those the caller exposed.
+  - A replay with a missing secret fails instead of typing the placeholder.
+  - Recordings from older versions are re-recorded once.
+- `leftOf` and `rightOf` now pick the match whose centre is nearest the anchor's centre, as Maestro does. Before, they sorted on x alone, so `rightOf` could pick an element in another row. `below` and `above` are unchanged.
+- Element and text waits no longer sleep past their timeout; they poll once more at the deadline. A failed visibility probe in `scrollUntilVisible` and `backUntilVisible` no longer sleeps a poll interval before giving up.
+- Android, iOS and WebView port forwards now take a port the OS reports free. A run no longer takes over a port that another running Spana process is already forwarding. Two processes that start at the same moment can still collide.
+- Every synchronous `adb` call has a timeout (30 s; installs 5 min), so a wedged adb server fails the run instead of freezing it.
+- Android WebViews: Spana drives the page that reports itself visible, not the first page in the DevTools list.
+- `execution.web.instantAnimations` now also reaches animations inside shadow roots made with `attachShadow`, including ones whose styles are set through `adoptedStyleSheets` (Lit, Stencil/Ionic). Declarative shadow DOM is not covered.
+- Console logs from the Direct CDP engine print object and array previews (`{user: "ann"}`) instead of `Object`.
+
 ## 0.40.1
 
 **Release fix: sync `bun.lock` with the cleaned-up catalog so CI and the release workflow install with `--frozen-lockfile`.**
