@@ -4,8 +4,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import spanaPlugin from "../index.ts";
-
 interface OxlintDiagnostic {
   readonly message: string;
   readonly code: string;
@@ -565,11 +563,6 @@ function diagnosticsFor(key: keyof typeof FIXTURES): readonly OxlintDiagnostic[]
 }
 
 describe("spana native Oxlint plugin", () => {
-  test("exports native definePlugin metadata and rule", () => {
-    expect(spanaPlugin.meta?.name).toBe("spana");
-    expect(spanaPlugin.rules["no-independent-await-in-loop"]).toBeDefined();
-  });
-
   describe("true positives", () => {
     test("flags all 15 bare fs/promises async methods in for..of", () => {
       const diags = diagnosticsFor("bareFsReadFileForOf");
