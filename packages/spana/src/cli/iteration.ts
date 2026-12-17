@@ -1,3 +1,4 @@
+import { formatError } from "../errors.js";
 import { Option, Schema } from "effect";
 import { execFileSync } from "node:child_process";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -291,4 +292,15 @@ export function selectChangedFlowPaths(options: {
 
 export function createLastRunStatePath(outputDir: string): string {
   return join(outputDir, ".spana", "last-run.json");
+}
+
+export async function writeTimingsFileBestEffort(
+  timingsPath: string,
+  results: FlowResult[],
+): Promise<void> {
+  try {
+    await writeDurationHintsFile(timingsPath, results);
+  } catch (error) {
+    console.log(`Warning: Failed to write timings file at ${timingsPath}: ${formatError(error)}`);
+  }
 }

@@ -444,3 +444,46 @@ describe("exclusive window: measured", () => {
     expect(totals.start).toBeLessThan(totals.inline * 0.97);
   });
 });
+
+test("warm workers take nearby compatible units whole without skipping the rest of the queue", async () => {
+  const scheduler = createWorkScheduler([["mobile"], ["desktop", "checkout"], ["map"]], {
+    claimOf: () => ({}),
+  });
+  const first = await scheduler.next({ lookahead: 2, matches: ([name]) => name === "desktop" });
+  expect(first?.unit).toEqual(["desktop", "checkout"]);
+  first?.release();
+  const second = await scheduler.next({ lookahead: 1, matches: ([name]) => name === "map" });
+  expect(second?.unit).toEqual(["mobile"]);
+  second?.release();
+  expect(scheduler.takeRemaining()).toEqual([["map"]]);
+});
+
+test("driver affinity cannot bypass a resource lock or exclusive window", async () => {
+  const scheduler = createWorkScheduler([["warm"], ["alone"], ["warm"]], {
+    claimOf: ([name]) => (name === "alone" ? { exclusive: true } : { locks: ["db"] }),
+  });
+  const preference = { lookahead: 3, matches: ([name]: string[]) => name === "warm" };
+  const first = await scheduler.next(preference);
+  expect(first?.unit).toEqual(["alone"]);
+  first?.release();
+  const second = await scheduler.next(preference);
+  expect(scheduler.tryNext()).toBe("wait");
+  const waiting = scheduler.next(preference);
+  second?.release();
+  const last = await waiting;
+  expect(last?.unit).toEqual(["warm"]);
+  last?.release();
+});
+
+test("one popular driver cannot indefinitely displace the longest waiting job", async () => {
+  const scheduler = createWorkScheduler([["cold"], ["warm"], ["warm"], ["warm"]], {
+    claimOf: () => ({}),
+  });
+  const preference = { lookahead: 2, matches: ([name]: string[]) => name === "warm" };
+  const first = await scheduler.next(preference);
+  expect(first?.unit).toEqual(["warm"]);
+  first?.release();
+  const second = await scheduler.next(preference);
+  expect(second?.unit).toEqual(["cold"]);
+  second?.release();
+});

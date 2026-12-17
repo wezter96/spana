@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ShardOptions } from "../core/runner.js";
-import { applyShard } from "../core/runner.js";
+import { planShards } from "../core/runner.js";
 import { readDurationHintsFile } from "./iteration.js";
 
 export interface ShardSelection<T> {
@@ -20,16 +20,30 @@ export interface ShardSelection<T> {
 export async function selectShardFlows<T>(
   items: T[],
   shard: ShardOptions,
-  options: { getName: (item: T) => string; timingsFile?: string },
+  options: {
+    getName: (item: T) => string;
+    timingsFile?: string;
+    getGroup?: (item: T) => string | undefined;
+    getIdentity?: (item: T) => string;
+  },
 ): Promise<ShardSelection<T>> {
   const hints = options.timingsFile ? await readDurationHintsFile(options.timingsFile) : {};
   const hasHints = Object.keys(hints).length > 0;
-  const shardHints = hasHints ? { durationHintsMs: hints, getName: options.getName } : undefined;
-  const selected = applyShard(items, shard, shardHints);
-  const plan: string[][] = [];
-  for (let current = 1; current <= shard.total; current++) {
-    plan.push(applyShard(items, { current, total: shard.total }, shardHints).map(options.getName));
-  }
+  const partitions = planShards(items, shard, {
+    durationHintsMs: hints,
+    getName: options.getName,
+    getGroup: options.getGroup,
+  });
+  const selected = partitions[shard.current - 1] ?? [];
+  const plan = partitions.map((partition) => partition.map(options.getIdentity ?? options.getName));
   const planId = createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 8);
+  if (shard.planId !== undefined && planId !== shard.planId) {
+    throw new Error(
+      `Shard plan mismatch: expected ${shard.planId}, computed ${planId}. Check the flow inventory, timings and weights.`,
+    );
+  }
+  if (shard.planOnly) {
+    console.log(JSON.stringify({ planId, counts: plan.map((part) => part.length) }));
+  }
   return { selected, planId, hintsSource: hasHints ? "timings-file" : "none" };
 }

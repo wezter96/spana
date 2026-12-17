@@ -87,6 +87,9 @@ function printTestHelp(): void {
   console.log("  --retries <n>              Retry failed flows n times");
   console.log("  --bail <n>                 Stop after n failures");
   console.log("  --shard <cur>/<total>      Distribute flows across CI shards");
+  console.log("  --shard-weights <w1,w2>    Relative machine speeds in shard order");
+  console.log("  --shard-plan               Print the plan ID and shard sizes without executing");
+  console.log("  --shard-plan-id <id>       Require a matching shard plan");
   console.log("  --browser <name>           chromium|firefox|webkit");
   console.log("  --headed                   Run web browser visibly");
   console.log("  --trace                    Record interactive trace bundle");
@@ -122,6 +125,9 @@ if (command === "test") {
   let noProviderReporting = false;
   let validateConfigOnly = false;
   let shard: { current: number; total: number } | undefined;
+  let shardWeights: number[] | undefined;
+  let shardPlanOnly = false;
+  let shardPlanId: string | undefined;
   let timingsFile: string | undefined;
   let writeTimingsFile: string | undefined;
   let bail: number | undefined;
@@ -212,6 +218,16 @@ if (command === "test") {
         process.exit(1);
       }
       shard = { current, total };
+    } else if (arg === "--shard-plan") {
+      shardPlanOnly = true;
+    } else if (arg === "--shard-weights" || arg === "--shard-plan-id") {
+      if (!next || next.startsWith("-")) {
+        console.error(`Missing value for ${arg}`);
+        process.exit(1);
+      }
+      if (arg === "--shard-weights") shardWeights = next.split(",").map(Number);
+      else shardPlanId = next;
+      i++;
     } else if (arg === "--timings" && next) {
       timingsFile = next;
       i++;
@@ -276,6 +292,10 @@ if (command === "test") {
     }
   }
 
+  if (!shard && (shardWeights || shardPlanId || shardPlanOnly)) {
+    console.error("Shard planning options require --shard.");
+    process.exit(1);
+  }
   const { runTestCommand } = await import("./test-command.js");
   const success = await runTestCommand({
     platforms,
@@ -296,7 +316,9 @@ if (command === "test") {
     capsJson,
     noProviderReporting,
     validateConfigOnly,
-    shard,
+    shard: shard
+      ? { ...shard, weights: shardWeights, planId: shardPlanId, planOnly: shardPlanOnly }
+      : undefined,
     timingsFile,
     writeTimingsFile,
     bail,
@@ -1048,6 +1070,9 @@ if (command === "test") {
   );
   console.log("  --retries <n>              Retry failed flows n times (flake detection)");
   console.log("  --shard <current>/<total>  Distribute flows across CI jobs (LPT balanced)");
+  console.log("  --shard-weights <w1,w2>    Relative machine speeds in shard order (e.g. 2,1)");
+  console.log("  --shard-plan               Print the plan ID and shard sizes without executing");
+  console.log("  --shard-plan-id <id>       Require the same partition as the first shard");
   console.log("  --timings <path>           Timings JSON file or directory for balanced sharding");
   console.log("  --write-timings <path>     Write/merge portable flow timings JSON after run");
   console.log("  --bail <n>                 Abort after N failures");

@@ -19,7 +19,7 @@ import {
   extractDurationHints,
   readDurationHintsFile,
   readLastRunState,
-  writeDurationHintsFile,
+  writeTimingsFileBestEffort,
   writeLastRunState,
 } from "./iteration.js";
 import {
@@ -154,17 +154,6 @@ async function updateImpactMapBestEffort(
     console.log(`Impact map updated: ${mapPath}`);
   } catch (error) {
     console.log(`Warning: Failed to update the impact map: ${formatError(error)}`);
-  }
-}
-
-async function writeTimingsFileBestEffort(
-  timingsPath: string,
-  results: TestResult[],
-): Promise<void> {
-  try {
-    await writeDurationHintsFile(timingsPath, results);
-  } catch (error) {
-    console.log(`Warning: Failed to write timings file at ${timingsPath}: ${formatError(error)}`);
   }
 }
 
@@ -529,6 +518,15 @@ async function runStandardFlowExecution(params: {
     platforms,
   });
 
+  if (opts.shard?.planOnly) {
+    const found = await discoverAndFilterFlows(discoveryInput);
+    const success = found.ok || found.success;
+    return {
+      success,
+      watchRoots: found.watchRoots,
+      summary: emptyTestCommandResult(success, Date.now() - runStartedAt),
+    };
+  }
   if (opts.listOnly) {
     return handleListOnlyMode(discoveryInput, opts.json, runStartedAt);
   }

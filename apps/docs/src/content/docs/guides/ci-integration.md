@@ -98,6 +98,27 @@ Spana also persists per-flow durations in `spana-output/.spana/last-run.json`. O
 
 `--shard i/N` does **not** read `last-run.json`: every shard must split the suite the same way, and each machine's `last-run.json` holds different durations (each shard writes only its own flows). Before 0.29 it did, and shards could silently skip some flows and run others twice. To balance shards by duration, pass the same `--timings <path>` file to every shard (write it with `--write-timings` from a full run, or merge a directory of shard files). Each shard prints `shard plan <id>`; every shard of one run must print the same id. With `projects` in the config (or `--project`), the flows of all selected projects are split together; setup and teardown projects run in full on every shard that has flows (before 0.29, `--shard` was ignored there and every shard ran every flow).
 
+### Machines with different speeds
+
+Generate a shared timings file with `spana test --write-timings ci.json` on a full run.
+For a first machine with twice the measured throughput of the second, plan once
+and use the printed `planId` for both jobs.
+
+```sh
+spana test --shard 1/2 --shard-weights 2,1 --timings ci.json --shard-plan
+# On the first machine
+spana test --shard 1/2 --shard-weights 2,1 --timings ci.json --shard-plan-id "$PLAN_ID"
+# On the second machine
+spana test --shard 2/2 --shard-weights 2,1 --timings ci.json --shard-plan-id "$PLAN_ID"
+```
+
+Use the same revision, filters and frozen timing file on every machine. Give
+each job its own backend or namespace for writes. Write new timings to separate
+files per job. The ID checks the partition only. Require every job to pass.
+Serial groups stay together within a project. A flow used by two projects
+counts once in each. Within a wave, workers prioritize long jobs and reuse a
+compatible browser driver when possible. Each flow retains its configured reset.
+
 ## Exclusive flows, locks and phases
 
 Let Spana schedule flows that must not overlap, instead of a lock the flows poll (a polling flow

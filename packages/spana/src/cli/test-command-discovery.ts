@@ -288,7 +288,7 @@ async function applyShardSelection(
   | { ok: true; selectedLoadedFlows: LoadedFlowSource[]; selectedFlows: FlowDefinition[] }
   | FlowDiscoveryEarlyExit
 > {
-  if (filteredLoadedFlows.length === 0) {
+  if (filteredLoadedFlows.length === 0 && !input.shard?.planId && !input.shard?.planOnly) {
     console.log("No flows match the given filters.");
     return { ok: false, success: Boolean(input.passWithNoTests), watchRoots };
   }
@@ -303,11 +303,13 @@ async function applyShardSelection(
 
   const shardSelection = await selectShardFlows(filteredLoadedFlows, input.shard, {
     getName: (entry) => entry.flow.name,
+    getGroup: (entry) => entry.flow.config.serialGroup,
     timingsFile: input.timingsFile,
   });
   const selectedLoadedFlows = shardSelection.selected;
   const selectedFlows = selectedLoadedFlows.map((l) => l.flow);
 
+  if (input.shard.planOnly) return { ok: false, success: true, watchRoots };
   if (selectedFlows.length === 0) {
     console.log(`No flows assigned to shard ${input.shard.current}/${input.shard.total}.`);
     return { ok: false, success: true, watchRoots };

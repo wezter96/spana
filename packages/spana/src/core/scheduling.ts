@@ -162,9 +162,14 @@ interface WorkLease<T> {
   release(): void;
 }
 
+interface WorkerPreference<T> {
+  lookahead: number;
+  matches: (unit: T[]) => boolean;
+}
+
 export interface WorkScheduler<T> {
   /** The next unit that conflicts with nothing running; waits while every remaining unit conflicts. `null` when none remain. */
-  next(): Promise<WorkLease<T> | null>;
+  next(preference?: WorkerPreference<T>): Promise<WorkLease<T> | null>;
   /** Like `next`, without waiting: `"wait"` when units remain but none can start now. */
   tryNext(): WorkLease<T> | null | "wait";
   /** Remove and return every unit not started yet (bail). */
@@ -251,12 +256,14 @@ export function createWorkScheduler<T>(
   const constrained = exclusiveCount > 0 || chains.size > 0;
   const owner = {};
   let closed = false;
+  let bypasses = 0;
 
   const lease = (pos: number): WorkLease<T> => {
     const [entry] = pending.splice(pos, 1);
     if (!entry) {
       throw new Error(`No pending work unit at index ${pos}`);
     }
+    bypasses = pos === 0 ? 0 : bypasses + 1;
     locks.acquire(entry.claim);
     if (entry.claim.exclusive) {
       exclusiveCount--;
@@ -304,10 +311,20 @@ export function createWorkScheduler<T>(
     return "wait";
   };
 
-  const tryNext = (): WorkLease<T> | null | "wait" => {
+  const tryNext = (preference?: WorkerPreference<T>): WorkLease<T> | null | "wait" => {
     if (closed || pending.length === 0) return null;
     if (!constrained) {
-      return locks.canAcquire({}) ? lease(0) : "wait";
+      if (!locks.canAcquire({})) return "wait";
+      // Affinity is a tie-breaker within one batch. Never move a unit past
+      // an exclusive window, lock chain or per-project concurrency limit.
+      if (preference && bypasses < preference.lookahead - 1) {
+        const limit = Math.min(pending.length, preference.lookahead);
+        for (let i = 0; i < limit; i++) {
+          const entry = pending[i];
+          if (entry && preference.matches(entry.unit)) return lease(i);
+        }
+      }
+      return lease(0);
     }
     if (isExclusiveTurn(window, exclusiveCount, pending)) {
       const claimed = tryClaimExclusive();
@@ -319,11 +336,10 @@ export function createWorkScheduler<T>(
     return pos === undefined ? "wait" : lease(pos);
   };
 
-  const waitNext = (): Promise<WorkLease<T> | null> => {
-    const changed = locks.changed();
-    const r = tryNext();
+  const waitNext = (preference?: WorkerPreference<T>): Promise<WorkLease<T> | null> => {
+    const r = tryNext(preference);
     if (r !== "wait") return Promise.resolve(r);
-    return changed.then(waitNext);
+    return locks.changed().then(() => waitNext(preference));
   };
 
   return {

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { Predicate } from "effect";
 import type { FlowDefinition } from "../api/flow.js";
 import { ifDefined, ifTruthy } from "../core/compact.js";
@@ -13,6 +14,7 @@ import { createSharedWebWavePool, getWebDriverReuseKey } from "../runtime/local.
 import type { RuntimeHandle, RuntimeResult } from "../runtime/types.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
+import { readDurationHintsFile } from "./iteration.js";
 import type { ProjectDiscoveryResult, ProjectRunnerContext } from "./test-command-projects.js";
 
 interface PreparedSharedWebProject {
@@ -486,9 +488,17 @@ async function runSharedWebPoolWorker(slotIdx: number, pool: SharedWavePoolRunti
     workerHooksByProject: new Map(),
   };
 
+  // Driver identity includes the resolved worker URL, emulation, credentials
+  // and storage state. Reuse a compatible driver without relaxing flow resets.
+  const keys = pool.sharedWebProjects.map((sp) => getWebDriverReuseKey(sp.projConfig, workerIndex));
+  const preference = {
+    lookahead: pool.workerCount,
+    matches: ([item]: WaveWorkItem[]) =>
+      item !== undefined && keys[item.projIndex] === state.currentDriverKey,
+  };
   try {
     while (!isPoolBailed(pool)) {
-      const lease = await pool.waveScheduler.next();
+      const lease = await pool.waveScheduler.next(state.currentDriverKey ? preference : undefined);
       if (!lease) break;
       const item = lease.unit[0];
       try {
@@ -566,6 +576,20 @@ async function runSharedWebWavePool(
   outcomes: Map<string, boolean>,
 ): Promise<void> {
   const queue = buildSharedWaveQueue(sharedWebProjects);
+  // Sort complete units only within the current dependency wave. Sorting
+  // individual flows would detach serial hooks from their prerequisites.
+  const timings = ctx.opts.timingsFile ?? ctx.config.defaults?.timingsFile;
+  const costs = new Map<WaveWorkItem, number>();
+  if (timings && queue.length > 1) {
+    const hints = await readDurationHintsFile(resolve(ctx.opts.cwd ?? process.cwd(), timings));
+    for (const item of queue) {
+      costs.set(
+        item,
+        item.unit.reduce((sum, flow) => sum + (hints[flow.name] ?? 0), 0),
+      );
+    }
+    queue.sort((a, b) => (costs.get(b) ?? 0) - (costs.get(a) ?? 0));
+  }
   if (queue.length > 0) {
     const workerCount = Math.min(ctx.globalWorkerBudget, queue.length);
     const wavePool = createSharedWebWavePool(workerCount);
@@ -573,6 +597,7 @@ async function runSharedWebWavePool(
     const waveScheduler = createWorkScheduler(
       queue.map((item) => [item]),
       {
+        weightOf: ([item]) => (item && costs.get(item)) || 1,
         claimOf: ([item]) => {
           const sp = item ? sharedWebProjects[item.projIndex] : undefined;
           if (!item || !sp) return unitClaim([], ctx.config.scheduling);

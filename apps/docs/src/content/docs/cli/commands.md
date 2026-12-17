@@ -27,14 +27,17 @@ spana test [path] [options]
 
 ### Parallelism and execution control
 
-| Flag                        | Description                                        |
-| --------------------------- | -------------------------------------------------- |
-| `--parallel`                | Auto-discover devices and run flows in parallel    |
-| `--workers <n>`             | Max workers per platform in parallel mode          |
-| `--retries <n>`             | Retry failed flows `n` times                       |
-| `--bail <n>`                | Stop scheduling new flows after `n` final failures |
-| `--shard <current>/<total>` | Run one deterministic CI shard                     |
-| `--debug-on-failure`        | Open an interactive REPL on the first failure      |
+| Flag                        | Description                                                     |
+| --------------------------- | --------------------------------------------------------------- |
+| `--parallel`                | Auto-discover devices and run flows in parallel                 |
+| `--workers <n>`             | Max workers per platform in parallel mode                       |
+| `--retries <n>`             | Retry failed flows `n` times                                    |
+| `--bail <n>`                | Stop scheduling new flows after `n` final failures              |
+| `--shard <current>/<total>` | Run one deterministic CI shard                                  |
+| `--shard-weights <w1,w2>`   | Relative machine capacities in shard order                      |
+| `--shard-plan`              | Print the partition ID and flow counts without starting the app |
+| `--shard-plan-id <id>`      | Stop before execution if the partition differs                  |
+| `--debug-on-failure`        | Open an interactive REPL on the first failure                   |
 
 ### Iteration helpers
 

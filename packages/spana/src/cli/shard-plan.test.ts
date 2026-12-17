@@ -96,3 +96,54 @@ describe("shard plan", () => {
     }
   });
 });
+
+describe("heterogeneous shard machines", () => {
+  const options = { getName: (name: string) => name };
+  test("gives a faster machine proportionally more work, even without timings", async () => {
+    const input = Array.from({ length: 12 }, (_, i) => String(i));
+    const first = await selectShardFlows(input, { current: 1, total: 2, weights: [1, 3] }, options);
+    const second = await selectShardFlows(
+      input,
+      { current: 2, total: 2, weights: [1, 3], planId: first.planId },
+      options,
+    );
+    expect(first.selected).toHaveLength(3);
+    expect(second.selected).toHaveLength(9);
+    expect([...first.selected, ...second.selected].toSorted()).toEqual(input.toSorted());
+    expect(
+      await selectShardFlows(
+        input,
+        { current: 2, total: 2, weights: [3, 1], planId: first.planId },
+        options,
+      ).catch(String),
+    ).toContain("Shard plan mismatch");
+  });
+  test("sends a serial suite intact to the faster machine in declaration order", async () => {
+    const input = ["checkout", "browse", "pay", "search", "receipt"];
+    const opts = {
+      ...options,
+      getGroup: (name: string) =>
+        ["checkout", "pay", "receipt"].includes(name) ? "purchase" : undefined,
+    };
+    const parts = await Promise.all(
+      [1, 2].map((current) =>
+        selectShardFlows(input, { current, total: 2, weights: [1, 2] }, opts),
+      ),
+    );
+    expect(parts[1]?.selected.filter((n) => opts.getGroup(n))).toEqual([
+      "checkout",
+      "pay",
+      "receipt",
+    ]);
+    expect(parts.flatMap((part) => part.selected).toSorted()).toEqual(input.toSorted());
+  });
+  test("rejects mismatched, non-finite and non-positive weights", async () => {
+    for (const weights of [[1], [1, NaN], [Infinity, 1], [0, 2], [-1, 2]]) {
+      expect(
+        await selectShardFlows(["a", "b"], { current: 1, total: 2, weights }, options).catch(
+          String,
+        ),
+      ).toContain("positive");
+    }
+  });
+});

@@ -1,3 +1,4 @@
+import { writeTimingsFileBestEffort } from "./iteration.js";
 import { Predicate } from "effect";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -75,7 +76,7 @@ export interface ProjectRunnerContext {
   dependencyProjectNames: Set<string>;
   teardownProjectNames: Set<string>;
   projectDiscoveries: Map<string, Promise<ProjectDiscoveryResult>>;
-  shardFlowSet: Set<FlowDefinition> | undefined;
+  shardFlowSet: Map<string, Set<FlowDefinition>> | undefined;
   globalWorkerBudget: number;
 }
 
@@ -175,16 +176,16 @@ function applyProjectShard(
   if (!ctx.shardFlowSet || isDependencyOrTeardownProject(ctx, project)) {
     return matched;
   }
-  const shardSet = ctx.shardFlowSet;
-  return matched.filter((f) => shardSet.has(f));
+  const shardSet = ctx.shardFlowSet.get(project.name);
+  return matched.filter((f) => shardSet?.has(f));
 }
 
 async function resolveProjectsShardFilter(
   ctx: ProjectRunnerContext,
   waves: ProjectConfig[][],
-): Promise<{ empty: boolean; shardFlowSet?: Set<FlowDefinition> }> {
+): Promise<{ empty: boolean; shardFlowSet?: Map<string, Set<FlowDefinition>> }> {
   const shard = ctx.opts.shard;
-  if (!shard || shard.total <= 1) return { empty: false };
+  if (!shard) return { empty: false };
 
   const shardProjects = waves.flat().filter((p) => !isDependencyOrTeardownProject(ctx, p));
   const shardDiscoveries = await Promise.all(
@@ -199,19 +200,28 @@ async function resolveProjectsShardFilter(
       );
     }),
   );
-  const shardItems: FlowDefinition[] = [];
-  for (const discovered of shardDiscoveries) {
-    if (discovered.ok) shardItems.push(...discovered.matched);
+  const shardItems: Array<{ project: string; flow: FlowDefinition }> = [];
+  for (const [index, discovered] of shardDiscoveries.entries()) {
+    if (!discovered.ok && !discovered.success)
+      throw new Error("Cannot shard an incomplete project inventory.");
+    const project = shardProjects[index];
+    if (discovered.ok && project) {
+      for (const flow of discovered.matched) shardItems.push({ project: project.name, flow });
+    }
   }
   const workDir = ctx.opts.cwd ? resolve(ctx.opts.cwd) : process.cwd();
   const resolvedShardTimings = ctx.opts.timingsFile
     ? resolve(workDir, ctx.opts.timingsFile)
-    : undefined;
+    : ctx.config.defaults?.timingsFile;
   const selection = await selectShardFlows(shardItems, shard, {
-    getName: (f) => f.name,
+    getName: ({ flow }) => flow.name,
+    getIdentity: ({ project, flow }) => JSON.stringify([project, flow.name]),
+    getGroup: ({ project, flow }) =>
+      flow.config.serialGroup ? JSON.stringify([project, flow.config.serialGroup]) : undefined,
     timingsFile: resolvedShardTimings,
   });
 
+  if (shard.planOnly) return { empty: true };
   const hintsSuffix = selection.hintsSource === "timings-file" ? " from timings file" : "";
   console.log(
     `Running shard ${shard.current}/${shard.total} (${selection.selected.length}/${shardItems.length} flow(s) across projects, shard plan ${selection.planId}${hintsSuffix})...` +
@@ -221,7 +231,13 @@ async function resolveProjectsShardFilter(
     console.log(`No flows assigned to shard ${shard.current}/${shard.total}.`);
     return { empty: true };
   }
-  return { empty: false, shardFlowSet: new Set(selection.selected) };
+  const shardFlowSet = new Map<string, Set<FlowDefinition>>();
+  for (const { project, flow } of selection.selected) {
+    const matches = shardFlowSet.get(project) ?? new Set<FlowDefinition>();
+    matches.add(flow);
+    shardFlowSet.set(project, matches);
+  }
+  return { empty: false, shardFlowSet };
 }
 
 function canRunProjectMultiProcess(
@@ -676,6 +692,12 @@ async function finalizeProjectsRun(
       platforms: platformsList,
     });
   }
+  if (ctx.opts.writeTimingsFile && !process.env.SPANA_WORKER_PROCESS) {
+    await writeTimingsFileBestEffort(
+      resolve(ctx.opts.cwd ?? process.cwd(), ctx.opts.writeTimingsFile),
+      ctx.allProjectResults,
+    );
+  }
   await writeWorkerProcessReport(ctx.allProjectResults);
   const projPerf = await finalizeWebPerfProfile(
     ctx.allProjectResults,
@@ -707,21 +729,21 @@ export async function runProjectsPlan(
     };
   }
 
-  const webServers = process.env.SPANA_WORKER_PROCESS
-    ? { stopAll: async () => {} }
-    : await startWebServers(params.config.webServer, { cwd: params.configDir });
   const ctx = await createProjectRunnerContext(params, plan);
   const projectsStart = Date.now();
 
+  const shardResult = await resolveProjectsShardFilter(ctx, plan.waves);
+  if (shardResult.empty) {
+    return {
+      success: true,
+      watchRoots: [],
+      summary: emptyTestCommandResult(true, Date.now() - params.runStartedAt),
+    };
+  }
+  const webServers = process.env.SPANA_WORKER_PROCESS
+    ? { stopAll: async () => {} }
+    : await startWebServers(params.config.webServer, { cwd: params.configDir });
   try {
-    const shardResult = await resolveProjectsShardFilter(ctx, plan.waves);
-    if (shardResult.empty) {
-      return {
-        success: true,
-        watchRoots: [],
-        summary: emptyTestCommandResult(true, Date.now() - params.runStartedAt),
-      };
-    }
     ctx.shardFlowSet = shardResult.shardFlowSet;
     const allPassed = await executeProjectWavesAndTeardowns(ctx, plan.waves, plan.teardowns);
     return await finalizeProjectsRun(ctx, projectsStart, allPassed);

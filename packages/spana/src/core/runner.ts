@@ -36,6 +36,12 @@ function flowGrepHaystack(flow: FlowDefinition): string {
 }
 
 export interface ShardOptions {
+  /** Relative throughput of each machine, in shard order. */
+  weights?: readonly number[];
+  /** Refuse to execute a partition that differs from the coordinator's. */
+  planId?: string;
+  /** Print the partition without starting the test stack. */
+  planOnly?: boolean;
   current: number;
   total: number;
 }
@@ -296,86 +302,81 @@ export interface BalancedShardOptions<T> {
   durationHintsMs?: Record<string, number>;
   /** Extract flow name from each item when using `durationHintsMs`. */
   getName?: (item: T) => string;
+  /** Members of a serial group must travel to the same worker in declaration order. */
+  getGroup?: (item: T) => string | undefined;
 }
 
-interface ShardBucket<T> {
-  load: number;
-  entries: Array<{ item: T; originalIndex: number }>;
+interface ShardJob {
+  indices: number[];
+  cost: number;
 }
 
-function findLightestBucket<T>(buckets: ShardBucket<T>[]): ShardBucket<T> | undefined {
-  let best = buckets[0];
-  if (!best) return undefined;
-  for (let b = 1; b < buckets.length; b++) {
-    const candidate = buckets[b];
-    if (candidate && candidate.load < best.load) {
-      best = candidate;
+function buildShardJobs<T>(items: T[], options?: BalancedShardOptions<T>) {
+  const hints = options?.durationHintsMs ?? {};
+  const known = Object.values(hints).filter((value) => Number.isFinite(value) && value > 0);
+  const fallback = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 1000;
+  const groups = new Map<string, ShardJob>();
+  const jobs: ShardJob[] = [];
+  for (const [index, item] of items.entries()) {
+    const group = options?.getGroup?.(item);
+    const duration = options?.getName ? hints[options.getName(item)] : undefined;
+    let job = group ? groups.get(group) : undefined;
+    if (!job) {
+      job = { indices: [], cost: 0 };
+      jobs.push(job);
+      if (group) groups.set(group, job);
     }
+    job.indices.push(index);
+    job.cost +=
+      duration !== undefined && Number.isFinite(duration) && duration > 0 ? duration : fallback;
   }
-  return best;
+  return { jobs, timed: known.length > 0 && Boolean(options?.getName) };
 }
 
-function applyBalancedShard<T>(
+/** Compute all partitions once so the plan digest and the selected work cannot disagree. */
+export function planShards<T>(
   items: T[],
   shard: ShardOptions,
-  hints: Record<string, number>,
-  getName: (item: T) => string,
-): T[] {
-  const knownDurations = Object.values(hints).filter((d) => typeof d === "number" && d > 0);
-  const defaultDuration =
-    knownDurations.length > 0
-      ? knownDurations.reduce((a, b) => a + b, 0) / knownDurations.length
-      : 1000;
-
-  const indexed = items
-    .map((item, originalIndex) => ({
-      item,
-      originalIndex,
-      weight: hints[getName(item)] ?? defaultDuration,
-    }))
-    .toSorted((a, b) => b.weight - a.weight || a.originalIndex - b.originalIndex);
-
-  const buckets: ShardBucket<T>[] = Array.from({ length: shard.total }, () => ({
-    load: 0,
-    entries: [],
-  }));
-
-  for (const entry of indexed) {
-    const bestBucket = findLightestBucket(buckets);
-    if (!bestBucket) break;
-    bestBucket.load += entry.weight;
-    bestBucket.entries.push({ item: entry.item, originalIndex: entry.originalIndex });
+  options?: BalancedShardOptions<T>,
+): T[][] {
+  const { total, weights } = shard;
+  if (weights && (weights.length !== total || weights.some((w) => !Number.isFinite(w) || w <= 0))) {
+    throw new Error("Provide one finite positive --shard-weights value per shard.");
   }
-
-  const chosen = buckets[shard.current - 1]?.entries ?? [];
-  return chosen.toSorted((a, b) => a.originalIndex - b.originalIndex).map((c) => c.item);
+  const { jobs, timed } = buildShardJobs(items, options);
+  if (!timed && !weights && jobs.length === items.length) {
+    const size = Math.ceil(items.length / total);
+    return Array.from({ length: total }, (_, i) => items.slice(i * size, (i + 1) * size));
+  }
+  const bins = Array.from({ length: total }, (_, i) => ({
+    weight: weights?.[i] ?? 1,
+    load: 0,
+    items: new Array<T>(),
+  }));
+  // Estimate completion *after* placement. Comparing only current loads can send
+  // the largest job to the slowest machine when every machine starts empty.
+  const assignments: (typeof bins)[number][] = [];
+  for (const job of jobs.toSorted((a, b) => b.cost - a.cost)) {
+    const bin = bins.reduce((a, b) =>
+      (a.load + job.cost) / a.weight <= (b.load + job.cost) / b.weight ? a : b,
+    );
+    bin.load += job.cost;
+    for (const index of job.indices) assignments[index] = bin;
+  }
+  for (const [index, item] of items.entries()) {
+    const target = assignments[index];
+    if (!target) throw new Error("Missing shard assignment");
+    target.items.push(item);
+  }
+  return bins.map((bin) => bin.items);
 }
 
-/**
- * Partition items across CI shards.
- * When `durationHintsMs` are provided (e.g. from `.spana/last-run.json`), uses
- * Longest-Processing-Time-First (LPT) bin packing so every shard finishes at
- * roughly the same wall-clock time instead of stranding slow tests on one shard.
- */
+/** Partition flows across CI machines, keeping serial groups together. */
 export function applyShard<T>(
   items: T[],
   shard?: ShardOptions,
   options?: BalancedShardOptions<T>,
 ): T[] {
-  if (!shard || shard.total === 1 || items.length === 0) {
-    return items;
-  }
-
-  const hints = options?.durationHintsMs;
-  const getName = options?.getName;
-  if (hints && getName && Object.keys(hints).length > 0) {
-    return applyBalancedShard(items, shard, hints, getName);
-  }
-
-  const itemsPerShard = Math.max(Math.ceil(items.length / shard.total), 1);
-  const start = (shard.current - 1) * itemsPerShard;
-  const end =
-    shard.current === shard.total ? items.length : Math.min(start + itemsPerShard, items.length);
-
-  return items.slice(start, end);
+  if (!shard || shard.total === 1 || items.length === 0) return items;
+  return planShards(items, shard, options)[shard.current - 1] ?? [];
 }
