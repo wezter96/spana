@@ -49,6 +49,7 @@ import {
   getConnectedDomChannel,
   isCheckedElement,
   isRelativeSelectorLike,
+  isWebPlatform,
   pickLastPreferVisible,
   pollUntilMatchEffect,
   tryDomQuery,
@@ -329,10 +330,26 @@ export function createCoordinator<T extends string = string, R extends string = 
       yield* afterMutation();
     });
 
+  // app.setViewport can change the dimensions after the coordinator starts.
+  const readViewport = Effect.gen(function* () {
+    if (isWebPlatform(config.platform)) {
+      const vp = yield* driver
+        .evaluate<[number, number]>("[window.innerWidth, window.innerHeight]")
+        .pipe(
+          Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
+          Effect.orElseSucceed(() => undefined),
+        );
+      if (Array.isArray(vp) && vp[0] > 0 && vp[1] > 0) return vp;
+    }
+    return [config.screenWidth ?? 1280, config.screenHeight ?? 720] as const;
+  });
+
   const scrollEffect = (direction: Direction): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
-      const w = config.screenWidth ?? 1080;
-      const h = config.screenHeight ?? 1920;
+      const [w, h] =
+        config.platform === "web" && driver.mouseWheel
+          ? yield* readViewport
+          : ([config.screenWidth ?? 1080, config.screenHeight ?? 1920] as const);
       const coords = computeSwipeCoords(direction, w, h, 0.3);
       if (config.platform === "web" && driver.mouseWheel) {
         yield* driver.mouseWheel(
@@ -375,6 +392,7 @@ export function createCoordinator<T extends string = string, R extends string = 
   const probeVisible = (
     selector: ExtendedSelector,
     opts?: WaitOptions & { probeTimeout?: number },
+    requireTapPoint = false,
   ): Effect.Effect<boolean, DriverError> =>
     Effect.gen(function* () {
       cache.invalidate();
@@ -397,6 +415,15 @@ export function createCoordinator<T extends string = string, R extends string = 
       );
 
       if (Result.isSuccess(result)) {
+        // A relative selector uses the hierarchy. Its visible flag includes
+        // offscreen DOM nodes, but the next tap is sent to the node's centre.
+        if (requireTapPoint) {
+          const [width, height] = yield* readViewport;
+          const b = result.success.bounds;
+          const x = b.x + b.width / 2;
+          const y = b.y + b.height / 2;
+          return b.width > 0 && b.height > 0 && x >= 0 && x < width && y >= 0 && y < height;
+        }
         return true;
       }
 
@@ -866,23 +893,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         // Playwright parity: `ratio` is the minimum share of the element's area inside the
         // viewport; 0 (default) means any positive intersection.
         const minRatio = opts?.ratio ?? 0;
-        // The page's current viewport (after app.setViewport), not the configured screen (3.36).
-        let vpW = config.screenWidth ?? 1280;
-        let vpH = config.screenHeight ?? 720;
-        let viewportRead = config.platform !== undefined && config.platform !== "web";
-        const readViewport = Effect.gen(function* () {
-          if (viewportRead) return undefined;
-          viewportRead = true;
-          const vp = yield* driver
-            .evaluate<[number, number]>("[window.innerWidth, window.innerHeight]")
-            .pipe(
-              Effect.tapError((error) => Effect.logDebug(`coordinator fallback: ${String(error)}`)),
-              Effect.orElseSucceed(() => undefined),
-            );
-          if (Array.isArray(vp) && vp[0] > 0 && vp[1] > 0) [vpW, vpH] = vp;
-          return undefined;
-        });
-        return Effect.flatMap(readViewport, () =>
+        return Effect.flatMap(readViewport, ([vpW, vpH]) =>
           pollUntilMatch(
             selector,
             opts,
@@ -1874,7 +1885,12 @@ export function createCoordinator<T extends string = string, R extends string = 
         gestureDirection: gestureDirectionForSearch(searchDirection),
         maxScrolls: Math.max(0, opts?.maxScrolls ?? DEFAULT_MAX_SCROLLS),
         opts,
-        probeVisible,
+        probeVisible: (target, wait) =>
+          probeVisible(
+            target,
+            wait,
+            isWebPlatform(config.platform) && isRelativeSelectorLike(target),
+          ),
         scrollOnce: scrollEffect,
       });
     },

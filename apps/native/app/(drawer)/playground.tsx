@@ -66,7 +66,6 @@ function DoubleTapCard({ theme }: ThemeProp) {
   return (
     <Pressable
       testID="playground-double-tap"
-      accessibilityLabel="Double tap target"
       accessibilityRole="button"
       onPress={handleDoubleTap}
       style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
@@ -95,7 +94,6 @@ function LongPressCard({ theme }: ThemeProp) {
   return (
     <Pressable
       testID="playground-long-press"
-      accessibilityLabel="Long press target"
       accessibilityRole="button"
       onLongPress={handleLongPress}
       delayLongPress={800}
@@ -114,7 +112,6 @@ function NestedClickCard({ theme }: ThemeProp) {
   return (
     <Pressable
       testID="playground-nested-card"
-      accessibilityLabel="Nested clickable card"
       accessibilityRole="button"
       onPress={() => setNestedTapCount((count) => count + 1)}
       style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
@@ -141,7 +138,6 @@ function ExpandableDetailsCard({ theme }: ThemeProp) {
     <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
       <Pressable
         testID="playground-toggle"
-        accessibilityLabel="Toggle details section"
         accessibilityRole="button"
         onPress={() => setSectionExpanded((prev) => !prev)}
       >

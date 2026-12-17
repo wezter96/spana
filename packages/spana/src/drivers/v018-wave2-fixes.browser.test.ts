@@ -71,6 +71,9 @@ const HTML_PAGE = `<!doctype html>
     <div id="sv-ce" data-testid="sv-ce" contenteditable="true" style="min-height:24px;border:1px solid #999;"></div>
 
     <div class="spacer">Spacer</div>
+    <div><span data-testid="row-label">Action</span>
+      <button data-testid="row-btn" onclick="this.textContent='clicked'">Run</button>
+    </div>
 
     <!-- 7. Off-fold aria-disabled button for { force: true } scrollIntoView + scrollUntilVisible -->
     <button
@@ -254,6 +257,16 @@ describe("v0.18 Wave-2 zero-bug fixes (Direct CDP)", () => {
         await app.scrollUntilVisible({ testID: "off-fold-force-btn" });
         const scrollAfterUntilVisible = await app.evaluate<number>("window.scrollY");
         expect(scrollAfterUntilVisible).toBeGreaterThan(1000);
+
+        await app.evaluate("window.scrollTo(0, 0)");
+        const relative = {
+          selector: { testID: "row-btn" },
+          rightOf: { testID: "row-label" },
+        };
+        await app.scrollUntilVisible(relative, { maxScrolls: 20 });
+        await exp(relative).toBeInViewport();
+        await app.tap(relative);
+        await exp({ testID: "row-btn" }).toHaveText("clicked");
 
         // 4b. Reset scroll to top, then tap off-fold aria-disabled button with { force: true } -> MUST scrollIntoView first!
         await app.evaluate("window.scrollTo(0, 0)");
