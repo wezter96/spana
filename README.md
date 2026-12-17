@@ -259,6 +259,7 @@ Feature: Login
 | `spana validate [path]`        | Validate flow files without a device connection     |
 | `spana validate-config [path]` | Validate `spana.config.ts` without running flows    |
 | `spana doctor`                 | Check environment readiness before a run            |
+| `spana test --ui`              | Run flows, play recordings and inspect Spana traces |
 | `spana studio`                 | Launch Spana Studio                                 |
 | `spana init`                   | Scaffold a new Spana project                        |
 | `spana init-flow <name>`       | Generate a starter `.flow.ts` file                  |
@@ -520,6 +521,21 @@ Spana ships a few built-in workflows that are easy to miss from the minimal quic
 - `spana init` scaffolds a starter project
 - `spana devices` lists local execution targets
 - `spana studio` launches a browser UI for inspection and test runs
+- `spana test --ui` opens the runner directly. Use the play button next to a flow,
+  select several flows or run all. The search box filters the list, preserving
+  the checked selection. Expand a result to inspect it. Use **Re-run Failed**
+  to run the failing flows again.
+- **Video & trace** records single tests and failed reruns locally by default.
+  Choose **All runs** to include suites. Use web Chromium with the CDP engine and
+  ffmpeg on PATH for MP4. Selecting an action seeks to its estimated start.
+  Step frames, network events, console messages, errors and DOM data are shown
+  when captured. **Open trace** reads a Spana `trace.json` in the browser,
+  including embedded frames. Video files stay separate. Playwright ZIP traces
+  are unsupported.
+- Recording adds overhead. Turn it off for fast feedback. The ordinary CLI
+  keeps its configured artifact policy. Studio stores recordings under the
+  configured artifact directory in a separate folder per run. Delete old runs
+  when finished. Recordings and traces may include private page content.
 - `--debug-on-failure` drops into an interactive REPL with bound `app` and driver context
 - `--device`, `--shard`, and `--bail` help with targeted local runs and CI fan-out
 

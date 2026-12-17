@@ -4,6 +4,8 @@ export interface StudioCliOptions {
   port: number;
   open: boolean;
   config: ProvConfig;
+  configPath?: string;
+  runner?: boolean;
 }
 
 export async function runStudioCommand(options: StudioCliOptions) {
@@ -16,12 +18,19 @@ export async function runStudioCommand(options: StudioCliOptions) {
   // Resolve studio-dist relative to the package root (sibling of dist/)
   const thisFile = fileURLToPath(import.meta.url);
   const packageRoot = resolve(dirname(thisFile), "..");
-  const staticDir = resolve(packageRoot, "studio-dist");
+  const staticDir = resolve(
+    packageRoot,
+    existsSync(resolve(packageRoot, "studio-dist")) ? "studio-dist" : "../studio-dist",
+  );
+  if (!existsSync(resolve(staticDir, "index.html")))
+    throw new Error("Missing Studio frontend. Build apps/studio and run embed-studio first.");
 
   await startStudio({
     port: options.port,
     open: options.open,
     config: options.config,
+    configPath: options.configPath,
+    runner: options.runner,
     staticDir: existsSync(staticDir) ? staticDir : undefined,
   });
 

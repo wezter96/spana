@@ -2,6 +2,10 @@
 
 ## 0.41.0
 
+- `spana test --ui` opens Studio's test runner. Run one flow, a selection or the full suite, then rerun failures. Single tests and failed reruns record video and traces by default. Choose **All runs** or **Off** to change this.
+- Expand a result to play video, inspect step frames, or search network and console events. **Open trace** reads a local Spana `trace.json`. Studio loads recordings on demand and fetches only new results during a run.
+- Studio now listens on the loopback interface and accepts same-origin browser requests. Use Chromium CDP and ffmpeg for web video.
+
 - `agent.act()` with `{ secrets }`:
   - Replaying a cached step typed the literal text `***REDACTED***`. Recordings now store `{{secret:name}}`, and replay types the real value.
   - New `exposeSecretNamesToModel: true` tells the model the secret names so it can type `{{secret:NAME}}`. It is off by default, because the screen text the model reads could ask it to type a secret into any field. Without it, a placeholder the model writes is typed as is.

@@ -12,7 +12,9 @@ import "./index.css";
 type Page = "inspector" | "runner" | "recorder";
 
 function App() {
-  const [page, setPage] = useState<Page>("inspector");
+  const [page, setPage] = useState<Page>(
+    window.location.hash === "#runner" ? "runner" : "inspector",
+  );
 
   useEffect(() => {
     console.log("[studio] App mounted, page:", page);
@@ -66,7 +68,7 @@ function App() {
         </header>
         <main className="flex-1 p-6" {...studioTestId("studio-main")}>
           <div className={page === "inspector" ? "" : "hidden"}>
-            <InspectorPage />
+            {page === "inspector" && <InspectorPage />}
           </div>
           <div className={page === "runner" ? "" : "hidden"}>
             <RunnerPage />

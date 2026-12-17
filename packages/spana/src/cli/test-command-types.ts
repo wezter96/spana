@@ -252,6 +252,20 @@ function applyArtifactOverrides(
   if (opts.recordImpact) {
     config.artifacts = { ...config.artifacts, jsCoverage: true, recordImpact: true };
   }
+  // Studio starts the normal CLI with the original config, including hooks
+  // and project definitions that cannot round-trip through a JSON file.
+  const studioOutput = process.env.SPANA_STUDIO_OUTPUT;
+  if (studioOutput) {
+    config.artifacts = {
+      ...config.artifacts,
+      outputDir: studioOutput,
+      captureOnSuccess: process.env.SPANA_STUDIO_SHOTS === "1",
+      captureOnFailure: true,
+      screenshot: true,
+      captureSteps: process.env.SPANA_STUDIO_STEPS === "1",
+      video: process.env.SPANA_STUDIO_VIDEO === "1" ? "on" : "off",
+    };
+  }
   if (opts.trace) {
     config.artifacts = { ...config.artifacts, trace: true };
   }

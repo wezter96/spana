@@ -1,3 +1,4 @@
+import { RecordedRun } from "./trace-player";
 import { useState } from "react";
 import {
   CheckCircle,
@@ -250,6 +251,7 @@ function ResultDetails({ result, resultKey }: { result: FlowResult; resultKey: s
         />
       )}
 
+      <RecordedRun attachments={result.attachments ?? []} />
       {result.steps && result.steps.length > 0 && (
         <div {...studioTestId(`${resultKey}-steps`)}>
           <p
@@ -529,14 +531,11 @@ function RunResultRow({
           </button>
         )}
       </div>
-      <div
-        className={`overflow-hidden transition-all duration-300 ease-in-out ${
-          isExpanded ? "max-h-[1000px] opacity-100" : "max-h-0 opacity-0"
-        }`}
-        {...studioTestId(`${resultTestId}-details-container`)}
-      >
-        <ResultDetails result={result} resultKey={resultTestId} />
-      </div>
+      {isExpanded && (
+        <div {...studioTestId(`${resultTestId}-details-container`)}>
+          <ResultDetails result={result} resultKey={resultTestId} />
+        </div>
+      )}
     </div>
   );
 }
@@ -562,12 +561,14 @@ export function RunProgress({
   const failed = results.filter((r) => r.status === "failed").length;
   const skipped = results.filter((r) => r.status === "skipped").length;
 
-  const filteredResults = results.filter((r) => {
-    if (platformFilter.size > 0 && (!isPlatform(r.platform) || !platformFilter.has(r.platform))) {
-      return false;
-    }
-    return statusFilter.size === 0 || statusFilter.has(r.status);
-  });
+  const filteredResults = results
+    .map((result, originalIndex) => ({ result, originalIndex }))
+    .filter(({ result: r }) => {
+      if (platformFilter.size > 0 && (!isPlatform(r.platform) || !platformFilter.has(r.platform))) {
+        return false;
+      }
+      return statusFilter.size === 0 || statusFilter.has(r.status);
+    });
 
   const resultPlatforms = [...new Set(results.map((r) => r.platform))].filter(isPlatform);
   const showProgressBars = Boolean(progress && Object.keys(progress).length > 0 && isRunning);
@@ -633,8 +634,7 @@ export function RunProgress({
           className="divide-y divide-zinc-800/50"
           {...studioTestId("studio-runner-results-list")}
         >
-          {filteredResults.map((result) => {
-            const originalIndex = results.indexOf(result);
+          {filteredResults.map(({ result, originalIndex }) => {
             const key = `${result.name}-${result.platform}-${originalIndex}`;
             const isSelected =
               selectedResult !== undefined &&

@@ -1,4 +1,6 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { toast } from "sonner";
+import { OpenTrace } from "../components/trace-player";
+import { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { orpc, client } from "@/lib/client";
 import { FlowList } from "@/components/flow-list";
@@ -166,59 +168,59 @@ function useRunExecution(opts: {
   deviceIds: Record<Platform, string | undefined>;
   captureScreenshots: boolean;
   captureSteps: boolean;
+  record: RecordingMode;
   onRunStarted: (runId: string) => void;
 }) {
   const [isStarting, setIsStarting] = useState(false);
 
-  const handleRun = useCallback(async () => {
-    if (opts.platforms.size === 0 || opts.selectedFlows.size === 0) return;
-    setIsStarting(true);
-    try {
-      const allSelected = opts.selectedFlows.size === opts.flowCount;
-      const devices = [...opts.platforms].flatMap((p) => {
-        const deviceId = opts.deviceIds[p];
-        return deviceId ? [{ platform: p, deviceId }] : [];
-      });
-      const result = await client.tests.run({
-        platforms: [...opts.platforms],
-        grep: allSelected ? undefined : [...opts.selectedFlows][0],
-        captureScreenshots: opts.captureScreenshots || undefined,
-        captureSteps: opts.captureSteps || undefined,
-        devices: devices.length > 0 ? devices : undefined,
-      });
-      opts.onRunStarted(result.runId);
-    } finally {
-      setIsStarting(false);
-    }
-  }, [
-    opts.platforms,
-    opts.selectedFlows,
-    opts.flowCount,
-    opts.deviceIds,
-    opts.captureScreenshots,
-    opts.captureSteps,
-    opts.onRunStarted,
-  ]);
-
-  const handleRerunFailed = useCallback(
-    async (failedResults: FlowResult[]) => {
-      const failedNames = failedResults.flatMap((r) => (r.status === "failed" ? [r.name] : []));
-      if (failedNames.length === 0 || opts.platforms.size === 0) return;
+  const handleRun = useCallback(
+    async (only?: string[]) => {
+      const names = only ?? [...opts.selectedFlows];
+      if (opts.platforms.size === 0 || names.length === 0) return;
       setIsStarting(true);
       try {
-        const grep = failedNames.join("|");
+        const allSelected = !only && opts.selectedFlows.size === opts.flowCount;
+        const devices = [...opts.platforms].flatMap((p) => {
+          const deviceId = opts.deviceIds[p];
+          return deviceId ? [{ platform: p, deviceId }] : [];
+        });
         const result = await client.tests.run({
           platforms: [...opts.platforms],
-          grep,
+          grep: allSelected
+            ? undefined
+            : "/^(?:" +
+              names.map((name) => name.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") +
+              ")(?: @|$)/",
+          record:
+            opts.record === "all" || (opts.record === "auto" && (names.length === 1 || !!only)),
+          captureScreenshots: opts.captureScreenshots || undefined,
+          captureSteps: opts.captureSteps || undefined,
+          devices: devices.length > 0 ? devices : undefined,
         });
         opts.onRunStarted(result.runId);
+      } catch (error) {
+        toast.error(String(error));
       } finally {
         setIsStarting(false);
       }
     },
-    [opts.platforms, opts.onRunStarted],
+    [
+      opts.platforms,
+      opts.selectedFlows,
+      opts.flowCount,
+      opts.deviceIds,
+      opts.captureScreenshots,
+      opts.captureSteps,
+      opts.record,
+      opts.onRunStarted,
+    ],
   );
 
+  const handleRerunFailed = useCallback(
+    (failedResults: FlowResult[]) =>
+      handleRun(failedResults.filter((r) => r.status === "failed").map((r) => r.name)),
+    [handleRun],
+  );
   return { isStarting, handleRun, handleRerunFailed };
 }
 
@@ -227,6 +229,7 @@ interface RunnerToolbarProps {
   deviceIds: Record<Platform, string | undefined>;
   captureScreenshots: boolean;
   captureSteps: boolean;
+  record: RecordingMode;
   hasFailed: boolean;
   runCompleted: boolean;
   isStarting: boolean;
@@ -238,6 +241,8 @@ interface RunnerToolbarProps {
   onCaptureStepsChange: (checked: boolean) => void;
   onRerunFailed: () => void;
   onRun: () => void;
+  onRecord: (value: RecordingMode) => void;
+  runText: string;
 }
 
 function RunnerToolbar({
@@ -256,8 +261,11 @@ function RunnerToolbar({
   onCaptureStepsChange,
   onRerunFailed,
   onRun,
+  record,
+  onRecord,
+  runText,
 }: RunnerToolbarProps) {
-  const runLabel = isStarting ? "Starting..." : isRunning ? "Running..." : "Run";
+  const runLabel = isStarting ? "Starting..." : isRunning ? "Running..." : runText;
   return (
     <div className="flex items-center gap-4 flex-wrap" {...studioTestId("studio-runner-toolbar")}>
       <div className="flex items-center gap-2" {...studioTestId("studio-runner-platforms")}>
@@ -327,6 +335,22 @@ function RunnerToolbar({
         </label>
       </div>
 
+      <label className="flex items-center gap-2 text-xs text-zinc-300">
+        Video &amp; trace
+        <select
+          value={record}
+          className="bg-zinc-800 rounded px-2 py-1"
+          onChange={(e) => {
+            const mode = e.target.value;
+            if (mode === "auto" || mode === "all" || mode === "off") onRecord(mode);
+          }}
+        >
+          <option value="auto">Single tests &amp; retries</option>
+          <option value="all">All runs</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <OpenTrace />
       <div className="flex items-center gap-2 ml-auto" {...studioTestId("studio-runner-actions")}>
         {hasFailed && runCompleted && (
           <button
@@ -368,6 +392,7 @@ export function RunnerPage() {
   const [selectedFlows, setSelectedFlows] = useState<Set<string>>(new Set());
   const [selectedResult, setSelectedResult] = useState<FlowResult | undefined>(undefined);
   const [captureScreenshots, setCaptureScreenshots] = useState(false);
+  const [record, setRecord] = useState<RecordingMode>("auto");
   const [captureSteps, setCaptureSteps] = useState(false);
   const [deviceIds, setDeviceIds] = useState<Record<Platform, string | undefined>>(() => ({
     web: undefined,
@@ -378,16 +403,24 @@ export function RunnerPage() {
   const { data: flowsData } = useQuery(orpc.tests.listFlows.queryOptions({ input: {} }));
   const flows = flowsData?.flows ?? [];
 
-  const { data: statusData } = useQuery(
-    orpc.tests.status.queryOptions({
-      input: { runId: runId ?? "" },
-      enabled: !!runId,
-      refetchInterval: runId ? 1000 : false,
-    }),
-  );
+  // Results are append-only for a run. Keep earlier steps in the query cache
+  // so a long suite only transfers each result once.
+  const { data: statusData, error: statusError } = useQuery({
+    queryKey: ["studio-run", runId],
+    enabled: !!runId,
+    queryFn: async ({ client: cache, queryKey }) => {
+      const previous =
+        cache.getQueryData<Awaited<ReturnType<typeof client.tests.status>>>(queryKey);
+      const results = previous?.results ?? [];
+      const next = await client.tests.status({ runId: runId ?? "", offset: results.length });
+      if (next.status === "not_found") return next;
+      return { ...next, results: next.results.length ? results.concat(next.results) : results };
+    },
+    refetchInterval: (query) => (query.state.data?.status === "running" ? 600 : false),
+  });
 
-  const isRunning = !!runId && statusData?.status === "running";
-  const liveResults = mapStatusResults(statusData?.results);
+  const isRunning = !!runId && !statusError && (!statusData || statusData.status === "running");
+  const liveResults = useMemo(() => mapStatusResults(statusData?.results), [statusData?.results]);
   const runCompleted = statusData?.status === "completed";
   const progress = statusData?.progress;
   const results = liveResults.length > 0 ? liveResults : cachedResults;
@@ -416,6 +449,7 @@ export function RunnerPage() {
     deviceIds,
     captureScreenshots,
     captureSteps,
+    record,
     onRunStarted,
   });
 
@@ -494,7 +528,18 @@ export function RunnerPage() {
       className="flex flex-col gap-4 h-[calc(100vh-64px)]"
       {...studioTestId("studio-runner-page")}
     >
+      {statusError && <p role="alert">Could not read the run. {statusError.message}</p>}
+      {statusData && "failure" in statusData && statusData.failure && (
+        <div role="alert" className="text-sm text-red-300">
+          {statusData.failure}
+        </div>
+      )}
       <RunnerToolbar
+        runText={
+          selectedFlows.size === flows.length ? "Run all" : `Run selected (${selectedFlows.size})`
+        }
+        record={record}
+        onRecord={setRecord}
         platforms={platforms}
         deviceIds={deviceIds}
         captureScreenshots={captureScreenshots}
@@ -525,6 +570,11 @@ export function RunnerPage() {
           {...studioTestId("studio-runner-flows-panel")}
         >
           <FlowList
+            busy={isStarting || isRunning}
+            onPlay={(name) => {
+              setSelectedResult(undefined);
+              void executeRun([name]);
+            }}
             flows={flows}
             selectedFlows={selectedFlows}
             onToggleFlow={toggleFlow}
@@ -538,6 +588,7 @@ export function RunnerPage() {
           {...studioTestId("studio-runner-results-panel")}
         >
           <RunProgress
+            key={runId}
             results={results}
             isRunning={isRunning || isStarting}
             onSelectResult={setSelectedResult}
@@ -551,3 +602,5 @@ export function RunnerPage() {
     </div>
   );
 }
+
+type RecordingMode = "auto" | "all" | "off";

@@ -1,8 +1,7 @@
+import { StringDecoder } from "node:string_decoder";
 import { Option, Predicate, Schema } from "effect";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { FlowDefinition } from "../../api/flow.js";
 import {
@@ -23,22 +22,20 @@ import type { ProvConfig } from "../../schemas/config.js";
 import type { Platform } from "../../schemas/selector.js";
 import { publicProcedure } from "../procedures.js";
 
-// Convert attachment paths to serve via /artifacts/ endpoint
-// Paths can be relative (spana-output/X/file.png) or absolute (/tmp/.../spana-output/X/file.png)
-const mapAttachments = (atts?: readonly Attachment[]) =>
-  atts?.flatMap((a) => {
-    if (a.contentType !== "image/png" && a.contentType !== "image/jpeg") return [];
-    const match = /spana-output\/(.+)$/.exec(a.path);
-    const relativePath = match?.[1] ?? a.path;
-    return [
-      {
-        name: a.name,
-        contentType: a.contentType,
-        path: a.path,
-        url: `/artifacts/${relativePath}`,
-      },
-    ];
-  }) ?? [];
+function mapAttachments(root: string, attachments?: readonly Attachment[]) {
+  return (
+    attachments?.flatMap((a) => {
+      if (
+        !["image/png", "image/jpeg", "video/mp4", "video/webm"].includes(a.contentType) &&
+        a.name !== "trace-json"
+      )
+        return [];
+      const path = relative(root, resolve(a.path));
+      if (path.startsWith("..")) return [];
+      return [{ ...a, url: "/artifacts/" + path.split(sep).map(encodeURIComponent).join("/") }];
+    }) ?? []
+  );
+}
 
 const PLATFORMS = ["web", "ios", "android", "electron", "electrobun", "harmonyos"] as const;
 const PlatformSchema = Schema.Literals(PLATFORMS);
@@ -134,6 +131,8 @@ export function killActiveChildren() {
 // In-memory run tracking
 
 interface ActiveRun {
+  root: string;
+  failure?: string;
   id: string;
   status: "running" | "completed";
   results: FlowResult[];
@@ -148,6 +147,7 @@ interface RunRequestInput {
   grep?: string;
   captureScreenshots?: boolean;
   captureSteps?: boolean;
+  record?: boolean;
   devices?: Array<{ platform: "web" | "android" | "ios"; deviceId?: string }>;
 }
 
@@ -244,6 +244,7 @@ async function discoverFlowsDirectly(dir: string): Promise<FlowDefinition[]> {
 
 async function discoverAndLoad(flowDir: string): Promise<FlowDefinition[]> {
   const dir = resolve(flowDir);
+  if (process.versions.bun) return discoverFlowsDirectly(dir);
   // Flow files import from the spana source package, which requires bun/tsx to load.
   // Use bun subprocess to discover and serialize flow metadata; fall back to direct import under Bun.
   const viaSubprocess = discoverFlowsViaSubprocess(dir);
@@ -268,11 +269,11 @@ function toFlowError(err: StreamedFlowEvent["error"]): FlowError | undefined {
   return err ? { ...err } : undefined;
 }
 
-function toStepResults(steps: StreamedFlowEvent["steps"]): StepResult[] | undefined {
+function toStepResults(root: string, steps: StreamedFlowEvent["steps"]): StepResult[] | undefined {
   return steps?.map((step) => ({
     ...step,
     timings: step.timings ? { ...step.timings } : undefined,
-    attachments: mapAttachments(step.attachments),
+    attachments: mapAttachments(root, step.attachments),
   }));
 }
 
@@ -283,8 +284,8 @@ function applyStreamedFlowResult(run: ActiveRun, event: StreamedFlowEvent): void
     status: event.status ?? (event.event === "flowPass" ? "passed" : "failed"),
     durationMs: event.durationMs ?? 0,
     error: toFlowError(event.error),
-    steps: toStepResults(event.steps),
-    attachments: mapAttachments(event.attachments),
+    steps: toStepResults(run.root, event.steps),
+    attachments: mapAttachments(run.root, event.attachments),
   });
 }
 
@@ -310,7 +311,7 @@ function processStreamedLine(run: ActiveRun, line: string, platforms: Platform[]
   const decoded = Schema.decodeOption(StreamedFlowEventJsonSchema)(line);
   if (Option.isNone(decoded)) return;
   const event = decoded.value;
-  if (event.event === "flowPass" || event.event === "flowFail") {
+  if (event.event === "flowPass" || event.event === "flowFail" || event.event === "flowSkip") {
     applyStreamedFlowResult(run, event);
   }
   if (event.event === "runComplete") {
@@ -319,9 +320,10 @@ function processStreamedLine(run: ActiveRun, line: string, platforms: Platform[]
 }
 
 function createStdoutEventHandler(run: ActiveRun, platforms: Platform[]): (chunk: Buffer) => void {
+  const decoder = new StringDecoder("utf8");
   let stdout = "";
   return (chunk: Buffer) => {
-    stdout += chunk.toString();
+    stdout += decoder.write(chunk);
     const lines = stdout.split("\n");
     stdout = lines.pop() ?? ""; // keep incomplete last line
     for (const line of lines) {
@@ -330,50 +332,20 @@ function createStdoutEventHandler(run: ActiveRun, platforms: Platform[]): (chunk
   };
 }
 
-function writeTempCaptureConfig(
-  runId: string,
-  originalConfig: ProvConfig,
-  input: RunRequestInput,
-): string | undefined {
-  if (!input.captureScreenshots && !input.captureSteps) return undefined;
-  const tmpConfig = resolve(tmpdir(), `spana-studio-${runId}.config.js`);
-  const configObj = {
-    ...originalConfig,
-    artifacts: {
-      ...originalConfig.artifacts,
-      captureOnSuccess: input.captureScreenshots ?? false,
-      captureOnFailure: true,
-      captureSteps: input.captureSteps ?? false,
-      screenshot: true,
-      uiHierarchy: true,
-    },
-  };
-  writeFileSync(tmpConfig, `export default ${JSON.stringify(configObj)};`);
-  return tmpConfig;
-}
-
 function buildTestCliArgs(
   cliPath: string,
   flowDir: string,
   platforms: readonly Platform[],
   input: RunRequestInput,
-  tmpConfig: string | undefined,
+  configPath: string | undefined,
 ): string[] {
   const args = [cliPath, "test", flowDir, "--platform", platforms.join(","), "--reporter", "json"];
   if (input.grep) args.push("--grep", input.grep);
   if (input.tags && input.tags.length > 0) args.push("--tag", input.tags.join(","));
   args.push(...buildDeviceSelectionArgs(input.devices));
-  if (tmpConfig) args.push("--config", tmpConfig);
+  if (input.record) args.push("--trace");
+  if (configPath) args.push("--config", configPath);
   return args;
-}
-
-function cleanupTempConfig(tmpConfig: string | undefined): void {
-  if (!tmpConfig) return;
-  try {
-    unlinkSync(tmpConfig);
-  } catch {
-    // already cleaned up
-  }
 }
 
 function launchBackgroundTestRun(
@@ -381,21 +353,32 @@ function launchBackgroundTestRun(
   platforms: Platform[],
   input: RunRequestInput,
   originalConfig: ProvConfig,
+  configPath?: string,
 ): void {
   const flowDir = input.flowDir ?? originalConfig.flowDir ?? "./flows";
   try {
     const argv1 = process.argv[1];
     if (!argv1) throw new Error("Unable to resolve CLI entry point from process.argv[1]");
-    const tmpConfig = writeTempCaptureConfig(run.id, originalConfig, input);
-    const args = buildTestCliArgs(resolve(argv1), flowDir, platforms, input, tmpConfig);
+
+    const args = buildTestCliArgs(resolve(argv1), flowDir, platforms, input, configPath);
 
     const child = spawn("bun", args, {
+      env: {
+        ...process.env,
+        SPANA_STUDIO_OUTPUT: resolve(run.root, run.id),
+        SPANA_STUDIO_SHOTS: input.captureScreenshots ? "1" : "0",
+        SPANA_STUDIO_STEPS: input.captureSteps || input.record ? "1" : "0",
+        SPANA_STUDIO_VIDEO: input.record ? "1" : "0",
+      },
       cwd: resolve("."),
       stdio: ["ignore", "pipe", "pipe"],
     });
     activeChildren.add(child);
     child.on("close", () => activeChildren.delete(child));
 
+    child.on("error", (error) => {
+      run.failure = error.message;
+    });
     child.stderr.on("data", (chunk: Buffer) => {
       const msg = chunk.toString().trim();
       if (msg) console.log("[studio:test]", msg);
@@ -406,7 +389,9 @@ function launchBackgroundTestRun(
       if (code !== 0) {
         console.error("[studio:test] Process exited with code", code);
       }
-      cleanupTempConfig(tmpConfig);
+      if (!run.results.length || (code !== 0 && !run.results.some((r) => r.status === "failed"))) {
+        run.failure ??= `Spana exited with code ${code} without a complete result. Check the Studio terminal.`;
+      }
       run.status = "completed";
       if (!run.summary) {
         run.summary = buildFallbackSummary(run.results, platforms);
@@ -419,6 +404,7 @@ function launchBackgroundTestRun(
       Predicate.isError(err) ? err.stack : undefined,
     );
     run.status = "completed";
+    run.failure = String(err);
     run.summary = buildFallbackSummary([], platforms);
   }
 }
@@ -498,6 +484,7 @@ export const testsRouter = {
         grep: z.string().optional(),
         captureScreenshots: z.boolean().optional(),
         captureSteps: z.boolean().optional(),
+        record: z.boolean().optional(),
         devices: z
           .array(z.object({ platform: platformEnum, deviceId: z.string().optional() }))
           .optional(),
@@ -505,40 +492,57 @@ export const testsRouter = {
     )
     .handler(async ({ input, context }) => {
       const runId = nextRunId();
-      const run: ActiveRun = { id: runId, status: "running", results: [] };
+      const run: ActiveRun = {
+        root: resolve(context.config.artifacts?.outputDir ?? "spana-output"),
+        id: runId,
+        status: "running",
+        results: [],
+      };
       const platforms: Platform[] = [...input.platforms];
       const flowDir = input.flowDir ?? context.config.flowDir ?? "./flows";
 
       await populatePlatformTotals(run, platforms, flowDir, input);
+      // Each completed run retains step metadata. Recordings stay on disk.
+      if (activeRuns.size >= 20) {
+        for (const [id, old] of activeRuns) {
+          if (old.status === "completed") {
+            activeRuns.delete(id);
+            break;
+          }
+        }
+      }
       activeRuns.set(runId, run);
-      launchBackgroundTestRun(run, platforms, input, context.config);
+      launchBackgroundTestRun(run, platforms, input, context.config, context.configPath);
 
       return { runId };
     }),
 
   /** Poll for run progress */
-  status: publicProcedure.input(z.object({ runId: z.string() })).handler(({ input }) => {
-    const run = activeRuns.get(input.runId);
-    if (!run) {
-      return { status: "not_found" as const, results: [], progress: {} };
-    }
-
-    // Compute per-platform progress from accumulated results
-    const progress: Record<string, { done: number; total: number }> = {};
-    if (run.platformTotals) {
-      for (const [platform, total] of Object.entries(run.platformTotals)) {
-        const done = run.results.filter((r) => r.platform === platform).length;
-        progress[platform] = { done, total };
+  status: publicProcedure
+    .input(z.object({ runId: z.string(), offset: z.number().int().nonnegative().optional() }))
+    .handler(({ input }) => {
+      const run = activeRuns.get(input.runId);
+      if (!run) {
+        return { status: "not_found" as const, results: [], progress: {} };
       }
-    }
 
-    return {
-      status: run.status,
-      results: run.results,
-      summary: run.summary,
-      progress,
-    };
-  }),
+      // Compute per-platform progress from accumulated results
+      const progress: Record<string, { done: number; total: number }> = {};
+      if (run.platformTotals) {
+        for (const [platform, total] of Object.entries(run.platformTotals)) {
+          const done = run.results.filter((r) => r.platform === platform).length;
+          progress[platform] = { done, total };
+        }
+      }
+
+      return {
+        failure: run.failure,
+        status: run.status,
+        results: run.results.slice(input.offset ?? 0),
+        summary: input.offset === undefined ? run.summary : undefined,
+        progress,
+      };
+    }),
 
   /** Get final results for a completed run */
   results: publicProcedure.input(z.object({ runId: z.string() })).handler(({ input }) => {

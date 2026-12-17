@@ -14,7 +14,7 @@ import { configCommandError, normalizeErrorMessage } from "./command-errors.js";
 import { isFlowStubPreset, isInitPreset } from "./scaffolds.js";
 
 const args = process.argv.slice(2);
-const command = args[0];
+const command = args[0] === "test" && args.includes("--ui") ? "ui" : args[0];
 
 function parsePlatform(value: string): Platform | undefined {
   switch (value) {
@@ -816,7 +816,7 @@ if (command === "test") {
     pretty,
   });
   process.exit(success ? 0 : 1);
-} else if (command === "studio") {
+} else if (command === "studio" || command === "ui") {
   let port = 4400;
   let open = true;
   let configPath: string | undefined;
@@ -834,7 +834,7 @@ if (command === "test") {
     process.exit(1);
   }
   const { runStudioCommand } = await import("./studio-command.js");
-  await runStudioCommand({ port, open, config });
+  await runStudioCommand({ port, open, config, configPath, runner: command === "ui" });
 } else if (command === "init") {
   const force = args.includes("--force");
   let preset: string | undefined;
@@ -1029,6 +1029,7 @@ if (command === "test") {
   console.log(
     '  spana install obscura          Download the obscura light engine (pinned, checksum-checked) for engine: "obscura"',
   );
+  console.log("  spana test --ui                Run flows and inspect video and traces in Studio");
   console.log("  spana studio                   Launch Spana Studio UI");
   console.log("  spana init                     Initialize a new spana project");
   console.log("  spana init-flow <name>         Generate a starter .flow.ts file");

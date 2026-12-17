@@ -1,3 +1,4 @@
+import { artifactResponse } from "./artifacts.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { serve } from "@hono/node-server";
@@ -15,6 +16,9 @@ export interface StudioOptions {
   port: number;
   open: boolean;
   config: ProvConfig;
+  configPath?: string;
+  runner?: boolean;
+
   staticDir?: string;
 }
 
@@ -33,11 +37,19 @@ export async function startStudio(options: StudioOptions) {
     ],
   });
 
+  app.use("/*", async (c, next) => {
+    const host = c.req.header("host");
+    const origin = c.req.header("origin");
+    if (host !== `localhost:${port}` && host !== `127.0.0.1:${port}`)
+      return c.text("Forbidden", 403);
+    if (origin && origin !== `http://${host}`) return c.text("Forbidden", 403);
+    return next();
+  });
   app.use("/*", cors({ origin: `http://localhost:${port}`, credentials: true }));
 
   // RPC handler must come BEFORE static files to handle /rpc/* paths
   app.all("/rpc", async (c) => {
-    const context: StudioContext = { runtime, config };
+    const context: StudioContext = { runtime, config, configPath: options.configPath };
     const result = await rpcHandler.handle(c.req.raw, {
       prefix: "/rpc",
       context,
@@ -49,7 +61,7 @@ export async function startStudio(options: StudioOptions) {
   });
 
   app.all("/rpc/*", async (c) => {
-    const context: StudioContext = { runtime, config };
+    const context: StudioContext = { runtime, config, configPath: options.configPath };
     const result = await rpcHandler.handle(c.req.raw, {
       prefix: "/rpc",
       context,
@@ -60,38 +72,13 @@ export async function startStudio(options: StudioOptions) {
     return c.notFound();
   });
 
-  // Serve artifact files (screenshots, hierarchies) from spana-output
-  app.get("/artifacts/*", async (c) => {
-    const artifactPath = decodeURIComponent(c.req.path.replace("/artifacts/", ""));
-    const configOutputDir = config.artifacts?.outputDir ?? "spana-output";
-    const outputDir = resolve(
-      configOutputDir.startsWith("/") ? configOutputDir : join(process.cwd(), configOutputDir),
-    );
-    const filePath = resolve(outputDir, artifactPath);
-
-    // Security: ensure path stays within outputDir
-    if (filePath !== outputDir && !filePath.startsWith(outputDir + sep)) {
-      return c.text("Forbidden", 403);
-    }
-
-    try {
-      const info = await stat(filePath);
-      if (info.isFile()) {
-        const content = await readFile(filePath);
-        const ext = filePath.substring(filePath.lastIndexOf("."));
-        const mimeByExt: Record<string, string> = {
-          ".png": "image/png",
-          ".jpg": "image/jpeg",
-          ".json": "application/json",
-        };
-        const mime = mimeByExt[ext] ?? "application/octet-stream";
-        return c.body(content, 200, { "Content-Type": mime });
-      }
-    } catch {
-      // Fall through to 404
-    }
-    return c.notFound();
-  });
+  app.get("/artifacts/*", (c) =>
+    artifactResponse(
+      config.artifacts?.outputDir ?? "spana-output",
+      c.req.path.slice("/artifacts/".length),
+      c.req.header("range"),
+    ),
+  );
 
   if (staticDir) {
     const resolvedStaticDir = resolve(staticDir);
@@ -131,13 +118,14 @@ export async function startStudio(options: StudioOptions) {
     });
   }
 
-  const server = serve({ fetch: app.fetch, port });
+  const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" });
 
-  console.log(`\n  Spana Studio running at http://localhost:${port}\n`);
+  const url = `http://127.0.0.1:${port}/${options.runner ? "#runner" : ""}`;
+  console.log(`\n  Spana Studio running at ${url}\n`);
 
   if (open) {
     const { execFile } = await import("node:child_process");
-    const url = `http://localhost:${port}`;
+
     let cmd = "xdg-open";
     let args = [url];
     if (process.platform === "darwin") {
