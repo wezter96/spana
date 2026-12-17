@@ -71,6 +71,13 @@ jobs:
           (cd packages/spana && bun run build)
           (cd packages/spana-bridge && bun run build)
 
+      - name: Exercise Studio playback, trace import and test selection
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ./packages/spana/node_modules/.bin/playwright-core install --with-deps chromium-headless-shell
+          node packages/spana/scripts/studio-smoke.mjs
+
   test:
     name: Tests (${{ matrix.shard }}/6)
     # Pinned: Playwright has no Chromium build for ubuntu-latest (26.04) yet.
