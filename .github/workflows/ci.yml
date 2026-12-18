@@ -64,15 +64,23 @@ jobs:
           audience: ${{ vars.CACHE_OIDC_AUDIENCE }}
           tags: tag:ci-spana
           timeout: 30s
-      - name: Run typecheck
+      - name: Check private cache route
+        id: cache_probe
         if: steps.cache_net.outcome == 'success'
+        continue-on-error: true
+        run: |
+          ip route get 100.86.29.43
+          tailscale ping --c 1 --timeout 3s 100.86.29.43 || true
+          curl --fail --silent --show-error --max-time 4 --retry 1 --output /dev/null http://100.86.29.43:3097/v8/artifacts/status
+      - name: Run typecheck
+        if: steps.cache_probe.outcome == 'success'
         env:
           TURBO_API: http://100.86.29.43:3097
           TURBO_TEAM: spana
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: CI=1 bun run check-types
-      - if: steps.cache_net.outcome != 'success'
+      - if: steps.cache_probe.outcome != 'success'
         run: CI=1 bun run check-types
 
   build:
