@@ -32,6 +32,9 @@ jobs:
           bun run knip
 
   typecheck:
+    permissions:
+      contents: read
+      id-token: write
     name: Typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -50,7 +53,26 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Connect to private Turbo cache
+        id: cache_net
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.CACHE_OIDC_CLIENT }}
+          audience: ${{ vars.CACHE_OIDC_AUDIENCE }}
+          tags: tag:ci-spana
+          timeout: 30s
       - name: Run typecheck
+        if: steps.cache_net.outcome == 'success'
+        env:
+          TURBO_API: http://100.86.29.43:3097
+          TURBO_TEAM: spana
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+        run: CI=1 bun run check-types
+      - if: steps.cache_net.outcome != 'success'
         run: CI=1 bun run check-types
 
   build:
