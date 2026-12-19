@@ -409,7 +409,10 @@ export function createPromiseExpect<T extends string = string, R extends string 
   };
 
   const recordSoft = async (action: () => Promise<void>) => {
-    if (!ctx.recordSoftFailure || retryScope.getStore()) return action();
+    if (!ctx.recordSoftFailure || retryScope.getStore()) {
+      await action();
+      return;
+    }
     try {
       await action();
     } catch (error) {

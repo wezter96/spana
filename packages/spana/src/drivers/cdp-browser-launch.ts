@@ -535,7 +535,10 @@ function createChildBrowserCloser(
   releaseWarm: (() => Promise<void>) | undefined,
 ): () => Promise<void> {
   return async () => {
-    if (releaseWarm) return releaseWarm();
+    if (releaseWarm) {
+      await releaseWarm();
+      return;
+    }
     if (!watchers.getExitState().exited) {
       await killAndWait(child, "SIGTERM", watchers.exitPromise, 500);
       if (!watchers.getExitState().exited) {

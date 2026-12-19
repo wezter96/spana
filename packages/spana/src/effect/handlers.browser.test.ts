@@ -18,7 +18,6 @@ import { runEffectPromise } from "./runtime.js";
 let server: Server;
 let port = 0;
 let browser: DirectCdpBrowserHandle | undefined;
-let realHits = 0;
 const page = `<!doctype html><html><body>
 <button id="load" onclick="fetch('/api/data').then(r=>r.json()).then(j=>{document.getElementById('out').textContent=j.v}).catch(e=>{document.getElementById('out').textContent='err'})">load</button>
 <button id="ask" onclick="document.getElementById('ans').textContent = confirm('Sure?') ? 'yes' : 'no'">ask</button>
@@ -28,7 +27,6 @@ beforeAll(async () => {
   port = await allocateFreePort();
   server = createServer((req, res) => {
     if (req.url === "/api/data") {
-      realHits += 1;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ v: "real" }));
       return;

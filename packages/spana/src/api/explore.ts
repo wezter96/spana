@@ -597,19 +597,22 @@ async function executeExploreStepActions(
     const action = validAction(raw, startOrigin);
     if (!action) {
       stepNotes.push(`ignored invalid action ${JSON.stringify(raw).slice(0, 120)}`);
-      return runAt(index + 1);
+      await runAt(index + 1);
+      return;
     }
     try {
       await executeSingleAction(opts.app, action);
       actions.push(action);
       done++;
       stepNotes.push(`ok ${JSON.stringify(action)}`);
-      return runAt(index + 1);
     } catch (err) {
       const msg = formatActionErrorMessage(Predicate.isError(err) ? err.message : String(err));
       stepNotes.push(`FAILED ${JSON.stringify(action)}: ${msg}`);
       opts.onEvent?.({ type: "action-error", step, message: msg });
+      return;
     }
+    // Outside the try, as before: a failure deeper in the chain is not this step's failure.
+    await runAt(index + 1);
   };
   await runAt(0);
   return { done, stepNotes };
