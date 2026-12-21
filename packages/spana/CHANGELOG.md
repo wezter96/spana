@@ -11,6 +11,7 @@
 - **Web execution & CI sharding:**
   - Balance CI shards by capacity and reuse compatible web drivers within each wave.
   - Scroll relative web targets into tap range before interaction.
+  - Fall back to CDP `Network.emulateNetworkConditionsByRule` when `Network.emulateNetworkConditions` is unsupported on a target (fixing `setOffline` and network throttling for dedicated Web Workers on Chromium 161+).
   - Added automated benchmark claims verification (`benchmarks/framework-comparison/claims.test.ts`) and Studio playback/trace CI checks.
 
 ## 0.41.0

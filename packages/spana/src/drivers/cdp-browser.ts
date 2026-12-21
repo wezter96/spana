@@ -743,30 +743,65 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     };
   };
 
+  const sendEmulateNetworkConditions = async (
+    sessionId: string | null | undefined,
+    params: {
+      readonly offline: boolean;
+      readonly latency: number;
+      readonly downloadThroughput: number;
+      readonly uploadThroughput: number;
+    },
+  ) => {
+    try {
+      await cdpChannel.sendCommand("Network.emulateNetworkConditions", params, sessionId);
+    } catch {
+      // Chromium 161+ returns "Not supported" for Network.emulateNetworkConditions on
+      // dedicated worker targets; fall back to Network.emulateNetworkConditionsByRule.
+      const hasConstraint =
+        params.offline ||
+        params.latency > 0 ||
+        params.downloadThroughput >= 0 ||
+        params.uploadThroughput >= 0;
+      await cdpChannel
+        .sendCommand(
+          "Network.emulateNetworkConditionsByRule",
+          {
+            offline: params.offline,
+            matchedNetworkConditions: hasConstraint
+              ? [
+                  {
+                    urlPattern: "",
+                    latency: params.latency,
+                    downloadThroughput: params.downloadThroughput,
+                    uploadThroughput: params.uploadThroughput,
+                  },
+                ]
+              : [],
+          },
+          sessionId,
+        )
+        .catch(() => {});
+    }
+  };
+
   const applyNetworkConditionsToSession = async (
     sessionId: string | null,
     conditions: NetworkConditions,
   ) => {
     const resolved = resolveNetworkConditions(conditions);
     await ensureNetworkEnabled(sessionId);
-    await cdpChannel
-      .sendCommand(
-        "Network.emulateNetworkConditions",
-        {
-          offline: resolved.offline,
-          latency: resolved.latencyMs,
-          downloadThroughput:
-            resolved.downloadThroughputKbps < 0
-              ? -1
-              : Math.max(Math.round((resolved.downloadThroughputKbps * 1024) / 8), 0),
-          uploadThroughput:
-            resolved.uploadThroughputKbps < 0
-              ? -1
-              : Math.max(Math.round((resolved.uploadThroughputKbps * 1024) / 8), 0),
-        },
-        sessionId,
-      )
-      .catch(() => {});
+    await sendEmulateNetworkConditions(sessionId, {
+      offline: resolved.offline,
+      latency: resolved.latencyMs,
+      downloadThroughput:
+        resolved.downloadThroughputKbps < 0
+          ? -1
+          : Math.max(Math.round((resolved.downloadThroughputKbps * 1024) / 8), 0),
+      uploadThroughput:
+        resolved.uploadThroughputKbps < 0
+          ? -1
+          : Math.max(Math.round((resolved.uploadThroughputKbps * 1024) / 8), 0),
+    });
   };
 
   const installExposeFunctionOnSession = async (sessionId: string | null, name: string) => {
@@ -1368,18 +1403,12 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     // The page and any worker still attached (a service worker outlives its page).
     for (const sid of [undefined, ...workerSessions.keys()]) {
       resetOps.push(
-        cdpChannel
-          .sendCommand(
-            "Network.emulateNetworkConditions",
-            {
-              offline: false,
-              latency: 0,
-              downloadThroughput: -1,
-              uploadThroughput: -1,
-            },
-            sid,
-          )
-          .catch(() => {}),
+        sendEmulateNetworkConditions(sid, {
+          offline: false,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput: -1,
+        }),
       );
     }
   };
