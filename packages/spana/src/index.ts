@@ -38,6 +38,7 @@ export {
   type ApiRequestContext,
   type ApiRequestOptions,
   type ApiResponse,
+  type ApiResponseHeaders,
   type CreateRequestContextOptions,
 } from "./api/request-context.js";
 export {

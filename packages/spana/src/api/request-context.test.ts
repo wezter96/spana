@@ -466,4 +466,41 @@ describe("request-context: createRequestContext", () => {
     expect(receivedCookies[2]).toBe("");
     expect(isolatedCookies).toHaveLength(1);
   });
+
+  test("backward compatibility: res.headers supports both res.headers() and Fetch Headers methods, and 2-arg post(url, body) sends JSON body", async () => {
+    let seenBody = "";
+    const ctx = createRequestContext({
+      baseURL: "http://app.local",
+      fetchFn: toFetchFn(async (_input, init) => {
+        seenBody = typeof init?.body === "string" ? init.body : "";
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-cache",
+            "x-custom": "hello",
+          },
+        });
+      }),
+    });
+
+    const res = await ctx.post("/api/tts", { text: "Hello, world!" });
+    expect(JSON.parse(seenBody)).toEqual({ text: "Hello, world!" });
+
+    // Playwright-style headers() call
+    expect(res.headers()["cache-control"]).toBe("no-cache");
+    expect(res.headers()["x-custom"]).toBe("hello");
+
+    // Fetch Headers backward-compatible methods (.get, .has, .forEach, iteration)
+    expect(res.headers.get("cache-control")).toBe("no-cache");
+    expect(res.headers.has("x-custom")).toBe(true);
+    const seen = new Map<string, string>();
+    res.headers.forEach((v, k) => {
+      seen.set(k.toLowerCase(), v);
+    });
+    expect(seen.get("x-custom")).toBe("hello");
+    expect(
+      Array.from(res.headers).some(([k, v]) => k === "cache-control" && v === "no-cache"),
+    ).toBe(true);
+  });
 });

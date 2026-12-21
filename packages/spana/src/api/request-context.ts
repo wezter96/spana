@@ -63,6 +63,16 @@ export interface ApiRequestOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Dual-mode response headers: callable as `res.headers()` returning a lowercase-keyed plain
+ * object (Playwright `APIResponse.headers()` parity) AND implements Fetch `Headers` methods
+ * (`res.headers.get(...)`, `res.headers.forEach(...)`, `res.headers.has(...)`, iteration) for
+ * full backward compatibility with earlier Spana `app.request` callers.
+ */
+export interface ApiResponseHeaders extends Headers {
+  (): Record<string, string>;
+}
+
 /** HTTP response returned by `ApiRequestContext` methods. */
 export interface ApiResponse<T = unknown> {
   readonly ok: boolean;
@@ -74,8 +84,11 @@ export interface ApiResponse<T = unknown> {
    * Spana `app.request` callers). `undefined` for binary responses such as images or PDFs.
    */
   readonly data: T;
-  /** Response headers as a lowercase-keyed plain object (Playwright parity). */
-  headers(): Record<string, string>;
+  /**
+   * Response headers: call `res.headers()` for a lowercase-keyed plain object (Playwright parity),
+   * or use Fetch `Headers` methods like `res.headers.get("content-type")` and `res.headers.forEach(...)`.
+   */
+  readonly headers: ApiResponseHeaders;
   /** Raw response header entries preserving order and duplicate header names (Playwright parity). */
   headersArray(): ApiResponseHeaderEntry[];
   /** Response body decoded as UTF-8 text. */
@@ -101,11 +114,11 @@ export interface ApiRequestContext {
   head<T = unknown>(url: string, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
   delete<T = unknown>(url: string, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
   post<T = unknown>(url: string, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
-  post<T = unknown>(url: string, body: unknown, opts: ApiRequestOptions): Promise<ApiResponse<T>>;
+  post<T = unknown>(url: string, body: unknown, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
   put<T = unknown>(url: string, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
-  put<T = unknown>(url: string, body: unknown, opts: ApiRequestOptions): Promise<ApiResponse<T>>;
+  put<T = unknown>(url: string, body: unknown, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
   patch<T = unknown>(url: string, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
-  patch<T = unknown>(url: string, body: unknown, opts: ApiRequestOptions): Promise<ApiResponse<T>>;
+  patch<T = unknown>(url: string, body: unknown, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
   /** Return the current cookies (and any seeded origins) in Playwright `storageState` format. */
   storageState(): Promise<ApiStorageState>;
   /** Dispose this request context and clear its in-memory cookie jar. */
@@ -665,6 +678,30 @@ function parseJsonOrText(rawText: string, contentType: string): Schema.Json {
   return rawText;
 }
 
+const API_REQUEST_OPTION_KEYS = new Set([
+  "headers",
+  "params",
+  "query",
+  "data",
+  "body",
+  "form",
+  "multipart",
+  "timeout",
+  "failOnStatusCode",
+  "maxRedirects",
+  "ignoreHTTPSErrors",
+  "signal",
+]);
+
+function isApiRequestOptionsObject(value: unknown): value is ApiRequestOptions {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const keys = Object.keys(value);
+  if (keys.length === 0) return false;
+  return keys.every((key) => API_REQUEST_OPTION_KEYS.has(key));
+}
+
 function resolveBodyMethodArgs(
   arg2: unknown,
   arg3: ApiRequestOptions | undefined,
@@ -675,7 +712,34 @@ function resolveBodyMethodArgs(
     return { ...arg3, data: explicitData !== undefined ? explicitData : arg2 };
   }
   if (arg2 === undefined) return undefined;
-  return uncheckedCast<ApiRequestOptions>(arg2);
+  if (isApiRequestOptionsObject(arg2)) return arg2;
+  return { data: arg2 };
+}
+
+function createApiResponseHeaders(
+  rawHeaders: Headers,
+  headerMap: Record<string, string>,
+): ApiResponseHeaders {
+  const fn = (): Record<string, string> => ({ ...headerMap });
+  const getSetCookie =
+    typeof rawHeaders.getSetCookie === "function"
+      ? rawHeaders.getSetCookie.bind(rawHeaders)
+      : (): string[] => [];
+  return uncheckedCast<ApiResponseHeaders>(
+    Object.assign(fn, {
+      append: rawHeaders.append.bind(rawHeaders),
+      delete: rawHeaders.delete.bind(rawHeaders),
+      get: rawHeaders.get.bind(rawHeaders),
+      getSetCookie,
+      has: rawHeaders.has.bind(rawHeaders),
+      set: rawHeaders.set.bind(rawHeaders),
+      forEach: rawHeaders.forEach.bind(rawHeaders),
+      entries: rawHeaders.entries.bind(rawHeaders),
+      keys: rawHeaders.keys.bind(rawHeaders),
+      values: rawHeaders.values.bind(rawHeaders),
+      [Symbol.iterator]: rawHeaders[Symbol.iterator].bind(rawHeaders),
+    }),
+  );
 }
 
 function isAbsoluteHttpUrl(rawUrl: string): boolean {
@@ -712,7 +776,7 @@ function createApiResponse<T>(res: Response, finalUrl: URL, rawBytes: Uint8Array
     statusText: res.statusText,
     url: res.url || finalUrl.toString(),
     data: uncheckedCast<T>(eagerData),
-    headers: () => ({ ...headerMap }),
+    headers: createApiResponseHeaders(res.headers, headerMap),
     headersArray: () => headerEntries.map((entry) => ({ name: entry.name, value: entry.value })),
     text: async () => readText(),
     json: async <U = T>() => uncheckedCast<U>(Schema.decodeSync(JsonFromStringSchema)(readText())),

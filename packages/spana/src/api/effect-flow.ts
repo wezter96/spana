@@ -115,7 +115,7 @@ export interface EffectRequestClient extends Effectified<
   post<T = unknown>(
     url: string,
     body: unknown,
-    opts: ApiRequestOptions,
+    opts?: ApiRequestOptions,
   ): Effect.Effect<ApiResponse<T>, DriverError>;
   put<T = unknown>(
     url: string,
@@ -124,7 +124,7 @@ export interface EffectRequestClient extends Effectified<
   put<T = unknown>(
     url: string,
     body: unknown,
-    opts: ApiRequestOptions,
+    opts?: ApiRequestOptions,
   ): Effect.Effect<ApiResponse<T>, DriverError>;
   patch<T = unknown>(
     url: string,
@@ -133,7 +133,7 @@ export interface EffectRequestClient extends Effectified<
   patch<T = unknown>(
     url: string,
     body: unknown,
-    opts: ApiRequestOptions,
+    opts?: ApiRequestOptions,
   ): Effect.Effect<ApiResponse<T>, DriverError>;
 }
 
