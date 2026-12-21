@@ -68,6 +68,7 @@ export {
   type PollMatchers,
   type RetryAssertionOptions,
   type ScreenshotAssertionOptions,
+  type ProfileExpectation,
 } from "./api/expect.js";
 
 // Secondary sessions
@@ -686,3 +687,6 @@ export async function runTestCommandWithResult(
   const { runTestCommandWithResult: run } = await import("./cli/test-command.js");
   return run(opts);
 }
+
+// Native profiling (Hermes, Android gfxinfo/Perfetto, iOS Instruments, Chromium CDP) and gray-box idle sync
+export * from "./profiler/index.js";

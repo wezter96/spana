@@ -60,6 +60,7 @@ const appNamespaces = {
   keyboard: true,
   mouse: true,
   clock: true,
+  profiler: true,
   request: true,
 } satisfies Record<
   {

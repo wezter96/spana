@@ -1,0 +1,70 @@
+import { ignoreBestEffortFailure } from "../core/rejections.js";
+import type { CdpSessionHandle } from "../drivers/raw-driver.js";
+import { waitForReactNativeIdle } from "./hermes.js";
+import { createProfiler, type CreateProfilerOptions } from "./index.js";
+import type { AppProfiler, Profiler, ProfilerStartOptions, ProfileSource } from "./types.js";
+
+/** What `app.profiler` needs from the app. */
+export interface AppProfilerContext {
+  appId: string;
+  device: () => Promise<{ platform: string; deviceId: string }>;
+  evaluate: (expression: string) => Promise<unknown>;
+  cdp: () => CdpSessionHandle | undefined;
+  registerCleanup?: (fn: () => Promise<void>) => void;
+}
+
+function defaultSource(platform: string): ProfileSource {
+  if (platform === "android") return "gfxinfo";
+  if (platform === "ios") return "instruments";
+  return "cdp";
+}
+
+function profilerOptions(
+  source: ProfileSource,
+  opts: ProfilerStartOptions,
+  ctx: AppProfilerContext,
+  platform: string,
+  deviceId: string,
+): CreateProfilerOptions {
+  if (source === "cdp") return { source, evaluate: ctx.evaluate, cdp: ctx.cdp(), platform };
+  if (source === "hermes") return { source, metroUrl: opts.metroUrl };
+  const outputPath = opts.outputPath;
+  if (source === "instruments") {
+    const attach = opts.attach ?? ctx.appId;
+    return { source, udid: deviceId, attach, template: opts.template, outputPath };
+  }
+  return { source, serial: deviceId, packageName: opts.packageName ?? ctx.appId, outputPath };
+}
+
+/** @internal Backs `app.profiler`. */
+export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
+  let active: Profiler | undefined;
+  return {
+    async start(opts = {}) {
+      if (active)
+        throw new Error("app.profiler.start(): a profile is already running; stop it first");
+      const { platform, deviceId } = await ctx.device();
+      const source = opts.source ?? defaultSource(platform);
+      const profiler = createProfiler(profilerOptions(source, opts, ctx, platform, deviceId));
+      await profiler.start();
+      active = profiler;
+      // A flow that ends without stop() must not leave xctrace or perfetto running.
+      ctx.registerCleanup?.(async () => {
+        if (active !== profiler) return;
+        active = undefined;
+        await profiler.stop().then(ignoreBestEffortFailure, ignoreBestEffortFailure);
+      });
+    },
+    async stop() {
+      const profiler = active;
+      if (!profiler)
+        throw new Error("app.profiler.stop(): no profile is running; call start() first");
+      active = undefined;
+      return profiler.stop();
+    },
+    async waitForIdle(opts = {}) {
+      const onWeb = !opts.evaluate && !opts.metroUrl && (await ctx.device()).platform === "web";
+      await waitForReactNativeIdle(onWeb ? { ...opts, evaluate: ctx.evaluate } : opts);
+    },
+  };
+}

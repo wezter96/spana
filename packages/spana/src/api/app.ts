@@ -46,6 +46,8 @@ import type {
 import type { AccessibilityViolation } from "../core/accessibility-audit.js";
 import { compareScreenshots, cropToElement } from "../core/screenshot-compare.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
+import { createAppProfiler } from "../profiler/app-profiler.js";
+import type { AppProfiler } from "../profiler/types.js";
 import { mergeLaunchOptions } from "../drivers/launch-options.js";
 import {
   isWasmTrapError,
@@ -289,6 +291,8 @@ export interface PromiseApp<T extends string = string, R extends string = string
   readonly mouse: BrowserMouse;
   /** Deterministic fake clock (`install`, `setFixedTime`, `fastForward`, `runFor`, `resume`) on both CDP and Playwright. */
   readonly clock: BrowserClock;
+  /** Profile frames, memory and CPU (`start()` … `stop()`), and wait for the JS thread to go idle. */
+  readonly profiler: AppProfiler;
   /** Run an axe-core accessibility audit and return `{ violations }` for custom inspection. */
   accessibilityAudit(
     opts?: AccessibilityAuditOptions,
@@ -1397,6 +1401,22 @@ export function createPromiseApp<T extends string = string, R extends string = s
     return script;
   };
 
+  const profiler = createAppProfiler({
+    appId,
+    device: async () => {
+      const info = await runEffectPromise(driver.getDeviceInfo);
+      return { platform: platform ?? info.platform, deviceId: info.deviceId };
+    },
+    evaluate: (expression) => runEffectPromise(driver.evaluate(expression)),
+    cdp: () => driver.getCdpSession?.(),
+    registerCleanup: options.onRegisterCleanup,
+  });
+  const profilerClient: AppProfiler = {
+    start: (opts) => runStep("profiler.start", () => profiler.start(opts)),
+    stop: () => runStep("profiler.stop", () => profiler.stop()),
+    waitForIdle: (opts) => runStep("profiler.waitForIdle", () => profiler.waitForIdle(opts)),
+  };
+
   const clockClient: BrowserClock = {
     install: (opts) =>
       runStep("clock.install", async () => {
@@ -1679,6 +1699,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     keyboard: keyboardClient,
     mouse: mouseClient,
     clock: clockClient,
+    profiler: profilerClient,
     accessibilityAudit: (auditOpts) =>
       runStep("accessibilityAudit", () =>
         runEffectPromise(
