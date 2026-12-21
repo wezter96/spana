@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.44.0
 
 - **`webServer` per worker:** `webServer` can be a function, `({ workerIndex }) => ({ command, url })`. Each worker then gets its own servers, from its first flow to its last, so flows that write to the same data can run in parallel. Creating the data stays in your command. A 200-flow suite that shared one database went from 104 s to about 11 s with 16 workers, a pre-built app and an in-memory Postgres (see [Write fast flows](https://spana.antonwester.se/guides/fast-flows/)).
 - Fixed: `webServer` was never started with `--processes` when the config had no `projects`.
