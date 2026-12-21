@@ -1,14 +1,24 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { parseWebHierarchy } from "../drivers/playwright-parser.js";
+import { executeFlow } from "../core/engine.js";
 import { createCdpApp, type DirectCdpAppHandle } from "../index.js";
-import { createComponentMounter, disposeComponentServers, type ComponentMount } from "./index.js";
+import {
+  componentFlow,
+  createComponentMounter,
+  disposeComponentServers,
+  type ComponentMount,
+} from "./index.js";
 import { sharedComponentServer } from "./vite-server.js";
 
-// Vite and React come from apps/studio; the fixtures live in a temp dir inside the workspace,
-// so Vite's default fs.allow (the workspace root) serves them and `dedupe` resolves react.
+// Vite and React come from apps/studio; the React fixtures live in a temp dir inside the
+// workspace, so Vite's default fs.allow (the workspace root) serves them and `dedupe` resolves
+// react. Everything else lives under the OS temp dir, where no Vite resolves: the plain server.
 const STUDIO_ROOT = join(import.meta.dir, "../../../../apps/studio");
-const tempRoot = mkdtempSync(join(import.meta.dir, "../../.spana-ct-test-"));
+const reactRoot = mkdtempSync(join(import.meta.dir, "../../.spana-ct-test-"));
+const tempRoot = mkdtempSync(join(tmpdir(), "spana-ct-"));
 
 function write(root: string, files: Record<string, string>): void {
   for (const [name, content] of Object.entries(files)) {
@@ -110,7 +120,8 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
   let mount: ComponentMount;
 
   beforeAll(async () => {
-    write(tempRoot, { ...REACT_FILES, ...WEB_COMPONENT_FILES, ...SHIM_FILES });
+    write(reactRoot, REACT_FILES);
+    write(tempRoot, { ...WEB_COMPONENT_FILES, ...SHIM_FILES });
     // Svelte 5 is detected from rootDir's installed svelte, which picks the svelte/legacy path.
     write(svelte5Root, {
       "node_modules/svelte/package.json": '{ "name": "svelte", "version": "5.0.0" }',
@@ -129,15 +140,16 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
   afterAll(async () => {
     await session?.close();
     await disposeComponentServers();
+    rmSync(reactRoot, { recursive: true, force: true });
     rmSync(tempRoot, { recursive: true, force: true });
   });
 
   test("React through Vite: state, live rerender without reload, providers, unmount", async () => {
     const counter = await mount({
-      component: join(tempRoot, "react/Counter.tsx"),
+      component: join(reactRoot, "react/Counter.tsx"),
       exportName: "Counter",
       props: { label: "Clicks" },
-      providers: join(tempRoot, "react/Providers.tsx"),
+      providers: join(reactRoot, "react/Providers.tsx"),
       rootDir: STUDIO_ROOT,
       styles: "button { font-size: 18px; }",
       viewport: { width: 640, height: 480 },
@@ -177,6 +189,12 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
     await session.expect({ testID: "wc-button" }).toHaveText("Updated: 1");
     bunExpect(await session.app.evaluate<string>("window.__noReload")).toBe("kept");
 
+    // The hydrated-mode reset hook empties the root; the next rerender mounts again.
+    await session.app.evaluate("window.__spanaReset()");
+    bunExpect(await rootHtml(session)).toBe("");
+    await widget.rerender({ label: "Again" });
+    await session.expect({ testID: "wc-button" }).toHaveText("Again: 0");
+
     await widget.unmount();
     bunExpect(await rootHtml(session)).toBe("");
   });
@@ -215,7 +233,6 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
       props: { name: "Ada" },
       slots: { default: "<b>!</b>" },
       providers: "./vue/plugin.js",
-      viteConfig: false,
       importMap: { vue: "/shims/vue.js" },
     });
     await session.expect({ testID: "vue-greeting" }).toHaveText("Hello Ada !");
@@ -233,7 +250,6 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
       framework: "svelte",
       component: "./svelte/Badge4.js",
       props: { text: "one" },
-      viteConfig: false,
       importMap: { svelte: "/shims/svelte4.js" },
     });
     await session.expect({ testID: "badge" }).toHaveText("v4 one");
@@ -250,7 +266,6 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
       rootDir: svelte5Root,
       props: { text: "one" },
       slots: { default: "<i>kid</i>" },
-      viteConfig: false,
       importMap: { svelte: "/shims/svelte5.js", "svelte/legacy": "/shims/svelte-legacy.js" },
     });
     await session.expect({ testID: "badge" }).toHaveText("v5 one kid");
@@ -258,5 +273,26 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
     await session.expect({ testID: "badge" }).toHaveText("v5 two kid");
     await badge.unmount();
     bunExpect(await rootHtml(session)).toBe("");
+  });
+
+  test("componentFlow injects mount() into a flow run by the engine", async () => {
+    const definition = componentFlow(
+      "badge flow",
+      { tags: ["ct"], mountDefaults: { rootDir: tempRoot } },
+      async ({ mount: mountInFlow, expect }) => {
+        await mountInFlow({ component: "<output data-testid='flow-out'>in flow</output>" });
+        await expect({ testID: "flow-out" }).toHaveText("in flow");
+      },
+    );
+    bunExpect(definition.config.autoLaunch).toBe(false);
+    bunExpect(definition.config).not.toHaveProperty("mountDefaults");
+    bunExpect(definition.config.tags).toEqual(["ct"]);
+    const result = await executeFlow(definition, session.driver, {
+      appId: "about:blank",
+      platform: "web",
+      coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
+    });
+    bunExpect(result.error?.message).toBeUndefined();
+    bunExpect(result.status).toBe("passed");
   });
 });

@@ -142,8 +142,11 @@ async function createViteServer(
     configFile: typeof viteConfig === "string" ? resolve(rootDir, viteConfig) : false,
     logLevel: "warn",
     appType: "custom",
+    // Own cache: a different optimizeDeps set must not invalidate the project's dev server cache.
+    cacheDir: join(rootDir, "node_modules/.vite-spana-ct"),
     // No HMR socket, no watcher: nothing reloads the page mid-test or keeps the process alive.
-    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    // No CORS: other origins must not read project files through this server.
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null, cors: false },
     resolve: { dedupe: ["react", "react-dom", "vue", "svelte"] },
     optimizeDeps: {
       entries: [],
@@ -234,9 +237,17 @@ export async function startComponentServer(
   const vite = viteModule ? await createViteServer(viteModule, resolved, entries) : undefined;
   const handler = createHandler(resolved, entries, vite);
   const server = http.createServer((req, res) => {
-    handler(req, res).catch((error: unknown) => {
-      if (!res.headersSent) send(res, 500, "text/plain", String(error));
-    });
+    // DNS rebinding guard: only loopback Host headers reach project files.
+    const address = server.address();
+    const port = address && typeof address !== "string" ? address.port : -1;
+    const host = req.headers.host ?? "";
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
+      send(res, 403, "text/plain", "forbidden host");
+    } else {
+      handler(req, res).catch((error: unknown) => {
+        if (!res.headersSent) send(res, 500, "text/plain", String(error));
+      });
+    }
   });
   await new Promise<void>((done, fail) => {
     server.once("error", fail);
