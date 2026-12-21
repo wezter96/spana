@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import type { Platform } from "../schemas/selector.js";
-import { listAndroidDevices } from "./android.js";
+import { listAndroidDevices, listAndroidTvDevices } from "./android.js";
 import { listHarmonyTargets } from "./harmony.js";
-import { listIOSPhysicalDevices, listIOSSimulators } from "./ios.js";
+import { listIOSPhysicalDevices, listIOSSimulators, listTvOSSimulators } from "./ios.js";
 
 export interface DiscoveredDevice {
   platform: Platform;
@@ -34,7 +34,21 @@ const STATIC_LOCAL_DEVICES = {
     type: "desktop",
     state: "available",
   },
-} satisfies Record<"web" | "electron" | "electrobun", DiscoveredDevice>;
+  macos: {
+    platform: "macos",
+    id: "macos-local",
+    name: "macOS Desktop (JXA Accessibility)",
+    type: "desktop",
+    state: "available",
+  },
+  windows: {
+    platform: "windows",
+    id: "windows-local",
+    name: "Windows Desktop (UI Automation)",
+    type: "desktop",
+    state: "available",
+  },
+} satisfies Record<"web" | "electron" | "electrobun" | "macos" | "windows", DiscoveredDevice>;
 
 /**
  * Parse `agent-sim status` output (`<name>\t<state>\t<model>`) into `DiscoveredDevice` entries.
@@ -133,12 +147,53 @@ function discoverHarmonyDevices(): DiscoveredDevice[] {
   return devices;
 }
 
+function discoverMacOSDevices(): DiscoveredDevice[] {
+  return process.platform === "darwin" ? [{ ...STATIC_LOCAL_DEVICES.macos }] : [];
+}
+
+function discoverWindowsDevices(): DiscoveredDevice[] {
+  return process.platform === "win32" ? [{ ...STATIC_LOCAL_DEVICES.windows }] : [];
+}
+
+function discoverTvOSDevices(): DiscoveredDevice[] {
+  const devices: DiscoveredDevice[] = [];
+  for (const s of listTvOSSimulators()) {
+    if (!s.isAvailable) continue;
+    devices.push({
+      platform: "tvos",
+      id: s.udid,
+      name: `${s.name} (${s.runtime})`,
+      type: "simulator",
+      state: s.state,
+    });
+  }
+  return devices;
+}
+
+function discoverAndroidTvDevices(): DiscoveredDevice[] {
+  const devices: DiscoveredDevice[] = [];
+  for (const d of listAndroidTvDevices()) {
+    devices.push({
+      platform: "android-tv",
+      id: d.serial,
+      name: `${d.serial} (Android TV)`,
+      type: d.type === "emulator" ? "emulator" : "device",
+      state: d.state,
+    });
+  }
+  return devices;
+}
+
 const PLATFORM_DISCOVERERS: ReadonlyArray<readonly [Platform, () => DiscoveredDevice[]]> = [
   ["web", () => [{ ...STATIC_LOCAL_DEVICES.web }]],
   ["electron", () => [{ ...STATIC_LOCAL_DEVICES.electron }]],
   ["electrobun", () => [{ ...STATIC_LOCAL_DEVICES.electrobun }]],
+  ["macos", discoverMacOSDevices],
+  ["windows", discoverWindowsDevices],
   ["android", discoverAndroidDevices],
+  ["android-tv", discoverAndroidTvDevices],
   ["ios", discoverIOSDevices],
+  ["tvos", discoverTvOSDevices],
   ["harmonyos", discoverHarmonyDevices],
 ];
 
@@ -164,6 +219,17 @@ export function firstDeviceForPlatform(platform: Platform): DiscoveredDevice | n
 
 /** Find a specific device by ID across all platforms */
 export function findDeviceById(id: string): DiscoveredDevice | null {
-  const devices = discoverDevices(["web", "android", "ios", "harmonyos", "electron", "electrobun"]);
+  const devices = discoverDevices([
+    "web",
+    "android",
+    "android-tv",
+    "ios",
+    "tvos",
+    "harmonyos",
+    "electron",
+    "electrobun",
+    "macos",
+    "windows",
+  ]);
   return devices.find((d) => d.id === id) ?? null;
 }

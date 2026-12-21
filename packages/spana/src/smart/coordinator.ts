@@ -138,6 +138,10 @@ function toPlatform(value: string): Platform {
     case "web":
     case "electron":
     case "electrobun":
+    case "macos":
+    case "windows":
+    case "tvos":
+    case "android-tv":
       return value;
     default:
       return "web";

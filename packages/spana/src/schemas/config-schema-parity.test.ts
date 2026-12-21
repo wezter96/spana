@@ -130,4 +130,40 @@ describe("config schema parity with TypeScript types", () => {
     expect(() => validateConfig({ replayCache: { mode: "lenient" } })).toThrow();
     expect(() => validateConfig({ replayCache: { strict: true } })).toThrow();
   });
+
+  test("accepts macos, windows, android-tv, and tvos apps and platform entries", () => {
+    const parsed = validateConfig({
+      platforms: ["macos", "windows", "android-tv", "tvos"],
+      apps: {
+        macos: {
+          bundleId: "com.apple.Calculator",
+          appName: "Calculator",
+          appPath: "/System/Applications/Calculator.app",
+          engine: "jxa",
+        },
+        windows: {
+          appPath: "C:\\Windows\\notepad.exe",
+          windowTitle: "Notepad",
+          engine: "uia",
+        },
+        "android-tv": {
+          packageName: "com.example.tv",
+          activity: ".MainActivity",
+          deviceId: "emulator-5554",
+          engine: "agent",
+        },
+        tvos: {
+          bundleId: "com.example.tvos",
+          udid: "TV-SIM-1",
+          wdaUrl: "http://127.0.0.1:8100",
+          engine: "wda",
+        },
+      },
+    });
+    expect(parsed.platforms).toEqual(["macos", "windows", "android-tv", "tvos"]);
+    expect(parsed.apps?.macos?.engine).toBe("jxa");
+    expect(parsed.apps?.windows?.engine).toBe("uia");
+    expect(parsed.apps?.["android-tv"]?.packageName).toBe("com.example.tv");
+    expect(parsed.apps?.tvos?.engine).toBe("wda");
+  });
 });

@@ -65,6 +65,10 @@ function isPlatform(value: unknown): value is Platform {
     case "web":
     case "electron":
     case "electrobun":
+    case "macos":
+    case "windows":
+    case "tvos":
+    case "android-tv":
       return true;
     default:
       return false;

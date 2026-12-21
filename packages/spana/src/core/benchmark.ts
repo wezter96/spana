@@ -126,6 +126,34 @@ const HARNESS_PROFILES: Record<Platform, LatencyProfile> = {
     oauthRedirectMs: 130,
     bridgeStorageReloadMs: 20,
   },
+  macos: {
+    domQueryMs: 0,
+    nativeDumpMs: 120,
+    nativeTapMs: 35,
+    oauthRedirectMs: 200,
+    bridgeStorageReloadMs: 30,
+  },
+  windows: {
+    domQueryMs: 0,
+    nativeDumpMs: 180,
+    nativeTapMs: 45,
+    oauthRedirectMs: 220,
+    bridgeStorageReloadMs: 30,
+  },
+  "android-tv": {
+    domQueryMs: 0,
+    nativeDumpMs: 240,
+    nativeTapMs: 140,
+    oauthRedirectMs: 450,
+    bridgeStorageReloadMs: 35,
+  },
+  tvos: {
+    domQueryMs: 0,
+    nativeDumpMs: 300,
+    nativeTapMs: 160,
+    oauthRedirectMs: 480,
+    bridgeStorageReloadMs: 35,
+  },
 };
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -146,6 +174,14 @@ function resolveBenchmarkDriverType(platform: Platform) {
       return "electron" as const;
     case "electrobun":
       return "electrobun" as const;
+    case "macos":
+      return "macos-jxa" as const;
+    case "windows":
+      return "windows-uia" as const;
+    case "android-tv":
+      return "android-tv" as const;
+    case "tvos":
+      return "tvos-wda" as const;
     case "web":
     case "harmonyos":
     default:

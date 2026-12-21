@@ -8,8 +8,12 @@ import {
   buildElectrobunRuntime,
   buildElectronRuntime,
   buildLocalAndroidRuntime,
+  buildLocalAndroidTvRuntime,
   buildLocalHarmonyRuntime,
   buildLocalIOSRuntime,
+  buildLocalMacOSRuntime,
+  buildLocalTvOSRuntime,
+  buildLocalWindowsRuntime,
   buildWebRuntime,
   buildWebRuntimePool,
   type PrelaunchedWebBrowser,
@@ -63,7 +67,8 @@ async function discoverParallelMobileDevices(
   opts: Pick<TestCommandOptions, "devices" | "platforms">,
 ): Promise<DiscoveredDevice[]> {
   const hasMobilePlatform = platforms.some(
-    (p) => p === "android" || p === "ios" || p === "harmonyos",
+    (p) =>
+      p === "android" || p === "ios" || p === "harmonyos" || p === "android-tv" || p === "tvos",
   );
   if (!opts.devices?.length && !hasMobilePlatform) {
     return [];
@@ -252,6 +257,8 @@ async function buildMobileDeviceRuntimes(
 ): Promise<Array<{ device: DiscoveredDevice; result: RuntimeResult }>> {
   const builders: Partial<Record<Platform, typeof buildLocalIOSRuntime>> = {
     android: buildLocalAndroidRuntime,
+    "android-tv": buildLocalAndroidTvRuntime,
+    tvos: buildLocalTvOSRuntime,
     harmonyos: buildLocalHarmonyRuntime,
   };
   const builder = builders[platform] ?? buildLocalIOSRuntime;
@@ -395,8 +402,18 @@ async function buildSingleParallelPlatformConfig(
         ctx.opts,
         ctx.runtimes,
       ),
+    macos: async () => {
+      const built = await buildLocalMacOSRuntime(ctx.config, ctx.resolveFromConfig);
+      return built ? toPlatformConfig("macos", built, ctx.opts, ctx.runtimes) : null;
+    },
+    windows: async () => {
+      const built = await buildLocalWindowsRuntime(ctx.config, ctx.resolveFromConfig);
+      return built ? toPlatformConfig("windows", built, ctx.opts, ctx.runtimes) : null;
+    },
     android: buildMobile,
+    "android-tv": buildMobile,
     ios: buildMobile,
+    tvos: buildMobile,
     harmonyos: buildMobile,
   };
   const builder = builders[platform];
@@ -483,10 +500,15 @@ async function buildSerialPlatformConfig(
   const builders: Partial<Record<Platform, () => Promise<RuntimeResult | null>>> = {
     web: () => buildWebRuntime(ctx.config, ctx.prelaunchedWeb),
     android: () => buildLocalAndroidRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
+    "android-tv": () =>
+      buildLocalAndroidTvRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
     ios: () => buildLocalIOSRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
+    tvos: () => buildLocalTvOSRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
     harmonyos: () => buildLocalHarmonyRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
     electron: () => buildElectronRuntime(ctx.config, ctx.resolveFromConfig),
     electrobun: () => buildElectrobunRuntime(ctx.config, ctx.resolveFromConfig),
+    macos: () => buildLocalMacOSRuntime(ctx.config, ctx.resolveFromConfig),
+    windows: () => buildLocalWindowsRuntime(ctx.config, ctx.resolveFromConfig),
   };
   const builder = builders[platform];
   if (!builder) return null;

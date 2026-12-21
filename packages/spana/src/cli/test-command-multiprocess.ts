@@ -121,8 +121,24 @@ async function buildParentHookRuntime(
     web: () => buildWebRuntime(config),
     electron: () => buildElectronRuntime(config, resolveFromConfig),
     electrobun: () => buildElectrobunRuntime(config, resolveFromConfig),
+    macos: async () => {
+      const { buildLocalMacOSRuntime } = await import("../runtime/local.js");
+      return buildLocalMacOSRuntime(config, resolveFromConfig);
+    },
+    windows: async () => {
+      const { buildLocalWindowsRuntime } = await import("../runtime/local.js");
+      return buildLocalWindowsRuntime(config, resolveFromConfig);
+    },
     android: () => buildLocalAndroidRuntime(config, null, resolveFromConfig),
+    "android-tv": async () => {
+      const { buildLocalAndroidTvRuntime } = await import("../runtime/local.js");
+      return buildLocalAndroidTvRuntime(config, null, resolveFromConfig);
+    },
     ios: () => buildLocalIOSRuntime(config, null, resolveFromConfig),
+    tvos: async () => {
+      const { buildLocalTvOSRuntime } = await import("../runtime/local.js");
+      return buildLocalTvOSRuntime(config, null, resolveFromConfig);
+    },
   };
   const builder = builders[hookPlatform];
   if (!builder) return undefined;

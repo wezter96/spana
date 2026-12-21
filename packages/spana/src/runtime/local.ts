@@ -2100,3 +2100,222 @@ export async function buildLocalHarmonyRuntime(
     reversedBridgePort,
   });
 }
+
+export async function buildLocalMacOSRuntime(
+  config: ProvConfig,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult | null> {
+  const macCfg = config.apps?.macos ?? {};
+  const appId = macCfg.bundleId ?? macCfg.appName ?? macCfg.appPath ?? "macos";
+  const bridge = await maybeStartBridge(macCfg.bridge, config.execution?.bridge);
+  const { createMacOSDriver, parseMacOSAXTree } = await import("../drivers/macos/index.js");
+  const driver = await runEffectPromise(
+    createMacOSDriver({
+      bundleId: macCfg.bundleId,
+      appName: macCfg.appName,
+      appPath: resolveOptionalPath(macCfg.appPath, resolveFromConfig),
+      engine: macCfg.engine,
+      appiumUrl: macCfg.appiumUrl,
+      domChannel: bridge,
+    }),
+  );
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+  return {
+    runtime: {
+      driver,
+      cleanup: cleanupOnce(
+        () => runEffectPromise(driver.killApp("")),
+        () => disconnectBridgeSafe(bridge),
+      ),
+      metadata: {
+        platform: "macos",
+        mode: "local",
+        deviceId: deviceInfo.deviceId,
+      },
+    },
+    engineConfig: buildEngineConfig(
+      appId,
+      "macos",
+      parseMacOSAXTree,
+      config,
+      {
+        width: deviceInfo.screenWidth,
+        height: deviceInfo.screenHeight,
+      },
+      deviceInfo.driverType,
+    ),
+  };
+}
+
+export async function buildLocalWindowsRuntime(
+  config: ProvConfig,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult | null> {
+  const winCfg = config.apps?.windows ?? {};
+  const appId = winCfg.appId ?? winCfg.windowTitle ?? winCfg.appPath ?? "windows";
+  const bridge = await maybeStartBridge(winCfg.bridge, config.execution?.bridge);
+  const { createWindowsDriver, parseWindowsUIATree } = await import("../drivers/windows/index.js");
+  const driver = await runEffectPromise(
+    createWindowsDriver({
+      appPath: resolveOptionalPath(winCfg.appPath, resolveFromConfig),
+      appId: winCfg.appId,
+      windowTitle: winCfg.windowTitle,
+      engine: winCfg.engine,
+      appiumUrl: winCfg.appiumUrl,
+      domChannel: bridge,
+    }),
+  );
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+  return {
+    runtime: {
+      driver,
+      cleanup: cleanupOnce(
+        () => runEffectPromise(driver.killApp("")),
+        () => disconnectBridgeSafe(bridge),
+      ),
+      metadata: {
+        platform: "windows",
+        mode: "local",
+        deviceId: deviceInfo.deviceId,
+      },
+    },
+    engineConfig: buildEngineConfig(
+      appId,
+      "windows",
+      parseWindowsUIATree,
+      config,
+      {
+        width: deviceInfo.screenWidth,
+        height: deviceInfo.screenHeight,
+      },
+      deviceInfo.driverType,
+    ),
+  };
+}
+
+export async function buildLocalAndroidTvRuntime(
+  config: ProvConfig,
+  targetDevice: DiscoveredDevice | null,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult | null> {
+  const tvCfg = config.apps?.["android-tv"];
+  const packageName = tvCfg?.packageName ?? "";
+  const serial =
+    (targetDevice?.platform === "android-tv" ? targetDevice.id : undefined) ??
+    tvCfg?.deviceId ??
+    ensureAndroidDevice()?.serial;
+  if (!serial) {
+    console.log("No Android TV device/emulator available. Skipping android-tv platform.");
+    return null;
+  }
+  if (tvCfg?.disableAnimations || config.defaults?.disableAnimations) {
+    setAndroidAnimations(serial, false);
+  }
+  ensureAndroidAppInstalled(serial, packageName, tvCfg?.appPath, resolveFromConfig);
+  const { createAndroidTvDriver } = await import("../drivers/android-tv/index.js");
+  const bridge = await maybeStartBridge(tvCfg?.bridge, config.execution?.bridge);
+  const driver = await runEffectPromise(
+    createAndroidTvDriver({
+      serial,
+      packageName,
+      activity: tvCfg?.activity,
+    }),
+  );
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+  return {
+    runtime: {
+      driver: bridge ? { ...driver, domChannel: bridge } : driver,
+      cleanup: cleanupOnce(
+        () => runEffectPromise(driver.killApp("")),
+        () => disconnectBridgeSafe(bridge),
+      ),
+      metadata: {
+        platform: "android-tv",
+        mode: "local",
+        deviceId: serial,
+      },
+    },
+    engineConfig: buildEngineConfig(
+      packageName,
+      "android-tv",
+      parseAndroidHierarchy,
+      config,
+      {
+        width: deviceInfo.screenWidth,
+        height: deviceInfo.screenHeight,
+      },
+      deviceInfo.driverType,
+    ),
+  };
+}
+
+export async function buildLocalTvOSRuntime(
+  config: ProvConfig,
+  targetDevice: DiscoveredDevice | null,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult | null> {
+  const tvosCfg = config.apps?.tvos;
+  const bundleId = tvosCfg?.bundleId ?? "";
+  const udid = (targetDevice?.platform === "tvos" ? targetDevice.id : undefined) ?? tvosCfg?.udid;
+  if (!udid && !tvosCfg?.wdaUrl) {
+    const { firstTvOSSimulator } = await import("../device/ios.js");
+    const discovered = firstTvOSSimulator();
+    if (!discovered) {
+      console.log("No tvOS simulator available. Skipping tvos platform.");
+      return null;
+    }
+    return buildLocalTvOSRuntime(
+      {
+        ...config,
+        apps: {
+          ...config.apps,
+          tvos: {
+            bundleId,
+            ...tvosCfg,
+            udid: discovered.udid,
+          },
+        },
+      },
+      targetDevice,
+      resolveFromConfig,
+    );
+  }
+  const bridge = await maybeStartBridge(tvosCfg?.bridge, config.execution?.bridge);
+  const { createTvOSDriver } = await import("../drivers/tvos/index.js");
+  const driver = await runEffectPromise(
+    createTvOSDriver({
+      bundleId,
+      udid,
+      appPath: resolveOptionalPath(tvosCfg?.appPath, resolveFromConfig),
+      wdaUrl: tvosCfg?.wdaUrl,
+      engine: tvosCfg?.engine,
+      domChannel: bridge,
+    }),
+  );
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+  return {
+    runtime: {
+      driver,
+      cleanup: cleanupOnce(
+        () => runEffectPromise(driver.killApp("")),
+        () => disconnectBridgeSafe(bridge),
+      ),
+      metadata: {
+        platform: "tvos",
+        mode: "local",
+        deviceId: deviceInfo.deviceId,
+      },
+    },
+    engineConfig: buildEngineConfig(
+      bundleId,
+      "tvos",
+      parseIOSHierarchy,
+      config,
+      {
+        width: deviceInfo.screenWidth,
+        height: deviceInfo.screenHeight,
+      },
+      deviceInfo.driverType,
+    ),
+  };
+}

@@ -151,10 +151,15 @@ export function normalizeRole(
     case "electrobun":
       return normalizeWebRole(elementType, attributes);
     case "android":
+    case "android-tv":
     case "harmonyos":
       return ANDROID_CLASS_ROLE_MAP.get(elementType) ?? elementType;
     case "ios":
+    case "tvos":
       return IOS_TRAIT_ROLE_MAP.get(elementType) ?? elementType;
+    case "macos":
+    case "windows":
+      return elementType.replace(/^AX/, "").toLowerCase();
   }
   return elementType.toLowerCase();
 }
@@ -219,13 +224,18 @@ export function isFocusable(
     case "electrobun":
       return isWebFocusable(element);
     case "android":
+    case "android-tv":
     case "harmonyos":
       return element.focused === true || element.clickable === true;
     case "ios":
+    case "tvos":
       return (
         (typeof element.accessibilityLabel === "string" && element.accessibilityLabel.length > 0) ||
         element.clickable === true
       );
+    case "macos":
+    case "windows":
+      return element.focused === true || element.clickable === true;
   }
   return false;
 }

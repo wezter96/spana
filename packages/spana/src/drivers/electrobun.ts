@@ -109,6 +109,10 @@ const ENGINE_CONFIGURERS: Record<TargetEngine, (input: EngineConfigInput) => Eng
   firefox: configureWkWebViewFallback,
   webkit: configureWkWebViewFallback,
   "android-webview": configureWkWebViewFallback,
+  "macos-ax": configureWkWebViewFallback,
+  "windows-uia": configureWkWebViewFallback,
+  "android-tv": configureWkWebViewFallback,
+  tvos: configureWkWebViewFallback,
 };
 
 function configureEngineDetails(

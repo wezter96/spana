@@ -898,16 +898,62 @@ async function checkElectrobunPlatform(ctx: PlatformCheckContext): Promise<Platf
   };
 }
 
+async function checkMacOSPlatform(): Promise<PlatformCheckResult> {
+  const isDarwin = process.platform === "darwin";
+  return {
+    checks: [
+      {
+        name: "macos-host",
+        status: isDarwin ? "ok" : "fail",
+        message: isDarwin
+          ? "macOS host available for JXA Accessibility driver"
+          : `macOS Accessibility driver requires darwin (current: ${process.platform})`,
+        fix: isDarwin ? undefined : "Run on macOS or configure `apps.macos.appiumUrl`.",
+      },
+    ],
+    ok: isDarwin,
+  };
+}
+
+async function checkWindowsPlatform(): Promise<PlatformCheckResult> {
+  const isWin32 = process.platform === "win32";
+  return {
+    checks: [
+      {
+        name: "windows-host",
+        status: isWin32 ? "ok" : "fail",
+        message: isWin32
+          ? "Windows host available for PowerShell UI Automation driver"
+          : `Windows UI Automation driver requires win32 (current: ${process.platform})`,
+        fix: isWin32 ? undefined : "Run on Windows or configure `apps.windows.appiumUrl`.",
+      },
+    ],
+    ok: isWin32,
+  };
+}
+
+async function checkAndroidTvPlatform(ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
+  return checkAndroidPlatform(ctx);
+}
+
+async function checkTvOSPlatform(ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
+  return checkIOSPlatform(ctx);
+}
+
 const PLATFORM_CHECKERS: Record<
   Platform,
   (ctx: PlatformCheckContext) => Promise<PlatformCheckResult>
 > = {
   web: checkWebPlatform,
   android: checkAndroidPlatform,
+  "android-tv": checkAndroidTvPlatform,
   ios: checkIOSPlatform,
+  tvos: checkTvOSPlatform,
   harmonyos: checkHarmonyOSPlatform,
   electron: checkElectronPlatform,
   electrobun: checkElectrobunPlatform,
+  macos: checkMacOSPlatform,
+  windows: checkWindowsPlatform,
 };
 
 async function checkBridgeReachability(
