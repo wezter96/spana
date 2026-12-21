@@ -3,8 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { FileUp, Film, X } from "lucide-react";
 import { toast } from "sonner";
 import type { Attachment } from "./run-progress";
+import { DomTimeTravel, type DomSnapshots, type DomStep } from "./dom-timetravel";
+import { parseDomSnapshots } from "../../../../packages/spana/src/core/dom-snapshot.js";
 
-type Step = {
+type Step = DomStep & {
   command: string;
   durationMs: number;
   startedAtMs: number;
@@ -23,6 +25,8 @@ type Trace = {
   domSnapshot?: string;
   ariaSnapshot?: string;
   error?: unknown;
+  /** Parsed `domSnapshots`; empty for older traces and native platforms. */
+  snapshots: DomSnapshots;
 };
 function parseTrace(text: string): Trace {
   const data = JSON.parse(text);
@@ -42,17 +46,30 @@ function parseTrace(text: string): Trace {
   ) {
     throw new Error("Choose a Spana trace.json file.");
   }
-  return data;
+  return { ...data, snapshots: parseDomSnapshots(data.domSnapshots) };
 }
 
 const tabs = ["Action", "Network", "Console", "Errors", "DOM / ARIA"] as const;
 
+type View = "DOM" | "Video" | "Frame";
+const VIEW_LABELS: Record<View, string> = {
+  DOM: "DOM snapshot",
+  Video: "Video",
+  Frame: "Step frame",
+};
+
 function Player({ trace, video }: { trace?: Trace; video?: string }) {
   const [index, setIndex] = useState(0);
   const [tab, setTab] = useState<(typeof tabs)[number]>("Action");
-  const [view, setView] = useState<"Video" | "Frame">(video ? "Video" : "Frame");
+  const [picked, setView] = useState<View>();
   const ref = useRef<HTMLVideoElement>(null);
   const step = trace?.steps[index];
+  const views: View[] = [
+    ...(trace?.snapshots.size ? (["DOM"] as const) : []),
+    ...(video ? (["Video"] as const) : []),
+    "Frame",
+  ];
+  const view = picked && views.includes(picked) ? picked : (views[0] ?? "Frame");
   const frame = step?.screenshotDataUrl;
   const [filter, setFilter] = useState("");
   const inspect = (item: Step, i: number) => {
@@ -82,20 +99,39 @@ function Player({ trace, video }: { trace?: Trace; video?: string }) {
       <div className="flex items-center gap-3">
         <Film size={16} className="text-emerald-400" />
         <strong className="truncate">{trace?.flowName ?? "Recording"}</strong>
-        {video && (
-          <button
-            className="ml-auto text-emerald-300"
-            onClick={() => {
-              ref.current?.pause();
-              setView(view === "Video" ? "Frame" : "Video");
-            }}
-          >
-            {view === "Video" ? "Step frame" : "Video"}
-          </button>
+        {views.length > 1 && (
+          <div className="ml-auto flex gap-1">
+            {views.map((v) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={view === v}
+                className={view === v ? "text-white" : "text-emerald-300"}
+                onClick={() => {
+                  ref.current?.pause();
+                  setView(v);
+                }}
+              >
+                {VIEW_LABELS[v]}
+              </button>
+            ))}
+          </div>
         )}
       </div>
-      <div className="grid md:grid-cols-[minmax(160px,30%)_1fr] rounded-lg border border-zinc-700 overflow-hidden">
-        <div className="max-h-96 overflow-auto bg-zinc-900">
+      <div
+        className="grid md:grid-cols-[minmax(160px,30%)_1fr] rounded-lg border border-zinc-700 overflow-hidden"
+        onKeyDown={(e) => {
+          const move = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
+          const next = trace?.steps[index + (move ?? 0)];
+          if (!move || !next || e.target instanceof HTMLInputElement) return;
+          e.preventDefault();
+          inspect(next, index + move);
+        }}
+      >
+        <div
+          className="max-h-[36rem] overflow-auto bg-zinc-900"
+          aria-label="Steps, use arrow keys to scrub"
+        >
           {trace?.steps.map((s, i) => (
             <button
               type="button"
@@ -132,6 +168,14 @@ function Player({ trace, video }: { trace?: Trace; video?: string }) {
                     ),
                   );
               }}
+            />
+          )}
+          {view === "DOM" && trace && step && (
+            <DomTimeTravel
+              step={step}
+              snapshots={trace.snapshots}
+              consoleLogs={trace.consoleLogs}
+              network={trace.network}
             />
           )}
           {view === "Frame" &&

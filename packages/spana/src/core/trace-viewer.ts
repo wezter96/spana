@@ -1,9 +1,11 @@
-import { ifDefined, ifTruthy } from "./compact.js";
+import { ifDefined, ifTruthy, whenObj } from "./compact.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserConsoleLog, BrowserHAR, BrowserJSError } from "../drivers/raw-driver.js";
 import type { StepResult } from "../report/types.js";
 import type { LiveNetworkEvent } from "../diagnostics/live-inspector.js";
+import type { DomSnapshotEntry, StepDomSnapshotRef } from "./dom-snapshot.js";
+import type { DomSnapshotTrace } from "./step-recorder.js";
 
 export interface RichTraceStep {
   index: number;
@@ -19,6 +21,10 @@ export interface RichTraceStep {
   domSnapshot?: string;
   /** Optional ARIA accessibility tree snapshot. */
   ariaSnapshot?: string;
+  beforeSnapshotId?: StepDomSnapshotRef["beforeSnapshotId"];
+  afterSnapshotId?: StepDomSnapshotRef["afterSnapshotId"];
+  targetRect?: StepDomSnapshotRef["targetRect"];
+  wallTimeMs?: StepDomSnapshotRef["wallTimeMs"];
 }
 
 export interface RichFlowTrace {
@@ -35,6 +41,8 @@ export interface RichFlowTrace {
   network: Array<{
     url: string;
     method: string;
+    /** Wall clock when the request started. */
+    startedAtMs?: number;
     status?: number;
     durationMs?: number;
     failed?: boolean;
@@ -43,6 +51,8 @@ export interface RichFlowTrace {
   }>;
   domSnapshot?: string;
   ariaSnapshot?: string;
+  /** Time-travel snapshots by content hash, referenced by each step's Before/After ids. */
+  domSnapshots?: Record<string, DomSnapshotEntry>;
   error?: { message: string; stack?: string };
 }
 
@@ -60,6 +70,7 @@ export interface BuildRichTraceInput {
   liveNetwork?: LiveNetworkEvent[];
   domSnapshot?: string;
   ariaSnapshot?: string;
+  domSnapshots?: DomSnapshotTrace;
   error?: { message: string; stack?: string };
   /** Embed step screenshots as base64 data URLs so `trace-viewer.html` is 100% standalone. Default: true. */
   inlineScreenshots?: boolean;
@@ -101,6 +112,7 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
       ...ifDefined(step.selector, (v) => ({ selector: v })),
       ...ifTruthy(step.error, (v) => ({ error: v })),
       ...ifTruthy(screenshotDataUrl, (v) => ({ screenshotDataUrl: v })),
+      ...input.domSnapshots?.steps.get(step),
     };
   });
 
@@ -110,6 +122,7 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
       network.push({
         url: ev.url,
         method: ev.method,
+        startedAtMs: ev.startedAt,
         status: ev.status,
         durationMs: ev.durationMs,
         failed: ev.failed,
@@ -122,6 +135,7 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
       network.push({
         url: entry.request.url,
         method: entry.request.method,
+        startedAtMs: Date.parse(entry.startedDateTime),
         status: entry.response.status,
         durationMs: entry.time,
         failed: entry.response.status === 0 || Boolean(entry._failureText),
@@ -145,6 +159,9 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
     network,
     ...ifTruthy(input.domSnapshot, (v) => ({ domSnapshot: v })),
     ...ifTruthy(input.ariaSnapshot, (v) => ({ ariaSnapshot: v })),
+    ...whenObj(Object.keys(input.domSnapshots?.snapshots ?? {}).length > 0, {
+      domSnapshots: input.domSnapshots?.snapshots,
+    }),
     ...ifTruthy(input.error, (v) => ({ error: v })),
   };
 }
@@ -172,7 +189,9 @@ function escapeHtml(value: string): string {
  * console logs, and JS error panels.
  */
 export function renderTraceViewerHtml(trace: RichFlowTrace): string {
-  const payload = escapeJsonForHtmlScript(trace);
+  // The standalone viewer shows screenshots only; DOM snapshots stay in trace.json for Studio.
+  const { domSnapshots: _snapshots, ...viewerTrace } = trace;
+  const payload = escapeJsonForHtmlScript(viewerTrace);
   const title = escapeHtml(`${trace.flowName} (${trace.platform}) — Spana Trace Viewer`);
   return `<!DOCTYPE html>
 <html lang="en">

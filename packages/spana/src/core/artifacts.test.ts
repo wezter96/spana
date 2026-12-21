@@ -69,6 +69,7 @@ describe("artifacts", () => {
       video: "off",
       playback: false,
       trace: false,
+      domSnapshots: true,
       nativeLogs: false,
     });
   });
