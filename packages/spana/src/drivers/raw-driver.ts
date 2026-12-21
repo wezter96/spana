@@ -5,11 +5,14 @@ import type { Element } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
 import type { DomChannel } from "../channels/dom-channel.js";
 import type {
+  BatteryOptions,
   BiometricOptions,
   Geolocation,
+  HardwareKey,
   Orientation,
   PermissionOptions,
   PushPayload,
+  StatusBarOptions,
 } from "./device-controls.js";
 import type { WasmMetrics, WasmTrap } from "./wasm-utils.js";
 
@@ -457,6 +460,11 @@ export interface RawDriverService<_T extends string = string, R extends string =
     appId: string,
     payload: PushPayload,
   ) => Effect.Effect<void, DriverError>;
+  readonly setBattery?: (options: BatteryOptions) => Effect.Effect<void, DriverError>;
+  readonly setStatusBar?: (options: StatusBarOptions) => Effect.Effect<void, DriverError>;
+  readonly shake?: () => Effect.Effect<void, DriverError>;
+  readonly triggerMemoryWarning?: () => Effect.Effect<void, DriverError>;
+  readonly pressHardwareKey?: (key: HardwareKey) => Effect.Effect<void, DriverError>;
 
   // App lifecycle
   readonly launchApp: (

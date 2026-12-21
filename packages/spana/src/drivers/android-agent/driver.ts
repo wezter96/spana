@@ -420,7 +420,7 @@ function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
 
   return {
     domChannel,
-    ...androidDeviceControls(serial),
+    ...androidDeviceControls(serial, undefined, undefined, packageName),
 
     setOrientation: (orientation) =>
       deviceEffect("setOrientation", () =>

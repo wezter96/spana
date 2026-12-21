@@ -48,11 +48,14 @@ import {
   type WasmTrap,
 } from "../drivers/wasm-utils.js";
 import type {
+  BatteryOptions,
   BiometricOptions,
   Geolocation,
+  HardwareKey,
   Orientation,
   PermissionOptions,
   PushPayload,
+  StatusBarOptions,
 } from "../drivers/device-controls.js";
 import type { StorybookConfig } from "../schemas/config.js";
 import {
@@ -493,6 +496,11 @@ export interface PromiseApp<T extends string = string, R extends string = string
   setBiometricEnrollment(enabled: boolean): Promise<void>;
   simulateBiometric(options: BiometricOptions): Promise<void>;
   sendPushNotification(payload: PushPayload): Promise<void>;
+  setBattery(options: BatteryOptions): Promise<void>;
+  setStatusBar(options: StatusBarOptions): Promise<void>;
+  shake(): Promise<void>;
+  triggerMemoryWarning(): Promise<void>;
+  pressHardwareKey(key: HardwareKey): Promise<void>;
   blockNetwork(matcher: BrowserRouteMatcher): Promise<void>;
   clearNetworkMocks(): Promise<void>;
   setNetworkConditions(conditions: BrowserNetworkConditions): Promise<void>;
@@ -1996,6 +2004,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
     simulateBiometric: (opts) => runDeviceStep("simulateBiometric", driver.simulateBiometric, opts),
     sendPushNotification: (payload) =>
       runDeviceStep("sendPushNotification", driver.sendPushNotification, appId, payload),
+    setBattery: (batteryOpts) => runDeviceStep("setBattery", driver.setBattery, batteryOpts),
+    setStatusBar: (statusBarOpts) =>
+      runDeviceStep("setStatusBar", driver.setStatusBar, statusBarOpts),
+    shake: () => runDeviceStep("shake", driver.shake),
+    triggerMemoryWarning: () => runDeviceStep("triggerMemoryWarning", driver.triggerMemoryWarning),
+    pressHardwareKey: (key) => runDeviceStep("pressHardwareKey", driver.pressHardwareKey, key),
     tap: (selector, opts) =>
       runStep("tap", () => runEffectPromise(coord.tap(selector, opts)), {
         selector,

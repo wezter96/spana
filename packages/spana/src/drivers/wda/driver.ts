@@ -5,7 +5,7 @@ import type { Element } from "../../schemas/element.js";
 import type { Selector, SelectorModifiers, SystemUIElementType } from "../../schemas/selector.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
 import { resolveIOSKey } from "../native-keys.js";
-import { deviceEffect, iosSimulatorControls } from "../device-controls.js";
+import { deviceEffect, iosSimulatorControls, type HardwareKey } from "../device-controls.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
 import { WDAClient, type WdaInlineElement } from "./client.js";
 import { IosHidClient } from "./ios-hid.js";
@@ -23,6 +23,11 @@ import { resolveNetworkConditions } from "../network-profiles.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import { createWebKitInspectorChannel } from "../../channels/webkit-inspector.js";
 import { createCompositeDomChannel } from "../../channels/bridge-server.js";
+
+type WdaHidClient = Pick<
+  IosHidClient,
+  "isAlive" | "tap" | "doubleTap" | "longPress" | "swipe" | "pinch" | "pressButton" | "close"
+>;
 
 export interface WDADriverOptions {
   /** Optional pre-configured DOM channel (e.g. spana-bridge or custom inspector) */
@@ -63,7 +68,7 @@ export interface WDADriverOptions {
    */
   fastSimulatorScreenshot?: boolean;
   /** Optional pre-connected HID client (primarily for testing). */
-  hidClient?: IosHidClient;
+  hidClient?: WdaHidClient;
   /** Override path to precompiled `spana-ios-hid` binary. */
   hidBinaryPath?: string;
   /** Override path to `SpanaIosHid.swift` source. */
@@ -96,7 +101,7 @@ interface WdaDriverState {
   readonly driverOptions: WDADriverOptions | undefined;
   readonly inputEngine: "auto" | "hid" | "wda";
   readonly ownedHid: boolean;
-  hidClient: IosHidClient | null;
+  hidClient: WdaHidClient | null;
   lastHidTapAt: number;
   currentContext: string;
   currentOrientation: "portrait" | "landscape";
@@ -505,7 +510,7 @@ async function waitForFocusAfterHidTap(state: WdaDriverState): Promise<string | 
 
 async function withHidFallback(
   state: WdaDriverState,
-  hidFn: (hid: IosHidClient) => Promise<void>,
+  hidFn: (hid: WdaHidClient) => Promise<void>,
   wdaFn: () => Promise<void>,
 ): Promise<void> {
   if (state.hidClient && state.hidClient.isAlive()) {
@@ -621,7 +626,7 @@ function openSimulatorUrlEffect(
 function connectSimulatorHidEffect(
   simulatorUdid: string | undefined,
   driverOptions?: WDADriverOptions,
-): Effect.Effect<IosHidClient | null, DriverError> {
+): Effect.Effect<WdaHidClient | null, DriverError> {
   const inputEngine = driverOptions?.inputEngine ?? "auto";
   if (driverOptions?.hidClient) return Effect.succeed(driverOptions.hidClient);
   if (!simulatorUdid || inputEngine === "wda" || process.platform !== "darwin") {
@@ -1043,13 +1048,53 @@ async function captureWdaScreenshot(state: WdaDriverState, lossless: boolean) {
   return withSessionRecovery(state, () => client.getScreenshot(lossless));
 }
 
+const WDA_HARDWARE_BUTTONS: Partial<Record<HardwareKey, string>> = {
+  home: "home",
+  volumeUp: "volumeUp",
+  volumeDown: "volumeDown",
+};
+
+const HID_HARDWARE_BUTTONS: Partial<Record<HardwareKey, string>> = {
+  home: "home",
+  volumeUp: "volumeup",
+  volumeDown: "volumedown",
+  lock: "lock",
+  power: "lock",
+};
+
+async function pressIosHardwareKey(state: WdaDriverState, key: HardwareKey): Promise<void> {
+  const wdaButton = WDA_HARDWARE_BUTTONS[key];
+  const hidButton = HID_HARDWARE_BUTTONS[key];
+  if (wdaButton) {
+    try {
+      await withSessionRecovery(state, () => state.client.pressButton(wdaButton));
+      return;
+    } catch (error) {
+      if (hidButton && state.hidClient && state.hidClient.isAlive()) {
+        await state.hidClient.pressButton(hidButton);
+        return;
+      }
+      throw error;
+    }
+  }
+  if (hidButton && state.hidClient && state.hidClient.isAlive()) {
+    await state.hidClient.pressButton(hidButton);
+    return;
+  }
+  throw new Error(
+    `Hardware key "${key}" is not supported on iOS (supported: home, volumeUp, volumeDown, and lock/power via Simulator HID).`,
+  );
+}
+
 function buildWdaService(state: WdaDriverState): RawDriverService {
   const { client, bundleId, simulatorUdid, domChannel, driverOptions } = state;
   const typingFreq = driverOptions?.typingFrequency ?? 25;
 
   return {
-    ...iosSimulatorControls(simulatorUdid),
+    ...iosSimulatorControls(simulatorUdid, undefined, bundleId),
     domChannel,
+    pressHardwareKey: (key) =>
+      wdaEffect("pressHardwareKey failed", () => pressIosHardwareKey(state, key)),
 
     setOrientation: (orientation) =>
       deviceEffect("setOrientation", async () => {

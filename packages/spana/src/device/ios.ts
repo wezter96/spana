@@ -3,6 +3,25 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, unlinkSync } from "node:fs";
 import { optionalItems } from "../core/compact.js";
 import { allocateFreePort, releasePort } from "../core/port-allocator.js";
+import type { BatteryOptions, StatusBarOptions } from "../drivers/device-controls.js";
+
+export interface SimctlCommandDeps {
+  readonly command?: (file: string, args: string[], input?: string) => string;
+}
+
+const defaultSimctlRun = (file: string, args: string[], input?: string): string =>
+  execFileSync(file, args, { encoding: "utf8", input, timeout: 15_000 });
+
+function runSimctl(
+  udid: string,
+  subcommand: string,
+  args: string[],
+  deps?: SimctlCommandDeps,
+  input?: string,
+): string {
+  const exec = deps?.command ?? defaultSimctlRun;
+  return exec("xcrun", ["simctl", subcommand, udid, ...args], input);
+}
 
 export interface IOSSimulator {
   udid: string;
@@ -669,4 +688,98 @@ export function ensureAppInstalled(opts: {
       installOnSimulator(udid, appPath);
     }
   }
+}
+
+// ── Mobile OS & hardware simulation helpers ─────────────────────────
+
+function assertSimulatorRange(value: number, min: number, max: number, label: string): number {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${label} must be a finite number between ${min} and ${max} (got ${value})`);
+  }
+  return value;
+}
+
+/** Override or clear iOS Simulator status bar appearance via `xcrun simctl status_bar`. */
+export function setSimulatorStatusBar(
+  udid: string,
+  opts: StatusBarOptions,
+  deps?: SimctlCommandDeps,
+): void {
+  if (opts.reset) {
+    runSimctl(udid, "status_bar", ["clear"], deps);
+    return;
+  }
+  const args = ["override"];
+  if (opts.time !== undefined) {
+    args.push("--time", opts.time);
+  }
+  if (opts.wifiLevel !== undefined) {
+    const wifiBars = Math.round(assertSimulatorRange(opts.wifiLevel, 0, 3, "Wi-Fi level"));
+    args.push("--wifiBars", String(wifiBars));
+  }
+  if (opts.batteryLevel !== undefined) {
+    const batteryLevel = Math.round(
+      assertSimulatorRange(opts.batteryLevel, 0, 100, "Battery level"),
+    );
+    args.push("--batteryLevel", String(batteryLevel));
+  }
+  if (args.length === 1) return;
+  runSimctl(udid, "status_bar", args, deps);
+}
+
+/** Override or clear iOS Simulator battery level and charging state via `xcrun simctl status_bar`. */
+export function setSimulatorBattery(
+  udid: string,
+  opts: BatteryOptions,
+  deps?: SimctlCommandDeps,
+): void {
+  if (opts.reset) {
+    runSimctl(udid, "status_bar", ["clear"], deps);
+    return;
+  }
+  const args = ["override"];
+  const roundedLevel =
+    opts.level !== undefined
+      ? Math.round(assertSimulatorRange(opts.level, 0, 100, "Battery level"))
+      : undefined;
+  if (roundedLevel !== undefined) {
+    args.push("--batteryLevel", String(roundedLevel));
+  }
+  if (opts.charging !== undefined) {
+    let batteryState = "discharging";
+    if (opts.charging) {
+      batteryState = roundedLevel !== undefined && roundedLevel >= 100 ? "charged" : "charging";
+    }
+    args.push("--batteryState", batteryState);
+  }
+  if (args.length === 1) return;
+  runSimctl(udid, "status_bar", args, deps);
+}
+
+/** Write plain text to the iOS Simulator pasteboard via `xcrun simctl pbcopy` (stdin). */
+export function setSimulatorClipboard(udid: string, text: string, deps?: SimctlCommandDeps): void {
+  runSimctl(udid, "pbcopy", [], deps, text);
+}
+
+/** Read plain text from the iOS Simulator pasteboard via `xcrun simctl pbpaste`. */
+export function getSimulatorClipboard(udid: string, deps?: SimctlCommandDeps): string {
+  return runSimctl(udid, "pbpaste", [], deps);
+}
+
+/** Post a shake gesture notification to an iOS Simulator via `xcrun simctl notify_post`. */
+export function shakeSimulator(udid: string, deps?: SimctlCommandDeps): void {
+  runSimctl(udid, "notify_post", ["com.apple.UIKit.simulatorShake"], deps);
+}
+
+/**
+ * Post a memory warning Darwin notification on an iOS Simulator.
+ * Note: `com.apple.UIKit.memoryWarning` is delivered simulator-wide; `bundleId` is accepted
+ * for API symmetry with Android's package-scoped `am send-trim-memory`.
+ */
+export function triggerSimulatorMemoryWarning(
+  udid: string,
+  _bundleId?: string,
+  deps?: SimctlCommandDeps,
+): void {
+  runSimctl(udid, "notify_post", ["com.apple.UIKit.memoryWarning"], deps);
 }
