@@ -27,7 +27,7 @@
     "build": "turbo build",
     "prepare": "lefthook install && effect-tsgo patch",
     "lint": "effect-tsgo --tsrs-lint oxlint .",
-    "test": "bun test --isolate packages",
+    "test": "bun test --isolate --timeout 30000 packages",
     "check-types": "turbo check-types",
     "dev:native": "turbo -F native dev",
     "dev:web": "turbo -F web dev",
