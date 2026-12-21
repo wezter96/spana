@@ -45,7 +45,12 @@ import { runEffectPromise } from "../effect/runtime.js";
 import { createRequire } from "node:module";
 import { cleanupOnce } from "./cleanup.js";
 import type { Browser } from "playwright-core";
-import type { BridgeConfig, ProvConfig, WebExecutionConfig } from "../schemas/config.js";
+import type {
+  BridgeConfig,
+  HarArtifactOptions,
+  ProvConfig,
+  WebExecutionConfig,
+} from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import type { EngineConfig } from "../core/engine.js";
 import type { CoordinatorConfig } from "../smart/coordinator.js";
@@ -76,6 +81,11 @@ const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 /** A trace shows the step's network requests, so `trace` records HAR too. */
 function wantsHar(config: ProvConfig): boolean {
   return Boolean(config.artifacts?.har || config.artifacts?.trace);
+}
+
+/** Direct CDP HAR with the `artifacts.har` options; a trace alone needs no response bodies. */
+function cdpHar(config: ProvConfig): boolean | HarArtifactOptions {
+  return config.artifacts?.har || (config.artifacts?.trace ? { content: "omit" } : false);
 }
 function orNull<T>(value: T | null | undefined): T | null {
   return value ?? null;
@@ -283,7 +293,7 @@ export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "li
     return requested;
   }
   const isChromium = (webExecution?.browser ?? "chromium") === "chromium";
-  // artifacts.har works on Direct CDP since 0.26 (Network-event HAR).
+  // artifacts.har works on Direct CDP since 0.26 (Network-event HAR, with response bodies).
   const needsPlaywrightOnly = Boolean(webExecution?.wsEndpoint || webExecution?.channel);
   // Omitted means "auto" since 0.22: Direct CDP for Chromium unless the config needs Playwright.
   // (0.21 kept Playwright whenever playwright-core was installed.)
@@ -549,7 +559,7 @@ function createConfiguredCdpDriver(
       cdpUrl: params.cdpUrl,
       baseUrl: params.baseUrl,
       engineLabel: params.engineLabel,
-      recordHar: wantsHar(config),
+      recordHar: cdpHar(config),
       viewport: webDeviceOpts.viewport,
       deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
       mobile: webDeviceOpts.mobile,
@@ -836,7 +846,7 @@ export function getWebDriverReuseKey(config: ProvConfig, workerIndex: number): s
     navigationTimeout: web?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
     readyExpression: orNull(web?.readyExpression),
     channel: orNull(web?.channel),
-    recordHar: wantsHar(config),
+    recordHar: cdpHar(config),
   });
 }
 

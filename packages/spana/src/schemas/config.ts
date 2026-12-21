@@ -550,6 +550,18 @@ interface ExecutionConfig {
   warmDaemons?: WarmDaemonConfig;
 }
 
+/** `artifacts.har` options. Direct CDP honours them; the Playwright engine records metadata only. */
+export interface HarArtifactOptions {
+  /** `"embed"` (default) stores response bodies in the HAR; `"omit"` leaves them out. */
+  content?: "embed" | "omit";
+  /** Record only matching request URLs: glob (`*`, `**`) or substring. */
+  urlFilter?: string;
+  /** Header names whose values become `[REDACTED]`, e.g. `["authorization", "cookie", "set-cookie"]`. */
+  redactHeaders?: string[];
+  /** Embedded bodies are cut to this many bytes. Default: 262144 (256 KB). */
+  maxBodyBytes?: number;
+}
+
 export interface ArtifactConfig {
   outputDir?: string;
   captureOnFailure?: boolean;
@@ -559,7 +571,7 @@ export interface ArtifactConfig {
   uiHierarchy?: boolean;
   consoleLogs?: boolean;
   jsErrors?: boolean;
-  har?: boolean;
+  har?: boolean | HarArtifactOptions;
   jsCoverage?: boolean;
   /** With jsCoverage: record which app sources each flow ran, for `coverageImpactFilter` (`--record-impact`). */
   recordImpact?: boolean;
@@ -1186,7 +1198,19 @@ const artifactConfigSchema = z
     uiHierarchy: z.boolean().optional(),
     consoleLogs: z.boolean().optional(),
     jsErrors: z.boolean().optional(),
-    har: z.boolean().optional(),
+    har: z
+      .union([
+        z.boolean(),
+        z
+          .object({
+            content: z.enum(["embed", "omit"]).optional(),
+            urlFilter: z.string().optional(),
+            redactHeaders: z.array(z.string()).optional(),
+            maxBodyBytes: z.number().int().nonnegative().optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
     jsCoverage: z.boolean().optional(),
     recordImpact: z.boolean().optional(),
     impactIgnoreScripts: z.array(z.string()).optional(),

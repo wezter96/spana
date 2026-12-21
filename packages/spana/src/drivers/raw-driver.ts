@@ -146,6 +146,18 @@ export interface BrowserHARHeader {
   value: string;
 }
 
+/** HAR 1.2 cookie. */
+export interface BrowserHARCookie {
+  name: string;
+  value: string;
+  path?: string;
+  domain?: string;
+  expires?: string;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: string;
+}
+
 export interface BrowserHAREntry {
   pageref: string;
   startedDateTime: string;
@@ -155,6 +167,7 @@ export interface BrowserHAREntry {
     url: string;
     httpVersion: string;
     headers: BrowserHARHeader[];
+    cookies?: BrowserHARCookie[];
     queryString: BrowserHARHeader[];
     headersSize: number;
     bodySize: number;
@@ -168,12 +181,17 @@ export interface BrowserHAREntry {
     statusText: string;
     httpVersion: string;
     headers: BrowserHARHeader[];
+    cookies?: BrowserHARCookie[];
     redirectURL: string;
     headersSize: number;
     bodySize: number;
     content: {
       size: number;
       mimeType: string;
+      /** Response body (Direct CDP with `content: "embed"`); base64 when `encoding` says so. */
+      text?: string;
+      encoding?: "base64";
+      comment?: string;
     };
   };
   cache: Record<string, never>;

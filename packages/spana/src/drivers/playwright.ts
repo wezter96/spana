@@ -239,7 +239,7 @@ async function loadPlaywrightCore() {
     return playwrightCore;
   } catch (cause) {
     throw new Error(
-      'This feature requires the optional "playwright-core" add-on (used for Firefox/WebKit, engine: "playwright", wsEndpoint, channel, artifacts.har, and Electron). Install it with: npm install playwright-core — or set execution.web.engine = "cdp" for zero-dependency Direct CDP.',
+      'This feature requires the optional "playwright-core" add-on (used for Firefox/WebKit, engine: "playwright", wsEndpoint, channel, and Electron). Install it with: npm install playwright-core — or set execution.web.engine = "cdp" for zero-dependency Direct CDP.',
       { cause },
     );
   }
