@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.42.0
+
+- **WASM replay assertions & native WASM UI hooks:**
+  - Added `expect.wasmReplay(report, expected)` (and `expect.soft.wasmReplay(...)` / `assertWasmReplay`) to verify deterministic headless reducer states across required WASM runtimes, failing on missing, stale, or divergent steps.
+  - Added optional WASM linear-memory UI exports (`spana_tree_json`, `spana_tree_len`, `spana_tap`, `spana_scratch`, `spana_type`) so compiled Rust/C++/Zig WASM apps can publish a logical tree and accept taps/text directly without a JS DOM shim.
+- **Bridge & Electrobun fidelity:**
+  - Added atomic `fill` RPC in `spana-bridge` and `createCompositeDomChannel` using native prototype value setters (`HTMLInputElement`/`HTMLTextAreaElement`) and real `input`/`change` events so controlled inputs (React, Leptos, Vue) update state reliably.
+  - Derived implicit ARIA roles across `spana-bridge` and `electrobun` (`button`, `link`, `textbox`, `listitem`, `heading`, `checkbox`, etc.) to match CDP's `getImplicitRole()` across platforms.
+- **Web execution & CI sharding:**
+  - Balance CI shards by capacity and reuse compatible web drivers within each wave.
+  - Scroll relative web targets into tap range before interaction.
+  - Added automated benchmark claims verification (`benchmarks/framework-comparison/claims.test.ts`) and Studio playback/trace CI checks.
+
 ## 0.41.0
 
 - `spana test --ui` opens Studio's test runner. Run one flow, a selection or the full suite, then rerun failures. Single tests and failed reruns record video and traces by default. Choose **All runs** or **Off** to change this.
