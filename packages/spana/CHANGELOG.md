@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.43.0
 
 - **Zero-Playwright standalone web browsers & native CDP HAR 1.2:**
   - **Direct W3C WebDriver BiDi Firefox (`execution.web.engine: "bidi"`):** standalone Firefox driver (`createBidiBrowserDriver`, `launchDirectBidiFirefox`, `resolveFirefoxExecutable`) built on `WebDriverBidiClient` with `fresh` / `hot-cache` / `hydrated` isolation, network interception (`network.addIntercept`), multi-tab, cookies, viewport, and cross-origin OOPIF iframe support (including Gecko child-context `input.performActions` routing; 40/40 live on Firefox 162 with zero `playwright-core`). Auto-selected for `browser: "firefox"` when `playwright-core` is absent.
