@@ -85,6 +85,11 @@ try {
   await page.getByText("Download trace").click();
   await page.locator('input[type="file"]').setInputFiles(await (await download).path());
   await page.locator("dialog[open]").getByRole("button", { name: /tap/ }).first().click();
+  await page.locator('dialog[open] iframe[sandbox=""]').waitFor();
+  await page
+    .locator("dialog[open]")
+    .getByRole("button", { name: "Step frame", exact: true })
+    .click();
   await page.locator('dialog[open] img[alt="tap"]').waitFor();
   await page.keyboard.press("Escape");
   await click("Run all");

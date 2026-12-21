@@ -3691,12 +3691,28 @@ export function buildDomFillScript(
       }
       var effectiveDelay = verifyDelayMs > 0 ? verifyDelayMs : (writeInfo.asyncScheduled ? ${DEFAULT_FILL_VERIFY_FALLBACK_MS} : 0);
       if (effectiveDelay <= 0) {
-        return Promise.resolve().then(function() {
-          var latest = findEditableNow() || el;
-          if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
-            return true;
+        return new Promise(function(resolve) {
+          var check = function() {
+            var latest = findEditableNow() || el;
+            if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
+              resolve(true);
+              return;
+            }
+            if (attemptsLeft > 1) {
+              verifyAndRetryFill(attemptsLeft - 1).then(resolve);
+            } else {
+              resolve(false);
+            }
+          };
+          // Yield one macrotask via MessageChannel (~0.08 ms) so React 18/19 scheduler commits
+          // controlled input state before fill() resolves and subsequent key presses (e.g. Enter) run.
+          if (typeof MessageChannel === "function") {
+            var ch = new MessageChannel();
+            ch.port1.onmessage = check;
+            ch.port2.postMessage(0);
+          } else {
+            setTimeout(check, 0);
           }
-          return attemptsLeft > 1 ? verifyAndRetryFill(attemptsLeft - 1) : false;
         });
       }
       return new Promise(function(resolve) {
@@ -4598,12 +4614,28 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       }
       var effectiveDelay = verifyDelayMs > 0 ? verifyDelayMs : (writeInfo.asyncScheduled ? ${DEFAULT_FILL_VERIFY_FALLBACK_MS} : 0);
       if (effectiveDelay <= 0) {
-        return Promise.resolve().then(function() {
-          var latest = findEditableNow() || el;
-          if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
-            return true;
+        return new Promise(function(resolve) {
+          var check = function() {
+            var latest = findEditableNow() || el;
+            if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
+              resolve(true);
+              return;
+            }
+            if (attemptsLeft > 1) {
+              verifyAndRetryFill(attemptsLeft - 1).then(resolve);
+            } else {
+              resolve(false);
+            }
+          };
+          // Yield one macrotask via MessageChannel (~0.08 ms) so React 18/19 scheduler commits
+          // controlled input state before fill() resolves and subsequent key presses (e.g. Enter) run.
+          if (typeof MessageChannel === "function") {
+            var ch = new MessageChannel();
+            ch.port1.onmessage = check;
+            ch.port2.postMessage(0);
+          } else {
+            setTimeout(check, 0);
           }
-          return attemptsLeft > 1 ? verifyAndRetryFill(attemptsLeft - 1) : false;
         });
       }
       return new Promise(function(resolve) {
