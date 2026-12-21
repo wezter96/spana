@@ -1,0 +1,8 @@
+version: 3
+steps:
+  - launch: dev.apksim.composeapp
+  - await: { visible: { text: "Where to next?" } }
+  - swipe: up
+  - await: { visible: { text: { matches: 'Item \d+' } } }
+  - swipe: down
+  - await: { visible: { text: ComposeApp } }

@@ -1398,11 +1398,12 @@ Use the matrix to check platform coverage, CI features, and agent support, then 
 On Chromium, Spana's `engine: "auto"` / `"cdp"` talks directly to Chromium over a raw CDP
 WebSocket (bypassing Playwright's Node client↔server pipe, including cross-origin OOPIF iframes,
 live screencast video playback, and pre-warmed isolated `BrowserContext` pools). When you choose
-Firefox, WebKit, or Playwright-specific options like HAR recording, Spana seamlessly uses its
-bundled Playwright driver with the exact same flow API.
+Firefox, WebKit, or Playwright-specific options like HAR recording, Spana uses Playwright through
+its optional `playwright-core` peer dependency (install it yourself; Spana has 0 required runtime
+dependencies) with the same flow API.
 :::
 
-## Feature & Speed Matrix
+## Feature Matrix & Measured Benchmarks
 
 <div class="cmp-legend not-content">
   <div class="cmp-legend-items">
@@ -1438,51 +1439,42 @@ bundled Playwright driver with the exact same flow API.
     </thead>
     <tbody>
       <tr class="cmp-speed-row">
-        <th scope="row">Speed Score (out of 10)</th>
-        <td data-s="g">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-g">9.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 95%"></span></div>
-          <span class="cmp-note">Measured 1.5–1.7× PW strict (up to 3.8× hot-cache); direct CDP/WDA/UA2; Rust visual diff. PW speed on FF/WebKit.</span>
+        <th scope="row">Measured Benchmark (Real CLI)</th>
+        <td>
+          <div class="cmp-speed-val"><span>1.07 s</span><small>Web 40f, Linux 4w</small></div>
+          <span class="cmp-note">Web 40 flows (Linux 4w): <code>1.07 s</code> default <code>hot-cache</code> · <code>2.11 s</code> <code>fresh</code> · <code>0.93 s</code> <code>hydrated</code>* (opt-in). Electron 10f: <code>2.22 s</code>. Android 6f: <code>1.31 s</code> (<code>apksim</code>) / <code>17.9 s</code> (AVD, per-flow).</span>
         </td>
-        <td data-s="g">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-g">8.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 85%"></span></div>
-          <span class="cmp-note">Measured baseline; fast WebSocket driver, lightweight BrowserContexts, strong multi-worker scaling across 3 engines.</span>
+        <td>
+          <div class="cmp-speed-val"><span>2.34 s</span><small>Web 40f, Linux 4w</small></div>
+          <span class="cmp-note">Web 40 flows (Linux): <code>5.36 s</code> (1w) / <code>2.34 s</code> (4w). macOS: <code>9.61 s</code> (1w) / <code>8.32 s</code> (4w).</span>
         </td>
-        <td data-s="y">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-y">6.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 65%"></span></div>
-          <span class="cmp-note">Fast in-browser command loop locally; heavier spec reloads and CI parallel balancing needs Cypress Cloud or 3rd-party orchestration.</span>
+        <td>
+          <div class="cmp-speed-val"><span>13.62 s</span><small>Web 40f, Linux 1w</small></div>
+          <span class="cmp-note">Web 40 flows (Linux 1w): <code>13.62 s</code>. 40/40 only with <code>chromeWebSecurity: false</code> (39/40 with default security); OSS runs specs serially, so no 4w figure.</span>
         </td>
-        <td data-s="y">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-y">6.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 65%"></span></div>
-          <span class="cmp-note">BiDi mode &amp; parallel workers are fast on web; classic W3C HTTP &amp; Appium mobile hops add round-trip overhead.</span>
+        <td>
+          <div class="cmp-speed-val"><span>4.13 s</span><small>Web 40f, Linux 4w</small></div>
+          <span class="cmp-note">Web 40 flows: <code>4.13 s</code> Linux 4w / <code>7.99 s</code> macOS 4w (one session per spec file). Electron 10f: <code>5.54 s</code>. Android 6f (AVD): <code>16.8 s</code> warm (<code>59.5 s</code> cold).</span>
         </td>
-        <td data-s="y">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-y">7.0 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 70%"></span></div>
-          <span class="cmp-note">Lighter &amp; faster to boot than Appium, but hierarchy polling and animation settling add per-step latency on large suites.</span>
+        <td>
+          <div class="cmp-speed-val"><span>85.8–133.1 s</span><small>Android 6f, AVD</small></div>
+          <span class="cmp-note">Android 6 flows (AVD): <code>85.8 s</code> / <code>133.1 s</code>. 6/6 on 2 of 3 runs; run 3 failed under elevated host load. Web not benchmarked.</span>
         </td>
-        <td data-s="g">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-g">8.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 85%"></span></div>
-          <span class="cmp-note">Gray-box in-app synchronization eliminates polling &amp; Appium hops; fastest runner specifically for React Native once built.</span>
+        <td>
+          <div class="cmp-speed-val"><span>—</span><small>Not benchmarked</small></div>
+          <span class="cmp-note">Not benchmarked: it needs a React Native app compiled with Detox's native gray-box sync hooks, and the suite's Android app is native Compose.</span>
         </td>
-        <td data-s="r">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-r">4.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 45%"></span></div>
-          <span class="cmp-note">Client → Appium HTTP server → WDA/UA2 proxy hops create the highest per-step latency and heaviest cold starts.</span>
+        <td>
+          <div class="cmp-speed-val"><span>16.8 s</span><small>Android 6f, AVD</small></div>
+          <span class="cmp-note">Android 6 flows (AVD, through WDIO): <code>16.8 s</code> warm, one session shared by all 6 tests (<code>59.5 s</code> cold run 1, which installs the UiAutomator2 server APKs).</span>
         </td>
-        <td data-s="y">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-y">7.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 75%"></span></div>
-          <span class="cmp-note">Fast native companion binaries &amp; zero-AI deterministic replays without Appium; live agent exploration waits on LLM turns.</span>
+        <td>
+          <div class="cmp-speed-val"><span>63.7 s</span><small>Android 6f, AVD</small></div>
+          <span class="cmp-note">Android 6 flows (AVD, <code>argent e2e</code> v3 YAML): <code>63.7 s</code> median, 6/6 on all 3 runs. Measured under elevated host load.</span>
         </td>
-        <td data-s="y">
-          <div class="cmp-speed-val"><span class="cmp-pill cmp-pill-y">7.5 / 10</span></div>
-          <div class="cmp-speed-bar"><span class="cmp-speed-fill" style="width: 75%"></span></div>
-          <span class="cmp-note">Playwright-speed deterministic runs &amp; <code>--strict-cache</code> replay (0 LLM calls); live <code>agent.act</code> / <code>assert</code> wait on model latency.</span>
+        <td>
+          <div class="cmp-speed-val"><span>2.23 s</span><small>Web 40f, Linux 4w</small></div>
+          <span class="cmp-note">Web 40 flows (Linux, deterministic locators, 0 LLM calls, own Chromium 159): <code>5.68 s</code> (1w) / <code>2.23 s</code> (4w). Live <code>agent.act</code> steps add model latency.</span>
         </td>
       </tr>
 
@@ -1490,7 +1482,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">Web — Chromium</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Direct CDP engine + bundled Playwright</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Direct CDP engine; optional <code>playwright-core</code> peer for Playwright-only options</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class Chromium, Chrome &amp; Edge</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class Chrome, Edge &amp; Electron browser</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class via WebDriver BiDi &amp; CDP</span></td>
@@ -1503,7 +1495,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">Web — Firefox &amp; WebKit / Safari</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Via bundled Playwright (no Direct CDP boost)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Via optional <code>playwright-core</code> peer dependency (no Direct CDP boost)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class Chromium, Firefox &amp; WebKit</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Firefox stable; WebKit experimental</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Chrome, Firefox, real Safari &amp; Edge</span></td>
@@ -1516,7 +1508,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">iOS Apps (Simulators &amp; USB Devices)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Direct Simulator HID (~38 ms taps) + WDA (USB) + Linux <code>agent-sim</code></span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Direct Simulator HID (~38 ms taps); USB devices need Xcode + WDA signing (as with Appium); Linux <code>agent-sim</code> (<code>x86Sim</code>) runs an Apple simulator runtime, which Apple's EULA ties to Mac hardware</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">WebKit viewport emulation only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Viewport emulation only</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Full iOS support, requires Appium server</span></td>
@@ -1529,7 +1521,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">Android Apps (Emulators &amp; USB Devices)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Lean on-device <code>app_process</code> agent (~56 ms taps) + UiAutomator2 fallback</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Zero-VM <code>apksim</code> (<code>engine: "apksim"</code>; Compose subset, no Play Services/WebView/NDK) + Lean <code>app_process</code> agent + UiAutomator2 on AVDs &amp; devices. Warm AVD per-flow runs are on par with shared-session Appium, not faster</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Chrome &amp; WebView via ADB</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native Android driver</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Full Android support, requires Appium server</span></td>
@@ -1611,7 +1603,7 @@ bundled Playwright driver with the exact same flow API.
         <th scope="row">Shadow DOM &amp; Cross-Origin Iframes</th>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Shadow pierce + OOPIF iframes (CDP &amp; PW)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Automatic Shadow DOM + <code>frameLocator</code></span></td>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Opt-in shadow DOM; cross-origin iframes limited</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Opt-in shadow DOM; our cross-origin iframe flow (<code>07.2</code>) fails under default security (39/40), passes with <code>chromeWebSecurity: false</code> (or <code>cy.origin</code>)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Deep Shadow DOM (<code>&gt;&gt;&gt;</code>) + frame switching</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Limited web iframe / Shadow DOM depth</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">N/A (native mobile only)</span></td>
@@ -1668,7 +1660,7 @@ bundled Playwright driver with the exact same flow API.
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Simple declarative YAML for non-devs</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Via third-party Cucumber setup</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Via external runner (Cucumber / SpecFlow)</span></td>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Agent-recorded deterministic YAML replays</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>argent e2e</code> declarative v3 YAML replays &amp; suites</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Plain-English <code>agent.act</code> / <code>assert</code> steps</span></td>
       </tr>
 
@@ -1693,11 +1685,11 @@ bundled Playwright driver with the exact same flow API.
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Native workers, <code>--shard=i/n</code> &amp; blob merge</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Balanced CI sharding pushes paid Cypress Cloud</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>maxInstances</code> workers + <code>--shard</code></span></td>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Basic local sharding; managed parallel in Cloud</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>--shard-split</code> / <code>--shard-all</code> locally; managed parallel in Maestro Cloud</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Multi-simulator <code>--workers</code>; manual CI shards</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Needs external runner + Selenium/Appium Grid</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Built for single-agent dev &amp; smoke replays</span></td>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Web parallelism built-in; newer CI tooling</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>--workers</code>, <code>--fully-parallel</code>, <code>--shard i/n</code> &amp; <code>merge-reports</code></span></td>
       </tr>
 
       <tr>
@@ -1735,7 +1727,7 @@ bundled Playwright driver with the exact same flow API.
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Maestro Cloud + BrowserStack / TestingBot</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Limited cloud support (custom native builds)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Universal standard on every real-device cloud</span></td>
-        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Local simulators, emulators &amp; USB devices only</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>argent cloud</code> leases remote iOS simulators &amp; Android emulators; <code>argent providers</code> + Maestro/Appium shims</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">MicroVM / CI runners; limited mobile device clouds</span></td>
       </tr>
 
@@ -1743,7 +1735,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">Interactive Time-Travel Trace Viewer &amp; UI Runner</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">HTML timeline playback + Studio + REPL (no DOM-snapshot <code>trace.zip</code>)</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>spana test --ui</code> Studio runner (video, step frames, network/console, <code>trace.json</code>) + REPL; no Playwright-style DOM-snapshot <code>trace.zip</code></span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best <code>trace.zip</code> Trace Viewer &amp; UI Mode</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best live in-browser Time-Travel Runner</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Allure / HTML / DevTools logs; no DOM time-travel</span></td>
@@ -1777,7 +1769,7 @@ bundled Playwright driver with the exact same flow API.
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Screenshot capture only; needs Jest diff plugin</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Image plugin or external visual platforms</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in OCR- &amp; font-aware baseline diffing</span></td>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Semantic/screenshot assertions; early baseline tooling</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>toHaveScreenshot</code> + <code>--update-snapshots</code></span></td>
       </tr>
 
       <tr>
@@ -1795,7 +1787,7 @@ bundled Playwright driver with the exact same flow API.
 
       <tr>
         <th scope="row">Built-In Accessibility Audits (WCAG / <code>axe-core</code>)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>toPassAccessibilityAudit()</code> (web) + a11y checks</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>toPassAccessibilityAudit()</code> (web); <code>axe-core</code> is an optional peer you install separately (as with <code>@axe-core/playwright</code>)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Official <code>@axe-core/playwright</code> + ARIA snapshots</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Via community <code>cypress-axe</code> plugin</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Official Deque <code>@axe-core/webdriverio</code> + ARIA</span></td>
@@ -1842,7 +1834,7 @@ bundled Playwright driver with the exact same flow API.
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in device video + Jest JUnit/HTML</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Screen recording API; reporters depend on runner</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Agent captures &amp; profiles; lighter CI reporting</span></td>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">GitHub PR reporter &amp; artifacts; fewer legacy formats</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>list</code>, <code>junit</code>, <code>html</code> + <code>e2e report</code>, <code>report.json</code> &amp; GitHub PR</span></td>
       </tr>
 
       <tr class="cmp-cat"><th colspan="10">5. AI Agents &amp; Device / Auth Emulation</th></tr>
@@ -1931,57 +1923,78 @@ bundled Playwright driver with the exact same flow API.
   </table>
 </div>
 
-:::tip[How Speed Scores are calculated (be skeptical!)]
-**Spana**, **Playwright Test**, and **WebdriverIO** are all directly measured via their real CLIs
-in our cross-platform benchmark suite below (Web, Electron, Android, and iOS).
-Speed scores for the other 6 frameworks reflect real-world protocol overhead, context/app isolation
-cost, and local parallelism on each framework's **primary** platforms (so Detox scores **8.5 / 10**
-for gray-box React Native speed even though it doesn't run on web, and Playwright scores **8.5 / 10**
-as the gold-standard multi-browser web runner). **8.0–10** = Green, **5.5–7.9** = Yellow, **&lt; 5.5** = Red.
+:::tip[Measured on real apps — be skeptical!]
+8 of the 9 frameworks are measured directly through their real CLIs in the cross-platform suite
+below: Spana, Playwright Test, `e2e` and Cypress on web, WebdriverIO on web, Electron and Android,
+Appium (through WebdriverIO), Argent and Maestro on Android. The cells above come from different
+platforms and hosts, so compare runners within one table below, not across cells. Caveats:
+
+- **Detox** is not benchmarked: it needs a React Native app compiled with its native gray-box sync
+  hooks, and the suite's Android app is native Compose.
+- **`e2e`** ran deterministic locators (0 LLM calls) on its pinned `playwright-core 1.65.1`
+  Chromium 159; `web()` has no `executablePath` override, so it did not use the Chrome 147 binary
+  the other Linux rows share.
+- **Cypress** passes 40/40 only with `chromeWebSecurity: false`; with default security the
+  cross-origin iframe flow `07.2` fails (39/40). Cypress OSS runs specs serially in one browser.
+- **Maestro and Argent** AVD runs were recorded under elevated macOS host load (load average ~274),
+  so treat them as upper bounds. Maestro passed on 2 of 3 runs.
+- **Appium's 16.8 s** is a warm run with one session shared by all 6 tests; Spana's AVD engines
+  start a fresh agent per flow (17.9–19.3 s). On a warm AVD they are comparable.
+- **`apksim`** is a zero-VM Compose simulator. It does not emulate Google Play Services, WebView or
+  the NDK; apps that need those run on an AVD.
+- **`hydrated`\*** is an opt-in mode that keeps the booted SPA alive across flows; `fresh` and
+  `hot-cache` isolate every flow.
 :::
 
-Facts about other tools come from their official docs and repositories, checked on 21 December 2026.
+Facts about other tools come from their official docs and repositories, checked on 21 December 2026; the Cypress, `e2e`, Argent and Maestro rows were also checked by running their real CLIs in the suite below.
 If anything here is unfair, missing, or out of date, please
 [open an issue or PR](https://github.com/wezter96/spana/issues) — honesty matters more than winning
 rows.
 
 ## Benchmarks
 
-### Interactive Cross-Platform Real-CLI Suite (Spana vs Playwright Test vs WebdriverIO)
+### Interactive Cross-Platform Real-CLI Suite
 
-December 21, 2026 — **3-run medians** using the real CLI of each runner (`spana test`, `playwright test`, `wdio run`) on the exact same app, Chromium, Electron, and Android APK binaries ([full suite & raw JSON](https://github.com/wezter96/spana/tree/main/benchmarks/cross-platform-suite)).
+December 21, 2026 — **3-run medians** (Maestro: 2 passing runs) using the real CLI of each runner (`spana test`, `playwright test`, `e2e`, `cypress run`, `wdio run`, `argent e2e run`, `maestro test`) on the same app, Electron and Android APK binaries, and the same Chrome binary per host except `e2e`, which uses its pinned Chromium ([full suite & raw JSON](https://github.com/wezter96/spana/tree/main/benchmarks/cross-platform-suite)).
 
 <BenchmarkExplorer />
 
 #### Web — 40 realistic multi-route flows (i18n, search/filters, auth, 3-step wizard, CRUD + scrollable modal, delayed API + SSE, same-origin & cross-origin OOPIF iframes, settings)
 
-| Host & Browser | Runner | 1w median | 4w median | vs Playwright (1w / 4w) | vs WDIO (1w / 4w) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`fresh`)** | **2,412 ms** | **2,107 ms** | **2.22× / 1.11×** | **4.69× / 1.96×** |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hot-cache`)** | **1,343 ms** | **1,066 ms** | **3.99× / 2.20×** | **8.43× / 3.87×** |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hydrated`*)** | **1,061 ms** | **933 ms** | **5.05× / 2.51×** | **10.67× / 4.42×** |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | Playwright Test (`@playwright/test` 1.66) | 5,363 ms | 2,340 ms | 1.00× | — |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | WebdriverIO (`wdio` 9.33, spec-level reuse) | 11,316 ms | 4,126 ms | — | 1.00× |
-| **Apple M4 Pro** (Chrome 159.0.8154.110) | **Spana Direct CDP (`fresh`)** | **7,085 ms** | **6,100 ms** | **1.36× / 1.36×** | **2.15× / 1.31×** |
-| **Apple M4 Pro** (Chrome 159.0.8154.110) | **Spana Direct CDP (`hot-cache`)** | **3,378 ms** | **2,171 ms** | **2.84× / 3.83×** | **4.51× / 3.68×** |
-| **Apple M4 Pro** (Chrome 159.0.8154.110) | **Spana Direct CDP (`hydrated`*)** | **1,635 ms** | **1,619 ms** | **5.88× / 5.14×** | **9.32× / 4.93×** |
-| **Apple M4 Pro** (Chrome 159.0.8154.110) | Playwright Test (`@playwright/test` 1.66) | 9,608 ms | 8,317 ms | 1.00× | — |
-| **Apple M4 Pro** (Chrome 159.0.8154.110) | WebdriverIO (`wdio` 9.32, spec-level reuse) | 15,232 ms | 7,985 ms | — | 1.00× |
+| Host & Browser                             | Runner                                      |    1w median |    4w median | vs Playwright (1w / 4w) |  vs WDIO (1w / 4w) |
+| ------------------------------------------ | ------------------------------------------- | -----------: | -----------: | ----------------------: | -----------------: |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`fresh`)**              | **2,412 ms** | **2,107 ms** |       **2.22× / 1.11×** |  **4.69× / 1.96×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hot-cache`)**          | **1,343 ms** | **1,066 ms** |       **3.99× / 2.20×** |  **8.43× / 3.87×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hydrated`\*)**         | **1,061 ms** |   **933 ms** |       **5.05× / 2.51×** | **10.67× / 4.42×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chromium 159†) | `e2e` 0.26 (`@e2e-dev/web` 0.17, 0 LLM calls) | 5,680 ms | 2,229 ms | 0.94× / 1.05× | 1.99× / 1.85× |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | Playwright Test (`@playwright/test` 1.66)   |     5,363 ms |     2,340 ms |                   1.00× |                  — |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | WebdriverIO (`wdio` 9.33, spec-level reuse) |    11,316 ms |     4,126 ms |                       — |              1.00× |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | Cypress 16.6 (OSS, serial)‡ | 13,623 ms | — | 0.39× / — | 0.83× / — |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`fresh`)**              | **7,085 ms** | **6,100 ms** |       **1.36× / 1.36×** |  **2.15× / 1.31×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`hot-cache`)**          | **3,378 ms** | **2,171 ms** |       **2.84× / 3.83×** |  **4.51× / 3.68×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`hydrated`\*)**         | **1,635 ms** | **1,619 ms** |       **5.88× / 5.14×** |  **9.32× / 4.93×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | Playwright Test (`@playwright/test` 1.66)   |     9,608 ms |     8,317 ms |                   1.00× |                  — |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | WebdriverIO (`wdio` 9.32, spec-level reuse) |    15,232 ms |     7,985 ms |                       — |              1.00× |
 
-_*`contextIsolation: "hydrated"` is opt-in: it keeps tab-0's booted SPA runtime alive across flows while wiping cookies, storage, routes, and app state via `hydratedResetScript`. Linux x64 rows reflect post-`autoLaunch: false` and OOPIF-caching measurements; macOS rows were recorded prior to that pass on an uncontended M4 Pro. WebdriverIO reuses one browser session per spec file (5 tests/file) with per-test storage/cookie resets; Spana and Playwright isolate every flow._
+_\*`contextIsolation: "hydrated"` is opt-in: it keeps tab-0's booted SPA runtime alive across flows while wiping cookies, storage, routes, and app state via `hydratedResetScript`. Linux x64 rows reflect post-`autoLaunch: false` and OOPIF-caching measurements; macOS rows were recorded prior to that pass on an uncontended M4 Pro. WebdriverIO reuses one browser session per spec file (5 tests/file) with per-test storage/cookie resets; Spana and Playwright isolate every flow._
+_†`e2e` ran deterministic locators (0 LLM calls) on its pinned `playwright-core 1.65.1` Chromium 159: `web()` has no `executablePath` override, so it could not use the shared Chrome 147 binary. ‡Cypress ran on the shared Chrome 147 binary and passed 40/40 only with `chromeWebSecurity: false` (39/40 with default security: the `07.2` cross-origin iframe flow fails). Cypress OSS runs specs serially in one browser, so it has no 4-worker figure._
 
 #### Electron (10 flows), Android Jetpack Compose (6 flows), and iOS Simulators
 
-| Target & Suite | Runner / Simulator | 3-run median | Notes |
-| --- | --- | ---: | --- |
-| **Electron 35.7** (10 flows, M4 Pro) | **Spana Electron Direct CDP** | **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver |
-| **Electron 35.7** (10 flows, M4 Pro) | WebdriverIO `@wdio/electron-service` | 5,537 ms | 10/10 pass |
-| **Android** (6 Jetpack Compose flows) | **Spana + `apksim` (`engine: "apksim"`)** | **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot |
-| **Android** (6 Jetpack Compose flows) | **Spana Lean Agent** (AVD `sokhem35`) | **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass) |
-| **Android** (6 Jetpack Compose flows) | **Spana Direct UiAutomator2** (AVD) | **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass) |
-| **Android** (6 Jetpack Compose flows) | WebdriverIO + Appium UiAutomator2 (AVD) | 16,800 ms | Warm median; **59.5 s** cold run 1; single shared session |
-| **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)** | **21,221 ms** | Zero Mac; 13 s boot to Home; 5/5 pass |
-| **iOS 26.4 on macOS** (`simslim` 0.18) | Stock vs `simslim` (`apps.ios.slim: true`) | **839 MiB** vs 2.75 GiB | **3.36× less RAM** (61 vs 189 processes; 9.55 s vs 10.67 s boot) |
+| Target & Suite                               | Runner / Simulator                         |                  Median | Notes                                                                |
+| -------------------------------------------- | ------------------------------------------ | ----------------------: | -------------------------------------------------------------------- |
+| **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**              |            **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                        |
+| **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`       |                5,537 ms | 10/10 pass                                                           |
+| **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (`engine: "apksim"`)**  |            **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |           **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)                |
+| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                    |
+| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median; **59.5 s** cold run 1; single shared session            |
+| **Android** (6 Jetpack Compose flows)        | Argent 0.39 (`argent e2e`, AVD)§           |               63,725 ms | Declarative v3 YAML replay, per-flow app launch; 6/6 on all 3 runs   |
+| **Android** (6 Jetpack Compose flows)        | Maestro 1.40 (`maestro test`, AVD)§        | 85,838 / 133,091 ms | 6/6 on 2 of 3 runs (mean 109,465 ms); run 3 failed                   |
+| **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)**         |           **21,221 ms** | Zero Mac (Apple simulator runtime, EULA caveat above); 13 s boot to Home; 5/5 pass |
+| **iOS 26.4 on macOS** (`simslim` 0.18)       | Stock vs `simslim` (`apps.ios.slim: true`) | **839 MiB** vs 2.75 GiB | **3.36× less RAM** (61 vs 189 processes; 9.55 s vs 10.67 s boot)     |
+
+_§Argent and Maestro were measured under elevated macOS host load (load average ~274), so treat them as upper bounds. `apksim` is a zero-VM Compose simulator: it does not emulate Google Play Services, WebView or the NDK. The Spana AVD engines start a fresh agent per flow, while WebdriverIO shares one Appium session across all 6 tests._
 
 ### Legacy 20-flow library benchmark (CI-verified baseline)
 
@@ -2058,7 +2071,7 @@ Beyond removing the Appium HTTP proxy hop, Spana replaces the slow UiAutomator2 
 
 #### Android Emulator: Spana Lean Agent (`spana-android-agent`) vs UiAutomator2
 
-Measured live on an Android 15 emulator (`sokhem35`), zero APK install:
+Measured live on an Android 15 emulator (`sokhem35`), zero APK install. These per-operation gains do not add up to a suite-level win on a warm AVD: in the 6-flow suite above, the Lean Agent's 17,872 ms median is level with WebdriverIO + Appium's warm 16,800 ms.
 
 | Operation                            |        Spana Lean Agent (`0.34.2+`) |    UiAutomator2 / Appium | Speedup                 |
 | ------------------------------------ | ----------------------------------: | -----------------------: | ----------------------- |
@@ -2085,7 +2098,7 @@ Measured live on `iPhone 17` Simulator (iOS 26.4, Xcode 26.4). `spana-ios-hid` s
 
 #### iOS Simulator on Linux: `agent-sim` (`x86Sim`) + `simhid.sock` vs macOS WDA / XCTest
 
-Measured live on an x86-64 Linux runner (AMD Ryzen 9 9950X3D Zen 5, 32 threads, iPhone 17 Pro / iOS 27.2 — **zero Mac, zero XCTest, zero WDA**):
+Measured live on an x86-64 Linux runner (AMD Ryzen 9 9950X3D Zen 5, 32 threads, iPhone 17 Pro / iOS 27.2 — **zero Mac, zero XCTest, zero WDA**; it still runs Apple's simulator runtime, which Apple's EULA ties to Mac hardware):
 
 | Operation                              |          Spana + `agent-sim` (Linux Zen 5) | Standard macOS WDA / XCTest | Speedup             |
 | -------------------------------------- | -----------------------------------------: | --------------------------: | ------------------- |
@@ -2151,8 +2164,9 @@ Raw numbers: [`benchmarks/framework-comparison/results.json`](https://github.com
   TypeScript (or Gherkin) suite.
 - A **Capacitor, Ionic, React Native, or Electron** app with `testID` attributes where dual-channel
   DOM + native access avoids Appium setup.
-- You want **Chromium Direct CDP speed** (1.5–1.7× strict, up to 3.8× `hot-cache`), Rust visual
-  diffing, and PR diff filtering with zero paid CI gates.
+- You want **Chromium Direct CDP speed** (40 real-CLI flows vs Playwright Test: 1.11–2.22× with
+  strict `fresh` isolation, 2.20–3.99× with default `hot-cache` on Linux), Rust visual diffing, and
+  PR diff filtering with zero paid CI gates.
 - You want a **model-free MCP server** (`spana mcp`) so coding agents can inspect screens, drive
   live sessions across all 5 targets, and export deterministic `.flow.ts` tests.
 

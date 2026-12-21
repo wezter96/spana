@@ -1,0 +1,7 @@
+version: 3
+steps:
+  - launch: dev.apksim.composeapp
+  - tap: { text: { equals: Trips } }
+  - tap: { text: { equals: Settings } }
+  - tap: { text: { equals: Home } }
+  - await: { visible: { text: "Where to next?" } }

@@ -2,5 +2,7 @@ node_modules/
 results-*.json
 .pw-out/
 .spana-out/
+.e2e-out/
+.e2e/
 .wdio-logs/
 app/*.apk

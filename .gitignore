@@ -93,6 +93,8 @@ verification/lean/.lake/
 # Benchmark scratch outputs
 benchmarks/cross-platform-suite/.spana-out/
 benchmarks/cross-platform-suite/.pw-out/
+benchmarks/cross-platform-suite/.e2e-out/
+benchmarks/cross-platform-suite/.e2e/
 benchmarks/cross-platform-suite/test-results/
 benchmarks/cross-platform-suite/results-*.json
 benchmarks/cross-platform-suite/package-lock.json

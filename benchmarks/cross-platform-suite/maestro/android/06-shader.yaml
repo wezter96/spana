@@ -1,0 +1,7 @@
+appId: dev.apksim.composeapp
+---
+- launchApp:
+    clearState: false
+- tapOn: "Shader"
+- tapOn: "Home"
+- assertVisible: "ComposeApp"

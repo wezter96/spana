@@ -34,7 +34,7 @@ const hostOptions = [
   {
     key: "linuxX64",
     label: "Linux Ryzen 9 (post-opt)",
-    detail: `${hosts.linux.cpu}, ${hosts.linux.cores} threads · ${hosts.linux.chromium} · Playwright ${hosts.linux.playwright} · WDIO ${hosts.linux.wdio}`,
+    detail: `${hosts.linux.cpu}, ${hosts.linux.cores} threads · ${hosts.linux.chromium} · Playwright ${hosts.linux.playwright} · WDIO ${hosts.linux.wdio} · Cypress ${hosts.linux.cypress} · e2e ${hosts.linux.e2e} on ${hosts.linux.e2eChromium}`,
   },
   {
     key: "darwinArm64",
@@ -63,6 +63,17 @@ const defaultCombo = `${hostOptions[0].key}-${workerOptions[0].key}`;
 
 const median = (runner: string, rows: { runner: string; medianMs: number }[]) =>
   rows.find((r) => r.runner.startsWith(runner))?.medianMs ?? Number.NaN;
+const runnerTones = [
+  ["Playwright", "pw"],
+  ["WebdriverIO", "wdio"],
+  ["e2e", "e2e"],
+  ["Cypress", "cypress"],
+  ["Argent", "argent"],
+  ["Maestro", "maestro"],
+] as const;
+const toneOf = (runner: string) => runnerTones.find(([prefix]) => runner.startsWith(prefix))?.[1] ?? "base";
+// Some runners have fewer than 3 passing runs (Maestro: 2); keep the Run 1–3 columns aligned.
+const runCells = (runs: number[]) => [0, 1, 2].map((i) => (i < runs.length ? num(runs[i]) : "—"));
 
 const blocks: Block[] = [];
 
@@ -72,7 +83,8 @@ const hot4w = median("Spana CDP (hot-cache)", linux4w);
 const [electronSpana, electronWdio] = results.electron10Flows.darwinArm64;
 const androidRows = results.android6ComposeFlows.darwinArm64.rows;
 const apksim = androidRows[0];
-const appium = androidRows[androidRows.length - 1];
+const appium = androidRows.find((r) => r.runner.startsWith("WebdriverIO"));
+if (!appium) throw new Error("results.json: missing the WebdriverIO + Appium Android row");
 const sim = results.ios.darwinSimSlimResourceMeasurement;
 const linuxIos = results.ios.linuxX64AgentSim5Flows;
 blocks.push({
@@ -112,13 +124,12 @@ for (const host of hostOptions) {
     const rows: Row[] = raw
       .map((r) => {
         const mode = r.runner.match(/\((fresh|hot-cache|hydrated)\)/)?.[1];
-        const isPw = r.runner.startsWith("Playwright");
         return {
           label: mode ? `Spana ${mode}${mode === "hydrated" ? "*" : ""}` : r.runner,
           value: r.medianMs,
           runs: r.runsMs,
           passed: r.passed,
-          tone: mode ?? (isPw ? "pw" : "wdio"),
+          tone: mode ?? toneOf(r.runner),
           mode,
           badges: mode ? [`${x(pw / r.medianMs)} PW`, `${x(wdio / r.medianMs)} WDIO`] : undefined,
         };
@@ -144,7 +155,7 @@ for (const host of hostOptions) {
         mode: r.mode,
         cells: [
           r.label,
-          ...r.runs.map(num),
+          ...runCells(r.runs),
           ms(r.value),
           x(pw / r.value),
           x(wdio / r.value),
@@ -159,6 +170,9 @@ blocks.push(...webTables, {
   tabs: "overview web",
   html: [
     "<strong>*</strong> <code>contextIsolation: \"hydrated\"</code> is opt-in: it keeps tab 0's booted SPA alive across flows and resets cookies, storage, routes and app state through <code>hydratedResetScript</code>. <code>fresh</code> and <code>hot-cache</code> isolate every flow, as Playwright does. WebdriverIO reuses one browser session per spec file (8 specs × 5 tests) and clears cookies and storage per test. Linux rows were measured after the <code>autoLaunch: false</code> and OOPIF-caching pass; macOS rows before it.",
+    `<strong>e2e</strong> (${hosts.linux.e2e}) ran deterministic locators with 0 LLM calls on its own ${hosts.linux.e2eChromium}, not the ${hosts.linux.chromium} binary the other Linux rows use: <code>web()</code> has no <code>executablePath</code> override. Live <code>agent.act</code> steps would add model latency.`,
+    `<strong>Cypress</strong> ${hosts.linux.cypress} ran on the same ${hosts.linux.chromium} binary. Its <code>40/40*</code> needs <code>chromeWebSecurity: false</code>; with default security it passes 39/40 (flow <code>07.2</code>, the cross-origin iframe, fails). Cypress OSS runs specs serially in one browser, so it has no 4-worker row.`,
+    `<strong>Android:</strong> the Argent and Maestro AVD runs were recorded under elevated macOS host load (load average ~274), so treat them as upper bounds. <code>apksim</code> is a zero-VM Compose simulator: it does not emulate Google Play Services, WebView or the NDK.`,
   ],
 });
 
@@ -222,11 +236,11 @@ const androidLabel = (runner: string) => runner.replace(/ \((.+)\)$/, " · $1");
 const androidBars: Row[] = androidRows.map((r) => {
   const spana = r.runner.startsWith("Spana");
   return {
-    label: androidLabel(r.runner) + (spana ? "" : " (warm)"),
+    label: androidLabel(r.runner) + (r === appium ? " (warm)" : ""),
     value: r.medianMs,
     runs: r.runsMs,
     passed: r.passed,
-    tone: r === apksim ? "hydrated" : spana ? "hot-cache" : "wdio",
+    tone: r === apksim ? "hydrated" : spana ? "hot-cache" : toneOf(r.runner),
     badges:
       r === apksim
         ? [`${x(appium.medianMs / r.medianMs)} WDIO warm`, `${x((appium.coldFirstRunMs ?? Number.NaN) / r.medianMs)} cold`]
@@ -248,7 +262,7 @@ blocks.push(
     tabs: "overview android",
     half: true,
     title: "Android · 6 Compose flows",
-    caption: `${hosts.darwin.cpu} · apksim ${hosts.darwin.apksim} needs no VM; AVD runs start after a ${avdBoot} s boot`,
+    caption: `${hosts.darwin.cpu} · apksim ${hosts.darwin.apksim} needs no VM; AVD runs start after a ${avdBoot} s boot · Argent ${hosts.darwin.argent} · Maestro ${hosts.darwin.maestro}`,
     rows: androidBars.toSorted((a, b) => a.value - b.value),
   },
   {
@@ -256,11 +270,13 @@ blocks.push(
     tabs: "android",
     title: "Cold to green",
     numeric: true,
-    head: ["Runner", "VM boot", "Run 1", "Median", "Boot + run 1"],
+    head: ["Runner", "VM boot", "Run 1", "Median", "Boot + run 1", "Pass"],
     rows: androidRows.map((r) => {
       const boot = r === apksim ? 0 : avdBoot * 1000;
+      // The median of 2 passing runs is their mean; say so instead of implying 3.
+      const mid = ms(r.medianMs) + (r.runsMs.length < 3 ? ` (mean of ${r.runsMs.length})` : "");
       return {
-        cells: [androidLabel(r.runner), sec(boot), ms(r.runsMs[0]), ms(r.medianMs), sec(boot + r.runsMs[0])],
+        cells: [androidLabel(r.runner), sec(boot), ms(r.runsMs[0]), mid, sec(boot + r.runsMs[0]), r.passed],
       };
     }),
   },
@@ -268,7 +284,8 @@ blocks.push(
     kind: "prose",
     tabs: "android",
     html: [
-      `WebdriverIO shares one Appium session across all 6 tests; its cold first run installs the UiAutomator2 server APKs. Spana's AVD engines start a fresh agent lifecycle per flow.`,
+      `WebdriverIO shares one Appium session across all 6 tests; its cold first run installs the UiAutomator2 server APKs. Spana's AVD engines start a fresh agent lifecycle per flow, so warm Appium and Spana's AVD engines land in the same range. Argent replays declarative v3 YAML through <code>argent e2e run</code> with a per-flow app launch.`,
+      `The Argent and Maestro runs were recorded under elevated macOS host load (load average ~274). Maestro passed 6/6 on 2 of 3 runs (its own reported flow time was 63 s and 95 s); run 3 failed under that load, so its figure is the mean of the 2 passing runs. <code>apksim</code> is a zero-VM Compose simulator: no Google Play Services, WebView or NDK.`,
     ],
   },
 );
@@ -310,7 +327,7 @@ blocks.push(
         cells: ["RAM", `${num(mib(sim.slimReboot.memoryBytes))} MiB (stock ${num(mib(sim.stock.memoryBytes))} MiB)`, "—"],
       },
       { cells: ["5 Settings flows", "—", `${ms(linuxIos.medianMs)} median, ${linuxIos.passed}`] },
-      { cells: ["Needs a Mac", "Yes", "No"] },
+      { cells: ["Needs Mac hardware", "Yes", "No (Apple's simulator EULA still targets Macs)"] },
     ],
   },
 );
@@ -601,6 +618,10 @@ const tip = (r: Row) =>
     --hydrated: #ff6a47;
     --pw: #7fb0e0;
     --wdio: #b3a0e6;
+    --e2e: #5fc29a;
+    --cypress: #e9b949;
+    --argent: #f06292;
+    --maestro: #4fc3c7;
     --base: #8f908b;
     --seg-launchMs: #ff7758;
     --seg-openLinkMs: #6fa8dc;
@@ -623,6 +644,10 @@ const tip = (r: Row) =>
     --hydrated: #9c1f05;
     --pw: #2f6fae;
     --wdio: #6b4fb3;
+    --e2e: #1f8a5c;
+    --cypress: #a8740a;
+    --argent: #b8326a;
+    --maestro: #127a80;
     --base: #8a8b85;
     --seg-launchMs: #c32d0d;
     --seg-openLinkMs: #2f6fae;
@@ -754,6 +779,18 @@ const tip = (r: Row) =>
   [data-tone="wdio"] {
     --tone: var(--wdio);
   }
+  [data-tone="e2e"] {
+    --tone: var(--e2e);
+  }
+  [data-tone="cypress"] {
+    --tone: var(--cypress);
+  }
+  [data-tone="argent"] {
+    --tone: var(--argent);
+  }
+  [data-tone="maestro"] {
+    --tone: var(--maestro);
+  }
   [data-tone="base"] {
     --tone: var(--base);
   }
@@ -858,6 +895,7 @@ const tip = (r: Row) =>
   }
   .bx-bar {
     display: flex;
+    min-width: 3px;
     height: 100%;
     border-radius: 3px;
     background: var(--tone);

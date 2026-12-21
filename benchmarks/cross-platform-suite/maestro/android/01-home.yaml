@@ -1,0 +1,7 @@
+appId: dev.apksim.composeapp
+---
+- launchApp:
+    clearState: false
+- assertVisible: "ComposeApp"
+- assertVisible: "Where to next?"
+- assertVisible: "100 places"

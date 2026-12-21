@@ -1,0 +1,6 @@
+version: 3
+steps:
+  - launch: dev.apksim.composeapp
+  - tap: { text: { equals: Shader } }
+  - tap: { text: { equals: Home } }
+  - await: { visible: { text: ComposeApp } }

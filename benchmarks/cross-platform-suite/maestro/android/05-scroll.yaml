@@ -1,0 +1,13 @@
+appId: dev.apksim.composeapp
+---
+- launchApp:
+    clearState: false
+- assertVisible: "Where to next?"
+- swipe:
+    direction: UP
+    duration: 400
+- assertVisible: "Item \\d+"
+- swipe:
+    direction: DOWN
+    duration: 400
+- assertVisible: "ComposeApp"

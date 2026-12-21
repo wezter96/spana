@@ -1,0 +1,7 @@
+appId: dev.apksim.composeapp
+---
+- launchApp:
+    clearState: false
+- assertVisible: "ComposeApp"
+- tapOn: "Add"
+- assertVisible: "FAB clicks: [1-9]\\d*"

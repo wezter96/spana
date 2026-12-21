@@ -1,0 +1,6 @@
+version: 3
+steps:
+  - launch: dev.apksim.composeapp
+  - tap: { text: { matches: 'Saved \d+' } }
+  - tap: { text: { equals: All } }
+  - await: { visible: { text: "100 places" } }

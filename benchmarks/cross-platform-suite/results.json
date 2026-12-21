@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-21T12:47:00Z",
+  "generatedAt": "2026-12-21T16:45:00Z",
   "suite": "benchmarks/cross-platform-suite",
   "hosts": {
     "darwin": {
@@ -14,7 +14,9 @@
       "wdio": "9.32.0",
       "appium": "3.9.1",
       "apksim": "0.101.0",
-      "simslim": "0.18.0"
+      "simslim": "0.18.0",
+      "maestro": "1.40.0",
+      "argent": "0.39.0"
     },
     "linux": {
       "os": "linux-x64 (Ubuntu 26.04, 7.0.0-48-generic)",
@@ -23,8 +25,11 @@
       "bun": "1.5.0",
       "node": "v22.23.5",
       "chromium": "Google Chrome for Testing 147.0.7727.15",
+      "e2eChromium": "Chromium 159.0.8154.6 (pinned playwright-core 1.65.1)",
       "playwright": "1.66.1",
       "wdio": "9.33.1",
+      "cypress": "16.6.0",
+      "e2e": "0.26.1 (@e2e-dev/web 0.17.2)",
       "x86sim": "0.5.2",
       "agentSim": "0.1.0"
     }
@@ -125,11 +130,25 @@
           "passed": "40/40"
         },
         {
+          "runner": "e2e (@e2e-dev/web)",
+          "runsMs": [5671, 5680, 5769],
+          "medianMs": 5680,
+          "passed": "40/40",
+          "note": "deterministic locators (0 LLM calls); uses pinned playwright-core 1.65.1 Chromium 159 (no executablePath override)"
+        },
+        {
           "runner": "WebdriverIO",
           "runsMs": [13057, 11316, 11313],
           "medianMs": 11316,
           "passed": "40/40",
           "note": "spec-level browser session reuse (8 specs x 5 tests)"
+        },
+        {
+          "runner": "Cypress",
+          "runsMs": [13614, 13623, 13667],
+          "medianMs": 13623,
+          "passed": "40/40*",
+          "note": "40/40 requires chromeWebSecurity: false for 07.2 cross-origin iframe (default security: 39/40); serial single-browser in OSS"
         }
       ],
       "4w": [
@@ -150,6 +169,13 @@
           "runsMs": [917, 947, 933],
           "medianMs": 933,
           "passed": "40/40"
+        },
+        {
+          "runner": "e2e (@e2e-dev/web)",
+          "runsMs": [2229, 2236, 2218],
+          "medianMs": 2229,
+          "passed": "40/40",
+          "note": "deterministic locators (0 LLM calls, fullyParallel: true); Chromium 159 via pinned playwright-core 1.65.1"
         },
         {
           "runner": "Playwright Test",
@@ -228,19 +254,8 @@
           "runner": "Spana Android (apksim, no VM)",
           "runsMs": [1309, 1997, 1077],
           "medianMs": 1309,
-          "passed": "6/6"
-        },
-        {
-          "runner": "Spana Android Lean Agent (AVD sokhem35)",
-          "runsMs": [17872, 19953, 13107],
-          "medianMs": 17872,
-          "passed": "6/6"
-        },
-        {
-          "runner": "Spana Android Direct UiAutomator2 (AVD sokhem35)",
-          "runsMs": [12577, 19309, 25348],
-          "medianMs": 19309,
-          "passed": "6/6"
+          "passed": "6/6",
+          "note": "Zero-VM Compose simulator; does not emulate Google Play Services, WebView, or NDK"
         },
         {
           "runner": "WebdriverIO + Appium UiAutomator2 (AVD sokhem35)",
@@ -249,6 +264,34 @@
           "coldFirstRunMs": 59503,
           "passed": "6/6",
           "note": "Single shared Appium session across all 6 Mocha tests; cold first run installs UiAutomator2 server APKs"
+        },
+        {
+          "runner": "Spana Android Lean Agent (AVD sokhem35)",
+          "runsMs": [17872, 19953, 13107],
+          "medianMs": 17872,
+          "passed": "6/6",
+          "note": "Per-flow lifecycle; cold on-device app_process agent per CLI run"
+        },
+        {
+          "runner": "Spana Android Direct UiAutomator2 (AVD sokhem35)",
+          "runsMs": [12577, 19309, 25348],
+          "medianMs": 19309,
+          "passed": "6/6",
+          "note": "Zero Appium server; per-flow lifecycle"
+        },
+        {
+          "runner": "Argent e2e (AVD sokhem35)",
+          "runsMs": [64870, 63725, 50900],
+          "medianMs": 63725,
+          "passed": "6/6",
+          "note": "Declarative v3 YAML replay via argent e2e run (per-flow app launch); measured under elevated macOS host load (~274)"
+        },
+        {
+          "runner": "Maestro (AVD sokhem35)",
+          "runsMs": [85838, 133091],
+          "medianMs": 109465,
+          "passed": "6/6 (2/3 runs)",
+          "note": "Reported flow time 63 s / 95 s on passing runs; run 3 failed under elevated macOS host load (~274)"
         }
       ]
     }

@@ -1,0 +1,7 @@
+appId: dev.apksim.composeapp
+---
+- launchApp:
+    clearState: false
+- tapOn: "Saved \\d+"
+- tapOn: "All"
+- assertVisible: "100 places"
