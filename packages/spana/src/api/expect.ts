@@ -16,6 +16,8 @@ import {
 } from "../smart/coordinator.js";
 import type { WaitOptions } from "../smart/auto-wait.js";
 import type { StepRecorder } from "../core/step-recorder.js";
+import { assertProfileBudget } from "../profiler/index.js";
+import type { ProfileBudget, ProfileReport } from "../profiler/types.js";
 import {
   formatByteSize,
   isWasmTrapError,
@@ -153,6 +155,11 @@ export interface ToPassExpectation {
   toPass(opts?: RetryAssertionOptions): Promise<void>;
 }
 
+export interface ProfileExpectation {
+  /** Fail with every breached metric (actual vs budget) listed. */
+  toMeetBudget(budget: ProfileBudget): Promise<void>;
+}
+
 export interface PollMatchers<V> {
   toBe(expected: V): Promise<void>;
   toEqual(expected: V): Promise<void>;
@@ -185,6 +192,7 @@ export interface PromiseExpectFn<T extends string = string> {
     noWasmTraps(): Promise<void>;
     wasmMemoryBelow(limit: number | string): Promise<void>;
     minFps(minFps: number, opts?: { durationMs?: number }): Promise<void>;
+    profile(report: ProfileReport): ProfileExpectation;
   };
   /** Assert that the current page URL matches a substring/exact string or RegExp. */
   toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
@@ -200,6 +208,8 @@ export interface PromiseExpectFn<T extends string = string> {
   wasmMemoryBelow(limit: number | string): Promise<void>;
   /** Sample `requestAnimationFrame` cadence over `durationMs` (default 500ms) and assert FPS >= `minFps`. */
   minFps(minFps: number, opts?: { durationMs?: number }): Promise<void>;
+  /** Check an `app.profiler.stop()` report: `await expect.profile(report).toMeetBudget({ maxJankPercent: 5 })`. */
+  profile(report: ProfileReport): ProfileExpectation;
   /** Negated page-level matchers (`expect.not.toHaveURL(...)`, `expect.not.toHaveTitle(...)`). */
   readonly not: {
     toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
@@ -1013,6 +1023,12 @@ export function createPromiseExpect<T extends string = string, R extends string 
         );
       }
     });
+  const profile = (report: ProfileReport): ProfileExpectation => ({
+    toMeetBudget: (budget) =>
+      recordStep(`expect.profile().toMeetBudget(${JSON.stringify(budget)})`, async () =>
+        assertProfileBudget(report, budget),
+      ),
+  });
   const expectFn: PromiseExpectFn<T> = Object.assign(expectFnBase, {
     toHaveURL,
     toHaveTitle,
@@ -1024,6 +1040,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
     noWasmTraps,
     wasmMemoryBelow,
     minFps,
+    profile,
     soft: Object.assign(
       (selector: ExtendedSelector<T>) => buildSelectorExpectation(selector, runSoftSelectorStep),
       {
@@ -1037,6 +1054,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
         wasmMemoryBelow: (limit: number | string) => recordSoft(() => wasmMemoryBelow(limit)),
         minFps: (requiredFps: number, opts?: { durationMs?: number }) =>
           recordSoft(() => minFps(requiredFps, opts)),
+        profile: (report: ProfileReport): ProfileExpectation => ({
+          toMeetBudget: (budget) => recordSoft(() => profile(report).toMeetBudget(budget)),
+        }),
       },
     ),
     // Configurable own property, so the per-flow call timing can wrap it (and count expect.not.* calls).
