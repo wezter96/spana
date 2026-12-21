@@ -70,3 +70,5 @@ node node_modules/electron/install.js
 node ./run.mjs --platform all --runs 3
 node ./run.mjs --platform android-apksim --runs 3
 ```
+
+On an Android AVD, `BENCH_ANDROID_ENGINE=agent` (or `uiautomator2`) runs Spana against the emulator. Add `BENCH_ANDROID_WARM=1` to measure it the way WebdriverIO runs: flows share the running app (`apps.android.reuseRunningApp`) and the on-device agent stays up between runs (`apps.android.warmAgent`). Without it every flow force-stops and relaunches the app.

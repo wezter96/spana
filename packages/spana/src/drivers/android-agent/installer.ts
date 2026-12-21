@@ -2,7 +2,13 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adbForward, adbShell, findADB, ADB_TIMEOUT_MS } from "../../device/android.js";
+import {
+  adbForward,
+  adbShell,
+  findADB,
+  hiddenApiPolicyCommand,
+  ADB_TIMEOUT_MS,
+} from "../../device/android.js";
 import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 import { AndroidAgentClient } from "./client.js";
@@ -10,12 +16,6 @@ import { AndroidAgentClient } from "./client.js";
 const MODULE_DIR = fileURLToPath(new URL(".", import.meta.url));
 const REMOTE_AGENT_PATH = "/data/local/tmp/spana-android-agent.jar";
 const DEFAULT_DEVICE_PORT = 6791;
-
-const HIDDEN_API_KEYS = [
-  "hidden_api_policy",
-  "hidden_api_policy_pre_p_apps",
-  "hidden_api_policy_p_apps",
-];
 
 export interface AndroidAgentSetupOptions {
   /** Override path to `spana-android-agent.jar`. */
@@ -73,14 +73,13 @@ function removeAdbForward(adb: string, serial: string, port: number): void {
   });
 }
 
-function setHiddenApiPolicies(serial: string, action: "put" | "delete"): void {
-  for (const key of HIDDEN_API_KEYS) {
-    bestEffort(() => {
-      const cmd =
-        action === "put" ? `settings put global ${key} 1` : `settings delete global ${key}`;
-      adbShell(serial, cmd);
-    });
-  }
+const KILL_AGENT = "pkill -f com.spana.agent.SpanaAgent 2>/dev/null || true";
+
+/** Set or clear the hidden-API policies and stop any running agent, in one `adb shell` call. */
+function setHiddenApiPoliciesAndKillAgent(serial: string, action: "put" | "delete"): void {
+  bestEffort(() => {
+    adbShell(serial, `${hiddenApiPolicyCommand(action)}; ${KILL_AGENT}`);
+  });
 }
 
 function pushAgentIfNeeded(adb: string, serial: string, localJar: string): void {
@@ -177,10 +176,7 @@ function createAndroidAgentCleanup(
     bestEffort(() => {
       agentProc.kill();
     });
-    bestEffort(() => {
-      adbShell(serial, "pkill -f com.spana.agent.SpanaAgent 2>/dev/null || true");
-    });
-    setHiddenApiPolicies(serial, "delete");
+    setHiddenApiPoliciesAndKillAgent(serial, "delete");
     removeAdbForward(adb, serial, port);
     releasePort(port);
   };
@@ -239,12 +235,9 @@ export async function setupAndroidAgent(
   const devicePort = options.devicePort ?? DEFAULT_DEVICE_PORT;
 
   removeAdbForward(adb, serial, port);
-  // Ensure hidden APIs are accessible for UiAutomationConnection reflection on Android 9-16+
-  setHiddenApiPolicies(serial, "put");
-  // Stop any stale agent or UiAutomator2 server holding the UiAutomation slot
-  bestEffort(() => {
-    adbShell(serial, "pkill -f com.spana.agent.SpanaAgent 2>/dev/null || true");
-  });
+  // Hidden APIs must be reachable for UiAutomationConnection reflection on Android 9-16+, and a
+  // stale agent must not keep holding the UiAutomation slot.
+  setHiddenApiPoliciesAndKillAgent(serial, "put");
 
   pushAgentIfNeeded(adb, serial, jarPath);
   const agentProc = spawnAndroidAgentProcess(adb, serial, devicePort);

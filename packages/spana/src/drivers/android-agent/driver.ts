@@ -3,6 +3,7 @@ import { DriverError, formatError } from "../../errors.js";
 import { Bounds, type Element } from "../../schemas/element.js";
 import type { Selector, SelectorModifiers, SystemUIElementType } from "../../schemas/selector.js";
 import {
+  adbAppState,
   adbClearApp,
   adbForceStop,
   adbLaunchApp,
@@ -13,7 +14,6 @@ import {
   adbSetData,
   adbSetNetworkProfile,
   adbSetWifi,
-  adbShell,
   ADB_TIMEOUT_MS,
 } from "../../device/android.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
@@ -403,15 +403,9 @@ function createAndroidDomChannel(
   return channels.length > 1 ? createCompositeDomChannel(channels) : channels[0];
 }
 
-function queryAndroidAppState(serial: string, pkg: string) {
-  if (!pkg) return "unknown" as const;
-  const pids = adbShell(serial, `pidof ${pkg}`).trim();
-  if (!pids) {
-    const installed = adbShell(serial, `pm list packages ${pkg}`).trim();
-    return installed.includes(pkg) ? ("not_running" as const) : ("not_installed" as const);
-  }
-  const focus = adbShell(serial, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'");
-  return focus.includes(pkg) ? ("foreground" as const) : ("background" as const);
+/** `unknown` when no package is configured; otherwise one `adb shell` lifecycle probe. */
+function androidAppState(serial: string, pkg: string) {
+  return pkg ? adbAppState(serial, pkg) : ("unknown" as const);
 }
 
 function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
@@ -535,7 +529,7 @@ function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
 
     getAppState: (targetPackage) =>
       agentEffect("Get app state failed", async () =>
-        queryAndroidAppState(serial, targetPackage ?? packageName),
+        androidAppState(serial, targetPackage ?? packageName),
       ),
 
     acceptSystemAlert: () =>

@@ -145,6 +145,12 @@ function resolveActionStableFrames(config: ProvConfig): number | undefined {
   return undefined;
 }
 
+function resolveAutoLaunch(platform: Platform, config: ProvConfig): boolean {
+  if (platform === "web") return config.execution?.web?.autoLaunch ?? true;
+  if (platform === "android") return config.execution?.android?.autoLaunch ?? true;
+  return true;
+}
+
 export function buildEngineConfig(
   appId: string,
   platform: Platform,
@@ -183,7 +189,10 @@ export function buildEngineConfig(
       platform,
       webEngine: obscura ? "obscura" : undefined,
     },
-    autoLaunch: platform !== "web" || (config.execution?.web?.autoLaunch ?? true),
+    autoLaunch: resolveAutoLaunch(platform, config),
+    ...ifTruthy(platform === "android" && config.apps?.android?.reuseRunningApp, () => ({
+      reuseRunningApp: true,
+    })),
     profiling: Boolean(config.profiling?.enabled || config.execution?.web?.profiling),
     flowTimeout: config.defaults?.waitTimeout ? config.defaults.waitTimeout * 10 : 60_000,
     toPassTimeout: config.defaults?.toPassTimeout,
@@ -1504,7 +1513,7 @@ async function tryBuildAndroidAgentRuntime(params: {
   try {
     const conn = await setupAndroidAgent(serial, hostPort, {
       jarPath: resolveOptionalPath(androidCfg?.agentJarPath, resolveFromConfig),
-      warm: warmDaemons?.enabled,
+      warm: androidCfg?.warmAgent ?? warmDaemons?.enabled,
       daemonStateFile: warmDaemons?.stateFile,
     });
     const driver = await runEffectPromise(

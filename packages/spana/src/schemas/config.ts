@@ -123,6 +123,19 @@ export interface AppConfig {
   screenshotFormat?: "png" | "jpeg";
   /** JPEG quality (10–100) when `screenshotFormat: "jpeg"` (Android lean agent). Default: 80. */
   screenshotQuality?: number;
+  /**
+   * Android: skip a flow's auto-launch (force-stop + relaunch) when the app is already in the
+   * foreground and the flow asks for no `clearState`, `deepLink`, launch arguments or device
+   * state. Flows then share one running app, as a WebdriverIO/Appium session does, so each flow
+   * starts on the screen the previous one left. A retried flow also starts where its failed
+   * attempt stopped. Default: `false`.
+   */
+  reuseRunningApp?: boolean;
+  /**
+   * Android lean agent: keep the on-device agent running after the run and reuse it on the next
+   * one. Overrides `execution.warmDaemons.enabled` for the agent. Default: that setting.
+   */
+  warmAgent?: boolean;
   /** Optional spana-bridge override for this app target */
   bridge?: BridgeConfig;
 }
@@ -540,9 +553,15 @@ export interface AppiumExecutionConfig {
   autoStartArgs?: readonly string[];
 }
 
+interface AndroidExecutionConfig {
+  /** Launch the app before every Android flow body (default: `true`), like `execution.web.autoLaunch`. */
+  autoLaunch?: boolean;
+}
+
 interface ExecutionConfig {
   mode?: "local" | "appium";
   web?: WebExecutionConfig;
+  android?: AndroidExecutionConfig;
   appium?: AppiumExecutionConfig;
   /** In-app spana-bridge configuration shared across webview targets */
   bridge?: BridgeConfig;
@@ -888,6 +907,8 @@ const appConfigSchema = z
     syncInput: z.boolean().optional(),
     screenshotFormat: z.enum(["png", "jpeg"]).optional(),
     screenshotQuality: z.number().int().min(10).max(100).optional(),
+    reuseRunningApp: z.boolean().optional(),
+    warmAgent: z.boolean().optional(),
     bridge: bridgeConfigSchema.optional(),
   })
   .strict();
@@ -1170,6 +1191,7 @@ const executionConfigSchema = z
   .object({
     mode: z.enum(["local", "appium"]).optional(),
     web: webExecutionConfigSchema.optional(),
+    android: z.object({ autoLaunch: z.boolean().optional() }).strict().optional(),
     appium: appiumExecutionConfigSchema.optional(),
     bridge: bridgeConfigSchema.optional(),
     warmDaemons: warmDaemonConfigSchema.optional(),

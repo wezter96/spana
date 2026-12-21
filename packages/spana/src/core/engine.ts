@@ -25,7 +25,7 @@ import {
 import { step as recordNamedStep, withActiveStepRecorder } from "../api/suite.js";
 import { isInterruptibleFlow, registerNativeFlowRuntime } from "../api/native-runtime.js";
 import { buildRichFlowTrace, writeRichTraceBundle } from "./trace-viewer.js";
-import { mergeLaunchOptions } from "../drivers/launch-options.js";
+import { isPlainLaunch, mergeLaunchOptions } from "../drivers/launch-options.js";
 import type { CoordinatorConfig } from "../smart/coordinator.js";
 import type { Attachment, StepResult, ScenarioStepResult, FlowError } from "../report/types.js";
 import type { ArtifactConfig, ProvConfig, StorybookConfig } from "../schemas/config.js";
@@ -192,6 +192,8 @@ export interface EngineConfig {
   driverType?: string;
   coordinatorConfig: CoordinatorConfig;
   autoLaunch?: boolean;
+  /** Skip the auto-launch when the app is already in the foreground (`apps.android.reuseRunningApp`). */
+  reuseRunningApp?: boolean;
   /** Capture a WebPerfSnapshot at the end of web flows (`spana test --profile`). */
   profiling?: boolean;
   flowTimeout?: number;
@@ -1212,13 +1214,31 @@ function flowStartUrl(rt: FlowRuntime): string | undefined {
   );
 }
 
+/**
+ * `reuseRunningApp`: the auto-launch has nothing to apply and the app is already in front, so
+ * relaunching would only cost a force-stop and a cold start. Only the auto-launch is skipped; an
+ * explicit `app.launch()` in the flow body still relaunches.
+ */
+async function canReuseRunningApp(rt: FlowRuntime): Promise<boolean> {
+  const { getAppState } = rt.driver;
+  if (!rt.config.reuseRunningApp || !getAppState) return false;
+  const launchOptions = mergeLaunchOptions(rt.config.launchOptions, rt.flow.config.launchOptions);
+  if (!isPlainLaunch(launchOptions)) return false;
+  const state = await runEffectPromise(
+    getAppState(rt.effectiveAppId).pipe(Effect.orElseSucceed(() => "unknown" as const)),
+  );
+  return state === "foreground";
+}
+
 async function launchFlowApp(rt: FlowRuntime): Promise<void> {
   const startUrl = flowStartUrl(rt);
   // One navigation straight to the flow's start page instead of `/` and then openLink.
   if (startUrl !== undefined) {
     await rt.flowTimer.phase("bodyMs", () => rt.flowCtx.app.launch({ deepLink: startUrl }));
   } else if (rt.autoLaunch) {
-    await rt.flowTimer.phase("bodyMs", () => rt.flowCtx.app.launch());
+    await rt.flowTimer.phase("bodyMs", async () => {
+      if (!(await canReuseRunningApp(rt))) await rt.flowCtx.app.launch();
+    });
   }
 }
 

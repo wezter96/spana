@@ -2,16 +2,18 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findADB, adbShell, adbInstall, adbForward, ADB_TIMEOUT_MS } from "../../device/android.js";
+import {
+  findADB,
+  adbShell,
+  adbInstall,
+  adbForward,
+  hiddenApiPolicyCommand,
+  ADB_TIMEOUT_MS,
+} from "../../device/android.js";
 import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 
 const MODULE_DIR = fileURLToPath(new URL(".", import.meta.url));
-const HIDDEN_API_KEYS = [
-  "hidden_api_policy",
-  "hidden_api_policy_pre_p_apps",
-  "hidden_api_policy_p_apps",
-];
 
 export interface UiAutomator2SetupOptions {
   /** Reuse a healthy warm UiAutomator2 server if already running, and leave it up between runs */
@@ -151,24 +153,19 @@ function relaxHiddenApiPolicy(serial: string): void {
   // Android 16 (API 36)+ enforces hidden-API restrictions that break
   // AccessibilityNodeInfo's `mSealed` reflection inside UiAutomator2 server.
   // Relax the policy for the run (matching Appium's driver) and restore on exit.
-  for (const key of HIDDEN_API_KEYS) {
-    bestEffort(() => {
-      adbShell(serial, `settings put global ${key} 1`);
-    });
-  }
+  bestEffort(() => {
+    adbShell(serial, hiddenApiPolicyCommand("put"));
+  });
 }
 
 function restoreUiAutomator2DeviceState(serial: string): void {
-  for (const pkg of ["io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test"]) {
-    bestEffort(() => {
-      adbShell(serial, `am force-stop ${pkg}`);
-    });
-  }
-  for (const key of HIDDEN_API_KEYS) {
-    bestEffort(() => {
-      adbShell(serial, `settings delete global ${key}`);
-    });
-  }
+  bestEffort(() => {
+    adbShell(
+      serial,
+      "am force-stop io.appium.uiautomator2.server; am force-stop io.appium.uiautomator2.server.test; " +
+        hiddenApiPolicyCommand("delete"),
+    );
+  });
 }
 
 async function tryReuseWarmUiAutomator2(

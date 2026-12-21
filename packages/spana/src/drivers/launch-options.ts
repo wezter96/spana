@@ -102,6 +102,17 @@ export function hasLaunchDeviceState(deviceState?: DeviceStateConfig): boolean {
   return Boolean(deviceState?.language || deviceState?.locale || deviceState?.timeZone);
 }
 
+/** True when a launch has nothing to apply: no state clearing, deep link, arguments or device state. */
+export function isPlainLaunch(opts?: LaunchOptions): boolean {
+  return !(
+    opts?.clearState ||
+    opts?.clearKeychain ||
+    opts?.deepLink ||
+    hasLaunchDeviceState(opts?.deviceState) ||
+    (opts?.launchArguments && Object.keys(opts.launchArguments).length > 0)
+  );
+}
+
 export function deviceStateToAppiumCapabilities(
   platform: Extract<Platform, "android" | "ios">,
   deviceState?: DeviceStateConfig,
