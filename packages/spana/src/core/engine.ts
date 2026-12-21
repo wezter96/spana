@@ -15,7 +15,13 @@ import {
 import type { Platform } from "../schemas/selector.js";
 import { createPromiseApp, resolveFlowUrl } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
-import { createFlowAgent, type AgentProviderConfig } from "../api/agent-fixture.js";
+import {
+  createFlowAgent,
+  withActiveReplayCache,
+  type ActiveReplayCache,
+  type AgentProviderConfig,
+  type FlowAgent,
+} from "../api/agent-fixture.js";
 import { step as recordNamedStep, withActiveStepRecorder } from "../api/suite.js";
 import { isInterruptibleFlow, registerNativeFlowRuntime } from "../api/native-runtime.js";
 import { buildRichFlowTrace, writeRichTraceBundle } from "./trace-viewer.js";
@@ -233,7 +239,10 @@ interface FlowRuntime {
   readonly extraCleanups: Array<() => Promise<void>>;
   readonly app: ReturnType<typeof createPromiseApp>;
   readonly expect: ReturnType<typeof createPromiseExpect>;
-  readonly agent: ReturnType<typeof createFlowAgent>;
+  /** Replay settings the flow body runs under; `createFlowAgent()` calls inside it inherit them. */
+  readonly replayCache: ActiveReplayCache;
+  /** The flow's agent, or `undefined` when the flow never touched `ctx.agent`. */
+  readonly createdAgent: () => FlowAgent | undefined;
   readonly flowTimer: FlowTimer;
   readonly flowAbort: AbortController;
   readonly flowCtx: EngineFlowContext;
@@ -422,14 +431,22 @@ function setupFlowSession(
     flowMeta,
     config.visualRegression,
   );
-  const agent = createFlowAgent({
-    flowName: flow.name,
-    platform,
-    app,
-    cacheDir: config.replayCache?.dir,
-    cacheMode: config.strictCache ? "strict" : config.replayCache?.mode,
+  const replayCache: ActiveReplayCache = {
+    mode: config.strictCache ? "strict" : config.replayCache?.mode,
+    dir: config.replayCache?.dir,
     provider: config.agent,
-  });
+  };
+  // Built on first `ctx.agent` access, so flows without agent steps pay nothing.
+  let agent: FlowAgent | undefined;
+  const getAgent = (): FlowAgent =>
+    (agent ??= createFlowAgent({
+      flowName: flow.name,
+      platform,
+      app,
+      cacheDir: replayCache.dir,
+      cacheMode: replayCache.mode,
+      provider: replayCache.provider,
+    }));
 
   const flowTimer = new FlowTimer({ sourcePath: flow.sourcePath });
   const flowAbort = new AbortController();
@@ -444,7 +461,9 @@ function setupFlowSession(
     sessions,
     workerIndex,
     parallelIndex,
-    agent,
+    get agent() {
+      return getAgent();
+    },
     step: recordNamedStep,
     skip: skipRuntime,
     updateBaselines: flowMeta.updateBaselines,
@@ -479,7 +498,8 @@ function setupFlowSession(
     extraCleanups,
     app,
     expect,
-    agent,
+    replayCache,
+    createdAgent: () => agent,
     flowTimer,
     flowAbort,
     flowCtx,
@@ -943,7 +963,9 @@ async function runFlowBodyWithTimeout(rt: FlowRuntime): Promise<void> {
     await rt.flowTimer.phase("bodyMs", () => {
       let timedOut: Error | undefined;
       const body = withActiveStepRecorder(rt.stepRecorder, () =>
-        rt.flowTimer.userCode(() => rt.flow.fn(rt.flowCtx)),
+        withActiveReplayCache(rt.replayCache, () =>
+          rt.flowTimer.userCode(() => rt.flow.fn(rt.flowCtx)),
+        ),
       );
       const guardedBody = (async () => {
         try {
@@ -985,7 +1007,7 @@ async function finalizePassedFlowResult(
   rt: FlowRuntime,
   cassette: AttachedCassette | undefined,
 ): Promise<TestResult> {
-  rt.agent.finalize(true);
+  rt.createdAgent()?.finalize(true);
   if (cassette?.stats.missed.length) {
     throw new Error(
       `networkCassette replay has no recording for ${cassette.stats.missed.length} call(s), e.g. ${cassette.stats.missed[0]}. Record again with mode "record" or "auto".`,
@@ -1028,7 +1050,7 @@ async function handleCassetteOnFailure(
 }
 
 function finalizeExpectedFailureResult(rt: FlowRuntime, error: Error): TestResult {
-  rt.agent.finalize(true);
+  rt.createdAgent()?.finalize(true);
   const steps = rt.stepRecorder.getSteps();
   const durationMs = Date.now() - rt.start;
   return {
@@ -1077,7 +1099,7 @@ async function finalizeFailedFlowResult(
   error: Error,
   softFailureError: Error | undefined,
 ): Promise<TestResult> {
-  rt.agent.finalize(false);
+  rt.createdAgent()?.finalize(false);
   const failArtifactsStarted = performance.now();
   const artifactDriver = getArtifactDriver(rt);
   const attachments = await captureArtifacts(

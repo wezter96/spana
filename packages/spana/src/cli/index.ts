@@ -12,6 +12,7 @@ import {
 } from "../machine.js";
 import { configCommandError, normalizeErrorMessage } from "./command-errors.js";
 import { isFlowStubPreset, isInitPreset } from "./scaffolds.js";
+import { readReplayCacheFlag, type ReplayCacheFlags } from "./replay-cache-flags.js";
 
 const args = process.argv.slice(2);
 const command = args[0] === "test" && args.includes("--ui") ? "ui" : args[0];
@@ -142,7 +143,7 @@ if (command === "test") {
   let lastFailed = false;
   let changed = false;
   let changedSince: string | undefined;
-  let strictCache = false;
+  const replayCacheFlags: ReplayCacheFlags = {};
   let watch = false;
   let updateBaselines = false;
   let jsCoverage = false;
@@ -156,7 +157,10 @@ if (command === "test") {
     const arg = args[i];
     if (arg === undefined) continue;
     const next = args[i + 1];
-    if (arg === "--platform" && next) {
+    const replayArgs = readReplayCacheFlag(arg, next, replayCacheFlags);
+    if (replayArgs > 0) {
+      i += replayArgs - 1;
+    } else if (arg === "--platform" && next) {
       platforms.push(...parsePlatforms(next));
       i++;
     } else if (arg === "--tag" && next) {
@@ -268,8 +272,6 @@ if (command === "test") {
     } else if (arg === "--changed-since" && next) {
       changedSince = next;
       i++;
-    } else if (arg === "--strict-cache") {
-      strictCache = true;
     } else if (arg === "--watch") {
       watch = true;
     } else if (arg === "--update-baselines") {
@@ -333,7 +335,7 @@ if (command === "test") {
     lastFailed,
     changed,
     changedSince,
-    strictCache,
+    ...replayCacheFlags,
     watch,
     updateBaselines,
     jsCoverage,
@@ -535,7 +537,7 @@ if (command === "test") {
   let jsonMode = false;
   for (let i = 2; i < args.length; i++) {
     const next = args[i + 1];
-    if (args[i] === "--dir" && next) {
+    if ((args[i] === "--dir" || args[i] === "--cache-dir") && next) {
       cacheDir = next;
       i++;
     }
@@ -1034,7 +1036,7 @@ if (command === "test") {
   );
   console.log("  spana report                   Open the latest HTML report");
   console.log(
-    "  spana cache [inspect|clear]    Inspect or clear verified replay cache (.spana/cache)",
+    "  spana cache [ls|clear] [--cache-dir <path>] [--match <text>]  Inspect or clear the agent replay cache (.spana/cache)",
   );
   console.log(
     "  spana explore <goal>           Explore toward a goal, report findings, emit a .flow.ts draft",
@@ -1080,7 +1082,11 @@ if (command === "test") {
   console.log("  --last-failed              Rerun only flows that failed in the last Spana run");
   console.log("  --changed                  Run only changed flow files from git");
   console.log("  --changed-since <ref>      Run configured CI test filters against git base ref");
-  console.log("  --strict-cache             Fail on replay cache mismatch without calling an LLM");
+  console.log(
+    "  --strict-cache             Replay agent steps only: fail on a missing or stale recording, never call the model",
+  );
+  console.log("  --no-cache                 Ignore replay recordings and run agent steps live");
+  console.log("  --cache-dir <path>         Replay cache directory (default: .spana/cache)");
   console.log("  --watch                    Rerun automatically when flow/config files change");
   console.log("  --quiet, -q                Only show failures and final summary");
   console.log("  --device <id>              Target a specific device by ID");

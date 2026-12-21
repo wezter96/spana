@@ -340,6 +340,9 @@ async function tryRunProjectMultiProcess(
           trace: scopedOpts.trace,
           headed: scopedOpts.headed,
           bail: scopedOpts.bail,
+          strictCache: scopedOpts.strictCache,
+          noCache: scopedOpts.noCache,
+          cacheDir: scopedOpts.cacheDir,
         });
         return {
           command: process.execPath,

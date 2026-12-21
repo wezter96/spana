@@ -14,6 +14,8 @@ export interface CacheInspectEntry {
   actionCount: number;
   recordedAt: string;
   verifiedBy: string;
+  /** False when no assertion confirmed the recording or it holds no actions (replay skips an empty one). */
+  verified: boolean;
 }
 
 export interface CacheInspectResult {
@@ -21,6 +23,8 @@ export interface CacheInspectResult {
   exists: boolean;
   entryCount: number;
   entries: CacheInspectEntry[];
+  /** `.json` files that are not replay recordings (corrupt or from another schema); replay ignores them. */
+  unreadable: string[];
 }
 
 export interface CacheClearResult {
@@ -38,6 +42,7 @@ function toCacheInspectEntry(
   if (parsed["schemaVersion"] !== 1 || !Array.isArray(actions)) {
     return undefined;
   }
+  const verifiedBy = asOptString(parsed["verifiedBy"]) ?? "";
   return {
     key: asOptString(parsed["key"]) ?? file.replace(/\.json$/, ""),
     filePath: fullPath,
@@ -46,7 +51,8 @@ function toCacheInspectEntry(
     goal: asOptString(parsed["goal"]) ?? "",
     actionCount: actions.length,
     recordedAt: asOptString(parsed["recordedAt"]) ?? "",
-    verifiedBy: asOptString(parsed["verifiedBy"]) ?? "",
+    verifiedBy,
+    verified: verifiedBy !== "" && actions.length > 0,
   };
 }
 
@@ -60,7 +66,7 @@ function readCacheInspectEntry(fullPath: string, file: string): CacheInspectEntr
 export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResult {
   const resolved = resolve(cacheDir);
   if (!existsSync(resolved)) {
-    return { cacheDir: resolved, exists: false, entryCount: 0, entries: [] };
+    return { cacheDir: resolved, exists: false, entryCount: 0, entries: [], unreadable: [] };
   }
 
   const files = readdirSync(resolved)
@@ -68,9 +74,12 @@ export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResul
     .toSorted();
 
   const entries: CacheInspectEntry[] = [];
+  const unreadable: string[] = [];
   for (const file of files) {
-    const entry = readCacheInspectEntry(join(resolved, file), file);
+    const fullPath = join(resolved, file);
+    const entry = readCacheInspectEntry(fullPath, file);
     if (entry) entries.push(entry);
+    else unreadable.push(fullPath);
   }
 
   return {
@@ -78,6 +87,7 @@ export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResul
     exists: true,
     entryCount: entries.length,
     entries,
+    unreadable,
   };
 }
 
@@ -109,15 +119,36 @@ export function clearReplayCache(
   };
 }
 
+function formatUnreadable(unreadable: readonly string[]): string[] {
+  if (unreadable.length === 0) return [];
+  return [
+    "",
+    `Ignored ${unreadable.length} file(s) that are not replay recordings:`,
+    ...unreadable.map((p) => `  ✗ ${p}`),
+  ];
+}
+
 export function formatCacheInspectTable(result: CacheInspectResult): string {
   if (result.entryCount === 0) {
-    return `No verified replay cache entries in ${result.cacheDir}.`;
+    return [
+      `No verified replay cache entries in ${result.cacheDir}.`,
+      ...formatUnreadable(result.unreadable),
+    ].join("\n");
   }
-  const lines = [`Verified replay cache (${result.entryCount} entries in ${result.cacheDir}):`, ""];
+  const verifiedCount = result.entries.filter((e) => e.verified).length;
+  const lines = [
+    `Replay cache: ${result.entryCount} entries (${verifiedCount} verified) in ${result.cacheDir}:`,
+    "",
+  ];
   for (const e of result.entries) {
+    const state = e.verified
+      ? `✓ verified by ${e.verifiedBy}`
+      : e.actionCount === 0
+        ? "⚠ empty, replay skips it"
+        : "⚠ unverified";
     lines.push(
-      `  • [${e.platform}] ${e.flowName} — "${e.goal}" (${e.actionCount} actions, key=${e.key})`,
+      `  • [${e.platform}] ${e.flowName} — "${e.goal}" (${e.actionCount} actions, ${state}, recorded ${e.recordedAt || "?"}, key=${e.key})`,
     );
   }
-  return lines.join("\n");
+  return [...lines, ...formatUnreadable(result.unreadable)].join("\n");
 }

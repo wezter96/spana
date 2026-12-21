@@ -41,14 +41,16 @@ spana test [path] [options]
 
 ### Iteration helpers
 
-| Flag                    | Description                                                                                                                |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `--watch`               | Re-run when flows or config change                                                                                         |
-| `--changed`             | Run only changed flow files from git                                                                                       |
-| `--changed-since <ref>` | Run the `filters` from `spana.config.ts` against the git diff from `<ref>`. Without `filters`, it warns and runs all flows |
-| `--last-failed`         | Re-run only flows that failed in the last run                                                                              |
-| `--update-baselines`    | Rewrite screenshot and file-based ARIA snapshot baselines                                                                  |
-| `--strict-cache`        | Accepted for replay cache strict mode, but `spana test` does not use it yet (see [Replay Cache](/cli/agent-commands/))     |
+| Flag                    | Description                                                                                                                                           |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--watch`               | Re-run when flows or config change                                                                                                                    |
+| `--changed`             | Run only changed flow files from git                                                                                                                  |
+| `--changed-since <ref>` | Run the `filters` from `spana.config.ts` against the git diff from `<ref>`. Without `filters`, it warns and runs all flows                            |
+| `--last-failed`         | Re-run only flows that failed in the last run                                                                                                         |
+| `--update-baselines`    | Rewrite screenshot and file-based ARIA snapshot baselines                                                                                             |
+| `--strict-cache`        | Replay `agent.act()` steps from the cache only: fail on a missing or stale recording, never call the model (see [Replay Cache](/cli/agent-commands/)) |
+| `--no-cache`            | Ignore replay recordings and run `agent.act()` steps live; they are recorded again once verified                                                      |
+| `--cache-dir <path>`    | Replay cache directory (default `.spana/cache`)                                                                                                       |
 
 ### Output and configuration
 

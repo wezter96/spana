@@ -73,6 +73,8 @@ export async function buildAppiumAndroidRuntime(
       launchOptions: config.launchOptions,
       hooks: config.hooks,
       visualRegression: config.visualRegression,
+      replayCache: config.replayCache,
+      agent: config.agent,
     },
   };
 }
@@ -153,6 +155,8 @@ export async function buildAppiumIOSRuntime(
       launchOptions: config.launchOptions,
       hooks: config.hooks,
       visualRegression: config.visualRegression,
+      replayCache: config.replayCache,
+      agent: config.agent,
     },
   };
 }

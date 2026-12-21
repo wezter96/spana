@@ -66,16 +66,36 @@ obscura is not a full browser: see [the gaps listed under fast flows](/guides/fa
 
 ## Verified Replay Cache (`.spana/cache/` & `--strict-cache`)
 
-`ReplaySession` and `ReplayCacheStore` (exported from `spana-test`) record agentic actions to `.spana/cache/` only **after** a real assertion verifies them. On a cache hit, `ReplaySession.act()` replays the recorded actions with no LLM call.
+Every flow gets an `agent` on its context. `agent.act(goal)` replays the recording for that goal from `.spana/cache/` with no model call. On a miss, it asks the model configured under `agent` in `spana.config.ts` (or `SPANA_AGENT_MODEL`, `SPANA_AGENT_BASE_URL`, `SPANA_AGENT_API_KEY`). Spana saves the new recording only after the flow passes or `agent.assert()` succeeds. A replay needs no model and no API key.
 
-`ReplaySession` has three modes: `read-write` (default: on a miss or mismatch, hand off to the executor and save the healed recording), `strict` (fail on a missing or mismatched recording), and `off`.
-
-```bash
-# Accepted by the CLI, but not yet passed to the runner
-spana test --strict-cache
+```ts
+export default flow("checkout", async ({ agent, expect }) => {
+  if (!agent) return; // only custom runners leave it out
+  await agent.act("log in", {
+    secrets: { password: secret("PASSWORD", { fromEnv: true }) },
+  });
+  await expect({ testID: "dashboard" }).toBeVisible();
+  await agent.assert("the cart is empty");
+  const order = await agent.extract("the order total", Schema.Struct({ total: Schema.Finite }));
+});
 ```
 
-Today, `spana test` accepts `--strict-cache` and the `replayCache` config key but does not use them. To get strict mode, create `ReplaySession` with `mode: "strict"` in your own code.
+| Flag / config                                   | Effect                                                                                                                                                                                                |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--strict-cache` / `replayCache.mode: "strict"` | Replay only. A missing recording throws `ReplayCacheError` with code `REPLAY_CACHE_MISS`, and one that no longer matches the screen throws `REPLAY_STALE`. It never calls the model and never writes. |
+| `--no-cache` / `replayCache.mode: "refresh"`    | Ignore recordings and run every agent step live. A step is recorded again once it is verified.                                                                                                        |
+| `replayCache.mode: "off"`                       | Ignore recordings and never record.                                                                                                                                                                   |
+| `--cache-dir <path>` / `replayCache.dir`        | Use another cache directory (default `.spana/cache`).                                                                                                                                                 |
+
+`--strict-cache` and `--no-cache` together are rejected. The flags reach `--processes` worker processes too. A `createFlowAgent()` you call inside a flow inherits them, and a strict run overrides the `cacheMode` you pass.
+
+```bash
+spana test --strict-cache            # CI: zero model calls, fail on drift
+spana cache ls --cache-dir .spana/cache
+spana cache clear --match checkout
+```
+
+`spana cache ls` marks each recording as verified or unverified and lists files in the directory that are not recordings.
 
 ## `spana selectors`
 
