@@ -123,7 +123,9 @@ function Player({ trace, video }: { trace?: Trace; video?: string }) {
         onKeyDown={(e) => {
           const move = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
           const next = trace?.steps[index + (move ?? 0)];
-          if (!move || !next || e.target instanceof HTMLInputElement) return;
+          // Inputs and the video keep their own arrow keys (caret, seeking).
+          const own = e.target instanceof HTMLInputElement || e.target instanceof HTMLVideoElement;
+          if (!move || !next || own) return;
           e.preventDefault();
           inspect(next, index + move);
         }}

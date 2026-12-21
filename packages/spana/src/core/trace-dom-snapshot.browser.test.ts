@@ -11,7 +11,8 @@ import { parseDomSnapshots } from "./dom-snapshot.js";
 import { executeFlow, type EngineConfig } from "./engine.js";
 import type { RichFlowTrace } from "./trace-viewer.js";
 
-const PAGE = `<!doctype html><html><head><title>Snap</title>
+const PAGE = `<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width"><title>Snap</title>
 <style>.done { color: rgb(0, 128, 0); }</style>
 <script>window.loaded = true;</script></head>
 <body>
@@ -26,6 +27,7 @@ document.querySelector('[data-testid=go]').addEventListener('click', () => {
   const out = document.querySelector('[data-testid=out]');
   out.textContent = 'Hello ' + document.querySelector('[data-testid=name]').value;
   out.className = 'done';
+  console.log('clicked go');
 });
 </script></body></html>`;
 
@@ -47,7 +49,11 @@ describe("trace.json DOM time-travel snapshots", () => {
     base = `http://127.0.0.1:${addr.port}`;
     browser = await launchDirectCdpBrowser({ headless: true });
     driver = await runEffectPromise(
-      makeLightweightCdpDriver({ cdpUrl: browser.browserWsUrl, useBrowserContexts: true }),
+      makeLightweightCdpDriver({
+        cdpUrl: browser.browserWsUrl,
+        useBrowserContexts: true,
+        recordHar: true,
+      }),
     );
   });
   afterAll(async () => {
@@ -112,10 +118,36 @@ describe("trace.json DOM time-travel snapshots", () => {
     bunExpect(afterTap).not.toContain("hunter2");
 
     for (const entry of snapshots.values()) {
-      bunExpect(entry.html ?? "").not.toMatch(/<script/i);
+      bunExpect(entry.html ?? "").not.toMatch(/<script|&lt;meta/i);
       bunExpect(entry.html ?? "").not.toMatch(/\sonclick=/i);
       bunExpect(entry.html ?? "").not.toContain("javascript:");
       bunExpect(entry.viewport.width).toBeGreaterThan(0);
+    }
+
+    // Console and network rows carry the same wall clock as the step windows.
+    const tapWindow = tap.wallTimeMs ?? { start: Infinity, end: -Infinity };
+    const log = trace.consoleLogs.find((l) => l.text === "clicked go");
+    bunExpect(log?.timestampMs).toBeGreaterThanOrEqual(tapWindow.start);
+    bunExpect(log?.timestampMs).toBeLessThanOrEqual(tapWindow.end + 500);
+    const open = trace.steps.find((s) => s.command === "openLink")?.wallTimeMs;
+    const doc = trace.network.find((r) => r.url.endsWith("/form"));
+    bunExpect(doc?.startedAtMs).toBeGreaterThanOrEqual((open?.start ?? Infinity) - 100);
+    bunExpect(doc?.startedAtMs).toBeLessThanOrEqual((open?.end ?? -Infinity) + 100);
+
+    // What the viewer draws: the Before snapshot of the tap, rendered at the same viewport,
+    // puts the button exactly where the recorded target rect says.
+    const beforeTap = snapshots.get(tap.beforeSnapshotId ?? "")?.html;
+    if (!beforeTap || !driver) throw new Error("expected the tap's Before snapshot");
+    await runEffectPromise(driver.openLink("about:blank"));
+    const drawn = await runEffectPromise(
+      driver.evaluate<{ x: number; y: number; width: number; height: number }>(`(() => {
+        document.open(); document.write(${JSON.stringify(beforeTap)}); document.close();
+        const r = document.querySelector('[data-testid=go]').getBoundingClientRect();
+        return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height };
+      })()`),
+    );
+    for (const key of ["x", "y", "width", "height"] as const) {
+      bunExpect(Math.abs(drawn[key] - (tap.targetRect?.[key] ?? Infinity))).toBeLessThanOrEqual(1);
     }
 
     // The standalone viewer page does not embed the snapshots a second time.

@@ -121,7 +121,7 @@ const DOM_SNAPSHOT_SCRIPT = String.raw`((phase, maxBytes) => {
     if (style) head.appendChild(style);
   }
 
-  root.querySelectorAll('script, noscript, base, meta[http-equiv], object, embed, link[rel~="preload" i], link[rel~="modulepreload" i], link[rel~="prefetch" i]').forEach((n) => n.remove());
+  root.querySelectorAll('script, noscript, base, meta, object, embed, link[rel~="preload" i], link[rel~="modulepreload" i], link[rel~="prefetch" i]').forEach((n) => n.remove());
   for (const el of [root, ...root.querySelectorAll("*")]) {
     for (const attr of Array.from(el.attributes)) {
       const name = attr.name.toLowerCase();
