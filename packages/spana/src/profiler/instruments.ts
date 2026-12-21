@@ -11,7 +11,13 @@ export type InstrumentsTemplate = (typeof TEMPLATES)[number];
 /** Table each template's summary is read from. Allocations has none we summarize. */
 const EXPORT_SCHEMAS: Record<InstrumentsTemplate, readonly string[]> = {
   "Time Profiler": ["time-profile"],
-  "Animation Hitches": ["hitches", "hitches-frame-lifetimes"],
+  // Xcode's Hitches.instrdst defines `hitches-summary` and `hitches-lifetime-interval`;
+  // CoreAnimation.instrdst defines `coreanimation-lifetime-interval`.
+  "Animation Hitches": [
+    "hitches-summary",
+    "hitches-lifetime-interval",
+    "coreanimation-lifetime-interval",
+  ],
   Allocations: [],
 };
 
@@ -83,6 +89,7 @@ interface OpenElement extends XmlValue {
 }
 
 const TOKEN_RE = /<(\/?)([\w:-]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|([^<]+)/g;
+const BACKTRACE_TAGS = new Set(["backtrace", "tagged-backtrace", "kperf-bt"]);
 
 /**
  * Rows of an `xctrace export` document, keyed by table schema. xctrace writes each repeated
@@ -104,7 +111,12 @@ function readXctraceRows(xml: string): Map<string, XmlValue[][]> {
     };
     if (el.id) byId.set(el.id, value);
     const parent = stack.at(-1);
-    if (parent?.tag === "backtrace" && value.tag === "frame" && parent.leaf === undefined) {
+    if (
+      parent &&
+      BACKTRACE_TAGS.has(parent.tag) &&
+      value.tag === "frame" &&
+      parent.leaf === undefined
+    ) {
       parent.leaf = value.name ?? "";
     }
     if (row && stack.length === rowDepth + 1) row.push(value);
@@ -132,6 +144,7 @@ function readXctraceRows(xml: string): Map<string, XmlValue[][]> {
     }
     const attrs = parseAttributes(rawAttrs);
     if (tag === "schema") schema = attrs["name"] ?? "";
+    else if (tag === "table" && attrs["schema"]) schema = attrs["schema"];
     if (tag === "row") {
       row = [];
       rowDepth = stack.length;
@@ -160,7 +173,8 @@ function timeProfile(rows: XmlValue[][]) {
     // Time Profiler samples every 1 ms unless the row says otherwise.
     const weight = nsToMs(valueOf(row, "weight")?.text);
     const ms = Number.isFinite(weight) ? weight : 1;
-    const leaf = valueOf(row, "backtrace")?.leaf || "(unknown)";
+    const bt = row.find((v) => BACKTRACE_TAGS.has(v.tag));
+    const leaf = bt?.leaf || "(unknown)";
     totalMs += ms;
     const spot = hot.get(leaf) ?? {
       functionName: leaf,
@@ -200,6 +214,8 @@ function hitchFrames(xml: string, hitches: XmlValue[][], frames: XmlValue[][]): 
   return metrics;
 }
 
+const isFrameSchema = (s: string) => s.includes("frame") || s.includes("lifetime-interval");
+
 /** Summarize `xctrace export` XML (Time Profiler and/or Animation Hitches tables). */
 export function parseXctraceExportXml(
   xml: string,
@@ -208,8 +224,8 @@ export function parseXctraceExportXml(
   const rowsOf = (match: (schema: string) => boolean) =>
     [...tables].filter(([s]) => match(s)).flatMap(([, rows]) => rows);
   const samples = rowsOf((s) => s === "time-profile" || s === "time-sample");
-  const hitches = rowsOf((s) => s.includes("hitch") && !s.includes("frame"));
-  const frames = rowsOf((s) => s.includes("frame"));
+  const hitches = rowsOf((s) => s.includes("hitch") && !isFrameSchema(s));
+  const frames = rowsOf(isFrameSchema);
   const out: Pick<ProfileReport, "frames" | "cpu" | "warnings"> = {};
   if (samples.length > 0) out.cpu = timeProfile(samples);
   if (hitches.length > 0 || frames.length > 0) out.frames = hitchFrames(xml, hitches, frames);
@@ -287,8 +303,20 @@ export function createIosProfiler(options: IosProfilerOptions): Profiler {
       await exited;
       const durationMs = Date.now() - startedAtMs;
       const failed: string[] = [];
+      const schemas = EXPORT_SCHEMAS[template];
+      let targetSchemas: readonly string[] = schemas;
+      if (schemas.length > 1) {
+        // Check the trace TOC so we only export schemas present in this Xcode version's trace.
+        const toc = await exec(["xctrace", "export", "--input", tracePath, "--toc"]).catch(
+          () => "",
+        );
+        if (toc) {
+          const present = schemas.filter((s) => toc.includes(`schema="${s}"`));
+          if (present.length > 0) targetSchemas = present;
+        }
+      }
       const xml = await Promise.all(
-        EXPORT_SCHEMAS[template].map((s) =>
+        targetSchemas.map((s) =>
           exec(buildXctraceExportArgs(tracePath, s)).catch((error: unknown) => {
             failed.push(`xctrace export of ${s} failed: ${String(error)}`);
             return "";

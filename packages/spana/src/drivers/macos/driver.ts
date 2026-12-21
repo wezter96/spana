@@ -28,6 +28,8 @@ export interface MacOSDriverOptions {
   appiumUrl?: string;
   /** Optional macOS window ID for targeted `screencapture -l <windowId>`. */
   windowId?: number;
+  /** Maximum Accessibility tree walk depth for JXA `dumpHierarchy` (default 12). */
+  maxDepth?: number;
   /** Optional DOM channel (e.g. `spana-bridge`). */
   domChannel?: DomChannel;
   /** Injectable command runner for unit tests. */
@@ -78,6 +80,19 @@ const W3C_KEYS = new Map<string, string>([
   ["arrowdown", "\uE015"],
 ]);
 
+function annotateMacOSPermissionError(file: string, detail: string): string {
+  if (file === "osascript" && /not allowed assistive access|-1719|-25211/i.test(detail)) {
+    return `${detail} (enable Accessibility permission for your terminal/runner in System Settings > Privacy & Security > Accessibility)`;
+  }
+  if (file === "osascript" && /-1743|Not authorized to send Apple events/i.test(detail)) {
+    return `${detail} (enable Automation permission for System Events in System Settings > Privacy & Security > Automation)`;
+  }
+  if (file === "screencapture" && /could not create image from display/i.test(detail)) {
+    return `${detail} (enable Screen Recording permission for your terminal/runner in System Settings > Privacy & Security > Screen & System Audio Recording, and ensure a display is unlocked)`;
+  }
+  return detail;
+}
+
 function defaultExecRunner(
   file: string,
   args: string[],
@@ -90,7 +105,8 @@ function defaultExecRunner(
       { encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
-          reject(new Error(`${file} ${args.join(" ")} failed: ${stderr.trim() || err.message}`));
+          const detail = annotateMacOSPermissionError(file, stderr.trim() || err.message);
+          reject(new Error(`${file} ${args.join(" ")} failed: ${detail}`));
           return;
         }
         resolve(stdout);
@@ -204,6 +220,7 @@ function buildMacOSDriverService(
       const script = buildMacOSAXDumpScript({
         appName: options.appName,
         bundleId: options.bundleId ?? (currentTarget.includes(".") ? currentTarget : undefined),
+        maxDepth: options.maxDepth,
       });
       const raw = await runJxa(script);
       const parsed = parseMacOSAXTree(raw);

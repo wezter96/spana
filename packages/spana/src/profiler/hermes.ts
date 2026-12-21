@@ -124,8 +124,8 @@ function summarizeCpuProfile(profile: unknown, top = 10): CpuMetrics {
   let totalUs = 0;
   for (const [i, sample] of samples.entries()) {
     const node = nodes.get(Number(sample));
-    // Sample i lasts until the next sample.
-    const us = asOptNumber(deltas[i + 1]) ?? 0;
+    // Sample i lasts until the next sample; clamp clock-skew negative deltas to 0.
+    const us = Math.max(0, asOptNumber(deltas[i + 1]) ?? 0);
     if (!node || NON_JS_NODES.has(node.functionName)) continue;
     totalUs += us;
     const key = `${node.functionName}\u0000${node.url ?? ""}`;

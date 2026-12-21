@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { isRecord } from "../../core/type-guards.js";
 import { isAndroidTvProperties } from "../../device/android.js";
 import { discoverDevices } from "../../device/discover.js";
@@ -179,6 +179,38 @@ describe("macOS driver & AX tree parser", () => {
       true,
     );
   });
+
+  test.skipIf(process.platform !== "darwin")(
+    "live macOS JXA dumpHierarchy and screencapture smoke check",
+    async () => {
+      const driver = await Effect.runPromise(createMacOSDriver({ appName: "Finder", maxDepth: 2 }));
+      const dumpOutcome = await Effect.runPromise(Effect.result(driver.dumpHierarchy));
+      const dumpOk = Result.isSuccess(dumpOutcome);
+      const dumpSummary = dumpOk ? parseMacOSAXTree(dumpOutcome.success) : undefined;
+      const dumpErr = dumpOk ? "" : dumpOutcome.failure.message;
+      const dumpPermissionDenied =
+        /Accessibility permission|Automation permission|not allowed assistive access|-1719|-25211|-1743/i.test(
+          dumpErr,
+        );
+      expect(dumpOk || dumpPermissionDenied).toBe(true);
+      expect(dumpOk ? dumpSummary?.elementType : dumpErr).toEqual(
+        dumpOk ? "AXApplication" : expect.stringContaining("System Settings"),
+      );
+      expect(dumpOk ? dumpSummary?.text : "ok").toBe(dumpOk ? "Finder" : "ok");
+
+      const shotOutcome = await Effect.runPromise(Effect.result(driver.takeScreenshot));
+      const shotOk = Result.isSuccess(shotOutcome);
+      const shotErr = shotOk ? "" : shotOutcome.failure.message;
+      const shotPermissionDenied =
+        /Screen Recording permission|could not create image from display/i.test(shotErr);
+      expect(shotOk || shotPermissionDenied).toBe(true);
+      expect(shotOk ? shotOutcome.success.slice(0, 4) : shotErr).toEqual(
+        shotOk
+          ? new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+          : expect.stringContaining("System Settings"),
+      );
+    },
+  );
 });
 
 describe("Windows driver & UIA tree parser", () => {

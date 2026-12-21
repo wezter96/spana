@@ -33,6 +33,8 @@ export function summarizeFrames(
   };
 }
 
+const INVALID_VSYNC_NANOS = 9e18;
+
 function parseFramestatsRows(output: string): FrameMetrics | undefined {
   const durations: number[] = [];
   let first = Number.POSITIVE_INFINITY;
@@ -42,19 +44,22 @@ function parseFramestatsRows(output: string): FrameMetrics | undefined {
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean);
-    const header = lines[0]?.split(",") ?? [];
-    // Columns move between Android versions: find them by name.
+    const header = (lines[0]?.split(",") ?? []).map((c) => c.trim());
+    // Columns move between Android versions (e.g. Android 12+ inserts FrameTimelineVsyncId): find them by name.
     const flagsCol = header.indexOf("Flags");
     const startCol = header.indexOf("IntendedVsync");
     const endCol = header.indexOf("FrameCompleted");
     if (flagsCol < 0 || startCol < 0 || endCol < 0) continue;
     for (const line of lines.slice(1)) {
       const cols = line.split(",");
+      const rawFlags = cols[flagsCol]?.trim();
       // Non-zero flags mark outliers (first draw, window resize) the framework says to ignore.
-      if (Number(cols[flagsCol]) !== 0) continue;
+      if (!rawFlags || Number(rawFlags) !== 0) continue;
       const start = Number(cols[startCol]);
       const end = Number(cols[endCol]);
-      if (!(start > 0 && end > start)) continue;
+      if (!(start > 0 && end > start && start < INVALID_VSYNC_NANOS && end < INVALID_VSYNC_NANOS)) {
+        continue;
+      }
       durations.push((end - start) / 1e6);
       first = Math.min(first, start);
       last = Math.max(last, end);
@@ -95,7 +100,7 @@ export function parseAndroidMemInfo(output: string): MemoryMetrics | undefined {
   const kb =
     /TOTAL RSS:\s*(\d+)/.exec(output)?.[1] ??
     /TOTAL PSS:\s*(\d+)/.exec(output)?.[1] ??
-    /^\s*TOTAL\s+(\d+)/m.exec(output)?.[1];
+    /^\s*TOTAL:?\s+(\d+)/m.exec(output)?.[1];
   return kb === undefined ? undefined : { rssMb: round2(Number(kb) / 1024) };
 }
 

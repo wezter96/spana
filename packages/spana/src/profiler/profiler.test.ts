@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createContext, runInContext } from "node:vm";
 import { createPromiseExpect } from "../api/expect.js";
@@ -161,6 +162,92 @@ describe("Hermes", () => {
     const error = await rejectionOf(waitForReactNativeIdle({ evaluate, timeoutMs: 20 }));
     expect(error).toContain("InteractionManager not reachable");
   });
+
+  describe("live V8 inspector", () => {
+    let nodeChild: ReturnType<typeof spawn> | undefined;
+    let liveWsUrl = "";
+    let liveMetroUrl = "";
+
+    beforeAll(async () => {
+      nodeChild = spawn("node", ["--inspect=0", "-e", "setTimeout(() => {}, 60000);"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      liveWsUrl = await new Promise<string>((resolve, reject) => {
+        let buf = "";
+        const timer = setTimeout(() => reject(new Error(`No inspector URL: ${buf}`)), 5000);
+        nodeChild?.stderr?.on("data", (chunk) => {
+          buf += String(chunk);
+          const match = /(ws:\/\/127\.0\.0\.1:\d+\/\S+)/.exec(buf);
+          if (match?.[1]) {
+            clearTimeout(timer);
+            resolve(match[1]);
+          }
+        });
+      });
+      liveMetroUrl = `http://127.0.0.1:${new URL(liveWsUrl).port}`;
+    });
+
+    afterAll(() => {
+      nodeChild?.kill("SIGKILL");
+      nodeChild = undefined;
+    });
+
+    test("live V8 inspector CDP WebSocket parses CPU profile and waits for real timers", async () => {
+      // Install monitor via real /json/list + CDP WebSocket.
+      await waitForReactNativeIdle({ metroUrl: liveMetroUrl, stableMs: 10, timeoutMs: 3000 });
+
+      const ws = new WebSocket(liveWsUrl);
+      await new Promise<void>((resolve) =>
+        ws.addEventListener("open", () => resolve(), { once: true }),
+      );
+      try {
+        let nextId = 1;
+        const evalRemote = (expression: string) =>
+          new Promise<unknown>((resolve) => {
+            const id = nextId++;
+            const onMsg = (ev: MessageEvent) => {
+              const msg: { id?: number; result?: unknown } = JSON.parse(String(ev.data));
+              if (msg.id === id) {
+                ws.removeEventListener("message", onMsg);
+                resolve(msg.result);
+              }
+            };
+            ws.addEventListener("message", onMsg);
+            ws.send(
+              JSON.stringify({
+                id,
+                method: "Runtime.evaluate",
+                params: { expression, returnByValue: true },
+              }),
+            );
+          });
+
+        const started = Date.now();
+        await evalRemote(
+          `globalThis.__spanaLiveDone = false; setTimeout(() => { globalThis.__spanaLiveDone = true; }, 100); "ok"`,
+        );
+        await waitForReactNativeIdle({ metroUrl: liveMetroUrl, stableMs: 25, timeoutMs: 3000 });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(80);
+
+        const doneCheck = await evalRemote("globalThis.__spanaLiveDone");
+        expect(doneCheck).toEqual({ result: { type: "boolean", value: true } });
+
+        // Real V8 CPU profile capture & parsing: run work directly and await its CDP response.
+        const profiler = createHermesProfiler({ webSocketUrl: liveWsUrl });
+        await profiler.start();
+        await evalRemote(
+          `(function spanaLiveBench() { let s = 0; for (let i = 0; i < 15000000; i++) s += Math.sqrt(i); return s; })()`,
+        );
+        const report = await profiler.stop();
+        expect(report.source).toBe("hermes");
+        expect(report.cpu?.totalCpuMs).toBeGreaterThan(0);
+        expect(report.memory?.jsHeapMb).toBeGreaterThan(0);
+        expect(report.cpu?.topFunctions?.length).toBeGreaterThan(0);
+      } finally {
+        ws.close();
+      }
+    });
+  });
 });
 
 // --- Android
@@ -254,7 +341,108 @@ describe("Android", () => {
     expect(parseAndroidMemInfo(MEMINFO_NEW)).toEqual({ rssMb: 153.52 });
     expect(parseAndroidMemInfo("TOTAL PSS:  2048 ")).toEqual({ rssMb: 2 });
     expect(parseAndroidMemInfo(MEMINFO_OLD)).toEqual({ rssMb: 50 });
+    expect(parseAndroidMemInfo("   TOTAL:   4096   TOTAL SWAP PSS:  0")).toEqual({ rssMb: 4 });
     expect(parseAndroidMemInfo("")).toBeUndefined();
+  });
+
+  test("parses Android <=11 (14-col) and Android 12-16 (FrameTimelineVsyncId) framestats headers", () => {
+    const legacyCols = [
+      "Flags",
+      "IntendedVsync",
+      "Vsync",
+      "OldestInputEvent",
+      "NewestInputEvent",
+      "HandleInputStart",
+      "AnimationStart",
+      "PerformTraversalsStart",
+      "DrawStart",
+      "SyncQueued",
+      "SyncStart",
+      "IssueDrawCommandsStart",
+      "SwapBuffers",
+      "FrameCompleted",
+    ];
+    const makeRow = (cols: string[], values: Record<string, number | string>) =>
+      `${cols.map((c) => values[c] ?? 1).join(",")},`;
+    const legacyOut = [
+      "---PROFILEDATA---",
+      `${legacyCols.join(",")},`,
+      makeRow(legacyCols, {
+        Flags: 0,
+        IntendedVsync: 100 * MS,
+        FrameCompleted: 110 * MS,
+      }),
+      makeRow(legacyCols, {
+        Flags: 0,
+        IntendedVsync: 116 * MS,
+        FrameCompleted: 136 * MS,
+      }),
+      "---PROFILEDATA---",
+    ].join("\n");
+    expect(parseAndroidGfxInfoFramestats(legacyOut)).toMatchObject({
+      total: 2,
+      janky: 1,
+      jankPercent: 50,
+      p50Ms: 10,
+      p99Ms: 20,
+    });
+
+    const modernCols = [
+      "Flags",
+      "FrameTimelineVsyncId",
+      "IntendedVsync",
+      "Vsync",
+      "InputEventId",
+      "HandleInputStart",
+      "AnimationStart",
+      "PerformTraversalsStart",
+      "DrawStart",
+      "FrameDeadline",
+      "FrameStartTime",
+      "FrameInterval",
+      "SyncQueued",
+      "SyncStart",
+      "IssueDrawCommandsStart",
+      "SwapBuffers",
+      "FrameCompleted",
+      "DequeueBufferDuration",
+      "QueueBufferDuration",
+      "GpuCompleted",
+      "SwapBuffersCompleted",
+      "DisplayPresentTime",
+      "CommandSubmissionCompleted",
+    ];
+    const modernOut = [
+      "---PROFILEDATA---",
+      `${modernCols.join(",")},`,
+      makeRow(modernCols, {
+        Flags: 0,
+        FrameTimelineVsyncId: 9001,
+        IntendedVsync: 200 * MS,
+        FrameCompleted: 212 * MS,
+      }),
+      makeRow(modernCols, {
+        Flags: 0,
+        FrameTimelineVsyncId: 9002,
+        IntendedVsync: 216 * MS,
+        FrameCompleted: 241 * MS,
+      }),
+      // Unfinished frame with INT64_MAX sentinel timestamp must be skipped.
+      makeRow(modernCols, {
+        Flags: 0,
+        FrameTimelineVsyncId: 9003,
+        IntendedVsync: 232 * MS,
+        FrameCompleted: "9223372036854775807",
+      }),
+      "---PROFILEDATA---",
+    ].join("\n");
+    expect(parseAndroidGfxInfoFramestats(modernOut)).toMatchObject({
+      total: 2,
+      janky: 1,
+      jankPercent: 50,
+      p50Ms: 12,
+      p99Ms: 25,
+    });
   });
 
   test("runs gfxinfo reset, Perfetto start/stop/pull and parses the results", async () => {
@@ -341,17 +529,28 @@ const TIME_PROFILE_XML = `<?xml version="1.0"?>
 <row><sample-time id="13" fmt="00:00.004">4000000</sample-time><thread ref="2"/><weight ref="4"/><backtrace id="14"><frame id="15" name="objc_msgSend &amp; co" addr="0x3"/><frame ref="6"/></backtrace></row>
 </node></trace-query-result>`;
 
+// Matches Xcode 26.4 Hitches.instrdst (`hitches-summary` + `hitches-lifetime-interval`)
+// and CoreAnimation.instrdst (`coreanimation-lifetime-interval`) column mnemonics.
 const HITCHES_XML = `<?xml version="1.0"?>
 <trace-query-result>
-<node><schema name="hitches"/>
+<node><table schema="hitches-summary"/>
 <row><start-time id="1">100000000</start-time><duration id="2" fmt="33 ms">33000000</duration></row>
 <row><start-time id="3">300000000</start-time><duration ref="2"/></row>
 </node>
-<node><schema name="hitches-frame-lifetimes"/>
+<node><table schema="hitches-lifetime-interval"/>
 ${Array.from({ length: 10 }, (_, i) => `<row><start-time>${i * 16_000_000}</start-time><duration>${i === 4 ? 33_000_000 : 8_000_000}</duration></row>`).join("\n")}
 </node>
 <hitch-time-ratio fmt="5.2 ms/s">5.2</hitch-time-ratio>
 </trace-query-result>`;
+
+// Matches Xcode 26.4 Sampling.instrdst `time-profile` schema (`tagged-backtrace` / `kperf-bt`).
+const TAGGED_BACKTRACE_TIME_PROFILE_XML = `<?xml version="1.0"?>
+<trace-query-result>
+<node><schema name="time-profile"><col><mnemonic>time</mnemonic></col><col><mnemonic>weight</mnemonic></col><col><mnemonic>stack</mnemonic></col></schema>
+<row><sample-time id="1">1000000</sample-time><weight id="2">1000000</weight><tagged-backtrace id="3"><frame id="4" name="-[UITableView layoutSubviews]" addr="0x1001"/><frame id="5" name="main" addr="0x1002"/></tagged-backtrace></row>
+<row><sample-time id="6">2000000</sample-time><weight ref="2"/><tagged-backtrace ref="3"/></row>
+<row><sample-time id="7">3000000</sample-time><weight id="8">3000000</weight><kperf-bt id="9"><frame id="10" name="CFRunLoopRunSpecific" addr="0x2001"/></kperf-bt></row>
+</node></trace-query-result>`;
 
 describe("iOS Instruments", () => {
   test("builds xctrace record and export argv", () => {
@@ -407,7 +606,7 @@ describe("iOS Instruments", () => {
     );
   });
 
-  test("parses Time Profiler rows, resolving id/ref deduplication", () => {
+  test("parses Time Profiler rows, resolving id/ref deduplication and tagged-backtrace/kperf-bt", () => {
     const { cpu } = parseXctraceExportXml(TIME_PROFILE_XML);
     expect(cpu).toEqual({
       totalCpuMs: 5,
@@ -415,6 +614,14 @@ describe("iOS Instruments", () => {
         { functionName: "-[FeedView layoutSubviews]", selfTimeMs: 2, hitCount: 2 },
         { functionName: "main", selfTimeMs: 2, hitCount: 1 },
         { functionName: "objc_msgSend & co", selfTimeMs: 1, hitCount: 1 },
+      ],
+    });
+    const tagged = parseXctraceExportXml(TAGGED_BACKTRACE_TIME_PROFILE_XML);
+    expect(tagged.cpu).toEqual({
+      totalCpuMs: 5,
+      topFunctions: [
+        { functionName: "CFRunLoopRunSpecific", selfTimeMs: 3, hitCount: 1 },
+        { functionName: "-[UITableView layoutSubviews]", selfTimeMs: 2, hitCount: 2 },
       ],
     });
   });
@@ -496,7 +703,10 @@ describe("iOS Instruments", () => {
         return child;
       },
       exec: async (args) => {
-        if (args.at(-1)?.includes("frame-lifetimes")) throw new Error("no such table");
+        if (args.includes("--toc")) {
+          return '<trace-toc><run number="1"><data><table schema="hitches-summary"/><table schema="hitches-lifetime-interval"/></data></run></trace-toc>';
+        }
+        if (args.at(-1)?.includes("hitches-lifetime-interval")) throw new Error("no such table");
         return HITCHES_XML;
       },
     });
@@ -504,7 +714,7 @@ describe("iOS Instruments", () => {
     const report = await profiler.stop();
     expect(report.frames?.total).toBe(10);
     expect(report.warnings).toEqual([
-      "xctrace export of hitches-frame-lifetimes failed: Error: no such table",
+      "xctrace export of hitches-lifetime-interval failed: Error: no such table",
     ]);
   });
 });
