@@ -2,6 +2,7 @@ import type { TestCommandOptions, TestCommandResult } from "./cli/test-command.j
 // spana — Web-first cross-platform E2E testing (Web, Capacitor iOS/Android, Electron, Electrobun)
 
 // User-facing API
+export { assertWasmReplay, type WasmReplayExpectation } from "./api/wasm-replay.js";
 export { buildInfo } from "./build-info.js";
 export {
   SpanNameGenerator,

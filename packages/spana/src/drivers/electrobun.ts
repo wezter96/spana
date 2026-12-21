@@ -176,6 +176,46 @@ export interface ElectrobunDriverOptions extends ElectrobunAppConfig {
 
 const DOM_HIERARCHY_WALK_SCRIPT = `
   (function() {
+    // Webviews surface implicit ARIA roles (li -> listitem, button -> button)
+    // to native accessibility trees; a DOM walk has to do it explicitly or
+    // role selectors miss plain semantic HTML.
+    function roleOf(el) {
+      var explicit = (el.getAttribute("role") || "").trim().toLowerCase();
+      if (explicit) return explicit.split(/\\s+/)[0];
+      var tag = el.tagName.toUpperCase();
+      if (tag === "BUTTON") return "button";
+      if (tag === "A") return el.hasAttribute("href") ? "link" : undefined;
+      if (tag === "TEXTAREA") return "textbox";
+      if (tag === "SELECT") return "combobox";
+      if (tag === "OPTION") return "option";
+      if (tag === "UL" || tag === "OL") return "list";
+      if (tag === "LI") return "listitem";
+      if (tag === "TABLE") return "table";
+      if (tag === "TR") return "row";
+      if (tag === "TD") return "cell";
+      if (tag === "TH") return "columnheader";
+      if (tag === "IMG") return "img";
+      if (tag === "NAV") return "navigation";
+      if (tag === "MAIN") return "main";
+      if (tag === "ASIDE") return "complementary";
+      if (tag === "FORM") return "form";
+      if (tag === "P") return "paragraph";
+      if (tag === "STRONG") return "strong";
+      if (tag === "HR") return "separator";
+      if (/^H[1-6]$/.test(tag)) return "heading";
+      if (tag === "INPUT") {
+        var type = (el.getAttribute("type") || "text").toLowerCase();
+        if (type === "button" || type === "submit" || type === "reset") return "button";
+        if (type === "checkbox") return "checkbox";
+        if (type === "radio") return "radio";
+        if (type === "search") return "searchbox";
+        if (type === "number") return "spinbutton";
+        if (type === "range") return "slider";
+        if (type === "hidden") return undefined;
+        return "textbox";
+      }
+      return undefined;
+    }
     function walk(el) {
       if (!el) return null;
       var rect = el.getBoundingClientRect();
@@ -194,7 +234,7 @@ const DOM_HIERARCHY_WALK_SCRIPT = `
           ? (el.value !== undefined ? String(el.value) : undefined)
           : undefined,
         accessibilityLabel: el.getAttribute("aria-label") || undefined,
-        role: el.getAttribute("role") || undefined,
+        role: roleOf(el),
         bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
         enabled: !el.hasAttribute("disabled"),
         visible: isVisible && rect.width > 0 && rect.height > 0 && intersectsViewport,

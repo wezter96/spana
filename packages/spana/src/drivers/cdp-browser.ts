@@ -4315,6 +4315,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
                 "Page.captureScreenshot",
                 {
                   format: "png",
+                  // Full-page PNG compression often costs more than sending
+                  // extra bytes over local CDP. This keeps pixels lossless.
+                  optimizeForSpeed: true,
                   captureBeyondViewport: true,
                   fromSurface: true,
                 },

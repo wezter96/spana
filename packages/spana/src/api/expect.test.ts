@@ -414,3 +414,33 @@ describe("promise expect", () => {
     expect(getDumpCount()).toBe(1);
   });
 });
+
+test("WASM replay records a single step and fails on stale, missing or divergent results", async () => {
+  const { driver } = createDriver([createElement()]);
+  const { recorder, stepCalls } = createRecorder();
+  const check = createPromiseExpect(driver, { parse }, recorder);
+  const expected = { engines: ["v8", "wasmtime"], states: [1, 1, 2], sha256: "a".repeat(64) };
+  const results = expected.engines.map((engine) => ({ engine, states: expected.states }));
+  const report = { results, sha256: expected.sha256, rounds: 1 };
+  await check.wasmReplay(report, expected);
+  expect(stepCalls.map((step) => step.command)).toEqual(["expect.wasmReplay()"]);
+  for (const patch of [
+    { results: results.slice(1) },
+    { results: [...results, results[0]] },
+    { sha256: "b".repeat(64) },
+    { rounds: 2 },
+    { results: null },
+  ]) {
+    const err = await check.wasmReplay({ ...report, ...patch }, expected).then(
+      () => null,
+      (cause: unknown) => cause,
+    );
+    expect(err).toBeInstanceOf(Error);
+  }
+  const stepErr = await check.wasmReplay(report, { ...expected, states: [1, 2, 2] }).then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  expect(stepErr).toBeInstanceOf(Error);
+  expect(stepErr instanceof Error ? stepErr.message : "").toContain("step 2");
+});

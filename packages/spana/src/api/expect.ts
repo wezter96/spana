@@ -1,3 +1,4 @@
+import { assertWasmReplay, type WasmReplayExpectation } from "./wasm-replay.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { runInRetryScope } from "./retry-scope.js";
@@ -180,6 +181,7 @@ export interface PromiseExpectFn<T extends string = string> {
   soft: ((selector: ExtendedSelector<T>) => PromiseExpectation<T>) & {
     toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
     toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
+    wasmReplay(report: unknown, expected: WasmReplayExpectation): Promise<void>;
     noWasmTraps(): Promise<void>;
     wasmMemoryBelow(limit: number | string): Promise<void>;
     minFps(minFps: number, opts?: { durationMs?: number }): Promise<void>;
@@ -190,6 +192,8 @@ export interface PromiseExpectFn<T extends string = string> {
   toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
   /** Compare a shot of the whole viewport (or page, with `fullPage: true`) with its baseline. */
   toMatchScreenshot(name: string, options?: ScreenshotAssertionOptions<T>): Promise<void>;
+  /** Check recorded headless reducer states across all required runtimes. */
+  wasmReplay(report: unknown, expected: WasmReplayExpectation): Promise<void>;
   /** Assert that zero WebAssembly traps occurred on main thread or any attached Web Worker. */
   noWasmTraps(): Promise<void>;
   /** Assert that live WebAssembly linear memory usage is below `limit` (bytes or e.g. `"64MB"`, `"128MiB"`). */
@@ -925,6 +929,8 @@ export function createPromiseExpect<T extends string = string, R extends string 
     const label = `expect.toHaveTitle(${formatExpectedLabel(expected)})`;
     return recordStep(label, () => runEffectPromise(coord.waitForTitle(expected, opts)));
   };
+  const wasmReplay = (report: unknown, expected: WasmReplayExpectation) =>
+    recordStep("expect.wasmReplay()", async () => assertWasmReplay(report, expected));
   const noWasmTraps = () =>
     recordStep("expect.noWasmTraps()", async () => {
       let traps: WasmTrap[] = [];
@@ -1014,6 +1020,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
       recordStep(`expect.toMatchScreenshot(${JSON.stringify(name)})`, () =>
         matchScreenshot(undefined, name, options),
       ),
+    wasmReplay,
     noWasmTraps,
     wasmMemoryBelow,
     minFps,
@@ -1024,6 +1031,8 @@ export function createPromiseExpect<T extends string = string, R extends string 
           recordSoft(() => toHaveURL(expected, opts)),
         toHaveTitle: (expected: string | RegExp, opts?: WaitOptions) =>
           recordSoft(() => toHaveTitle(expected, opts)),
+        wasmReplay: (report: unknown, expected: WasmReplayExpectation) =>
+          recordSoft(() => wasmReplay(report, expected)),
         noWasmTraps: () => recordSoft(() => noWasmTraps()),
         wasmMemoryBelow: (limit: number | string) => recordSoft(() => wasmMemoryBelow(limit)),
         minFps: (requiredFps: number, opts?: { durationMs?: number }) =>

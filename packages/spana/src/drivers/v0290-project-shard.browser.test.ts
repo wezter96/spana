@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTestCommandWithResult } from "../cli/test-command.js";
@@ -19,7 +19,10 @@ const writeFlow = (file: string, name: string) =>
   writeFileSync(
     join(dir, "flows", file),
     `import { flow } from ${JSON.stringify(spanaEntry)};
-export default flow(${JSON.stringify(name)}, async () => {});\n`,
+import { appendFileSync } from "node:fs";
+export default flow(${JSON.stringify(name)}, async () => {
+  appendFileSync(${JSON.stringify(join(dir, "starts"))}, ${JSON.stringify(name + "\n")});
+});\n`,
   );
 
 beforeAll(async () => {
@@ -106,4 +109,22 @@ describe("0.29: --shard with projects", () => {
     ]);
     for (const names of perShard) expect(names.filter((n) => n !== "setup").length).toBe(3);
   });
+});
+
+test("a shared project wave gives long jobs the first slot after setup", async () => {
+  writeFileSync(join(dir, "starts"), "");
+  writeFileSync(join(dir, "durations.json"), JSON.stringify({ b5: 5000, a2: 1000 }));
+  const result = await runTestCommandWithResult({
+    cwd: dir,
+    platforms: ["web"],
+    timingsFile: "durations.json",
+    workers: 1,
+    quiet: true,
+  });
+  expect(result.success).toBe(true);
+  expect(readFileSync(join(dir, "starts"), "utf8").split("\n").slice(0, 3)).toEqual([
+    "setup",
+    "b5",
+    "a2",
+  ]);
 });

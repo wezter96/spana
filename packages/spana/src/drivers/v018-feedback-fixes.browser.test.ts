@@ -21,6 +21,11 @@ import {
   type DirectCdpBrowserHandle,
 } from "./cdp-browser.js";
 
+function sampleGradient(image: PNG, y: number) {
+  const offset = (image.width * y + 100) * 4;
+  return [...image.data.subarray(offset, offset + 4)];
+}
+
 const describeBrowser = process.env["SPANA_SKIP_BROWSER_TESTS"] ? describe.skip : describe;
 
 describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
@@ -377,6 +382,14 @@ describeBrowser("v0.18.0 feedback fixes (Direct CDP)", () => {
       );
       bunExpect(fullPng.height).toBeGreaterThan(vpPng.height);
       bunExpect(fullPng.height).toBeGreaterThanOrEqual(2000);
+      // The faster full-page encoder must preserve the rendered gradient
+      // at both ends, including the part originally below the viewport.
+      bunExpect(sampleGradient(fullPng, 100)).toEqual(sampleGradient(vpPng, 100));
+      await app.evaluate("window.scrollTo(0, document.body.scrollHeight)");
+      const bottom = PNG.sync.read(Buffer.from(await app.takeScreenshot("bottom")));
+      bunExpect(sampleGradient(fullPng, fullPng.height - 100)).toEqual(
+        sampleGradient(bottom, bottom.height - 100),
+      );
 
       // 2.33: actionability diagnostic reports exact failure check (pointer-events: none, display: none, disabled)
       await app.openLink(`${baseUrl}/actionability-diag`);

@@ -257,6 +257,16 @@ export class SpanaBridgeChannel implements DomChannel {
     return res;
   }
 
+  /**
+   * Atomic fill in one round trip: the app-side bridge uses the prototype value
+   * setter and dispatches real events, so controlled inputs (React, Leptos
+   * signals, Vue) actually update.
+   */
+  async fillDom(selector: Selector, value: string): Promise<boolean> {
+    const res = await this.call<boolean>("fill", { selector, value });
+    return res;
+  }
+
   async scrollIntoView(selector: Selector): Promise<DomElementMatch | null> {
     const res = await this.call<DomElementMatch | null>("scrollIntoView", { selector });
     return res ?? null;
@@ -390,6 +400,18 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
     tapDom: async (selector) => {
       const ch = await ensureOneConnected();
       return ch.tapDom(selector);
+    },
+    // Without these the composite drops back to tap-then-type, which cannot
+    // drive a controlled input: the value lands but the app's state never does.
+    fillDom: async (selector, value, opts) => {
+      const ch = await ensureOneConnected();
+      if (!ch.fillDom) return false;
+      return ch.fillDom(selector, value, opts);
+    },
+    focusDom: async (selector) => {
+      const ch = await ensureOneConnected();
+      if (!ch.focusDom) return false;
+      return ch.focusDom(selector);
     },
     scrollIntoView: async (selector) => {
       const ch = await ensureOneConnected();

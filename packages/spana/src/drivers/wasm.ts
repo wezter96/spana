@@ -450,6 +450,22 @@ export function createWasmDriver(
             const tree = await options.treeProvider(instance.exports, mem);
             return JSON.stringify(tree);
           }
+          // A compiled app (Rust, C++, Zig) can publish its own logical UI:
+          //   spana_tree_json() -> pointer into linear memory
+          //   spana_tree_len()  -> UTF-8 byte length
+          // That is the whole contract: no JS bridge, no DOM shim.
+          const treeFn = instance.exports["spana_tree_json"];
+          if (typeof treeFn === "function" && mem) {
+            const rawPtr: unknown = Reflect.apply(treeFn, undefined, []);
+            const ptr = typeof rawPtr === "number" ? rawPtr : 0;
+            const lenFn = instance.exports["spana_tree_len"];
+            const rawLen: unknown =
+              typeof lenFn === "function" ? Reflect.apply(lenFn, undefined, []) : 0;
+            const len = typeof rawLen === "number" ? rawLen : 0;
+            if (ptr > 0 && len > 0 && ptr + len <= mem.buffer.byteLength) {
+              return new TextDecoder().decode(new Uint8Array(mem.buffer, ptr, len));
+            }
+          }
           return JSON.stringify({
             ...emptyRoot(),
             text: options.modulePath ?? "wasm-module",
@@ -499,11 +515,43 @@ export function createWasmDriver(
       getConsoleLogs: () => Effect.sync(() => [...consoleLogs]),
       getJSErrors: () => Effect.sync(() => [...jsErrors]),
 
-      tapAtCoordinate: () => Effect.void,
-      doubleTapAtCoordinate: () => Effect.void,
-      longPressAtCoordinate: () => Effect.void,
+      // Locator taps arrive here as the centre of the element's bounds, so a
+      // module that publishes a tree and hit-tests `spana_tap(x, y)` gets
+      // `app.tap({ testID })` for free.
+      tapAtCoordinate: (x, y) =>
+        Effect.sync(() => {
+          const fn = instance?.exports["spana_tap"];
+          if (typeof fn === "function") Reflect.apply(fn, undefined, [x, y]);
+        }),
+      doubleTapAtCoordinate: (x, y) =>
+        Effect.sync(() => {
+          const fn = instance?.exports["spana_tap"];
+          if (typeof fn === "function") {
+            Reflect.apply(fn, undefined, [x, y]);
+            Reflect.apply(fn, undefined, [x, y]);
+          }
+        }),
+      longPressAtCoordinate: (x, y) =>
+        Effect.sync(() => {
+          const fn = instance?.exports["spana_tap"];
+          if (typeof fn === "function") Reflect.apply(fn, undefined, [x, y]);
+        }),
       swipe: () => Effect.void,
-      inputText: () => Effect.void,
+      // Text goes into a scratch buffer the module exposes, then the module
+      // decides what to do with it: spana_scratch() -> ptr, spana_type(ptr, len).
+      inputText: (text) =>
+        Effect.sync(() => {
+          const scratchFn = instance?.exports["spana_scratch"];
+          const typeFn = instance?.exports["spana_type"];
+          const mem = findPrimaryMemory(instance?.exports ?? null);
+          if (typeof scratchFn !== "function" || typeof typeFn !== "function" || !mem) return;
+          const rawPtr: unknown = Reflect.apply(scratchFn, undefined, []);
+          const ptr = typeof rawPtr === "number" ? rawPtr : 0;
+          const encoded = new TextEncoder().encode(text);
+          if (!ptr || ptr + encoded.byteLength > mem.buffer.byteLength) return;
+          new Uint8Array(mem.buffer, ptr, encoded.byteLength).set(encoded);
+          Reflect.apply(typeFn, undefined, [ptr, encoded.byteLength]);
+        }),
       pressKey: () => Effect.void,
       hideKeyboard: Effect.void,
       takeScreenshot: Effect.sync(() => new Uint8Array()),

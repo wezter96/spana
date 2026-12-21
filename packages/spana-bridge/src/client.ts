@@ -219,6 +219,8 @@ export interface BridgeDomWindowLike {
   readonly navigator?: { readonly userAgent?: string };
   readonly location?: { readonly href?: string; reload?(): void };
   readonly XMLHttpRequest?: BridgeXhrCtor;
+  readonly HTMLInputElement?: { prototype: object };
+  readonly HTMLTextAreaElement?: { prototype: object };
   readonly CustomEvent?: BridgeEventCtor;
   readonly Event?: BridgeEventCtor;
   readonly PointerEvent?: BridgePointerEventCtor;
@@ -268,6 +270,7 @@ export interface SpanaBridgeHandle {
   scrollIntoView(selector: BridgeSelector): BridgeElementMatch | null;
   evaluate<T = unknown>(script: string, isFunction?: boolean, args?: unknown[]): Promise<T>;
   dispatch(selector: BridgeSelector, eventType: string, eventInit?: BridgeEventInit): boolean;
+  fill(selector: BridgeSelector, value: string): boolean;
   tap(selector: BridgeSelector): boolean;
   setStorage(entries: BridgeStorageEntries): Promise<void>;
   clearStorage(opts?: BridgeClearStorageOptions): Promise<void>;
@@ -314,11 +317,6 @@ type PushDomHit = (el: BridgeDomElementLike, ctx: SearchRootContext) => void;
 type ConsoleLevel = "log" | "warn" | "error" | "info" | "debug";
 
 const CONSOLE_LEVELS: readonly ConsoleLevel[] = ["log", "warn", "error", "info", "debug"];
-const IMPLICIT_ROLES = new Map<string, string>([
-  ["button", "button"],
-  ["a", "link"],
-  ["input", "textbox"],
-]);
 const CLICKABLE_TAGS = new Set(["button", "a", "input", "select", "textarea"]);
 const CLICKABLE_ROLES = new Set(["button", "link", "tab"]);
 const VALUE_TAGS = new Set(["input", "textarea", "select"]);
@@ -489,11 +487,56 @@ function findPointHit(doc: BridgeDomDocumentLike, point: { x: number; y: number 
   return el ? [{ el, offsetX: 0, offsetY: 0, inShadow: false, inIframe: false }] : [];
 }
 
-function getImplicitElementRole(node: BridgeDomElementLike): string {
-  const attrRole = (node.getAttribute?.("role") ?? "").toLowerCase();
-  if (attrRole) return attrRole;
-  const tag = (node.tagName ?? "").toLowerCase();
-  return IMPLICIT_ROLES.get(tag) ?? "";
+/**
+ * The role a DOM node exposes to accessibility APIs, explicit or implicit.
+ * Webviews report these to native accessibility trees for free; the bridge has
+ * to derive them, otherwise `{ role: "listitem" }` matches nothing and
+ * `{ role: "button", name: "Sign in" }` only matches `<button role="button">`.
+ *
+ * Mirrors Spana's CDP `getImplicitRole()` so a selector means the same thing on
+ * every platform.
+ */
+function getImplicitElementRole(el: BridgeDomElementLike): string {
+  if (!el || typeof el.getAttribute !== "function") return "generic";
+  const explicit = (el.getAttribute("role") ?? "").trim().toLowerCase();
+  if (explicit) return explicit.split(/\s+/)[0] || "generic";
+  const tag = el.tagName ? el.tagName.toUpperCase() : "";
+  if (tag === "BUTTON") return "button";
+  if (tag === "A") return el.hasAttribute?.("href") ? "link" : "generic";
+  if (tag === "TEXTAREA") return "textbox";
+  if (tag === "SELECT") return "combobox";
+  if (tag === "OPTION") return "option";
+  if (tag === "IMG") return el.getAttribute("alt") === "" ? "presentation" : "img";
+  if (tag === "NAV") return "navigation";
+  if (tag === "MAIN") return "main";
+  if (tag === "ASIDE") return "complementary";
+  if (tag === "UL" || tag === "OL") return "list";
+  if (tag === "LI") return "listitem";
+  if (tag === "TABLE") return "table";
+  if (tag === "TR") return "row";
+  if (tag === "TD") return "cell";
+  if (tag === "TH") return "columnheader";
+  if (tag === "FORM") return "form";
+  if (tag === "FIELDSET") return "group";
+  if (tag === "FIGURE") return "figure";
+  if (tag === "P") return "paragraph";
+  if (tag === "STRONG") return "strong";
+  if (tag === "HR") return "separator";
+  if (/^H[1-6]$/.test(tag)) return "heading";
+  if (tag === "INPUT") {
+    const type = (el.getAttribute("type") ?? "text").toLowerCase();
+    if (type === "button" || type === "submit" || type === "reset" || type === "image") {
+      return "button";
+    }
+    if (type === "checkbox") return "checkbox";
+    if (type === "radio") return "radio";
+    if (type === "search") return "searchbox";
+    if (type === "number") return "spinbutton";
+    if (type === "range") return "slider";
+    if (type === "hidden") return "generic";
+    return "textbox";
+  }
+  return "generic";
 }
 
 function matchesRoleNode(
@@ -749,7 +792,8 @@ function hitToMatch(
   const rect = readElementRect(el, hit.offsetX, hit.offsetY);
   const style = readElementStyle(win, el);
   const tag = typeof el.tagName === "string" ? el.tagName.toLowerCase() : undefined;
-  const role = readElementAttr(el, "role");
+  const derivedRole = getImplicitElementRole(el);
+  const role = derivedRole === "generic" ? null : derivedRole;
   const testId = readElementAttr(el, "data-testid") || readElementAttr(el, "testID") || undefined;
   const ariaLabel = readElementAttr(el, "aria-label") || undefined;
   const text = (el.innerText ?? el.textContent ?? "").trim() || undefined;
@@ -1564,6 +1608,13 @@ function buildRpcHandlers(
           ),
         ),
     ],
+    [
+      "fill",
+      (params) =>
+        Promise.resolve(
+          handle.fill(asBridgeSelector(params["selector"]), toBridgeString(params["value"])),
+        ),
+    ],
     ["tap", (params) => Promise.resolve(handle.tap(asBridgeSelector(params["selector"])))],
     [
       "setStorage",
@@ -1745,6 +1796,54 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     jsErrors: [],
   };
 
+  /**
+   * Set an input's value the way a user would: through the prototype setter so
+   * React's `_valueTracker` sees a real change, then real `input`/`change`
+   * events. Assigning `el.value` directly is silently ignored by controlled
+   * inputs, which is why `fill()` used to leave the field — and the app's state
+   * — empty in webview shells.
+   */
+  const fill = (selector: BridgeSelector, value: string): boolean => {
+    const hits = findDomHits(doc, selector);
+    const el: any = hits[hits.length - 1]?.el;
+    if (!el) return false;
+    const tag = String(el.tagName ?? "").toUpperCase();
+    if (typeof el.focus === "function") {
+      try {
+        el.focus();
+      } catch {}
+    }
+    if (tag === "INPUT" || tag === "TEXTAREA") {
+      const proto =
+        tag === "TEXTAREA" ? win?.HTMLTextAreaElement?.prototype : win?.HTMLInputElement?.prototype;
+      const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+      if (desc && typeof desc.set === "function") {
+        try {
+          desc.set.call(el, value);
+        } catch {
+          el.value = value;
+        }
+      } else {
+        el.value = value;
+      }
+      if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+        try {
+          el._valueTracker.setValue(value === "" ? " " : "");
+        } catch {}
+      }
+    } else if (tag === "SELECT") {
+      el.value = value;
+    } else if (el.isContentEditable) {
+      el.textContent = value;
+    } else {
+      return false;
+    }
+    const EventCtor = win?.Event ?? Event;
+    el.dispatchEvent(new EventCtor("input", { bubbles: true }));
+    el.dispatchEvent(new EventCtor("change", { bubbles: true }));
+    return true;
+  };
+
   const cleanups: Array<() => void> = [
     installFetchInterceptor(win, state),
     installXhrInterceptor(win, state),
@@ -1767,6 +1866,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
     evaluate: evaluateScript,
     dispatch: (selector, eventType, eventInit = {}) =>
       dispatchDomEvent(win, doc, selector, eventType, eventInit),
+    fill,
     tap: (selector) => performDomTap(win, doc, selector),
     setStorage: (entries) => applyStorageEntries(win, doc, options.storageAdapter, entries),
     clearStorage: (opts) => clearBridgeStorage(win, doc, options.storageAdapter, opts),
