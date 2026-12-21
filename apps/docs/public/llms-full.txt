@@ -1560,7 +1560,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Native Desktop &amp; TV (macOS, Windows, tvOS, Android TV)</th>
-        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Electron &amp; Electrobun only</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">New <code>macos</code> (JXA/Mac2), <code>windows</code> (UIA/WinAppDriver), <code>android-tv</code> &amp; <code>tvos</code> drivers (unit-tested; early hardware validation, no Roku/Tizen)</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Via Appium Mac2 / WinAppDriver / TV drivers</span></td>
@@ -1627,7 +1627,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Component Testing (Direct React / Vue / Svelte Mount)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Storybook <code>openStory()</code>; no direct JSX mount</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana-test/component</code> <code>mount()</code> for React, Vue 3, Svelte 4/5 &amp; Web Components (optional <code>vite</code> peer) + Storybook <code>openStory()</code></span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Playwright CT</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Mature built-in CT (React, Vue, Angular, Svelte)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class Vite-based browser component runner</span></td>
@@ -1640,7 +1640,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Built-In API / HTTP Request Client (Shared Auth)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>createApiFixture()</code> helper; separate from browser jar</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>app.request</code> &amp; <code>createRequestContext()</code> sync RFC 6265 cookies bidirectionally with the live browser</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class <code>APIRequestContext</code> shares cookies</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>cy.request()</code> shares browser session</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Uses Node <code>fetch</code> / external HTTP clients</span></td>
@@ -1653,7 +1653,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">BDD / Gherkin or Non-Developer Syntax</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>.feature</code> Gherkin &amp; Varar Markdown</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>.feature</code> Gherkin (optional <code>@cucumber/*</code> peers) + Varar Markdown via Vitest</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Third-party plugins (<code>playwright-bdd</code>)</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Third-party Cucumber preprocessor</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Official <code>@wdio/cucumber-framework</code></span></td>
@@ -1735,7 +1735,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Interactive Time-Travel Trace Viewer &amp; UI Runner</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>spana test --ui</code> Studio runner (video, step frames, network/console, <code>trace.json</code>) + REPL; no Playwright-style DOM-snapshot <code>trace.zip</code></span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana test --ui</code> Studio runner with Before/Action/After sandboxed DOM snapshots, target highlight, video &amp; step-synced console/network (shadow DOM/iframe interiors excluded)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best <code>trace.zip</code> Trace Viewer &amp; UI Mode</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best live in-browser Time-Travel Runner</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Allure / HTML / DevTools logs; no DOM time-travel</span></td>
@@ -1800,7 +1800,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Native Profiling &amp; Gray-Box Sync (Hermes, Perfetto, Instruments)</th>
-        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No Hermes, Perfetto, or Instruments profiler</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>app.profiler</code> + <code>expect.profile()</code> budgets live-tested on CDP; Hermes/RN idle sync, Android <code>gfxinfo</code>/Perfetto &amp; iOS <code>xctrace</code> drivers added (mock-tested, early device validation)</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Web CDP tracing &amp; Chromium JS coverage only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native CPU/mobile profiling</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Web Lighthouse service; no RN/Hermes profiler</span></td>
@@ -1854,7 +1854,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Natural-Language Agent Steps + CLI Replay Cache</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>ReplaySession</code> API works in code; <code>--strict-cache</code> not wired in CLI runner yet</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>agent.act</code>/<code>assert</code>/<code>extract</code> on every flow; <code>.spana/cache/</code> with <code>--strict-cache</code>, <code>--no-cache</code>, <code>--cache-dir</code></span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">MCP/codegen only; no built-in NL replay cache</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">AI helpers / <code>cy.prompt</code> tied to Cypress Cloud</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No built-in NL step + replay cache</span></td>
@@ -1880,7 +1880,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Mobile OS &amp; Hardware Simulation (Biometrics, Push, Deep Links, System UI)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Biometrics, deep links, <code>systemUI()</code> &amp; iOS sim push (no Android push)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Biometrics, Android &amp; iOS push, GPS, deep links, battery/status bar, clipboard, shake, memory warnings, hardware keys &amp; <code>systemUI()</code></span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native mobile OS simulation</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native mobile OS simulation</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Full biometrics, push, GPS, deep links &amp; OS dialogs via Appium</span></td>
@@ -1944,7 +1944,7 @@ platforms and hosts, so compare runners within one table below, not across cells
   the NDK; apps that need those run on an AVD.
 - **`hydrated`\*** is an opt-in mode that keeps the booted SPA alive across flows; `fresh` and
   `hot-cache` isolate every flow.
-:::
+  :::
 
 Facts about other tools come from their official docs and repositories, checked on 21 December 2026; the Cypress, `e2e`, Argent and Maestro rows were also checked by running their real CLIs in the suite below.
 If anything here is unfair, missing, or out of date, please
@@ -1961,38 +1961,38 @@ December 21, 2026 — **3-run medians** (Maestro: 2 passing runs) using the real
 
 #### Web — 40 realistic multi-route flows (i18n, search/filters, auth, 3-step wizard, CRUD + scrollable modal, delayed API + SSE, same-origin & cross-origin OOPIF iframes, settings)
 
-| Host & Browser                             | Runner                                      |    1w median |    4w median | vs Playwright (1w / 4w) |  vs WDIO (1w / 4w) |
-| ------------------------------------------ | ------------------------------------------- | -----------: | -----------: | ----------------------: | -----------------: |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`fresh`)**              | **2,412 ms** | **2,107 ms** |       **2.22× / 1.11×** |  **4.69× / 1.96×** |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hot-cache`)**          | **1,343 ms** | **1,066 ms** |       **3.99× / 2.20×** |  **8.43× / 3.87×** |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hydrated`\*)**         | **1,061 ms** |   **933 ms** |       **5.05× / 2.51×** | **10.67× / 4.42×** |
-| **Linux x64 Ryzen 9 9950X3D** (Chromium 159†) | `e2e` 0.26 (`@e2e-dev/web` 0.17, 0 LLM calls) | 5,680 ms | 2,229 ms | 0.94× / 1.05× | 1.99× / 1.85× |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | Playwright Test (`@playwright/test` 1.66)   |     5,363 ms |     2,340 ms |                   1.00× |                  — |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | WebdriverIO (`wdio` 9.33, spec-level reuse) |    11,316 ms |     4,126 ms |                       — |              1.00× |
-| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | Cypress 16.6 (OSS, serial)‡ | 13,623 ms | — | 0.39× / — | 0.83× / — |
-| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`fresh`)**              | **7,085 ms** | **6,100 ms** |       **1.36× / 1.36×** |  **2.15× / 1.31×** |
-| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`hot-cache`)**          | **3,378 ms** | **2,171 ms** |       **2.84× / 3.83×** |  **4.51× / 3.68×** |
-| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`hydrated`\*)**         | **1,635 ms** | **1,619 ms** |       **5.88× / 5.14×** |  **9.32× / 4.93×** |
-| **Apple M4 Pro** (Chrome 159.0.8154.110)   | Playwright Test (`@playwright/test` 1.66)   |     9,608 ms |     8,317 ms |                   1.00× |                  — |
-| **Apple M4 Pro** (Chrome 159.0.8154.110)   | WebdriverIO (`wdio` 9.32, spec-level reuse) |    15,232 ms |     7,985 ms |                       — |              1.00× |
+| Host & Browser                                | Runner                                        |    1w median |    4w median | vs Playwright (1w / 4w) |  vs WDIO (1w / 4w) |
+| --------------------------------------------- | --------------------------------------------- | -----------: | -----------: | ----------------------: | -----------------: |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147)    | **Spana Direct CDP (`fresh`)**                | **2,412 ms** | **2,107 ms** |       **2.22× / 1.11×** |  **4.69× / 1.96×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147)    | **Spana Direct CDP (`hot-cache`)**            | **1,343 ms** | **1,066 ms** |       **3.99× / 2.20×** |  **8.43× / 3.87×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147)    | **Spana Direct CDP (`hydrated`\*)**           | **1,061 ms** |   **933 ms** |       **5.05× / 2.51×** | **10.67× / 4.42×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chromium 159†) | `e2e` 0.26 (`@e2e-dev/web` 0.17, 0 LLM calls) |     5,680 ms |     2,229 ms |           0.94× / 1.05× |      1.99× / 1.85× |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147)    | Playwright Test (`@playwright/test` 1.66)     |     5,363 ms |     2,340 ms |                   1.00× |                  — |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147)    | WebdriverIO (`wdio` 9.33, spec-level reuse)   |    11,316 ms |     4,126 ms |                       — |              1.00× |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147)    | Cypress 16.6 (OSS, serial)‡                   |    13,623 ms |            — |               0.39× / — |          0.83× / — |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)      | **Spana Direct CDP (`fresh`)**                | **7,085 ms** | **6,100 ms** |       **1.36× / 1.36×** |  **2.15× / 1.31×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)      | **Spana Direct CDP (`hot-cache`)**            | **3,378 ms** | **2,171 ms** |       **2.84× / 3.83×** |  **4.51× / 3.68×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)      | **Spana Direct CDP (`hydrated`\*)**           | **1,635 ms** | **1,619 ms** |       **5.88× / 5.14×** |  **9.32× / 4.93×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)      | Playwright Test (`@playwright/test` 1.66)     |     9,608 ms |     8,317 ms |                   1.00× |                  — |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)      | WebdriverIO (`wdio` 9.32, spec-level reuse)   |    15,232 ms |     7,985 ms |                       — |              1.00× |
 
 _\*`contextIsolation: "hydrated"` is opt-in: it keeps tab-0's booted SPA runtime alive across flows while wiping cookies, storage, routes, and app state via `hydratedResetScript`. Linux x64 rows reflect post-`autoLaunch: false` and OOPIF-caching measurements; macOS rows were recorded prior to that pass on an uncontended M4 Pro. WebdriverIO reuses one browser session per spec file (5 tests/file) with per-test storage/cookie resets; Spana and Playwright isolate every flow._
 _†`e2e` ran deterministic locators (0 LLM calls) on its pinned `playwright-core 1.65.1` Chromium 159: `web()` has no `executablePath` override, so it could not use the shared Chrome 147 binary. ‡Cypress ran on the shared Chrome 147 binary and passed 40/40 only with `chromeWebSecurity: false` (39/40 with default security: the `07.2` cross-origin iframe flow fails). Cypress OSS runs specs serially in one browser, so it has no 4-worker figure._
 
 #### Electron (10 flows), Android Jetpack Compose (6 flows), and iOS Simulators
 
-| Target & Suite                               | Runner / Simulator                         |                  Median | Notes                                                                |
-| -------------------------------------------- | ------------------------------------------ | ----------------------: | -------------------------------------------------------------------- |
-| **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**              |            **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                        |
-| **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`       |                5,537 ms | 10/10 pass                                                           |
-| **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (`engine: "apksim"`)**  |            **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot |
-| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |           **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)                |
-| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                    |
-| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median; **59.5 s** cold run 1; single shared session            |
-| **Android** (6 Jetpack Compose flows)        | Argent 0.39 (`argent e2e`, AVD)§           |               63,725 ms | Declarative v3 YAML replay, per-flow app launch; 6/6 on all 3 runs   |
-| **Android** (6 Jetpack Compose flows)        | Maestro 1.40 (`maestro test`, AVD)§        | 85,838 / 133,091 ms | 6/6 on 2 of 3 runs (mean 109,465 ms); run 3 failed                   |
+| Target & Suite                               | Runner / Simulator                         |                  Median | Notes                                                                              |
+| -------------------------------------------- | ------------------------------------------ | ----------------------: | ---------------------------------------------------------------------------------- |
+| **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**              |            **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                                      |
+| **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`       |                5,537 ms | 10/10 pass                                                                         |
+| **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (`engine: "apksim"`)**  |            **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot               |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |           **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)                              |
+| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                                  |
+| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median; **59.5 s** cold run 1; single shared session                          |
+| **Android** (6 Jetpack Compose flows)        | Argent 0.39 (`argent e2e`, AVD)§           |               63,725 ms | Declarative v3 YAML replay, per-flow app launch; 6/6 on all 3 runs                 |
+| **Android** (6 Jetpack Compose flows)        | Maestro 1.40 (`maestro test`, AVD)§        |     85,838 / 133,091 ms | 6/6 on 2 of 3 runs (mean 109,465 ms); run 3 failed                                 |
 | **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)**         |           **21,221 ms** | Zero Mac (Apple simulator runtime, EULA caveat above); 13 s boot to Home; 5/5 pass |
-| **iOS 26.4 on macOS** (`simslim` 0.18)       | Stock vs `simslim` (`apps.ios.slim: true`) | **839 MiB** vs 2.75 GiB | **3.36× less RAM** (61 vs 189 processes; 9.55 s vs 10.67 s boot)     |
+| **iOS 26.4 on macOS** (`simslim` 0.18)       | Stock vs `simslim` (`apps.ios.slim: true`) | **839 MiB** vs 2.75 GiB | **3.36× less RAM** (61 vs 189 processes; 9.55 s vs 10.67 s boot)                   |
 
 _§Argent and Maestro were measured under elevated macOS host load (load average ~274), so treat them as upper bounds. `apksim` is a zero-VM Compose simulator: it does not emulate Google Play Services, WebView or the NDK. The Spana AVD engines start a fresh agent per flow, while WebdriverIO shares one Appium session across all 6 tests._
 
@@ -3715,14 +3715,16 @@ spana test [path] [options]
 
 ### Iteration helpers
 
-| Flag                    | Description                                                                                                                |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `--watch`               | Re-run when flows or config change                                                                                         |
-| `--changed`             | Run only changed flow files from git                                                                                       |
-| `--changed-since <ref>` | Run the `filters` from `spana.config.ts` against the git diff from `<ref>`. Without `filters`, it warns and runs all flows |
-| `--last-failed`         | Re-run only flows that failed in the last run                                                                              |
-| `--update-baselines`    | Rewrite screenshot and file-based ARIA snapshot baselines                                                                  |
-| `--strict-cache`        | Accepted for replay cache strict mode, but `spana test` does not use it yet (see [Replay Cache](/cli/agent-commands/))     |
+| Flag                    | Description                                                                                                                                           |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--watch`               | Re-run when flows or config change                                                                                                                    |
+| `--changed`             | Run only changed flow files from git                                                                                                                  |
+| `--changed-since <ref>` | Run the `filters` from `spana.config.ts` against the git diff from `<ref>`. Without `filters`, it warns and runs all flows                            |
+| `--last-failed`         | Re-run only flows that failed in the last run                                                                                                         |
+| `--update-baselines`    | Rewrite screenshot and file-based ARIA snapshot baselines                                                                                             |
+| `--strict-cache`        | Replay `agent.act()` steps from the cache only: fail on a missing or stale recording, never call the model (see [Replay Cache](/cli/agent-commands/)) |
+| `--no-cache`            | Ignore replay recordings and run `agent.act()` steps live; they are recorded again once verified                                                      |
+| `--cache-dir <path>`    | Replay cache directory (default `.spana/cache`)                                                                                                       |
 
 ### Output and configuration
 
@@ -4020,16 +4022,36 @@ obscura is not a full browser: see [the gaps listed under fast flows](/guides/fa
 
 ## Verified Replay Cache (`.spana/cache/` & `--strict-cache`)
 
-`ReplaySession` and `ReplayCacheStore` (exported from `spana-test`) record agentic actions to `.spana/cache/` only **after** a real assertion verifies them. On a cache hit, `ReplaySession.act()` replays the recorded actions with no LLM call.
+Every flow gets an `agent` on its context. `agent.act(goal)` replays the recording for that goal from `.spana/cache/` with no model call. On a miss, it asks the model configured under `agent` in `spana.config.ts` (or `SPANA_AGENT_MODEL`, `SPANA_AGENT_BASE_URL`, `SPANA_AGENT_API_KEY`). Spana saves the new recording only after the flow passes or `agent.assert()` succeeds. A replay needs no model and no API key.
 
-`ReplaySession` has three modes: `read-write` (default: on a miss or mismatch, hand off to the executor and save the healed recording), `strict` (fail on a missing or mismatched recording), and `off`.
-
-```bash
-# Accepted by the CLI, but not yet passed to the runner
-spana test --strict-cache
+```ts
+export default flow("checkout", async ({ agent, expect }) => {
+  if (!agent) return; // only custom runners leave it out
+  await agent.act("log in", {
+    secrets: { password: secret("PASSWORD", { fromEnv: true }) },
+  });
+  await expect({ testID: "dashboard" }).toBeVisible();
+  await agent.assert("the cart is empty");
+  const order = await agent.extract("the order total", Schema.Struct({ total: Schema.Finite }));
+});
 ```
 
-Today, `spana test` accepts `--strict-cache` and the `replayCache` config key but does not use them. To get strict mode, create `ReplaySession` with `mode: "strict"` in your own code.
+| Flag / config                                   | Effect                                                                                                                                                                                                |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--strict-cache` / `replayCache.mode: "strict"` | Replay only. A missing recording throws `ReplayCacheError` with code `REPLAY_CACHE_MISS`, and one that no longer matches the screen throws `REPLAY_STALE`. It never calls the model and never writes. |
+| `--no-cache` / `replayCache.mode: "refresh"`    | Ignore recordings and run every agent step live. A step is recorded again once it is verified.                                                                                                        |
+| `replayCache.mode: "off"`                       | Ignore recordings and never record.                                                                                                                                                                   |
+| `--cache-dir <path>` / `replayCache.dir`        | Use another cache directory (default `.spana/cache`).                                                                                                                                                 |
+
+`--strict-cache` and `--no-cache` together are rejected. The flags reach `--processes` worker processes too. A `createFlowAgent()` you call inside a flow inherits them, and a strict run overrides the `cacheMode` you pass.
+
+```bash
+spana test --strict-cache            # CI: zero model calls, fail on drift
+spana cache ls --cache-dir .spana/cache
+spana cache clear --match checkout
+```
+
+`spana cache ls` marks each recording as verified or unverified and lists files in the directory that are not recordings.
 
 ## `spana selectors`
 

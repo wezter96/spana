@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Built-in API / HTTP request client with shared browser auth:**
+  - Added `createRequestContext()` and upgraded `app.request` & `createApiFixture()` with RFC 6265 cookie parsing/matching and bidirectional browser cookie jar syncing (reads browser cookies into outgoing requests and writes `Set-Cookie` headers back into the live browser context across redirects).
+- **Interactive DOM-snapshot time-travel traces in Studio:**
+  - Added sanitized, content-hashed Before/Action/After DOM snapshot capture (`artifacts.domSnapshots`, enabled automatically with `--trace`) storing live form state, inlined CSS, and clicked target rects in `trace.json` alongside step-synced console and network timestamps.
+  - Added the sandboxed `<iframe sandbox="">` Before/Action/After Time-Travel DOM Viewer (`apps/studio/src/components/dom-timetravel.tsx`) in `spana test --ui` and **Open trace**.
+- **Direct Component Testing (`spana-test/component`):**
+  - Added `mountComponent()`, `createComponentMounter()`, and `componentFlow()` for React, Vue 3, Svelte 4/5, and HTML/Web Components using an optional `vite` peer dependency (with a zero-Vite fallback server for Web Components/ESM) and live `rerender()` / `unmount()`.
+- **Native Desktop & TV drivers (`macos`, `windows`, `android-tv`, `tvos`):**
+  - Added Effect-native drivers for `macos` (JXA System Events AX tree + Appium Mac2 fallback), `windows` (PowerShell UI Automation + WinAppDriver fallback), `android-tv` (D-pad spatial focus navigation + `LEANBACK_LAUNCHER`), and `tvos` (`xcrun simctl` + WDA Siri Remote), wired into device discovery and `spana test --platform`.
+- **Native Profiling & Gray-Box Sync (`app.profiler` & `expect.profile()`):**
+  - Added unified `ProfileReport` & `expect.profile(report).toMeetBudget(...)` assertions with backends for Chrome/Web CDP (`Performance` + long tasks + frame FPS), Hermes CDP + React Native `waitForReactNativeIdle()`, Android `dumpsys gfxinfo framestats` / `meminfo` / Perfetto, and iOS `xcrun xctrace` Instruments.
+- **Mobile OS & hardware simulation parity:**
+  - Added Android push notifications (`adbSendPushNotification`), Android emulator GPS (`adbSetLocation`), battery & status bar overrides, clipboard read/write, device shake, memory warnings, and unified `pressHardwareKey()` across Android and iOS drivers.
 - **Agent steps and the replay cache from the CLI:**
   - `spana test --strict-cache` now reaches `--processes` worker processes. A missing recording throws `ReplayCacheError` with code `REPLAY_CACHE_MISS`, and a recording that no longer matches the screen throws `REPLAY_STALE`. Either way the model is not called and the cache is left unchanged.
   - New `--no-cache` (`replayCache.mode: "refresh"`) ignores recordings and runs agent steps live, then records them again once verified. New `--cache-dir <path>` sets `replayCache.dir`.

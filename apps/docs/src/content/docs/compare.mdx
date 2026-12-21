@@ -175,7 +175,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Native Desktop &amp; TV (macOS, Windows, tvOS, Android TV)</th>
-        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Electron &amp; Electrobun only</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">New <code>macos</code> (JXA/Mac2), <code>windows</code> (UIA/WinAppDriver), <code>android-tv</code> &amp; <code>tvos</code> drivers (unit-tested; early hardware validation, no Roku/Tizen)</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Via Appium Mac2 / WinAppDriver / TV drivers</span></td>
@@ -242,7 +242,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Component Testing (Direct React / Vue / Svelte Mount)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Storybook <code>openStory()</code>; no direct JSX mount</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana-test/component</code> <code>mount()</code> for React, Vue 3, Svelte 4/5 &amp; Web Components (optional <code>vite</code> peer) + Storybook <code>openStory()</code></span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Playwright CT</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Mature built-in CT (React, Vue, Angular, Svelte)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class Vite-based browser component runner</span></td>
@@ -255,7 +255,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Built-In API / HTTP Request Client (Shared Auth)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>createApiFixture()</code> helper; separate from browser jar</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>app.request</code> &amp; <code>createRequestContext()</code> sync RFC 6265 cookies bidirectionally with the live browser</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class <code>APIRequestContext</code> shares cookies</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>cy.request()</code> shares browser session</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Uses Node <code>fetch</code> / external HTTP clients</span></td>
@@ -268,7 +268,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">BDD / Gherkin or Non-Developer Syntax</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>.feature</code> Gherkin &amp; Varar Markdown</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>.feature</code> Gherkin (optional <code>@cucumber/*</code> peers) + Varar Markdown via Vitest</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Third-party plugins (<code>playwright-bdd</code>)</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Third-party Cucumber preprocessor</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Official <code>@wdio/cucumber-framework</code></span></td>
@@ -350,7 +350,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Interactive Time-Travel Trace Viewer &amp; UI Runner</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>spana test --ui</code> Studio runner (video, step frames, network/console, <code>trace.json</code>) + REPL; no Playwright-style DOM-snapshot <code>trace.zip</code></span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana test --ui</code> Studio runner with Before/Action/After sandboxed DOM snapshots, target highlight, video &amp; step-synced console/network (shadow DOM/iframe interiors excluded)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best <code>trace.zip</code> Trace Viewer &amp; UI Mode</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best live in-browser Time-Travel Runner</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Allure / HTML / DevTools logs; no DOM time-travel</span></td>
@@ -415,7 +415,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Native Profiling &amp; Gray-Box Sync (Hermes, Perfetto, Instruments)</th>
-        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No Hermes, Perfetto, or Instruments profiler</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>app.profiler</code> + <code>expect.profile()</code> budgets live-tested on CDP; Hermes/RN idle sync, Android <code>gfxinfo</code>/Perfetto &amp; iOS <code>xctrace</code> drivers added (mock-tested, early device validation)</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Web CDP tracing &amp; Chromium JS coverage only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native CPU/mobile profiling</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Web Lighthouse service; no RN/Hermes profiler</span></td>
@@ -495,7 +495,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Mobile OS &amp; Hardware Simulation (Biometrics, Push, Deep Links, System UI)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Biometrics, deep links, <code>systemUI()</code> &amp; iOS sim push (no Android push)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Biometrics, Android &amp; iOS push, GPS, deep links, battery/status bar, clipboard, shake, memory warnings, hardware keys &amp; <code>systemUI()</code></span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native mobile OS simulation</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native mobile OS simulation</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Full biometrics, push, GPS, deep links &amp; OS dialogs via Appium</span></td>
