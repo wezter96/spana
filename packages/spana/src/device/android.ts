@@ -1,8 +1,82 @@
 import { execFileSync, spawn } from "node:child_process";
+import type {
+  AndroidPushNotificationPayload,
+  BatteryOptions,
+  HardwareKey,
+  StatusBarOptions,
+} from "../drivers/device-controls.js";
 
 // A wedged adb server or offline device would otherwise block the event loop forever.
 export const ADB_TIMEOUT_MS = 30_000;
 const ADB_INSTALL_TIMEOUT_MS = 300_000;
+
+export interface AdbCommandDeps {
+  readonly command?: (file: string, args: string[], input?: string) => string;
+  readonly adbPath?: () => string | null;
+}
+
+const defaultAdbRun = (file: string, args: string[], input?: string): string =>
+  execFileSync(file, args, { encoding: "utf8", input, timeout: ADB_TIMEOUT_MS });
+
+function runAdb(serial: string, args: string[], deps?: AdbCommandDeps, input?: string): string {
+  const adb = (deps?.adbPath ?? findADB)();
+  if (!adb) throw new Error("adb not found");
+  const exec = deps?.command ?? defaultAdbRun;
+  return exec(adb, ["-s", serial, ...args], input);
+}
+
+function runEmulatorCommand(
+  serial: string,
+  operation: string,
+  args: string[],
+  deps?: AdbCommandDeps,
+): void {
+  if (!serial.startsWith("emulator-")) {
+    throw new Error(`${operation} is not supported on physical Android devices`);
+  }
+  const result = runAdb(serial, ["emu", ...args], deps);
+  if (/^KO:/m.test(result)) {
+    throw new Error(result.trim());
+  }
+}
+
+function validateAndroidPackage(name: string): string {
+  if (!/^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+$/.test(name)) {
+    throw new Error(`Invalid Android package name: ${name}`);
+  }
+  return name;
+}
+
+function validateIntentAction(action: string): string {
+  if (!/^[A-Za-z0-9_.-]+$/.test(action)) {
+    throw new Error(`Invalid Android intent action: ${action}`);
+  }
+  return action;
+}
+
+function validateExtraKey(key: string): string {
+  if (!/^[A-Za-z0-9_.-]+$/.test(key)) {
+    throw new Error(`Invalid Android intent extra key: ${key}`);
+  }
+  return key;
+}
+
+export const ANDROID_HARDWARE_KEY_MAP: Record<HardwareKey, string> = {
+  home: "KEYCODE_HOME",
+  back: "KEYCODE_BACK",
+  volumeUp: "KEYCODE_VOLUME_UP",
+  volumeDown: "KEYCODE_VOLUME_DOWN",
+  power: "KEYCODE_POWER",
+  lock: "KEYCODE_SLEEP",
+  appSwitch: "KEYCODE_APP_SWITCH",
+  menu: "KEYCODE_MENU",
+  dpadUp: "KEYCODE_DPAD_UP",
+  dpadDown: "KEYCODE_DPAD_DOWN",
+  dpadLeft: "KEYCODE_DPAD_LEFT",
+  dpadRight: "KEYCODE_DPAD_RIGHT",
+  dpadCenter: "KEYCODE_DPAD_CENTER",
+  playPause: "KEYCODE_MEDIA_PLAY_PAUSE",
+};
 
 export interface AndroidDevice {
   serial: string;
@@ -418,4 +492,299 @@ export function adbOpenLink(serial: string, url: string, packageName?: string): 
     stdio: "ignore",
     timeout: ADB_TIMEOUT_MS,
   });
+}
+
+// ── Mobile OS & hardware simulation helpers ─────────────────────────
+
+function assertRange(value: number, min: number, max: number, label: string): number {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${label} must be a finite number between ${min} and ${max} (got ${value})`);
+  }
+  return value;
+}
+
+function appendIntentExtras(
+  args: string[],
+  extras: Record<string, string | number | boolean> | undefined,
+): void {
+  if (!extras) return;
+  for (const [key, value] of Object.entries(extras)) {
+    validateExtraKey(key);
+    if (typeof value === "boolean") {
+      args.push("--ez", key, value ? "true" : "false");
+    } else if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        throw new Error(`Invalid non-finite numeric extra for key "${key}"`);
+      }
+      args.push(Number.isInteger(value) ? "--ei" : "--ef", key, String(value));
+    } else {
+      args.push("--es", key, shellQuote(value));
+    }
+  }
+}
+
+/**
+ * Post a real Android system notification via `cmd notification post` and optionally
+ * broadcast a custom intent (`am broadcast`) when `payload.intentAction` is provided.
+ *
+ * Uses `execFileSync` array args and POSIX single-quoting on values handed to the remote
+ * `adbd` `/system/bin/sh -c` shell so quotes, spaces, and metacharacters are never interpreted.
+ */
+export function adbSendPushNotification(
+  serial: string,
+  payload: AndroidPushNotificationPayload,
+  deps?: AdbCommandDeps,
+): void {
+  const tag = payload.tag ?? "spana";
+  const postArgs = ["shell", "cmd", "notification", "post"];
+  if (payload.title) {
+    postArgs.push("-t", shellQuote(payload.title));
+  }
+  postArgs.push(shellQuote(tag), shellQuote(payload.body));
+  runAdb(serial, postArgs, deps);
+
+  if (!payload.intentAction) return;
+
+  const broadcastArgs = [
+    "shell",
+    "am",
+    "broadcast",
+    "-a",
+    validateIntentAction(payload.intentAction),
+  ];
+  if (payload.packageName) {
+    broadcastArgs.push("-p", validateAndroidPackage(payload.packageName));
+  }
+  broadcastArgs.push("--es", "title", shellQuote(payload.title));
+  broadcastArgs.push("--es", "body", shellQuote(payload.body));
+  if (payload.tag) {
+    broadcastArgs.push("--es", "tag", shellQuote(payload.tag));
+  }
+  if (payload.channel) {
+    broadcastArgs.push("--es", "channel", shellQuote(payload.channel));
+  }
+  appendIntentExtras(broadcastArgs, payload.extras);
+  runAdb(serial, broadcastArgs, deps);
+}
+
+/**
+ * Set the simulated GPS location on an Android emulator via `emu geo fix <lon> <lat>`.
+ * Note that Android's emulator console expects longitude before latitude.
+ */
+export function adbSetLocation(
+  serial: string,
+  lat: number,
+  lon: number,
+  deps?: AdbCommandDeps,
+): void {
+  assertRange(lat, -90, 90, "Latitude");
+  assertRange(lon, -180, 180, "Longitude");
+  runEmulatorCommand(
+    serial,
+    "Geolocation emulation",
+    ["geo", "fix", String(lon), String(lat)],
+    deps,
+  );
+}
+
+/** Override or reset Android battery level and charging state via `dumpsys battery`. */
+export function adbSetBattery(serial: string, opts: BatteryOptions, deps?: AdbCommandDeps): void {
+  if (opts.reset) {
+    runAdb(serial, ["shell", "dumpsys", "battery", "reset"], deps);
+    return;
+  }
+  if (opts.level !== undefined) {
+    const level = Math.round(assertRange(opts.level, 0, 100, "Battery level"));
+    runAdb(serial, ["shell", "dumpsys", "battery", "set", "level", String(level)], deps);
+  }
+  if (opts.charging !== undefined) {
+    if (opts.charging) {
+      runAdb(serial, ["shell", "dumpsys", "battery", "set", "ac", "1"], deps);
+      runAdb(serial, ["shell", "dumpsys", "battery", "set", "status", "2"], deps);
+    } else {
+      runAdb(serial, ["shell", "dumpsys", "battery", "unplug"], deps);
+      runAdb(serial, ["shell", "dumpsys", "battery", "set", "status", "3"], deps);
+    }
+  }
+}
+
+function normalizeStatusBarTime(time: string): string {
+  const digits = time.replace(":", "");
+  if (!/^(?:[01]\d|2[0-3])[0-5]\d$/.test(digits)) {
+    throw new Error(`Invalid status bar time "${time}" (expected HH:mm or HHmm)`);
+  }
+  return digits;
+}
+
+/** Override or reset Android SystemUI Demo Mode status bar indicators. */
+export function adbSetStatusBar(
+  serial: string,
+  opts: StatusBarOptions,
+  deps?: AdbCommandDeps,
+): void {
+  if (opts.reset) {
+    runAdb(
+      serial,
+      ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "exit"],
+      deps,
+    );
+    return;
+  }
+  runAdb(serial, ["shell", "settings", "put", "global", "sysui_demo_allowed", "1"], deps);
+  runAdb(
+    serial,
+    ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "enter"],
+    deps,
+  );
+  if (opts.time !== undefined) {
+    const hhmm = normalizeStatusBarTime(opts.time);
+    runAdb(
+      serial,
+      [
+        "shell",
+        "am",
+        "broadcast",
+        "-a",
+        "com.android.systemui.demo",
+        "-e",
+        "command",
+        "clock",
+        "-e",
+        "hhmm",
+        hhmm,
+      ],
+      deps,
+    );
+  }
+  if (opts.wifiLevel !== undefined) {
+    const level = Math.round(assertRange(opts.wifiLevel, 0, 4, "Wi-Fi level"));
+    runAdb(
+      serial,
+      [
+        "shell",
+        "am",
+        "broadcast",
+        "-a",
+        "com.android.systemui.demo",
+        "-e",
+        "command",
+        "network",
+        "-e",
+        "wifi",
+        "show",
+        "-e",
+        "level",
+        String(level),
+      ],
+      deps,
+    );
+  }
+  if (opts.batteryLevel !== undefined) {
+    const level = Math.round(assertRange(opts.batteryLevel, 0, 100, "Battery level"));
+    runAdb(
+      serial,
+      [
+        "shell",
+        "am",
+        "broadcast",
+        "-a",
+        "com.android.systemui.demo",
+        "-e",
+        "command",
+        "battery",
+        "-e",
+        "level",
+        String(level),
+        "-e",
+        "plugged",
+        "false",
+      ],
+      deps,
+    );
+  }
+  if (opts.notifications !== undefined) {
+    runAdb(
+      serial,
+      [
+        "shell",
+        "am",
+        "broadcast",
+        "-a",
+        "com.android.systemui.demo",
+        "-e",
+        "command",
+        "notifications",
+        "-e",
+        "visible",
+        opts.notifications ? "true" : "false",
+      ],
+      deps,
+    );
+  }
+}
+
+/** Write plain text to the Android clipboard via `cmd clipboard`, falling back to `clipper.set`. */
+export function adbSetClipboard(serial: string, text: string, deps?: AdbCommandDeps): void {
+  const quoted = shellQuote(text);
+  try {
+    runAdb(serial, ["shell", "cmd", "clipboard", "set", "text", quoted], deps);
+  } catch {
+    runAdb(serial, ["shell", "am", "broadcast", "-a", "clipper.set", "-e", "text", quoted], deps);
+  }
+}
+
+/** Read plain text from the Android clipboard via `cmd clipboard`, falling back to `clipper.get`. */
+export function adbGetClipboard(serial: string, deps?: AdbCommandDeps): string {
+  try {
+    const output = runAdb(serial, ["shell", "cmd", "clipboard", "get"], deps);
+    return output.replace(/\r?\n$/, "");
+  } catch {
+    const output = runAdb(serial, ["shell", "am", "broadcast", "-a", "clipper.get"], deps);
+    const match = /data="([^"]*)"/.exec(output);
+    return match?.[1] ?? "";
+  }
+}
+
+/**
+ * Trigger a shake gesture on Android.
+ * On emulators, pulses accelerometer values via `emu sensor set acceleration`.
+ * Also sends `KEYCODE_MENU` (82) so React Native / dev-menu listeners open as expected.
+ */
+export function adbShake(serial: string, deps?: AdbCommandDeps): void {
+  if (serial.startsWith("emulator-")) {
+    runEmulatorCommand(
+      serial,
+      "Shake simulation",
+      ["sensor", "set", "acceleration", "0:9.81:25"],
+      deps,
+    );
+    runEmulatorCommand(
+      serial,
+      "Shake simulation",
+      ["sensor", "set", "acceleration", "0:9.81:0"],
+      deps,
+    );
+  }
+  runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_MENU"], deps);
+}
+
+/** Deliver a `RUNNING_CRITICAL` memory trim warning to an Android app process. */
+export function adbTriggerMemoryWarning(
+  serial: string,
+  packageName: string,
+  deps?: AdbCommandDeps,
+): void {
+  const pkg = validateAndroidPackage(packageName);
+  runAdb(serial, ["shell", "am", "send-trim-memory", pkg, "RUNNING_CRITICAL"], deps);
+}
+
+/** Press a unified cross-platform hardware key on Android via `input keyevent`. */
+export function adbPressHardwareKey(serial: string, key: HardwareKey, deps?: AdbCommandDeps): void {
+  const keyCode = ANDROID_HARDWARE_KEY_MAP[key];
+  if (!keyCode) {
+    throw new Error(
+      `Unsupported hardware key "${key}" on Android. Supported keys: ${Object.keys(ANDROID_HARDWARE_KEY_MAP).join(", ")}`,
+    );
+  }
+  runAdb(serial, ["shell", "input", "keyevent", keyCode], deps);
 }

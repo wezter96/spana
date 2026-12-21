@@ -1,6 +1,26 @@
 import { execFileSync } from "node:child_process";
 import { Effect } from "effect";
-import { findADB } from "../device/android.js";
+import { isRecord } from "../core/type-guards.js";
+import {
+  adbGetClipboard,
+  adbPressHardwareKey,
+  adbSendPushNotification,
+  adbSetBattery,
+  adbSetClipboard,
+  adbSetLocation,
+  adbSetStatusBar,
+  adbShake,
+  adbTriggerMemoryWarning,
+  findADB,
+} from "../device/android.js";
+import {
+  getSimulatorClipboard,
+  setSimulatorBattery,
+  setSimulatorClipboard,
+  setSimulatorStatusBar,
+  shakeSimulator,
+  triggerSimulatorMemoryWarning,
+} from "../device/ios.js";
 import { DriverError } from "../errors.js";
 
 export interface Geolocation {
@@ -20,6 +40,46 @@ export type BiometricOptions =
   | { type: "fingerprint"; fingerId: number };
 
 export type PushPayload = Record<string, unknown>;
+
+export interface AndroidPushNotificationPayload {
+  title: string;
+  body: string;
+  tag?: string;
+  channel?: string;
+  packageName?: string;
+  intentAction?: string;
+  extras?: Record<string, string | number | boolean>;
+}
+
+export interface BatteryOptions {
+  level?: number;
+  charging?: boolean;
+  reset?: boolean;
+}
+
+export interface StatusBarOptions {
+  time?: string;
+  wifiLevel?: number;
+  batteryLevel?: number;
+  notifications?: boolean;
+  reset?: boolean;
+}
+
+export type HardwareKey =
+  | "home"
+  | "back"
+  | "volumeUp"
+  | "volumeDown"
+  | "power"
+  | "lock"
+  | "appSwitch"
+  | "menu"
+  | "dpadUp"
+  | "dpadDown"
+  | "dpadLeft"
+  | "dpadRight"
+  | "dpadCenter"
+  | "playPause";
 
 export function deviceEffect<A>(operation: string, action: () => A | Promise<A>) {
   return Effect.tryPromise({
@@ -42,7 +102,69 @@ function androidIdentifier(name: string): string {
   return name;
 }
 
-export function androidDeviceControls(serial: string, command = run, adbPath = findADB) {
+function isExtraValue(value: unknown): value is string | number | boolean {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
+function parseAndroidExtras(raw: unknown): Record<string, string | number | boolean> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const extras: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (isExtraValue(value)) {
+      extras[key] = value;
+    }
+  }
+  return Object.keys(extras).length > 0 ? extras : undefined;
+}
+
+function extractApsAlert(payload: PushPayload): { title?: string; body?: string } {
+  const rawAps = payload["aps"];
+  if (!isRecord(rawAps)) return {};
+  const alert = rawAps["alert"];
+  if (typeof alert === "string") return { body: alert };
+  if (!isRecord(alert)) return {};
+  return {
+    title: typeof alert["title"] === "string" ? alert["title"] : undefined,
+    body: typeof alert["body"] === "string" ? alert["body"] : undefined,
+  };
+}
+
+function toAndroidPushPayload(appId: string, payload: PushPayload): AndroidPushNotificationPayload {
+  const aps = extractApsAlert(payload);
+  const title = typeof payload["title"] === "string" ? payload["title"] : (aps.title ?? "");
+  const body = typeof payload["body"] === "string" ? payload["body"] : (aps.body ?? "");
+  if (!title && !body) {
+    throw new Error("Android push notification payload requires a title or body string");
+  }
+  const result: AndroidPushNotificationPayload = { title, body };
+  if (typeof payload["tag"] === "string") {
+    result.tag = payload["tag"];
+  }
+  if (typeof payload["channel"] === "string") {
+    result.channel = payload["channel"];
+  }
+  if (typeof payload["packageName"] === "string") {
+    result.packageName = payload["packageName"];
+  } else if (appId) {
+    result.packageName = appId;
+  }
+  if (typeof payload["intentAction"] === "string") {
+    result.intentAction = payload["intentAction"];
+  }
+  const extras = parseAndroidExtras(payload["extras"]);
+  if (extras) {
+    result.extras = extras;
+  }
+  return result;
+}
+
+export function androidDeviceControls(
+  serial: string,
+  command = run,
+  adbPath = findADB,
+  defaultPackageName?: string,
+) {
+  const deps = { command, adbPath };
   const adb = (...args: string[]) => {
     const file = adbPath();
     if (!file) throw new Error("adb not found");
@@ -58,13 +180,7 @@ export function androidDeviceControls(serial: string, command = run, adbPath = f
   return {
     setGeolocation: (point: Geolocation) =>
       deviceEffect("setGeolocation", () =>
-        emulator(
-          "Geolocation emulation",
-          "geo",
-          "fix",
-          String(point.longitude),
-          String(point.latitude),
-        ),
+        adbSetLocation(serial, point.latitude, point.longitude, deps),
       ),
     setPermission: (appId: string, permission: string, state: "grant" | "deny") =>
       deviceEffect("setPermission", () => {
@@ -84,14 +200,38 @@ export function androidDeviceControls(serial: string, command = run, adbPath = f
           throw new Error("fingerId must be a positive integer");
         emulator("Fingerprint simulation", "finger", "touch", String(opts.fingerId));
       }),
+    sendPushNotification: (appId: string, payload: PushPayload) =>
+      deviceEffect("sendPushNotification", () => {
+        adbSendPushNotification(serial, toAndroidPushPayload(appId, payload), deps);
+      }),
+    setBattery: (options: BatteryOptions) =>
+      deviceEffect("setBattery", () => adbSetBattery(serial, options, deps)),
+    setStatusBar: (options: StatusBarOptions) =>
+      deviceEffect("setStatusBar", () => adbSetStatusBar(serial, options, deps)),
+    setClipboard: (text: string) =>
+      deviceEffect("setClipboard", () => adbSetClipboard(serial, text, deps)),
+    getClipboard: () => deviceEffect("getClipboard", () => adbGetClipboard(serial, deps)),
+    shake: () => deviceEffect("shake", () => adbShake(serial, deps)),
+    triggerMemoryWarning: () =>
+      deviceEffect("triggerMemoryWarning", () => {
+        if (!defaultPackageName) {
+          throw new Error("triggerMemoryWarning requires an Android package name");
+        }
+        adbTriggerMemoryWarning(serial, defaultPackageName, deps);
+      }),
+    pressHardwareKey: (key: HardwareKey) =>
+      deviceEffect("pressHardwareKey", () => adbPressHardwareKey(serial, key, deps)),
   };
 }
 
-export function iosSimulatorControls(udid?: string, command = run) {
-  const simctl = (subcommand: string, args: string[], input?: string) => {
-    if (!udid) throw new Error(`${subcommand} is not supported on physical iOS devices`);
-    return command("xcrun", ["simctl", subcommand, udid, ...args], input);
+export function iosSimulatorControls(udid?: string, command = run, defaultBundleId?: string) {
+  const deps = { command };
+  const requireUdid = (operation: string): string => {
+    if (!udid) throw new Error(`${operation} is not supported on physical iOS devices`);
+    return udid;
   };
+  const simctl = (subcommand: string, args: string[], input?: string) =>
+    command("xcrun", ["simctl", subcommand, requireUdid(subcommand), ...args], input);
   const notify = (args: string[]) => simctl("spawn", ["notifyutil", ...args]);
   return {
     setGeolocation: (point: Geolocation) =>
@@ -121,5 +261,22 @@ export function iosSimulatorControls(udid?: string, command = run) {
       deviceEffect("sendPushNotification", () => {
         simctl("push", [appId, "-"], JSON.stringify(payload));
       }),
+    setBattery: (options: BatteryOptions) =>
+      deviceEffect("setBattery", () =>
+        setSimulatorBattery(requireUdid("status_bar"), options, deps),
+      ),
+    setStatusBar: (options: StatusBarOptions) =>
+      deviceEffect("setStatusBar", () =>
+        setSimulatorStatusBar(requireUdid("status_bar"), options, deps),
+      ),
+    setClipboard: (text: string) =>
+      deviceEffect("setClipboard", () => setSimulatorClipboard(requireUdid("pbcopy"), text, deps)),
+    getClipboard: () =>
+      deviceEffect("getClipboard", () => getSimulatorClipboard(requireUdid("pbpaste"), deps)),
+    shake: () => deviceEffect("shake", () => shakeSimulator(requireUdid("notify_post"), deps)),
+    triggerMemoryWarning: () =>
+      deviceEffect("triggerMemoryWarning", () =>
+        triggerSimulatorMemoryWarning(requireUdid("notify_post"), defaultBundleId, deps),
+      ),
   };
 }

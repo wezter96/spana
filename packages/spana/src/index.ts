@@ -133,11 +133,15 @@ export {
 export { type Element } from "./schemas/element.js";
 export { type DeviceInfo } from "./schemas/device.js";
 export type {
+  AndroidPushNotificationPayload,
+  BatteryOptions,
   BiometricOptions,
   Geolocation,
+  HardwareKey,
   Orientation,
   PermissionOptions,
   PushPayload,
+  StatusBarOptions,
 } from "./drivers/device-controls.js";
 export {
   type BrowserRouteMatcher,

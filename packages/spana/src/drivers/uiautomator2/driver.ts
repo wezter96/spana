@@ -522,7 +522,7 @@ function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
 
   return {
     domChannel,
-    ...androidDeviceControls(serial),
+    ...androidDeviceControls(serial, undefined, undefined, packageName),
     setOrientation: (orientation) =>
       deviceEffect("setOrientation", () =>
         client.setOrientation(orientation === "portrait" ? "PORTRAIT" : "LANDSCAPE"),
