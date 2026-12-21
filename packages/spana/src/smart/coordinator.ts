@@ -283,7 +283,7 @@ export interface CoordinatorConfig {
   /** Platform hint for DOM-to-screen coordinate conversion. */
   platform?: Platform;
   /** Effective web engine when known (e.g. `"obscura"`), used for non-rendering fidelity warnings. */
-  webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura";
+  webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura" | "bidi";
 }
 
 export function createCoordinator<T extends string = string, R extends string = string>(

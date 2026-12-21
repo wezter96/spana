@@ -673,7 +673,16 @@ export {
   type BidiWebSocketLike,
   type BidiWebSocketFactory,
   type WebDriverBidiClientOptions,
+  type BidiDomChannelOptions,
 } from "./channels/bidi-client.js";
+export {
+  createBidiBrowserDriver,
+  launchDirectBidiFirefox,
+  resolveFirefoxExecutable,
+  type BidiBrowserDriverOptions,
+  type DirectBidiFirefoxHandle,
+  type DirectBidiFirefoxLaunchOptions,
+} from "./drivers/bidi-browser.js";
 export {
   resolveBrowserExtensions,
   applyExtensionChromeArgs,

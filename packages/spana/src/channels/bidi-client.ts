@@ -106,6 +106,8 @@ export interface WebDriverBidiClientOptions {
   webSocketUrl: string;
   /** Optional browsing context ID (auto-discovered via `browsingContext.getTree` if omitted). */
   contextId?: string;
+  /** Skip automatic `browsingContext.getTree` during `connect()` (use when calling `session.new` first). */
+  skipAutoContext?: boolean;
   /** Command timeout in ms (default: 15_000). */
   commandTimeoutMs?: number;
   /** Custom WebSocket factory (for unit tests or custom transports). */
@@ -214,6 +216,7 @@ export function deserializeBidiRemoteValue(remote: unknown): unknown {
  */
 export class WebDriverBidiClient {
   private readonly webSocketUrl: string;
+  private readonly skipAutoContext: boolean;
   private readonly commandTimeoutMs: number;
   private readonly createWebSocket: BidiWebSocketFactory;
   private ws: BidiWebSocketLike | null = null;
@@ -225,12 +228,17 @@ export class WebDriverBidiClient {
   constructor(options: WebDriverBidiClientOptions) {
     this.webSocketUrl = options.webSocketUrl;
     this.activeContextId = options.contextId;
+    this.skipAutoContext = options.skipAutoContext ?? false;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 15_000;
     this.createWebSocket = options.createWebSocket ?? ((url) => new WebSocket(url));
   }
 
   get contextId(): string | undefined {
     return this.activeContextId;
+  }
+
+  setContextId(contextId: string | undefined): void {
+    this.activeContextId = contextId;
   }
 
   isConnected(): boolean {
@@ -267,7 +275,7 @@ export class WebDriverBidiClient {
       if (ws.readyState === 1) done();
     });
 
-    if (!this.activeContextId) {
+    if (!this.activeContextId && !this.skipAutoContext) {
       const tree = await this.send("browsingContext.getTree", {}).catch(() => null);
       const contexts: readonly unknown[] =
         isRecord(tree) && Array.isArray(tree["contexts"]) ? tree["contexts"] : [];
@@ -429,12 +437,17 @@ export class WebDriverBidiClient {
  * `browsingContext.reload`, `browsingContext.navigate`), enabling direct zero-Playwright
  * DOM queries, actionability waits, and storage injection on Firefox and BiDi browsers.
  */
+export interface BidiDomChannelOptions extends WebDriverBidiClientOptions {
+  /** Optional pre-connected `WebDriverBidiClient` to reuse (e.g. from `bidi-browser.ts`). */
+  client?: WebDriverBidiClient;
+}
+
 export class BidiDomChannel implements DomChannel {
   readonly kind = "bidi" as const;
   readonly client: WebDriverBidiClient;
 
-  constructor(options: WebDriverBidiClientOptions) {
-    this.client = new WebDriverBidiClient(options);
+  constructor(options: BidiDomChannelOptions) {
+    this.client = options.client ?? new WebDriverBidiClient(options);
   }
 
   isConnected(): boolean {
@@ -566,6 +579,6 @@ export class BidiDomChannel implements DomChannel {
   }
 }
 
-export function createBidiDomChannel(options: WebDriverBidiClientOptions): BidiDomChannel {
+export function createBidiDomChannel(options: BidiDomChannelOptions): BidiDomChannel {
   return new BidiDomChannel(options);
 }

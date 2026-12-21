@@ -118,6 +118,22 @@ describe("config schema parity with TypeScript types", () => {
     expect(parsed.execution?.web?.autoLaunch).toBe(false);
   });
 
+  test("accepts web execution engine: bidi", () => {
+    const parsed = validateConfig({
+      execution: {
+        web: {
+          browser: "firefox",
+          engine: "bidi",
+          contextIsolation: "hot-cache",
+          wsEndpoint: "ws://127.0.0.1:9222/session",
+        },
+      },
+    });
+    expect(parsed.execution?.web?.engine).toBe("bidi");
+    expect(parsed.execution?.web?.browser).toBe("firefox");
+    expect(parsed.execution?.web?.contextIsolation).toBe("hot-cache");
+  });
+
   test("accepts every replayCache key and mode, rejects unknown ones", () => {
     const replayCache = {
       mode: "refresh" as const,

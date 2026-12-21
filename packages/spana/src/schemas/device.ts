@@ -21,6 +21,7 @@ export const DeviceInfo = Schema.Struct({
   driverType: Schema.Literals([
     "playwright",
     "cdp",
+    "bidi",
     "uiautomator2",
     "android-agent",
     "apksim",
