@@ -73,6 +73,10 @@ import { formatError } from "../errors.js";
 /** Document loads and history navigations get their own limit, apart from `defaults.waitTimeout`. */
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 
+/** A trace shows the step's network requests, so `trace` records HAR too. */
+function wantsHar(config: ProvConfig): boolean {
+  return Boolean(config.artifacts?.har || config.artifacts?.trace);
+}
 function orNull<T>(value: T | null | undefined): T | null {
   return value ?? null;
 }
@@ -545,7 +549,7 @@ function createConfiguredCdpDriver(
       cdpUrl: params.cdpUrl,
       baseUrl: params.baseUrl,
       engineLabel: params.engineLabel,
-      recordHar: Boolean(config.artifacts?.har),
+      recordHar: wantsHar(config),
       viewport: webDeviceOpts.viewport,
       deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
       mobile: webDeviceOpts.mobile,
@@ -602,7 +606,7 @@ function buildPlaywrightDriverBaseOptions(
     baseUrl,
     storageState: webExecution?.storageState,
     verboseLogging: webExecution?.verboseLogging,
-    recordHar: Boolean(config.artifacts?.har),
+    recordHar: wantsHar(config),
     waitUntil: webExecution?.waitUntil,
     navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
     instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
@@ -830,7 +834,7 @@ export function getWebDriverReuseKey(config: ProvConfig, workerIndex: number): s
     navigationTimeout: web?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
     readyExpression: orNull(web?.readyExpression),
     channel: orNull(web?.channel),
-    recordHar: Boolean(config.artifacts?.har),
+    recordHar: wantsHar(config),
   });
 }
 

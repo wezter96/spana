@@ -131,6 +131,8 @@ export interface BrowserConsoleLog {
   type: string;
   text: string;
   location?: BrowserConsoleLogLocation;
+  /** Node wall clock when the log arrived (the page's `Date` may be faked by `clock.install`). */
+  timestampMs?: number;
 }
 
 export interface BrowserJSError {

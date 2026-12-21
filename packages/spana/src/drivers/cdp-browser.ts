@@ -1932,6 +1932,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     consoleLogs.push({
       type: params.type ?? "log",
       text: isWorker ? `[worker] ${args}` : args,
+      timestampMs: Date.now(),
     });
   });
 

@@ -20,3 +20,22 @@ test("Studio streams seekable video, rejects impossible seeks and confines files
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Studio serves a trace.json with DOM snapshots as inert JSON, never as HTML", async () => {
+  const root = mkdtempSync(join(tmpdir(), "studio-"));
+  try {
+    const trace = {
+      schemaVersion: 1,
+      domSnapshots: { a1: { html: "<!DOCTYPE html><p>snap</p>", bytes: 26 } },
+    };
+    writeFileSync(join(root, "trace.json"), JSON.stringify(trace));
+    writeFileSync(join(root, "snap.html"), "<p>snap</p>");
+    const res = await artifactResponse(root, "trace.json");
+    expect(res.headers.get("Content-Type")).toBe("application/json");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(await res.json()).toEqual(trace);
+    expect((await artifactResponse(root, "snap.html")).status).toBe(403);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

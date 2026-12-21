@@ -25,6 +25,7 @@ export interface ResolvedArtifactConfig {
   video: "off" | "on" | "retain-on-failure";
   playback: boolean;
   trace: boolean;
+  domSnapshots: boolean;
   nativeLogs: boolean;
 }
 
@@ -43,6 +44,7 @@ const DEFAULT_ARTIFACT_CONFIG: ResolvedArtifactConfig = {
   video: "off",
   playback: false,
   trace: false,
+  domSnapshots: true,
   nativeLogs: false,
 };
 

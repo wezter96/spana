@@ -511,6 +511,8 @@ export interface ArtifactConfig {
   playback?: boolean;
   /** Write Playwright-style interactive `trace.json` + `trace-viewer.html` bundle per flow. */
   trace?: boolean;
+  /** With `trace` on web, store Before/After DOM snapshots per action in `trace.json` (default: true). */
+  domSnapshots?: boolean;
   /** Automatically attach Android `adb logcat` / iOS Simulator crash logs on native failure (default: true). */
   nativeLogs?: boolean;
 }
@@ -1066,6 +1068,7 @@ const artifactConfigSchema = z
     video: z.enum(["off", "on", "retain-on-failure"]).optional(),
     playback: z.boolean().optional(),
     trace: z.boolean().optional(),
+    domSnapshots: z.boolean().optional(),
     nativeLogs: z.boolean().optional(),
   })
   .strict();

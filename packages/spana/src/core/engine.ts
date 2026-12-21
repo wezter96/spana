@@ -752,6 +752,7 @@ async function captureFlowDiagnostics(
       jsErrors,
       har,
       domSnapshot,
+      domSnapshots: rt.stepRecorder.getDomSnapshots?.(),
       error,
     });
     const { traceJsonPath, traceViewerHtmlPath } = writeRichTraceBundle(richTrace, outDir);

@@ -1,11 +1,19 @@
-import { whenObj } from "./compact.js";
+import { ifDefined, whenObj } from "./compact.js";
 import { DriverError } from "../errors.js";
+import { runEffectPromise } from "../effect/runtime.js";
 import { Cause, Effect, Exit, Option, Predicate } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Attachment, StepResult } from "../report/types.js";
 import type { ResolvedArtifactConfig } from "./artifacts.js";
 import { captureStepScreenshot } from "./artifacts.js";
 import { StepTimings, withStepTimings } from "./step-timing.js";
+import {
+  createDomSnapshotStore,
+  domSnapshotScript,
+  type DomRect,
+  type DomSnapshotEntry,
+  type StepDomSnapshotRef,
+} from "./dom-snapshot.js";
 
 interface StepRecordOptions {
   selector?: unknown;
@@ -42,8 +50,60 @@ export interface StepRecorder {
     opts?: EffectStepRecordOptions,
   ): Effect.Effect<A, E, R>;
   getSteps(): StepResult[];
+  /** Before/After DOM snapshots of web actions, when `trace` and `domSnapshots` are on. */
+  getDomSnapshots?(): DomSnapshotTrace | undefined;
   /** Call-site stack captured synchronously when the most recent failed step was invoked. */
   getLastFailureStack?(): string | undefined;
+}
+
+export interface DomSnapshotTrace {
+  readonly snapshots: Record<string, DomSnapshotEntry>;
+  readonly steps: ReadonlyMap<StepResult, StepDomSnapshotRef>;
+}
+
+interface DomCapture {
+  id?: string;
+  target?: DomRect;
+}
+
+/**
+ * Captures a snapshot before and after each action step. Best-effort: a page that blocks
+ * `Runtime.evaluate` (an open `alert()`) costs at most the timeout, never the step.
+ */
+function createDomSnapshotRecorder(
+  driver: RawDriverService,
+  artifactConfig: ResolvedArtifactConfig,
+  platform: string,
+) {
+  if (!artifactConfig.trace || !artifactConfig.domSnapshots || platform !== "web") return undefined;
+  const store = createDomSnapshotStore();
+  const steps = new Map<StepResult, StepDomSnapshotRef>();
+  const capture = (phase: "before" | "after"): Effect.Effect<DomCapture> =>
+    driver.evaluate(domSnapshotScript(phase)).pipe(
+      Effect.timeoutOption(2_000),
+      // Exit, not option: a defect in capture must never fail or re-record the step.
+      Effect.exit,
+      Effect.map((exit) =>
+        store.add(Exit.isSuccess(exit) ? Option.getOrUndefined(exit.value) : undefined, Date.now()),
+      ),
+    );
+  return {
+    trace: { snapshots: store.snapshots, steps } satisfies DomSnapshotTrace,
+    before: (isAction: boolean | undefined) => (isAction ? capture("before") : Effect.undefined),
+    after: (step: StepResult, before: DomCapture | undefined, startedAt: number) =>
+      before
+        ? capture("after").pipe(
+            Effect.map((after) => {
+              steps.set(step, {
+                ...ifDefined(before.id, (v) => ({ beforeSnapshotId: v })),
+                ...ifDefined(after.id, (v) => ({ afterSnapshotId: v })),
+                ...ifDefined(after.target, (v) => ({ targetRect: v })),
+                wallTimeMs: { start: startedAt, end: startedAt + step.durationMs },
+              });
+            }),
+          )
+        : Effect.void,
+  };
 }
 
 function errorMessage(error: unknown): string {
@@ -78,13 +138,19 @@ export function createStepRecorder(
 ): StepRecorder {
   const steps: StepResult[] = [];
   let lastFailureStack: string | undefined;
+  const dom = createDomSnapshotRecorder(driver, artifactConfig, platform);
+  const record = async (step: StepResult, before: DomCapture | undefined, startedAt: number) => {
+    steps.push(step);
+    if (dom) await runEffectPromise(dom.after(step, before, startedAt));
+  };
 
   return {
     async runStep<A>(command: string, action: () => Promise<A>, opts?: StepRecordOptions) {
-      const startedAt = Date.now();
       // Capture call-site frames lazily; stringification happens only if the step throws.
       const callSiteHolder: { stack?: string } = {};
       Error.captureStackTrace(callSiteHolder);
+      const before = dom ? await runEffectPromise(dom.before(opts?.captureScreenshot)) : undefined;
+      const startedAt = Date.now();
       const timings: Record<string, number> = {};
 
       try {
@@ -103,7 +169,7 @@ export function createStepRecorder(
           if (attachment) attachments.push(attachment);
         }
 
-        steps.push(
+        await record(
           createStepResult(
             command,
             Date.now() - startedAt,
@@ -113,11 +179,13 @@ export function createStepRecorder(
             attachments,
             timings,
           ),
+          before,
+          startedAt,
         );
         return result;
       } catch (error) {
         lastFailureStack = callSiteHolder.stack;
-        steps.push(
+        await record(
           createStepResult(
             command,
             Date.now() - startedAt,
@@ -127,6 +195,8 @@ export function createStepRecorder(
             undefined,
             timings,
           ),
+          before,
+          startedAt,
         );
         throw error;
       }
@@ -184,23 +254,26 @@ export function createStepRecorder(
       effect: Effect.Effect<A, E, R>,
       opts?: EffectStepRecordOptions,
     ): Effect.Effect<A, E, R> {
-      return Effect.suspend(() => {
+      const before = dom ? dom.before(opts?.captureScreenshot) : Effect.undefined;
+      return Effect.flatMap(before, (domBefore) => {
         const startedAt = Date.now();
         const timings: Record<string, number> = {};
-        const failed = (error: string) =>
-          Effect.sync(() => {
+        const afterDom = (step: StepResult) =>
+          dom ? dom.after(step, domBefore, startedAt) : Effect.void;
+        const failed = (error: string, captureDom = true) =>
+          Effect.suspend(() => {
             lastFailureStack = opts?.callSite?.stack;
-            steps.push(
-              createStepResult(
-                command,
-                Date.now() - startedAt,
-                "failed",
-                opts?.selector,
-                error,
-                undefined,
-                timings,
-              ),
+            const step = createStepResult(
+              command,
+              Date.now() - startedAt,
+              "failed",
+              opts?.selector,
+              error,
+              undefined,
+              timings,
             );
+            steps.push(step);
+            return captureDom ? afterDom(step) : Effect.void;
           });
         const passed = Effect.gen(function* () {
           const attachments: Attachment[] = [];
@@ -227,23 +300,24 @@ export function createStepRecorder(
               if (attachment) attachments.push(attachment);
             }
           }
-          steps.push(
-            createStepResult(
-              command,
-              Date.now() - startedAt,
-              "passed",
-              opts?.selector,
-              undefined,
-              attachments,
-              timings,
-            ),
+          const step = createStepResult(
+            command,
+            Date.now() - startedAt,
+            "passed",
+            opts?.selector,
+            undefined,
+            attachments,
+            timings,
           );
+          steps.push(step);
+          yield* afterDom(step);
         });
         return effect.pipe(
           Effect.provideService(StepTimings, timings),
           Effect.onExit((exit) => {
             if (Exit.isSuccess(exit)) return passed;
-            if (Cause.hasInterruptsOnly(exit.cause)) return failed("interrupted");
+            // An interrupted fiber gets no After snapshot: the page may be mid-teardown.
+            if (Cause.hasInterruptsOnly(exit.cause)) return failed("interrupted", false);
             return failed(errorMessage(Cause.squash(exit.cause)));
           }),
         );
@@ -252,6 +326,10 @@ export function createStepRecorder(
 
     getSteps() {
       return steps;
+    },
+
+    getDomSnapshots() {
+      return dom?.trace;
     },
 
     getLastFailureStack() {
