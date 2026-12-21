@@ -258,6 +258,13 @@
           "note": "Zero-VM Compose simulator; does not emulate Google Play Services, WebView, or NDK"
         },
         {
+          "runner": "Spana Android Lean Agent (AVD sokhem35, warm)",
+          "runsMs": [4745, 4637, 3116],
+          "medianMs": 4637,
+          "passed": "6/6",
+          "note": "Warm on-device agent + reuseRunningApp: true (single shared app session, parity with WDIO/Appium)"
+        },
+        {
           "runner": "WebdriverIO + Appium UiAutomator2 (AVD sokhem35)",
           "runsMs": [59503, 16800, 13341],
           "medianMs": 16800,

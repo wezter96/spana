@@ -2,10 +2,21 @@
 
 ## Unreleased
 
+- **Zero-Playwright standalone web browsers & native CDP HAR 1.2:**
+  - **Direct W3C WebDriver BiDi Firefox (`execution.web.engine: "bidi"`):** standalone Firefox driver (`createBidiBrowserDriver`, `launchDirectBidiFirefox`, `resolveFirefoxExecutable`) built on `WebDriverBidiClient` with `fresh` / `hot-cache` / `hydrated` isolation, network interception (`network.addIntercept`), multi-tab, cookies, viewport, and cross-origin OOPIF iframe support (including Gecko child-context `input.performActions` routing; 40/40 live on Firefox 162 with zero `playwright-core`). Auto-selected for `browser: "firefox"` when `playwright-core` is absent.
+  - **Standalone macOS Safari (`execution.web.browser: "safari"` / `engine: "safaridriver"`):** spawns Apple's built-in `/usr/bin/safaridriver` over W3C WebDriver with `domChannel`, W3C `/actions` pointer/keyboard, screenshots, cookies, dialogs, tabs, and `fresh` / `hot-cache` / `hydrated` isolation (zero `playwright-core`).
+  - **Native Direct CDP HAR 1.2 (`channels/cdp-har.ts`):** upgraded `artifacts.har` to accept `boolean | { content: "embed" | "omit", urlFilter, redactHeaders, maxBodyBytes }` with embedded text & base64 binary response bodies via `Network.getResponseBody`, parsed request/`Set-Cookie` cookie lists, computed `timings.blocked`, `writeHar()`, and zero `playwright-core` fallback.
+  - **Playwright driver isolation speedups (`drivers/playwright.ts`):** added `contextIsolation: "hot-cache" | "hydrated"`, `hydratedResetScript`, and dirty-tracked emulation/route resets for optional `playwright-core` (WebKit-on-Linux / Firefox fallback).
+- **Warm Android AVD lifecycle & batched `adb` calls:**
+  - Added `apps.android.reuseRunningApp`, `apps.android.warmAgent`, and `execution.android.autoLaunch`, plus batched `adb` state/installer commands (`adbAppState`, single-call hidden-API & UA2 setup/teardown). Cuts the 6-flow Jetpack Compose AVD suite from 17.9 s to **4.64 s** (**3.62× faster** than WDIO + Appium on the same warm AVD).
+- **Live OS & native profiler hardening:**
+  - Validated and updated iOS `xctrace` export schemas against Xcode 26.4 `Instruments.app` (`hitches-summary`, `hitches-lifetime-interval`, `coreanimation-lifetime-interval`, `<tagged-backtrace>` / `<kperf-bt>`, `--toc` table discovery).
+  - Optimized macOS JXA AX walks (~5× faster via batched `el.properties()` IPC), fixed container `enabled` null coercion, and computed real window-union root bounds.
+  - Hardened Android 12–16 23-column `gfxinfo framestats` (`INT64_MAX` sentinel handling) and live-tested `hermes.ts` against Node V8 inspector CDP.
 - **Built-in API / HTTP request client with shared browser auth:**
   - Added `createRequestContext()` and upgraded `app.request` & `createApiFixture()` with RFC 6265 cookie parsing/matching and bidirectional browser cookie jar syncing (reads browser cookies into outgoing requests and writes `Set-Cookie` headers back into the live browser context across redirects).
 - **Interactive DOM-snapshot time-travel traces in Studio:**
-  - Added sanitized, content-hashed Before/Action/After DOM snapshot capture (`artifacts.domSnapshots`, enabled automatically with `--trace`) storing live form state, inlined CSS, and clicked target rects in `trace.json` alongside step-synced console and network timestamps.
+  - Added sanitized, content-hashed Before/Action/After DOM snapshot capture (`artifacts.domSnapshots`, enabled automatically with `--trace`) storing live form state, inlined CSS, Declarative Shadow DOM + `adoptedStyleSheets`, `<canvas>` PNG rasterization, same-origin `<iframe>` recursive sanitized `srcdoc`, inner-container & viewport horizontal/vertical scroll offsets, and clicked target rects in `trace.json` alongside step-synced console (CDP + Playwright) and network timestamps (hardened with a tag-aware HTML sanitizer).
   - Added the sandboxed `<iframe sandbox="">` Before/Action/After Time-Travel DOM Viewer (`apps/studio/src/components/dom-timetravel.tsx`) in `spana test --ui` and **Open trace**.
 - **Direct Component Testing (`spana-test/component`):**
   - Added `mountComponent()`, `createComponentMounter()`, and `componentFlow()` for React, Vue 3, Svelte 4/5, and HTML/Web Components using an optional `vite` peer dependency (with a zero-Vite fallback server for Web Components/ESM) and live `rerender()` / `unmount()`.

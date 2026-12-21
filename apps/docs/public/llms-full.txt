@@ -916,6 +916,8 @@ Headless Chromium runs use `chrome-headless-shell` by default (0.24+): it starts
 
 `engine: "auto"` uses the direct CDP engine when `browser` is `chromium` and you have not set `wsEndpoint` or `channel`; otherwise it uses Playwright. Since 0.26 the direct CDP engine records `artifacts.har` / `app.getHAR()` itself and supports `toMatchAriaSnapshot()` (same YAML as Playwright) and `setOrientation()`.
 
+On Direct CDP, `artifacts.har` also takes options: `har: { content: "omit" | "embed", urlFilter, redactHeaders, maxBodyBytes }`. By default response bodies are embedded (binary ones as base64), cut to 256 KB each. `urlFilter` is a glob or substring, and `redactHeaders` (for example `["authorization", "cookie", "set-cookie"]`) replaces those header and cookie values with `[REDACTED]`. A trace with HAR off records requests without bodies. The Playwright engine treats any object as `har: true`.
+
 ### Multi-context (`app.newContext()`) and network scope notes
 
 - Child contexts created with `app.newContext()` have independent browser contexts, cookies, storage, and WebAuthn authenticators. They are automatically closed when the owning flow exits (pass or fail). Calling any method on a closed context immediately rejects with an error containing `"Browser context closed"`.
@@ -1394,13 +1396,13 @@ import BenchmarkExplorer from "../../components/BenchmarkExplorer.astro";
 Compare Spana with Playwright, Cypress, WebdriverIO, Maestro, Detox, Appium, Argent, and e2e.
 Use the matrix to check platform coverage, CI features, and agent support, then review the benchmarks for your workload.
 
-:::note[Direct CDP + Playwright compatibility]
-On Chromium, Spana's `engine: "auto"` / `"cdp"` talks directly to Chromium over a raw CDP
-WebSocket (bypassing Playwright's Node client↔server pipe, including cross-origin OOPIF iframes,
-live screencast video playback, and pre-warmed isolated `BrowserContext` pools). When you choose
-Firefox, WebKit, or Playwright-specific options like HAR recording, Spana uses Playwright through
-its optional `playwright-core` peer dependency (install it yourself; Spana has 0 required runtime
-dependencies) with the same flow API.
+:::note[Zero-Playwright Standalone Browsers + Optional Playwright Compatibility]
+Spana has **zero required runtime dependencies** and drives Chromium (**Direct CDP**), Firefox
+(**Direct W3C WebDriver BiDi**, including cross-origin OOPIF iframes), macOS Safari
+(**`/usr/bin/safaridriver`**), Electron (**Direct CDP**), and **HAR 1.2 recording** natively with
+no `playwright-core` installed. When you target WebKit-on-Linux, remote Playwright `wsEndpoint`, or
+Playwright browser channels, Spana seamlessly supports optional `playwright-core` as a peer
+dependency (now also with `hot-cache` and `hydrated` isolation) using the exact same flow API.
 :::
 
 ## Feature Matrix & Measured Benchmarks
@@ -1442,7 +1444,7 @@ dependencies) with the same flow API.
         <th scope="row">Measured Benchmark (Real CLI)</th>
         <td>
           <div class="cmp-speed-val"><span>1.07 s</span><small>Web 40f, Linux 4w</small></div>
-          <span class="cmp-note">Web 40 flows (Linux 4w): <code>1.07 s</code> default <code>hot-cache</code> · <code>2.11 s</code> <code>fresh</code> · <code>0.93 s</code> <code>hydrated</code>* (opt-in). Electron 10f: <code>2.22 s</code>. Android 6f: <code>1.31 s</code> (<code>apksim</code>) / <code>17.9 s</code> (AVD, per-flow).</span>
+          <span class="cmp-note">Web 40 flows (Linux 4w): <code>1.07 s</code> default <code>hot-cache</code> · <code>2.11 s</code> <code>fresh</code> · <code>0.93 s</code> <code>hydrated</code>* (opt-in). Electron 10f: <code>2.22 s</code>. Android 6f: <code>1.31 s</code> (<code>apksim</code>) / <code>4.64 s</code> (warm AVD) / <code>17.9 s</code> (AVD, per-flow).</span>
         </td>
         <td>
           <div class="cmp-speed-val"><span>2.34 s</span><small>Web 40f, Linux 4w</small></div>
@@ -1495,7 +1497,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Web — Firefox &amp; WebKit / Safari</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Via optional <code>playwright-core</code> peer dependency (no Direct CDP boost)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Standalone Direct W3C BiDi (Firefox, 40/40 incl. OOPIF) &amp; macOS <code>safaridriver</code> (zero Playwright); optional <code>playwright-core</code> peer for WebKit-on-Linux (also with <code>hot-cache</code>/<code>hydrated</code>)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class Chromium, Firefox &amp; WebKit</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Firefox stable; WebKit experimental</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Chrome, Firefox, real Safari &amp; Edge</span></td>
@@ -1521,7 +1523,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Android Apps (Emulators &amp; USB Devices)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Zero-VM <code>apksim</code> (<code>engine: "apksim"</code>; Compose subset, no Play Services/WebView/NDK) + Lean <code>app_process</code> agent + UiAutomator2 on AVDs &amp; devices. Warm AVD per-flow runs are on par with shared-session Appium, not faster</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Zero-VM <code>apksim</code> (<code>engine: "apksim"</code>; Compose subset, no Play Services/WebView/NDK) + Lean <code>app_process</code> agent (<code>4.64 s</code> warm AVD = 3.6× faster than Appium; <code>17.9 s</code> strict per-flow) + Direct UiAutomator2</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Chrome &amp; WebView via ADB</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native Android driver</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Full Android support, requires Appium server</span></td>
@@ -1560,7 +1562,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Native Desktop &amp; TV (macOS, Windows, tvOS, Android TV)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">New <code>macos</code> (JXA/Mac2), <code>windows</code> (UIA/WinAppDriver), <code>android-tv</code> &amp; <code>tvos</code> drivers (unit-tested; early hardware validation, no Roku/Tizen)</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>macos</code> (live-validated JXA batched AX + Mac2), <code>windows</code> (UIA/WinAppDriver), <code>android-tv</code> &amp; <code>tvos</code> drivers (Windows/TV mock-tested; no Roku/Tizen)</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Via Appium Mac2 / WinAppDriver / TV drivers</span></td>
@@ -1601,7 +1603,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Shadow DOM &amp; Cross-Origin Iframes</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Shadow pierce + OOPIF iframes (CDP &amp; PW)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Shadow pierce + OOPIF iframes (CDP, Direct BiDi &amp; PW)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Automatic Shadow DOM + <code>frameLocator</code></span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Opt-in shadow DOM; our cross-origin iframe flow (<code>07.2</code>) fails under default security (39/40), passes with <code>chromeWebSecurity: false</code> (or <code>cy.origin</code>)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Deep Shadow DOM (<code>&gt;&gt;&gt;</code>) + frame switching</span></td>
@@ -1627,7 +1629,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Component Testing (Direct React / Vue / Svelte Mount)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana-test/component</code> <code>mount()</code> for React, Vue 3, Svelte 4/5 &amp; Web Components (optional <code>vite</code> peer) + Storybook <code>openStory()</code></span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana-test/component</code> <code>mount()</code> for React, Vue 3, Svelte 4/5, Angular standalone &amp; Web Components with live-page reuse (~1–4 ms/mount, optional <code>vite</code> peer) + Storybook <code>openStory()</code></span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Playwright CT</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Mature built-in CT (React, Vue, Angular, Svelte)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class Vite-based browser component runner</span></td>
@@ -1735,7 +1737,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Interactive Time-Travel Trace Viewer &amp; UI Runner</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana test --ui</code> Studio runner with Before/Action/After sandboxed DOM snapshots, target highlight, video &amp; step-synced console/network (shadow DOM/iframe interiors excluded)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>spana test --ui</code> Studio runner with Before/Action/After sandboxed DOM snapshots (Declarative Shadow DOM, <code>&lt;canvas&gt;</code>, same-origin <code>&lt;iframe&gt;</code>, scroll offsets), target highlight, video &amp; step-synced console/network</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best <code>trace.zip</code> Trace Viewer &amp; UI Mode</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Industry-best live in-browser Time-Travel Runner</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Allure / HTML / DevTools logs; no DOM time-travel</span></td>
@@ -1774,7 +1776,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Network Interception, Mocking &amp; HAR Recording</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>mockNetwork</code>/<code>blockNetwork</code> (HAR needs PW; mobile WebView JS only)</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>mockNetwork</code>/<code>blockNetwork</code> + native Direct CDP HAR 1.2 (embedded bodies, <code>urlFilter</code>, <code>redactHeaders</code> — zero Playwright; mobile WebView JS only)</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Full <code>page.route()</code>, WebSockets &amp; HAR replay</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">First-class <code>cy.intercept()</code> stubbing &amp; waits</span></td>
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Built-in <code>browser.mock()</code> via BiDi / CDP</span></td>
@@ -1800,7 +1802,7 @@ dependencies) with the same flow API.
 
       <tr>
         <th scope="row">Native Profiling &amp; Gray-Box Sync (Hermes, Perfetto, Instruments)</th>
-        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>app.profiler</code> + <code>expect.profile()</code> budgets live-tested on CDP; Hermes/RN idle sync, Android <code>gfxinfo</code>/Perfetto &amp; iOS <code>xctrace</code> drivers added (mock-tested, early device validation)</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>app.profiler</code> + <code>expect.profile()</code> live-tested on Chromium CDP &amp; Node V8/Hermes inspector; Xcode 26.4 <code>Instruments.app</code> schemas &amp; Android 12–16 <code>framestats</code> validated (no live RN/device capture yet)</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Web CDP tracing &amp; Chromium JS coverage only</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native CPU/mobile profiling</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Web Lighthouse service; no RN/Hermes profiler</span></td>
@@ -1938,8 +1940,9 @@ platforms and hosts, so compare runners within one table below, not across cells
   cross-origin iframe flow `07.2` fails (39/40). Cypress OSS runs specs serially in one browser.
 - **Maestro and Argent** AVD runs were recorded under elevated macOS host load (load average ~274),
   so treat them as upper bounds. Maestro passed on 2 of 3 runs.
-- **Appium's 16.8 s** is a warm run with one session shared by all 6 tests; Spana's AVD engines
-  start a fresh agent per flow (17.9–19.3 s). On a warm AVD they are comparable.
+- **Appium's 16.8 s** is a warm run with one session shared by all 6 tests; with the matching warm
+  mode (`reuseRunningApp: true, warmAgent: true`), Spana's Lean Agent runs in **4.64 s** (**3.62×**
+  faster on the same AVD). With strict per-flow app relaunch, Spana's AVD engines take 17.9–19.3 s.
 - **`apksim`** is a zero-VM Compose simulator. It does not emulate Google Play Services, WebView or
   the NDK; apps that need those run on an AVD.
 - **`hydrated`\*** is an opt-in mode that keeps the booted SPA alive across flows; `fresh` and
@@ -1986,6 +1989,7 @@ _†`e2e` ran deterministic locators (0 LLM calls) on its pinned `playwright-cor
 | **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**              |            **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                                      |
 | **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`       |                5,537 ms | 10/10 pass                                                                         |
 | **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (`engine: "apksim"`)**  |            **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot               |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (warm AVD `sokhem35`) |            **4,637 ms** | **3.62× faster** than WDIO warm (`reuseRunningApp: true, warmAgent: true`; 6/6)    |
 | **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |           **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)                              |
 | **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                                  |
 | **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median; **59.5 s** cold run 1; single shared session                          |
