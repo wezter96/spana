@@ -36,6 +36,7 @@ export interface StepDomSnapshotRef {
 
 const DOM_SNAPSHOT_MAX_BYTES = 512 * 1024;
 const DOM_SNAPSHOT_TOTAL_MAX_BYTES = 32 * 1024 * 1024;
+const MAX_IFRAME_DEPTH = 2;
 
 // In-page serializer. A string because packages/spana has no DOM lib; String.raw keeps the regex
 // backslashes. "before" arms capture-phase listeners that record the first element the action hits.
@@ -65,73 +66,281 @@ const DOM_SNAPSHOT_SCRIPT = String.raw`((phase, maxBytes) => {
     w[KEY] = undefined;
   }
 
-  const root = doc.documentElement.cloneNode(true);
-  const fields = "input, textarea, option";
-  const live = doc.querySelectorAll(fields);
-  const copies = root.querySelectorAll(fields);
-  if (live.length === copies.length) {
-    live.forEach((el, i) => {
-      const c = copies[i];
-      if (el instanceof HTMLInputElement) {
-        if (el.type === "checkbox" || el.type === "radio") {
-          if (el.checked) c.setAttribute("checked", ""); else c.removeAttribute("checked");
-        } else if (el.type === "password") {
-          c.setAttribute("value", el.value ? "********" : "");
-        } else if (el.type !== "file") {
-          c.setAttribute("value", el.value);
-        }
-      } else if (el instanceof HTMLTextAreaElement) {
-        c.textContent = el.value;
-      } else if (el instanceof HTMLOptionElement) {
-        if (el.selected) c.setAttribute("selected", ""); else c.removeAttribute("selected");
+  const MAX_CANVAS_DATA_URL_LEN = 64 * 1024;
+  const MAX_DEPTH = ${MAX_IFRAME_DEPTH};
+  const SKIP_TAGS = new Set(["script", "noscript", "base", "meta", "object", "embed", "applet"]);
+  const SKIP_REL = new Set(["preload", "modulepreload", "prefetch"]);
+  const SKIP_SCROLL_WRAP = new Set([
+    "input",
+    "textarea",
+    "select",
+    "iframe",
+    "frame",
+    "canvas",
+    "img",
+    "video",
+    "audio",
+    "svg",
+    "template",
+    "option",
+    "optgroup",
+  ]);
+  const FLEX_GRID_PROPS = [
+    "display",
+    "flex-direction",
+    "flex-wrap",
+    "justify-content",
+    "align-items",
+    "align-content",
+    "row-gap",
+    "column-gap",
+    "grid-template-columns",
+    "grid-template-rows",
+    "grid-auto-flow",
+    "grid-auto-rows",
+    "grid-auto-columns",
+  ];
+  const XHTML_NS = "http://www.w3.org/1999/xhtml";
+  const targetDoc = doc.implementation && doc.implementation.createHTMLDocument
+    ? doc.implementation.createHTMLDocument("")
+    : doc;
+
+  const isSafeValue = (value) => {
+    const normalized = String(value).replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+    return !/^(javascript|vbscript|data:text\/html)/.test(normalized);
+  };
+
+  const copySafeAttrs = (srcEl, dstEl, skipNames) => {
+    for (const attr of Array.from(srcEl.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (
+        name.startsWith("on") ||
+        name === "srcdoc" ||
+        name === "data-spana-iframe" ||
+        name === "data-spana-srcdoc" ||
+        (skipNames && skipNames.has(name)) ||
+        !isSafeValue(attr.value)
+      ) {
+        continue;
       }
-    });
-  }
+      dstEl.setAttribute(attr.name, attr.value);
+    }
+  };
 
   const absolutize = (css, base) => base ? css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (m, q, u) => {
     if (/^(data:|#)/i.test(u)) return m;
     try { return 'url("' + new URL(u, base).href.replace(/"/g, "%22") + '")'; } catch { return m; }
   }) : css;
+
   const cssOf = (sheet) => {
     try { return Array.from(sheet.cssRules, (r) => r.cssText).join("\n").replace(/<\/style/gi, "<\\/style"); }
     catch { return undefined; }
   };
-  const inlineStyle = (sheet) => {
+
+  const inlineStyle = (sheet, fallbackBase) => {
     const css = cssOf(sheet);
     if (css === undefined) return undefined;
-    const style = doc.createElement("style");
+    const style = targetDoc.createElement("style");
     style.setAttribute("data-spana-inlined", "");
     if (sheet.media && sheet.media.mediaText) style.setAttribute("media", sheet.media.mediaText);
-    style.textContent = absolutize(css, sheet.href);
+    const base = sheet.href || fallbackBase;
+    style.textContent = absolutize(css, base && /^(?:https?|file):/i.test(base) ? base : undefined);
     return style;
   };
-  const sheets = 'style, link[rel~="stylesheet" i]';
-  const liveSheets = doc.querySelectorAll(sheets);
-  const copySheets = root.querySelectorAll(sheets);
-  if (liveSheets.length === copySheets.length) {
-    copySheets.forEach((node, i) => {
-      const sheet = liveSheets[i].sheet;
-      const style = sheet && inlineStyle(sheet);
-      if (style) node.replaceWith(style);
-    });
-  }
-  const head = root.querySelector("head") || root;
-  for (const sheet of doc.adoptedStyleSheets || []) {
-    const style = inlineStyle(sheet);
-    if (style) head.appendChild(style);
-  }
 
-  root.querySelectorAll('script, noscript, base, meta, object, embed, link[rel~="preload" i], link[rel~="modulepreload" i], link[rel~="prefetch" i]').forEach((n) => n.remove());
-  for (const el of [root, ...root.querySelectorAll("*")]) {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      const value = attr.value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
-      if (name.startsWith("on") || name === "srcdoc" || /^(javascript|vbscript|data:text\/html)/.test(value)) {
-        el.removeAttribute(attr.name);
+  const appendAdoptedStyles = (sheets, parent, fallbackBase) => {
+    for (const sheet of sheets || []) {
+      const style = inlineStyle(sheet, fallbackBase);
+      if (style) parent.appendChild(style);
+    }
+  };
+
+  const rasterizeCanvas = (el, ownerDoc) => {
+    if (!(el.width > 0 && el.height > 0 && typeof el.toDataURL === "function")) return null;
+    let dataUrl;
+    try {
+      const candidate = el.toDataURL("image/png");
+      if (
+        typeof candidate === "string" &&
+        candidate.startsWith("data:image/png;base64,") &&
+        candidate.length <= MAX_CANVAS_DATA_URL_LEN
+      ) {
+        dataUrl = candidate;
+      }
+    } catch {
+      return null;
+    }
+    if (!dataUrl) return null;
+    const img = targetDoc.createElement("img");
+    copySafeAttrs(el, img, new Set(["src"]));
+    img.setAttribute("data-spana-canvas", "1");
+    img.setAttribute("src", dataUrl);
+    img.setAttribute("width", String(el.width));
+    img.setAttribute("height", String(el.height));
+    const styleParts = [];
+    const existingStyle = img.getAttribute("style");
+    if (existingStyle) styleParts.push(existingStyle);
+    try {
+      const ownerWin = ownerDoc.defaultView;
+      const cs = ownerWin && ownerWin.getComputedStyle ? ownerWin.getComputedStyle(el) : null;
+      if (cs) {
+        if (cs.display === "block") styleParts.push("display:block");
+        if (cs.boxSizing) styleParts.push("box-sizing:" + cs.boxSizing);
+        if (cs.width && cs.width !== "auto") styleParts.push("width:" + cs.width);
+        if (cs.height && cs.height !== "auto") styleParts.push("height:" + cs.height);
+      }
+    } catch {}
+    if (styleParts.length) img.setAttribute("style", styleParts.join(";"));
+    return img;
+  };
+
+  const cloneNode = (node, ownerDoc, depth) => {
+    if (node.nodeType === 3) return targetDoc.createTextNode(node.nodeValue || "");
+    if (node.nodeType === 8) return targetDoc.createComment(node.nodeValue || "");
+    if (node.nodeType !== 1) return null;
+
+    const el = node;
+    const ns = el.namespaceURI;
+    const isHtml = !ns || ns === XHTML_NS;
+    const tag = (el.localName || "").toLowerCase();
+
+    if (isHtml && SKIP_TAGS.has(tag)) return null;
+
+    if (isHtml && tag === "link") {
+      const relTokens = (el.getAttribute("rel") || "").toLowerCase().split(/\s+/).filter(Boolean);
+      if (relTokens.some((t) => SKIP_REL.has(t))) return null;
+      if (relTokens.includes("stylesheet") && el.sheet) {
+        const style = inlineStyle(el.sheet, ownerDoc.baseURI);
+        if (style) return style;
       }
     }
-    if (el.localName === "iframe" || el.localName === "frame") el.removeAttribute("src");
+
+    if (isHtml && tag === "style" && el.sheet) {
+      const style = inlineStyle(el.sheet, ownerDoc.baseURI);
+      if (style) return style;
+    }
+
+    if (isHtml && tag === "canvas") {
+      const img = rasterizeCanvas(el, ownerDoc);
+      if (img) return img;
+    }
+
+    const copy = isHtml
+      ? targetDoc.createElement(el.localName)
+      : targetDoc.createElementNS(ns, el.localName);
+
+    const skipAttrs = isHtml && (tag === "iframe" || tag === "frame") ? new Set(["src"]) : null;
+    copySafeAttrs(el, copy, skipAttrs);
+
+    if (isHtml && tag === "input") {
+      const type = (el.type || "").toLowerCase();
+      if (type === "checkbox" || type === "radio") {
+        if (el.checked) copy.setAttribute("checked", ""); else copy.removeAttribute("checked");
+      } else if (type === "password") {
+        copy.setAttribute("value", el.value ? "********" : "");
+      } else if (type !== "file") {
+        copy.setAttribute("value", el.value);
+      }
+      return copy;
+    }
+
+    if (isHtml && tag === "textarea") {
+      copy.textContent = el.value;
+      return copy;
+    }
+
+    if (isHtml && tag === "option") {
+      if (el.selected) copy.setAttribute("selected", ""); else copy.removeAttribute("selected");
+    }
+
+    if (isHtml && tag === "iframe" && depth < MAX_DEPTH) {
+      let innerDoc = null;
+      try { innerDoc = el.contentDocument; } catch { innerDoc = null; }
+      if (innerDoc && innerDoc.documentElement) {
+        const innerRoot = cloneNode(innerDoc.documentElement, innerDoc, depth + 1);
+        if (innerRoot) {
+          const innerHead = innerRoot.querySelector("head") || innerRoot;
+          appendAdoptedStyles(innerDoc.adoptedStyleSheets, innerHead, innerDoc.baseURI);
+          const innerHtml = "<!DOCTYPE html>" + innerRoot.outerHTML;
+          if (new TextEncoder().encode(innerHtml).length <= maxBytes) {
+            copy.setAttribute("data-spana-iframe", "1");
+            copy.setAttribute("data-spana-srcdoc", innerHtml);
+          }
+        }
+      }
+      return copy;
+    }
+
+    if (el.shadowRoot) {
+      const tmpl = targetDoc.createElement("template");
+      tmpl.setAttribute("shadowrootmode", "open");
+      for (const srChild of Array.from(el.shadowRoot.childNodes)) {
+        const clonedSrChild = cloneNode(srChild, ownerDoc, depth);
+        if (clonedSrChild) tmpl.content.appendChild(clonedSrChild);
+      }
+      appendAdoptedStyles(el.shadowRoot.adoptedStyleSheets, tmpl.content, ownerDoc.baseURI);
+      copy.appendChild(tmpl);
+    }
+
+    const clonedChildren = [];
+    for (const child of Array.from(el.childNodes)) {
+      const clonedChild = cloneNode(child, ownerDoc, depth);
+      if (clonedChild) clonedChildren.push(clonedChild);
+    }
+
+    const sx = el.scrollLeft || 0;
+    const sy = el.scrollTop || 0;
+    const shouldWrapScroll =
+      isHtml &&
+      tag !== "html" &&
+      tag !== "body" &&
+      !SKIP_SCROLL_WRAP.has(tag) &&
+      (sx > 0 || sy > 0) &&
+      (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth);
+
+    if (shouldWrapScroll) {
+      if (sy > 0) copy.setAttribute("data-spana-scroll-top", String(Math.round(sy * 100) / 100));
+      if (sx > 0) copy.setAttribute("data-spana-scroll-left", String(Math.round(sx * 100) / 100));
+      const existingStyle = copy.getAttribute("style");
+      copy.setAttribute("style", (existingStyle ? existingStyle + ";" : "") + "overflow:hidden");
+      const wrapper = targetDoc.createElement("div");
+      wrapper.setAttribute("data-spana-scroll-inner", "1");
+      const wrapStyles = ["transform:translate(" + -sx + "px," + -sy + "px)"];
+      try {
+        const ownerWin = ownerDoc.defaultView;
+        const cs = ownerWin && ownerWin.getComputedStyle ? ownerWin.getComputedStyle(el) : null;
+        if (cs && (cs.display.includes("flex") || cs.display.includes("grid"))) {
+          for (const prop of FLEX_GRID_PROPS) {
+            const val = cs.getPropertyValue(prop);
+            if (val) wrapStyles.push(prop + ":" + val);
+          }
+        }
+      } catch {}
+      wrapper.setAttribute("style", wrapStyles.join(";"));
+      for (const c of clonedChildren) wrapper.appendChild(c);
+      copy.appendChild(wrapper);
+    } else {
+      for (const c of clonedChildren) copy.appendChild(c);
+    }
+
+    return copy;
+  };
+
+  const root = cloneNode(doc.documentElement, doc, 0);
+  if (!root) {
+    return {
+      html: undefined,
+      bytes: 0,
+      url: location.href,
+      baseURI: doc.baseURI,
+      title: doc.title,
+      viewport: { width: w.innerWidth, height: w.innerHeight },
+      scroll: { x: w.scrollX, y: w.scrollY },
+      target,
+    };
   }
+  const head = root.querySelector("head") || root;
+  appendAdoptedStyles(doc.adoptedStyleSheets, head, doc.baseURI);
 
   const html = "<!DOCTYPE html>" + root.outerHTML;
   const bytes = new TextEncoder().encode(html).length;
@@ -155,11 +364,57 @@ export function domSnapshotScript(
   return `${DOM_SNAPSHOT_SCRIPT}(${JSON.stringify(phase)}, ${Math.floor(maxBytes)})`;
 }
 
-const EVENT_HANDLER_ATTR = /([\s/"'])(on[a-z0-9_-]*|srcdoc)\s*=/gi;
-const ATTR_VALUE = /=(\s*)("[^"]*"|'[^']*'|[^\s>"']+)/g;
-const DANGEROUS_TAG = /<(?=\/?(?:script|base|meta|object|embed|frame|applet)(?![a-z0-9-]))/gi;
+const DANGEROUS_TAGS = new Set([
+  "script",
+  "noscript",
+  "meta",
+  "base",
+  "object",
+  "embed",
+  "frame",
+  "applet",
+]);
 const ENTITY = /&(?:#x([0-9a-f]+)|#(\d+)|(tab|newline|colon));?/gi;
 const NAMED_ENTITY: Record<string, string> = { tab: "\t", newline: "\n", colon: ":" };
+const HTML_ATTR_ENTITY = /&(?:#x([0-9a-f]+)|#(\d+)|(amp|lt|gt|quot|apos));/gi;
+const HTML_NAMED_ENTITY: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
+function isAsciiAlpha(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
+}
+
+function isTagNameChar(ch: string): boolean {
+  return isAsciiAlpha(ch) || (ch >= "0" && ch <= "9") || ch === "-" || ch === ":";
+}
+
+function isWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+function isTagStart(input: string, i: number): boolean {
+  const next = input[i + 1];
+  if (next === undefined) return false;
+  if (isAsciiAlpha(next)) return true;
+  if (next === "/") {
+    const after = input[i + 2];
+    return after !== undefined && isAsciiAlpha(after);
+  }
+  return false;
+}
+
+function unquoteAttrValue(raw: string): string {
+  if (raw.length >= 1 && (raw[0] === '"' || raw[0] === "'")) {
+    const quote = raw[0];
+    return raw.length >= 2 && raw[raw.length - 1] === quote ? raw.slice(1, -1) : raw.slice(1);
+  }
+  return raw;
+}
 
 function decodeAttrEntities(value: string): string {
   return value.replaceAll(ENTITY, (match, hex?: string, dec?: string, named?: string) => {
@@ -169,8 +424,16 @@ function decodeAttrEntities(value: string): string {
   });
 }
 
+function decodeHtmlEntities(value: string): string {
+  return value.replaceAll(HTML_ATTR_ENTITY, (match, hex?: string, dec?: string, named?: string) => {
+    if (named !== undefined) return HTML_NAMED_ENTITY[named.toLowerCase()] ?? match;
+    const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(dec);
+    return Number.isSafeInteger(code) && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+  });
+}
+
 function isScriptUrl(rawValue: string): boolean {
-  const unquoted = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+  const unquoted = unquoteAttrValue(rawValue);
   // Browsers ignore control characters and spaces inside a URL scheme ("java\tscript:").
   const normalized = Array.from(decodeAttrEntities(unquoted))
     .filter((c) => c.charCodeAt(0) > 0x20)
@@ -179,18 +442,176 @@ function isScriptUrl(rawValue: string): boolean {
   return /^(?:javascript|vbscript|data:text\/html)/.test(normalized);
 }
 
+type TagToken =
+  | { kind: "sep"; raw: string }
+  | {
+      kind: "attr";
+      name: string;
+      wsBeforeEq: string;
+      hasEq: boolean;
+      wsAfterEq: string;
+      rawValue: string;
+    };
+
+function scanTagBody(
+  input: string,
+  start: number,
+): { tokens: TagToken[]; closed: boolean; next: number } {
+  const tokens: TagToken[] = [];
+  let i = start;
+  while (i < input.length) {
+    const ch = input[i] ?? "";
+    if (ch === ">") return { tokens, closed: true, next: i + 1 };
+    if (ch === "<" && isTagStart(input, i)) return { tokens, closed: false, next: i };
+    if (isWhitespace(ch) || ch === "/" || ch === '"' || ch === "'" || ch === "=") {
+      tokens.push({ kind: "sep", raw: ch });
+      i += 1;
+      continue;
+    }
+    const nameStart = i;
+    while (i < input.length) {
+      const c = input[i] ?? "";
+      if (
+        isWhitespace(c) ||
+        c === ">" ||
+        c === "/" ||
+        c === "=" ||
+        c === '"' ||
+        c === "'" ||
+        c === "<"
+      ) {
+        break;
+      }
+      i += 1;
+    }
+    const name = input.slice(nameStart, i);
+    if (name.length === 0) {
+      tokens.push({ kind: "sep", raw: ch });
+      i += 1;
+      continue;
+    }
+    const wsStart = i;
+    while (i < input.length && isWhitespace(input[i] ?? "")) i += 1;
+    const wsBeforeEq = input.slice(wsStart, i);
+    if (input[i] !== "=") {
+      tokens.push({ kind: "attr", name, wsBeforeEq, hasEq: false, wsAfterEq: "", rawValue: "" });
+      continue;
+    }
+    i += 1;
+    const wsAfterStart = i;
+    while (i < input.length && isWhitespace(input[i] ?? "")) i += 1;
+    const wsAfterEq = input.slice(wsAfterStart, i);
+    let rawValue = "";
+    const quote = input[i];
+    if (quote === '"' || quote === "'") {
+      const valStart = i;
+      i += 1;
+      while (i < input.length && input[i] !== quote) i += 1;
+      if (i < input.length && input[i] === quote) i += 1;
+      rawValue = input.slice(valStart, i);
+    } else {
+      const valStart = i;
+      while (i < input.length) {
+        const c = input[i] ?? "";
+        if (
+          isWhitespace(c) ||
+          c === ">" ||
+          c === '"' ||
+          c === "'" ||
+          (c === "<" && isTagStart(input, i))
+        ) {
+          break;
+        }
+        i += 1;
+      }
+      rawValue = input.slice(valStart, i);
+    }
+    tokens.push({ kind: "attr", name, wsBeforeEq, hasEq: true, wsAfterEq, rawValue });
+  }
+  return { tokens, closed: false, next: i };
+}
+
+function serializeTokens(tokens: TagToken[], closed: boolean): string {
+  let out = "";
+  for (const token of tokens) {
+    if (token.kind === "sep") {
+      out += token.raw;
+    } else if (!token.hasEq) {
+      out += token.name + token.wsBeforeEq;
+    } else {
+      out += `${token.name}${token.wsBeforeEq}=${token.wsAfterEq}${token.rawValue}`;
+    }
+  }
+  return closed ? `${out}>` : out;
+}
+
 function sanitizePass(html: string): string {
-  return html
-    .replaceAll(EVENT_HANDLER_ATTR, "$1data-spana-blocked-$2=")
-    .replaceAll(ATTR_VALUE, (match, space: string, value: string) =>
-      isScriptUrl(value) ? `=${space}"#"` : match,
-    )
-    .replaceAll(DANGEROUS_TAG, "&lt;");
+  let out = "";
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, lt);
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      const next = end === -1 ? html.length : end + 3;
+      out += html.slice(lt, next);
+      i = next;
+      continue;
+    }
+    if (html.slice(lt, lt + 9).toLowerCase() === "<!doctype") {
+      const gt = html.indexOf(">", lt + 9);
+      const next = gt === -1 ? html.length : gt + 1;
+      out += html.slice(lt, next);
+      i = next;
+      continue;
+    }
+    const isClosing = html[lt + 1] === "/";
+    const nameStart = lt + (isClosing ? 2 : 1);
+    const first = html[nameStart] ?? "";
+    if (!isAsciiAlpha(first)) {
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+    let nameEnd = nameStart + 1;
+    while (nameEnd < html.length && isTagNameChar(html[nameEnd] ?? "")) nameEnd += 1;
+    const tagName = html.slice(nameStart, nameEnd);
+    const lowerTag = tagName.toLowerCase();
+    const prefix = DANGEROUS_TAGS.has(lowerTag)
+      ? isClosing
+        ? `&lt;/${tagName}`
+        : `&lt;${tagName}`
+      : isClosing
+        ? `</${tagName}`
+        : `<${tagName}`;
+    const body = scanTagBody(html, nameEnd);
+    if (!isClosing) {
+      for (let t = 0; t < body.tokens.length; t++) {
+        const token = body.tokens[t];
+        if (!token || token.kind !== "attr" || !token.hasEq) continue;
+        const lowerAttr = token.name.toLowerCase();
+        const safeName =
+          lowerAttr.startsWith("on") || lowerAttr === "srcdoc"
+            ? `data-spana-blocked-${token.name}`
+            : token.name;
+        const safeValue = isScriptUrl(token.rawValue) ? '"#"' : token.rawValue;
+        body.tokens[t] = { ...token, name: safeName, rawValue: safeValue };
+      }
+    }
+    out += prefix + serializeTokens(body.tokens, body.closed);
+    i = body.next;
+  }
+  return out;
 }
 
 /**
- * String backstop for the in-page strip: escapes script-like tags, renames `on*=` attributes and
- * blanks `javascript:` values. The `<iframe sandbox="">` the viewer uses is the real boundary.
+ * Tag-aware backstop for the in-page strip: escapes script-like tags and renames `on*=`/`srcdoc=`
+ * attributes and blanks `javascript:` values ONLY inside HTML tags, leaving visible text intact.
+ * The `<iframe sandbox="">` the viewer uses is the real boundary.
  */
 export function sanitizeSnapshotHtml(html: string): string {
   let current = html;
@@ -204,7 +625,79 @@ export function sanitizeSnapshotHtml(html: string): string {
 }
 
 function escapeAttr(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+/**
+ * Promote `data-spana-iframe="1" data-spana-srcdoc="..."` attributes (set by `domSnapshotScript`
+ * for accessible same-origin iframes) into real escaped `srcdoc="..."` attributes after running
+ * `sanitizeSnapshotHtml` recursively on the decoded inner document (up to `MAX_IFRAME_DEPTH`).
+ */
+function restoreSanitizedIframes(html: string, depth = 0): string {
+  let out = "";
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, lt);
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      const next = end === -1 ? html.length : end + 3;
+      out += html.slice(lt, next);
+      i = next;
+      continue;
+    }
+    const first = html[lt + 1] ?? "";
+    if (!isAsciiAlpha(first)) {
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+    let nameEnd = lt + 2;
+    while (nameEnd < html.length && isTagNameChar(html[nameEnd] ?? "")) nameEnd += 1;
+    const tagName = html.slice(lt + 1, nameEnd);
+    const body = scanTagBody(html, nameEnd);
+    if (tagName.toLowerCase() === "iframe") {
+      const hasMarker = body.tokens.some(
+        (t) =>
+          t.kind === "attr" &&
+          t.hasEq &&
+          t.name.toLowerCase() === "data-spana-iframe" &&
+          unquoteAttrValue(t.rawValue) === "1",
+      );
+      const nextTokens: TagToken[] = [];
+      for (const token of body.tokens) {
+        if (token.kind === "attr" && token.name.toLowerCase() === "data-spana-srcdoc") {
+          if (hasMarker && token.hasEq && depth < MAX_IFRAME_DEPTH) {
+            const decoded = decodeHtmlEntities(unquoteAttrValue(token.rawValue));
+            const sanitizedInner = restoreSanitizedIframes(
+              sanitizeSnapshotHtml(decoded),
+              depth + 1,
+            );
+            nextTokens.push({
+              ...token,
+              name: "srcdoc",
+              rawValue: `"${escapeAttr(sanitizedInner)}"`,
+            });
+          }
+          continue;
+        }
+        nextTokens.push(token);
+      }
+      out += `<${tagName}` + serializeTokens(nextTokens, body.closed);
+    } else {
+      out += html.slice(lt, body.next);
+    }
+    i = body.next;
+  }
+  return out;
 }
 
 function withBase(html: string, baseUri: string | undefined): string {
@@ -315,7 +808,7 @@ export function createDomSnapshotStore(
       const baseUri = typeof raw.baseURI === "string" ? raw.baseURI : undefined;
       const html =
         typeof raw.html === "string"
-          ? withBase(sanitizeSnapshotHtml(raw.html), baseUri)
+          ? withBase(restoreSanitizedIframes(sanitizeSnapshotHtml(raw.html)), baseUri)
           : undefined;
       const size = html === undefined ? 0 : new TextEncoder().encode(html).length;
       const kept = size <= maxBytes ? html : undefined;

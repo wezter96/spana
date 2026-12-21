@@ -67,8 +67,8 @@ function useWidth() {
   return { ref, width };
 }
 
-function Highlight({ rect, top }: { rect: DomRect; top: number }) {
-  const cx = rect.x + rect.width / 2;
+function Highlight({ rect, left, top }: { rect: DomRect; left: number; top: number }) {
+  const cx = rect.x - left + rect.width / 2;
   const cy = rect.y - top + rect.height / 2;
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0">
@@ -76,7 +76,12 @@ function Highlight({ rect, top }: { rect: DomRect; top: number }) {
       <div className="absolute inset-y-0 w-px bg-pink-500/60" style={{ left: cx }} />
       <div
         className="absolute border-2 border-pink-500 bg-pink-500/20"
-        style={{ left: rect.x, top: rect.y - top, width: rect.width, height: rect.height }}
+        style={{
+          left: rect.x - left,
+          top: rect.y - top,
+          width: rect.width,
+          height: rect.height,
+        }}
       />
       <div
         className="absolute size-3 -translate-1/2 rounded-full bg-pink-500 ring-2 ring-white"
@@ -90,9 +95,13 @@ function Frame({ snap, rect }: { snap: DomSnapshotEntry; rect: DomRect | undefin
   const { ref, width } = useWidth();
   const { width: vw, height: vh } = snap.viewport;
   const scale = vw > 0 && vh > 0 ? Math.min(1, width / vw, MAX_FRAME_HEIGHT / vh) : 0;
-  let top = snap.scroll.y;
+  let left = Math.max(0, snap.scroll.x);
+  let top = Math.max(0, snap.scroll.y);
   // The target may sit outside the captured scroll position (the action scrolled it into view).
-  if (rect && (rect.y < top || rect.y + rect.height > top + vh)) top = Math.max(0, rect.y - vh / 3);
+  if (rect) {
+    if (rect.y < top || rect.y + rect.height > top + vh) top = Math.max(0, rect.y - vh / 3);
+    if (rect.x < left || rect.x + rect.width > left + vw) left = Math.max(0, rect.x - vw / 3);
+  }
   return (
     <div ref={ref} className="w-full">
       <div
@@ -103,15 +112,19 @@ function Frame({ snap, rect }: { snap: DomSnapshotEntry; rect: DomRect | undefin
           className="absolute left-0 top-0 origin-top-left"
           style={{ width: vw, height: vh, transform: `scale(${scale})` }}
         >
-          {/* shortcut: sandbox="" forbids scrolling the frame, so it is made taller and shifted up; fixed-position and vh-sized layouts drift, horizontal scroll is ignored. Upgrade with a same-origin renderer. */}
+          {/* sandbox="" forbids scrolling the frame, so it expands by (left, top) and shifts via translate; Declarative Shadow DOM, rasterized canvases, srcdoc iframes and inner scroll offsets render natively with zero JS. */}
           <iframe
             sandbox=""
             srcDoc={snap.html}
             title={`DOM snapshot of ${snap.url}`}
-            className="absolute left-0 border-0 bg-white"
-            style={{ top: -top, width: vw, height: vh + top }}
+            className="absolute left-0 top-0 border-0 bg-white"
+            style={{
+              width: vw + left,
+              height: vh + top,
+              transform: `translate(${-left}px, ${-top}px)`,
+            }}
           />
-          {rect && <Highlight rect={rect} top={top} />}
+          {rect && <Highlight rect={rect} left={left} top={top} />}
         </div>
       </div>
     </div>

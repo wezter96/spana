@@ -38,20 +38,93 @@ describe("sanitizeSnapshotHtml", () => {
     expect(out).toContain('<a href="#">a</a>');
   });
 
-  test("defeats split tags that reassemble after a naive delete", () => {
+  test("defeats split tags and malformed prefixes that reassemble after a naive delete", () => {
     expect(sanitizeSnapshotHtml("<scr<script>ipt>alert(1)</script>")).not.toMatch(/<script/i);
+    expect(sanitizeSnapshotHtml("<scr</script>ipt>")).not.toMatch(/<\/?script/i);
+    expect(sanitizeSnapshotHtml("<!<script>alert(1)</script>")).not.toMatch(/<script/i);
   });
 
-  test("leaves ordinary markup alone and is idempotent", () => {
-    const html = '<p class="on" data-x="1">online = yes</p><a href="/next">next</a>';
+  test("neutralizes noscript, meta, object, embed, frame, applet, vbscript and data:text/html", () => {
+    const out = sanitizeSnapshotHtml(
+      `<noscript><img src=x></noscript><meta http-equiv="refresh"><object data="x"></object>` +
+        `<embed src="x"><frame src="x"><applet></applet>` +
+        `<a href="vbscript:msgbox(1)">v</a><a href="data:text/html,<script>1</script>">d</a>` +
+        `<img src="data:image/png;base64,AAAA">`,
+    );
+    expect(out).not.toMatch(/<\/?(?:noscript|meta|object|embed|frame|applet|script)(?![a-z0-9-])/i);
+    expect(out).toContain('<a href="#">v</a>');
+    expect(out).toContain('<a href="#">d</a>');
+    expect(out).toContain('src="data:image/png;base64,AAAA"');
+  });
+
+  test("handles unclosed tags and attributes immediately after quotes", () => {
+    const unclosed = sanitizeSnapshotHtml("<img onclick=alert(1)");
+    expect(unclosed).toContain("data-spana-blocked-onclick=");
+    const unclosedUrl = sanitizeSnapshotHtml('<a href="javascript:alert(1)');
+    expect(unclosedUrl).toBe('<a href="#"');
+    const glued = sanitizeSnapshotHtml('<img src="x"onerror=alert(1)>');
+    expect(glued).toContain("data-spana-blocked-onerror=");
+  });
+
+  test("preserves visible text mentioning onclick= or javascript: and leaves ordinary markup alone", () => {
+    const html =
+      '<p class="on" data-x="1">online = yes; Use onclick=foo or javascript:bar carefully</p>' +
+      "<p>Mention onerror=1 and srcdoc=2 safely</p>" +
+      '<a href="/next">javascript:not-a-url</a>';
     expect(sanitizeSnapshotHtml(html)).toBe(html);
-    const dirty = '<a onclick="x" href="javascript:y">z</a><script>';
+    const dirty = '<button onclick="x()">Use onclick= carefully</button><script>';
     const once = sanitizeSnapshotHtml(dirty);
+    expect(once).toContain(">Use onclick= carefully</button>");
+    expect(once).toContain("data-spana-blocked-onclick=");
+    expect(once).not.toMatch(/<script/i);
     expect(sanitizeSnapshotHtml(once)).toBe(once);
+  });
+
+  test("preserves Declarative Shadow DOM templates and rasterized canvas images", () => {
+    const html =
+      '<my-card><template shadowrootmode="open"><style data-spana-inlined="">:host{color:red}</style>' +
+      "<p>Shadow onclick=ok</p></template></my-card>" +
+      '<img data-spana-canvas="1" src="data:image/png;base64,iVBORw0KGgo=" width="40" height="20" style="width:40px;height:20px">';
+    expect(sanitizeSnapshotHtml(html)).toBe(html);
   });
 });
 
 describe("createDomSnapshotStore", () => {
+  test("promotes data-spana-srcdoc on marked iframes after recursive sanitization up to depth 2", () => {
+    const esc = (s: string) =>
+      s
+        .replaceAll("&", "&amp;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    const store = createDomSnapshotStore();
+    const depth3 = `<iframe data-spana-iframe="1" data-spana-srcdoc="${esc("<p>too deep</p>")}"></iframe>`;
+    const depth2 = `<html><body><p>d2</p>${depth3}</body></html>`;
+    const depth1 =
+      `<!DOCTYPE html><html><body><p>inner onclick=ok</p><script>bad()</script>` +
+      `<a href="javascript:alert(1)">x</a>` +
+      `<iframe data-spana-iframe="1" data-spana-srcdoc="${esc(depth2)}"></iframe>` +
+      `</body></html>`;
+    const outer =
+      `<!DOCTYPE html><html><head></head><body>` +
+      `<iframe data-spana-iframe="1" data-spana-srcdoc="${esc(depth1)}"></iframe>` +
+      `<iframe data-spana-srcdoc="${esc("<p>unmarked</p>")}"></iframe>` +
+      `<div data-spana-iframe="1" data-spana-srcdoc="${esc("<p>not-iframe</p>")}"></div>` +
+      `</body></html>`;
+
+    const added = store.add(raw(outer), 1);
+    const html = store.snapshots[added.id ?? ""]?.html ?? "";
+    expect(html).toContain('data-spana-iframe="1"');
+    expect(html).toContain('srcdoc="');
+    expect(html).not.toMatch(/<iframe[^>]*\sdata-spana-srcdoc=/i);
+    expect(html).not.toMatch(/<div[^>]*\ssrcdoc=/i);
+    expect(html).toContain("inner onclick=ok");
+    expect(html).toContain("d2");
+    expect(html).not.toContain("too deep");
+    expect(html).not.toContain("unmarked");
+    expect(html).not.toMatch(/<script|&lt;script|javascript:/i);
+    expect(html).toContain("&amp;lt;script&gt;bad()&amp;lt;/script&gt;");
+  });
   test("dedupes identical snapshots by content hash and adds a <base>", () => {
     const store = createDomSnapshotStore();
     const html = "<!DOCTYPE html><html><head></head><body><p>hi</p></body></html>";
