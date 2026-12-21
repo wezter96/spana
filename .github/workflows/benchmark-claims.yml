@@ -1,0 +1,22 @@
+name: Benchmark claims
+
+on:
+  pull_request:
+    paths:
+      - "benchmarks/framework-comparison/**"
+      - "README.md"
+      - "docs/assets/benchmark-20flows.svg"
+      - "apps/docs/public/assets/benchmark-20flows.svg"
+      - "apps/docs/src/content/docs/compare.mdx"
+      - ".github/workflows/benchmark-claims.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: bun test benchmarks/framework-comparison/claims.test.ts

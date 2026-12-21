@@ -123,7 +123,7 @@
     <rect x="305" y="2" width="150" height="22" rx="6" fill="url(#hotBar)"/>
     <text x="465" y="17" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">6,011 ms</text>
     <rect x="539" y="3" width="158" height="20" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-    <text x="618" y="16.5" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">3.0× vs PW 1w · 3.2× WDIO</text>
+    <text x="618" y="16.5" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">2.9× vs PW 1w · 3.2× WDIO</text>
   </g>
 
   <!-- Row 9: Spana Direct CDP hot-cache 4w (4057ms => 101px) -->

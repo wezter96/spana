@@ -30,6 +30,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - run: bun test benchmarks/framework-comparison/claims.test.ts
+
       - name: Build docs
         run: cd apps/docs && bun run build
         env:

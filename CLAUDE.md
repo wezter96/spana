@@ -64,3 +64,12 @@ Covers: flow authoring, selectors, CLI commands (`spana selectors`, `spana valid
   parser oracle in `verification/lean/`. It is optional (skips without elan).
 
 These are development-time checks only: they do not touch Spana's runtime hot path.
+
+## Benchmark claims
+
+After changing the 20-flow, visual diff or replay figures, run
+`bun test benchmarks/framework-comparison/claims.test.ts`. It checks the README,
+comparison page and both SVG copies against recorded results. If a check fails,
+correct the cited row or chart using the recorded run. Change the measurements
+only when recording a new run. The separate 24-flow pilot and mobile results
+are outside this check.

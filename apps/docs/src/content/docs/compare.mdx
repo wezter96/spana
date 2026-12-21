@@ -592,13 +592,12 @@ in-app bridge script. They are listed separately so you can choose the right tra
 
 | Setup                                       | Trade-off vs fresh context                    | Total time | Reference vs PW 4w |
 | ------------------------------------------- | --------------------------------------------- | ---------: | ------------------ |
-| **Spana Direct CDP `hot-cache`, 1 worker**  | Keeps HTTP & V8 cache warm; wipes all state   | **6.01 s** | 3.0× vs PW 1w      |
+| **Spana Direct CDP `hot-cache`, 1 worker**  | Keeps HTTP & V8 cache warm; wipes all state   | **6.01 s** | 2.9× vs PW 1w      |
 | **Spana Direct CDP `hot-cache`, 4 workers** | Keeps HTTP & V8 cache warm; wipes all state   | **4.06 s** | 3.8× vs PW 4w      |
 | **Spana + `spana-bridge`, 1 worker**        | App carries `spana-bridge` WS helper          | **3.10 s** | 5.7× vs PW 1w      |
 | **Spana Shared Pool, 4 workers**            | Reuses warm contexts (storage clear + reload) | **2.69 s** | 5.8× vs PW 4w      |
 
-_(The chart below also includes simulated W3C WebDriver HTTP rows for rough protocol context and a
-`pathRuleFilter` PR row that runs only 5 of 20 flows — see Pull requests below.)_
+The chart includes simulated W3C WebDriver HTTP timings. See Pull requests below for the separate 5-flow subset measurement.
 
 <div class="spana-visual-frame" style="margin-bottom: 1.5rem">
   <img
