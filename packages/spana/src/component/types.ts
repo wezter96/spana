@@ -6,7 +6,7 @@ import type {
 } from "../api/expect.js";
 import type { Selector } from "../schemas/selector.js";
 
-export type ComponentFramework = "react" | "vue" | "svelte" | "html";
+export type ComponentFramework = "react" | "vue" | "svelte" | "angular" | "html";
 
 export type ComponentProps = Record<string, unknown>;
 
@@ -26,7 +26,10 @@ export type HtmlComponentFactory<Props extends ComponentProps = ComponentProps> 
 ) => string | object;
 
 export interface MountOptions<Props extends ComponentProps = ComponentProps> {
-  /** Default: detected from the component path (`.tsx`/`.jsx` React, `.vue`, `.svelte`, `.html` or `<…>` HTML). */
+  /**
+   * Default: detected from the component path (`.tsx`/`.jsx` React, `.vue`, `.svelte`,
+   * `.component.ts` Angular, `.html` or `<…>` HTML).
+   */
   framework?: ComponentFramework;
   /**
    * A module path (relative to `rootDir`), inline source, an HTML template (`"<my-el></my-el>"`),
@@ -48,7 +51,8 @@ export interface MountOptions<Props extends ComponentProps = ComponentProps> {
   /**
    * Module path whose default export wraps the component: React — a component rendering
    * `children`; Vue — a plugin passed to `app.use`; Svelte — a function returning the `context`
-   * Map; HTML — a function called with the root element before mounting.
+   * Map; Angular — an array of providers (or a function returning one) for `createApplication`;
+   * HTML — a function called with the root element before mounting.
    */
   providers?: string;
   /** Bare specifier → URL import map, for pre-built ESM served without Vite. */
@@ -60,6 +64,12 @@ export interface MountOptions<Props extends ComponentProps = ComponentProps> {
    * plain ESM without Vite. Default: inline defaults, no config file; `false` for `html`.
    */
   viteConfig?: Record<string, unknown> | string | false;
+  /**
+   * Mount into the harness page already open on the same server, without reloading it: the
+   * previous component is unmounted and its styles removed first. The page reloads anyway when
+   * `headHtml` or `importMap` changed. `false` always opens a fresh page. Default: `true`.
+   */
+  reusePage?: boolean;
   /** Max ms to wait for the component to mount. Default: 10000. */
   timeout?: number;
 }

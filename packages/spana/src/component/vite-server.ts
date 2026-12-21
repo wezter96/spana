@@ -1,7 +1,18 @@
 import http from "node:http";
-import { readFile, stat } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import { pathToFileURL } from "node:url";
 import { Predicate } from "effect";
 import { DriverError } from "../errors.js";
@@ -105,6 +116,66 @@ async function loadVite(rootDir: string): Promise<ViteModule | undefined> {
   return isViteModule(mod) ? mod : undefined;
 }
 
+const WINDOWS_PATH = /^(?:[a-z]:[\\/]|\\\\)/i;
+
+/**
+ * The URL Vite serves `filePath` at: root-relative inside `rootDir`, `/@fs/<absolute>` outside it.
+ * Windows drive (`C:\repo\x.tsx`) and UNC (`\\host\share\x.tsx`) paths work on every OS.
+ */
+export function toViteImportPath(filePath: string, rootDir: string): string {
+  const windows = WINDOWS_PATH.test(filePath) || WINDOWS_PATH.test(rootDir);
+  const paths = windows ? win32 : posix;
+  const slashed = (path: string) => (windows ? path.replaceAll("\\", "/") : path);
+  const absolute = paths.resolve(rootDir, filePath);
+  const rel = paths.relative(paths.resolve(rootDir), absolute);
+  if (rel && !rel.startsWith("..") && !paths.isAbsolute(rel)) return `/${slashed(rel)}`;
+  // `/@fs/` + `/abs` → `/@fs/abs`; a UNC `//host/share` keeps both slashes (Vite slices the prefix only).
+  return `/@fs/${slashed(absolute).replace(/^\/(?!\/)/, "")}`;
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return Predicate.hasProperty(error, "code") && error.code === "EPERM";
+  }
+}
+
+/**
+ * Vite's dep optimizer cache is not safe to share between processes. The first process to lock
+ * `node_modules/.vite-spana-ct` uses it (kept across runs); a parallel one gets a private
+ * `.vite-spana-ct-<pid>`, removed on release.
+ */
+export async function claimViteCacheDir(
+  rootDir: string,
+): Promise<{ readonly cacheDir: string; release(): Promise<void> }> {
+  const shared = join(rootDir, "node_modules/.vite-spana-ct");
+  const lock = `${shared}.lock`;
+  await mkdir(dirname(lock), { recursive: true });
+  const claimed = await writeFile(lock, String(process.pid), { flag: "wx" }).then(
+    () => true,
+    () => false,
+  );
+  if (claimed) {
+    const onExit = () => rmSync(lock, { force: true });
+    process.once("exit", onExit);
+    return {
+      cacheDir: shared,
+      release: async () => {
+        process.off("exit", onExit);
+        await rm(lock, { force: true });
+      },
+    };
+  }
+  const owner = Number.parseInt(await readFile(lock, "utf8").catch(() => ""), 10);
+  // A crashed run's lock: clear it for the next run, but stay private now (no claim race).
+  if (!isProcessAlive(owner)) await rm(lock, { force: true });
+  const own = `${shared}-${process.pid}`;
+  return { cacheDir: own, release: () => rm(own, { recursive: true, force: true }) };
+}
+
 // Pre-bundled up front: a dependency found mid-test makes Vite re-optimize and reload the page.
 const OPTIMIZE_CANDIDATES = [
   "react",
@@ -113,6 +184,8 @@ const OPTIMIZE_CANDIDATES = [
   "react/jsx-runtime",
   "react/jsx-dev-runtime",
   "vue",
+  "@angular/core",
+  "@angular/platform-browser",
 ];
 
 function spanaVitePlugin(entries: Map<string, ComponentEntry>) {
@@ -135,6 +208,7 @@ async function createViteServer(
   vite: ViteModule,
   options: ComponentServerOptions,
   entries: Map<string, ComponentEntry>,
+  cacheDir: string,
 ): Promise<ViteDevServer> {
   const { rootDir, viteConfig } = options;
   const defaults: Record<string, unknown> = {
@@ -143,11 +217,11 @@ async function createViteServer(
     logLevel: "warn",
     appType: "custom",
     // Own cache: a different optimizeDeps set must not invalidate the project's dev server cache.
-    cacheDir: join(rootDir, "node_modules/.vite-spana-ct"),
+    cacheDir,
     // No HMR socket, no watcher: nothing reloads the page mid-test or keeps the process alive.
     // No CORS: other origins must not read project files through this server.
     server: { middlewareMode: true, hmr: false, ws: false, watch: null, cors: false },
-    resolve: { dedupe: ["react", "react-dom", "vue", "svelte"] },
+    resolve: { dedupe: ["react", "react-dom", "vue", "svelte", "@angular/core"] },
     optimizeDeps: {
       entries: [],
       include: OPTIMIZE_CANDIDATES.filter((name) => resolveFromRoot(rootDir, name)),
@@ -234,7 +308,20 @@ export async function startComponentServer(
   const resolved = { ...options, rootDir };
   const entries = new Map<string, ComponentEntry>();
   const viteModule = options.viteConfig === false ? undefined : await loadVite(rootDir);
-  const vite = viteModule ? await createViteServer(viteModule, resolved, entries) : undefined;
+  const cache = viteModule ? await claimViteCacheDir(rootDir) : undefined;
+  const vite =
+    viteModule && cache
+      ? await createViteServer(viteModule, resolved, entries, cache.cacheDir).catch(
+          async (error: unknown) => {
+            await cache.release();
+            throw error;
+          },
+        )
+      : undefined;
+  const closeVite = async () => {
+    await vite?.close();
+    await cache?.release();
+  };
   const handler = createHandler(resolved, entries, vite);
   const server = http.createServer((req, res) => {
     // DNS rebinding guard: only loopback Host headers reach project files.
@@ -258,7 +345,7 @@ export async function startComponentServer(
   const address = server.address();
   if (!address || typeof address === "string") {
     server.close();
-    await vite?.close();
+    await closeVite();
     throw new DriverError({ message: "Component server failed to bind a TCP port." });
   }
   return {
@@ -266,7 +353,7 @@ export async function startComponentServer(
     mode: vite ? "vite" : "static",
     rootDir,
     fileUrl: (absolutePath) => {
-      if (vite) return `/@fs/${absolutePath.split(sep).join("/").replace(/^\//, "")}`;
+      if (vite) return toViteImportPath(absolutePath, rootDir);
       const rel = relative(rootDir, absolutePath);
       if (rel.startsWith("..") || isAbsolute(rel)) {
         throw new DriverError({
@@ -281,7 +368,7 @@ export async function startComponentServer(
     dispose: async () => {
       server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));
-      await vite?.close();
+      await closeVite();
     },
   };
 }

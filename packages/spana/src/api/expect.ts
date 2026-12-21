@@ -141,6 +141,10 @@ export interface ScreenshotAssertionOptions<T extends string = string> {
   maskColor?: string;
   /** Capture the whole scrollable page instead of the viewport (page-level shots). */
   fullPage?: boolean;
+  /** Write this shot as the new baseline instead of comparing. Default: the run's `--update-baselines`. */
+  updateBaselines?: boolean;
+  /** Directory baselines are read from and written to. Default: `visualRegression.baselinesDir`. */
+  baselinesDir?: string;
 }
 
 export interface RetryAssertionOptions {
@@ -408,9 +412,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
         maskSelectors: options?.mask,
         maskColor: options?.maskColor,
         fullPage: options?.fullPage,
-        updateBaselines: ctx.updateBaselines,
+        updateBaselines: options?.updateBaselines ?? ctx.updateBaselines,
         missingBaseline: visualRegression?.missingBaseline,
-        baselinesDir: visualRegression?.baselinesDir,
+        baselinesDir: options?.baselinesDir ?? visualRegression?.baselinesDir,
       }),
     );
   const resolveRetryTimeout = (explicit?: number): number => {

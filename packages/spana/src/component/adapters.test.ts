@@ -29,12 +29,15 @@ describe("detectFramework", () => {
     ["src/Card.SVELTE", "svelte"],
     ["./widget.html", "html"],
     ["  <my-counter></my-counter>", "html"],
+    ["src/app/button.component.ts", "angular"],
+    ["C:\\repo\\src\\Card.Component.TS", "angular"],
   ] as const)("%s → %s", (component, framework) => {
     expect(detectFramework(component)).toBe(framework);
   });
 
   test("ambiguous paths and inline source without lang are undetected", () => {
     expect(detectFramework("./button.js")).toBeUndefined();
+    expect(detectFramework("./button.service.ts")).toBeUndefined();
     expect(detectFramework({ source: "export default 1" })).toBeUndefined();
     expect(detectFramework({ source: "<template></template>", lang: "vue" })).toBe("vue");
   });
@@ -58,7 +61,7 @@ describe("toScriptJson", () => {
 
 describe("generateMountModule", () => {
   test("every framework produces a parseable module with the shared bridge", () => {
-    for (const framework of ["react", "vue", "svelte", "html"] as const) {
+    for (const framework of ["react", "vue", "svelte", "angular", "html"] as const) {
       const code = generateMountModule(spec({ framework, props: { label: "Hi" } }));
       expect(() => parse(code)).not.toThrow();
       expect(code).toContain("window.__spanaComponent = bridge");
@@ -106,6 +109,36 @@ describe("generateMountModule", () => {
     }
   });
 
+  test("Angular: createApplication + createComponent, setInput rerender, destroy", () => {
+    const code = generateMountModule(
+      spec({
+        framework: "angular",
+        componentUrl: "/src/btn.component.ts",
+        providersUrl: "/src/providers.ts",
+        slots: { default: "<b>x</b>" },
+      }),
+    );
+    const imports = parse(code).imports.map((entry) => entry.path);
+    expect(imports).toEqual(
+      expect.arrayContaining([
+        "@angular/core",
+        "@angular/platform-browser",
+        "/src/btn.component.ts",
+      ]),
+    );
+    expect(code).toContain("createApplication({ providers: [");
+    expect(code).toContain(
+      "ngCore.createComponent(Component, { environmentInjector: appRef.injector",
+    );
+    expect(code).toContain("projectableNodes: projected()");
+    expect(code).toContain("appRef.attachView(compRef.hostView)");
+    expect(code).toContain("compRef.setInput(key, value)");
+    expect(code).toContain("appRef.tick()");
+    expect(code).toContain("compRef.destroy(); appRef.destroy();");
+    // Never the root itself as host: destroy() would remove it.
+    expect(code).toContain('root.appendChild(document.createElement("div"))');
+  });
+
   test("HTML: templates and factories need no component import", () => {
     const template = generateMountModule(
       spec({ framework: "html", componentUrl: undefined, template: "<x-a></x-a>" }),
@@ -127,20 +160,30 @@ describe("generateMountModule", () => {
 });
 
 describe("generateHarnessHtml", () => {
-  test("import map precedes the module script; styles are escaped", () => {
-    const html = generateHarnessHtml({
-      mountUrl: "/@spana-ct/mount.js?id=1",
-      css: ["body { color: red } </style><script>x</script>"],
-      stylesheets: ["/theme.css"],
-      headHtml: '<meta name="x">',
-      importMap: { vue: "/shims/vue.js" },
-    });
-    expect(html.indexOf('type="importmap"')).toBeLessThan(html.indexOf('type="module"'));
+  const html = generateHarnessHtml({
+    key: "k</script>1",
+    headHtml: '<meta name="x">',
+    importMap: { vue: "/shims/vue.js" },
+  });
+
+  test("the shell: import map first, key and boot id stamped, no styles or module script", () => {
+    expect(html.indexOf('type="importmap"')).toBeLessThan(html.indexOf("__spanaMount"));
     expect(html).toContain('{"imports":{"vue":"/shims/vue.js"}}');
-    expect(html).not.toContain("</style><script>");
-    expect(html).toContain('<link rel="stylesheet" href="/theme.css">');
+    expect(html).toContain('window.__spanaHarnessKey = "k\\u003c/script>1"');
+    expect(html).toContain("window.__spanaHarnessBootId = ");
     expect(html).toContain('<meta name="x">');
     expect(html).toContain('<div id="spana-ct-root"></div>');
-    expect(html).toContain('src="/@spana-ct/mount.js?id=1"');
+    expect(html).not.toContain('type="module"');
+    expect(html).not.toContain("<style");
+  });
+
+  test("__spanaMount resets the last mount, swaps styles and imports the next module", () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    expect(() => parse(script)).not.toThrow();
+    expect(script).toContain("await window.__spanaReset?.()");
+    expect(script).toContain("delete window.__spanaComponent");
+    expect(script).toContain("delete window.__spanaMountError");
+    expect(script).toContain('querySelectorAll("[data-spana-ct-style]")');
+    expect(script).toContain("import(mountUrl)");
   });
 });

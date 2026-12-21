@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
@@ -110,6 +110,42 @@ export function unmount(exports) { exports.destroy(); }`,
 }`,
 };
 
+// Stand-ins for @angular/core and @angular/platform-browser with the calls the adapter makes.
+const ANGULAR_FILES = {
+  "shims/angular-core.js": `export const provideZonelessChangeDetection = () => ({ provide: "ZONELESS", useValue: true });
+export function createComponent(Component, { environmentInjector, hostElement, projectableNodes }) {
+  const inputs = {};
+  return {
+    hostView: { check: () => Component.render(hostElement, inputs, environmentInjector, projectableNodes) },
+    setInput(key, value) { inputs[key] = value; },
+    // Like Angular, destroying the component removes its host element.
+    destroy() { hostElement.remove(); },
+  };
+}`,
+  "shims/angular-platform-browser.js": `export async function createApplication({ providers }) {
+  const views = new Set();
+  return {
+    injector: { get: (token) => providers.find((p) => p.provide === token)?.useValue },
+    attachView: (view) => views.add(view),
+    tick: () => views.forEach((view) => view.check()),
+    destroy: () => views.clear(),
+  };
+}`,
+  "angular/greeting.component.js": `export class GreetingComponent {
+  static render(host, inputs, injector, projected) {
+    host.innerHTML = '<p data-testid="ng-greeting"></p>';
+    const p = host.firstChild;
+    p.textContent = injector.get("GREETING") + " " + inputs.name + (injector.get("ZONELESS") ? " zoneless " : " ");
+    p.append(...(projected?.[0] ?? []));
+  }
+}`,
+  "angular/providers.js": `export default [{ provide: "GREETING", useValue: "Hello" }];`,
+};
+const ANGULAR_IMPORTS = {
+  "@angular/core": "/shims/angular-core.js",
+  "@angular/platform-browser": "/shims/angular-platform-browser.js",
+};
+
 const svelte5Root = join(tempRoot, "svelte5-project");
 
 const rootHtml = (session: DirectCdpAppHandle) =>
@@ -121,7 +157,7 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
 
   beforeAll(async () => {
     write(reactRoot, REACT_FILES);
-    write(tempRoot, { ...WEB_COMPONENT_FILES, ...SHIM_FILES });
+    write(tempRoot, { ...WEB_COMPONENT_FILES, ...SHIM_FILES, ...ANGULAR_FILES });
     // Svelte 5 is detected from rootDir's installed svelte, which picks the svelte/legacy path.
     write(svelte5Root, {
       "node_modules/svelte/package.json": '{ "name": "svelte", "version": "5.0.0" }',
@@ -169,6 +205,18 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
 
     await counter.unmount();
     bunExpect(await rootHtml(session)).toBe("");
+
+    // A second Vite mount imports into the same document; component state starts over.
+    const bootId = await session.app.evaluate<string>("window.__spanaHarnessBootId");
+    await mount({
+      component: join(reactRoot, "react/Counter.tsx"),
+      exportName: "Counter",
+      props: { label: "Second" },
+      rootDir: STUDIO_ROOT,
+    });
+    await session.expect({ testID: "counter" }).toHaveText("Second: 0");
+    bunExpect(await session.app.evaluate<string>("window.__spanaHarnessBootId")).toBe(bootId);
+    bunExpect(await session.app.evaluate<string>("window.__noReload")).toBe("kept");
   });
 
   test("Web Component without Vite: shadow DOM, attribute rerender, slots, unmount", async () => {
@@ -273,6 +321,113 @@ describe("component testing: mount() in Direct CDP Chromium", () => {
     await session.expect({ testID: "badge" }).toHaveText("v5 two kid");
     await badge.unmount();
     bunExpect(await rootHtml(session)).toBe("");
+  });
+
+  test("Angular standalone harness runs: providers, setInput rerender, destroy keeps the root", async () => {
+    const greeting = await mount({
+      framework: "angular",
+      component: "./angular/greeting.component.js",
+      exportName: "GreetingComponent",
+      props: { name: "Ada" },
+      slots: { default: "<i>kid</i>" },
+      providers: "./angular/providers.js",
+      importMap: ANGULAR_IMPORTS,
+    });
+    await session.expect({ testID: "ng-greeting" }).toHaveText("Hello Ada zoneless kid");
+    await greeting.rerender({ name: "Grace" });
+    await session.expect({ testID: "ng-greeting" }).toHaveText("Hello Grace zoneless kid");
+    await greeting.unmount();
+    bunExpect(await rootHtml(session)).toBe("");
+
+    // The root survives destroy(), so the next mount reuses the page.
+    await mount({
+      framework: "angular",
+      component: "./angular/greeting.component.js",
+      exportName: "GreetingComponent",
+      props: { name: "again" },
+      providers: "./angular/providers.js",
+      importMap: ANGULAR_IMPORTS,
+    });
+    await session.expect({ testID: "ng-greeting" }).toHaveText("Hello again zoneless");
+  });
+
+  test("sequential mounts reuse the live page and leave nothing of the last mount behind", async () => {
+    const bootId = () => session.app.evaluate<string>("window.__spanaHarnessBootId");
+    const swatch = (props: { label: string }) =>
+      `<output data-testid="swatch" class="swatch">${props.label}</output>`;
+    await mount({
+      component: swatch,
+      props: { label: "first" },
+      styles: ".swatch { color: rgb(255, 0, 0); }",
+    });
+    const firstBoot = await bootId();
+    await session.expect({ testID: "swatch" }).toHaveText("first");
+    await session.app.evaluate("window.__sameDocument = 'yes'");
+
+    const started = performance.now();
+    await mount({ component: swatch, props: { label: "second" } });
+    const reusedMs = performance.now() - started;
+    bunExpect(await bootId()).toBe(firstBoot);
+    bunExpect(await session.app.evaluate<string>("window.__sameDocument")).toBe("yes");
+    // Clean state: only the second mount's DOM, no styles from the first, the new props.
+    bunExpect(await rootHtml(session)).toBe(
+      '<output data-testid="swatch" class="swatch">second</output>',
+    );
+    bunExpect(
+      await session.app.evaluate<string>(
+        "getComputedStyle(document.querySelector('.swatch')).color",
+      ),
+    ).toBe("rgb(0, 0, 0)");
+    bunExpect(
+      await session.app.evaluate<number>(
+        "document.querySelectorAll('[data-spana-ct-style]').length",
+      ),
+    ).toBe(0);
+    bunExpect(
+      await session.app.evaluate<{ label: string }>("window.__spanaComponent.props"),
+    ).toEqual({ label: "second" });
+
+    const times: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const t0 = performance.now();
+      await mount({ component: swatch, props: { label: `n${i}` } });
+      times.push(performance.now() - t0);
+    }
+    bunExpect(await bootId()).toBe(firstBoot);
+    const median = times.toSorted((a, b) => a - b)[3] ?? Number.NaN;
+    console.log(
+      `reused mount: first ${reusedMs.toFixed(1)} ms, median of 7 ${median.toFixed(1)} ms`,
+    );
+
+    await mount({ component: swatch, props: { label: "fresh" }, reusePage: false });
+    const freshBoot = await bootId();
+    bunExpect(freshBoot).not.toBe(firstBoot);
+    bunExpect(
+      await session.app.evaluate<string | undefined>("window.__sameDocument"),
+    ).toBeUndefined();
+    await mount({ component: swatch, props: { label: "head" }, headHtml: "<meta name='x'>" });
+    bunExpect(await bootId()).not.toBe(freshBoot);
+    await session.expect({ testID: "swatch" }).toHaveText("head");
+  });
+
+  test("toMatchScreenshot: writes a baseline, matches it, fails after a visual rerender", async () => {
+    const baselinesDir = join(tempRoot, "baselines");
+    const box = await mount<{ color: string }>({
+      component: (props) =>
+        `<div data-testid="box" style="width:120px;height:48px;background:${props.color}"></div>`,
+      props: { color: "rgb(0, 128, 0)" },
+      styles: "body { margin: 0; } #spana-ct-root { width: 160px; padding: 8px; }",
+    });
+    await box.toMatchScreenshot("component-btn", { updateBaselines: true, baselinesDir });
+    bunExpect(existsSync(join(baselinesDir, "unknown-web", "component-btn.png"))).toBe(true);
+    await box.toMatchScreenshot("component-btn", { baselinesDir });
+
+    await box.rerender({ color: "rgb(0, 0, 255)" });
+    const failure = await box.toMatchScreenshot("component-btn", { baselinesDir }).then(
+      () => "matched",
+      (error: unknown) => String(error),
+    );
+    bunExpect(failure).toContain('Screenshot mismatch for "component-btn"');
   });
 
   test("componentFlow injects mount() into a flow run by the engine", async () => {

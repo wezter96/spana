@@ -17,12 +17,19 @@ export interface HarnessSpec {
   readonly svelteLegacy?: boolean;
 }
 
+/** The page shell: only what a mount cannot change without a reload. */
 export interface HarnessPage {
+  /** Stamped on `window.__spanaHarnessKey`; a mount with another key reloads the page. */
+  readonly key: string;
+  readonly headHtml?: string;
+  readonly importMap?: Record<string, string>;
+}
+
+/** What one mount adds to a live harness page. */
+export interface MountRequest {
   readonly mountUrl: string;
   readonly css: readonly string[];
   readonly stylesheets: readonly string[];
-  readonly headHtml?: string;
-  readonly importMap?: Record<string, string>;
 }
 
 export const ROOT_ID = "spana-ct-root";
@@ -34,6 +41,8 @@ export function toScriptJson(value: unknown): string {
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
 }
+
+const ANGULAR_COMPONENT = /\.component\.ts$/i;
 
 const EXTENSION_FRAMEWORKS: Record<string, ComponentFramework> = {
   tsx: "react",
@@ -52,6 +61,7 @@ export function detectFramework(
     return component.lang ? EXTENSION_FRAMEWORKS[component.lang] : undefined;
   }
   if (component.trimStart().startsWith("<")) return "html";
+  if (ANGULAR_COMPONENT.test(component)) return "angular";
   const extension = /\.([a-z]+)$/i.exec(component)?.[1]?.toLowerCase();
   return extension ? EXTENSION_FRAMEWORKS[extension] : undefined;
 }
@@ -95,8 +105,7 @@ const bridge = {
     else { await start(); mounted = true; }
   },
   async unmount() {
-    if (mounted) { mounted = false; await stop(); }
-    root.replaceChildren();
+    try { if (mounted) { mounted = false; await stop(); } } finally { root.replaceChildren(); }
   },
 };
 window.__spanaReset = () => bridge.unmount();
@@ -234,10 +243,40 @@ const update = render;
 const stop = () => { element = undefined; };`;
 }
 
+function angularAdapter(): string {
+  return `
+import * as ngCore from "@angular/core";
+import { createApplication } from "@angular/platform-browser";
+// No zone.js loaded: run zoneless, change detection is driven by appRef.tick() below.
+const zoneless = globalThis.Zone ? undefined : (ngCore.provideZonelessChangeDetection ?? ngCore.provideExperimentalZonelessChangeDetection);
+const provided = Providers ? (typeof Providers === "function" ? await Providers() : Providers) : [];
+let appRef;
+let compRef;
+const projected = () => {
+  if (slots.default === undefined) return undefined;
+  const template = document.createElement("template");
+  template.innerHTML = slots.default;
+  return [[...template.content.childNodes]];
+};
+const setInputs = (next) => { for (const [key, value] of Object.entries(next)) compRef.setInput(key, value); };
+const start = async () => {
+  appRef = await createApplication({ providers: [...(zoneless ? [zoneless()] : []), ...[].concat(provided)] });
+  // A child host: destroying the component must not take #spana-ct-root with it.
+  const hostElement = root.appendChild(document.createElement("div"));
+  compRef = ngCore.createComponent(Component, { environmentInjector: appRef.injector, hostElement, projectableNodes: projected() });
+  appRef.attachView(compRef.hostView);
+  setInputs(props);
+  appRef.tick();
+};
+const update = (next) => { setInputs(next); appRef.tick(); };
+const stop = () => { compRef.destroy(); appRef.destroy(); };`;
+}
+
 const ADAPTERS: Record<ComponentFramework, (spec: HarnessSpec) => string> = {
   react: reactAdapter,
   vue: vueAdapter,
   svelte: svelteAdapter,
+  angular: angularAdapter,
   html: htmlAdapter,
 };
 
@@ -250,8 +289,42 @@ export function generateMountModule(spec: HarnessSpec): string {
 
 const ERROR_CAPTURE = `window.addEventListener("error", (event) => { window.__spanaMountError ??= String((event.error && event.error.stack) || event.message); });`;
 
-/** The harness HTML page: import map, styles, root element and the mount module script. */
+/**
+ * `window.__spanaMount(request)`: reset the previous mount and its styles, add this mount's
+ * styles, then `import()` its module into the live document. Every mount, the first included,
+ * goes through it, so a reused page and a fresh one run the same code.
+ */
+const MOUNT_FUNCTION = `window.__spanaMount = async ({ mountUrl, css, stylesheets }) => {
+  try { await window.__spanaReset?.(); } catch {}
+  delete window.__spanaComponent;
+  delete window.__spanaMountError;
+  delete window.__spanaReset;
+  document.getElementById(${toScriptJson(ROOT_ID)}).replaceChildren();
+  for (const node of document.querySelectorAll("[data-spana-ct-style]")) node.remove();
+  const loads = stylesheets.map((href) => new Promise((done) => {
+    const link = Object.assign(document.createElement("link"), { rel: "stylesheet", href, onload: done, onerror: done });
+    link.dataset.spanaCtStyle = "";
+    document.head.append(link);
+  }));
+  for (const text of css) {
+    const style = Object.assign(document.createElement("style"), { textContent: text });
+    style.dataset.spanaCtStyle = "";
+    document.head.append(style);
+  }
+  await Promise.all(loads);
+  const loaded = import(mountUrl).catch((error) => {
+    window.__spanaMountError ??= "Failed to load " + mountUrl + ": " + String((error && error.stack) || error);
+  });
+  // Most mounts finish here, in this one round trip; slow ones (a cold Vite compile) are left to waitForMount.
+  await Promise.race([loaded, new Promise((done) => setTimeout(done, 2000))]);
+};`;
+
+/** The harness shell: import map, head HTML, the root element and `window.__spanaMount`. */
 export function generateHarnessHtml(page: HarnessPage): string {
+  const boot = `window.__spanaHarnessBootId = Date.now().toString(36) + Math.random().toString(36).slice(2);
+window.__spanaHarnessKey = ${toScriptJson(page.key)};
+${ERROR_CAPTURE}
+${MOUNT_FUNCTION}`;
   const head = [
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -259,13 +332,9 @@ export function generateHarnessHtml(page: HarnessPage): string {
     page.importMap
       ? `<script type="importmap">${toScriptJson({ imports: page.importMap })}</script>`
       : "",
-    `<script>${ERROR_CAPTURE}</script>`,
-    ...page.stylesheets.map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}">`),
-    ...page.css.map((css) => `<style>${css.replaceAll("</style", "<\\/style")}</style>`),
+    `<script>${boot}</script>`,
     page.headHtml ?? "",
   ].filter(Boolean);
-  const onerror =
-    "window.__spanaMountError ??= 'Failed to load ' + this.src + ' (see the dev server log)'";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -273,12 +342,7 @@ ${head.join("\n")}
 </head>
 <body>
 <div id="${ROOT_ID}"></div>
-<script type="module" src="${escapeAttribute(page.mountUrl)}" onerror="${escapeAttribute(onerror)}"></script>
 </body>
 </html>
 `;
-}
-
-function escapeAttribute(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 }
