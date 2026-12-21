@@ -357,7 +357,14 @@ export class WebDriverBidiClient {
   }
 
   async evaluate<T = unknown>(expression: string, awaitPromise = true): Promise<T> {
-    const context = this.requireContextId();
+    return this.evaluateInContext<T>(this.requireContextId(), expression, awaitPromise);
+  }
+
+  async evaluateInContext<T = unknown>(
+    context: string,
+    expression: string,
+    awaitPromise = true,
+  ): Promise<T> {
     const res = await this.send("script.evaluate", {
       expression,
       target: { context },
@@ -442,12 +449,128 @@ export interface BidiDomChannelOptions extends WebDriverBidiClientOptions {
   client?: WebDriverBidiClient;
 }
 
+export interface BidiCrossOriginFrameHint {
+  readonly contextId: string;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface BidiCrossOriginFrameTarget extends BidiCrossOriginFrameHint {
+  readonly innerSelector: Selector;
+}
+
+interface BidiFrameProbeResult {
+  readonly sameOrigin: boolean;
+  readonly src: string;
+  readonly name: string;
+  readonly iframeIndex: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface BidiContextNode {
+  readonly context: string;
+  readonly url: string;
+  readonly children: readonly BidiContextNode[];
+}
+
+function parseBidiContextNodes(raw: unknown): BidiContextNode[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BidiContextNode[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item["context"] !== "string") continue;
+    out.push({
+      context: item["context"],
+      url: typeof item["url"] === "string" ? item["url"] : "",
+      children: parseBidiContextNodes(item["children"]),
+    });
+  }
+  return out;
+}
+
+function getSelectorFrame(selector: Selector): Selector | undefined {
+  if (typeof selector === "string" || !("frame" in selector)) return undefined;
+  return selector.frame;
+}
+
+function stripSelectorFrame(selector: Selector): Selector {
+  if (typeof selector === "string" || !("frame" in selector)) return selector;
+  const { frame: _frame, ...rest } = selector;
+  return uncheckedCast<Selector>(rest);
+}
+
+function offsetDomMatch(match: DomElementMatch, offsetX: number, offsetY: number): DomElementMatch {
+  return {
+    ...match,
+    rect: {
+      ...match.rect,
+      x: match.rect.x + offsetX,
+      y: match.rect.y + offsetY,
+    },
+    ...(match.clickPoint
+      ? {
+          clickPoint: {
+            x: match.clickPoint.x + offsetX,
+            y: match.clickPoint.y + offsetY,
+          },
+        }
+      : {}),
+  };
+}
+
+function matchBidiChildContext(
+  children: readonly BidiContextNode[],
+  probe: BidiFrameProbeResult,
+): BidiContextNode | undefined {
+  if (children.length === 0) return undefined;
+  if (probe.src) {
+    const exact = children.find((c) => c.url === probe.src);
+    if (exact) return exact;
+    const normalizedSrc = probe.src.replace(/\/$/, "");
+    const loose = children.find(
+      (c) =>
+        c.url.replace(/\/$/, "") === normalizedSrc ||
+        (normalizedSrc.length > 0 && c.url.startsWith(normalizedSrc)),
+    );
+    if (loose) return loose;
+  }
+  if (probe.iframeIndex >= 0 && probe.iframeIndex < children.length) {
+    return children[probe.iframeIndex];
+  }
+  return children.length === 1 ? children[0] : undefined;
+}
+
+function isFramePendingNavigation(child: BidiContextNode, probe: BidiFrameProbeResult): boolean {
+  return (
+    Boolean(probe.src) &&
+    probe.src !== "about:blank" &&
+    (child.url === "" || child.url === "about:blank")
+  );
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class BidiDomChannel implements DomChannel {
   readonly kind = "bidi" as const;
   readonly client: WebDriverBidiClient;
+  private activeCrossOriginFrame: BidiCrossOriginFrameHint | undefined;
 
   constructor(options: BidiDomChannelOptions) {
     this.client = options.client ?? new WebDriverBidiClient(options);
+  }
+
+  get lastCrossOriginFrame(): BidiCrossOriginFrameHint | undefined {
+    return this.activeCrossOriginFrame;
+  }
+
+  clearLastCrossOriginFrame(): void {
+    this.activeCrossOriginFrame = undefined;
   }
 
   isConnected(): boolean {
@@ -460,6 +583,127 @@ export class BidiDomChannel implements DomChannel {
 
   async disconnect(): Promise<void> {
     await this.client.disconnect();
+  }
+
+  private async probeFrameInContext(
+    parentContext: string,
+    frameSelector: Selector,
+  ): Promise<BidiFrameProbeResult | null> {
+    const queryExpr = buildDomQueryScript(frameSelector);
+    const probeExpr = `(() => {
+      const matches = ${queryExpr};
+      const hit = Array.isArray(matches)
+        ? (matches.find((m) => m && m.tag === "iframe") || matches[0])
+        : null;
+      if (!hit) return null;
+      const frames = Array.from(document.querySelectorAll("iframe"));
+      let el = null;
+      if (hit.id) {
+        el = frames.find((f) => f.id === hit.id) || null;
+      }
+      if (!el && hit.rect) {
+        el = frames.find((f) => {
+          const r = f.getBoundingClientRect();
+          return Math.abs(r.left - hit.rect.x) <= 2 && Math.abs(r.top - hit.rect.y) <= 2;
+        }) || null;
+      }
+      if (!el) return null;
+      let sameOrigin = false;
+      try { sameOrigin = Boolean(el.contentDocument && el.contentDocument.documentElement); } catch {}
+      let r = el.getBoundingClientRect();
+      if (!sameOrigin && (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth)) {
+        try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch {}
+        r = el.getBoundingClientRect();
+      }
+      const cs = getComputedStyle(el);
+      const padLeft = (parseFloat(cs.borderLeftWidth || "0") || 0) + (parseFloat(cs.paddingLeft || "0") || 0);
+      const padTop = (parseFloat(cs.borderTopWidth || "0") || 0) + (parseFloat(cs.paddingTop || "0") || 0);
+      return {
+        sameOrigin,
+        src: el.src || el.getAttribute("src") || "",
+        name: el.name || "",
+        iframeIndex: frames.indexOf(el),
+        offsetX: r.left + padLeft,
+        offsetY: r.top + padTop,
+        width: r.width,
+        height: r.height,
+      };
+    })()`;
+    return this.client.evaluateInContext<BidiFrameProbeResult | null>(
+      parentContext,
+      probeExpr,
+      false,
+    );
+  }
+
+  private async resolveCrossOriginFrameOnce(
+    selector: Selector,
+  ): Promise<
+    { kind: "none" } | { kind: "pending" } | { kind: "ready"; target: BidiCrossOriginFrameTarget }
+  > {
+    const frameSelector = getSelectorFrame(selector);
+    if (!frameSelector) return { kind: "none" };
+    const parentContext = this.client.contextId;
+    if (!parentContext) return { kind: "none" };
+    const probe = await this.probeFrameInContext(parentContext, frameSelector);
+    if (!probe) return { kind: "pending" };
+    if (probe.sameOrigin) return { kind: "none" };
+    const tree = await this.client
+      .send("browsingContext.getTree", { root: parentContext })
+      .catch(() => null);
+    const rootNodes = parseBidiContextNodes(tree?.["contexts"]);
+    const child = matchBidiChildContext(rootNodes[0]?.children ?? [], probe);
+    if (!child || isFramePendingNavigation(child, probe)) return { kind: "pending" };
+    return {
+      kind: "ready",
+      target: {
+        contextId: child.context,
+        innerSelector: stripSelectorFrame(selector),
+        offsetX: probe.offsetX,
+        offsetY: probe.offsetY,
+        width: probe.width,
+        height: probe.height,
+      },
+    };
+  }
+
+  private async resolveCrossOriginFrame(
+    selector: Selector,
+    timeoutMs = 0,
+  ): Promise<BidiCrossOriginFrameTarget | null> {
+    if (!getSelectorFrame(selector)) return null;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (true) {
+      const state = await this.resolveCrossOriginFrameOnce(selector);
+      if (state.kind === "ready") return state.target;
+      if (state.kind === "none") return null;
+      if (Date.now() >= deadline) return null;
+      await sleepMs(30);
+    }
+  }
+
+  private async runInCrossOriginFrameWithRetry<T>(
+    selector: Selector,
+    timeoutMs: number,
+    run: (target: BidiCrossOriginFrameTarget, remainingMs: number) => Promise<T>,
+    fallback: () => Promise<T>,
+  ): Promise<T> {
+    if (!getSelectorFrame(selector)) return fallback();
+    const deadline = Date.now() + Math.max(50, timeoutMs);
+    while (true) {
+      const remaining = Math.max(50, deadline - Date.now());
+      const state = await this.resolveCrossOriginFrameOnce(selector);
+      if (state.kind === "none") return fallback();
+      if (state.kind === "ready") {
+        try {
+          return await run(state.target, remaining);
+        } catch (err) {
+          if (Date.now() >= deadline) throw err;
+        }
+      }
+      if (Date.now() >= deadline) return fallback();
+      await sleepMs(30);
+    }
   }
 
   async getTargetInfo(): Promise<DomTargetInfo> {
@@ -476,6 +720,25 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async query(selector: Selector): Promise<DomElementMatch[]> {
+    const xFrame = await this.resolveCrossOriginFrame(selector);
+    if (xFrame) {
+      this.activeCrossOriginFrame = {
+        contextId: xFrame.contextId,
+        offsetX: xFrame.offsetX,
+        offsetY: xFrame.offsetY,
+        width: xFrame.width,
+        height: xFrame.height,
+      };
+      const res = await this.client.evaluateInContext<DomElementMatch[]>(
+        xFrame.contextId,
+        buildDomQueryScript(xFrame.innerSelector),
+        false,
+      );
+      return Array.isArray(res)
+        ? res.map((m) => offsetDomMatch(m, xFrame.offsetX, xFrame.offsetY))
+        : [];
+    }
+    this.activeCrossOriginFrame = undefined;
     const res = await this.client.evaluate<DomElementMatch[]>(buildDomQueryScript(selector), false);
     return Array.isArray(res) ? res : [];
   }
@@ -504,6 +767,23 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async scrollIntoView(selector: Selector): Promise<DomElementMatch | null> {
+    const xFrame = await this.resolveCrossOriginFrame(selector);
+    if (xFrame) {
+      this.activeCrossOriginFrame = {
+        contextId: xFrame.contextId,
+        offsetX: xFrame.offsetX,
+        offsetY: xFrame.offsetY,
+        width: xFrame.width,
+        height: xFrame.height,
+      };
+      const res = await this.client.evaluateInContext<DomElementMatch | null>(
+        xFrame.contextId,
+        buildDomScrollIntoViewScript(xFrame.innerSelector),
+        false,
+      );
+      return res ? offsetDomMatch(res, xFrame.offsetX, xFrame.offsetY) : null;
+    }
+    this.activeCrossOriginFrame = undefined;
     return this.client.evaluate<DomElementMatch | null>(
       buildDomScrollIntoViewScript(selector),
       false,
@@ -511,35 +791,105 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async tapDom(selector: Selector): Promise<boolean> {
+    const xFrame = await this.resolveCrossOriginFrame(selector);
+    if (xFrame) {
+      return this.client.evaluateInContext<boolean>(
+        xFrame.contextId,
+        buildDomTapScript(xFrame.innerSelector),
+        false,
+      );
+    }
     return this.client.evaluate<boolean>(buildDomTapScript(selector), false);
   }
 
   async fillDom(selector: Selector, value: string, options?: DomFillOptions): Promise<boolean> {
-    return this.client.evaluate<boolean>(buildDomFillScript(selector, value, options), true);
+    const timeoutMs = options?.timeoutMs ?? 5000;
+    return this.runInCrossOriginFrameWithRetry(
+      selector,
+      timeoutMs,
+      (xFrame, remainingMs) =>
+        this.client.evaluateInContext<boolean>(
+          xFrame.contextId,
+          buildDomFillScript(xFrame.innerSelector, value, { ...options, timeoutMs: remainingMs }),
+          true,
+        ),
+      () => this.client.evaluate<boolean>(buildDomFillScript(selector, value, options), true),
+    );
   }
 
   async waitForSelector(
     selector: Selector,
     options?: DomWaitForSelectorOptions,
   ): Promise<DomElementMatch[]> {
-    const res = await this.client.evaluate<DomElementMatch[]>(
-      buildDomWaitForSelectorScript(selector, options),
-      true,
+    const timeoutMs = options?.timeoutMs ?? 5000;
+    return this.runInCrossOriginFrameWithRetry(
+      selector,
+      timeoutMs,
+      async (xFrame, remainingMs) => {
+        this.activeCrossOriginFrame = {
+          contextId: xFrame.contextId,
+          offsetX: xFrame.offsetX,
+          offsetY: xFrame.offsetY,
+          width: xFrame.width,
+          height: xFrame.height,
+        };
+        const res = await this.client.evaluateInContext<DomElementMatch[]>(
+          xFrame.contextId,
+          buildDomWaitForSelectorScript(xFrame.innerSelector, {
+            ...options,
+            timeoutMs: remainingMs,
+          }),
+          true,
+        );
+        return Array.isArray(res)
+          ? res.map((m) => offsetDomMatch(m, xFrame.offsetX, xFrame.offsetY))
+          : [];
+      },
+      async () => {
+        this.activeCrossOriginFrame = undefined;
+        const res = await this.client.evaluate<DomElementMatch[]>(
+          buildDomWaitForSelectorScript(selector, options),
+          true,
+        );
+        return Array.isArray(res) ? res : [];
+      },
     );
-    return Array.isArray(res) ? res : [];
   }
 
   async waitForHidden(selector: Selector, options?: DomWaitForHiddenOptions): Promise<boolean> {
-    return this.client.evaluate<boolean>(buildDomWaitForHiddenScript(selector, options), true);
+    const timeoutMs = options?.timeoutMs ?? 5000;
+    return this.runInCrossOriginFrameWithRetry(
+      selector,
+      timeoutMs,
+      (xFrame, remainingMs) =>
+        this.client.evaluateInContext<boolean>(
+          xFrame.contextId,
+          buildDomWaitForHiddenScript(xFrame.innerSelector, { ...options, timeoutMs: remainingMs }),
+          true,
+        ),
+      () => this.client.evaluate<boolean>(buildDomWaitForHiddenScript(selector, options), true),
+    );
   }
 
   async waitForMatch(
     selector: Selector,
     options: DomWaitForMatchOptions,
   ): Promise<DomWaitForMatchResult> {
-    return this.client.evaluate<DomWaitForMatchResult>(
-      buildDomWaitForMatchScript(selector, options),
-      true,
+    const timeoutMs = options.timeoutMs ?? 5000;
+    return this.runInCrossOriginFrameWithRetry(
+      selector,
+      timeoutMs,
+      (xFrame, remainingMs) =>
+        this.client.evaluateInContext<DomWaitForMatchResult>(
+          xFrame.contextId,
+          buildDomWaitForMatchScript(xFrame.innerSelector, { ...options, timeoutMs: remainingMs }),
+          true,
+        ),
+      () =>
+        this.client.evaluate<DomWaitForMatchResult>(
+          buildDomWaitForMatchScript(selector, options),
+          true,
+        ),
     );
   }
 

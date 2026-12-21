@@ -1022,10 +1022,42 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
   };
 
   const performPointerActions = async (actions: BidiJsonObject[]): Promise<void> => {
-    const context = requireContextId();
+    let context = requireContextId();
+    let dispatchedActions = actions;
+    const xFrame = domChannel.lastCrossOriginFrame;
+    const firstMove = actions.find(
+      (a) =>
+        a["type"] === "pointerMove" && typeof a["x"] === "number" && typeof a["y"] === "number",
+    );
+    if (
+      xFrame &&
+      firstMove &&
+      typeof firstMove["x"] === "number" &&
+      typeof firstMove["y"] === "number" &&
+      firstMove["x"] >= xFrame.offsetX &&
+      firstMove["x"] <= xFrame.offsetX + xFrame.width &&
+      firstMove["y"] >= xFrame.offsetY &&
+      firstMove["y"] <= xFrame.offsetY + xFrame.height
+    ) {
+      context = xFrame.contextId;
+      const dx = Math.round(xFrame.offsetX);
+      const dy = Math.round(xFrame.offsetY);
+      dispatchedActions = actions.map((a) =>
+        a["type"] === "pointerMove" && typeof a["x"] === "number" && typeof a["y"] === "number"
+          ? { ...a, x: Math.max(0, a["x"] - dx), y: Math.max(0, a["y"] - dy) }
+          : a,
+      );
+    }
     await client.send("input.performActions", {
       context,
-      actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }],
+      actions: [
+        {
+          type: "pointer",
+          id: "mouse",
+          parameters: { pointerType: "mouse" },
+          actions: dispatchedActions,
+        },
+      ],
     });
   };
 
@@ -1091,6 +1123,7 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
 
     beginFlow: () =>
       tryBidi("beginFlow", async () => {
+        domChannel.clearLastCrossOriginFrame();
         consoleLogs.length = 0;
         jsErrors.length = 0;
         navigationUrls.length = 0;

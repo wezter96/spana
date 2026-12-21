@@ -4837,6 +4837,9 @@ const FRAME_TAP_MISS_GUARD_SCRIPT = `(function() {
   };
   var onEvt = function(e) {
     if (!e.isTrusted) return;
+    // Gecko dispatches a trusted pointer event on the host <iframe> element in the top document
+    // even when the click hits the cross-origin frame cleanly. Only non-IFRAME targets mean a miss.
+    if (e.target && e.target.tagName === "IFRAME") return;
     e.stopImmediatePropagation();
     e.preventDefault();
     window.__spanaTapMissed = true;
