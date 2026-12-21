@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { flow, type FlowConfig, type FlowContext, type FlowDefinition } from "../api/flow.js";
 import { DriverError } from "../errors.js";
@@ -9,6 +10,7 @@ import {
   ROOT_ID,
   toScriptJson,
   type HarnessSpec,
+  type MountRequest,
 } from "./adapters.js";
 import type {
   ComponentFramework,
@@ -34,6 +36,7 @@ const DEFAULT_INLINE_LANG: Record<ComponentFramework, string> = {
   react: "jsx",
   vue: "vue",
   svelte: "svelte",
+  angular: "ts",
   html: "js",
 };
 
@@ -51,7 +54,8 @@ function resolveFramework<Props extends ComponentProps>(
   });
 }
 
-const isUrl = (path: string): boolean => /^[a-z][a-z\d+.-]*:/i.test(path) || path.startsWith("/@");
+// A scheme has 2+ characters, so `C:\repo\x.tsx` stays a path.
+const isUrl = (path: string): boolean => /^[a-z][a-z\d+.-]+:/i.test(path) || path.startsWith("/@");
 
 /** URLs pass through; paths resolve against `rootDir`. */
 const serverFileUrl =
@@ -121,7 +125,16 @@ async function waitForMount<T extends string>(
   throw new DriverError({ message: `mount(): the component failed to mount: ${message}` });
 }
 
-/** Mount a component into a fresh harness page and return handles to drive it. */
+/** Same key, same shell: a mount may reuse the live page only when these did not change. */
+function harnessKey(origin: string, options: Pick<MountOptions, "headHtml" | "importMap">): string {
+  const shell = JSON.stringify([origin, options.headHtml ?? "", options.importMap ?? null]);
+  return createHash("sha1").update(shell).digest("hex");
+}
+
+/**
+ * Mount a component into the harness page and return handles to drive it. The first mount
+ * opens the page; later ones reuse it (see `reusePage`).
+ */
 export async function mountComponent<
   Props extends ComponentProps = ComponentProps,
   T extends string = string,
@@ -134,9 +147,9 @@ export async function mountComponent<
   const svelteLegacy =
     framework === "svelte" && ((await packageMajor(rootDir, "svelte")) ?? 0) >= 5;
   const { spec, inline } = buildSpec(id, framework, options, server, svelteLegacy);
+  const key = harnessKey(server.origin, options);
   const html = generateHarnessHtml({
-    mountUrl: mountPath(id),
-    ...splitStyles(options.styles, serverFileUrl(server)),
+    key,
     ...(options.headHtml ? { headHtml: options.headHtml } : {}),
     ...(options.importMap ? { importMap: options.importMap } : {}),
   });
@@ -144,7 +157,16 @@ export async function mountComponent<
 
   if (options.viewport) await host.app.setViewport(options.viewport);
   const url = `${server.origin}${harnessPath(id)}`;
-  await host.app.openLink(url);
+  // Read from the live document, so a navigation or context reset elsewhere is never missed.
+  const reuse =
+    options.reusePage !== false &&
+    (await host.app.evaluate<boolean>(`window.__spanaHarnessKey === ${toScriptJson(key)}`));
+  if (!reuse) await host.app.openLink(url);
+  const request: MountRequest = {
+    mountUrl: mountPath(id),
+    ...splitStyles(options.styles, serverFileUrl(server)),
+  };
+  await host.app.evaluate(`window.__spanaMount(${toScriptJson(request)})`);
   await waitForMount(host, options.timeout ?? 10_000);
 
   const root = byCss<T>(`#${ROOT_ID}`);

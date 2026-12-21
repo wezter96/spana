@@ -9,6 +9,10 @@
   - Added the sandboxed `<iframe sandbox="">` Before/Action/After Time-Travel DOM Viewer (`apps/studio/src/components/dom-timetravel.tsx`) in `spana test --ui` and **Open trace**.
 - **Direct Component Testing (`spana-test/component`):**
   - Added `mountComponent()`, `createComponentMounter()`, and `componentFlow()` for React, Vue 3, Svelte 4/5, and HTML/Web Components using an optional `vite` peer dependency (with a zero-Vite fallback server for Web Components/ESM) and live `rerender()` / `unmount()`.
+  - Sequential `mount()` calls reuse the live harness page: the last component is unmounted and its styles removed, then the next mount module is `import()`ed, with no reload (about 4 ms per mount on the plain server). A changed `headHtml` or `importMap`, or `reusePage: false`, opens a fresh page.
+  - Added Angular standalone components (`.component.ts` or `framework: "angular"`): `createApplication` + `createComponent`, `setInput` rerender, zoneless when zone.js is absent.
+  - Vite paths from Windows drive and UNC paths (`toViteImportPath`). Parallel processes on one `rootDir` no longer share Vite's dep cache: the first holds `node_modules/.vite-spana-ct`, others get a private one.
+  - `toMatchScreenshot()` takes `updateBaselines` and `baselinesDir` per call.
 - **Native Desktop & TV drivers (`macos`, `windows`, `android-tv`, `tvos`):**
   - Added Effect-native drivers for `macos` (JXA System Events AX tree + Appium Mac2 fallback), `windows` (PowerShell UI Automation + WinAppDriver fallback), `android-tv` (D-pad spatial focus navigation + `LEANBACK_LAUNCHER`), and `tvos` (`xcrun simctl` + WDA Siri Remote), wired into device discovery and `spana test --platform`.
 - **Native Profiling & Gray-Box Sync (`app.profiler` & `expect.profile()`):**
