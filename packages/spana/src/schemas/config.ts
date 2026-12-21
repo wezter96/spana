@@ -10,6 +10,7 @@ import type { ProjectConfig } from "../core/projects.js";
 import type { SchedulingConfig } from "../core/scheduling.js";
 import type { TestFilter } from "../core/filters.js";
 import type { AgentProviderConfig } from "../api/agent-fixture.js";
+import type { ReplayCacheMode } from "../core/replay-cache.js";
 import type { PromiseApp } from "../api/app.js";
 import type { PromiseExpectFn } from "../api/expect.js";
 import { z } from "zod";
@@ -703,9 +704,12 @@ export interface ProvConfig {
   };
   /** Pluggable CI filters evaluated when `--changed-since <ref>` is passed. */
   filters?: TestFilter[];
-  /** Verified replay cache settings for optional agentic steps (`.spana/cache/`). */
+  /**
+   * Verified replay cache settings for `agent.act()` steps (`.spana/cache/`). `--strict-cache` sets
+   * `mode: "strict"`, `--no-cache` sets `mode: "refresh"` and `--cache-dir` sets `dir`.
+   */
   replayCache?: {
-    mode?: "read-write" | "strict" | "off";
+    mode?: ReplayCacheMode;
     dir?: string;
   };
   /** Auto-boot one or more dev servers before tests run and tear them down cleanly afterwards. */
@@ -1174,7 +1178,7 @@ const provConfigZodSchema = z
       .optional(),
     replayCache: z
       .object({
-        mode: z.enum(["read-write", "strict", "off"]).optional(),
+        mode: z.enum(["read-write", "strict", "refresh", "off"]).optional(),
         dir: z.string().min(1).optional(),
       })
       .strict()

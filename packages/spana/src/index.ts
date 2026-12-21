@@ -405,6 +405,7 @@ export {
 
 // Verified Replay Cache (.spana/cache) & self-healing agent hook
 export {
+  ReplayCacheError,
   ReplayCacheStore,
   ReplaySession,
   buildReplayCacheKey,

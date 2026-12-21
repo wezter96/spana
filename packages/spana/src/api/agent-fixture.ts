@@ -1,5 +1,6 @@
 import { Option, Predicate, Schema } from "effect";
 import { ifDefined, whenObj } from "../core/compact.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
@@ -110,10 +111,14 @@ export interface FlowAgent {
    * Throws an Error if the assertion evaluates to false.
    */
   verify(assertion: string): Promise<{ passed: boolean; reason: string }>;
+  /** Same as `verify()`. */
+  assert(assertion: string): Promise<{ passed: boolean; reason: string }>;
   /**
    * Extract structured data from the current screen using a natural-language prompt.
+   * With a `schema`, the model's answer is decoded with it and rejected when it does not match.
    */
   extract<T = Schema.JsonObject>(instruction: string): Promise<T>;
+  extract<T>(instruction: string, schema: Schema.Decoder<T>): Promise<T>;
   /** Flush pending replay-cache writes once a real assertion succeeds. */
   markVerified(verifierName?: string): number;
   /** Called automatically by Spana's engine at the end of a flow run. */
@@ -122,6 +127,32 @@ export interface FlowAgent {
   getSummary(): ReplayCacheSummary;
   /** Return the list of step outcomes executed through this agent. */
   getOutcomes(): ReplayStepOutcome[];
+}
+
+/** Replay-cache settings of the running flow (`replayCache` config plus `--strict-cache` / `--no-cache` / `--cache-dir`). */
+export interface ActiveReplayCache {
+  mode?: ReplayCacheMode;
+  dir?: string;
+  provider?: AgentProviderConfig;
+}
+
+const activeReplayCacheStorage = new AsyncLocalStorage<ActiveReplayCache>();
+
+/** Run a flow body so `createFlowAgent()` calls inside it inherit the run's replay-cache settings. */
+export function withActiveReplayCache<A>(
+  settings: ActiveReplayCache,
+  fn: () => Promise<A>,
+): Promise<A> {
+  return activeReplayCacheStorage.run(settings, fn);
+}
+
+/** A strict run beats any mode the flow passes, so `--strict-cache` never reaches the model. */
+function resolveCacheMode(
+  explicit: ReplayCacheMode | undefined,
+  run: ReplayCacheMode | undefined,
+): ReplayCacheMode {
+  if (run === "strict") return "strict";
+  return explicit ?? run ?? "read-write";
 }
 
 export interface CreateFlowAgentOptions {
@@ -473,13 +504,17 @@ export async function executeSingleAction(app: PromiseApp, action: RecordedActio
 
 /**
  * Create a first-class `FlowAgent` fixture backed by Spana's deterministic `ReplaySession`.
+ * Called inside a running flow, it inherits the run's `replayCache` settings, `--strict-cache`,
+ * `--no-cache`, `--cache-dir` and `agent` provider; a strict run overrides any `cacheMode` passed.
  */
 export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
-  const store = options.store ?? new ReplayCacheStore(options.cacheDir ?? ".spana/cache");
+  const run = activeReplayCacheStorage.getStore();
+  const store =
+    options.store ?? new ReplayCacheStore(options.cacheDir ?? run?.dir ?? ".spana/cache");
   const providerAdapter =
     options.executor || options.askFn
       ? undefined
-      : createOpenAICompatibleAgentProvider(options.provider);
+      : createOpenAICompatibleAgentProvider(options.provider ?? run?.provider);
 
   const rawExecutor = options.executor ?? providerAdapter?.executor;
   const askFn = options.askFn ?? providerAdapter?.ask;
@@ -512,7 +547,7 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
             const { text, masked } = maskSecrets(a.text, secrets);
             // A placeholder the model wrote counts only when the caller exposed the names.
             const written = expose
-              ? [...a.text.matchAll(SECRET_PLACEHOLDER)].map((m) => m[1]!)
+              ? [...a.text.matchAll(SECRET_PLACEHOLDER)].flatMap((m) => m[1] ?? [])
               : [];
             const secretRefs = [...new Set([...masked, ...written])].filter((n) => n in secrets);
             return secretRefs.length > 0
@@ -529,13 +564,42 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
     platform: options.platform,
     app: options.app,
     store,
-    mode: options.cacheMode ?? "read-write",
+    mode: resolveCacheMode(options.cacheMode, run?.mode),
     executor: secretAwareExecutor,
     resolveAction: (a) =>
       a.kind === "inputText"
         ? { ...a, text: resolveSecretPlaceholders(a.text, a.secretRefs ?? [], activeSecrets) }
         : a,
   });
+
+  const verify = async (assertion: string) => {
+    if (!askFn) {
+      throw new Error(`agent.verify("${assertion}") requires an agent provider or askFn.`);
+    }
+    const screenSummary = await captureCompactScreenSummary(options.app);
+    const rawResult = await askFn({
+      kind: "verify",
+      prompt: assertion,
+      screenSummary,
+    });
+    const result = isRecord(rawResult) ? rawResult : undefined;
+    const passed = Boolean(result?.["passed"]);
+    const reason = asOptString(result?.["reason"]) ?? (passed ? "Verified" : "Assertion failed");
+    if (!passed) {
+      throw new Error(`agent.verify("${assertion}") failed: ${reason}`);
+    }
+    session.markVerified(`agent.verify:${assertion}`);
+    return { passed: true, reason };
+  };
+
+  async function extract<T>(instruction: string, schema?: Schema.Decoder<T>): Promise<T> {
+    if (!askFn) {
+      throw new Error(`agent.extract("${instruction}") requires an agent provider or askFn.`);
+    }
+    const screenSummary = await captureCompactScreenSummary(options.app);
+    const raw = await askFn({ kind: "extract", prompt: instruction, screenSummary });
+    return schema ? Schema.decodePromise(schema)(raw) : uncheckedCast<T>(raw);
+  }
 
   return {
     async act(goal, opts) {
@@ -549,39 +613,9 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
       }
     },
 
-    async verify(assertion) {
-      if (!askFn) {
-        throw new Error(`agent.verify("${assertion}") requires an agent provider or askFn.`);
-      }
-      const screenSummary = await captureCompactScreenSummary(options.app);
-      const rawResult = await askFn({
-        kind: "verify",
-        prompt: assertion,
-        screenSummary,
-      });
-      const result = isRecord(rawResult) ? rawResult : undefined;
-      const passed = Boolean(result?.["passed"]);
-      const reason = asOptString(result?.["reason"]) ?? (passed ? "Verified" : "Assertion failed");
-      if (!passed) {
-        throw new Error(`agent.verify("${assertion}") failed: ${reason}`);
-      }
-      session.markVerified(`agent.verify:${assertion}`);
-      return { passed: true, reason };
-    },
-
-    async extract<T = Schema.JsonObject>(instruction: string): Promise<T> {
-      if (!askFn) {
-        throw new Error(`agent.extract("${instruction}") requires an agent provider or askFn.`);
-      }
-      const screenSummary = await captureCompactScreenSummary(options.app);
-      return uncheckedCast<T>(
-        await askFn({
-          kind: "extract",
-          prompt: instruction,
-          screenSummary,
-        }),
-      );
-    },
+    verify,
+    assert: verify,
+    extract,
 
     markVerified(verifierName = "flow-assertion") {
       return session.markVerified(verifierName);

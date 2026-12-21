@@ -49,7 +49,29 @@ export interface ReplayCacheEntry {
   verifiedBy: string;
 }
 
-export type ReplayCacheMode = "read-write" | "strict" | "off";
+/**
+ * - `read-write` (default): replay on hit, hand off to the model on miss or drift, record after verification.
+ * - `strict` (`--strict-cache`): replay only; a miss or drift throws `ReplayCacheError`, nothing is written.
+ * - `refresh` (`--no-cache`): ignore recordings, run the model live, still record after verification.
+ * - `off`: ignore recordings and never record.
+ */
+export type ReplayCacheMode = "read-write" | "strict" | "refresh" | "off";
+
+/** Thrown in `strict` mode instead of calling the model. */
+export class ReplayCacheError extends Schema.TaggedError<
+  ReplayCacheError,
+  { readonly brand: unique symbol }
+>()("ReplayCacheError", {
+  code: Schema.Literals(["REPLAY_CACHE_MISS", "REPLAY_STALE"]),
+  goal: Schema.String,
+  key: Schema.String,
+  cacheDir: Schema.String,
+  hint: Schema.String,
+  message: Schema.String,
+}) {}
+
+const STRICT_HINT =
+  "Run once without --strict-cache (with an agent model configured) to record or heal it, then commit the cache directory.";
 
 export type CacheWriteStatus = "saved" | "kept" | "unconfirmed" | "evicted" | "skipped";
 
@@ -242,7 +264,7 @@ export class ReplaySession {
   /** Execute a natural-language goal using replay cache first, falling back to `executor`. */
   async act(goal: string): Promise<ReplayStepOutcome> {
     const key = buildReplayCacheKey(this.flowName, this.platform, goal);
-    const cached = this.mode === "off" ? null : this.store.get(key);
+    const cached = this.mode === "off" || this.mode === "refresh" ? null : this.store.get(key);
 
     // 1. Try deterministic replay first (zero LLM calls)
     if (cached && cached.actions.length > 0) {
@@ -264,10 +286,14 @@ export class ReplaySession {
       } catch (err) {
         const errMsg = Predicate.isError(err) ? err.message : String(err);
         if (this.mode === "strict") {
-          throw new Error(
-            `Strict replay cache mismatch for "${goal}" (${key}): ${errMsg}. Re-run locally without --strict-cache to self-heal and update .spana/cache/.`,
-            { cause: err },
-          );
+          throw new ReplayCacheError({
+            code: "REPLAY_STALE",
+            goal,
+            key,
+            cacheDir: this.store.cacheDir,
+            hint: STRICT_HINT,
+            message: `Strict replay cache mismatch for "${goal}" (${key}): ${errMsg}. ${STRICT_HINT}`,
+          });
         }
         // Hand off to executor for self-healing
         return this.runLiveAndQueue(goal, key, true, errMsg);
@@ -276,12 +302,21 @@ export class ReplaySession {
 
     // 2. Cache miss
     if (this.mode === "strict") {
-      throw new Error(
-        `Strict replay cache miss for "${goal}" (${key}). No verified recording found in ${this.store.cacheDir}.`,
-      );
+      throw new ReplayCacheError({
+        code: "REPLAY_CACHE_MISS",
+        goal,
+        key,
+        cacheDir: this.store.cacheDir,
+        hint: STRICT_HINT,
+        message: `Strict replay cache miss for "${goal}" (${key}). No verified recording found in ${this.store.cacheDir}. ${STRICT_HINT}`,
+      });
     }
 
     return this.runLiveAndQueue(goal, key, false);
+  }
+
+  private records(): boolean {
+    return this.mode === "read-write" || this.mode === "refresh";
   }
 
   private async runLiveAndQueue(
@@ -305,13 +340,13 @@ export class ReplaySession {
     const outcome: ReplayStepOutcome = {
       goal,
       key,
-      status: wasExisting ? "handed-off" : this.mode === "off" ? "live" : "missed",
+      status: wasExisting ? "handed-off" : this.mode === "read-write" ? "missed" : "live",
       writeStatus: this.mode === "off" ? "skipped" : "unconfirmed",
       actionCount: result.actions.length,
     };
     const idx = this.outcomes.push(outcome) - 1;
 
-    if (this.mode === "read-write" && result.actions.length > 0) {
+    if (this.records() && result.actions.length > 0) {
       this.pendingWrites.push({
         wasExisting,
         outcomeIndex: idx,
@@ -336,7 +371,7 @@ export class ReplaySession {
    * succeeds. Flushes all preceding pending recordings to disk in `read-write` mode.
    */
   markVerified(verifierName: string): number {
-    if (this.mode !== "read-write") return 0;
+    if (!this.records()) return 0;
     let saved = 0;
     for (const pending of this.pendingWrites) {
       pending.entry.verifiedBy = verifierName;

@@ -117,4 +117,17 @@ describe("config schema parity with TypeScript types", () => {
     expect(parsed.execution?.web?.contextIsolation).toBe("hydrated");
     expect(parsed.execution?.web?.autoLaunch).toBe(false);
   });
+
+  test("accepts every replayCache key and mode, rejects unknown ones", () => {
+    const replayCache = {
+      mode: "refresh" as const,
+      dir: "./.spana/agent-cache",
+    } satisfies Required<NonNullable<ProvConfig["replayCache"]>>;
+    expect(validateConfig({ replayCache }).replayCache).toEqual(replayCache);
+    for (const mode of ["read-write", "strict", "refresh", "off"] as const) {
+      expect(validateConfig({ replayCache: { mode } }).replayCache?.mode).toBe(mode);
+    }
+    expect(() => validateConfig({ replayCache: { mode: "lenient" } })).toThrow();
+    expect(() => validateConfig({ replayCache: { strict: true } })).toThrow();
+  });
 });

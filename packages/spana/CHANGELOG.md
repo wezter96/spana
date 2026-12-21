@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Agent steps and the replay cache from the CLI:**
+  - `spana test --strict-cache` now reaches `--processes` worker processes. A missing recording throws `ReplayCacheError` with code `REPLAY_CACHE_MISS`, and a recording that no longer matches the screen throws `REPLAY_STALE`. Either way the model is not called and the cache is left unchanged.
+  - New `--no-cache` (`replayCache.mode: "refresh"`) ignores recordings and runs agent steps live, then records them again once verified. New `--cache-dir <path>` sets `replayCache.dir`.
+  - `ctx.agent` is built on first use. A `createFlowAgent()` called inside a flow inherits the run's cache settings and agent provider, and a strict run overrides its `cacheMode`.
+  - New `agent.assert()`, the same as `agent.verify()`. `agent.extract(prompt, schema)` decodes the answer with an Effect Schema.
+  - `spana cache ls` accepts `--cache-dir`, marks each recording as verified or unverified and lists files that are not recordings.
 - **Direct CDP hot-path & iframe speedups:**
   - Enabled smart auto-stability (`defaultActionStableFrames() = -1`) so static, unobstructed elements skip unconditional `requestAnimationFrame` waits while scrolled or actively animating elements still wait 1–2 frames.
   - Made `app.fill()` remount verification adaptive (`DEFAULT_FILL_VERIFY_MS = 0`) with automatic 12 ms retry fallback when `input`/`change` listeners schedule timers or animation frames.

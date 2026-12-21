@@ -1,6 +1,6 @@
 import type { cp as CpFn, readdir as ReaddirFn } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { ifTruthy, ifTruthyItems, whenItems, whenObj } from "../core/compact.js";
@@ -63,6 +63,9 @@ interface WorkerCliArgsInput {
   trace?: boolean;
   headed?: boolean;
   bail?: number;
+  strictCache?: boolean;
+  noCache?: boolean;
+  cacheDir?: string;
 }
 
 function buildWorkerFilterArgs(input: WorkerCliArgsInput): string[] {
@@ -82,6 +85,10 @@ function buildWorkerFlagArgs(input: WorkerCliArgsInput): string[] {
     ...whenItems(input.trace, ["--trace"]),
     ...whenItems(input.headed, ["--headed"]),
     ...whenItems(input.bail !== undefined, ["--bail", String(input.bail)]),
+    ...whenItems(input.strictCache, ["--strict-cache"]),
+    ...whenItems(input.noCache, ["--no-cache"]),
+    // Absolute, because workers may start in another directory.
+    ...ifTruthyItems(input.cacheDir, (dir) => ["--cache-dir", resolve(dir)]),
   ];
 }
 
@@ -505,6 +512,9 @@ async function executeMultiProcessRun(
           trace: opts.trace,
           headed: opts.headed,
           bail: opts.bail,
+          strictCache: opts.strictCache,
+          noCache: opts.noCache,
+          cacheDir: opts.cacheDir,
         });
         return {
           command: process.execPath,

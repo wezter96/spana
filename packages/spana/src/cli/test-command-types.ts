@@ -56,6 +56,10 @@ export interface TestCommandOptions {
   changedSince?: string;
   /** Enforce deterministic replay cache without invoking LLM executors. */
   strictCache?: boolean;
+  /** Ignore replay recordings and run agent steps live (`--no-cache`); still records after verification. */
+  noCache?: boolean;
+  /** Replay cache directory (`--cache-dir`), overrides `replayCache.dir`. */
+  cacheDir?: string;
   watch?: boolean;
   updateBaselines?: boolean;
   jsCoverage?: boolean;
@@ -224,6 +228,10 @@ function validateFlagConflicts(opts: TestCommandOptions): string | null {
       "Cannot use --workers with --device. --device targets a single device.",
     ],
     [opts.watch && opts.validateConfigOnly, "Cannot use --watch with --validate-config."],
+    [
+      opts.strictCache && opts.noCache,
+      "Cannot use --strict-cache with --no-cache: strict mode needs the recordings --no-cache ignores.",
+    ],
   ];
   return conflicts.find(([broken]) => Boolean(broken))?.[1] ?? null;
 }
@@ -271,6 +279,17 @@ function applyArtifactOverrides(
   }
 }
 
+/** Fold `--strict-cache` / `--no-cache` / `--cache-dir` into `config.replayCache`. */
+export function applyReplayCacheOverrides(config: ProvConfig, opts: TestCommandOptions): void {
+  const mode = opts.strictCache ? "strict" : opts.noCache ? "refresh" : undefined;
+  if (!mode && !opts.cacheDir) return;
+  config.replayCache = {
+    ...config.replayCache,
+    ...ifTruthy(mode, (m) => ({ mode: m })),
+    ...ifTruthy(opts.cacheDir, (dir) => ({ dir })),
+  };
+}
+
 function applyWebAndCacheOverrides(config: ProvConfig, opts: TestCommandOptions): ProvConfig {
   if (opts.browser || opts.headed || process.env.SPANA_WARM_SCOPE) {
     config.execution = {
@@ -283,9 +302,7 @@ function applyWebAndCacheOverrides(config: ProvConfig, opts: TestCommandOptions)
       },
     };
   }
-  if (opts.strictCache) {
-    config.replayCache = { ...config.replayCache, mode: "strict" };
-  }
+  applyReplayCacheOverrides(config, opts);
   if (opts.profile) {
     return {
       ...config,
