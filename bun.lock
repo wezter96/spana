@@ -5,18 +5,18 @@
     "": {
       "name": "spana",
       "devDependencies": {
-        "@effect/tsgo": "^0.74.1",
+        "@effect/tsgo": "0.74.1",
         "@interfere/landmines": "^0.4.0",
         "@oxlint/plugins": "1.95.0",
         "@spana/config": "workspace:*",
         "@types/node": "^25.9.12",
         "knip": "6.45.1",
         "lefthook": "^2.2.4",
-        "oxfmt": "^0.80.0",
-        "oxlint": "^1.95.0",
+        "oxfmt": "0.80.0",
+        "oxlint": "1.95.0",
         "tsrs": "7.1.0-beta.tsrs5",
         "turbo": "^2.11.13",
-        "typescript": "^7.0.2",
+        "typescript": "7.0.2",
       },
     },
     "apps/docs": {
@@ -144,7 +144,7 @@
     },
     "packages/spana": {
       "name": "spana-test",
-      "version": "0.40.0",
+      "version": "0.42.0",
       "bin": {
         "spana": "dist/cli.js",
       },
