@@ -11,6 +11,7 @@ import { ifTruthy, optionalItems, whenObj } from "../core/compact.js";
 import { createRemoteWorkUnitClaimer } from "../core/worker-pool.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
+import { withWorkerServers } from "../runtime/web-server.js";
 import { loadConfig } from "./config-loader.js";
 import { resolveDefaultWorkers } from "./default-workers.js";
 
@@ -391,7 +392,7 @@ export async function resolveExecutionContext(
   const configDir = dirname(loaded.configPath ?? resolve(workDir, "spana.config.ts"));
   const resolveFromConfig = (p: string) => resolve(configDir, p);
   applyArtifactOverrides(loaded.config, opts, resolveFromConfig);
-  const config = applyWebAndCacheOverrides(loaded.config, opts);
+  const config = withWorkerServers(applyWebAndCacheOverrides(loaded.config, opts), configDir);
 
   const executionMode = resolveExecutionMode(opts, config);
   if (!validateCapsJson(opts.capsJson)) {

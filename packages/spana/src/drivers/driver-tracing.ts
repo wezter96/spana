@@ -98,9 +98,7 @@ export function withDriverSpan<A, E, R>(
 
     return Effect.withSpan(
       effect.pipe(
-        Effect.tapError((error) =>
-          Effect.annotateCurrentSpan("spana.error.tag", errorTag(error)),
-        ),
+        Effect.tapError((error) => Effect.annotateCurrentSpan("spana.error.tag", errorTag(error))),
       ),
       spanName,
       { kind: "client", attributes: filtered },

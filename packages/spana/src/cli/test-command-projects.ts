@@ -1,4 +1,4 @@
-import { writeTimingsFileBestEffort } from "./iteration.js";
+import { readDurationHintsFile, writeTimingsFileBestEffort } from "./iteration.js";
 import { Predicate } from "effect";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -21,7 +21,7 @@ import {
 } from "../core/worker-pool.js";
 import type { Reporter } from "../report/types.js";
 import type { RuntimeHandle } from "../runtime/types.js";
-import { startWebServers } from "../runtime/web-server.js";
+import { startSharedWebServers } from "../runtime/web-server.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import { capWorkersAtFlows } from "./default-workers.js";
@@ -255,6 +255,11 @@ function canRunProjectMultiProcess(
   );
 }
 
+async function readProjectDurationHints(ctx: ProjectRunnerContext) {
+  const timings = ctx.opts.timingsFile ?? ctx.config.defaults?.timingsFile;
+  return timings ? readDurationHintsFile(resolve(ctx.opts.cwd ?? process.cwd(), timings)) : {};
+}
+
 interface ProjectMultiProcessParams {
   ctx: ProjectRunnerContext;
   project: ProjectConfig;
@@ -283,7 +288,7 @@ async function tryRunProjectMultiProcess(
     return null;
   }
 
-  const orderedProjUnits = buildOrderedWorkUnits(matched);
+  const orderedProjUnits = buildOrderedWorkUnits(matched, await readProjectDurationHints(ctx));
   const projPlan = planProcessPool(
     projRequestedWorkers,
     projMaxWorkersPerProc,
@@ -458,6 +463,7 @@ async function executeProjectInProcess(params: {
     const orchResult = await orchestrate(matched, platformConfigs, {
       retries: ctx.opts.retries ?? projConfig.defaults?.retries ?? 0,
       bail: ctx.opts.bail,
+      durationHintsMs: await readProjectDurationHints(ctx),
       claimNextWorkUnit: remoteQueue?.claim,
       releaseWorkUnit: remoteQueue?.release,
       scheduling: ctx.config.scheduling,
@@ -743,9 +749,7 @@ export async function runProjectsPlan(
       summary: emptyTestCommandResult(true, Date.now() - params.runStartedAt),
     };
   }
-  const webServers = process.env.SPANA_WORKER_PROCESS
-    ? { stopAll: async () => {} }
-    : await startWebServers(params.config.webServer, { cwd: params.configDir });
+  const webServers = await startSharedWebServers(params.config.webServer, params.configDir);
   try {
     ctx.shardFlowSet = shardResult.shardFlowSet;
     const allPassed = await executeProjectWavesAndTeardowns(ctx, plan.waves, plan.teardowns);

@@ -5,7 +5,7 @@ import type {
   LaunchOptions,
   VirtualAuthenticatorOptions,
 } from "../drivers/raw-driver.js";
-import type { WebServerConfig } from "../runtime/web-server.js";
+import type { WebServerConfig, WorkerWebServerResolver } from "../runtime/web-server.js";
 import type { ProjectConfig } from "../core/projects.js";
 import type { SchedulingConfig } from "../core/scheduling.js";
 import type { TestFilter } from "../core/filters.js";
@@ -824,8 +824,11 @@ export interface ProvConfig {
     mode?: ReplayCacheMode;
     dir?: string;
   };
-  /** Auto-boot one or more dev servers before tests run and tear them down cleanly afterwards. */
-  webServer?: WebServerConfig | WebServerConfig[];
+  /**
+   * Auto-boot one or more dev servers before tests run and tear them down cleanly afterwards.
+   * A function starts its own servers for each worker: `({ workerIndex }) => ({ command, url })`.
+   */
+  webServer?: WebServerConfig | WebServerConfig[] | WorkerWebServerResolver;
   /** Named test projects with dependency DAG (`dependencies`, `teardown`, per-project `storageState` / `browser` / `testMatch`). */
   projects?: ProjectConfig[];
   /** Optional LLM provider configuration for `agent.act()` / `agent.verify()` / `agent.extract()` and `spana explore`. */
@@ -1433,6 +1436,7 @@ const provConfigZodSchema = z
             })
             .strict(),
         ),
+        z.custom<WorkerWebServerResolver>((value) => typeof value === "function"),
       ])
       .optional(),
     projects: z

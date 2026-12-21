@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`webServer` per worker:** `webServer` can be a function, `({ workerIndex }) => ({ command, url })`. Each worker then gets its own servers, from its first flow to its last, so flows that write to the same data can run in parallel. Creating the data stays in your command. A 200-flow suite that shared one database went from 104 s to about 11 s with 16 workers, a pre-built app and an in-memory Postgres (see [Write fast flows](https://spana.antonwester.se/guides/fast-flows/)).
+- Fixed: `webServer` was never started with `--processes` when the config had no `projects`.
+- Fixed: with `projects`, `--timings` was ignored when one project ran at a time, so the slowest flow could start last.
+- Fixed: Ctrl-C could leave `webServer` processes running, and a signal sent only to the parent left `--processes` workers running.
+
 ## 0.43.0
 
 - **Zero-Playwright standalone web browsers & native CDP HAR 1.2:**

@@ -103,6 +103,52 @@ deleted under it.
   that the API reads to pick the connection), and give the flow's Redis keys a prefix in the same
   way (`flow17:session:…`). Flows that only read can share the seeded database.
 
+- **Flows that write: a server and database per worker.** Make `webServer` a function and every
+  worker gets its own servers. Spana starts them before the worker's first flow, waits for each
+  `url`, and stops them after its last flow. What the command does is up to your repo: clone a
+  Postgres template, copy a SQLite file, or migrate an empty database.
+
+  ```ts
+  const api = (i: number) => `http://127.0.0.1:${21000 + i * 2}`;
+  const web = (i: number) => `http://127.0.0.1:${21001 + i * 2}`;
+
+  export default defineConfig({
+    apps: { web: { url: ({ workerIndex }) => web(workerIndex) } },
+    webServer: ({ workerIndex: i }) => [
+      {
+        command: `dropdb --if-exists --force app_${i} && createdb -T app_seed app_${i} && exec bun src/server.ts`,
+        env: { PORT: String(21000 + i * 2), DATABASE_URL: `postgres://localhost/app_${i}` },
+        url: api(i),
+      },
+      {
+        command: "exec bun serve-dist.ts",
+        env: { PORT: String(21001 + i * 2), API_URL: api(i) },
+        url: web(i),
+      },
+    ],
+  });
+  ```
+
+  Measured on a 200-flow suite that could only run with 1 worker (Ryzen 9 9950X3D, 16 cores):
+
+  | Setup                                                                                 | Time  |
+  | ------------------------------------------------------------------------------------- | ----- |
+  | 1 worker, dev server                                                                  | 104 s |
+  | 1 worker, bundled app, Postgres data in memory                                        | 71 s  |
+  | The same, with `--workers 16 --processes 16 --timings` and its own servers per worker | 11 s  |
+
+  Bundling the app takes 9 s more, once. Things to know:
+  - **Bundle the web app once** and serve the files. A cold dev server per worker spent up to 9 s
+    compiling the first page.
+  - **Put the signed-in session in the seed database.** A `setup` project signs in on one worker's
+    database only. Saved `localStorage` belongs to one origin, port included.
+  - **Raise the database's connection limit.** 16 servers with a pool of 10 pass Postgres' default
+    of 100.
+  - A flow that builds URLs itself needs `ctx.workerIndex`. With `--processes` equal to `--workers`
+    it can also read `SPANA_WORKER_INDEX`.
+  - Pass `--timings <path>` so the slowest flow starts first. Start with one worker per physical
+    core: 20 and 24 workers were slower here.
+
 - **Per-worker data.** `hooks.beforeWorker({ workerIndex, workerCount, project })` runs once per
   worker before its first flow (in every worker process), so each worker can get its own tenant,
   user or schema. Flows read the same index as `ctx.workerIndex`. `SPANA_WORKER_INDEX` is set only

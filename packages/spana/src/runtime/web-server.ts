@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
+import { killProcessTree, trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
 import { isRecord } from "../core/type-guards.js";
+import type { ProvConfig, WorkerHookContext } from "../schemas/config.js";
 
 export interface WebServerConfig {
   /** Shell command to boot the dev/preview server (e.g. `"bun run dev"` or `"npm start"`). */
@@ -30,6 +32,11 @@ export interface WebServerConfig {
   /** Graceful shutdown timeout in ms before escalating to SIGKILL (default: 3_000). */
   gracefulShutdownMs?: number;
 }
+
+/** One set of servers per worker, for suites whose flows write to the app's data. */
+export type WorkerWebServerResolver = (
+  ctx: Pick<WorkerHookContext, "workerIndex" | "parallelIndex">,
+) => WebServerConfig | WebServerConfig[];
 
 export interface RunningWebServer {
   config: WebServerConfig;
@@ -111,25 +118,6 @@ export async function checkServerReady(config: WebServerConfig): Promise<boolean
     return isTcpPortOpen(config.port);
   }
   return false;
-}
-
-function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  const pid = child.pid;
-  if (!pid || pid === process.pid) return;
-  try {
-    // Negative PID kills the detached process group on POSIX (sh + child dev server)
-    if (process.platform !== "win32") {
-      process.kill(-pid, signal);
-      return;
-    }
-  } catch {
-    // Fall back to direct PID kill
-  }
-  try {
-    child.kill(signal);
-  } catch {
-    // Already exited
-  }
 }
 
 function processGroupAlive(child: ChildProcess): boolean {
@@ -308,7 +296,11 @@ export async function startWebServer(
 
   const outputTail: string[] = [];
   const { child, lifecycle } = spawnWebServerChild(config, settings.cwd, outputTail);
-  const stop = () => stopChildProcess(child, settings.gracefulShutdownMs);
+  trackLiveProcess(child);
+  const stop = async () => {
+    await stopChildProcess(child, settings.gracefulShutdownMs);
+    untrackLiveProcess(child);
+  };
 
   // If neither url nor port was specified, wait briefly to ensure the process didn't immediately crash.
   if (!config.url && !config.port) {
@@ -380,6 +372,80 @@ export async function startWebServers(
     servers: started,
     stopAll: async () => {
       await Promise.all(started.toReversed().map((handle) => handle.stop().catch(() => {})));
+    },
+  };
+}
+
+/** The run's shared servers. Worker processes use the parent's; per-worker servers start in `withWorkerServers`. */
+export async function startSharedWebServers(
+  webServer: ProvConfig["webServer"],
+  cwd: string,
+): Promise<{ stopAll(): Promise<void> }> {
+  if (process.env.SPANA_WORKER_PROCESS || typeof webServer === "function") {
+    return { stopAll: async () => {} };
+  }
+  return startWebServers(webServer, { cwd });
+}
+
+async function startWorkerServers(input: WebServerConfig | WebServerConfig[], cwd: string) {
+  const configs = Array.isArray(input) ? input : [input];
+  for (const config of configs) {
+    // A server that already answers here is another worker's or another run's: its data is not ours.
+    if (!config.reuseExistingServer && (await checkServerReady(config))) {
+      throw new Error(
+        `webServer "${config.command}": ${config.url ?? `port ${config.port}`} is already in use. Give each worker its own port.`,
+      );
+    }
+  }
+  // `isCI` makes not reusing a server the default.
+  return startWebServers(configs, { cwd, isCI: true });
+}
+
+/**
+ * Turn a per-worker `webServer` function into worker hooks: a worker's servers start after its first
+ * `beforeWorker` and stop before its last `afterWorker`. Projects that share a worker share its servers.
+ */
+export function withWorkerServers(config: ProvConfig, cwd: string): ProvConfig {
+  const { webServer, hooks } = config;
+  if (typeof webServer !== "function") return config;
+  const running = new Map<
+    number,
+    { users: number; servers: ReturnType<typeof startWorkerServers> }
+  >();
+  const stopping = new Map<number, Promise<void>>();
+  return {
+    ...config,
+    webServer: undefined,
+    hooks: {
+      ...hooks,
+      beforeWorker: async (ctx) => {
+        const { workerIndex, parallelIndex } = ctx;
+        await hooks?.beforeWorker?.(ctx);
+        await stopping.get(workerIndex);
+        let entry = running.get(workerIndex);
+        if (!entry) {
+          const servers = startWorkerServers(webServer({ workerIndex, parallelIndex }), cwd);
+          entry = { users: 0, servers };
+          running.set(workerIndex, entry);
+        }
+        entry.users++;
+        try {
+          await entry.servers;
+        } catch (error) {
+          running.delete(workerIndex);
+          throw error;
+        }
+      },
+      afterWorker: async (ctx) => {
+        const entry = running.get(ctx.workerIndex);
+        if (entry && --entry.users === 0) {
+          running.delete(ctx.workerIndex);
+          const stopped = entry.servers.then((servers) => servers.stopAll());
+          stopping.set(ctx.workerIndex, stopped);
+          await stopped;
+        }
+        await hooks?.afterWorker?.(ctx);
+      },
     },
   };
 }

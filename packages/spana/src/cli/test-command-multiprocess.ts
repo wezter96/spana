@@ -21,6 +21,7 @@ import {
   buildWebRuntime,
 } from "../runtime/local.js";
 import type { RuntimeResult } from "../runtime/types.js";
+import { startSharedWebServers } from "../runtime/web-server.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import {
@@ -395,6 +396,7 @@ interface MultiProcessAttemptParams {
   rawCliPaths: string[];
   workDir: string;
   configPath?: string;
+  configDir: string;
   outputDir: string;
   reporterNames: string;
   resolvedTimingsFile?: string;
@@ -622,13 +624,19 @@ export async function tryRunMultiProcessMode(
   const effectivePlan = planProcessPool(requestedWorkers, maxWorkersPerProcess, effectiveProcesses);
   if (effectivePlan.processCount <= 1) return null;
 
-  return executeMultiProcessRun(
-    params,
-    cliEntrypoint,
-    requestedWorkers,
-    maxWorkersPerProcess,
-    effectivePlan,
-    discovered.orderedUnits,
-    discovered.mpFlowResult,
-  );
+  // The worker processes use these servers, so they start and stop here.
+  const webServers = await startSharedWebServers(config.webServer, params.configDir);
+  try {
+    return await executeMultiProcessRun(
+      params,
+      cliEntrypoint,
+      requestedWorkers,
+      maxWorkersPerProcess,
+      effectivePlan,
+      discovered.orderedUnits,
+      discovered.mpFlowResult,
+    );
+  } finally {
+    await webServers.stopAll();
+  }
 }

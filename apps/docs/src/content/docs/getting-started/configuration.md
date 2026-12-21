@@ -532,6 +532,30 @@ flow("edit profile", async ({ app, workerIndex }) => {
 });
 ```
 
+## `webServer`
+
+Starts your app before the run and stops it afterwards. Give one server or a list (started in order).
+
+```ts
+webServer: { command: "bun run start", url: "http://127.0.0.1:3000", env: { PORT: "3000" } },
+```
+
+| Field                 | Default            | Meaning                                                   |
+| --------------------- | ------------------ | --------------------------------------------------------- |
+| `command`             | required           | Shell command that starts the server                      |
+| `url` / `port`        | -                  | Spana waits until this answers                            |
+| `env`                 | -                  | Extra environment variables for the command               |
+| `cwd`                 | config's directory | Working directory of the command                          |
+| `timeout`             | `60_000`           | Milliseconds to wait until it is ready                    |
+| `reuseExistingServer` | `true` outside CI  | Use a server that already answers instead of starting one |
+
+**One per worker:** pass a function, `({ workerIndex }) => ({ command, url })`, and each worker gets
+its own servers. They start after the worker's `beforeWorker` hook and stop before `afterWorker`;
+projects that share a worker share its servers. A port that already answers fails the run, unless
+you set `reuseExistingServer: true`. `beforeAll` runs before these servers exist. With `projects`
+and `--processes`, projects that run at the same time use the same worker numbers: chain them with
+`runAfter`. See [a server and database per worker](/guides/fast-flows/#2b-isolate-data-for-high-worker-counts).
+
 ## `scheduling`
 
 Flows that must not run beside others, declared once instead of polling a lock in the flow.

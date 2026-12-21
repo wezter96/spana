@@ -9,7 +9,7 @@ import { formatError } from "../errors.js";
 import type { Reporter } from "../report/types.js";
 import { speculativelyPrelaunchWebBrowser, type PrelaunchedWebBrowser } from "../runtime/local.js";
 import type { RuntimeHandle } from "../runtime/types.js";
-import { startWebServers } from "../runtime/web-server.js";
+import { startSharedWebServers } from "../runtime/web-server.js";
 import type { AppiumExecutionConfig, ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import { capWorkersAtFlows } from "./default-workers.js";
@@ -338,10 +338,8 @@ async function executeSingleProcessRun(
   const unregisterSignals = registerSignalCleanup(cleanupScope, runtimes);
 
   try {
-    if (config.webServer && !process.env.SPANA_WORKER_PROCESS) {
-      const startedServers = await startWebServers(config.webServer, { cwd: params.configDir });
-      cleanupScope.add(() => startedServers.stopAll());
-    }
+    const startedServers = await startSharedWebServers(config.webServer, params.configDir);
+    cleanupScope.add(() => startedServers.stopAll());
 
     const { appiumConfig, appiumUrl, cloudHelper, shouldReportToProvider } =
       await resolveAppiumSessionSetup(opts, config, executionMode, (fn) => cleanupScope.add(fn));
@@ -548,6 +546,7 @@ async function runStandardFlowExecution(params: {
     platforms,
     ...paths,
     configPath,
+    configDir,
     reporterNames,
     resolveFromConfig,
     runStartedAt,

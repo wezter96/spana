@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import type { Platform } from "../schemas/selector.js";
 import { ifTruthy, optionalItems } from "./compact.js";
 import type { TestResult } from "./engine.js";
+import { trackLiveProcess, untrackLiveProcess } from "./live-processes.js";
 import { missingResults, warnMissing } from "./result-invariant.js";
 import { createWorkScheduler, ScheduleLocks, type UnitClaim } from "./scheduling.js";
 import { asOptString, isRecord } from "./type-guards.js";
@@ -578,16 +579,19 @@ async function spawnShardProcess(
   shardNumber: number,
   queue: SharedFlowQueueServer | undefined,
 ): Promise<ShardSpawnResult> {
+  let child: ChildProcess | undefined;
   try {
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const child = spawnFn(spec.command, spec.args, {
+      child = spawnFn(spec.command, spec.args, {
         env: { ...process.env, ...spec.env, SPANA_QUEUE_CLAIMANT: String(shardNumber) },
         stdio: "inherit",
         ...ifTruthy(spec.cwd, (v) => ({ cwd: v })),
       });
+      trackLiveProcess(child);
       child.on("error", reject);
       child.on("close", (code) => resolve(code));
     }).finally(() => {
+      if (child) untrackLiveProcess(child);
       // The process is gone: give back any unit (and its locks) it still held.
       queue?.releaseClaimant(shardNumber);
     });

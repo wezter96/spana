@@ -567,6 +567,7 @@ export {
   isHttpUrlReady,
   checkServerReady,
   type WebServerConfig,
+  type WorkerWebServerResolver,
   type RunningWebServer,
   type StartWebServersOptions,
 } from "./runtime/web-server.js";

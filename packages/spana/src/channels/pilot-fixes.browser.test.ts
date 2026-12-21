@@ -274,7 +274,7 @@ describe("0.9.0 pilot fixes in real Chromium", () => {
       fillErr = e;
     }
     expect(fillErr).toBeInstanceOf(Error);
-    if (!(Predicate.isError(fillErr))) throw new Error("Expected Error");
+    if (!Predicate.isError(fillErr)) throw new Error("Expected Error");
     expect(classifyError(fillErr).category).toBe("element-not-found");
     expect(String(fillErr)).toContain("not fillable");
     expect(String(fillErr)).not.toContain("Runtime.evaluate");
