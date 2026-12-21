@@ -46,8 +46,8 @@ export interface TestCommandOptions {
   workers?: number;
   /** Number of isolated OS processes sharing a dynamic longest-first queue (`--processes M`). */
   processes?: number;
-  /** Override web browser target (`chromium` | `firefox` | `webkit`). */
-  browser?: "chromium" | "firefox" | "webkit";
+  /** Override web browser target (`chromium` | `firefox` | `webkit` | `safari`). */
+  browser?: "chromium" | "firefox" | "webkit" | "safari";
   devices?: string[];
   verbose?: boolean;
   lastFailed?: boolean;
@@ -174,7 +174,7 @@ export function summarizeTestResults(
 }
 
 const VALID_DRIVERS = new Set(["local", "appium"]);
-const VALID_BROWSERS = new Set(["chromium", "firefox", "webkit"]);
+const VALID_BROWSERS = new Set(["chromium", "firefox", "webkit", "safari"]);
 
 function isPositiveInteger(value: number): boolean {
   return Number.isInteger(value) && value >= 1;
@@ -195,7 +195,7 @@ function validateDriverAndBrowser(opts: TestCommandOptions): string | null {
   }
   const browser: string | undefined = opts.browser;
   if (browser && !VALID_BROWSERS.has(browser)) {
-    return `Unknown --browser value "${browser}". Use "chromium", "firefox", or "webkit".`;
+    return `Unknown --browser value "${browser}". Use "chromium", "firefox", "webkit", or "safari".`;
   }
   return null;
 }

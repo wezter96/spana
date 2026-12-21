@@ -279,6 +279,11 @@ export {
   type PrelaunchedWebBrowser,
 } from "./runtime/local.js";
 export {
+  createSafariWebDriver,
+  type SafariWebDriverOptions,
+  type SafariWebDriverService,
+} from "./drivers/safari-webdriver.js";
+export {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
   UPLOAD_ATTACH_TIMEOUT_MS,

@@ -12,7 +12,7 @@ export interface W3CDesktopClientOptions {
 
 const DEFAULT_FETCH: DesktopFetchFn = (url, init) => fetch(url, init);
 
-function extractSessionId(payload: unknown): string | undefined {
+export function extractSessionId(payload: unknown): string | undefined {
   if (!isRecord(payload)) return undefined;
   const direct = payload["sessionId"];
   if (typeof direct === "string" && direct.length > 0) return direct;
@@ -23,12 +23,12 @@ function extractSessionId(payload: unknown): string | undefined {
   return undefined;
 }
 
-function extractValue(payload: unknown): unknown {
+export function extractValue(payload: unknown): unknown {
   if (!isRecord(payload)) return payload;
   return "value" in payload ? payload["value"] : payload;
 }
 
-function extractErrorMessage(payload: unknown, fallback: string): string {
+export function extractErrorMessage(payload: unknown, fallback: string): string {
   const value = extractValue(payload);
   if (isRecord(value) && typeof value["message"] === "string") {
     return value["message"];

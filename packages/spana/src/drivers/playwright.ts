@@ -288,6 +288,11 @@ export function resolvePlaywrightChromiumLaunch(
 }
 
 async function getBrowserLauncher(browserName: BrowserName) {
+  if (browserName === "safari") {
+    throw new Error(
+      'Playwright does not launch Safari directly. Use execution.web.engine: "safaridriver" (the default for browser: "safari").',
+    );
+  }
   const pw = await loadPlaywrightCore();
   return pw[browserName];
 }
@@ -426,6 +431,7 @@ const browserLabels: Record<BrowserName, string> = {
   chromium: "Chromium",
   firefox: "Firefox",
   webkit: "WebKit",
+  safari: "Safari",
 };
 
 const CLEAR_STORAGE_SCRIPT = `

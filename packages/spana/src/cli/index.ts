@@ -48,8 +48,10 @@ function parseDriverKind(value: string): "local" | "appium" | undefined {
   return value === "local" || value === "appium" ? value : undefined;
 }
 
-function parseBrowserKind(value: string): "chromium" | "firefox" | "webkit" | undefined {
-  return value === "chromium" || value === "firefox" || value === "webkit" ? value : undefined;
+function parseBrowserKind(value: string): "chromium" | "firefox" | "webkit" | "safari" | undefined {
+  return value === "chromium" || value === "firefox" || value === "webkit" || value === "safari"
+    ? value
+    : undefined;
 }
 
 function isWebPerfReport(value: unknown): value is WebPerfReport {
@@ -141,7 +143,7 @@ if (command === "test") {
   let parallel = false;
   let workers: number | undefined;
   let processes: number | undefined;
-  let browser: "chromium" | "firefox" | "webkit" | undefined;
+  let browser: "chromium" | "firefox" | "webkit" | "safari" | undefined;
   let devices: string[] | undefined;
   let verbose = false;
   let lastFailed = false;

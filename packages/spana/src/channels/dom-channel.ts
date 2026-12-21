@@ -11,7 +11,13 @@ import type {
 import { SPANA_WASM_HOOK_SCRIPT } from "../drivers/wasm-utils.js";
 import { ARIA_SNAPSHOT_HELPERS } from "./aria-snapshot-script.js";
 
-export type DomChannelKind = "bridge" | "cdp" | "webkit-inspector" | "playwright" | "bidi";
+export type DomChannelKind =
+  | "bridge"
+  | "cdp"
+  | "webkit-inspector"
+  | "playwright"
+  | "bidi"
+  | "safaridriver";
 
 export interface DomRect {
   x: number;

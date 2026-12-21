@@ -281,9 +281,12 @@ export function isPlaywrightCoreAvailable(): boolean {
  *   when no Playwright-only features (`wsEndpoint`, `channel`) are requested; selects `"bidi"`
  *   for Firefox when `playwright-core` is not installed and no `wsEndpoint`/`channel` is set;
  *   and falls back seamlessly to `"playwright"` otherwise.
- * - Explicit `"cdp"`, `"bidi"`, `"playwright"`, or `"lightpanda"` is respected verbatim.
+ * - Explicit `"cdp"`, `"bidi"`, `"safaridriver"`, `"playwright"`, or `"lightpanda"` is respected verbatim.
+ * - `browser: "safari"` resolves to `"safaridriver"` when `engine` is omitted or `"auto"`.
  */
-export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "lightpanda" | "bidi" {
+export function resolveWebEngine(
+  config: ProvConfig,
+): "playwright" | "cdp" | "lightpanda" | "bidi" | "safaridriver" {
   const webExecution = config.execution?.web;
   const requested = webExecution?.engine;
   // obscura is driven over the Direct CDP path; only its launch differs (launchWebCdpBrowser).
@@ -292,11 +295,13 @@ export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "li
     requested === "cdp" ||
     requested === "lightpanda" ||
     requested === "playwright" ||
-    requested === "bidi"
+    requested === "bidi" ||
+    requested === "safaridriver"
   ) {
     return requested;
   }
   const browser = webExecution?.browser ?? "chromium";
+  if (browser === "safari") return "safaridriver";
   // artifacts.har works on Direct CDP since 0.26 (Network-event HAR).
   const needsPlaywrightOnly = Boolean(webExecution?.wsEndpoint || webExecution?.channel);
   if (browser === "firefox" && !needsPlaywrightOnly && !isPlaywrightCoreAvailable()) {
@@ -462,7 +467,7 @@ export function speculativelyPrelaunchWebBrowser(
   config: ProvConfig,
 ): PrelaunchedWebBrowser | undefined {
   const engine = resolveWebEngine(config);
-  if (engine === "lightpanda" || engine === "bidi") return undefined;
+  if (engine === "lightpanda" || engine === "bidi" || engine === "safaridriver") return undefined;
   if (engine === "cdp") return speculativelyPrelaunchCdpBrowser(config);
 
   const webExecution = config.execution?.web;
@@ -762,6 +767,31 @@ async function buildWebPlaywrightDriver(
   );
 }
 
+async function buildWebSafariDriver(
+  config: ProvConfig,
+  webUrl: string,
+): Promise<{
+  rawDriver: RawDriverService;
+  closeSafari: () => Promise<void>;
+}> {
+  const webExecution = config.execution?.web;
+  const webDeviceOpts = resolveWebDeviceOptions(webExecution);
+  const { createSafariWebDriver } = await import("../drivers/safari-webdriver.js");
+  const driver = await runEffectPromise(
+    createSafariWebDriver({
+      baseUrl: webUrl,
+      executablePath: webExecution?.executablePath,
+      contextIsolation: webExecution?.contextIsolation,
+      hydratedResetScript: webExecution?.hydratedResetScript,
+      viewport: webDeviceOpts.viewport,
+      launchTimeout: webExecution?.launchTimeout,
+      evaluateTimeout: webExecution?.evaluateTimeout,
+      navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+    }),
+  );
+  return { rawDriver: driver, closeSafari: () => driver.close() };
+}
+
 export async function buildWebRuntime(
   config: ProvConfig,
   prelaunched?: PrelaunchedWebBrowser,
@@ -790,12 +820,21 @@ export async function buildWebRuntime(
   const prelaunchedBrowser =
     prelaunched && !prelaunched.cdpBrowserPromise ? await prelaunched.browserPromise : undefined;
   const engine = resolveWebEngine(config);
-  const resolved =
-    engine === "cdp" || engine === "lightpanda"
-      ? await buildWebCdpDriver(config, engine, webUrl, prelaunched)
-      : engine === "bidi"
-        ? { rawDriver: await buildWebBidiDriver(config, webUrl) }
-        : { rawDriver: await buildWebPlaywrightDriver(config, webUrl, prelaunchedBrowser) };
+  let resolved: {
+    rawDriver: RawDriverService;
+    launchedDirectCdp?: DirectCdpBrowserHandle;
+    recoveryClose?: () => Promise<void>;
+    closeSafari?: () => Promise<void>;
+  };
+  if (engine === "safaridriver") {
+    resolved = await buildWebSafariDriver(config, webUrl);
+  } else if (engine === "cdp" || engine === "lightpanda") {
+    resolved = await buildWebCdpDriver(config, engine, webUrl, prelaunched);
+  } else if (engine === "bidi") {
+    resolved = { rawDriver: await buildWebBidiDriver(config, webUrl) };
+  } else {
+    resolved = { rawDriver: await buildWebPlaywrightDriver(config, webUrl, prelaunchedBrowser) };
+  }
 
   const driver = bridge ? { ...resolved.rawDriver, domChannel: bridge } : resolved.rawDriver;
   const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
@@ -804,7 +843,8 @@ export async function buildWebRuntime(
     runtime: {
       driver,
       cleanup: cleanupOnce(
-        () => runEffectPromise(driver.killApp("")),
+        () =>
+          resolved.closeSafari ? resolved.closeSafari() : runEffectPromise(driver.killApp("")),
         () =>
           prelaunchedBrowser && prelaunched?.ownsBrowser
             ? prelaunchedBrowser.close()
@@ -1303,7 +1343,12 @@ export async function buildWebRuntimePool(
   prelaunched?: PrelaunchedWebBrowser,
 ): Promise<RuntimeResult[]> {
   const engine = resolveWebEngine(config);
-  if (workerCount <= 1 || engine === "lightpanda" || engine === "bidi") {
+  if (
+    workerCount <= 1 ||
+    engine === "lightpanda" ||
+    engine === "bidi" ||
+    engine === "safaridriver"
+  ) {
     return [await buildWebRuntime(config, prelaunched)];
   }
 

@@ -39,6 +39,7 @@ export const DeviceInfo = Schema.Struct({
     "android-tv",
     "tvos-wda",
     "tvos-simctl",
+    "safaridriver",
   ]),
 });
 export type DeviceInfo = typeof DeviceInfo.Type;

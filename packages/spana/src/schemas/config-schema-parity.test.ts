@@ -154,6 +154,23 @@ describe("config schema parity with TypeScript types", () => {
     expect(() => validateConfig({ replayCache: { strict: true } })).toThrow();
   });
 
+  test("accepts safari browser and safaridriver engine", () => {
+    const parsed = validateConfig({
+      platforms: ["web"],
+      execution: {
+        web: {
+          browser: "safari",
+          engine: "safaridriver",
+          contextIsolation: "hot-cache",
+        },
+      },
+      projects: [{ name: "safari", browser: "safari" }],
+    });
+    expect(parsed.execution?.web?.browser).toBe("safari");
+    expect(parsed.execution?.web?.engine).toBe("safaridriver");
+    expect(parsed.projects?.[0]?.browser).toBe("safari");
+  });
+
   test("accepts macos, windows, android-tv, and tvos apps and platform entries", () => {
     const parsed = validateConfig({
       platforms: ["macos", "windows", "android-tv", "tvos"],
