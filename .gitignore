@@ -89,3 +89,14 @@ packages/spana/reports/
 
 # Lean verification build output
 verification/lean/.lake/
+
+# Benchmark scratch outputs
+benchmarks/cross-platform-suite/.spana-out/
+benchmarks/cross-platform-suite/.pw-out/
+benchmarks/cross-platform-suite/test-results/
+benchmarks/cross-platform-suite/results-*.json
+benchmarks/cross-platform-suite/package-lock.json
+benchmarks/cross-platform-suite/*.apk
+benchmarks/stress-profiles/.report-*.json
+benchmarks/stress-profiles/.stress-output/
+benchmarks/stress-profiles/projects-test/.auth-state.json

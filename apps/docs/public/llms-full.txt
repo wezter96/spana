@@ -1389,6 +1389,8 @@ CI test filters that run only when you pass `spana test --changed-since <ref>`. 
 
 ## Compare E2E frameworks
 
+import BenchmarkExplorer from "../../components/BenchmarkExplorer.astro";
+
 Compare Spana with Playwright, Cypress, WebdriverIO, Maestro, Detox, Appium, Argent, and e2e.
 Use the matrix to check platform coverage, CI features, and agent support, then review the benchmarks for your workload.
 
@@ -1930,19 +1932,58 @@ bundled Playwright driver with the exact same flow API.
 </div>
 
 :::tip[How Speed Scores are calculated (be skeptical!)]
-Only **Spana** and **Playwright** web numbers are directly measured in our local benchmark below.
-Speed scores for the other 7 frameworks reflect real-world protocol overhead, context/app isolation
+**Spana**, **Playwright Test**, and **WebdriverIO** are all directly measured via their real CLIs
+in our cross-platform benchmark suite below (Web, Electron, Android, and iOS).
+Speed scores for the other 6 frameworks reflect real-world protocol overhead, context/app isolation
 cost, and local parallelism on each framework's **primary** platforms (so Detox scores **8.5 / 10**
 for gray-box React Native speed even though it doesn't run on web, and Playwright scores **8.5 / 10**
 as the gold-standard multi-browser web runner). **8.0–10** = Green, **5.5–7.9** = Yellow, **&lt; 5.5** = Red.
 :::
 
-Facts about other tools come from their official docs and repositories, checked on 26 November 2026.
+Facts about other tools come from their official docs and repositories, checked on 21 December 2026.
 If anything here is unfair, missing, or out of date, please
 [open an issue or PR](https://github.com/wezter96/spana/issues) — honesty matters more than winning
 rows.
 
 ## Benchmarks
+
+### Interactive Cross-Platform Real-CLI Suite (Spana vs Playwright Test vs WebdriverIO)
+
+December 21, 2026 — **3-run medians** using the real CLI of each runner (`spana test`, `playwright test`, `wdio run`) on the exact same app, Chromium, Electron, and Android APK binaries ([full suite & raw JSON](https://github.com/wezter96/spana/tree/main/benchmarks/cross-platform-suite)).
+
+<BenchmarkExplorer />
+
+#### Web — 40 realistic multi-route flows (i18n, search/filters, auth, 3-step wizard, CRUD + scrollable modal, delayed API + SSE, same-origin & cross-origin OOPIF iframes, settings)
+
+| Host & Browser | Runner | 1w median | 4w median | vs Playwright (1w / 4w) | vs WDIO (1w / 4w) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`fresh`)** | **2,412 ms** | **2,107 ms** | **2.22× / 1.11×** | **4.69× / 1.96×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hot-cache`)** | **1,343 ms** | **1,066 ms** | **3.99× / 2.20×** | **8.43× / 3.87×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hydrated`*)** | **1,061 ms** | **933 ms** | **5.05× / 2.51×** | **10.67× / 4.42×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | Playwright Test (`@playwright/test` 1.66) | 5,363 ms | 2,340 ms | 1.00× | — |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | WebdriverIO (`wdio` 9.33, spec-level reuse) | 11,316 ms | 4,126 ms | — | 1.00× |
+| **Apple M4 Pro** (Chrome 159.0.8154.110) | **Spana Direct CDP (`fresh`)** | **7,085 ms** | **6,100 ms** | **1.36× / 1.36×** | **2.15× / 1.31×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110) | **Spana Direct CDP (`hot-cache`)** | **3,378 ms** | **2,171 ms** | **2.84× / 3.83×** | **4.51× / 3.68×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110) | **Spana Direct CDP (`hydrated`*)** | **1,635 ms** | **1,619 ms** | **5.88× / 5.14×** | **9.32× / 4.93×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110) | Playwright Test (`@playwright/test` 1.66) | 9,608 ms | 8,317 ms | 1.00× | — |
+| **Apple M4 Pro** (Chrome 159.0.8154.110) | WebdriverIO (`wdio` 9.32, spec-level reuse) | 15,232 ms | 7,985 ms | — | 1.00× |
+
+_*`contextIsolation: "hydrated"` is opt-in: it keeps tab-0's booted SPA runtime alive across flows while wiping cookies, storage, routes, and app state via `hydratedResetScript`. Linux x64 rows reflect post-`autoLaunch: false` and OOPIF-caching measurements; macOS rows were recorded prior to that pass on an uncontended M4 Pro. WebdriverIO reuses one browser session per spec file (5 tests/file) with per-test storage/cookie resets; Spana and Playwright isolate every flow._
+
+#### Electron (10 flows), Android Jetpack Compose (6 flows), and iOS Simulators
+
+| Target & Suite | Runner / Simulator | 3-run median | Notes |
+| --- | --- | ---: | --- |
+| **Electron 35.7** (10 flows, M4 Pro) | **Spana Electron Direct CDP** | **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver |
+| **Electron 35.7** (10 flows, M4 Pro) | WebdriverIO `@wdio/electron-service` | 5,537 ms | 10/10 pass |
+| **Android** (6 Jetpack Compose flows) | **Spana + `apksim` (`engine: "apksim"`)** | **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot |
+| **Android** (6 Jetpack Compose flows) | **Spana Lean Agent** (AVD `sokhem35`) | **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass) |
+| **Android** (6 Jetpack Compose flows) | **Spana Direct UiAutomator2** (AVD) | **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass) |
+| **Android** (6 Jetpack Compose flows) | WebdriverIO + Appium UiAutomator2 (AVD) | 16,800 ms | Warm median; **59.5 s** cold run 1; single shared session |
+| **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)** | **21,221 ms** | Zero Mac; 13 s boot to Home; 5/5 pass |
+| **iOS 26.4 on macOS** (`simslim` 0.18) | Stock vs `simslim` (`apps.ios.slim: true`) | **839 MiB** vs 2.75 GiB | **3.36× less RAM** (61 vs 189 processes; 9.55 s vs 10.67 s boot) |
+
+### Legacy 20-flow library benchmark (CI-verified baseline)
 
 Web runs: Apple M4 Pro, Bun 1.4.5, headless Chrome. 20 flows with 14 steps each (280 steps in
 total). Playwright and Spana sign in once through the UI, then reuse the session for the other
@@ -3646,14 +3687,17 @@ spana test [path] [options]
 
 ### Parallelism and execution control
 
-| Flag                        | Description                                        |
-| --------------------------- | -------------------------------------------------- |
-| `--parallel`                | Auto-discover devices and run flows in parallel    |
-| `--workers <n>`             | Max workers per platform in parallel mode          |
-| `--retries <n>`             | Retry failed flows `n` times                       |
-| `--bail <n>`                | Stop scheduling new flows after `n` final failures |
-| `--shard <current>/<total>` | Run one deterministic CI shard                     |
-| `--debug-on-failure`        | Open an interactive REPL on the first failure      |
+| Flag                        | Description                                                     |
+| --------------------------- | --------------------------------------------------------------- |
+| `--parallel`                | Auto-discover devices and run flows in parallel                 |
+| `--workers <n>`             | Max workers per platform in parallel mode                       |
+| `--retries <n>`             | Retry failed flows `n` times                                    |
+| `--bail <n>`                | Stop scheduling new flows after `n` final failures              |
+| `--shard <current>/<total>` | Run one deterministic CI shard                                  |
+| `--shard-weights <w1,w2>`   | Relative machine capacities in shard order                      |
+| `--shard-plan`              | Print the partition ID and flow counts without starting the app |
+| `--shard-plan-id <id>`      | Stop before execution if the partition differs                  |
+| `--debug-on-failure`        | Open an interactive REPL on the first failure                   |
 
 ### Iteration helpers
 
@@ -6626,6 +6670,27 @@ export default defineConfig({
 Spana also persists per-flow durations in `spana-output/.spana/last-run.json`. On later runs, multi-worker runs (`--parallel` / `--workers` / `--devices`) schedule the slowest flows first (`orderFlowsLongestFirst`). Cache this file between CI runs to keep the benefit.
 
 `--shard i/N` does **not** read `last-run.json`: every shard must split the suite the same way, and each machine's `last-run.json` holds different durations (each shard writes only its own flows). Before 0.29 it did, and shards could silently skip some flows and run others twice. To balance shards by duration, pass the same `--timings <path>` file to every shard (write it with `--write-timings` from a full run, or merge a directory of shard files). Each shard prints `shard plan <id>`; every shard of one run must print the same id. With `projects` in the config (or `--project`), the flows of all selected projects are split together; setup and teardown projects run in full on every shard that has flows (before 0.29, `--shard` was ignored there and every shard ran every flow).
+
+### Machines with different speeds
+
+Generate a shared timings file with `spana test --write-timings ci.json` on a full run.
+For a first machine with twice the measured throughput of the second, plan once
+and use the printed `planId` for both jobs.
+
+```sh
+spana test --shard 1/2 --shard-weights 2,1 --timings ci.json --shard-plan
+# On the first machine
+spana test --shard 1/2 --shard-weights 2,1 --timings ci.json --shard-plan-id "$PLAN_ID"
+# On the second machine
+spana test --shard 2/2 --shard-weights 2,1 --timings ci.json --shard-plan-id "$PLAN_ID"
+```
+
+Use the same revision, filters and frozen timing file on every machine. Give
+each job its own backend or namespace for writes. Write new timings to separate
+files per job. The ID checks the partition only. Require every job to pass.
+Serial groups stay together within a project. A flow used by two projects
+counts once in each. Within a wave, workers prioritize long jobs and reuse a
+compatible browser driver when possible. Each flow retains its configured reset.
 
 ## Exclusive flows, locks and phases
 

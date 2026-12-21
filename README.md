@@ -45,6 +45,41 @@
 
 ## Benchmarks
 
+### Cross-platform real-CLI suite (Spana vs Playwright Test vs WebdriverIO)
+
+December 21, 2026 — **3-run medians** using the real CLI of each framework (`spana test`, `playwright test`, `wdio run`) on the exact same app, Chromium, Electron, and Android APK binaries ([full suite & raw JSON](./benchmarks/cross-platform-suite/)).
+
+#### Web — 40 realistic multi-route flows (i18n, search/filters, auth, 3-step wizard, CRUD + scrollable modal, delayed API + SSE, same-origin & cross-origin OOPIF iframes, settings)
+
+| Host & Browser                             | Runner                                      |    1w median |    4w median | vs Playwright (1w / 4w) |  vs WDIO (1w / 4w) |
+| ------------------------------------------ | ------------------------------------------- | -----------: | -----------: | ----------------------: | -----------------: |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`fresh`)**              | **2,412 ms** | **2,107 ms** |       **2.22× / 1.11×** |  **4.69× / 1.96×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hot-cache`)**          | **1,343 ms** | **1,066 ms** |       **3.99× / 2.20×** |  **8.43× / 3.87×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | **Spana Direct CDP (`hydrated`\*)**         | **1,061 ms** |   **933 ms** |       **5.05× / 2.51×** | **10.67× / 4.42×** |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | Playwright Test (`@playwright/test` 1.66)   |     5,363 ms |     2,340 ms |                   1.00× |                  — |
+| **Linux x64 Ryzen 9 9950X3D** (Chrome 147) | WebdriverIO (`wdio` 9.33, spec-level reuse) |    11,316 ms |     4,126 ms |                       — |              1.00× |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`fresh`)**              | **7,085 ms** | **6,100 ms** |       **1.36× / 1.36×** |  **2.15× / 1.31×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`hot-cache`)**          | **3,378 ms** | **2,171 ms** |       **2.84× / 3.83×** |  **4.51× / 3.68×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | **Spana Direct CDP (`hydrated`\*)**         | **1,635 ms** | **1,619 ms** |       **5.88× / 5.14×** |  **9.32× / 4.93×** |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | Playwright Test (`@playwright/test` 1.66)   |     9,608 ms |     8,317 ms |                   1.00× |                  — |
+| **Apple M4 Pro** (Chrome 159.0.8154.110)   | WebdriverIO (`wdio` 9.32, spec-level reuse) |    15,232 ms |     7,985 ms |                       — |              1.00× |
+
+#### Desktop & Mobile — Electron (10 flows), Android Jetpack Compose (6 flows), Linux iOS `x86Sim` (5 flows)
+
+| Target & Suite                               | Runner / Simulator                      |  3-run median | Notes                                                                 |
+| -------------------------------------------- | --------------------------------------- | ------------: | --------------------------------------------------------------------- |
+| **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**           |  **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                         |
+| **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`    |      5,537 ms | 10/10 pass                                                            |
+| **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (zero VM)**          |  **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; skips 90 s AVD boot |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)   | **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)                 |
+| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)     | **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                     |
+| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD) |     16,800 ms | Warm median; **59.5 s** cold run 1; single shared session             |
+| **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)**      | **21,221 ms** | Zero Mac; 13 s boot to Home; 5/5 pass                                 |
+
+<p align="center">
+  <img src="./docs/assets/benchmark-cross-platform.svg" alt="Cross-Platform E2E Benchmark — Spana vs Playwright Test vs WebdriverIO" width="100%" />
+</p>
+
 All web benchmarks below are measured live on Apple M4 Pro (Bun 1.4.5, Headless Chrome) with **full actionability checks enabled** (visibility, enabled, scroll-into-view, hit-test unobstructed, stability). We separate **strict apples-to-apples** runs from **optional speed tiers** and **PR subset filtering** so every number is transparent and reproducible.
 
 ### 1. Strict Apples-to-Apples (Fresh Context per Flow, Full Actionability, No Bridge)

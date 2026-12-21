@@ -1,6 +1,7 @@
 ---
 import { Code } from "@astrojs/starlight/components";
 import AgentPrompts from "./AgentPrompts.astro";
+import BenchmarkExplorer from "./BenchmarkExplorer.astro";
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 const flow = `import { flow } from "spana-test";
 
@@ -117,6 +118,21 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
       <a href={base + "/architecture/overview/"}>Explore the architecture →</a>
       <a href={base + "/compare/"}>Compare runners and benchmarks →</a>
     </div>
+  </section>
+  <section class="bench" id="benchmarks">
+    <div class="bench-head">
+      <h2>Measured across every target.</h2>
+      <p>
+        Real 3-run CLI medians on identical apps and binaries — filter by host, worker count, and
+        isolation mode, or inspect the profiler breakdown.
+      </p>
+    </div>
+    <BenchmarkExplorer />
+    <p class="bench-foot">
+      <a href={base + "/compare/#benchmarks"}>
+        Read full cross-platform tables, caveats &amp; reproduction scripts →
+      </a>
+    </p>
   </section>
   <AgentPrompts />
   <nav aria-label="Resources">
@@ -269,6 +285,20 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
     font: 0.875rem/1.6 var(--sl-font-mono);
     overflow-wrap: anywhere;
     border-top: 1px solid var(--sl-color-hairline);
+  }
+  .bench {
+    padding: clamp(3rem, 6vw, 5.5rem) 0;
+  }
+  .bench-head h2 {
+    margin-bottom: 0.5rem;
+  }
+  .bench-head p {
+    color: var(--spana-muted);
+    max-width: 62ch;
+    margin-bottom: 1.5rem;
+  }
+  .bench-foot {
+    margin-top: 1.25rem;
   }
   nav {
     gap: 1.5rem;
