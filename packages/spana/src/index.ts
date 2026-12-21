@@ -287,6 +287,14 @@ export {
   type CreateCdpAppOptions,
   type DirectCdpAppHandle,
 } from "./drivers/cdp-embed.js";
+export {
+  componentFlow,
+  createComponentMounter,
+  mountComponent,
+  type ComponentFlowContext,
+  type MountedComponent,
+  type MountOptions,
+} from "./component/index.js";
 export { loadCachedAxeSource } from "./smart/coordinator.js";
 export { buildOrderedWorkUnits, orderFlowsLongestFirst } from "./core/parallel.js";
 export { makeElectronDriver, type ElectronDriverOptions } from "./drivers/electron.js";

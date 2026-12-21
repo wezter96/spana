@@ -29,6 +29,7 @@ export default defineConfig({
     "gherkin/steps": "src/gherkin/steps.ts",
     "agent/index": "src/agent/index.ts",
     "effect/index": "src/effect/index.ts",
+    "component/index": "src/component/index.ts",
     cli: "src/cli/bin.ts",
     "visual-worker": "src/core/visual-worker.ts",
   },

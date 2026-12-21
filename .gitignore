@@ -102,3 +102,6 @@ benchmarks/cross-platform-suite/*.apk
 benchmarks/stress-profiles/.report-*.json
 benchmarks/stress-profiles/.stress-output/
 benchmarks/stress-profiles/projects-test/.auth-state.json
+
+# component-testing browser test fixtures (removed after the run)
+packages/spana/.spana-ct-test-*/
