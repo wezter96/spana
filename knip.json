@@ -64,7 +64,8 @@
     },
     "apps/docs": {
       "entry": ["src/**/*.{ts,tsx}"],
-      "project": ["**/*.{ts,tsx,astro,mdx}"]
+      "project": ["**/*.{ts,tsx,astro,mdx}"],
+      "ignoreDependencies": ["@astrojs/ts-content-mapper"]
     },
     "apps/tui": {
       "entry": ["src/**/*.{ts,tsx}"],
