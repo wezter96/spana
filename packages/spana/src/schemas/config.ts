@@ -244,8 +244,14 @@ export interface TvOSAppConfig {
   bridge?: BridgeConfig;
 }
 
-export type BrowserName = "chromium" | "firefox" | "webkit";
-export type WebBrowserEngine = "auto" | "playwright" | "cdp" | "lightpanda" | "obscura";
+export type BrowserName = "chromium" | "firefox" | "webkit" | "safari";
+export type WebBrowserEngine =
+  | "auto"
+  | "playwright"
+  | "cdp"
+  | "lightpanda"
+  | "obscura"
+  | "safaridriver";
 export type WebContextIsolation = "fresh" | "hot-cache" | "hydrated";
 export type WebGpuMode = "auto" | "swiftshader" | "hardware" | "disabled";
 export type WebResourceBlockType = "image" | "font" | "media" | "stylesheet";
@@ -308,8 +314,10 @@ export interface WebExecutionConfig {
   /**
    * Browser engine backend: "cdp" (direct CDP WebSocket, no Playwright), "playwright", "lightpanda",
    * "obscura" (Spana starts the obscura light engine and drives it over Direct CDP; install it with
-   * `spana install obscura`), or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless `wsEndpoint` or `channel`
-   * need Playwright. HAR, ARIA snapshots and setOrientation() work on "cdp" since 0.26.
+   * `spana install obscura`), "safaridriver" (standalone macOS Safari via Apple's built-in
+   * `/usr/bin/safaridriver` W3C WebDriver, zero playwright-core), or "auto". Omitted = "auto"
+   * since 0.22: "cdp" for Chromium, "safaridriver" for `browser: "safari"`, unless `wsEndpoint` or
+   * `channel` need Playwright. HAR, ARIA snapshots and setOrientation() work on "cdp" since 0.26.
    */
   engine?: WebBrowserEngine;
   /** Connect to an existing CDP browser / Lightpanda endpoint (e.g. "http://127.0.0.1:9222"). */
@@ -1073,8 +1081,10 @@ const virtualAuthenticatorOptionsSchema = z
 
 const webExecutionConfigSchema = z
   .object({
-    browser: z.enum(["chromium", "firefox", "webkit"]).optional(),
-    engine: z.enum(["auto", "playwright", "cdp", "lightpanda", "obscura"]).optional(),
+    browser: z.enum(["chromium", "firefox", "webkit", "safari"]).optional(),
+    engine: z
+      .enum(["auto", "playwright", "cdp", "lightpanda", "obscura", "safaridriver"])
+      .optional(),
     cdpUrl: z.string().url().optional(),
     wsEndpoint: z.string().url().optional(),
     executablePath: z.string().min(1).optional(),
@@ -1382,7 +1392,7 @@ const provConfigZodSchema = z
           .object({
             name: z.string().min(1),
             platform: platformSchema.optional(),
-            browser: z.enum(["chromium", "firefox", "webkit"]).optional(),
+            browser: z.enum(["chromium", "firefox", "webkit", "safari"]).optional(),
             baseUrl: z.string().url().optional(),
             storageState: z.string().min(1).optional(),
             flowDir: z.string().min(1).optional(),
