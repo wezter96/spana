@@ -20,8 +20,10 @@ import { androidDeviceControls, deviceEffect } from "../device-controls.js";
 import { parseAndroidHierarchy } from "./pagesource.js";
 import { centerOf, flattenElements } from "../../smart/element-matcher.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
+import type { Element } from "../../schemas/element.js";
+import type { Selector, SelectorModifiers } from "../../schemas/selector.js";
 import { resolveNetworkConditions } from "../network-profiles.js";
-import { UiAutomator2Client } from "./client.js";
+import { UiAutomator2Client, type UiElementDetails } from "./client.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import { createAndroidWebViewCdpChannel } from "../../channels/android-cdp.js";
 import { createCompositeDomChannel } from "../../channels/bridge-server.js";
@@ -89,6 +91,105 @@ function ui2Effect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, Dri
     try: fn,
     catch: (e) => new DriverError({ message: `${label}: ${formatError(e)}` }),
   });
+}
+
+function hasComplexModifiers(modifiers: SelectorModifiers): boolean {
+  return Boolean(
+    modifiers.within ||
+    modifiers.frame ||
+    modifiers.has ||
+    modifiers.hasNot ||
+    modifiers.hasText !== undefined ||
+    modifiers.hasNotText !== undefined,
+  );
+}
+
+function escapeUiSelectorString(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
+interface Ui2Locator {
+  strategy: string;
+  value: string;
+}
+
+/**
+ * Translate an exact selector (`testID`, `accessibilityLabel`, or `text` with `exact: true`) into
+ * a 1-RTT `POST /elements` locator, or `null` to fall back to `/source` matching. Substring text
+ * stays on `/source` so its ranking matches `element-matcher.ts`.
+ */
+export function buildUiAutomator2Locator(selector: Selector): Ui2Locator | null {
+  if (typeof selector !== "object" || "point" in selector || hasComplexModifiers(selector)) {
+    return null;
+  }
+  if ("testID" in selector) return { strategy: "id", value: selector.testID };
+  if ("accessibilityLabel" in selector) {
+    return { strategy: "accessibility id", value: selector.accessibilityLabel };
+  }
+  if ("text" in selector && typeof selector.text === "string" && selector.exact === true) {
+    return {
+      strategy: "-android uiautomator",
+      value: `new UiSelector().text("${escapeUiSelectorString(selector.text)}")`,
+    };
+  }
+  return null;
+}
+
+function pickIndexedId(
+  ids: readonly string[],
+  modifiers: SelectorModifiers,
+): string | null | undefined {
+  if (modifiers.first) return ids[0] ?? null;
+  if (modifiers.last) return ids[ids.length - 1] ?? null;
+  if (modifiers.nth === undefined) return undefined;
+  return ids[modifiers.nth < 0 ? ids.length + modifiers.nth : modifiers.nth] ?? null;
+}
+
+/** The single element id to resolve, `null` for none, or `undefined` when ambiguous. */
+function pickUi2ElementId(ids: readonly string[], selector: Selector): string | null | undefined {
+  const indexed =
+    typeof selector === "object" && !("point" in selector)
+      ? pickIndexedId(ids, selector)
+      : undefined;
+  if (indexed !== undefined) return indexed;
+  // Several matches need tree ranking (clickable, exact text): one `/source` beats N detail calls.
+  return ids.length > 1 ? undefined : (ids[0] ?? null);
+}
+
+function ui2DetailsToElement(details: UiElementDetails, locator: Ui2Locator): Element | null {
+  if (details.rect.width <= 0 || details.rect.height <= 0) return null;
+  return {
+    ...(locator.strategy === "id" ? { id: locator.value } : {}),
+    ...(locator.strategy === "accessibility id" ? { accessibilityLabel: locator.value } : {}),
+    ...(details.text !== undefined ? { text: details.text } : {}),
+    bounds: details.rect,
+    visible: true,
+    enabled: true,
+    ...(details.clickable !== undefined ? { clickable: details.clickable } : {}),
+    children: [],
+  };
+}
+
+function findUi2NativeElement(
+  client: UiAutomator2Client,
+  selector: Selector,
+): Effect.Effect<Element | null | undefined> {
+  const locator = buildUiAutomator2Locator(selector);
+  if (!locator) return Effect.undefined;
+  return ui2Effect("UiAutomator2 findNativeElement failed", async () => {
+    const targetId = pickUi2ElementId(
+      await client.findElements(locator.strategy, locator.value),
+      selector,
+    );
+    if (typeof targetId !== "string") return targetId;
+    const details = await client.getElementDetails(targetId);
+    return details ? ui2DetailsToElement(details, locator) : null;
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.logDebug(`UiAutomator2 findNativeElement fallback: ${error.message}`),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
 }
 
 function waitForAndroidReady(client: UiAutomator2Client, maxMs: number): Effect.Effect<void> {
@@ -428,6 +529,7 @@ function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
       ),
 
     dumpHierarchy: ui2Effect("Failed to get page source", () => client.getSource()),
+    findNativeElement: (selector) => findUi2NativeElement(client, selector),
     tapAtCoordinate: (x, y) => ui2Effect("Tap failed", () => client.performTap(x, y)),
 
     doubleTapAtCoordinate: (x, y) =>

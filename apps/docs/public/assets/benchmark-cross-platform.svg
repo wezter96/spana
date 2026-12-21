@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img" aria-labelledby="title desc">
+  <title id="title">Cross-Platform E2E Benchmark — Spana vs Playwright Test vs WebdriverIO (Dec 2026)</title>
+  <desc id="desc">Real CLI median wall times across 40 Web flows (Linux x64 4w and 1w), 10 Electron flows, and 6 Android Jetpack Compose flows. Shorter bars are faster.</desc>
+  <rect width="960" height="640" rx="18" fill="#0f172a"/>
+  <g font-family="system-ui,-apple-system,Segoe UI,sans-serif" fill="#e2e8f0">
+    <text x="34" y="46" font-weight="700" font-size="24">Cross-Platform E2E Benchmarks (Real CLI Medians)</text>
+    <text x="34" y="72" fill="#94a3b8" font-size="14">21 Dec 2026 · 3-run medians · identical Chromium / Electron 35 / Jetpack Compose APK · shorter is faster</text>
+
+    <!-- Section 1: Web 40 flows (4 workers, Linux x64 Ryzen 9 9950X3D) -->
+    <text x="34" y="110" font-weight="700" font-size="15" fill="#38bdf8">Web · 40 realistic flows · 4 workers (Linux x64 Ryzen 9 9950X3D · Chrome 147)</text>
+    <g font-size="14">
+      <text x="34" y="138">WebdriverIO 9.33 (4w, spec reuse)</text>
+      <rect x="290" y="124" width="480" height="18" rx="4" fill="#fb923c"/>
+      <text x="926" y="138" text-anchor="end" fill="#cbd5e1">4,126 ms</text>
+
+      <text x="34" y="166">Playwright Test 1.66 (4w)</text>
+      <rect x="290" y="152" width="272" height="18" rx="4" fill="#818cf8"/>
+      <text x="926" y="166" text-anchor="end" fill="#cbd5e1">2,340 ms (1.0× PW)</text>
+
+      <text x="34" y="194">Spana CDP · fresh (4w)</text>
+      <rect x="290" y="180" width="245" height="18" rx="4" fill="#34d399"/>
+      <text x="926" y="194" text-anchor="end" fill="#6ee7b7">2,107 ms (1.11× PW · 1.96× WDIO)</text>
+
+      <text x="34" y="222">Spana CDP · hot-cache (4w)</text>
+      <rect x="290" y="208" width="124" height="18" rx="4" fill="#2dd4bf"/>
+      <text x="926" y="222" text-anchor="end" fill="#5eead4">1,066 ms (2.20× PW · 3.87× WDIO)</text>
+
+      <text x="34" y="250">Spana CDP · hydrated* (4w)</text>
+      <rect x="290" y="236" width="109" height="18" rx="4" fill="#22d3ee"/>
+      <text x="926" y="250" text-anchor="end" fill="#67e8f9">933 ms (2.51× PW · 4.42× WDIO)</text>
+    </g>
+
+    <!-- Divider -->
+    <line x1="34" y1="274" x2="926" y2="274" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Section 2: Web 40 flows (1 worker, Linux x64 Ryzen 9 9950X3D) -->
+    <text x="34" y="302" font-weight="700" font-size="15" fill="#38bdf8">Web · 40 realistic flows · 1 worker (Linux x64 Ryzen 9 9950X3D · Chrome 147)</text>
+    <g font-size="14">
+      <text x="34" y="330">WebdriverIO 9.33 (1w, spec reuse)</text>
+      <rect x="290" y="316" width="480" height="18" rx="4" fill="#fb923c"/>
+      <text x="926" y="330" text-anchor="end" fill="#cbd5e1">11,316 ms</text>
+
+      <text x="34" y="358">Playwright Test 1.66 (1w)</text>
+      <rect x="290" y="344" width="227" height="18" rx="4" fill="#818cf8"/>
+      <text x="926" y="358" text-anchor="end" fill="#cbd5e1">5,363 ms (1.0× PW)</text>
+
+      <text x="34" y="386">Spana CDP · fresh (1w)</text>
+      <rect x="290" y="372" width="102" height="18" rx="4" fill="#34d399"/>
+      <text x="926" y="386" text-anchor="end" fill="#6ee7b7">2,412 ms (2.22× PW · 4.69× WDIO)</text>
+
+      <text x="34" y="414">Spana CDP · hot-cache (1w)</text>
+      <rect x="290" y="400" width="57" height="18" rx="4" fill="#2dd4bf"/>
+      <text x="926" y="414" text-anchor="end" fill="#5eead4">1,343 ms (3.99× PW · 8.43× WDIO)</text>
+
+      <text x="34" y="442">Spana CDP · hydrated* (1w)</text>
+      <rect x="290" y="428" width="45" height="18" rx="4" fill="#22d3ee"/>
+      <text x="926" y="442" text-anchor="end" fill="#67e8f9">1,061 ms (5.05× PW · 10.67× WDIO)</text>
+    </g>
+
+    <!-- Divider -->
+    <line x1="34" y1="466" x2="926" y2="466" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Section 3: Electron & Android (Apple M4 Pro) -->
+    <text x="34" y="494" font-weight="700" font-size="15" fill="#38bdf8">Electron 35 (10 flows) &amp; Android Jetpack Compose (6 flows) · Apple M4 Pro</text>
+    <g font-size="14">
+      <text x="34" y="522">WDIO @wdio/electron-service</text>
+      <rect x="290" y="508" width="175" height="18" rx="4" fill="#fb923c"/>
+      <text x="926" y="522" text-anchor="end" fill="#cbd5e1">5,537 ms</text>
+
+      <text x="34" y="548">Spana Electron · Direct CDP</text>
+      <rect x="290" y="534" width="70" height="18" rx="4" fill="#2dd4bf"/>
+      <text x="926" y="548" text-anchor="end" fill="#5eead4">2,217 ms (2.50× vs WDIO)</text>
+
+      <text x="34" y="576">WDIO + Appium (Android AVD)</text>
+      <rect x="290" y="562" width="480" height="18" rx="4" fill="#fb923c"/>
+      <text x="926" y="576" text-anchor="end" fill="#cbd5e1">16,800 ms warm (59.5s cold)</text>
+
+      <text x="34" y="602">Spana Android · apksim (no VM)</text>
+      <rect x="290" y="588" width="37" height="18" rx="4" fill="#22d3ee"/>
+      <text x="926" y="602" text-anchor="end" fill="#67e8f9">1,309 ms (12.8× warm / 45.5× cold)</text>
+    </g>
+
+    <text x="34" y="628" fill="#64748b" font-size="12">*hydrated keeps tab-0's SPA runtime warm via opt-in reset hook. Apple M4 Pro 4w: Spana hydrated 1,619 ms · hot-cache 2,171 ms · fresh 6,100 ms · PW 8,317 ms.</text>
+  </g>
+</svg>

@@ -95,6 +95,8 @@ export interface DomWaitForSelectorOptions {
    * before resolving (0 extra round-trips on Direct CDP when paired with `Runtime.addBinding`).
    */
   armTapGuard?: boolean;
+  /** Echoed by the armed guard when its tap lands, so a host only counts the report for that tap. */
+  tapGuardToken?: number;
   /** When `forAction` is false, include attached but non-visible elements instead of filtering them out. */
   includeHidden?: boolean;
 }
@@ -2808,15 +2810,21 @@ export function buildDomTapScript(selector: Selector): string {
  * Retries seamlessly inside the page via `MutationObserver` + `rAF` in ONE single round trip!
  */
 /**
- * Delay before a fill checks that the value stuck (a controlled input that re-renders resets it).
- * 12 ms: a reset on a short timer (2 ms in pilot-v08) is caught even on a slow CI runner, where a
- * 1 ms check was not. `defaults.fillVerifyMs` overrides it (1 is faster for static forms).
+ * Default post-fill verification delay in ms.
+ * `0` uses adaptive verification: normal inputs verify after a microtask (~0 ms), while inputs
+ * whose `input`/`change` handler schedules a short timer/rAF (such as a 2 ms controlled-input
+ * reset in `pilot-v08`) or detaches/rewrites the field automatically fall back to
+ * `DEFAULT_FILL_VERIFY_FALLBACK_MS` (12 ms). Set `defaults.fillVerifyMs` > 0 to force a fixed wait.
  */
-export const DEFAULT_FILL_VERIFY_MS = 12;
+export const DEFAULT_FILL_VERIFY_MS = 0;
+
+/** Fallback verification delay (ms) when an input handler schedules an async timer/rAF during fill. */
+export const DEFAULT_FILL_VERIFY_FALLBACK_MS = 12;
 
 /**
- * Stable frames before a pointer action: 1 since 0.25 (was 2; -17 ms per tap at 60 fps).
- * `SPANA_ACTION_STABLE_FRAMES` or `defaults.actionStableFrames` override it (2 = the old rule).
+ * Stable frames before a pointer action: `-1` = smart auto-stability (0 rAF on static,
+ * unobstructed elements; 1 rAF after scroll; 2 rAF while CSS animations/transitions are active).
+ * `SPANA_ACTION_STABLE_FRAMES` or `defaults.actionStableFrames` override it with a fixed count (`>= 0`).
  */
 export function defaultActionStableFrames(): number {
   const envVal = process.env["SPANA_ACTION_STABLE_FRAMES"];
@@ -2824,10 +2832,10 @@ export function defaultActionStableFrames(): number {
     const parsed = Number.parseInt(envVal, 10);
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
-  return 1;
+  return -1;
 }
 
-const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard, hostTracksNetwork, allowHidden) {
+const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, force, failFastWhenIdle, idleQuietMs, reqStableFrames, checkHitTest, waitForAppReady, armTapGuard, hostTracksNetwork, allowHidden, tapGuardToken) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     if (failFastWhenIdle && !hostTracksNetwork) ensureNetworkTracker();
     var instantAnim = Boolean(typeof document !== "undefined" && document.getElementById && document.getElementById("__spana_instant_anim"));
@@ -2916,6 +2924,16 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
           }
           if (window.__spanaTapMissed) return;
           Promise.resolve().then(cleanup);
+          reportLanded();
+        };
+        // The host's binding (CDP only) hears a tap that landed as soon as it lands, instead of
+        // asking afterwards. Without it the host still asks, so a missing call only costs time.
+        // A task later, so the click's default action already ran: a navigation it started is
+        // reported to the host before this is.
+        var reportLanded = function() {
+          setTimeout(function() {
+            try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
+          }, 0);
         };
         var onEvt = function(e) {
           if (!e.isTrusted) return;
@@ -2927,6 +2945,7 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
             if (e.type === "click") cleanup();
           } else if (e.type === "click") {
             cleanup();
+            if (!window.__spanaTapMissed) reportLanded();
           }
         };
         win.addEventListener("pointerdown", onEvt, true);
@@ -3006,8 +3025,9 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
       if (force || !forAction || typeof requestAnimationFrame !== "function") return 0;
       if (explicitStableFrames >= 0) return explicitStableFrames;
       // Smart auto stability: 0 rAF wait on static, unobstructed elements;
-      // wait 2 frames if CSS animations/transitions are running or 1 frame right after scroll.
+      // wait 2 frames if CSS/Web animations or JS rAF loops are active, or 1 frame right after scroll.
       if (hasActiveAnimation(candidate.target.hit.el)) return 2;
+      if (typeof window !== "undefined" && window.__spanaPendingRafs > 0) return 2;
       if (candidate.didScroll) return 1;
       return 0;
     }
@@ -3115,9 +3135,11 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
             remainingFrames = framesToWait;
             lastRect = cur.rect;
           }
-          rafId = requestAnimationFrame(step);
+          var __schedRaf = (typeof window !== "undefined" && window.__spanaOrigRaf) || requestAnimationFrame;
+          rafId = __schedRaf(step);
         }
-        rafId = requestAnimationFrame(step);
+        var __initRaf = (typeof window !== "undefined" && window.__spanaOrigRaf) || requestAnimationFrame;
+        rafId = __initRaf(step);
       }
 
       function attempt() {
@@ -3177,7 +3199,10 @@ function resolveWaitStableFrames(
   force: boolean,
 ): number {
   if (force) return 0;
-  if (opts.stableFrames !== undefined) return Math.max(0, Math.round(opts.stableFrames));
+  // Negative = smart auto-stability (-1), decided in the page per element.
+  if (opts.stableFrames !== undefined) {
+    return opts.stableFrames < 0 ? -1 : Math.round(opts.stableFrames);
+  }
   return forAction ? defaultActionStableFrames() : 0;
 }
 
@@ -3204,9 +3229,10 @@ export function buildDomWaitForSelectorScript(
   const checkHitTest = resolveWaitCheckHitTest(opts, forAction, force);
   const waitForAppReady = opts.waitForAppReady ?? true;
   const armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
+  const tapGuardToken = Number(opts.tapGuardToken) || 0;
   const hostTracksNetwork = Boolean(opts.hostTracksNetwork);
   const allowHidden = Boolean(!forAction && opts.includeHidden);
-  return `${DOM_WAIT_FOR_SELECTOR_SCRIPT_FN}(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard}, ${hostTracksNetwork}, ${allowHidden})`;
+  return `${DOM_WAIT_FOR_SELECTOR_SCRIPT_FN}(${serialized}, ${timeoutMs}, ${forAction}, ${force}, ${failFastWhenIdle}, ${idleQuietMs}, ${stableFrames}, ${checkHitTest}, ${waitForAppReady}, ${armTapGuard}, ${hostTracksNetwork}, ${allowHidden}, ${tapGuardToken})`;
 }
 
 /**
@@ -3562,9 +3588,7 @@ export function buildDomFillScript(
   const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
   const checkHitTest = opts.checkHitTest ?? false;
   const verifyDelayMs =
-    opts.verifyDelayMs !== undefined
-      ? Math.max(0, Math.round(opts.verifyDelayMs))
-      : DEFAULT_FILL_VERIFY_MS;
+    opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : -1;
 
   return `(function(sel, val, timeoutMs, checkHitTest, verifyDelayMs) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
@@ -3573,9 +3597,9 @@ export function buildDomFillScript(
       var tag = el.tagName;
       // Rich-text contenteditable editors (TipTap/ProseMirror/Lexical/Slate) require native keyboard input;
       // return false so coordinator falls back cleanly to real tap + SelectAll + Input.insertText.
-      if (el.isContentEditable) return false;
+      if (el.isContentEditable) return null;
+      var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
       if (tag === "INPUT" || tag === "TEXTAREA") {
-        var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
         var proto = tag === "TEXTAREA"
           ? (win.HTMLTextAreaElement && win.HTMLTextAreaElement.prototype)
           : (win.HTMLInputElement && win.HTMLInputElement.prototype);
@@ -3594,10 +3618,36 @@ export function buildDomFillScript(
       } else {
         el.value = val;
       }
-      try { el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: val, inputType: "insertText" })); }
-      catch (e) { el.dispatchEvent(new Event("input", { bubbles: true, cancelable: true })); }
-      el.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
-      return true;
+      var asyncScheduled = false;
+      var spyTimers = verifyDelayMs < 0 && win;
+      var origSetTimeout = spyTimers ? win.setTimeout : null;
+      var origRaf = spyTimers ? win.requestAnimationFrame : null;
+      if (spyTimers && typeof origSetTimeout === "function") {
+        try {
+          win.setTimeout = function(fn, delay) {
+            var d = Number(delay);
+            if (!isFinite(d) || d <= 50) asyncScheduled = true;
+            return origSetTimeout.apply(this, arguments);
+          };
+        } catch (e) { origSetTimeout = null; }
+      }
+      if (spyTimers && typeof origRaf === "function") {
+        try {
+          win.requestAnimationFrame = function() {
+            asyncScheduled = true;
+            return origRaf.apply(this, arguments);
+          };
+        } catch (e) { origRaf = null; }
+      }
+      try {
+        try { el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: val, inputType: "insertText" })); }
+        catch (e) { el.dispatchEvent(new Event("input", { bubbles: true, cancelable: true })); }
+        el.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+      } finally {
+        if (origSetTimeout) { try { win.setTimeout = origSetTimeout; } catch (e) {} }
+        if (origRaf) { try { win.requestAnimationFrame = origRaf; } catch (e) {} }
+      }
+      return { asyncScheduled: asyncScheduled };
     }
 
     function findEditableNow() {
@@ -3624,16 +3674,27 @@ export function buildDomFillScript(
       var el = findEditableNow();
       if (!el) return Promise.resolve(false);
       if (el.isContentEditable) return Promise.resolve(false);
-      if (!writeValue(el)) return Promise.resolve(false);
-      if (verifyDelayMs <= 0) {
+      var writeInfo = writeValue(el);
+      if (!writeInfo) return Promise.resolve(false);
+      if (verifyDelayMs === 0) {
         var syncLatest = findEditableNow() || el;
         if (syncLatest && syncLatest.isConnected && String(syncLatest.value == null ? "" : syncLatest.value) === val) {
           return Promise.resolve(true);
         }
         return attemptsLeft > 1 ? verifyAndRetryFill(attemptsLeft - 1) : Promise.resolve(false);
       }
+      var effectiveDelay = verifyDelayMs > 0 ? verifyDelayMs : (writeInfo.asyncScheduled ? ${DEFAULT_FILL_VERIFY_FALLBACK_MS} : 0);
+      if (effectiveDelay <= 0) {
+        return Promise.resolve().then(function() {
+          var latest = findEditableNow() || el;
+          if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
+            return true;
+          }
+          return attemptsLeft > 1 ? verifyAndRetryFill(attemptsLeft - 1) : false;
+        });
+      }
       return new Promise(function(resolve) {
-        // Let React/Vue microtask + single paint flush settle, then verify value survived remount/re-render
+        // Let React/Vue microtask + scheduled reset timer settle, then verify value survived remount/re-render
         setTimeout(function() {
           var latest = findEditableNow() || el;
           if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
@@ -3645,7 +3706,7 @@ export function buildDomFillScript(
           } else {
             resolve(false);
           }
-        }, verifyDelayMs);
+        }, effectiveDelay);
       });
     }
 
@@ -3726,7 +3787,59 @@ export const SPANA_RUNTIME_MISSING_SENTINEL = "__SPANA_RT_MISSING__";
  */
 export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
   if (typeof window === "undefined") return true;
-  ${SPANA_WASM_HOOK_SCRIPT}
+  if (typeof location === "undefined" || location.href !== "about:blank") {
+    ${SPANA_WASM_HOOK_SCRIPT}
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.storage &&
+        typeof navigator.storage.getDirectory === "function" &&
+        !navigator.storage.__spanaOpfsHooked
+      ) {
+        var origGetDirectory = navigator.storage.getDirectory;
+        navigator.storage.getDirectory = function() {
+          window.__spanaOpfsUsed = true;
+          return origGetDirectory.apply(this, arguments);
+        };
+        navigator.storage.__spanaOpfsHooked = true;
+      }
+    } catch (e) {}
+    try {
+      if (
+        typeof window.requestAnimationFrame === "function" &&
+        !window.__spanaRafHooked
+      ) {
+        var __origRaf = window.requestAnimationFrame.bind(window);
+        var __origCancelRaf = typeof window.cancelAnimationFrame === "function"
+          ? window.cancelAnimationFrame.bind(window)
+          : null;
+        var __rafPending = new Set();
+        window.__spanaOrigRaf = __origRaf;
+        window.__spanaPendingRafs = 0;
+        window.requestAnimationFrame = function(cb) {
+          if (typeof cb !== "function") return __origRaf(cb);
+          var id = __origRaf(function(ts) {
+            if (__rafPending.delete(id)) {
+              window.__spanaPendingRafs = __rafPending.size;
+            }
+            return cb(ts);
+          });
+          __rafPending.add(id);
+          window.__spanaPendingRafs = __rafPending.size;
+          return id;
+        };
+        if (__origCancelRaf) {
+          window.cancelAnimationFrame = function(id) {
+            if (__rafPending.delete(id)) {
+              window.__spanaPendingRafs = __rafPending.size;
+            }
+            return __origCancelRaf(id);
+          };
+        }
+        window.__spanaRafHooked = true;
+      }
+    } catch (e) {}
+  }
   if (window.__spanaRt) return true;
   ${SHARED_DOM_TRAVERSAL_HELPERS}
 
@@ -3782,10 +3895,11 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     var force = Boolean(opts.force);
     var failFastWhenIdle = Boolean(opts.failFastWhenIdle);
     var idleQuietMs = Math.max(50, Math.round(opts.idleQuietMs != null ? opts.idleQuietMs : 250));
-    var reqStableFrames = force ? 0 : (opts.stableFrames !== undefined ? Math.max(0, Math.round(opts.stableFrames)) : (forAction ? 2 : 0));
+    var reqStableFrames = force ? 0 : (opts.stableFrames !== undefined ? (opts.stableFrames < 0 ? -1 : Math.round(opts.stableFrames)) : (forAction ? -1 : 0));
     var checkHitTest = force ? false : (opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : forAction);
     var waitForAppReady = opts.waitForAppReady !== undefined ? Boolean(opts.waitForAppReady) : true;
     var armTapGuard = Boolean(opts.armTapGuard && forAction && !force);
+    var tapGuardToken = Number(opts.tapGuardToken) || 0;
     var allowHidden = Boolean(!forAction && opts.includeHidden);
     if (failFastWhenIdle && !opts.hostTracksNetwork) ensureNetworkTracker();
     var instantAnim = Boolean(typeof document !== "undefined" && document.getElementById && document.getElementById("__spana_instant_anim"));
@@ -3874,6 +3988,16 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
           }
           if (window.__spanaTapMissed) return;
           Promise.resolve().then(cleanup);
+          reportLanded();
+        };
+        // The host's binding (CDP only) hears a tap that landed as soon as it lands, instead of
+        // asking afterwards. Without it the host still asks, so a missing call only costs time.
+        // A task later, so the click's default action already ran: a navigation it started is
+        // reported to the host before this is.
+        var reportLanded = function() {
+          setTimeout(function() {
+            try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
+          }, 0);
         };
         var onEvt = function(e) {
           if (!e.isTrusted) return;
@@ -3885,6 +4009,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
             if (e.type === "click") cleanup();
           } else if (e.type === "click") {
             cleanup();
+            if (!window.__spanaTapMissed) reportLanded();
           }
         };
         win.addEventListener("pointerdown", onEvt, true);
@@ -3964,6 +4089,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       if (force || !forAction || typeof requestAnimationFrame !== "function") return 0;
       if (explicitStableFrames >= 0) return explicitStableFrames;
       if (hasActiveAnimation(candidate.target.hit.el)) return 2;
+      if (typeof window !== "undefined" && window.__spanaPendingRafs > 0) return 2;
       if (candidate.didScroll) return 1;
       return 0;
     }
@@ -4050,9 +4176,11 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
             remainingFrames = framesToWait;
             lastRect = cur.rect;
           }
-          rafId = requestAnimationFrame(step);
+          var __schedRaf = (typeof window !== "undefined" && window.__spanaOrigRaf) || requestAnimationFrame;
+          rafId = __schedRaf(step);
         }
-        rafId = requestAnimationFrame(step);
+        var __initRaf = (typeof window !== "undefined" && window.__spanaOrigRaf) || requestAnimationFrame;
+        rafId = __initRaf(step);
       }
 
       function attempt() {
@@ -4377,13 +4505,13 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     opts = opts || {};
     var timeoutMs = Math.max(10, Math.round(opts.timeoutMs != null ? opts.timeoutMs : 5000));
     var checkHitTest = opts.checkHitTest !== undefined ? Boolean(opts.checkHitTest) : false;
-    var verifyDelayMs = opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : ${DEFAULT_FILL_VERIFY_MS};
+    var verifyDelayMs = opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : -1;
     function writeValue(el) {
-      if (el.isContentEditable) return false;
+      if (el.isContentEditable) return null;
       if (typeof el.focus === "function") { try { el.focus(); } catch (e) {} }
       var tag = el.tagName;
+      var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
       if (tag === "INPUT" || tag === "TEXTAREA") {
-        var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
         var proto = tag === "TEXTAREA"
           ? (win.HTMLTextAreaElement && win.HTMLTextAreaElement.prototype)
           : (win.HTMLInputElement && win.HTMLInputElement.prototype);
@@ -4400,10 +4528,36 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
       } else {
         el.value = val;
       }
-      try { el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: val, inputType: "insertText" })); }
-      catch (e) { el.dispatchEvent(new Event("input", { bubbles: true, cancelable: true })); }
-      el.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
-      return true;
+      var asyncScheduled = false;
+      var spyTimers = verifyDelayMs < 0 && win;
+      var origSetTimeout = spyTimers ? win.setTimeout : null;
+      var origRaf = spyTimers ? win.requestAnimationFrame : null;
+      if (spyTimers && typeof origSetTimeout === "function") {
+        try {
+          win.setTimeout = function(fn, delay) {
+            var d = Number(delay);
+            if (!isFinite(d) || d <= 50) asyncScheduled = true;
+            return origSetTimeout.apply(this, arguments);
+          };
+        } catch (e) { origSetTimeout = null; }
+      }
+      if (spyTimers && typeof origRaf === "function") {
+        try {
+          win.requestAnimationFrame = function() {
+            asyncScheduled = true;
+            return origRaf.apply(this, arguments);
+          };
+        } catch (e) { origRaf = null; }
+      }
+      try {
+        try { el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: val, inputType: "insertText" })); }
+        catch (e) { el.dispatchEvent(new Event("input", { bubbles: true, cancelable: true })); }
+        el.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+      } finally {
+        if (origSetTimeout) { try { win.setTimeout = origSetTimeout; } catch (e) {} }
+        if (origRaf) { try { win.requestAnimationFrame = origRaf; } catch (e) {} }
+      }
+      return { asyncScheduled: asyncScheduled };
     }
     function findEditableNow() {
       // Without a hit test, fill must still wait out a view transition: the input on screen is about
@@ -4427,13 +4581,24 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     function verifyAndRetryFill(attemptsLeft) {
       var el = findEditableNow();
       if (!el || el.isContentEditable) return Promise.resolve(false);
-      if (!writeValue(el)) return Promise.resolve(false);
-      if (verifyDelayMs <= 0) {
+      var writeInfo = writeValue(el);
+      if (!writeInfo) return Promise.resolve(false);
+      if (verifyDelayMs === 0) {
         var syncLatest = findEditableNow() || el;
         if (syncLatest && syncLatest.isConnected && String(syncLatest.value == null ? "" : syncLatest.value) === val) {
           return Promise.resolve(true);
         }
         return attemptsLeft > 1 ? verifyAndRetryFill(attemptsLeft - 1) : Promise.resolve(false);
+      }
+      var effectiveDelay = verifyDelayMs > 0 ? verifyDelayMs : (writeInfo.asyncScheduled ? ${DEFAULT_FILL_VERIFY_FALLBACK_MS} : 0);
+      if (effectiveDelay <= 0) {
+        return Promise.resolve().then(function() {
+          var latest = findEditableNow() || el;
+          if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
+            return true;
+          }
+          return attemptsLeft > 1 ? verifyAndRetryFill(attemptsLeft - 1) : false;
+        });
       }
       return new Promise(function(resolve) {
         setTimeout(function() {
@@ -4447,7 +4612,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
           } else {
             resolve(false);
           }
-        }, verifyDelayMs);
+        }, effectiveDelay);
       });
     }
     var immEl = findEditableNow();

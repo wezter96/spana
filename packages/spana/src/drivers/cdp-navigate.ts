@@ -168,7 +168,10 @@ function createNavigateTracker(
       const frame = asCdpObject(params["frame"]);
       if (!frame || frame["parentId"]) return;
       if (frame["loaderId"] === ourLoaderId) committed = true;
-      else onSuperseded?.();
+      // Chromium can commit the preceding navigation's error document after the
+      // next request starts. That commit does not cancel the new loader. Retrying
+      // here can load the destination twice, including any page-load side effects.
+      else if (!frame["unreachableUrl"]) onSuperseded?.();
     }),
   );
 

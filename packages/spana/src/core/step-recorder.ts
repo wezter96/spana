@@ -82,7 +82,9 @@ export function createStepRecorder(
   return {
     async runStep<A>(command: string, action: () => Promise<A>, opts?: StepRecordOptions) {
       const startedAt = Date.now();
-      const callSiteStack = new Error().stack;
+      // Capture call-site frames lazily; stringification happens only if the step throws.
+      const callSiteHolder: { stack?: string } = {};
+      Error.captureStackTrace(callSiteHolder);
       const timings: Record<string, number> = {};
 
       try {
@@ -114,7 +116,7 @@ export function createStepRecorder(
         );
         return result;
       } catch (error) {
-        lastFailureStack = callSiteStack;
+        lastFailureStack = callSiteHolder.stack;
         steps.push(
           createStepResult(
             command,
@@ -136,7 +138,8 @@ export function createStepRecorder(
       opts?: ScreenshotStepOptions,
     ) {
       const startedAt = Date.now();
-      const callSiteStack = new Error().stack;
+      const callSiteHolder: { stack?: string } = {};
+      Error.captureStackTrace(callSiteHolder);
 
       try {
         const screenshot = await action();
@@ -162,7 +165,7 @@ export function createStepRecorder(
         );
         return screenshot;
       } catch (error) {
-        lastFailureStack = callSiteStack;
+        lastFailureStack = callSiteHolder.stack;
         steps.push(
           createStepResult(
             command,

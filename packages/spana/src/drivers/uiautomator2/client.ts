@@ -25,6 +25,51 @@ function parseWindowSize(v: Schema.Json | undefined): WindowSize | null {
     : null;
 }
 
+interface ElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface UiElementDetails {
+  rect: ElementRect;
+  text?: string;
+  clickable?: boolean;
+}
+
+const W3C_ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
+
+function parseElementId(item: Schema.Json): string[] {
+  if (!isJsonObject(item)) return [];
+  const id = asOptString(item[W3C_ELEMENT_KEY]) ?? asOptString(item["ELEMENT"]);
+  return id ? [id] : [];
+}
+
+function parseElementRect(v: Schema.Json): ElementRect | null {
+  if (!isJsonObject(v)) return null;
+  const { x, y, width, height } = v;
+  if (
+    typeof x !== "number" ||
+    typeof y !== "number" ||
+    typeof width !== "number" ||
+    typeof height !== "number"
+  ) {
+    return null;
+  }
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+function parseClickable(v: Schema.Json): { clickable?: boolean } {
+  if (v === true || v === "true") return { clickable: true };
+  return v === false || v === "false" ? { clickable: false } : {};
+}
+
 function parseUiAutomatorPayload(text: string, errorLabel: string): Schema.JsonObject {
   const decoded = Schema.decodeOption(UiAutomatorJsonSchema)(text);
   if (Option.isNone(decoded)) {
@@ -173,6 +218,34 @@ export class UiAutomator2Client {
   async getSource(): Promise<string> {
     const value = await this.request("GET", this.sessionPath("/source"));
     return typeof value === "string" ? value : "";
+  }
+
+  /**
+   * On-device lookup (`POST /elements`) that skips a 500+ ms `/source` dump. The raw
+   * `io.appium.uiautomator2.server` expects `{ strategy, selector }`.
+   */
+  async findElements(strategy: string, selector: string): Promise<string[]> {
+    const raw = await this.request("POST", this.sessionPath("/elements"), { strategy, selector });
+    return Array.isArray(raw) ? raw.flatMap(parseElementId) : [];
+  }
+
+  /** Rect, text and clickable for one element (3 parallel calls), or `null` without a rect. */
+  async getElementDetails(elementId: string): Promise<UiElementDetails | null> {
+    const base = `/element/${encodeURIComponent(elementId)}`;
+    const get = (path: string) =>
+      this.request("GET", this.sessionPath(`${base}${path}`)).catch(() => null);
+    const [rectRaw, textRaw, clickableRaw] = await Promise.all([
+      get("/rect"),
+      get("/text"),
+      get("/attribute/clickable"),
+    ]);
+    const rect = parseElementRect(rectRaw);
+    if (!rect) return null;
+    return {
+      rect,
+      ...(typeof textRaw === "string" && textRaw.length > 0 ? { text: textRaw } : {}),
+      ...parseClickable(clickableRaw),
+    };
   }
 
   async getScreenshot(): Promise<string> {

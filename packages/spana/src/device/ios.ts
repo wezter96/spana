@@ -109,6 +109,31 @@ export function firstIOSSimulatorWithApp(bundleId: string): IOSSimulator | null 
   return booted[0] ?? all[0] ?? null;
 }
 
+function isSimSlimAvailable(): boolean {
+  try {
+    execFileSync("simslim", ["--version"], { stdio: "ignore", timeout: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Trim unneeded background daemons from an iOS Simulator with `simslim` (MobAI-App/simslim),
+ * cutting per-simulator memory about 4× on macOS. Best-effort: `false` when `simslim` is missing
+ * or fails.
+ */
+export function slimIOSSimulator(udid: string, opts?: { noReboot?: boolean }): boolean {
+  if (!isSimSlimAvailable()) return false;
+  const args = ["on", udid, ...(opts?.noReboot ? ["--no-reboot"] : [])];
+  try {
+    execFileSync("simslim", args, { stdio: "ignore", timeout: 120_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Enable or disable Reduce Motion on a booted iOS Simulator so push/modal transitions
  * complete as instant cross-fades instead of 350–500 ms slide animations.

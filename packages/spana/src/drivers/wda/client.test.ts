@@ -2,6 +2,8 @@ import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { WDAClient } from "./client.js";
+import { buildWdaNativePredicate } from "./driver.js";
+import { systemUI } from "../../schemas/selector.js";
 
 interface QueuedResponse {
   status?: number;
@@ -292,5 +294,19 @@ describe("WDA client", () => {
     const error = await captureError(() => client.getSource());
 
     expect(error.message).toBe("WDA: no active session");
+  });
+});
+
+describe("buildWdaNativePredicate", () => {
+  test("builds 1-RTT predicates for plain selectors and falls back on composite ones", () => {
+    expect(buildWdaNativePredicate({ testID: "it's" })).toBe("name == 'it\\'s'");
+    expect(buildWdaNativePredicate({ accessibilityLabel: "Email" })).toBe("label == 'Email'");
+    expect(buildWdaNativePredicate("Go")).toBe("label CONTAINS 'Go' OR value CONTAINS 'Go'");
+    expect(buildWdaNativePredicate({ text: "Go", exact: true })).toBe(
+      "label == 'Go' OR value == 'Go'",
+    );
+    expect(buildWdaNativePredicate(systemUI({ accessibilityLabel: "OK" }))).toBe("label == 'OK'");
+    expect(buildWdaNativePredicate({ text: /Go/ })).toBeNull();
+    expect(buildWdaNativePredicate({ testID: "a", within: { testID: "b" } })).toBeNull();
   });
 });

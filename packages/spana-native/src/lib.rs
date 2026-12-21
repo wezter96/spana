@@ -171,6 +171,147 @@ fn block_luminance_diff_ratio(
     }
 }
 
+fn compare_rgba_buffers(
+    w: u32,
+    h: u32,
+    exp_rgba: &[u8],
+    act_rgba: &[u8],
+    threshold: f64,
+    max_diff_ratio: f64,
+    layout_tolerant: i32,
+    res: &mut NativeCompareResult,
+) {
+    let width = w as usize;
+    let height = h as usize;
+    let total_pixels = width * height;
+    let byte_len = total_pixels * 4;
+    if exp_rgba.len() != byte_len || act_rgba.len() != byte_len {
+        return;
+    }
+
+    // Byte-identical fast path
+    if exp_rgba == act_rgba {
+        res.matched = 1;
+        res.diff_pixel_count = 0;
+        res.diff_pixel_ratio = 0.0;
+        return;
+    }
+
+    let max_delta = 35215.0 * threshold * threshold;
+
+    // Fast path: check pixel diffs first; only allocate/encode diff PNG on actual mismatch!
+    let mut diff_count = 0u32;
+    let mut i = 0usize;
+    while i < byte_len {
+        let a = &exp_rgba[i..i + 4];
+        let b = &act_rgba[i..i + 4];
+        if a != b && color_delta_yiq(a, b) > max_delta {
+            diff_count += 1;
+        }
+        i += 4;
+    }
+
+    let pixel_ratio = if total_pixels == 0 {
+        0.0
+    } else {
+        (diff_count as f64) / (total_pixels as f64)
+    };
+
+    let diff_ratio = if layout_tolerant != 0 {
+        let block_ratio = block_luminance_diff_ratio(exp_rgba, act_rgba, width, height, 4, 18.0);
+        pixel_ratio.min(block_ratio)
+    } else {
+        pixel_ratio
+    };
+
+    res.diff_pixel_count = diff_count;
+    res.diff_pixel_ratio = diff_ratio;
+
+    if diff_ratio <= max_diff_ratio {
+        res.matched = 1;
+        return;
+    }
+
+    res.matched = 0;
+    // Build visual diff RGBA buffer and encode PNG only on actual mismatch
+    let mut diff_rgba = vec![0u8; byte_len];
+    let mut j = 0usize;
+    while j < byte_len {
+        let a = &exp_rgba[j..j + 4];
+        let b = &act_rgba[j..j + 4];
+        if a != b && color_delta_yiq(a, b) > max_delta {
+            diff_rgba[j] = 255;
+            diff_rgba[j + 1] = 0;
+            diff_rgba[j + 2] = 0;
+            diff_rgba[j + 3] = 255;
+        } else {
+            let luma =
+                (0.299 * (a[0] as f64) + 0.587 * (a[1] as f64) + 0.114 * (a[2] as f64)) as u8;
+            let blended = 255u8.saturating_sub(((255 - luma) as u16 / 10) as u8);
+            diff_rgba[j] = blended;
+            diff_rgba[j + 1] = blended;
+            diff_rgba[j + 2] = blended;
+            diff_rgba[j + 3] = 255;
+        }
+        j += 4;
+    }
+
+    if let Ok(mut encoded) = encode_rgba_png(w, h, &diff_rgba) {
+        encoded.shrink_to_fit();
+        res.diff_png_len = encoded.len();
+        res.diff_png_ptr = encoded.as_mut_ptr();
+        std::mem::forget(encoded);
+    }
+}
+
+/// Compare two raw RGBA8888 framebuffers directly with zero PNG decode/encode on the passing path
+/// (encoding a diff PNG only on mismatch).
+#[no_mangle]
+pub unsafe extern "C" fn spana_compare_rgba(
+    w1: u32,
+    h1: u32,
+    exp_ptr: *const u8,
+    exp_len: usize,
+    w2: u32,
+    h2: u32,
+    act_ptr: *const u8,
+    act_len: usize,
+    threshold: f64,
+    max_diff_ratio: f64,
+    layout_tolerant: i32,
+    out_result: *mut NativeCompareResult,
+) {
+    let res = &mut *out_result;
+    res.matched = -1;
+    res.size_mismatch = 0;
+    res.diff_pixel_count = 0;
+    res.diff_pixel_ratio = 1.0;
+    res.diff_png_ptr = std::ptr::null_mut();
+    res.diff_png_len = 0;
+
+    if exp_ptr.is_null() || act_ptr.is_null() || exp_len == 0 || act_len == 0 {
+        return;
+    }
+    if w1 != w2 || h1 != h2 {
+        res.matched = 0;
+        res.size_mismatch = 1;
+        res.diff_pixel_ratio = 1.0;
+        return;
+    }
+    let exp_rgba = slice::from_raw_parts(exp_ptr, exp_len);
+    let act_rgba = slice::from_raw_parts(act_ptr, act_len);
+    compare_rgba_buffers(
+        w1,
+        h1,
+        exp_rgba,
+        act_rgba,
+        threshold,
+        max_diff_ratio,
+        layout_tolerant,
+        res,
+    );
+}
+
 /// Compare two PNG buffers in native Rust (YIQ perceptual diff + optional 4x4 block luminance tolerance).
 /// `layout_tolerant`: 0 = pixel mode, 1 = layout-tolerant mode.
 /// `out_result`: caller-provided pointer to `NativeCompareResult`.
@@ -222,75 +363,16 @@ pub unsafe extern "C" fn spana_compare_png(
         return;
     }
 
-    let width = w1 as usize;
-    let height = h1 as usize;
-    let total_pixels = width * height;
-    let max_delta = 35215.0 * threshold * threshold;
-
-    // Fast path: check pixel diffs first; only allocate/render diff image if mismatch!
-    let mut diff_count = 0u32;
-    let mut i = 0usize;
-    let byte_len = total_pixels * 4;
-    while i < byte_len {
-        let a = &exp_rgba[i..i + 4];
-        let b = &act_rgba[i..i + 4];
-        if a != b && color_delta_yiq(a, b) > max_delta {
-            diff_count += 1;
-        }
-        i += 4;
-    }
-
-    let pixel_ratio = if total_pixels == 0 {
-        0.0
-    } else {
-        (diff_count as f64) / (total_pixels as f64)
-    };
-
-    let diff_ratio = if layout_tolerant != 0 {
-        let block_ratio = block_luminance_diff_ratio(&exp_rgba, &act_rgba, width, height, 4, 18.0);
-        pixel_ratio.min(block_ratio)
-    } else {
-        pixel_ratio
-    };
-
-    res.diff_pixel_count = diff_count;
-    res.diff_pixel_ratio = diff_ratio;
-
-    if diff_ratio <= max_diff_ratio {
-        res.matched = 1;
-        return;
-    }
-
-    res.matched = 0;
-    // Build visual diff RGBA buffer only on actual mismatch
-    let mut diff_rgba = vec![0u8; byte_len];
-    let mut j = 0usize;
-    while j < byte_len {
-        let a = &exp_rgba[j..j + 4];
-        let b = &act_rgba[j..j + 4];
-        if a != b && color_delta_yiq(a, b) > max_delta {
-            diff_rgba[j] = 255;
-            diff_rgba[j + 1] = 0;
-            diff_rgba[j + 2] = 0;
-            diff_rgba[j + 3] = 255;
-        } else {
-            // Dimmed grayscale background (matches pixelmatch visual style)
-            let luma = (0.299 * (a[0] as f64) + 0.587 * (a[1] as f64) + 0.114 * (a[2] as f64)) as u8;
-            let blended = 255u8.saturating_sub(((255 - luma) as u16 / 10) as u8);
-            diff_rgba[j] = blended;
-            diff_rgba[j + 1] = blended;
-            diff_rgba[j + 2] = blended;
-            diff_rgba[j + 3] = 255;
-        }
-        j += 4;
-    }
-
-    if let Ok(mut encoded) = encode_rgba_png(w1, h1, &diff_rgba) {
-        encoded.shrink_to_fit();
-        res.diff_png_len = encoded.len();
-        res.diff_png_ptr = encoded.as_mut_ptr();
-        std::mem::forget(encoded);
-    }
+    compare_rgba_buffers(
+        w1,
+        h1,
+        &exp_rgba,
+        &act_rgba,
+        threshold,
+        max_diff_ratio,
+        layout_tolerant,
+        res,
+    );
 }
 
 #[derive(Serialize)]

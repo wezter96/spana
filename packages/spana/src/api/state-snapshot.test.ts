@@ -5,6 +5,7 @@ import {
   stateSnapshots,
   type StateSnapshot,
 } from "./state-snapshot.js";
+import { startSharedFlowQueueServer } from "../core/worker-pool.js";
 
 const snapshot: StateSnapshot = {
   origin: "https://example.test",
@@ -47,4 +48,28 @@ test("restore sends only storage and origin to the document", () => {
   expect(script).not.toContain('"credentials"');
   expect(script).not.toContain('"cookies"');
   expect(script).toContain(snapshot.origin);
+});
+
+test("two processes on one shared queue run setup once and the second restores it", async () => {
+  const queue = await startSharedFlowQueueServer(["f1"]);
+  const saved = process.env["SPANA_QUEUE_URL"];
+  process.env["SPANA_QUEUE_URL"] = queue.url;
+  const key = "cross-process";
+  let captures = 0;
+  const capture = async () => {
+    captures++;
+    return snapshot;
+  };
+  try {
+    expect(await acquireSnapshot(key, capture)).toBe("created");
+    // Another process: its own map is empty, so the answer comes from the queue.
+    stateSnapshots.delete(key);
+    expect(await acquireSnapshot(key, capture)).toEqual(snapshot);
+    expect(captures).toBe(1);
+  } finally {
+    stateSnapshots.delete(key);
+    if (saved === undefined) delete process.env["SPANA_QUEUE_URL"];
+    else process.env["SPANA_QUEUE_URL"] = saved;
+    await queue.close();
+  }
 });

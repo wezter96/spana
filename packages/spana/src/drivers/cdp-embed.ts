@@ -83,8 +83,10 @@ export interface CreateCdpAppOptions<R extends string = string> {
   blockResources?: WebResourceBlockType[];
   /** Automatically attach a CDP WebAuthn virtual authenticator. */
   virtualAuthenticator?: boolean | VirtualAuthenticatorOptions;
-  /** Context isolation mode when calling `beginFlow()` between tests (`"hot-cache"` | `"fresh"`). */
-  contextIsolation?: "fresh" | "hot-cache";
+  /** Context isolation mode when calling `beginFlow()` between tests (`"hot-cache"` | `"fresh"` | `"hydrated"`). */
+  contextIsolation?: "fresh" | "hot-cache" | "hydrated";
+  /** Optional JS expression evaluated between flows in `contextIsolation: "hydrated"`. */
+  hydratedResetScript?: string;
   /** Enable context reset in `beginFlow()` (default: `true`). */
   freshContextPerFlow?: boolean;
   /** Optional JS expression evaluated before fail-fast idle checks. */
@@ -182,6 +184,7 @@ async function createEmbeddedCdpDriver<R extends string>(
         useBrowserContexts: true,
         freshContextPerFlow: options.freshContextPerFlow ?? true,
         contextIsolation: options.contextIsolation ?? "hot-cache",
+        hydratedResetScript: options.hydratedResetScript,
         waitUntil: options.waitUntil ?? "domcontentloaded",
         instantAnimations: options.instantAnimations,
         blockResources: options.blockResources,

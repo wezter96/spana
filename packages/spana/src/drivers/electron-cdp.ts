@@ -135,9 +135,14 @@ export async function launchElectronForCdp(
     ...ifTruthyItems(options.entry, (entry) => [entry]),
     ...optionalItems(options.args),
   ];
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  // Host Electron shells (e.g. VS Code / Cursor / T3 Code) often export ELECTRON_RUN_AS_NODE=1,
+  // which forces the spawned Electron binary into plain Node.js mode and rejects Chromium flags.
+  delete childEnv["ELECTRON_RUN_AS_NODE"];
+  Object.assign(childEnv, options.env);
   const child: ChildProcess = spawn(exe, args, {
     cwd,
-    env: { ...process.env, ...options.env },
+    env: childEnv,
     stdio: ["ignore", "ignore", "pipe"],
   });
   const exited = new Promise<void>((resolveExit) => child.once("exit", () => resolveExit()));

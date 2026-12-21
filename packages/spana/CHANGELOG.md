@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Direct CDP hot-path & iframe speedups:**
+  - Enabled smart auto-stability (`defaultActionStableFrames() = -1`) so static, unobstructed elements skip unconditional `requestAnimationFrame` waits while scrolled or actively animating elements still wait 1–2 frames.
+  - Made `app.fill()` remount verification adaptive (`DEFAULT_FILL_VERIFY_MS = 0`) with automatic 12 ms retry fallback when `input`/`change` listeners schedule timers or animation frames.
+  - Guarded `hot-cache` `beginFlow()` OPFS directory traversal behind actual page OPFS usage while keeping `Storage.clearDataForOrigin` wiping `file_systems`.
+  - Short-circuited post-click `checkTapGuard()` on observed main-frame navigation starts and added numbered page-binding landed-tap reporting so clean taps avoid stalling on post-click guard evals while preserving moved-target retries.
+  - Eliminated explicit-iframe and cross-origin OOPIF round-trip overhead: retry on frame-gone OOPIF transitions instead of falling back to keyboard typing (`55 → 11` CDP commands on initial cross-origin fill), cache iframe frame IDs per element and element handles for live offset reads (`4 → 1` RTT), and skip redundant frame-tree walks.
+- **Single-navigation flows (`autoLaunch` & per-flow `url`):**
+  - Added `execution.web.autoLaunch?: boolean` (default `true`) and optional per-flow `url?: string` on `flow()` / `effectFlow()` so multi-route suites can navigate once directly to their start route instead of double-navigating through `apps.web.url`.
+- **Opt-in hydrated SPA soft-reset (`execution.web.contextIsolation: "hydrated"`):** keeps tab-0's booted SPA runtime alive across flows while wiping cookies, storage, and emulation state and running `hydratedResetScript` (or `window.__spanaReset()`).
+- **Lightweight mobile simulators (`apksim` & `simslim`) & faster native queries:**
+  - Added native `apps.android.engine: "apksim"` driver (direct TCP `--control` socket against `aglose/apksim` for zero-VM Android APK testing on Apple Silicon macOS and Linux) with `--workers N` support.
+  - Added optional `apps.ios.slim: true` macOS Simulator daemon trimming via `simslim` (~3.4× lower simulator RAM).
+  - Extended iOS WDA `findNativeElement` (`buildWdaNativePredicate`) to ordinary selectors and added 1–2 RTT exact-selector `findNativeElement` to Android UiAutomator2.
+- **Electron Direct CDP launch fix:** strip inherited `ELECTRON_RUN_AS_NODE` from host Electron terminals unless explicitly passed in `apps.electron.env`.
+- **Native Rust RGBA diffing (`spana-native`):** fixed bundled `dist/` library lookup and added `compareRgbaNative()` for zero-PNG-encode raw RGBA frame diffing.
+- **Cross-platform benchmark suite & interactive docs explorer:** added `benchmarks/cross-platform-suite/` (Spana vs Playwright Test vs WebdriverIO across Web, Electron, Android, and iOS) and interactive `<BenchmarkExplorer />` on the landing page and `/compare/`.
+
 ## 0.42.0
 
 - **WASM replay assertions & native WASM UI hooks:**

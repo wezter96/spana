@@ -15,6 +15,7 @@ import {
   ensureIOSSimulator,
   firstIOSPhysicalDevice,
   setSimulatorReduceMotion,
+  slimIOSSimulator,
 } from "../device/ios.js";
 import {
   createAgentSimDriver,
@@ -178,7 +179,7 @@ export function buildEngineConfig(
       platform,
       webEngine: obscura ? "obscura" : undefined,
     },
-    autoLaunch: true,
+    autoLaunch: platform !== "web" || (config.execution?.web?.autoLaunch ?? true),
     profiling: Boolean(config.profiling?.enabled || config.execution?.web?.profiling),
     flowTimeout: config.defaults?.waitTimeout ? config.defaults.waitTimeout * 10 : 60_000,
     toPassTimeout: config.defaults?.toPassTimeout,
@@ -560,6 +561,7 @@ function createConfiguredCdpDriver(
       })),
       freshContextPerFlow: webExecution?.freshContextPerFlow,
       contextIsolation: webExecution?.contextIsolation,
+      hydratedResetScript: webExecution?.hydratedResetScript,
       waitUntil: webExecution?.waitUntil,
       instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
       profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
@@ -823,6 +825,7 @@ export function getWebDriverReuseKey(config: ProvConfig, workerIndex: number): s
     waitUntil: orNull(web?.waitUntil),
     freshContextPerFlow: orNull(web?.freshContextPerFlow),
     contextIsolation: orNull(web?.contextIsolation),
+    hydratedResetScript: orNull(web?.hydratedResetScript),
     evaluateTimeout: orNull(web?.evaluateTimeout),
     navigationTimeout: web?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
     readyExpression: orNull(web?.readyExpression),
@@ -1609,6 +1612,47 @@ async function connectAndroidDriverRuntime(params: {
   });
 }
 
+/** `engine: "apksim"`: an in-process Android simulator, so no adb device is needed. */
+async function buildApksimAndroidRuntime(
+  config: ProvConfig,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult> {
+  const android = config.apps?.android;
+  const packageName = android?.packageName ?? "";
+  const { createApkSimDriver, parseApkSimHierarchy } = await import("../drivers/apksim/index.js");
+  const bridge = await maybeStartBridge(android?.bridge, config.execution?.bridge);
+  const driver = await runEffectPromise(
+    createApkSimDriver(packageName, {
+      appPath: resolveOptionalPath(android?.appPath, resolveFromConfig),
+      binaryPath: android?.apksimBinaryPath,
+      controlPort: android?.apksimControlPort,
+      headless: android?.apksimHeadless,
+      domChannel: bridge,
+    }),
+  );
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+  return {
+    runtime: {
+      driver,
+      // killApp("") shuts the apksim instance down and releases its control port.
+      cleanup: cleanupOnce(
+        () => runEffectPromise(driver.killApp("")),
+        () => bridge?.disconnect() ?? Promise.resolve(),
+      ),
+      metadata: {
+        platform: "android",
+        mode: "local",
+        adapter: "apksim",
+        deviceId: deviceInfo.deviceId,
+      },
+    },
+    engineConfig: buildEngineConfig(packageName, "android", parseApkSimHierarchy, config, {
+      width: deviceInfo.screenWidth,
+      height: deviceInfo.screenHeight,
+    }),
+  };
+}
+
 export async function buildLocalAndroidRuntime(
   config: ProvConfig,
   targetDevice: DiscoveredDevice | null,
@@ -1627,6 +1671,9 @@ export async function buildLocalAndroidRuntime(
       resolvePath: resolveFromConfig,
       defaultParse: parseAndroidHierarchy,
     });
+  }
+  if (config.apps?.android?.engine === "apksim") {
+    return buildApksimAndroidRuntime(config, resolveFromConfig);
   }
 
   const device = resolveAndroidTargetDevice(targetDevice);
@@ -1718,6 +1765,13 @@ async function tryBuildAgentSimRuntime(
   };
 }
 
+function prepareSimulator(config: ProvConfig, udid: string): void {
+  if (config.apps?.ios?.slim) slimIOSSimulator(udid, { noReboot: true });
+  if (config.apps?.ios?.reduceMotion || config.defaults?.disableAnimations) {
+    setSimulatorReduceMotion(udid, true);
+  }
+}
+
 async function createWdaIOSRuntime(
   ctx: IOSBuildContext,
   deviceId: string,
@@ -1728,9 +1782,7 @@ async function createWdaIOSRuntime(
   const iosCfg = config.apps?.ios;
   const warmDaemons = config.execution?.warmDaemons;
   const reuseSession = warmDaemons?.enabled && warmDaemons.reuseSession !== false;
-  if (simulatorUdid && (iosCfg?.reduceMotion || config.defaults?.disableAnimations)) {
-    setSimulatorReduceMotion(simulatorUdid, true);
-  }
+  if (simulatorUdid) prepareSimulator(config, simulatorUdid);
   const driver = await runEffectPromise(
     createWDADriver(
       conn.host,

@@ -8,6 +8,7 @@
  * Not saved: other origins' storage (their cookies are), service-worker caches, server state.
  */
 import type { BrowserCookie, VirtualCredential } from "../drivers/raw-driver.js";
+import { isRecord } from "../core/type-guards.js";
 
 export interface StateSnapshot {
   origin: string;
@@ -144,6 +145,75 @@ export const CLEAR_ORIGIN_STATE_SCRIPT = `(async () => {
   return true;
 })()`;
 
+/** Runtime type guard for cross-process deserialized `StateSnapshot` payloads. */
+function isStateSnapshot(value: unknown): value is StateSnapshot {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value["origin"] === "string" &&
+    typeof value["href"] === "string" &&
+    Array.isArray(value["credentials"]) &&
+    Array.isArray(value["cookies"]) &&
+    isRecord(value["localStorage"]) &&
+    isRecord(value["sessionStorage"]) &&
+    Array.isArray(value["indexedDB"])
+  );
+}
+
+/** The parent's shared queue (`--processes M`), which also shares snapshots between processes. */
+function sharedQueueUrl(): string | undefined {
+  return process.env["SPANA_QUEUE_URL"]?.replace(/\/+$/, "");
+}
+
+function postSharedSnapshot(path: string, payload: Record<string, unknown>): Promise<unknown> {
+  const queueUrl = sharedQueueUrl();
+  if (!queueUrl) return Promise.resolve();
+  return fetch(`${queueUrl}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  }).catch(() => undefined);
+}
+
+/** Another process's snapshot for `key`, or undefined when this process must create it. */
+async function acquireSharedSnapshot(key: string): Promise<StateSnapshot | undefined> {
+  const queueUrl = sharedQueueUrl();
+  if (!queueUrl) return undefined;
+  try {
+    const res = await fetch(`${queueUrl}/snapshot/acquire`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key }),
+    });
+    const raw: unknown = res.ok ? await res.json() : undefined;
+    return isRecord(raw) && raw["status"] === "hit" && isStateSnapshot(raw["snapshot"])
+      ? raw["snapshot"]
+      : undefined;
+  } catch {
+    return undefined; // Queue server unreachable: this process creates its own.
+  }
+}
+
+/** Drop a snapshot that no longer validates from the other processes too. */
+export function deleteSharedSnapshot(key: string): Promise<unknown> {
+  return postSharedSnapshot("/snapshot/delete", { key });
+}
+
+async function captureOrShare(
+  key: string,
+  capture: () => Promise<StateSnapshot>,
+): Promise<{ snapshot: StateSnapshot; created: boolean }> {
+  const shared = await acquireSharedSnapshot(key);
+  if (shared) return { snapshot: shared, created: false };
+  try {
+    const snapshot = await capture();
+    await postSharedSnapshot("/snapshot/put", { key, snapshot });
+    return { snapshot, created: true };
+  } catch (error) {
+    await postSharedSnapshot("/snapshot/fail", { key });
+    throw error;
+  }
+}
+
 /** Snapshots of this process, by name (and base URL). A pending entry makes concurrent flows wait. */
 export const stateSnapshots = new Map<string, Promise<StateSnapshot | undefined>>();
 
@@ -159,12 +229,15 @@ export async function acquireSnapshot(
       if (saved) return saved;
       continue;
     }
-    const pending = Promise.resolve().then(capture);
-    const shared = pending.catch(() => undefined);
+    const pending = Promise.resolve().then(() => captureOrShare(key, capture));
+    const shared = pending.then(
+      (r) => r.snapshot,
+      () => undefined,
+    );
     stateSnapshots.set(key, shared);
     try {
-      await pending;
-      return "created";
+      const { snapshot, created } = await pending;
+      return created ? "created" : snapshot;
     } catch (error) {
       if (stateSnapshots.get(key) === shared) stateSnapshots.delete(key);
       throw error;

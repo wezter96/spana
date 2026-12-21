@@ -78,6 +78,7 @@ import type { StepRecorder } from "../core/step-recorder.js";
 import { buildStorybookUrl, type StorybookOpenOptions } from "./storybook.js";
 import {
   acquireSnapshot,
+  deleteSharedSnapshot,
   buildRestoreStateScript,
   CAPTURE_STATE_SCRIPT,
   stateSnapshots,
@@ -2547,6 +2548,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
           if (current && (await current) === saved && stateSnapshots.get(key) === current) {
             stateSnapshots.delete(key);
           }
+          await deleteSharedSnapshot(key);
           await clearInvalidatedSnapshot(driver, openResolvedLink, saved.origin);
           const replacement = await acquireSnapshot(key, capture);
           if (replacement === "created") return replacement;

@@ -201,8 +201,15 @@ export interface LightweightCdpDriverOptions {
    *   wiping cookies, localStorage, sessionStorage, OPFS, IndexedDB, CacheStorage, and service
    *   workers (~4 ms reset).
    * - `"fresh"`: creates a brand-new `Target.createBrowserContext` per flow (strictest isolation).
+   * - `"hydrated"` (opt-in): keeps the live SPA document and JS runtime across flows, clearing
+   *   cookies/storage/emulation and running `hydratedResetScript` (or `window.__spanaReset()`).
    */
-  contextIsolation?: "fresh" | "hot-cache";
+  contextIsolation?: "fresh" | "hot-cache" | "hydrated";
+  /**
+   * Optional JS expression evaluated between flows when `contextIsolation: "hydrated"` is active
+   * (e.g. `"window.__spanaReset?.()"`). When omitted, calls `window.__spanaReset()` if present.
+   */
+  hydratedResetScript?: string;
   /**
    * With `contextIsolation: "fresh"`, fill each pre-created context's own HTTP cache with the
    * cacheable static assets (scripts, styles, fonts, images with `immutable`/`max-age` or a
@@ -256,7 +263,7 @@ export interface InitialCdpDriverConfig {
   readonly initialMobile: boolean;
   readonly initialHasTouch: boolean;
   readonly label: string;
-  readonly contextIsolation: "fresh" | "hot-cache";
+  readonly contextIsolation: "fresh" | "hot-cache" | "hydrated";
   readonly warmList: WarmAssetList | undefined;
   readonly readyInitScript: string | undefined;
   readonly hasExplicitUserAgent: boolean;
@@ -298,7 +305,7 @@ function resolveWarmAssetList(
   options: LightweightCdpDriverOptions,
   useContexts: boolean,
   effectiveFreshContextPerFlow: boolean,
-  contextIsolation: "fresh" | "hot-cache",
+  contextIsolation: "fresh" | "hot-cache" | "hydrated",
 ): WarmAssetList | undefined {
   if (!useContexts || !effectiveFreshContextPerFlow || contextIsolation !== "fresh") {
     return undefined;

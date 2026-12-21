@@ -13,7 +13,7 @@ import {
   type FlowDefinition,
 } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
-import { createPromiseApp } from "../api/app.js";
+import { createPromiseApp, resolveFlowUrl } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import { createFlowAgent, type AgentProviderConfig } from "../api/agent-fixture.js";
 import { step as recordNamedStep, withActiveStepRecorder } from "../api/suite.js";
@@ -346,7 +346,11 @@ function resolveFlowSettings(flow: FlowDefinition, config: EngineConfig) {
     artifactConfig.outputDir,
   );
   return {
-    autoLaunch: flow.config.autoLaunch ?? config.autoLaunch ?? true,
+    // A flow's own deepLink means it wants a launch even when the project turned autoLaunch off.
+    autoLaunch:
+      flow.config.autoLaunch ??
+      (flow.config.launchOptions?.deepLink ? true : config.autoLaunch) ??
+      true,
     timeout: flow.config.timeout ?? config.flowTimeout ?? 60_000,
     artifactConfig,
     launchOptions,
@@ -1175,6 +1179,26 @@ async function captureWebPerfSnapshot(rt: FlowRuntime, result: TestResult): Prom
   }
 }
 
+/** Web/Electron: a flow's own `url`, resolved against its base URL; undefined elsewhere. */
+function flowStartUrl(rt: FlowRuntime): string | undefined {
+  const { url } = rt.flow.config;
+  if (!url || (rt.platform !== "web" && rt.platform !== "electron")) return undefined;
+  return resolveFlowUrl(
+    url,
+    /^https?:\/\//.test(rt.effectiveAppId) ? rt.effectiveAppId : undefined,
+  );
+}
+
+async function launchFlowApp(rt: FlowRuntime): Promise<void> {
+  const startUrl = flowStartUrl(rt);
+  // One navigation straight to the flow's start page instead of `/` and then openLink.
+  if (startUrl !== undefined) {
+    await rt.flowTimer.phase("bodyMs", () => rt.flowCtx.app.launch({ deepLink: startUrl }));
+  } else if (rt.autoLaunch) {
+    await rt.flowTimer.phase("bodyMs", () => rt.flowCtx.app.launch());
+  }
+}
+
 async function executeFlowBody(rt: FlowRuntime): Promise<TestResult> {
   let cassette: AttachedCassette | undefined;
   let softFailureError: Error | undefined;
@@ -1186,9 +1210,7 @@ async function executeFlowBody(rt: FlowRuntime): Promise<TestResult> {
         `${rt.flow.sourcePath ?? ""}::${rt.flow.name}`,
       );
     }
-    if (rt.autoLaunch) {
-      await rt.flowTimer.phase("bodyMs", () => rt.flowCtx.app.launch());
-    }
+    await launchFlowApp(rt);
     await runFlowBodyWithTimeout(rt);
 
     if (rt.softFailures.length > 0) {

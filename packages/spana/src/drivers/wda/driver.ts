@@ -195,6 +195,33 @@ export function buildWdaSystemUIPredicate(selector: Selector): string | null {
   return null;
 }
 
+function buildWdaTextPredicate(text: string, exact: boolean): string {
+  const escaped = escapePredicateString(text);
+  const op = exact ? "==" : "CONTAINS";
+  return `label ${op} '${escaped}' OR value ${op} '${escaped}'`;
+}
+
+/**
+ * Build an NSPredicate for a 1-RTT WDA lookup of `systemUI` and plain native selectors
+ * (`testID`, `accessibilityLabel`, string `text`, `type`), skipping the 500–800 ms `/source`
+ * dump. Returns `null` for composite selectors so the caller falls back to full-tree matching.
+ */
+export function buildWdaNativePredicate(selector: Selector): string | null {
+  const systemUIPredicate = buildWdaSystemUIPredicate(selector);
+  if (systemUIPredicate) return systemUIPredicate;
+  if (typeof selector === "string") return buildWdaTextPredicate(selector, false);
+  if ("point" in selector || hasComplexModifiers(selector)) return null;
+  if ("testID" in selector) return `name == '${escapePredicateString(selector.testID)}'`;
+  if ("accessibilityLabel" in selector) {
+    return `label == '${escapePredicateString(selector.accessibilityLabel)}'`;
+  }
+  if ("text" in selector && typeof selector.text === "string") {
+    return buildWdaTextPredicate(selector.text, selector.exact === true);
+  }
+  if ("type" in selector) return WDA_TYPE_PREDICATES[selector.type];
+  return null;
+}
+
 function roundWdaRect(rect: WdaInlineElement["rect"]): Element["bounds"] {
   if (!rect) return { x: 0, y: 0, width: 0, height: 0 };
   return {
@@ -690,15 +717,33 @@ function selectIndexedMatch(
   return undefined;
 }
 
+function selectorQueryText(selector: Selector): string | undefined {
+  if (typeof selector === "string") return selector;
+  return "text" in selector && typeof selector.text === "string" ? selector.text : undefined;
+}
+
+/** `CONTAINS` predicates over-match; prefer exact label/value hits like the tree matcher does. */
+function preferExactTextMatches(
+  elements: readonly Element[],
+  selector: Selector,
+): readonly Element[] {
+  const text = selectorQueryText(selector);
+  if (text === undefined || elements.length < 2) return elements;
+  const exact = elements.filter((el) => el.text === text || el.accessibilityLabel === text);
+  return exact.length > 0 ? exact : elements;
+}
+
 function selectMatchedElement(elements: readonly Element[], selector: Selector): Element | null {
   if (elements.length === 0) return null;
   if (typeof selector === "object" && !("point" in selector)) {
     const indexed = selectIndexedMatch(elements, selector);
     if (indexed !== undefined) return indexed;
   }
-  const clickable = elements.filter((el) => el.clickable);
+  const candidates = preferExactTextMatches(elements, selector);
+  const clickable = candidates.filter((el) => el.clickable);
   return (
-    (clickable.length > 0 ? clickable[clickable.length - 1] : elements[elements.length - 1]) ?? null
+    (clickable.length > 0 ? clickable[clickable.length - 1] : candidates[candidates.length - 1]) ??
+    null
   );
 }
 
@@ -1019,7 +1064,7 @@ function buildWdaService(state: WdaDriverState): RawDriverService {
     ),
 
     findNativeElement: (selector) => {
-      const predicate = buildWdaSystemUIPredicate(selector);
+      const predicate = buildWdaNativePredicate(selector);
       if (!predicate) return Effect.undefined;
       return wdaEffect("WDA predicate find failed", async () => {
         const rawMatches = await withSessionRecovery(state, () =>

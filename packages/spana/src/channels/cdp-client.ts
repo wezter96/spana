@@ -1019,6 +1019,8 @@ export interface CdpFrameTransform {
 export type CdpFrameOffsetResolver = (child: CdpChildSessionInfo) => Promise<CdpFrameTransform>;
 
 const EVAL_START_BINDING = "__spanaEvalStarted";
+/** Called by the page's tap guard when an armed tap landed on its target (see checkTapGuard). */
+const TAP_LANDED_BINDING = "__spanaTapLanded";
 
 /**
  * Reports over Runtime.bindingCalled that user code began to run, then deletes the binding's
@@ -1045,6 +1047,18 @@ function needsCompositorSync(opts?: {
 }) {
   return Boolean(opts?.forAction) && (opts?.stableFrames === 0 || Boolean(opts?.force));
 }
+
+/** A frame that went away or is being replaced (reload, move out of process): look it up again. */
+const FRAME_GONE_ERROR =
+  /Execution context was destroyed|Cannot find context with specified id|No frame for given id|Session with given id not found|No target with given id|Target closed|Inspected target navigated or closed/i;
+
+/** Events that mean a main-frame navigation started or committed (a tap that started one landed). */
+const MAIN_FRAME_NAV_EVENTS = new Set([
+  "Page.frameStartedNavigating",
+  "Page.frameRequestedNavigation",
+  "Page.frameStartedLoading",
+  "Page.frameNavigated",
+]);
 
 /** The main frame waits alone at least this long before an out-of-process iframe may answer (2.39). */
 const MAIN_FRAME_FIRST_MS = 1000;
@@ -1132,6 +1146,12 @@ export class CdpDomChannel implements DomChannel {
   private activeSessionId: string | null = null;
   private childSessions = new Map<string, CdpChildSessionInfo>();
   private inProcessFrameWorlds = new Map<string, number>();
+  /**
+   * CDP frameId per matched `<iframe>` element (`<sessionId>:<page element id>`): the frameId of
+   * an iframe stays the same across its navigations and process swaps, so only an iframe seen for
+   * the first time costs the 2 `DOM.describeNode` round trips.
+   */
+  private iframeFrameIds = new Map<string, string>();
   private frameOffsetResolver?: CdpFrameOffsetResolver;
   /** In-flight requests and open push channels (`<sessionId>:<requestId>`) seen over `Network.*` events. */
   private inflightRequests = new Map<string, string | undefined>();
@@ -1385,6 +1405,10 @@ export class CdpDomChannel implements DomChannel {
     const ctxSidKey = sessionId ?? this.activeSessionId ?? "";
     this.handleLifecycleEvent(method, eventParams, ctxSidKey);
     this.recordEvalStartBinding(method, eventParams);
+    this.recordTapLanded(method, eventParams, sessionId);
+    if (MAIN_FRAME_NAV_EVENTS.has(method)) {
+      this.trackMainFrameNavigation(method, eventParams, sessionId);
+    }
     if (
       method.startsWith("Network.") ||
       method === "Target.detachedFromTarget" ||
@@ -1400,6 +1424,9 @@ export class CdpDomChannel implements DomChannel {
     const prefix = `${ctxSidKey}:`;
     for (const key of this.inProcessFrameWorlds.keys()) {
       if (key.startsWith(prefix)) this.inProcessFrameWorlds.delete(key);
+    }
+    for (const key of this.iframeFrameIds.keys()) {
+      if (key.startsWith(prefix)) this.iframeFrameIds.delete(key);
     }
     for (const key of this.childFrameIds) {
       if (key.startsWith(prefix)) this.childFrameIds.delete(key);
@@ -1418,6 +1445,8 @@ export class CdpDomChannel implements DomChannel {
     this.inProcessFrameWorlds.delete(`${ctxSidKey}:${fid}`);
     if (method === "Page.frameDetached") {
       this.childFrameIds.delete(`${ctxSidKey}:${fid}`);
+      // An iframe element moved in the document gets a new frame.
+      this.forgetIframeFrameId(fid);
       return;
     }
     // Main frame navigation destroys all child frame worlds on this session
@@ -1488,6 +1517,7 @@ export class CdpDomChannel implements DomChannel {
       if (detachedSid) {
         this.mainContextIds.delete(detachedSid);
         this.mainFrameIds.delete(detachedSid);
+        this.tapLandedBindingSessions.delete(detachedSid);
       }
     }
   }
@@ -1499,6 +1529,38 @@ export class CdpDomChannel implements DomChannel {
     if (name?.startsWith(EVAL_START_BINDING) && payload !== undefined) {
       this.evalStarts.add(payload);
     }
+  }
+
+  private isActiveSessionEvent(sessionId: string | undefined): boolean {
+    return !this.activeSessionId || !sessionId || sessionId === this.activeSessionId;
+  }
+
+  private recordTapLanded(
+    method: string,
+    eventParams: CdpJsonObject,
+    sessionId: string | undefined,
+  ): void {
+    if (method !== "Runtime.bindingCalled" || eventParams["name"] !== TAP_LANDED_BINDING) return;
+    if (!this.isActiveSessionEvent(sessionId)) return;
+    this.tapLandedToken = Number(eventParams["payload"]);
+    this.tapLandedListener?.();
+  }
+
+  private trackMainFrameNavigation(
+    method: string,
+    eventParams: CdpJsonObject,
+    sessionId: string | undefined,
+  ): void {
+    if (!this.isActiveSessionEvent(sessionId)) return;
+    if (method === "Page.frameNavigated") {
+      const frame = isRecord(eventParams["frame"]) ? eventParams["frame"] : undefined;
+      if (frame?.["parentId"]) return;
+    } else {
+      const frameId = asOptString(eventParams["frameId"]);
+      const knownMain = this.mainFrameIds.get(sessionId ?? this.activeSessionId ?? "");
+      if (frameId && knownMain && frameId !== knownMain) return;
+    }
+    this.mainFrameNavSeq += 1;
   }
 
   private dispatchEventListeners(
@@ -1568,6 +1630,7 @@ export class CdpDomChannel implements DomChannel {
   setSessionId(sessionId: string | null): void {
     this.activeSessionId = sessionId;
     this.inProcessFrameWorlds.clear();
+    this.iframeFrameIds.clear();
   }
 
   get sessionId(): string | null {
@@ -1590,7 +1653,15 @@ export class CdpDomChannel implements DomChannel {
   }
 
   removeChildSession(sessionId: string): void {
+    this.forgetIframeFrameId(this.childSessions.get(sessionId)?.targetId);
     this.childSessions.delete(sessionId);
+  }
+
+  private forgetIframeFrameId(frameId: string | undefined): void {
+    if (!frameId) return;
+    for (const [key, known] of this.iframeFrameIds) {
+      if (known === frameId) this.iframeFrameIds.delete(key);
+    }
   }
 
   clearChildSessions(): void {
@@ -1603,6 +1674,35 @@ export class CdpDomChannel implements DomChannel {
   }
 
   private useInjectedRuntime = false;
+  private mainFrameNavSeq = 0;
+  private tapGuardArmedNavSeq = -1;
+  /** Numbers each armed tap; the page echoes the number of a tap that landed. */
+  private tapGuardSeq = 0;
+  private tapGuardArmedToken = 0;
+  private tapLandedToken = 0;
+  private tapLandedListener: (() => void) | null = null;
+  private tapLandedBindingSessions = new Set<string>();
+
+  private ensureTapLandedBinding(): void {
+    const sid = this.activeSessionId;
+    const key = sid ?? "";
+    if (this.tapLandedBindingSessions.has(key)) return;
+    this.tapLandedBindingSessions.add(key);
+    // Sent ahead of the arming wait on the same session. The page calls it only when present, so
+    // a binding that is not there yet only means the guard is asked afterwards, as before.
+    void this.sendCommand("Runtime.addBinding", { name: TAP_LANDED_BINDING }, sid).catch(() => {
+      this.tapLandedBindingSessions.delete(key);
+    });
+  }
+
+  /** An armed tap gets its own number, which the page echoes over the binding when it lands. */
+  private numberTapGuard(
+    opts: DomWaitForSelectorOptions | undefined,
+  ): DomWaitForSelectorOptions | undefined {
+    if (!opts?.armTapGuard) return opts;
+    this.ensureTapLandedBinding();
+    return { ...opts, tapGuardToken: ++this.tapGuardSeq };
+  }
 
   /**
    * Answer failFastWhenIdle's "is the network quiet?" from `Network.*` events instead of a
@@ -1741,10 +1841,59 @@ export class CdpDomChannel implements DomChannel {
   }
 
   async checkTapGuard(): Promise<boolean> {
-    const res = await this.evaluateFast<boolean>(
+    const armedSeq = this.tapGuardArmedNavSeq;
+    this.tapGuardArmedNavSeq = -1;
+    // The pointer events already started a main-frame navigation: the click landed and the
+    // departing execution context is being torn down, so skip the Runtime.evaluate round trip.
+    if (armedSeq >= 0 && this.mainFrameNavSeq !== armedSeq) return false;
+    const evalPromise = this.evaluateOnSessionWithTimeout<boolean>(
+      this.activeSessionId,
       "(window.__spanaRt&&window.__spanaRt.checkTapGuard?window.__spanaRt.checkTapGuard():(()=>{const m=!!window.__spanaTapMissed;if(window.__spanaTapGuardCleanup)window.__spanaTapGuardCleanup();delete window.__spanaTapMissed;return m;})())",
-    );
-    return res;
+      1_500,
+    ).catch(() => false);
+    if (armedSeq < 0) return evalPromise;
+    // A tap that landed reports so over the binding, with the number it was armed with, about
+    // when the input is acknowledged: one round trip sooner than the eval's answer. The eval still
+    // runs, and disarms the guard before any later command on this session does. A miss, a report
+    // for another tap, or no report waits for the eval.
+    const landed = this.waitTapLanded(this.tapGuardArmedToken);
+    const navStarted = this.waitMainFrameNavigation(armedSeq);
+    try {
+      return await Promise.race([evalPromise, navStarted.promise, landed]);
+    } finally {
+      this.tapLandedListener = null;
+      navStarted.cancel();
+    }
+  }
+
+  private waitTapLanded(armedToken: number): Promise<false> {
+    return new Promise<false>((resolve) => {
+      const check = () => {
+        if (this.tapLandedToken === armedToken) resolve(false);
+      };
+      this.tapLandedListener = check;
+      check();
+    });
+  }
+
+  /** Resolves once a main-frame navigation started after the tap was armed at `armedSeq`. */
+  private waitMainFrameNavigation(armedSeq: number): {
+    promise: Promise<false>;
+    cancel: () => void;
+  } {
+    const offs: Array<() => void> = [];
+    const cancel = () => {
+      for (const off of offs.splice(0)) off();
+    };
+    const promise = new Promise<false>((resolve) => {
+      const onNav = (_p: CdpJsonObject, sid?: string) => {
+        if (!this.isActiveSessionEvent(sid) || this.mainFrameNavSeq === armedSeq) return;
+        cancel();
+        resolve(false);
+      };
+      for (const method of MAIN_FRAME_NAV_EVENTS) offs.push(this.onEvent(method, onNav));
+    });
+    return { promise, cancel };
   }
 
   private async invokeDom<T>(
@@ -2322,19 +2471,7 @@ export class CdpDomChannel implements DomChannel {
     frameSel: Selector | undefined,
     contextId?: number,
     sessionId?: string | null,
-  ): Promise<
-    Array<{
-      frameId?: string;
-      src: string;
-      name: string;
-      x: number;
-      y: number;
-      scaleX: number;
-      scaleY: number;
-      sameOriginAccessible: boolean;
-      isSrcdoc?: boolean;
-    }>
-  > {
+  ): Promise<InspectedIframeMeta[]> {
     const matcherFn = `function __matchIframes(fSel) {
       var iframes = Array.from(document.querySelectorAll("iframe"));
       var matched = [];
@@ -2361,22 +2498,16 @@ export class CdpDomChannel implements DomChannel {
     }`;
 
     const metaList = await this.evaluateOnSessionWithTimeout<
-      Array<{
-        src: string;
-        name: string;
-        x: number;
-        y: number;
-        scaleX: number;
-        scaleY: number;
-        sameOriginAccessible: boolean;
-        isSrcdoc?: boolean;
-      }>
+      Array<Omit<InspectedIframeMeta, "frameId"> & { elId?: string }>
     >(
       sessionId,
       `((fSel) => {
         try {
           ${matcherFn}
+          var reg = window.__spanaIframeIds || (window.__spanaIframeIds = { doc: Math.random().toString(36).slice(2), n: 0, ids: new WeakMap() });
           return __matchIframes(fSel).map((el) => {
+            var elId = reg.ids.get(el);
+            if (!elId) { elId = reg.doc + ":" + (++reg.n); reg.ids.set(el, elId); }
             var r = el.getBoundingClientRect();
             var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
             var cs = win && win.getComputedStyle ? win.getComputedStyle(el) : null;
@@ -2406,6 +2537,7 @@ export class CdpDomChannel implements DomChannel {
               accessible = !crossOriginSrc && Boolean(el.contentDocument && el.contentDocument.documentElement);
             } catch (e) {}
             return {
+              elId: elId,
               src: el.src || "",
               name: el.getAttribute("name") || "",
               x: r.left + bLeft * sx,
@@ -2428,50 +2560,57 @@ export class CdpDomChannel implements DomChannel {
     if (!Array.isArray(metaList) || metaList.length === 0) return [];
 
     // Resolve exact CDP frameId for each matched <iframe> via DOM.describeNode so multiple
-    // iframes sharing an origin never collide (2.18d).
+    // iframes sharing an origin never collide (2.18d). An iframe seen before is looked up in
+    // the cache instead.
+    const sidKey = sessionId ?? this.activeSessionId ?? "";
     return Promise.all(
-      metaList.map(async (info, idx) => {
-        let frameId: string | undefined;
-        try {
-          const evalParams: CdpRuntimeEvaluateParams = {
-            expression: `((fSel, idx) => { ${matcherFn} return __matchIframes(fSel)[idx] || null; })(${JSON.stringify(frameSel)}, ${idx})`,
-            returnByValue: false,
-          };
-          if (contextId !== undefined) evalParams.contextId = contextId;
-          const evalRes = await this.sendCommand<{ result?: { objectId?: string } }>(
-            "Runtime.evaluate",
-            evalParams,
+      metaList.map(async ({ elId, ...info }, idx) => {
+        const cacheKey = elId ? `${sidKey}:${elId}` : undefined;
+        const item: InspectedIframeMeta = info;
+        const known = cacheKey ? this.iframeFrameIds.get(cacheKey) : undefined;
+        const frameId =
+          known ??
+          (await this.describeIframeFrameId(
+            `((fSel, idx) => { ${matcherFn} return __matchIframes(fSel)[idx] || null; })(${JSON.stringify(frameSel)}, ${idx})`,
+            contextId,
             sessionId,
-            2_000,
-          );
-          const objectId = evalRes.result?.objectId;
-          if (objectId) {
-            const desc = await this.sendCommand<{
-              node?: { frameId?: string; contentDocument?: { frameId?: string } };
-            }>("DOM.describeNode", { objectId, depth: 1 }, sessionId, 2_000).catch(() => null);
-            frameId = desc?.node?.contentDocument?.frameId ?? desc?.node?.frameId;
-            void this.sendCommand("Runtime.releaseObject", { objectId }, sessionId, 1_000).catch(
-              ignoreBestEffortFailure,
-            );
-          }
-        } catch {
-          // Fall back to src/name matching if DOM.describeNode is unavailable
+          ));
+        if (frameId) {
+          item.frameId = frameId;
+          if (cacheKey) this.iframeFrameIds.set(cacheKey, frameId);
         }
-        const item: {
-          frameId?: string;
-          src: string;
-          name: string;
-          x: number;
-          y: number;
-          scaleX: number;
-          scaleY: number;
-          sameOriginAccessible: boolean;
-          isSrcdoc?: boolean;
-        } = Object.assign({}, info);
-        if (frameId) item.frameId = frameId;
         return item;
       }),
     );
+  }
+
+  /** The CDP frameId of the `<iframe>` element `expression` evaluates to (2 round trips). */
+  private async describeIframeFrameId(
+    expression: string,
+    contextId: number | undefined,
+    sessionId: string | null | undefined,
+  ): Promise<string | undefined> {
+    try {
+      const evalParams: CdpRuntimeEvaluateParams = { expression, returnByValue: false };
+      if (contextId !== undefined) evalParams.contextId = contextId;
+      const evalRes = await this.sendCommand<{ result?: { objectId?: string } }>(
+        "Runtime.evaluate",
+        evalParams,
+        sessionId,
+        2_000,
+      );
+      const objectId = evalRes.result?.objectId;
+      if (!objectId) return undefined;
+      const desc = await this.sendCommand<{
+        node?: { frameId?: string; contentDocument?: { frameId?: string } };
+      }>("DOM.describeNode", { objectId, depth: 1 }, sessionId, 2_000).catch(() => null);
+      void this.sendCommand("Runtime.releaseObject", { objectId }, sessionId, 1_000).catch(
+        ignoreBestEffortFailure,
+      );
+      return desc?.node?.contentDocument?.frameId ?? desc?.node?.frameId;
+    } catch {
+      return undefined; // Fall back to src/name matching if DOM.describeNode is unavailable
+    }
   }
 
   /**
@@ -2561,6 +2700,8 @@ export class CdpDomChannel implements DomChannel {
     for (const info of topInfos) {
       if (info.sameOriginAccessible) continue;
       const match = matchInfoToFrame(info, flatFrames);
+      // A frame that just moved out of process answers on its own session, not here.
+      if (match && this.isChildSessionFrame(match.id)) continue;
       pushUniqueResolvedFrame(out, match, {
         x: info.x,
         y: info.y,
@@ -2571,9 +2712,27 @@ export class CdpDomChannel implements DomChannel {
     return out;
   }
 
-  private async resolveInProcessChildFrames(selector: Selector): Promise<ResolvedInProcessFrame[]> {
+  /** Same-origin iframes are reached from the parent realm, out-of-process ones on their session. */
+  private needsFrameTree(known: readonly InspectedIframeMeta[] | undefined): boolean {
+    if (!known || known.length === 0) return true;
+    return !known.every((i) => i.sameOriginAccessible || this.isChildSessionFrame(i.frameId));
+  }
+
+  private isChildSessionFrame(frameId: string | undefined): boolean {
+    if (!frameId) return false;
+    for (const child of this.childSessions.values()) {
+      if (child.targetId === frameId) return true;
+    }
+    return false;
+  }
+
+  /** `known`: the matching iframes when the caller already looked them up. */
+  private async resolveInProcessChildFrames(
+    selector: Selector,
+    known?: readonly InspectedIframeMeta[],
+  ): Promise<ResolvedInProcessFrame[]> {
     const frameSel = this.getExplicitFrame(selector);
-    if (!frameSel) return [];
+    if (!frameSel || !this.needsFrameTree(known)) return [];
 
     const treeRes = await this.sendCommand<{
       frameTree?: {
@@ -2587,7 +2746,7 @@ export class CdpDomChannel implements DomChannel {
     const flatFrames = flattenCdpFrameTree(treeRes.frameTree.childFrames, topFrameId);
     if (flatFrames.length === 0) return [];
 
-    const topInfos = await this.inspectMatchingIframes(frameSel);
+    const topInfos = known ?? (await this.inspectMatchingIframes(frameSel));
     // Same-origin accessible iframes (including `<iframe sandbox="allow-same-origin">` without
     // `allow-scripts`) are traversed directly in the parent realm via `iframe.contentDocument`.
     if (topInfos.length > 0 && topInfos.every((info) => info.sameOriginAccessible)) {
@@ -2685,7 +2844,10 @@ export class CdpDomChannel implements DomChannel {
     }
   }
 
-  private async resolveMatchingChildSessions(selector: Selector): Promise<CdpChildSessionInfo[]> {
+  private async resolveMatchingChildSessions(
+    selector: Selector,
+    known?: readonly InspectedIframeMeta[],
+  ): Promise<CdpChildSessionInfo[]> {
     const all = Array.from(this.childSessions.values());
     if (all.length === 0) return [];
     const frameSel = this.getExplicitFrame(selector);
@@ -2693,7 +2855,7 @@ export class CdpDomChannel implements DomChannel {
 
     const hints = extractFrameSelectorHints(frameSel);
     // Prefer exact CDP frameId matching via DOM.describeNode so multiple iframes sharing an origin never collide (2.18d)
-    const inspected = await this.inspectMatchingIframes(frameSel);
+    const inspected = known ?? (await this.inspectMatchingIframes(frameSel));
     const exactFrameIds = new Set(
       inspected.map((i) => i.frameId).filter((id): id is string => Boolean(id)),
     );
@@ -2737,7 +2899,7 @@ export class CdpDomChannel implements DomChannel {
     const syntheticSel: Selector = { css: "*", frame: frameSelector };
 
     // 2. In-process cross-origin / opaque-sandboxed child frames (with `allow-scripts`)
-    const [firstInProcess] = await this.resolveInProcessChildFrames(syntheticSel);
+    const [firstInProcess] = await this.resolveInProcessChildFrames(syntheticSel, inspected);
     if (firstInProcess) {
       const ctxId = await this.getOrCreateFrameWorld(firstInProcess.frameId);
       return this.evaluateOnSessionWithTimeout<T>(
@@ -2752,7 +2914,7 @@ export class CdpDomChannel implements DomChannel {
 
     // 3. OOPIF child sessions
     if (this.childSessions.size > 0) {
-      const [firstCandidate] = await this.resolveMatchingChildSessions(syntheticSel);
+      const [firstCandidate] = await this.resolveMatchingChildSessions(syntheticSel, inspected);
       if (firstCandidate) {
         return this.evaluateOnSession<T>(firstCandidate.sessionId, frameExpr);
       }
@@ -3045,13 +3207,18 @@ export class CdpDomChannel implements DomChannel {
   ): Promise<DomElementMatch[]> {
     const frameAction = Boolean(opts?.forAction) && this.hasExplicitFrame(selector);
     const knownViewport = frameAction ? await this.revealFrameElement(selector) : null;
-    const matches = await this.waitForSelectorOnceRaw(selector, opts);
+    const waitOpts = this.numberTapGuard(opts);
+    const matches = await this.waitForSelectorOnceRaw(selector, waitOpts);
+    if (waitOpts?.armTapGuard && matches.length > 0) {
+      this.tapGuardArmedNavSeq = this.mainFrameNavSeq;
+      this.tapGuardArmedToken = waitOpts.tapGuardToken ?? 0;
+    }
     if (!frameAction || matches.length === 0) return matches;
     if (await this.clickPointsOnScreen(matches, knownViewport)) return matches;
     await this.scrollIntoView(selector).catch(ignoreBestEffortFailure);
     this.frameLayoutChangedAt = Date.now();
     const again = await this.waitForSelectorOnceRaw(selector, {
-      ...opts,
+      ...waitOpts,
       timeoutMs: Math.min(opts?.timeoutMs ?? 5000, 1000),
     });
     return again.length > 0 && (await this.clickPointsOnScreen(again, knownViewport)) ? again : [];
@@ -3188,10 +3355,11 @@ export class CdpDomChannel implements DomChannel {
     remaining: number,
     opts: DomWaitForSelectorOptions | undefined,
     finishPoller: (hits: DomElementMatch[]) => void,
+    known?: readonly InspectedIframeMeta[],
   ): Promise<void> {
     if (this.childSessions.size === 0) return;
     const remOpts = { ...opts, timeoutMs: remaining };
-    const appearedOopif = await this.resolveMatchingChildSessions(selector);
+    const appearedOopif = await this.resolveMatchingChildSessions(selector, known);
     for (const child of appearedOopif) {
       if (triedSessionIds.has(child.sessionId)) continue;
       triedSessionIds.add(child.sessionId);
@@ -3217,9 +3385,10 @@ export class CdpDomChannel implements DomChannel {
     remaining: number,
     opts: DomWaitForSelectorOptions | undefined,
     finishPoller: (hits: DomElementMatch[]) => void,
+    known?: readonly InspectedIframeMeta[],
   ): Promise<void> {
     const remOpts = { ...opts, timeoutMs: remaining };
-    const appearedFrames = await this.resolveInProcessChildFrames(selector);
+    const appearedFrames = await this.resolveInProcessChildFrames(selector, known);
     for (const frame of appearedFrames) {
       if (triedFrameIds.has(frame.frameId)) continue;
       triedFrameIds.add(frame.frameId);
@@ -3286,6 +3455,7 @@ export class CdpDomChannel implements DomChannel {
       await new Promise((r) => setTimeout(r, 50));
       if (isDone()) break;
       const remaining = Math.max(200, deadline - Date.now());
+      const polled = await this.inspectMatchingIframes(this.getExplicitFrame(selector));
       await this.launchNewOopifWaiters(
         selector,
         innerSel,
@@ -3293,6 +3463,7 @@ export class CdpDomChannel implements DomChannel {
         remaining,
         opts,
         finishPoller,
+        polled,
       );
       if (isDone()) break;
       await this.launchNewInProcessFrameWaiters(
@@ -3302,6 +3473,7 @@ export class CdpDomChannel implements DomChannel {
         remaining,
         opts,
         finishPoller,
+        polled,
       );
     }
     finishPoller([]);
@@ -3309,10 +3481,11 @@ export class CdpDomChannel implements DomChannel {
 
   private async verifyExplicitFramePresent(selector: Selector, timeoutMs: number): Promise<void> {
     const frameSel = this.getExplicitFrame(selector);
+    const finalLook = await this.inspectMatchingIframes(frameSel);
     const stillMissing =
-      (await this.inspectMatchingIframes(frameSel)).length === 0 &&
-      (await this.resolveInProcessChildFrames(selector)).length === 0 &&
-      (await this.resolveMatchingChildSessions(selector)).length === 0;
+      finalLook.length === 0 &&
+      (await this.resolveInProcessChildFrames(selector, finalLook)).length === 0 &&
+      (await this.resolveMatchingChildSessions(selector, finalLook)).length === 0;
     if (stillMissing) {
       throw new Error(
         `Iframe matching ${JSON.stringify(frameSel)} not found within ${timeoutMs}ms`,
@@ -3327,9 +3500,17 @@ export class CdpDomChannel implements DomChannel {
   ): Promise<DomElementMatch[]> {
     const rpcTimeout = Math.max((opts?.timeoutMs ?? 5000) + 5000, this.timeoutMs);
     const innerSel = this.stripFrameFromSelector(selector);
+    // One look at the matching iframes serves both resolvers.
+    const inspected = explicitFrame
+      ? await this.inspectMatchingIframes(this.getExplicitFrame(selector))
+      : undefined;
     const candidates =
-      this.childSessions.size > 0 ? await this.resolveMatchingChildSessions(selector) : [];
-    const inProcessFrames = explicitFrame ? await this.resolveInProcessChildFrames(selector) : [];
+      this.childSessions.size > 0
+        ? await this.resolveMatchingChildSessions(selector, inspected)
+        : [];
+    const inProcessFrames = explicitFrame
+      ? await this.resolveInProcessChildFrames(selector, inspected)
+      : [];
 
     const racers = this.buildWaitForSelectorRacers(
       selector,
@@ -3367,10 +3548,12 @@ export class CdpDomChannel implements DomChannel {
       effectiveOpts = mainOnly.remainingOpts;
     }
 
-    // Fast immediate check on main frame first, then attached OOPIF / in-process frames
-    const immediate = await this.query(selector);
-    const filtered = immediate.filter((m) => m.visible && (!effectiveOpts?.forAction || m.enabled));
-    if (filtered.length > 0 && !effectiveOpts?.forAction) return filtered;
+    // Fast immediate check on main frame first, then attached OOPIF / in-process frames. An action
+    // waits for an actionable match below anyway, so it skips this look (up to 5 round trips in a frame).
+    if (!effectiveOpts?.forAction) {
+      const filtered = (await this.query(selector)).filter((m) => m.visible);
+      if (filtered.length > 0) return filtered;
+    }
 
     const finalMatches = await this.raceWaitForSelectorAcrossFrames(
       selector,
@@ -3455,7 +3638,7 @@ export class CdpDomChannel implements DomChannel {
       return { found: true, result: mainRes };
     }
 
-    const inProcessFrames = await this.resolveInProcessChildFrames(selector);
+    const inProcessFrames = await this.resolveInProcessChildFrames(selector, inspected);
     if (inProcessFrames.length > 0) {
       let lastRes: DomWaitForMatchResult = { matched: false };
       for (const frame of inProcessFrames) {
@@ -3472,7 +3655,7 @@ export class CdpDomChannel implements DomChannel {
       return { found: true, result: lastRes };
     }
 
-    return this.tryMatchExplicitChildSessions(selector, innerSel, remOpts, remRpc);
+    return this.tryMatchExplicitChildSessions(selector, innerSel, remOpts, remRpc, inspected);
   }
 
   private async tryMatchExplicitChildSessions(
@@ -3480,9 +3663,10 @@ export class CdpDomChannel implements DomChannel {
     innerSel: Selector,
     remOpts: DomWaitForMatchOptions,
     remRpc: number,
+    known?: readonly InspectedIframeMeta[],
   ): Promise<{ found: boolean; result: DomWaitForMatchResult }> {
     const candidates =
-      this.childSessions.size > 0 ? await this.resolveMatchingChildSessions(selector) : [];
+      this.childSessions.size > 0 ? await this.resolveMatchingChildSessions(selector, known) : [];
     if (candidates.length === 0) return { found: false, result: { matched: false } };
     let lastRes: DomWaitForMatchResult = { matched: false };
     for (const child of candidates) {
@@ -3640,27 +3824,49 @@ export class CdpDomChannel implements DomChannel {
     return { tried: true, ok: false };
   }
 
-  private async fillInProcessFrames(
+  /**
+   * One fill attempt in each matching cross-origin frame: true filled, false a frame answered
+   * (present but not fillable), undefined no frame answered (none yet, or gone mid-call).
+   */
+  private async tryFillCrossOriginFrames(
     selector: Selector,
     innerSel: Selector,
     value: string,
-    rpcTimeout: number,
-    opts?: DomFillOptions,
-  ): Promise<{ tried: boolean; ok: boolean }> {
-    const inProcessFrames = await this.resolveInProcessChildFrames(selector);
-    if (inProcessFrames.length === 0) return { tried: false, ok: false };
-    const childFallback = () => buildDomFillScript(innerSel, value, opts);
-    for (const frame of inProcessFrames) {
-      const ok = await this.invokeInProcessFrame<boolean>(
-        frame.frameId,
-        "fill",
-        [innerSel, value, opts ?? {}],
-        childFallback,
-        rpcTimeout,
-      ).catch(() => false);
-      if (ok) return { tried: true, ok: true };
+    inspected: readonly InspectedIframeMeta[],
+    opts: DomFillOptions,
+  ): Promise<boolean | undefined> {
+    const rpc = Math.max((opts.timeoutMs ?? 5000) + 5000, this.timeoutMs);
+    const fallback = () => buildDomFillScript(innerSel, value, opts);
+    const inProcess = await this.resolveInProcessChildFrames(selector, inspected);
+    const holders =
+      this.childSessions.size > 0
+        ? await this.resolveMatchingChildSessions(selector, inspected)
+        : [];
+    const attempts = [
+      ...inProcess.map(
+        (frame) => () =>
+          this.invokeInProcessFrame<boolean>(
+            frame.frameId,
+            "fill",
+            [innerSel, value, opts],
+            fallback,
+            rpc,
+          ),
+      ),
+      ...holders.map(
+        (child) => () =>
+          this.invokeDom<boolean>(child.sessionId, "fill", [innerSel, value, opts], fallback, rpc),
+      ),
+    ];
+    let answered = false;
+    for (const attempt of attempts) {
+      const ok = await attempt().then(Boolean, (err: unknown) =>
+        FRAME_GONE_ERROR.test(err instanceof Error ? err.message : String(err)) ? undefined : false,
+      );
+      if (ok) return true;
+      if (ok === false) answered = true;
     }
-    return { tried: true, ok: false };
+    return answered ? false : undefined;
   }
 
   private async fillExplicitFrame(
@@ -3670,19 +3876,37 @@ export class CdpDomChannel implements DomChannel {
     rpcTimeout: number,
     opts?: DomFillOptions,
   ): Promise<boolean> {
-    const inProcess = await this.fillInProcessFrames(selector, innerSel, value, rpcTimeout, opts);
-    if (inProcess.tried) return inProcess.ok;
-
-    // An out-of-process frame: the main page's fill script cannot see into it.
-    const oopif = await this.fillChildSessions(selector, innerSel, value, rpcTimeout, opts);
-    if (oopif.tried) return oopif.ok;
-
+    // A cross-origin frame: the main page's fill script cannot see into it and used to wait out
+    // the whole timeout before the frame was tried. Only an answer from the frame ends this
+    // (filled, or present but not fillable: the caller then types); a frame that throws
+    // (reloading, or moving out of process right after load) is looked up again. A same-origin
+    // frame is filled from the main page below.
+    const deadline = Date.now() + (opts?.timeoutMs ?? 5000);
+    const remaining = (): DomFillOptions => ({
+      ...opts,
+      timeoutMs: Math.max(10, deadline - Date.now()),
+    });
+    for (;;) {
+      const inspected = await this.inspectMatchingIframes(this.getExplicitFrame(selector));
+      if (inspected.some((i) => i.sameOriginAccessible)) break;
+      const result = await this.tryFillCrossOriginFrames(
+        selector,
+        innerSel,
+        value,
+        inspected,
+        remaining(),
+      );
+      if (result !== undefined) return result;
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const mainOpts = remaining();
     const mainFilled = await this.invokeDom<boolean>(
       undefined,
       "fill",
-      [selector, value, opts ?? {}],
-      () => buildDomFillScript(selector, value, opts),
-      rpcTimeout,
+      [selector, value, mainOpts],
+      () => buildDomFillScript(selector, value, mainOpts),
+      Math.max((mainOpts.timeoutMs ?? 5000) + 5000, this.timeoutMs),
     );
     if (mainFilled) return true;
     return (await this.fillChildSessions(selector, innerSel, value, rpcTimeout, opts)).ok;
@@ -3840,6 +4064,7 @@ export class CdpDomChannel implements DomChannel {
   async disconnect(): Promise<void> {
     this.connected = false;
     this.inProcessFrameWorlds.clear();
+    this.tapLandedBindingSessions.clear();
     this.rejectAllPending(new Error("CDP channel disconnected"));
     if (this.ws) {
       const ws = this.ws;

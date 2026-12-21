@@ -58,6 +58,12 @@ export interface FlowConfig<R extends string = string> {
   platforms?: Platform[];
   timeout?: number;
   autoLaunch?: boolean; // default true
+  /**
+   * Web/Electron: the page the flow starts on. Relative paths resolve against `baseUrl` /
+   * `apps.web.url`; the flow launches straight there (one navigation, even with `autoLaunch: false`).
+   * Ignored on native platforms.
+   */
+  url?: string;
   /** Per-flow launch defaults. Merged with project launchOptions and manual app.launch() calls. */
   launchOptions?: LaunchOptions<R>;
   /** Per-flow base URL overriding `apps.web.url` for relative paths in this flow. */

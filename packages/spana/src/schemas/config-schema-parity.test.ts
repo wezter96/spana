@@ -17,6 +17,10 @@ describe("config schema parity with TypeScript types", () => {
       locale: "en_US",
       engine: "auto" as const,
       inputEngine: "auto" as const,
+      apksimBinaryPath: "/usr/local/bin/apksim",
+      apksimControlPort: 7001,
+      apksimHeadless: true,
+      slim: false,
       tapStrategy: "actions" as const,
       agentSimDevice: "p",
       reduceMotion: true,
@@ -92,5 +96,25 @@ describe("config schema parity with TypeScript types", () => {
     });
     expect(parsed.apps?.ios?.engine).toBe("wda");
     expect(parsed.apps?.ios?.inputEngine).toBe("hid");
+  });
+
+  test("accepts apksim, simslim and hydrated web execution keys", () => {
+    const parsed = validateConfig({
+      apps: {
+        android: { packageName: "com.example.app", engine: "apksim", apksimHeadless: false },
+        ios: { bundleId: "com.example.ios", slim: true },
+      },
+      execution: {
+        web: {
+          contextIsolation: "hydrated",
+          hydratedResetScript: "window.__spanaReset?.()",
+          autoLaunch: false,
+        },
+      },
+    });
+    expect(parsed.apps?.android?.engine).toBe("apksim");
+    expect(parsed.apps?.ios?.slim).toBe(true);
+    expect(parsed.execution?.web?.contextIsolation).toBe("hydrated");
+    expect(parsed.execution?.web?.autoLaunch).toBe(false);
   });
 });

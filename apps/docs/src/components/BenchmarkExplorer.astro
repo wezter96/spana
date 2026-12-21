@@ -1,0 +1,1031 @@
+---
+// Every number below is read from the measured suite output, so the explorer cannot drift from it.
+import results from "../../../../benchmarks/cross-platform-suite/results.json";
+
+type Row = {
+  label: string;
+  value: number;
+  runs: number[];
+  tone: string;
+  unit?: string;
+  passed?: string;
+  mode?: string;
+  badges?: string[];
+  cold?: boolean;
+};
+type TableRow = { cells: string[]; mode?: string };
+type Segment = { key: string; label: string; value: number };
+type Block = { tabs: string; combo?: string; title?: string; caption?: string; half?: boolean } & (
+  | { kind: "bars"; rows: Row[] }
+  | { kind: "table"; head: string[]; rows: TableRow[]; numeric?: boolean }
+  | { kind: "kpis"; items: { value: string; label: string; sub: string }[] }
+  | { kind: "stack"; rows: { label: string; sub: string; total: number; segments: Segment[] }[] }
+  | { kind: "prose"; html: string[] }
+);
+
+const num = (n: number) => n.toLocaleString("en-US");
+const ms = (n: number) => `${num(n)} ms`;
+const x = (n: number) => `${n.toFixed(2)}×`;
+const sec = (n: number, digits = 1) => `${(n / 1000).toFixed(digits)} s`;
+const mib = (bytes: number) => Math.round(bytes / 2 ** 20);
+
+const { hosts } = results;
+const hostOptions = [
+  {
+    key: "linuxX64",
+    label: "Linux Ryzen 9 (post-opt)",
+    detail: `${hosts.linux.cpu}, ${hosts.linux.cores} threads · ${hosts.linux.chromium} · Playwright ${hosts.linux.playwright} · WDIO ${hosts.linux.wdio}`,
+  },
+  {
+    key: "darwinArm64",
+    label: "Apple M4 Pro",
+    detail: `${hosts.darwin.cpu}, ${hosts.darwin.cores} cores · ${hosts.darwin.chromium} · Playwright ${hosts.darwin.playwright} · WDIO ${hosts.darwin.wdio}`,
+  },
+] as const;
+const workerOptions = [
+  { key: "4w", label: "4 workers" },
+  { key: "1w", label: "1 worker" },
+] as const;
+const modes = [
+  { key: "fresh", label: "Fresh" },
+  { key: "hot-cache", label: "Hot-cache" },
+  { key: "hydrated", label: "Hydrated*" },
+] as const;
+const tabs = [
+  { key: "overview", label: "Overview" },
+  { key: "web", label: "Web (40 flows)" },
+  { key: "electron", label: "Electron (10)" },
+  { key: "android", label: "Android (6)" },
+  { key: "ios", label: "iOS Simulators" },
+  { key: "profiler", label: "Profiler Anatomy" },
+] as const;
+const defaultCombo = `${hostOptions[0].key}-${workerOptions[0].key}`;
+
+const median = (runner: string, rows: { runner: string; medianMs: number }[]) =>
+  rows.find((r) => r.runner.startsWith(runner))?.medianMs ?? Number.NaN;
+
+const blocks: Block[] = [];
+
+// ---- Overview KPIs ----
+const linux4w = results.web40Flows.linuxX64["4w"];
+const hot4w = median("Spana CDP (hot-cache)", linux4w);
+const [electronSpana, electronWdio] = results.electron10Flows.darwinArm64;
+const androidRows = results.android6ComposeFlows.darwinArm64.rows;
+const apksim = androidRows[0];
+const appium = androidRows[androidRows.length - 1];
+const sim = results.ios.darwinSimSlimResourceMeasurement;
+const linuxIos = results.ios.linuxX64AgentSim5Flows;
+blocks.push({
+  kind: "kpis",
+  tabs: "overview",
+  items: [
+    {
+      value: ms(hot4w),
+      label: "40 web flows · Linux 4w, default hot-cache",
+      sub: `${x(median("Playwright", linux4w) / hot4w)} Playwright · ${x(median("WebdriverIO", linux4w) / hot4w)} WDIO`,
+    },
+    {
+      value: x(electronWdio.medianMs / electronSpana.medianMs),
+      label: "faster than WDIO on Electron",
+      sub: `${ms(electronSpana.medianMs)} vs ${ms(electronWdio.medianMs)}, 10/10 flows`,
+    },
+    {
+      value: ms(apksim.medianMs),
+      label: "6 Android Compose flows on apksim",
+      sub: `0 s VM boot vs ${results.android6ComposeFlows.darwinArm64.avdBootSec} s AVD + ${ms(appium.medianMs)} Appium`,
+    },
+    {
+      value: x(sim.stock.memoryBytes / sim.slimReboot.memoryBytes),
+      label: "less iOS simulator RAM with simslim",
+      sub: `${num(mib(sim.slimReboot.memoryBytes))} vs ${num(mib(sim.stock.memoryBytes))} MiB · ${sec(linuxIos.medianMs)} iOS on Linux`,
+    },
+  ],
+});
+
+// ---- Web: one bar chart and one table per host × workers ----
+const webTables: Block[] = [];
+for (const host of hostOptions) {
+  for (const w of workerOptions) {
+    const raw = results.web40Flows[host.key][w.key];
+    const pw = median("Playwright", raw);
+    const wdio = median("WebdriverIO", raw);
+    const rows: Row[] = raw
+      .map((r) => {
+        const mode = r.runner.match(/\((fresh|hot-cache|hydrated)\)/)?.[1];
+        const isPw = r.runner.startsWith("Playwright");
+        return {
+          label: mode ? `Spana ${mode}${mode === "hydrated" ? "*" : ""}` : r.runner,
+          value: r.medianMs,
+          runs: r.runsMs,
+          passed: r.passed,
+          tone: mode ?? (isPw ? "pw" : "wdio"),
+          mode,
+          badges: mode ? [`${x(pw / r.medianMs)} PW`, `${x(wdio / r.medianMs)} WDIO`] : undefined,
+        };
+      })
+      .toSorted((a, b) => a.value - b.value);
+    const combo = `${host.key}-${w.key}`;
+    blocks.push({
+      kind: "bars",
+      tabs: "overview web",
+      combo,
+      title: `Web · 40 flows · ${host.label} · ${w.label}`,
+      caption: host.detail,
+      rows,
+    });
+    webTables.push({
+      kind: "table",
+      tabs: "web",
+      combo,
+      title: "Raw timings, 3 runs",
+      numeric: true,
+      head: ["Runner", "Run 1", "Run 2", "Run 3", "Median", "vs PW", "vs WDIO", "Pass"],
+      rows: rows.map((r) => ({
+        mode: r.mode,
+        cells: [
+          r.label,
+          ...r.runs.map(num),
+          ms(r.value),
+          x(pw / r.value),
+          x(wdio / r.value),
+          r.passed ?? "",
+        ],
+      })),
+    });
+  }
+}
+blocks.push(...webTables, {
+  kind: "prose",
+  tabs: "overview web",
+  html: [
+    "<strong>*</strong> <code>contextIsolation: \"hydrated\"</code> is opt-in: it keeps tab 0's booted SPA alive across flows and resets cookies, storage, routes and app state through <code>hydratedResetScript</code>. <code>fresh</code> and <code>hot-cache</code> isolate every flow, as Playwright does. WebdriverIO reuses one browser session per spec file (8 specs × 5 tests) and clears cookies and storage per test. Linux rows were measured after the <code>autoLaunch: false</code> and OOPIF-caching pass; macOS rows before it.",
+  ],
+});
+
+// ---- Electron ----
+const electronRows: Row[] = results.electron10Flows.darwinArm64.map((r) => {
+  const spana = r.runner.startsWith("Spana");
+  return {
+    label: r.runner.replace(/ \(1w\)$/, ""),
+    value: r.medianMs,
+    runs: r.runsMs,
+    passed: r.passed,
+    tone: spana ? "hydrated" : "wdio",
+    badges: spana ? [`${x(electronWdio.medianMs / r.medianMs)} WDIO`] : undefined,
+  };
+});
+blocks.push(
+  {
+    kind: "bars",
+    tabs: "overview electron",
+    half: true,
+    title: "Electron · 10 flows",
+    caption: `Electron ${hosts.darwin.electron} · ${hosts.darwin.cpu} · 1 worker`,
+    rows: electronRows,
+  },
+  {
+    kind: "table",
+    tabs: "electron",
+    title: "Workflow coverage",
+    head: ["Runner", "Driver path", "Session model", "Pass"],
+    rows: [
+      {
+        cells: [
+          electronRows[0].label,
+          "Direct CDP to the renderer, no ChromeDriver",
+          "Fresh app lifecycle per flow",
+          electronSpana.passed,
+        ],
+      },
+      {
+        cells: [
+          electronRows[1].label,
+          "ChromeDriver through <code>@wdio/electron-service</code>",
+          "One session shared by all 10 tests",
+          electronWdio.passed,
+        ],
+      },
+    ],
+  },
+  {
+    kind: "prose",
+    tabs: "electron",
+    html: [
+      "Both runners drive the same Electron binary through the same 10 workflows: landing hero with i18n and theme toggle, listing search with filters and drawer, login and logout, a 3-step wizard, CRUD with delete confirmation, a scrollable fixed modal, async stats with typeahead and SSE, an animated slide panel, an embedded calculator iframe, and settings tabs.",
+    ],
+  },
+);
+
+// ---- Android ----
+const avdBoot = results.android6ComposeFlows.darwinArm64.avdBootSec;
+const androidLabel = (runner: string) => runner.replace(/ \((.+)\)$/, " · $1");
+const androidBars: Row[] = androidRows.map((r) => {
+  const spana = r.runner.startsWith("Spana");
+  return {
+    label: androidLabel(r.runner) + (spana ? "" : " (warm)"),
+    value: r.medianMs,
+    runs: r.runsMs,
+    passed: r.passed,
+    tone: r === apksim ? "hydrated" : spana ? "hot-cache" : "wdio",
+    badges:
+      r === apksim
+        ? [`${x(appium.medianMs / r.medianMs)} WDIO warm`, `${x((appium.coldFirstRunMs ?? Number.NaN) / r.medianMs)} cold`]
+        : undefined,
+  };
+});
+if (appium.coldFirstRunMs) {
+  androidBars.push({
+    label: `${androidLabel(appium.runner)} (cold run 1)`,
+    value: appium.coldFirstRunMs,
+    runs: [appium.coldFirstRunMs],
+    tone: "wdio",
+    cold: true,
+  });
+}
+blocks.push(
+  {
+    kind: "bars",
+    tabs: "overview android",
+    half: true,
+    title: "Android · 6 Compose flows",
+    caption: `${hosts.darwin.cpu} · apksim ${hosts.darwin.apksim} needs no VM; AVD runs start after a ${avdBoot} s boot`,
+    rows: androidBars.toSorted((a, b) => a.value - b.value),
+  },
+  {
+    kind: "table",
+    tabs: "android",
+    title: "Cold to green",
+    numeric: true,
+    head: ["Runner", "VM boot", "Run 1", "Median", "Boot + run 1"],
+    rows: androidRows.map((r) => {
+      const boot = r === apksim ? 0 : avdBoot * 1000;
+      return {
+        cells: [androidLabel(r.runner), sec(boot), ms(r.runsMs[0]), ms(r.medianMs), sec(boot + r.runsMs[0])],
+      };
+    }),
+  },
+  {
+    kind: "prose",
+    tabs: "android",
+    html: [
+      `WebdriverIO shares one Appium session across all 6 tests; its cold first run installs the UiAutomator2 server APKs. Spana's AVD engines start a fresh agent lifecycle per flow.`,
+    ],
+  },
+);
+
+// ---- iOS ----
+const memRows: Row[] = [
+  { label: "Stock simulator", bytes: sim.stock.memoryBytes, tone: "base" },
+  { label: "simslim, no reboot", bytes: sim.slimNoReboot.memoryBytes, tone: "hot-cache" },
+  { label: "simslim, rebooted", bytes: sim.slimReboot.memoryBytes, tone: "hydrated" },
+].map(({ label, bytes, tone }) => ({
+  label,
+  value: mib(bytes),
+  runs: [mib(bytes)],
+  unit: "MiB",
+  tone,
+  badges: bytes === sim.stock.memoryBytes ? undefined : [`${x(sim.stock.memoryBytes / bytes)} less`],
+}));
+blocks.push(
+  {
+    kind: "bars",
+    tabs: "ios",
+    title: "Simulator RAM footprint",
+    caption: `${sim.runtime} · simslim ${hosts.darwin.simslim} · lower is better`,
+    rows: memRows.toSorted((a, b) => a.value - b.value),
+  },
+  {
+    kind: "table",
+    tabs: "ios",
+    title: "simslim (macOS) vs x86Sim (Linux)",
+    head: ["", `simslim ${hosts.darwin.simslim}`, `x86Sim ${hosts.linux.x86sim}`],
+    rows: [
+      { cells: ["Host", `macOS · ${hosts.darwin.cpu}`, `Linux x64 · ${hosts.linux.cpu}`] },
+      { cells: ["Runtime", sim.runtime, "iOS 27.2 (agent-sim)"] },
+      {
+        cells: ["Boot", `${sec(sim.slimReboot.bootMs, 2)} (stock ${sec(sim.stock.bootMs, 2)})`, `${linuxIos.bootToHomeSec} s to Home`],
+      },
+      { cells: ["Processes", `${sim.slimReboot.processes} (stock ${sim.stock.processes})`, "—"] },
+      {
+        cells: ["RAM", `${num(mib(sim.slimReboot.memoryBytes))} MiB (stock ${num(mib(sim.stock.memoryBytes))} MiB)`, "—"],
+      },
+      { cells: ["5 Settings flows", "—", `${ms(linuxIos.medianMs)} median, ${linuxIos.passed}`] },
+      { cells: ["Needs a Mac", "Yes", "No"] },
+    ],
+  },
+);
+
+// ---- Profiler anatomy ----
+const prof = results.profiler.linuxX64PostOpt4w;
+const steps = [
+  ["launchMs", "Launch"],
+  ["openLinkMs", "openLink"],
+  ["actionsMs", "Actions"],
+  ["iframesMs", "OOPIF iframes"],
+  ["assertMs", "Assertions"],
+  ["setupMs", "Setup / reset"],
+  ["otherMs", "Engine overhead"],
+] as const;
+const profRuns = [
+  { label: "fresh · autoLaunch: true", data: prof.freshWithAutoLaunch },
+  { label: "fresh · autoLaunch: false", data: prof.fresh },
+  { label: "hot-cache · autoLaunch: false", data: prof.hotCache },
+];
+blocks.push(
+  {
+    kind: "stack",
+    tabs: "profiler",
+    title: "Where 40 flows spend their time",
+    caption: `Step time summed across 40 flows · ${hosts.linux.cpu} · 4 workers`,
+    rows: profRuns.map(({ label, data }) => ({
+      label,
+      sub: `${ms(data.totalFlowMs)} summed · ${ms(data.wallMs)} wall`,
+      total: data.totalFlowMs,
+      segments: steps.map(([key, name]) => ({ key, label: name, value: data[key] })),
+    })),
+  },
+  {
+    kind: "table",
+    tabs: "profiler",
+    numeric: true,
+    head: ["Step", ...profRuns.map((r) => r.label)],
+    rows: [
+      ...steps.map(([key, name]) => ({ cells: [name, ...profRuns.map((r) => ms(r.data[key]))] })),
+      { cells: ["Summed flow time", ...profRuns.map((r) => ms(r.data.totalFlowMs))] },
+      { cells: ["Wall clock", ...profRuns.map((r) => ms(r.data.wallMs))] },
+    ],
+  },
+  {
+    kind: "prose",
+    tabs: "profiler",
+    html: [
+      `<strong>autoLaunch: false</strong> removes the launch navigation (${ms(prof.freshWithAutoLaunch.launchMs)} summed) because each flow opens its own route with <code>openLink()</code>, as Playwright's single <code>page.goto()</code> does. OOPIF caching keeps cross-origin iframes at ${ms(prof.fresh.iframesMs)} (fresh) and ${ms(prof.hotCache.iframesMs)} (hot-cache), and the engine itself adds ${ms(prof.fresh.otherMs)} across all 40 flows.`,
+      `<strong>Why hot-cache and hydrated beat fresh:</strong> <code>fresh</code> creates a new browser context per flow, so every flow loads and compiles the app against cold HTTP and V8 caches (openLink ${ms(prof.fresh.openLinkMs)}). <code>hot-cache</code> keeps those caches warm and wipes cookies, storage, IndexedDB, service workers and permissions between flows (the ${ms(prof.hotCache.setupMs)} setup), cutting openLink to ${ms(prof.hotCache.openLinkMs)}. <code>hydrated*</code> also keeps the booted app alive and resets it through your <code>hydratedResetScript</code>, so flows skip document loads.`,
+    ],
+  },
+);
+
+const uid = Math.random().toString(36).slice(2, 8);
+const isVisible = (b: { tabs: string; combo?: string }) =>
+  b.tabs.split(" ").includes(tabs[0].key) && (!b.combo || b.combo === defaultCombo);
+const scaleOf = (rows: Row[]) => Math.max(...rows.flatMap((r) => r.runs));
+const pct = (n: number, of: number) => `${((n / of) * 100).toFixed(2)}%`;
+const fmt = (r: Row) => (r.unit ? `${num(r.value)} ${r.unit}` : ms(r.value));
+const tip = (r: Row) =>
+  r.runs.length > 1
+    ? `${r.runs.length} runs: ${r.runs.map(num).join(" / ")} ms · median ${ms(r.value)}${r.passed ? ` · ${r.passed} passed` : ""}`
+    : fmt(r);
+---
+
+<div class="bx not-content" data-spana-bench-explorer data-tab={tabs[0].key}>
+  <div class="bx-tabs" role="tablist" aria-label="Benchmark platform">
+    {
+      tabs.map((t, i) => (
+        <button
+          type="button"
+          role="tab"
+          id={`bx-${uid}-tab-${t.key}`}
+          aria-controls={`bx-${uid}-panel`}
+          aria-selected={i === 0 ? "true" : "false"}
+          tabindex={i === 0 ? 0 : -1}
+          data-tab={t.key}
+        >
+          {t.label}
+        </button>
+      ))
+    }
+  </div>
+  <div class="bx-panel" role="tabpanel" id={`bx-${uid}-panel`} aria-labelledby={`bx-${uid}-tab-${tabs[0].key}`}>
+    <div class="bx-controls" data-tabs="overview web">
+      <fieldset>
+        <legend>Host</legend>
+        {
+          hostOptions.map((h, i) => (
+            <label>
+              <input type="radio" name={`bx-${uid}-host`} value={h.key} data-filter="host" checked={i === 0} />
+              {h.label}
+            </label>
+          ))
+        }
+      </fieldset>
+      <fieldset>
+        <legend>Workers</legend>
+        {
+          workerOptions.map((w, i) => (
+            <label>
+              <input type="radio" name={`bx-${uid}-workers`} value={w.key} data-filter="workers" checked={i === 0} />
+              {w.label}
+            </label>
+          ))
+        }
+      </fieldset>
+      <div class="bx-modes" role="group" aria-label="Spana isolation modes">
+        <span class="bx-legend">Spana modes</span>
+        {
+          modes.map((m) => (
+            <button type="button" aria-pressed="true" data-mode-toggle={m.key} data-tone={m.key}>
+              <i aria-hidden="true" />
+              {m.label}
+            </button>
+          ))
+        }
+      </div>
+    </div>
+    <div class="bx-grid">
+      {
+        blocks.map((b) => (
+          <div
+            class:list={["bx-block", { "bx-half": b.half }]}
+            data-tabs={b.tabs}
+            data-combo={b.combo}
+            hidden={!isVisible(b)}
+          >
+            {b.title && <h3>{b.title}</h3>}
+            {b.caption && <p class="bx-caption">{b.caption}</p>}
+            {b.kind === "kpis" && (
+              <ul class="bx-kpis">
+                {b.items.map((k) => (
+                  <li>
+                    <strong>{k.value}</strong>
+                    <span>{k.label}</span>
+                    <small>{k.sub}</small>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {b.kind === "bars" && (
+              <ul class="bx-bars">
+                {b.rows.map((r) => {
+                  const scale = scaleOf(b.rows);
+                  const lo = Math.min(...r.runs);
+                  const hi = Math.max(...r.runs);
+                  return (
+                    <li class="bx-row" data-tone={r.tone} data-mode={r.mode} title={tip(r)}>
+                      <span class="bx-label">
+                        {r.label}
+                        {r.passed && <small>{r.passed}</small>}
+                      </span>
+                      <span class="bx-track" aria-hidden="true">
+                        <span class:list={["bx-bar", { "bx-cold": r.cold }]} style={{ width: pct(r.value, scale) }} />
+                        {hi > lo && (
+                          <span class="bx-range" style={{ left: pct(lo, scale), width: pct(hi - lo, scale) }} />
+                        )}
+                      </span>
+                      <span class="bx-val">
+                        {fmt(r)}
+                        {r.badges?.map((badge) => <b>{badge}</b>)}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {b.kind === "stack" && (
+              <>
+                <ul class="bx-legend-list" aria-hidden="true">
+                  {steps.map(([key, name]) => (
+                    <li>
+                      <i data-seg={key} />
+                      {name}
+                    </li>
+                  ))}
+                </ul>
+                <ul class="bx-bars bx-stack">
+                  {b.rows.map((r) => (
+                    <li class="bx-row">
+                      <span class="bx-label">
+                        {r.label}
+                        <small>{r.sub}</small>
+                      </span>
+                      <span class="bx-track" aria-hidden="true">
+                        <span class="bx-bar" style={{ width: pct(r.total, Math.max(...b.rows.map((s) => s.total))) }}>
+                          {r.segments.map((s) =>
+                            s.value > 0 && (
+                              <span data-seg={s.key} style={{ flexBasis: pct(s.value, r.total) }} title={`${s.label}: ${ms(s.value)}`} />
+                            ),
+                          )}
+                        </span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {b.kind === "table" && (
+              <div class:list={["bx-table", { "bx-numeric": b.numeric }]}>
+                <table>
+                  <thead>
+                    <tr>
+                      {b.head.map((h) => (
+                        <th scope="col">{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {b.rows.map((row) => (
+                      <tr data-mode={row.mode}>
+                        {row.cells.map((cell, i) => (i === 0 ? <th scope="row" set:html={cell} /> : <td set:html={cell} />))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {b.kind === "prose" && b.html.map((html) => <p class="bx-prose" set:html={html} />)}
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</div>
+
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>("[data-spana-bench-explorer]")) {
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const panel = root.querySelector<HTMLElement>('[role="tabpanel"]')!;
+    const toggles = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-mode-toggle]"));
+    const picked = (name: string) =>
+      root.querySelector<HTMLInputElement>(`[data-filter="${name}"]:checked`)?.value;
+
+    const render = () => {
+      const tab = root.dataset.tab!;
+      const combo = `${picked("host")}-${picked("workers")}`;
+      const on = new Set(
+        toggles.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.modeToggle),
+      );
+      for (const t of tabs) {
+        const selected = t.dataset.tab === tab;
+        t.setAttribute("aria-selected", String(selected));
+        t.tabIndex = selected ? 0 : -1;
+        if (selected) panel.setAttribute("aria-labelledby", t.id);
+      }
+      for (const el of root.querySelectorAll<HTMLElement>("[data-tabs], [data-combo], [data-mode]")) {
+        const { tabs: inTabs, combo: inCombo, mode } = el.dataset;
+        el.hidden = Boolean(
+          (inTabs && !inTabs.split(" ").includes(tab)) || (inCombo && inCombo !== combo) || (mode && !on.has(mode)),
+        );
+      }
+    };
+
+    const select = (t: HTMLButtonElement) => {
+      root.dataset.tab = t.dataset.tab;
+      render();
+      t.focus();
+    };
+    for (const t of tabs) t.addEventListener("click", () => select(t));
+    root.querySelector('[role="tablist"]')!.addEventListener("keydown", (event) => {
+      const e = event as KeyboardEvent;
+      const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (i < 0 || next === undefined) return;
+      e.preventDefault();
+      select(tabs[(next + tabs.length) % tabs.length]);
+    });
+    for (const b of toggles) {
+      b.addEventListener("click", () => {
+        const pressed = b.getAttribute("aria-pressed") === "true";
+        // Keep at least one Spana mode visible.
+        if (pressed && toggles.filter((t) => t.getAttribute("aria-pressed") === "true").length === 1) return;
+        b.setAttribute("aria-pressed", String(!pressed));
+        render();
+      });
+    }
+    root.addEventListener("change", render);
+  }
+</script>
+
+<style>
+  .bx {
+    --fresh: #ffc2ae;
+    --hot-cache: #ff9a7d;
+    --hydrated: #ff6a47;
+    --pw: #7fb0e0;
+    --wdio: #b3a0e6;
+    --base: #8f908b;
+    --seg-launchMs: #ff7758;
+    --seg-openLinkMs: #6fa8dc;
+    --seg-actionsMs: #a991e0;
+    --seg-iframesMs: #e9b949;
+    --seg-assertMs: #5fc29a;
+    --seg-setupMs: #a7a7a2;
+    --seg-otherMs: #f06292;
+    --track: color-mix(in srgb, var(--sl-color-gray-5) 45%, transparent);
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 10px;
+    background: var(--spana-surface);
+    color: var(--sl-color-gray-2);
+    font: 0.95rem/1.5 var(--sl-font);
+    overflow: hidden;
+  }
+  :global(:root[data-theme="light"]) .bx {
+    --fresh: #e07a5c;
+    --hot-cache: #cf4a25;
+    --hydrated: #9c1f05;
+    --pw: #2f6fae;
+    --wdio: #6b4fb3;
+    --base: #8a8b85;
+    --seg-launchMs: #c32d0d;
+    --seg-openLinkMs: #2f6fae;
+    --seg-actionsMs: #6b4fb3;
+    --seg-iframesMs: #a8740a;
+    --seg-assertMs: #1f8a5c;
+    --seg-setupMs: #7a7b76;
+    --seg-otherMs: #b8326a;
+  }
+  .bx [hidden] {
+    display: none !important;
+  }
+  .bx-tabs {
+    display: flex;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--sl-color-hairline);
+    background: var(--spana-surface-raised);
+    scrollbar-width: thin;
+  }
+  .bx-tabs button {
+    flex: none;
+    padding: 0.85rem 1.15rem;
+    border: 0;
+    background: none;
+    color: var(--spana-muted);
+    font: 650 0.95rem var(--sl-font);
+    cursor: pointer;
+  }
+  .bx-tabs button:hover {
+    color: var(--sl-color-white);
+  }
+  .bx-tabs [aria-selected="true"] {
+    color: var(--sl-color-white);
+    box-shadow: inset 0 -3px var(--signal);
+  }
+  .bx button:focus-visible,
+  .bx label:has(:focus-visible) {
+    outline: 2px solid var(--sl-color-accent);
+    outline-offset: -2px;
+  }
+  .bx-panel {
+    padding: 1.25rem;
+  }
+  .bx-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.75rem;
+    margin-bottom: 1.25rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--sl-color-hairline);
+  }
+  .bx-controls fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.9rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  .bx-controls legend,
+  .bx-legend {
+    float: left;
+    margin-right: 0.25rem;
+    font-size: 0.72rem;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--spana-muted);
+  }
+  .bx-controls label {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    border-radius: 4px;
+    color: var(--sl-color-gray-1);
+    cursor: pointer;
+  }
+  .bx-controls input {
+    accent-color: var(--sl-color-accent);
+    margin: 0;
+  }
+  .bx-modes {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .bx-modes button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.7rem;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 999px;
+    background: none;
+    color: var(--spana-muted);
+    font: 600 0.85rem var(--sl-font);
+    cursor: pointer;
+  }
+  .bx-modes button i {
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    border: 2px solid var(--tone);
+  }
+  .bx-modes [aria-pressed="true"] {
+    border-color: var(--tone);
+    background: color-mix(in srgb, var(--tone) 14%, transparent);
+    color: var(--sl-color-white);
+  }
+  .bx-modes [aria-pressed="true"] i {
+    background: var(--tone);
+  }
+  [data-tone="fresh"] {
+    --tone: var(--fresh);
+  }
+  [data-tone="hot-cache"] {
+    --tone: var(--hot-cache);
+  }
+  [data-tone="hydrated"] {
+    --tone: var(--hydrated);
+  }
+  [data-tone="pw"] {
+    --tone: var(--pw);
+  }
+  [data-tone="wdio"] {
+    --tone: var(--wdio);
+  }
+  [data-tone="base"] {
+    --tone: var(--base);
+  }
+  .bx-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem 2rem;
+  }
+  .bx-block {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .bx[data-tab="overview"] .bx-half {
+    grid-column: span 1;
+  }
+  .bx h3 {
+    margin: 0 0 0.15rem;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--sl-color-white);
+  }
+  .bx-caption {
+    margin: 0 0 0.75rem;
+    font-size: 0.8rem;
+    color: var(--spana-muted);
+  }
+  .bx ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .bx-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1px;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 8px;
+    background: var(--sl-color-hairline);
+    overflow: hidden;
+  }
+  .bx-kpis li {
+    display: flex;
+    flex-direction: column;
+    padding: 0.9rem 1rem;
+    background: var(--spana-surface-raised);
+  }
+  .bx-kpis strong {
+    font: 700 1.5rem/1.2 var(--sl-font);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.03em;
+    color: var(--sl-color-white);
+  }
+  .bx-kpis span {
+    font-size: 0.85rem;
+    color: var(--sl-color-gray-2);
+  }
+  .bx-kpis small {
+    margin-top: 0.25rem;
+    font-size: 0.78rem;
+    color: var(--spana-muted);
+  }
+  .bx-bars {
+    display: grid;
+    grid-template-columns: minmax(8rem, max-content) minmax(5rem, 1fr) max-content;
+    gap: 0.55rem 0.9rem;
+    align-items: center;
+  }
+  .bx-half .bx-bars {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .bx-row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    row-gap: 0.25rem;
+    cursor: default;
+  }
+  .bx-half .bx-label {
+    grid-column: 1 / -1;
+  }
+  .bx-label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.45rem;
+    font-weight: 600;
+    color: var(--sl-color-gray-1);
+    line-height: 1.3;
+  }
+  .bx-label small {
+    font-weight: 500;
+    font-size: 0.75rem;
+    color: var(--spana-muted);
+  }
+  .bx-track {
+    position: relative;
+    height: 0.9rem;
+    border-radius: 3px;
+    background: var(--track);
+  }
+  .bx-bar {
+    display: flex;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--tone);
+    overflow: hidden;
+  }
+  .bx-cold {
+    background: repeating-linear-gradient(-45deg, var(--tone) 0 5px, transparent 5px 8px);
+    box-shadow: inset 0 0 0 1px var(--tone);
+  }
+  .bx-range {
+    position: absolute;
+    top: 50%;
+    height: 0.45rem;
+    translate: 0 -50%;
+    border-inline: 1.5px solid var(--sl-color-white);
+    opacity: 0.75;
+  }
+  .bx-range::before {
+    content: "";
+    position: absolute;
+    inset: 50% 0 auto;
+    border-top: 1.5px solid var(--sl-color-white);
+    translate: 0 -50%;
+  }
+  .bx-val {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    font: 600 0.85rem var(--sl-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--sl-color-white);
+    white-space: nowrap;
+  }
+  .bx-val b {
+    padding: 0.05rem 0.4rem;
+    border-radius: 4px;
+    background: var(--sl-color-accent-low);
+    color: var(--sl-color-accent-high);
+    font: 650 0.72rem var(--sl-font-mono);
+  }
+  .bx-stack {
+    grid-template-columns: minmax(10rem, max-content) minmax(5rem, 1fr);
+  }
+  .bx-stack .bx-track {
+    height: 1.35rem;
+  }
+  .bx-stack .bx-bar > span {
+    flex-shrink: 0;
+    min-width: 2px;
+    background: var(--seg);
+    box-shadow: inset -1px 0 var(--spana-surface);
+  }
+  .bx-legend-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1rem;
+    margin-bottom: 0.8rem !important;
+    font-size: 0.8rem;
+    color: var(--spana-muted);
+  }
+  .bx-legend-list li {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .bx-legend-list i {
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 2px;
+    background: var(--seg);
+  }
+  [data-seg="launchMs"] {
+    --seg: var(--seg-launchMs);
+  }
+  [data-seg="openLinkMs"] {
+    --seg: var(--seg-openLinkMs);
+  }
+  [data-seg="actionsMs"] {
+    --seg: var(--seg-actionsMs);
+  }
+  [data-seg="iframesMs"] {
+    --seg: var(--seg-iframesMs);
+  }
+  [data-seg="assertMs"] {
+    --seg: var(--seg-assertMs);
+  }
+  [data-seg="setupMs"] {
+    --seg: var(--seg-setupMs);
+  }
+  [data-seg="otherMs"] {
+    --seg: var(--seg-otherMs);
+  }
+  .bx-table {
+    overflow-x: auto;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 8px;
+  }
+  .bx table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+  }
+  .bx th,
+  .bx td {
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--sl-color-hairline);
+    text-align: left;
+    vertical-align: top;
+  }
+  .bx tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+  .bx thead th {
+    background: var(--spana-surface-raised);
+    font-size: 0.75rem;
+    font-weight: 650;
+    color: var(--spana-muted);
+    white-space: nowrap;
+  }
+  .bx tbody th {
+    font-weight: 600;
+    color: var(--sl-color-gray-1);
+  }
+  .bx td {
+    font-variant-numeric: tabular-nums;
+  }
+  .bx-numeric :is(td, thead th:not(:first-child)) {
+    text-align: right;
+    white-space: nowrap;
+  }
+  /* set:html content carries no scope attribute */
+  .bx td :global(code),
+  .bx-prose :global(code) {
+    padding: 0.1em 0.3em;
+    border-radius: 4px;
+    background: var(--sl-color-gray-6);
+    font-size: 0.85em;
+  }
+  .bx-prose {
+    margin: 0 0 0.6rem;
+    max-width: 80ch;
+    font-size: 0.85rem;
+    color: var(--spana-muted);
+  }
+  .bx-prose :global(strong) {
+    color: var(--sl-color-gray-1);
+  }
+  @media (max-width: 640px) {
+    .bx-panel {
+      padding: 1rem;
+    }
+    .bx-grid,
+    .bx-kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .bx-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .bx[data-tab="overview"] .bx-half {
+      grid-column: 1 / -1;
+    }
+    .bx .bx-bars {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 0.85rem;
+    }
+    .bx-kpis strong {
+      font-size: 1.25rem;
+    }
+  }
+</style>

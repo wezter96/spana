@@ -28,6 +28,18 @@ interface LoadedNativeLib {
     maxDiffRatio: number,
     layoutTolerant: boolean,
   ) => NativePngCompareResult | null;
+  /** Absent when the loaded library predates `spana_compare_rgba`. */
+  compareRgba?: (
+    width1: number,
+    height1: number,
+    expected: Buffer | Uint8Array,
+    width2: number,
+    height2: number,
+    actual: Buffer | Uint8Array,
+    threshold: number,
+    maxDiffRatio: number,
+    layoutTolerant: boolean,
+  ) => NativePngCompareResult | null;
   tokenizeXml: (xml: string, wrapperTag: string) => NativeXmlRawNode[] | null;
   libraryPath: string;
 }
@@ -35,6 +47,21 @@ interface LoadedNativeLib {
 type ComparePngSymbol = (
   expPtr: number,
   expLen: number,
+  actPtr: number,
+  actLen: number,
+  threshold: number,
+  maxDiffRatio: number,
+  layoutTolerant: number,
+  resultPtr: number,
+) => void;
+
+type CompareRgbaSymbol = (
+  width1: number,
+  height1: number,
+  expPtr: number,
+  expLen: number,
+  width2: number,
+  height2: number,
   actPtr: number,
   actLen: number,
   threshold: number,
@@ -66,6 +93,7 @@ interface SpanaFfiSymbols {
 
 interface BunFfiTypes {
   readonly ptr: string;
+  readonly u32: string;
   readonly u64: string;
   readonly f64: string;
   readonly i32: string;
@@ -76,7 +104,7 @@ interface BunFfiModule {
   readonly dlopen: (
     path: string,
     symbols: Record<string, FfiSymbolDef>,
-  ) => { readonly symbols: SpanaFfiSymbols };
+  ) => { readonly symbols: unknown };
   readonly FFIType: BunFfiTypes;
   readonly ptr: (buf: Uint8Array) => number;
   readonly toArrayBuffer: (p: number, offset: number, length: number) => ArrayBuffer;
@@ -137,10 +165,12 @@ function findNativeLibraryPath(): string | null {
     // Flat bundled path
     resolve(here, "../../native", file),
     resolve(here, "../native", file),
-    // Monorepo cargo release / debug output
+    // Monorepo cargo release output (from dist/ or src/core/)
+    resolve(here, "../../spana-native/target/release", file),
     resolve(here, "../../../spana-native/target/release", file),
     resolve(here, "../../../../packages/spana-native/target/release", file),
     resolve(process.cwd(), "packages/spana-native/target/release", file),
+    resolve(process.cwd(), "../spana-native/target/release", file),
   ];
 
   for (const candidate of candidates) {
@@ -215,7 +245,90 @@ function openNativeSymbols(ffi: BunFfiModule, libPath: string): SpanaFfiSymbols 
       returns: ffi.FFIType.void,
     },
   });
-  return Option.getOrNull(Schema.decodeOption(SpanaFfiSymbolsSchema)(lib.symbols));
+  return Option.getOrNull(Schema.decodeUnknownOption(SpanaFfiSymbolsSchema)(lib.symbols));
+}
+
+function isCompareRgbaSymbol(value: unknown): value is CompareRgbaSymbol {
+  return typeof value === "function";
+}
+
+/** `spana_compare_rgba`, or null for a library built before it existed. */
+function openCompareRgbaSymbol(ffi: BunFfiModule, libPath: string): CompareRgbaSymbol | null {
+  try {
+    const { u32, u64, f64, i32, ptr } = ffi.FFIType;
+    const lib = ffi.dlopen(libPath, {
+      spana_compare_rgba: {
+        args: [u32, u32, ptr, u64, u32, u32, ptr, u64, f64, f64, i32, ptr],
+        returns: ffi.FFIType.void,
+      },
+    });
+    const symbol = isRecord(lib.symbols) ? lib.symbols["spana_compare_rgba"] : undefined;
+    return isCompareRgbaSymbol(symbol) ? symbol : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads a `NativeCompareResult` the library wrote into `view`, freeing its diff PNG. */
+function readCompareResult(
+  ffi: BunFfiModule,
+  symbols: SpanaFfiSymbols,
+  view: DataView,
+): NativePngCompareResult | null {
+  const matched = view.getInt32(0, true);
+  if (matched < 0) return null;
+  const diffPtr = Number(view.getBigUint64(24, true));
+  const diffLen = Number(view.getBigUint64(32, true));
+  let diffImage: Buffer | undefined;
+  if (diffPtr !== 0 && diffLen > 0) {
+    try {
+      diffImage = Buffer.from(new Uint8Array(ffi.toArrayBuffer(diffPtr, 0, diffLen)));
+    } finally {
+      symbols.spana_free_buffer(diffPtr, diffLen);
+    }
+  }
+  return {
+    match: matched === 1,
+    sizeMismatch: view.getInt32(4, true) !== 0,
+    diffPixelCount: view.getUint32(8, true),
+    diffPixelRatio: view.getFloat64(16, true),
+    ...ifTruthy(diffImage, (v) => ({ diffImage: v })),
+  };
+}
+
+function toBytes(data: Buffer | Uint8Array): Uint8Array {
+  return Predicate.isUint8Array(data) ? data : new Uint8Array(data);
+}
+
+function createNativeCompareRgba(
+  ffi: BunFfiModule,
+  symbols: SpanaFfiSymbols,
+  compareRgba: CompareRgbaSymbol,
+): NonNullable<LoadedNativeLib["compareRgba"]> {
+  // Same NativeCompareResult layout as spana_compare_png (see createNativeComparePng).
+  const resultScratch = new ArrayBuffer(40);
+  const resultView = new DataView(resultScratch);
+  const resultBytes = new Uint8Array(resultScratch);
+  return (w1, h1, expected, w2, h2, actual, threshold, maxDiffRatio, layoutTolerant) => {
+    const expArr = toBytes(expected);
+    const actArr = toBytes(actual);
+    if (expArr.byteLength === 0 || actArr.byteLength === 0) return null;
+    compareRgba(
+      w1,
+      h1,
+      ffi.ptr(expArr),
+      expArr.byteLength,
+      w2,
+      h2,
+      ffi.ptr(actArr),
+      actArr.byteLength,
+      threshold,
+      maxDiffRatio,
+      layoutTolerant ? 1 : 0,
+      ffi.ptr(resultBytes),
+    );
+    return readCompareResult(ffi, symbols, resultView);
+  };
 }
 
 function createNativeComparePng(
@@ -236,8 +349,8 @@ function createNativeComparePng(
   const resultBytes = new Uint8Array(resultScratch);
 
   return (expected, actual, threshold, maxDiffRatio, layoutTolerant) => {
-    const expArr = Predicate.isUint8Array(expected) ? expected : new Uint8Array(expected);
-    const actArr = Predicate.isUint8Array(actual) ? actual : new Uint8Array(actual);
+    const expArr = toBytes(expected);
+    const actArr = toBytes(actual);
     if (expArr.byteLength === 0 || actArr.byteLength === 0) return null;
 
     symbols.spana_compare_png(
@@ -250,32 +363,7 @@ function createNativeComparePng(
       layoutTolerant ? 1 : 0,
       ffi.ptr(resultBytes),
     );
-
-    const matched = resultView.getInt32(0, true);
-    if (matched < 0) return null;
-    const sizeMismatch = resultView.getInt32(4, true) !== 0;
-    const diffPixelCount = resultView.getUint32(8, true);
-    const diffPixelRatio = resultView.getFloat64(16, true);
-    const diffPtr = Number(resultView.getBigUint64(24, true));
-    const diffLen = Number(resultView.getBigUint64(32, true));
-
-    let diffImage: Buffer | undefined;
-    if (diffPtr !== 0 && diffLen > 0) {
-      try {
-        const view = new Uint8Array(ffi.toArrayBuffer(diffPtr, 0, diffLen));
-        diffImage = Buffer.from(view);
-      } finally {
-        symbols.spana_free_buffer(diffPtr, diffLen);
-      }
-    }
-
-    return {
-      match: matched === 1,
-      sizeMismatch,
-      diffPixelCount,
-      diffPixelRatio,
-      ...ifTruthy(diffImage, (v) => ({ diffImage: v })),
-    };
+    return readCompareResult(ffi, symbols, resultView);
   };
 }
 
@@ -333,9 +421,11 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
     const ffi = loadBunFfiModule();
     const symbols = ffi ? openNativeSymbols(ffi, libPath) : null;
     if (ffi && symbols) {
+      const rgba = openCompareRgbaSymbol(ffi, libPath);
       nativeState.lib = {
         libraryPath: libPath,
         comparePng: createNativeComparePng(ffi, symbols),
+        ...ifTruthy(rgba, (fn) => ({ compareRgba: createNativeCompareRgba(ffi, symbols, fn) })),
         tokenizeXml: createNativeTokenizeXml(ffi, symbols),
       };
     }
@@ -376,6 +466,43 @@ export function comparePngNative(
     }
   }
   return result;
+}
+
+/**
+ * Accelerated Rust raw RGBA8888 diff: no PNG decode, and a diff PNG is encoded only on a
+ * mismatch. Returns `null` if the native library (or this symbol in it) is unavailable.
+ */
+export function compareRgbaNative(
+  width1: number,
+  height1: number,
+  expected: Buffer | Uint8Array,
+  width2: number,
+  height2: number,
+  actual: Buffer | Uint8Array,
+  threshold: number,
+  maxDiffRatio: number,
+  layoutTolerant: boolean,
+): NativePngCompareResult | null {
+  const compareRgba = loadNativeAccelerator()?.compareRgba;
+  if (!compareRgba) return null;
+  try {
+    return compareRgba(
+      width1,
+      height1,
+      expected,
+      width2,
+      height2,
+      actual,
+      threshold,
+      maxDiffRatio,
+      layoutTolerant,
+    );
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Native compareRgba failed: ${String(err)}\n`);
+    }
+    return null;
+  }
 }
 
 /** Accelerated Rust XML hierarchy tokenizer (returns `null` if unavailable so caller falls back to JS). */

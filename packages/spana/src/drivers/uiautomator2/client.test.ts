@@ -2,6 +2,7 @@ import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { UiAutomator2Client } from "./client.js";
+import { buildUiAutomator2Locator } from "./driver.js";
 
 interface QueuedResponse {
   status?: number;
@@ -178,5 +179,22 @@ describe("UiAutomator2 client", () => {
     const error = await captureError(() => client.getSource());
 
     expect(error.message).toBe("UiAutomator2: no active session");
+  });
+});
+
+describe("buildUiAutomator2Locator", () => {
+  test("maps exact selectors to POST /elements locators and leaves the rest to /source", () => {
+    expect(buildUiAutomator2Locator({ testID: "save" })).toEqual({ strategy: "id", value: "save" });
+    expect(buildUiAutomator2Locator({ accessibilityLabel: "Save" })).toEqual({
+      strategy: "accessibility id",
+      value: "Save",
+    });
+    expect(buildUiAutomator2Locator({ text: 'say "hi"', exact: true })).toEqual({
+      strategy: "-android uiautomator",
+      value: 'new UiSelector().text("say \\"hi\\"")',
+    });
+    expect(buildUiAutomator2Locator({ text: "Save" })).toBeNull();
+    expect(buildUiAutomator2Locator("Save")).toBeNull();
+    expect(buildUiAutomator2Locator({ testID: "a", has: { testID: "b" } })).toBeNull();
   });
 });

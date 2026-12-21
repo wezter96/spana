@@ -187,12 +187,12 @@ describe("0.25 speed and frame fixes", () => {
     );
   });
 
-  test("defaults: 1 stable frame, 12 ms fill check; the env var overrides the frames", () => {
-    bunExpect(DEFAULT_FILL_VERIFY_MS).toBe(12);
+  test("defaults: smart auto stability (-1), adaptive fill verify (0); the env var overrides the frames", () => {
+    bunExpect(DEFAULT_FILL_VERIFY_MS).toBe(0);
     const saved = process.env["SPANA_ACTION_STABLE_FRAMES"];
     try {
       delete process.env["SPANA_ACTION_STABLE_FRAMES"];
-      bunExpect(defaultActionStableFrames()).toBe(1);
+      bunExpect(defaultActionStableFrames()).toBe(-1);
       process.env["SPANA_ACTION_STABLE_FRAMES"] = "2";
       bunExpect(defaultActionStableFrames()).toBe(2);
     } finally {

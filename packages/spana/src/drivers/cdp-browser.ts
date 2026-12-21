@@ -133,6 +133,22 @@ interface CdpRouteRule {
   handler?: BrowserRouteHandler;
 }
 
+/**
+ * Empties the page's OPFS. With the injected runtime's `getDirectory` hook in place, only when the
+ * page called it; without the hook (no injected runtime) always, as nothing tracks use.
+ */
+const OPFS_WIPE_SNIPPET = `try {
+  const opfsMaybeUsed = window.__spanaOpfsUsed || !(navigator.storage && navigator.storage.__spanaOpfsHooked);
+  if (opfsMaybeUsed && navigator.storage && typeof navigator.storage.getDirectory === "function") {
+    const root = await navigator.storage.getDirectory();
+    if (root && typeof root.entries === "function") {
+      for await (const [name] of root.entries()) {
+        await root.removeEntry(name, { recursive: true }).catch(() => {});
+      }
+    }
+  }
+} catch {}`;
+
 export const UPLOAD_ATTACH_TIMEOUT_MS = 30_000;
 /** How long uploadFile() waits for a clicked non-input target to open a file chooser. */
 export const FILE_CHOOSER_TIMEOUT_MS = 2_000;
@@ -439,6 +455,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   };
   let slotHasCustomStorageState = false;
   let isAtBlank = true;
+  // `contextIsolation: "hydrated"`: the origin whose page the reset hook already put back at its
+  // clean start, so the next launchApp to that origin skips the document reload.
+  let hydratedResetReadyOrigin: string | null = null;
 
   const warmStats = { warmed: 0, assets: 0, totalMs: 0, waitedMs: 0 };
   let currentTopOrigin: string | undefined;
@@ -1265,6 +1284,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       !useContexts ||
       !effectiveFreshContextPerFlow ||
       contextIsolation === "hot-cache" ||
+      contextIsolation === "hydrated" ||
       prefetchedSlotPromise
     ) {
       return;
@@ -1799,15 +1819,16 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       });
   });
 
-  const resolveFrameOwnerOffsetViaObject = async (
-    objectId: string,
-  ): Promise<{ x: number; y: number; scaleX: number; scaleY: number } | undefined> => {
-    try {
-      const callRes = await cdpChannel.sendCommand<{
-        result?: { value?: { x: number; y: number; scaleX: number; scaleY: number } };
-      }>("Runtime.callFunctionOn", {
+  type FrameOffset = { x: number; y: number; scaleX: number; scaleY: number };
+  // CSS transform: scale(...) and border offsets are read in the page. A detached owner reads
+  // as null, so a handle kept for a removed iframe is never trusted.
+  const readFrameOffset = async (objectId: string): Promise<FrameOffset | undefined> => {
+    const callRes = await cdpChannel.sendCommand<{ result?: { value?: FrameOffset | null } }>(
+      "Runtime.callFunctionOn",
+      {
         objectId,
         functionDeclaration: `function() {
+                if (!this.isConnected) return null;
                 var r = this.getBoundingClientRect();
                 var win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
                 var cs = win && win.getComputedStyle ? win.getComputedStyle(this) : null;
@@ -1824,13 +1845,36 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
                 return { x: r.left + bLeft * sx, y: r.top + bTop * sy, scaleX: sx, scaleY: sy };
               }`,
         returnByValue: true,
-      });
-      return callRes.result?.value;
-    } finally {
-      void cdpChannel
-        .sendCommand("Runtime.releaseObject", { objectId })
-        .catch(ignoreBestEffortFailure);
-    }
+      },
+    );
+    return callRes.result?.value ?? undefined;
+  };
+  const releaseHandle = (objectId: string) => {
+    void cdpChannel
+      .sendCommand("Runtime.releaseObject", { objectId })
+      .catch(ignoreBestEffortFailure);
+  };
+  // The iframe element of each out-of-process frame (`<sessionId>:<targetId>`): a framed action
+  // reads the frame's offset in 1 round trip instead of 4 (it reads it up to 3 times per tap).
+  // The geometry itself is always read live; a handle whose document went away is looked up again.
+  const frameOwnerHandles = new Map<string, string>();
+  const readCachedFrameOffset = async (handleKey: string): Promise<FrameOffset | undefined> => {
+    const cached = frameOwnerHandles.get(handleKey);
+    if (!cached) return undefined;
+    const value = await readFrameOffset(cached).catch(() => undefined);
+    if (value) return value;
+    frameOwnerHandles.delete(handleKey);
+    releaseHandle(cached);
+    return undefined;
+  };
+  const resolveFrameOwnerOffsetViaObject = async (
+    objectId: string,
+    handleKey: string,
+  ): Promise<FrameOffset | undefined> => {
+    const value = await readFrameOffset(objectId).catch(() => undefined);
+    if (value) frameOwnerHandles.set(handleKey, objectId);
+    else releaseHandle(objectId);
+    return value;
   };
 
   const resolveFrameOwnerOffsetViaBoxModel = async (boxParams: {
@@ -1850,6 +1894,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   cdpChannel.setFrameOffsetResolver(async (child) => {
     const zero = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
     if (!child.targetId) return zero;
+    const handleKey = `${cdpChannel.sessionId ?? ""}:${child.targetId}`;
+    const cachedOffset = await readCachedFrameOffset(handleKey);
+    if (cachedOffset) return cachedOffset;
     try {
       await cdpChannel.sendCommand("DOM.enable");
       const owner = await cdpChannel.sendCommand<{ backendNodeId?: number; nodeId?: number }>(
@@ -1864,7 +1911,10 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         .sendCommand<{ object?: { objectId?: string } }>("DOM.resolveNode", boxParams)
         .catch(() => null);
       if (resolved?.object?.objectId) {
-        const viaObject = await resolveFrameOwnerOffsetViaObject(resolved.object.objectId);
+        const viaObject = await resolveFrameOwnerOffsetViaObject(
+          resolved.object.objectId,
+          handleKey,
+        );
         if (viaObject) return viaObject;
       }
       return (await resolveFrameOwnerOffsetViaBoxModel(boxParams)) ?? zero;
@@ -3102,16 +3152,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         `(async () => {
                             try { if (window.__spanaClock && typeof window.__spanaClock.resume === "function") window.__spanaClock.resume(); } catch {}
                             try { localStorage.clear(); sessionStorage.clear(); } catch {}
-                            try {
-                              if (navigator.storage && typeof navigator.storage.getDirectory === "function") {
-                                const root = await navigator.storage.getDirectory();
-                                if (root && typeof root.entries === "function") {
-                                  for await (const [name] of root.entries()) {
-                                    await root.removeEntry(name, { recursive: true }).catch(() => {});
-                                  }
-                                }
-                              }
-                            } catch {}
+                            ${OPFS_WIPE_SNIPPET}
                           })()`,
       )
       .catch(() => {});
@@ -3138,22 +3179,23 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     }
   };
 
-  const prepareHotCacheSlotAtBlank = async (slot: CdpContextSlot): Promise<boolean> => {
-    const preResetOps: Array<Promise<unknown>> = [];
-    let blankNavFailed = false;
+  /** Keep tab 0 of the slot and close the rest (the closes run in the returned promises). */
+  const closeExtraSlotTabs = (slot: CdpContextSlot): Array<Promise<unknown>> => {
     const primaryTab = slot.tabs[0];
-    if (slot.tabs.length > 1 && primaryTab) {
-      const extraTabs = slot.tabs.slice(1);
-      slot.tabs = [primaryTab];
-      activateSlotTab(slot, primaryTab);
-      for (const extra of extraTabs) {
-        preResetOps.push(
-          cdpChannel
-            .sendCommand("Target.closeTarget", { targetId: extra.targetId }, null)
-            .catch(() => {}),
-        );
-      }
-    }
+    if (slot.tabs.length <= 1 || !primaryTab) return [];
+    const extraTabs = slot.tabs.slice(1);
+    slot.tabs = [primaryTab];
+    activateSlotTab(slot, primaryTab);
+    return extraTabs.map((extra) =>
+      cdpChannel
+        .sendCommand("Target.closeTarget", { targetId: extra.targetId }, null)
+        .catch(() => {}),
+    );
+  };
+
+  const prepareHotCacheSlotAtBlank = async (slot: CdpContextSlot): Promise<boolean> => {
+    const preResetOps = closeExtraSlotTabs(slot);
+    let blankNavFailed = false;
     if (!isAtBlank) {
       preResetOps.push(
         (async () => {
@@ -3200,6 +3242,10 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     }
     pushEmulationResets(resetOps);
     await Promise.all(resetOps);
+    await restoreStorageStateCookies();
+  };
+
+  const restoreStorageStateCookies = async () => {
     if (!options.storageState) return;
     const state = await loadStorageStateFile(options.storageState);
     if (state?.cookies && state.cookies.length > 0) {
@@ -3207,6 +3253,81 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         .sendCommand("Network.setCookies", { cookies: state.cookies })
         .catch(() => {});
     }
+  };
+
+  /**
+   * Hydrated reset in the live page: clear its storage and run the app's reset hook
+   * (`hydratedResetScript`, else `window.__spanaReset()`). The page's origin when a hook ran.
+   */
+  const runHydratedPageReset = async (): Promise<string | null> => {
+    if (isAtBlank) return null;
+    const customReset = options.hydratedResetScript;
+    const hookSnippet = customReset
+      ? `await (${customReset}); ranHook = true;`
+      : `if (typeof window.__spanaReset === "function") { await window.__spanaReset(); ranHook = true; }`;
+    const res = await cdpChannel
+      .evaluateFast<{ ranHook: boolean; origin: string | null } | null>(
+        `(async () => {
+          try { if (window.__spanaClock && typeof window.__spanaClock.resume === "function") window.__spanaClock.resume(); } catch {}
+          try { localStorage.clear(); sessionStorage.clear(); } catch {}
+          ${OPFS_WIPE_SNIPPET}
+          let ranHook = false;
+          ${hookSnippet}
+          const origin = location.protocol === "http:" || location.protocol === "https:" ? location.origin : null;
+          return { ranHook, origin };
+        })()`,
+      )
+      .catch(() => null);
+    return res?.ranHook ? res.origin : null;
+  };
+
+  /** Like the hot-cache reset, but tab 0 keeps its live document (no about:blank). */
+  const resetHealthyHydratedSlot = async (
+    slot: CdpContextSlot,
+    activeChildSessions: ReturnType<typeof cdpChannel.getChildSessions>,
+  ) => {
+    await Promise.all([
+      wipeChildSessionsInPageStorage(activeChildSessions),
+      ...closeExtraSlotTabs(slot),
+    ]);
+    cdpChannel.clearChildSessions();
+    const resetOps: Array<Promise<unknown>> = [
+      cdpChannel.sendCommand("Network.clearBrowserCookies", {}, undefined, 2_000).catch(() => {}),
+    ];
+    if (fetchEnabledSessions.size > 0 && !activeHttpCredentials) {
+      resetOps.push(disableAllFetchInterception());
+    }
+    pushEmulationResets(resetOps);
+    const [readyOrigin] = await Promise.all([runHydratedPageReset(), ...resetOps]);
+    hydratedResetReadyOrigin = readyOrigin;
+    await restoreStorageStateCookies();
+  };
+
+  const hydratedPageReady = (target: string, deepLink: string | undefined): boolean => {
+    const readyOrigin = hydratedResetReadyOrigin;
+    if (contextIsolation !== "hydrated" || !readyOrigin || deepLink || isAtBlank) return false;
+    try {
+      return new URL(target).origin === readyOrigin;
+    } catch {
+      return false; // Not a URL: navigate as usual.
+    }
+  };
+
+  const resetHydratedSlotForFlow = async (
+    activeChildSessions: ReturnType<typeof cdpChannel.getChildSessions>,
+  ) => {
+    if (!activeSlot) return;
+    const needsHealth = slotNeedsHealthCheck || activeSlot.tabs.length === 0;
+    const slotWasHealthy = needsHealth ? await ensureActiveSlotHealthy() : true;
+    slotNeedsHealthCheck = false;
+    if (slotWasHealthy) {
+      await resetHealthyHydratedSlot(activeSlot, activeChildSessions);
+    } else {
+      cdpChannel.clearChildSessions();
+      await disableAllFetchInterception();
+      clearAllDirtyFlags();
+    }
+    await syncSlotAuthenticator(activeSlot, true);
   };
 
   const resetHealthyHotCacheSlot = async (
@@ -3624,9 +3745,15 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
           // Remove all flow-scoped init scripts, fake clock init script, and exposed bindings (1.19)
           await cleanupFlowScopedHooks();
+          // Handles die with the previous flow's documents; drop them instead of trying each one.
+          frameOwnerHandles.clear();
+          hydratedResetReadyOrigin = null;
 
+          const keepsSlot = activeSlot && !slotHasCustomStorageState;
           if (useContexts && effectiveFreshContextPerFlow && hasRunFirstFlow) {
-            if (contextIsolation === "hot-cache" && activeSlot && !slotHasCustomStorageState) {
+            if (contextIsolation === "hydrated" && keepsSlot) {
+              await resetHydratedSlotForFlow(activeChildSessions);
+            } else if (contextIsolation === "hot-cache" && keepsSlot) {
               await resetHotCacheSlotForFlow(
                 hadSubframeNavigation,
                 activeChildSessions,
@@ -4452,13 +4579,18 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     launchApp: (url, opts) =>
       Effect.tryPromise({
         try: async () => {
+          const target = opts?.deepLink || url || options.baseUrl || "about:blank";
+          const skipReload = !opts?.clearState && hydratedPageReady(target, opts?.deepLink);
+          hydratedResetReadyOrigin = null;
           if (opts?.clearState) {
             await cdpChannel.sendCommand("Network.clearBrowserCookies").catch(() => {});
             await cdpChannel.evaluate(
               "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
             );
           }
-          await navigate(opts?.deepLink || url || options.baseUrl || "about:blank");
+          // The hydrated reset hook already put the live SPA back at its start on this origin.
+          if (skipReload) return;
+          await navigate(target);
         },
         catch: (e) => new DriverError({ message: `CDP launchApp failed: ${formatError(e)}` }),
       }),

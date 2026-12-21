@@ -151,6 +151,37 @@ async function cloneDarwinSimulators(
   }
 }
 
+/**
+ * `apksim` needs no adb device: each worker launches its own instance, so synthesize one virtual
+ * device per worker (one only when attaching to a fixed `apksimControlPort`).
+ */
+function apksimVirtualDevices(
+  config: ProvConfig,
+  maxWorkers: number | undefined,
+): DiscoveredDevice[] {
+  const count = config.apps?.android?.apksimControlPort ? 1 : Math.max(1, maxWorkers ?? 1);
+  return Array.from({ length: count }, (_, i) => ({
+    platform: "android" as const,
+    id: `apksim-${i + 1}`,
+    name: count > 1 ? `apksim #${i + 1}` : "apksim",
+    type: "emulator" as const,
+    state: "device",
+  }));
+}
+
+export function selectPlatformDevices(
+  platform: Platform,
+  allDevices: readonly DiscoveredDevice[],
+  config: ProvConfig,
+  maxWorkers: number | undefined,
+): DiscoveredDevice[] {
+  if (platform === "android" && config.apps?.android?.engine === "apksim") {
+    return apksimVirtualDevices(config, maxWorkers);
+  }
+  const platformDevices = allDevices.filter((d) => d.platform === platform);
+  return maxWorkers ? platformDevices.slice(0, maxWorkers) : platformDevices;
+}
+
 async function expandMobileWorkerPool(
   platform: Platform,
   platformDevices: DiscoveredDevice[],
@@ -396,10 +427,7 @@ export async function buildParallelPlatformConfigs(
   const platformConfigs: PlatformConfig[] = [];
 
   for (const platform of platforms) {
-    let platformDevices = allDevices.filter((d) => d.platform === platform);
-    if (maxWorkers && platformDevices.length > maxWorkers) {
-      platformDevices = platformDevices.slice(0, maxWorkers);
-    }
+    const platformDevices = selectPlatformDevices(platform, allDevices, config, maxWorkers);
     const built = await buildSingleParallelPlatformConfig(platform, platformDevices, ctx);
     if (built) platformConfigs.push(built);
   }

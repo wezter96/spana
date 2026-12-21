@@ -1,0 +1,6 @@
+node_modules/
+results-*.json
+.pw-out/
+.spana-out/
+.wdio-logs/
+app/*.apk

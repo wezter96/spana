@@ -12,6 +12,7 @@ export const DeviceInfo = Schema.Struct({
     "cdp",
     "uiautomator2",
     "android-agent",
+    "apksim",
     "wda",
     "agent-sim",
     "harmonyos",

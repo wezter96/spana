@@ -70,11 +70,20 @@ export interface AppConfig {
   /**
    * Native mobile driver engine:
    * - Android: `"auto"` (default, lean on-device `app_process` agent with UiAutomator2 fallback),
-   *   `"agent"` (lean agent required), or `"uiautomator2"`.
+   *   `"agent"` (lean agent required), `"uiautomator2"`, or `"apksim"` (in-process Android
+   *   simulator via `aglose/apksim`, no emulator VM).
    * - iOS: `"auto"` (default, WDA on macOS or `agent-sim` on Linux when available), `"wda"`, or
    *   `"agent-sim"` (Linux iOS Simulator via `Developing-Gamer/agent-sim`).
    */
-  engine?: "auto" | "agent" | "uiautomator2" | "wda" | "agent-sim";
+  engine?: "auto" | "agent" | "uiautomator2" | "apksim" | "wda" | "agent-sim";
+  /** Path to the `apksim` binary for `engine: "apksim"` (default: `apksim` on PATH). */
+  apksimBinaryPath?: string;
+  /** Attach to an already-running `apksim --control <port>` instead of launching one. */
+  apksimControlPort?: number;
+  /** Run `apksim` with `--headless` (default: `true`). */
+  apksimHeadless?: boolean;
+  /** Slim iOS Simulator background daemons with `simslim` before booting, when installed. Default: `false`. */
+  slim?: boolean;
   /**
    * iOS Simulator touch/gesture input engine (macOS):
    * - `"auto"` (default): direct CoreSimulator/SimulatorKit HID injection (`spana-ios-hid`,
@@ -172,7 +181,7 @@ export interface ElectrobunAppConfig {
 
 export type BrowserName = "chromium" | "firefox" | "webkit";
 export type WebBrowserEngine = "auto" | "playwright" | "cdp" | "lightpanda" | "obscura";
-export type WebContextIsolation = "fresh" | "hot-cache";
+export type WebContextIsolation = "fresh" | "hot-cache" | "hydrated";
 export type WebGpuMode = "auto" | "swiftshader" | "hardware" | "disabled";
 export type WebResourceBlockType = "image" | "font" | "media" | "stylesheet";
 export type VideoRecordingMode = "off" | "on" | "retain-on-failure";
@@ -294,8 +303,21 @@ export interface WebExecutionConfig {
    *   cookies, localStorage, sessionStorage, OPFS, IndexedDB, CacheStorage, and service workers
    *   between flows (~4 ms reset!).
    * - `"fresh"`: new `Target.createBrowserContext` per flow (strictest isolation).
+   * - `"hydrated"` (opt-in): keeps the booted SPA document and JS runtime alive across flows,
+   *   wiping cookies/storage/emulation and running `hydratedResetScript` (or
+   *   `window.__spanaReset()`) instead of navigating to `about:blank` and re-hydrating.
    */
   contextIsolation?: WebContextIsolation;
+  /**
+   * JS expression evaluated on the live page between flows under `contextIsolation: "hydrated"`
+   * (e.g. `"window.__spanaReset?.()"`). Defaults to calling `window.__spanaReset()` when defined.
+   */
+  hydratedResetScript?: string;
+  /**
+   * Navigate to `apps.web.url` before every flow body (default: `true`). Set `false` when flows
+   * start with `app.openLink(...)` (or a per-flow `url`) to skip the extra page load.
+   */
+  autoLaunch?: boolean;
   /** Max worker contexts sharing one Chromium browser process under `--parallel` (default: 16 for `cdp`, 2 otherwise). */
   maxContextsPerBrowser?: number;
   /** Automatically attach a CDP WebAuthn virtual authenticator (passkey) to every fresh context. */
@@ -762,7 +784,11 @@ const appConfigSchema = z
     webkitInspectorPort: z.number().int().positive().optional(),
     cdpPort: z.number().int().positive().optional(),
     locale: z.string().min(1).optional(),
-    engine: z.enum(["auto", "agent", "uiautomator2", "wda", "agent-sim"]).optional(),
+    engine: z.enum(["auto", "agent", "uiautomator2", "apksim", "wda", "agent-sim"]).optional(),
+    apksimBinaryPath: z.string().min(1).optional(),
+    apksimControlPort: z.number().int().positive().optional(),
+    apksimHeadless: z.boolean().optional(),
+    slim: z.boolean().optional(),
     inputEngine: z.enum(["auto", "hid", "wda"]).optional(),
     tapStrategy: z.enum(["actions", "wda"]).optional(),
     agentSimDevice: z.string().min(1).optional(),
@@ -940,7 +966,9 @@ const webExecutionConfigSchema = z
       })
       .strict()
       .optional(),
-    contextIsolation: z.enum(["fresh", "hot-cache"]).optional(),
+    contextIsolation: z.enum(["fresh", "hot-cache", "hydrated"]).optional(),
+    hydratedResetScript: z.string().min(1).optional(),
+    autoLaunch: z.boolean().optional(),
     maxContextsPerBrowser: z.number().int().positive().optional(),
     virtualAuthenticator: z.union([z.boolean(), virtualAuthenticatorOptionsSchema]).optional(),
     storageState: z.string().min(1).optional(),

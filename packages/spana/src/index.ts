@@ -423,6 +423,7 @@ export {
   isNativeAcceleratorActive,
   getNativeAcceleratorPath,
   comparePngNative,
+  compareRgbaNative,
   tokenizeXmlNative,
   type NativePngCompareResult,
   type NativeXmlRawNode,

@@ -8,7 +8,7 @@ import { ifTruthy, optionalItems } from "./compact.js";
 import type { TestResult } from "./engine.js";
 import { missingResults, warnMissing } from "./result-invariant.js";
 import { createWorkScheduler, ScheduleLocks, type UnitClaim } from "./scheduling.js";
-import { isRecord } from "./type-guards.js";
+import { asOptString, isRecord } from "./type-guards.js";
 
 export const DEFAULT_MAX_WORKERS_PER_PROCESS = 8;
 
@@ -73,6 +73,83 @@ function readRequestHeader(req: IncomingMessage, name: string): string | undefin
   return typeof v === "string" ? v : undefined;
 }
 
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      try {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        resolve(isRecord(parsed) ? parsed : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
+type SnapshotAcquireReply = { status: "create" } | { status: "hit"; snapshot: unknown };
+
+/**
+ * Cross-process `app.snapshot()` store for `--processes M`: the first worker to ask for a key
+ * creates the snapshot, the others wait for it and restore it instead of running setup again.
+ * shortcut: a creator that dies without `put`/`fail` leaves waiters blocked until `close()`; add a lease timeout if that shows up.
+ */
+function createSharedSnapshotStore() {
+  const saved = new Map<string, unknown>();
+  const inFlight = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+  let closed = false;
+  const settle = (key: string) => {
+    const wait = inFlight.get(key);
+    inFlight.delete(key);
+    wait?.resolve();
+  };
+  const acquire = async (key: string): Promise<SnapshotAcquireReply> => {
+    for (;;) {
+      if (closed) return { status: "create" };
+      if (saved.has(key)) return { status: "hit", snapshot: saved.get(key) };
+      const wait = inFlight.get(key);
+      if (!wait) {
+        let resolve = () => {};
+        const promise = new Promise<void>((r) => {
+          resolve = r;
+        });
+        inFlight.set(key, { promise, resolve });
+        return { status: "create" };
+      }
+      await wait.promise;
+    }
+  };
+  const handle = async (route: string, req: IncomingMessage, res: ServerResponse) => {
+    const body = await readJsonBody(req);
+    const key = asOptString(body["key"]);
+    if (!key) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "create" }));
+      return;
+    }
+    if (route === "acquire") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(await acquire(key)));
+      return;
+    }
+    if (route === "put" && body["snapshot"] !== undefined) saved.set(key, body["snapshot"]);
+    if (route === "delete") saved.delete(key);
+    settle(key);
+    res.writeHead(204);
+    res.end();
+  };
+  const close = () => {
+    closed = true;
+    for (const key of inFlight.keys()) settle(key);
+    saved.clear();
+  };
+  return { handle, close };
+}
+
+const SNAPSHOT_ROUTE = /^\/snapshot\/(acquire|put|fail|delete)$/;
+
 /**
  * Start a lightweight local HTTP work-stealing queue serving an already-ordered
  * (longest-first) list of flow names or indivisible serial-group work units to
@@ -97,6 +174,7 @@ export async function startSharedFlowQueueServer(
   const longPollMs = options.longPollMs ?? 2000;
   const claimsByClaimant = new Map<string, string[]>();
   const leases = new Map<string, { release: () => void; claimant?: string }>();
+  const snapshots = createSharedSnapshotStore();
   let nextLease = 1;
   let closed = false;
 
@@ -156,6 +234,12 @@ export async function startSharedFlowQueueServer(
       res.end();
       return;
     }
+    const snapshotRoute =
+      req.method === "POST" ? SNAPSHOT_ROUTE.exec(req.url ?? "")?.[1] : undefined;
+    if (snapshotRoute) {
+      void snapshots.handle(snapshotRoute, req, res);
+      return;
+    }
     if (req.url === "/claim" && (req.method === "POST" || req.method === "GET")) {
       releaseLease(readRequestHeader(req, "x-spana-done"));
       const claimant = readRequestHeader(req, "x-spana-claimant");
@@ -191,6 +275,7 @@ export async function startSharedFlowQueueServer(
         closed = true;
         scheduler.close();
         for (const id of leases.keys()) releaseLease(id);
+        snapshots.close();
         server.close(() => resolve());
       }),
   };

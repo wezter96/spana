@@ -1,0 +1,271 @@
+{
+  "generatedAt": "2026-12-21T12:47:00Z",
+  "suite": "benchmarks/cross-platform-suite",
+  "hosts": {
+    "darwin": {
+      "os": "darwin-arm64 (27.3.0)",
+      "cpu": "Apple M4 Pro",
+      "cores": 12,
+      "bun": "1.5.0",
+      "node": "v24.20.0",
+      "chromium": "Google Chrome 159.0.8154.110",
+      "electron": "35.7.5",
+      "playwright": "1.66.1",
+      "wdio": "9.32.0",
+      "appium": "3.9.1",
+      "apksim": "0.101.0",
+      "simslim": "0.18.0"
+    },
+    "linux": {
+      "os": "linux-x64 (Ubuntu 26.04, 7.0.0-48-generic)",
+      "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+      "cores": 32,
+      "bun": "1.5.0",
+      "node": "v22.23.5",
+      "chromium": "Google Chrome for Testing 147.0.7727.15",
+      "playwright": "1.66.1",
+      "wdio": "9.33.1",
+      "x86sim": "0.5.2",
+      "agentSim": "0.1.0"
+    }
+  },
+  "web40Flows": {
+    "darwinArm64": {
+      "1w": [
+        {
+          "runner": "Spana CDP (fresh)",
+          "runsMs": [7744, 6595, 7085],
+          "medianMs": 7085,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hot-cache)",
+          "runsMs": [4007, 3378, 3076],
+          "medianMs": 3378,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hydrated)",
+          "runsMs": [1635, 1649, 1589],
+          "medianMs": 1635,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Playwright Test",
+          "runsMs": [9608, 9440, 11168],
+          "medianMs": 9608,
+          "passed": "40/40"
+        },
+        {
+          "runner": "WebdriverIO",
+          "runsMs": [16180, 14923, 15232],
+          "medianMs": 15232,
+          "passed": "40/40",
+          "note": "spec-level browser session reuse (8 specs x 5 tests)"
+        }
+      ],
+      "4w": [
+        {
+          "runner": "Spana CDP (fresh)",
+          "runsMs": [5883, 6100, 6231],
+          "medianMs": 6100,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hot-cache)",
+          "runsMs": [2152, 2226, 2171],
+          "medianMs": 2171,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hydrated)",
+          "runsMs": [1619, 1627, 1505],
+          "medianMs": 1619,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Playwright Test",
+          "runsMs": [7257, 8317, 9711],
+          "medianMs": 8317,
+          "passed": "40/40"
+        },
+        {
+          "runner": "WebdriverIO",
+          "runsMs": [9860, 7813, 7985],
+          "medianMs": 7985,
+          "passed": "40/40",
+          "note": "spec-level browser session reuse (8 specs x 5 tests)"
+        }
+      ]
+    },
+    "linuxX64": {
+      "1w": [
+        {
+          "runner": "Spana CDP (fresh)",
+          "runsMs": [2683, 2412, 2383],
+          "medianMs": 2412,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hot-cache)",
+          "runsMs": [1343, 1351, 1335],
+          "medianMs": 1343,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hydrated)",
+          "runsMs": [1069, 1038, 1061],
+          "medianMs": 1061,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Playwright Test",
+          "runsMs": [5317, 5363, 5448],
+          "medianMs": 5363,
+          "passed": "40/40"
+        },
+        {
+          "runner": "WebdriverIO",
+          "runsMs": [13057, 11316, 11313],
+          "medianMs": 11316,
+          "passed": "40/40",
+          "note": "spec-level browser session reuse (8 specs x 5 tests)"
+        }
+      ],
+      "4w": [
+        {
+          "runner": "Spana CDP (fresh)",
+          "runsMs": [2067, 2107, 2138],
+          "medianMs": 2107,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hot-cache)",
+          "runsMs": [1101, 1066, 1056],
+          "medianMs": 1066,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Spana CDP (hydrated)",
+          "runsMs": [917, 947, 933],
+          "medianMs": 933,
+          "passed": "40/40"
+        },
+        {
+          "runner": "Playwright Test",
+          "runsMs": [2355, 2340, 2274],
+          "medianMs": 2340,
+          "passed": "40/40"
+        },
+        {
+          "runner": "WebdriverIO",
+          "runsMs": [4126, 4464, 4055],
+          "medianMs": 4126,
+          "passed": "40/40",
+          "note": "spec-level browser session reuse (8 specs x 5 tests)"
+        }
+      ]
+    }
+  },
+  "profiler": {
+    "linuxX64PostOpt4w": {
+      "fresh": {
+        "wallMs": 2132,
+        "totalFlowMs": 7151,
+        "launchMs": 0,
+        "openLinkMs": 2016,
+        "actionsMs": 3033,
+        "iframesMs": 433,
+        "assertMs": 1624,
+        "setupMs": 31,
+        "otherMs": 14
+      },
+      "hotCache": {
+        "wallMs": 1096,
+        "totalFlowMs": 3134,
+        "launchMs": 0,
+        "openLinkMs": 710,
+        "actionsMs": 928,
+        "iframesMs": 167,
+        "assertMs": 517,
+        "setupMs": 800,
+        "otherMs": 12
+      },
+      "freshWithAutoLaunch": {
+        "wallMs": 2357,
+        "totalFlowMs": 8212,
+        "launchMs": 1782,
+        "openLinkMs": 2191,
+        "actionsMs": 2555,
+        "iframesMs": 411,
+        "assertMs": 1254,
+        "setupMs": 7,
+        "otherMs": 12
+      }
+    }
+  },
+  "electron10Flows": {
+    "darwinArm64": [
+      {
+        "runner": "Spana Electron Direct CDP (1w)",
+        "runsMs": [2217, 1666, 6339],
+        "medianMs": 2217,
+        "passed": "10/10"
+      },
+      {
+        "runner": "WebdriverIO @wdio/electron-service (1w)",
+        "runsMs": [5406, 5834, 5537],
+        "medianMs": 5537,
+        "passed": "10/10"
+      }
+    ]
+  },
+  "android6ComposeFlows": {
+    "darwinArm64": {
+      "avdBootSec": 90,
+      "rows": [
+        {
+          "runner": "Spana Android (apksim, no VM)",
+          "runsMs": [1309, 1997, 1077],
+          "medianMs": 1309,
+          "passed": "6/6"
+        },
+        {
+          "runner": "Spana Android Lean Agent (AVD sokhem35)",
+          "runsMs": [17872, 19953, 13107],
+          "medianMs": 17872,
+          "passed": "6/6"
+        },
+        {
+          "runner": "Spana Android Direct UiAutomator2 (AVD sokhem35)",
+          "runsMs": [12577, 19309, 25348],
+          "medianMs": 19309,
+          "passed": "6/6"
+        },
+        {
+          "runner": "WebdriverIO + Appium UiAutomator2 (AVD sokhem35)",
+          "runsMs": [59503, 16800, 13341],
+          "medianMs": 16800,
+          "coldFirstRunMs": 59503,
+          "passed": "6/6",
+          "note": "Single shared Appium session across all 6 Mocha tests; cold first run installs UiAutomator2 server APKs"
+        }
+      ]
+    }
+  },
+  "ios": {
+    "linuxX64AgentSim5Flows": {
+      "bootToHomeSec": 13,
+      "runner": "Spana iOS (agent-sim / x86Sim, iOS 27.2, zero Mac)",
+      "runsMs": [20871, 21221, 22061],
+      "medianMs": 21221,
+      "passed": "5/5"
+    },
+    "darwinSimSlimResourceMeasurement": {
+      "runtime": "iOS 26.4 Simulator (Apple M4 Pro)",
+      "stock": { "bootMs": 10668, "processes": 189, "memoryBytes": 2957546496 },
+      "slimNoReboot": { "applyMs": 15697, "processes": 71, "memoryBytes": 1097772032 },
+      "slimReboot": { "bootMs": 9551, "processes": 61, "memoryBytes": 879634432 }
+    }
+  }
+}
