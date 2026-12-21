@@ -362,7 +362,10 @@ export class CdpHarRecorder {
   /** `fetchBody` is called when bodies are embedded; `flush()` waits for it. */
   onLoadingFinished(key: string, rawParams: CdpJsonObject, fetchBody?: CdpHarBodyFetcher): void {
     const entry = this.pending.get(key);
-    if (!entry) return;
+    if (!entry) {
+      this.dropExtraInfo(key);
+      return;
+    }
     this.pending.delete(key);
     const done = this.finish(key, entry, rawParams["timestamp"], rawParams["encodedDataLength"]);
     if (!done || !fetchBody || this.options.content === "omit") return;
@@ -388,7 +391,10 @@ export class CdpHarRecorder {
 
   onLoadingFailed(key: string, rawParams: CdpJsonObject): void {
     const entry = this.pending.get(key);
-    if (!entry) return;
+    if (!entry) {
+      this.dropExtraInfo(key);
+      return;
+    }
     this.pending.delete(key);
     this.extraResponseHeaders.delete(key);
     const postData = entry.request.postData;
@@ -456,6 +462,12 @@ export class CdpHarRecorder {
         })),
       },
     };
+  }
+
+  /** Extra info of a request that is not recorded (urlFilter) must not pile up until reset(). */
+  private dropExtraInfo(key: string): void {
+    this.extraRequestHeaders.delete(key);
+    this.extraResponseHeaders.delete(key);
   }
 
   private harHeaders(h: HeaderMap): BrowserHARHeader[] {
