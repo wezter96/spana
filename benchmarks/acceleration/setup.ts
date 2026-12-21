@@ -135,6 +135,6 @@ try {
   }
   console.log(JSON.stringify(rows, null, 2));
 } finally {
-  server.stop(true);
+  await server.stop(true);
   rmSync(cwd, { recursive: true, force: true });
 }
