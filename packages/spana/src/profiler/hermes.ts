@@ -1,3 +1,4 @@
+import { ignoreBestEffortFailure } from "../core/rejections.js";
 import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type {
   CpuHotspot,
@@ -158,7 +159,8 @@ export function createHermesProfiler(options: HermesProfilerOptions = {}): Profi
         options.webSocketUrl ?? (await discoverHermesTarget(options.metroUrl)),
       );
       try {
-        await c.send("Profiler.enable");
+        // Not every Hermes version implements Profiler.enable; start() is what matters.
+        await c.send("Profiler.enable").then(ignoreBestEffortFailure, ignoreBestEffortFailure);
         await c.send("Profiler.start");
       } catch (error) {
         c.close();

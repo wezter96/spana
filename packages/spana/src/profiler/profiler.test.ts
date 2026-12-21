@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createContext, runInContext } from "node:vm";
-import type { Server, ServerWebSocket } from "bun";
 import { createPromiseExpect } from "../api/expect.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
@@ -23,7 +22,8 @@ import {
 
 // --- Mock Hermes inspector: Metro's /json/list plus a CDP socket that runs Runtime.evaluate in a vm.
 
-let server: Server<undefined>;
+// No `import type … from "bun"`: it changes how Bun types resolve for the whole lint program.
+let server: ReturnType<typeof Bun.serve>;
 let metroUrl = "";
 const calls: string[] = [];
 let resolveFetch: Array<() => void> = [];
@@ -57,7 +57,7 @@ const cpuProfile = {
   timeDeltas: [0, 1000, 2000, 500, 1500],
 };
 
-function answer(ws: ServerWebSocket, raw: string) {
+function answer(ws: { send(data: string): unknown }, raw: string) {
   const msg: { id: number; method: string; params: { expression?: string } } = JSON.parse(raw);
   calls.push(msg.method);
   let result: unknown = {};
@@ -87,7 +87,7 @@ beforeAll(() => {
           },
         ]);
       }
-      if (srv.upgrade(req)) return undefined;
+      if (srv.upgrade(req, { data: undefined })) return undefined;
       return new Response("not found", { status: 404 });
     },
     websocket: { message: (ws, data) => answer(ws, String(data)) },
@@ -125,14 +125,15 @@ describe("Hermes", () => {
     inApp(
       "globalThis.req = fetch('/api'); globalThis.h = __r.getModules().get(42).publicModule.exports.default.createInteractionHandle();",
     );
-    const t0 = Date.now();
+    let released = false;
     setTimeout(() => {
+      released = true;
       for (const r of resolveFetch) r();
       resolveFetch = [];
       inApp("__r.getModules().get(42).publicModule.exports.default.clearInteractionHandle(h)");
     }, 150);
     await waitForReactNativeIdle({ metroUrl, stableMs: 30, timeoutMs: 3000 });
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(150);
+    expect(released).toBe(true);
   });
 
   test("waitForReactNativeIdle times out with what stayed busy", async () => {
@@ -299,6 +300,29 @@ describe("Android", () => {
     expect(report.frames?.total).toBe(6);
   });
 
+  test("a failed trace pull becomes a warning, not a lost report", async () => {
+    const exec = async (args: readonly string[]) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("perfetto --background")) return "77";
+      if (cmd.includes("kill -0")) throw new Error("gone");
+      if (cmd.includes(" pull ")) throw new Error("device offline");
+      return cmd.endsWith("framestats") ? FRAMESTATS : "";
+    };
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      perfetto: true,
+      exec,
+    });
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.frames?.total).toBe(6);
+    expect(report.rawTracePath).toBeUndefined();
+    expect(report.warnings?.join()).toContain(
+      "could not pull the Perfetto trace: Error: device offline",
+    );
+  });
+
   test("rejects package names that would reach the device shell", () => {
     expect(() => createAndroidProfiler({ serial: "x", packageName: "com.app; rm -rf /" })).toThrow(
       "Invalid Android package name",
@@ -454,6 +478,34 @@ describe("iOS Instruments", () => {
       rawTracePath: "/tmp/run.trace",
       cpu: { totalCpuMs: 5 },
     });
+  });
+
+  test("a failed export becomes a warning", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      kill: () => {
+        setTimeout(() => child.emit("exit"), 1);
+        return true;
+      },
+    });
+    const profiler = createIosProfiler({
+      udid: "SIM-1",
+      attach: "MyApp",
+      template: "Animation Hitches",
+      spawn: () => {
+        setTimeout(() => child.emit("exit"), 1);
+        return child;
+      },
+      exec: async (args) => {
+        if (args.at(-1)?.includes("frame-lifetimes")) throw new Error("no such table");
+        return HITCHES_XML;
+      },
+    });
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.frames?.total).toBe(10);
+    expect(report.warnings).toEqual([
+      "xctrace export of hitches-frame-lifetimes failed: Error: no such table",
+    ]);
   });
 });
 

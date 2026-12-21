@@ -286,10 +286,17 @@ export function createIosProfiler(options: IosProfilerOptions): Profiler {
       child = undefined;
       await exited;
       const durationMs = Date.now() - startedAtMs;
+      const failed: string[] = [];
       const xml = await Promise.all(
-        EXPORT_SCHEMAS[template].map((s) => exec(buildXctraceExportArgs(tracePath, s))),
+        EXPORT_SCHEMAS[template].map((s) =>
+          exec(buildXctraceExportArgs(tracePath, s)).catch((error: unknown) => {
+            failed.push(`xctrace export of ${s} failed: ${String(error)}`);
+            return "";
+          }),
+        ),
       );
       const summary = parseXctraceExportXml(xml.join("\n"));
+      const warnings = [...failed, ...(summary.warnings ?? [])];
       return {
         source: "instruments",
         platform: "ios",
@@ -297,6 +304,7 @@ export function createIosProfiler(options: IosProfilerOptions): Profiler {
         durationMs,
         rawTracePath: tracePath,
         ...summary,
+        warnings: warnings.length > 0 ? warnings : undefined,
       };
     },
   };

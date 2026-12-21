@@ -3,7 +3,7 @@ export type ProfileSource = "cdp" | "hermes" | "perfetto" | "gfxinfo" | "instrum
 
 export interface FrameMetrics {
   total: number;
-  /** Frames slower than 16.67 ms. */
+  /** Frames slower than 16.67 ms (CDP rAF gaps: 25 ms, i.e. a missed vsync). */
   janky: number;
   jankPercent: number;
   fps: number;

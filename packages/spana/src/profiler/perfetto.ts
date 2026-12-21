@@ -181,12 +181,18 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
           if (!alive) break;
           await sleep(100);
         }
-        rawTracePath =
+        perfettoPid = undefined;
+        const localPath =
           options.outputPath ??
           join(tmpdir(), `spana-${packageName}-${startedAtMs}.perfetto-trace`);
-        await exec(["-s", serial, "pull", devicePath, rawTracePath]);
-        await shell("rm", "-f", devicePath);
-        perfettoPid = undefined;
+        // A lost trace must not throw away the frames and memory already read.
+        try {
+          await exec(["-s", serial, "pull", devicePath, localPath]);
+          await shell("rm", "-f", devicePath);
+          rawTracePath = localPath;
+        } catch (error) {
+          warnings.push(`could not pull the Perfetto trace: ${String(error)}`);
+        }
       }
       const frames = parseAndroidGfxInfoFramestats(framestats);
       if (!frames) warnings.push("gfxinfo reported no frames (is the app in the foreground?)");
