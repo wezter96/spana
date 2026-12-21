@@ -1,6 +1,4 @@
-import { Option, Schema } from "effect";
-import { ifDefined, ifTruthy, optionalItems, whenObj } from "../core/compact.js";
-import { uncheckedCast } from "../core/unchecked-generic.js";
+import { optionalItems } from "../core/compact.js";
 import type { DomClearStorageOptions, DomStorageEntries } from "../channels/dom-channel.js";
 import type {
   VirtualAuthenticatorOptions,
@@ -9,6 +7,7 @@ import type {
 } from "../drivers/raw-driver.js";
 import type { FlowConfig, FlowContext, FlowDefinition } from "./flow.js";
 import type { PromiseApp } from "./app.js";
+import { createRequestContext, type RequestContextCookieBridge } from "./request-context.js";
 
 /**
  * Declarative named setup state (e.g. `"admin"`, `"authenticated"`, `"seeded-cart"`).
@@ -443,15 +442,20 @@ export interface ApiClientOptions {
   headers?: Record<string, string>;
   /** Optional custom fetch implementation for testing. */
   fetchFn?: typeof fetch;
+  /**
+   * When used inside `createApiFixture`, automatically share cookies with the active browser
+   * context via `request-context.ts` (default: `true` when `ctx.app` is present).
+   */
+  shareBrowserAuth?: boolean;
 }
 
-export interface ApiRequestOptions {
+export interface ApiClientRequestOptions {
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean | undefined>;
   signal?: AbortSignal;
 }
 
-export interface ApiResponse<T = unknown> {
+export interface ApiClientResponse<T = unknown> {
   status: number;
   ok: boolean;
   headers: Headers;
@@ -459,97 +463,90 @@ export interface ApiResponse<T = unknown> {
 }
 
 export interface ApiClient {
-  get<T = unknown>(path: string, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
+  get<T = unknown>(path: string, opts?: ApiClientRequestOptions): Promise<ApiClientResponse<T>>;
   post<T = unknown>(
     path: string,
     body?: unknown,
-    opts?: ApiRequestOptions,
-  ): Promise<ApiResponse<T>>;
-  put<T = unknown>(path: string, body?: unknown, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
+    opts?: ApiClientRequestOptions,
+  ): Promise<ApiClientResponse<T>>;
+  put<T = unknown>(
+    path: string,
+    body?: unknown,
+    opts?: ApiClientRequestOptions,
+  ): Promise<ApiClientResponse<T>>;
   patch<T = unknown>(
     path: string,
     body?: unknown,
-    opts?: ApiRequestOptions,
-  ): Promise<ApiResponse<T>>;
-  delete<T = unknown>(path: string, opts?: ApiRequestOptions): Promise<ApiResponse<T>>;
+    opts?: ApiClientRequestOptions,
+  ): Promise<ApiClientResponse<T>>;
+  delete<T = unknown>(path: string, opts?: ApiClientRequestOptions): Promise<ApiClientResponse<T>>;
   /** Register an automatic teardown callback (runs in strict LIFO order on `cleanup()`). */
   onCleanup(fn: () => Promise<void> | void): void;
   /** Run all registered cleanup callbacks in reverse (LIFO) order and clear the queue. */
   cleanup(): Promise<void>;
 }
 
-const JsonPayloadSchema = Schema.fromJsonString(Schema.Json);
-
-async function parseApiResponseBody(res: Response): Promise<Schema.Json> {
-  const contentType = res.headers.get("content-type") ?? "";
-  const text = await res.text().catch(() => "");
-  if (contentType.includes("application/json")) {
-    return Option.getOrNull(Schema.decodeOption(JsonPayloadSchema)(text));
-  }
-  if (!text) return text;
-  return Option.getOrElse(Schema.decodeOption(JsonPayloadSchema)(text), () => text);
-}
-
 /**
  * First-class HTTP client for seeding and tearing down test data via API/test-control
  * endpoints inside Spana flows and lazy fixtures (far faster than UI setup).
+ * Backed by `createRequestContext()` so cookies are automatically shared with the browser when
+ * `cookieBridge` is supplied (as in `createApiFixture`).
  */
-export function createApiClient(options: ApiClientOptions): ApiClient {
+export function createApiClient(
+  options: ApiClientOptions,
+  cookieBridge?: RequestContextCookieBridge,
+): ApiClient {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
-  const defaultHeaders = options.headers ?? {};
-  const fetchFn = options.fetchFn ?? fetch;
+  const requestCtx = createRequestContext({
+    baseURL: `${baseUrl}/`,
+    ...(options.headers ? { extraHTTPHeaders: options.headers } : {}),
+    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+    ...(cookieBridge ? { cookieBridge } : {}),
+  });
   const cleanups: Array<() => Promise<void> | void> = [];
+
+  const resolveEndpoint = (path: string): string =>
+    path.startsWith("http://") || path.startsWith("https://")
+      ? path
+      : `${baseUrl}/${path.replace(/^\/+/, "")}`;
 
   const request = async <T = unknown>(
     method: string,
     path: string,
     body?: unknown,
-    opts?: ApiRequestOptions,
-  ): Promise<ApiResponse<T>> => {
-    const cleanPath =
-      path.startsWith("http://") || path.startsWith("https://")
-        ? path
-        : `${baseUrl}/${path.replace(/^\/+/, "")}`;
-    const url = new URL(cleanPath);
-    if (opts?.query) {
-      for (const [k, v] of Object.entries(opts.query)) {
-        if (v !== undefined) url.searchParams.set(k, String(v));
-      }
-    }
-
-    const headers = {
-      ...defaultHeaders,
-      ...whenObj(body !== undefined, { "content-type": "application/json" }),
-      ...opts?.headers,
-    };
-
-    const res = await fetchFn(url.toString(), {
+    opts?: ApiClientRequestOptions,
+  ): Promise<ApiClientResponse<T>> => {
+    const res = await requestCtx.fetch<T>(resolveEndpoint(path), {
       method,
-      headers,
-      ...ifDefined(body, (val) => ({ body: typeof val === "string" ? val : JSON.stringify(val) })),
-      ...ifTruthy(opts?.signal, (signal) => ({ signal })),
+      ...(opts?.headers ? { headers: opts.headers } : {}),
+      ...(opts?.query ? { params: opts.query } : {}),
+      ...(body !== undefined ? { data: body } : {}),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
     });
 
-    const data = await parseApiResponseBody(res);
+    const headers = new Headers();
+    for (const entry of res.headersArray()) {
+      headers.append(entry.name, entry.value);
+    }
 
     return {
       status: res.status,
       ok: res.ok,
-      headers: res.headers,
-      data: uncheckedCast<T>(data),
+      headers,
+      data: res.data,
     };
   };
 
   return {
-    get: <T = unknown>(path: string, opts?: ApiRequestOptions) =>
+    get: <T = unknown>(path: string, opts?: ApiClientRequestOptions) =>
       request<T>("GET", path, undefined, opts),
-    post: <T = unknown>(path: string, body?: unknown, opts?: ApiRequestOptions) =>
+    post: <T = unknown>(path: string, body?: unknown, opts?: ApiClientRequestOptions) =>
       request<T>("POST", path, body, opts),
-    put: <T = unknown>(path: string, body?: unknown, opts?: ApiRequestOptions) =>
+    put: <T = unknown>(path: string, body?: unknown, opts?: ApiClientRequestOptions) =>
       request<T>("PUT", path, body, opts),
-    patch: <T = unknown>(path: string, body?: unknown, opts?: ApiRequestOptions) =>
+    patch: <T = unknown>(path: string, body?: unknown, opts?: ApiClientRequestOptions) =>
       request<T>("PATCH", path, body, opts),
-    delete: <T = unknown>(path: string, opts?: ApiRequestOptions) =>
+    delete: <T = unknown>(path: string, opts?: ApiClientRequestOptions) =>
       request<T>("DELETE", path, undefined, opts),
     onCleanup: (fn) => {
       cleanups.push(fn);
@@ -565,6 +562,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
           errors.push(err);
         }
       }, Promise.resolve());
+      await requestCtx.dispose();
       if (errors.length > 0) {
         throw errors[0];
       }
@@ -576,6 +574,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
  * Convenience lazy fixture builder for `createFlowWithFixtures`:
  * provides a fresh `ApiClient` to each flow and automatically executes all
  * `api.onCleanup(...)` hooks in LIFO order even when the flow throws.
+ *
+ * By default (`shareBrowserAuth !== false`), shares cookies with `ctx.app`'s live browser
+ * context using the `request-context.ts` cookie jar engine.
  */
 export function createApiFixture<
   Deps extends Record<string, unknown> = Record<string, never>,
@@ -586,7 +587,16 @@ export function createApiFixture<
 ): FixtureFn<ApiClient, Deps, T, R> {
   return async (ctx, use) => {
     const resolved = typeof options === "function" ? options(ctx) : options;
-    const api = createApiClient(resolved);
+    const shareAuth = resolved.shareBrowserAuth ?? true;
+    const cookieBridge: RequestContextCookieBridge | undefined =
+      shareAuth && ctx.app
+        ? {
+            getCookies: (urls) => ctx.app.getCookies(urls),
+            setCookies: (cookies) => ctx.app.setCookies(cookies),
+            getCurrentUrl: () => ctx.app.url(),
+          }
+        : undefined;
+    const api = createApiClient(resolved, cookieBridge);
     try {
       await use(api);
     } finally {

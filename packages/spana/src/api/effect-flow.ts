@@ -1,13 +1,8 @@
 import { runEffectPromise } from "../effect/runtime.js";
 import { Effect, Predicate, Schema } from "effect";
 import { DriverError } from "../errors.js";
-import type {
-  BrowserMouse,
-  BrowserRequestClient,
-  BrowserRequestOptions,
-  BrowserRequestResponse,
-  PromiseApp,
-} from "./app.js";
+import type { BrowserMouse, PromiseApp } from "./app.js";
+import type { ApiRequestContext, ApiRequestOptions, ApiResponse } from "./request-context.js";
 import { markInterruptibleFlow } from "./native-runtime.js";
 import { flow, type FlowConfig, type FlowContext, type FlowDefinition } from "./flow.js";
 
@@ -93,34 +88,52 @@ export interface EffectMouse extends Omit<Effectified<BrowserMouse>, "down" | "u
 }
 
 /** Generic method signatures cannot be reconstructed by a conditional mapped type. */
-export interface EffectRequestClient {
+export interface EffectRequestClient extends Effectified<
+  Pick<ApiRequestContext, "storageState" | "dispose">
+> {
   fetch<T = unknown>(
     url: string,
-    opts?: Parameters<BrowserRequestClient["fetch"]>[1],
-  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+    opts?: Parameters<ApiRequestContext["fetch"]>[1],
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
   get<T = unknown>(
     url: string,
-    opts?: BrowserRequestOptions,
-  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
-  post<T = unknown>(
+    opts?: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
+  head<T = unknown>(
     url: string,
-    body?: BrowserRequestOptions["body"],
-    opts?: BrowserRequestOptions,
-  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
-  put<T = unknown>(
-    url: string,
-    body?: BrowserRequestOptions["body"],
-    opts?: BrowserRequestOptions,
-  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
-  patch<T = unknown>(
-    url: string,
-    body?: BrowserRequestOptions["body"],
-    opts?: BrowserRequestOptions,
-  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+    opts?: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
   delete<T = unknown>(
     url: string,
-    opts?: BrowserRequestOptions,
-  ): Effect.Effect<BrowserRequestResponse<T>, DriverError>;
+    opts?: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
+  post<T = unknown>(
+    url: string,
+    opts?: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
+  post<T = unknown>(
+    url: string,
+    body: unknown,
+    opts: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
+  put<T = unknown>(
+    url: string,
+    opts?: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
+  put<T = unknown>(
+    url: string,
+    body: unknown,
+    opts: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
+  patch<T = unknown>(
+    url: string,
+    opts?: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
+  patch<T = unknown>(
+    url: string,
+    body: unknown,
+    opts: ApiRequestOptions,
+  ): Effect.Effect<ApiResponse<T>, DriverError>;
 }
 
 /** Compatibility view; use spana-test/effect for native operations and lifecycles. */

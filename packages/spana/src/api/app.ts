@@ -1,6 +1,12 @@
-import { ifDefined, ifTruthy } from "../core/compact.js";
+import {
+  createRequestContext,
+  parseSetCookieHeader,
+  type ApiRequestContext,
+  type ApiRequestOptions,
+  type ApiResponse,
+} from "./request-context.js";
 import { runEffectPromise } from "../effect/runtime.js";
-import { Effect, Option, Result, Predicate, Schema } from "effect";
+import { Effect, Result, Predicate, Schema } from "effect";
 import { warnIfInRetryScope } from "./retry-scope.js";
 import {
   AppCrashedError,
@@ -105,8 +111,9 @@ export type {
   DismissKeyboardOptions,
   ScrollUntilVisibleOptions,
 } from "../smart/coordinator.js";
-export type { BrowserConsoleLog, BrowserCookie, BrowserJSError } from "../drivers/raw-driver.js";
+export type { BrowserConsoleLog, BrowserJSError } from "../drivers/raw-driver.js";
 export type { StorybookOpenOptions } from "./storybook.js";
+export { parseSetCookieHeader };
 
 type BrowserCallbackReturn =
   | void
@@ -121,23 +128,8 @@ type BrowserCallbackReturn =
 
 type BrowserSerializableArg = string | number | boolean | bigint | object | null | undefined;
 
-export interface BrowserRequestOptions {
-  headers?: Record<string, string>;
-  query?: Record<string, string | number | boolean | undefined>;
-  body?: unknown;
-  /** Multipart form fields (strings, Blobs, or `{ name, mimeType, buffer }` file objects). */
-  multipart?: Record<
-    string,
-    | string
-    | number
-    | boolean
-    | Blob
-    | { name: string; mimeType?: string; buffer: Buffer | Uint8Array }
-  >;
-  /** Maximum redirect hops to follow while updating the browser cookie jar (default: 10). Set `0` to disable redirects. */
-  maxRedirects?: number;
-  signal?: AbortSignal;
-}
+/** @deprecated Use `ApiRequestOptions` from `request-context.ts`. */
+export type BrowserRequestOptions = ApiRequestOptions;
 
 export interface BrowserKeyboard {
   down(key: string): Promise<void>;
@@ -184,47 +176,15 @@ export interface AccessibilityAuditOptions {
   targetSelector?: string;
 }
 
-export interface BrowserRequestResponse<T = unknown> {
-  status: number;
-  statusText: string;
-  ok: boolean;
-  url: string;
-  headers: Headers;
-  data: T;
-  text(): Promise<string>;
-  json<U = T>(): Promise<U>;
-}
+/** @deprecated Use `ApiResponse` from `request-context.ts`. */
+export type BrowserRequestResponse<T = unknown> = ApiResponse<T>;
 
 /**
- * Cookie-sharing HTTP API client attached to `app.request` (Playwright `context.request` equivalent).
+ * Cookie-sharing HTTP API client attached to `app.request` (Playwright `APIRequestContext` equivalent).
  * Automatically sends the browser context's cookies and syncs `Set-Cookie` headers back into the browser.
+ * @deprecated Use `ApiRequestContext` from `request-context.ts`.
  */
-export interface BrowserRequestClient {
-  fetch<T = unknown>(
-    url: string,
-    init?: BrowserRequestOptions & { method?: string },
-  ): Promise<BrowserRequestResponse<T>>;
-  get<T = unknown>(url: string, opts?: BrowserRequestOptions): Promise<BrowserRequestResponse<T>>;
-  post<T = unknown>(
-    url: string,
-    body?: BrowserRequestOptions["body"],
-    opts?: BrowserRequestOptions,
-  ): Promise<BrowserRequestResponse<T>>;
-  put<T = unknown>(
-    url: string,
-    body?: BrowserRequestOptions["body"],
-    opts?: BrowserRequestOptions,
-  ): Promise<BrowserRequestResponse<T>>;
-  patch<T = unknown>(
-    url: string,
-    body?: BrowserRequestOptions["body"],
-    opts?: BrowserRequestOptions,
-  ): Promise<BrowserRequestResponse<T>>;
-  delete<T = unknown>(
-    url: string,
-    opts?: BrowserRequestOptions,
-  ): Promise<BrowserRequestResponse<T>>;
-}
+export type BrowserRequestClient = ApiRequestContext;
 
 /** A second isolated browser context spawned inside a flow via `app.newContext()`. Auto-closed on flow exit. */
 export interface IsolatedBrowserContext<T extends string = string, R extends string = string> {
@@ -553,8 +513,8 @@ export interface PromiseApp<T extends string = string, R extends string = string
   getConsoleLogs(): Promise<BrowserConsoleLog[]>;
   getJSErrors(): Promise<BrowserJSError[]>;
   getHAR(): Promise<BrowserHAR>;
-  /** Cookie-sharing API request client (Playwright `context.request` equivalent). */
-  readonly request: BrowserRequestClient;
+  /** Cookie-sharing API request client (Playwright `APIRequestContext` / Cypress `cy.request()` equivalent). */
+  readonly request: ApiRequestContext;
   /** Spawn a second isolated browser context inside this flow (auto-closed when flow ends). */
   newContext(opts?: {
     url?: string;
@@ -778,280 +738,6 @@ export function formatEvaluateCommand(fn: { toString(): string } | string): stri
   const compact = raw.replaceAll(/\s+/g, " ").trim();
   const snippet = compact.length > 72 ? `${compact.slice(0, 69)}...` : compact;
   return `evaluate(${snippet})`;
-}
-
-const SAME_SITE_MAP = new Map<string, BrowserCookie["sameSite"]>([
-  ["strict", "Strict"],
-  ["lax", "Lax"],
-  ["none", "None"],
-]);
-
-function applyCookieDomain(cookie: BrowserCookie, value: string): void {
-  // RFC 6265: any explicit Domain= attribute creates a domain-matching cookie across subdomains.
-  // Chrome CDP Network.setCookie requires a leading dot to match subdomains (without it, CDP treats
-  // it as host-only). Preserve subdomain matching by normalizing to a leading dot.
-  const bare = value.replace(/^\.+/, "");
-  cookie.domain = bare ? `.${bare}` : value;
-  delete cookie.url;
-}
-
-const SET_COOKIE_ATTR_HANDLERS = new Map<string, (cookie: BrowserCookie, value: string) => void>([
-  [
-    "path",
-    (cookie, v) => {
-      if (v) cookie.path = v;
-    },
-  ],
-  [
-    "domain",
-    (cookie, v) => {
-      if (v) applyCookieDomain(cookie, v);
-    },
-  ],
-  [
-    "httponly",
-    (cookie) => {
-      cookie.httpOnly = true;
-    },
-  ],
-  [
-    "secure",
-    (cookie) => {
-      cookie.secure = true;
-    },
-  ],
-  [
-    "samesite",
-    (cookie, v) => {
-      const sameSite = SAME_SITE_MAP.get(v.toLowerCase());
-      if (sameSite) cookie.sameSite = sameSite;
-    },
-  ],
-  [
-    "max-age",
-    (cookie, v) => {
-      const sec = Number.parseInt(v, 10);
-      if (Number.isFinite(sec)) cookie.expires = Math.floor(Date.now() / 1000) + sec;
-    },
-  ],
-  [
-    "expires",
-    (cookie, v) => {
-      const ts = Date.parse(v);
-      if (Number.isFinite(ts)) cookie.expires = Math.floor(ts / 1000);
-    },
-  ],
-]);
-
-function applySetCookieAttribute(cookie: BrowserCookie, attr: string): void {
-  const [rawK, ...rest] = attr.split("=");
-  const k = (rawK ?? "").trim().toLowerCase();
-  const handler = SET_COOKIE_ATTR_HANDLERS.get(k);
-  if (handler) handler(cookie, rest.join("=").trim());
-}
-
-export function parseSetCookieHeader(headerValue: string, originUrl: URL): BrowserCookie | null {
-  const parts = headerValue.split(";").map((p) => p.trim());
-  const first = parts[0];
-  if (!first) return null;
-  const eqIdx = first.indexOf("=");
-  if (eqIdx <= 0) return null;
-  const cookie: BrowserCookie = {
-    name: first.slice(0, eqIdx).trim(),
-    value: first.slice(eqIdx + 1).trim(),
-    url: `${originUrl.origin}/`,
-    path: "/",
-  };
-  for (const attr of parts.slice(1)) {
-    applySetCookieAttribute(cookie, attr);
-  }
-  return cookie;
-}
-
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-
-type MultipartFieldValue = NonNullable<BrowserRequestOptions["multipart"]>[string];
-type MultipartFilePart = { name: string; mimeType?: string; buffer: Buffer | Uint8Array };
-
-function isBlobValue(val: unknown): val is Blob {
-  return Object.prototype.toString.call(val) === "[object Blob]";
-}
-
-function isFormDataValue(val: unknown): val is FormData {
-  return Object.prototype.toString.call(val) === "[object FormData]";
-}
-
-function isMultipartFilePart(val: MultipartFieldValue): val is MultipartFilePart {
-  return typeof val === "object" && "buffer" in val && "name" in val;
-}
-
-function hasHeaderIgnoreCase(headers: Record<string, string>, lowerName: string): boolean {
-  return Object.keys(headers).some((k) => k.toLowerCase() === lowerName);
-}
-
-function stripHeaderIgnoreCase(headers: Record<string, string>, lowerName: string): void {
-  for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === lowerName) delete headers[key];
-  }
-}
-
-function applyQueryParams(url: URL, query: BrowserRequestOptions["query"]): void {
-  if (!query) return;
-  for (const [k, v] of Object.entries(query)) {
-    if (v !== undefined) url.searchParams.set(k, String(v));
-  }
-}
-
-function buildMultipartFormData(
-  multipart: NonNullable<BrowserRequestOptions["multipart"]>,
-): FormData {
-  const form = new FormData();
-  for (const [fieldName, fieldVal] of Object.entries(multipart)) {
-    if (isBlobValue(fieldVal)) {
-      form.append(fieldName, fieldVal);
-    } else if (isMultipartFilePart(fieldVal)) {
-      const blob = new Blob([new Uint8Array(fieldVal.buffer)], {
-        type: fieldVal.mimeType ?? "application/octet-stream",
-      });
-      form.append(fieldName, blob, fieldVal.name);
-    } else {
-      form.append(fieldName, String(fieldVal));
-    }
-  }
-  return form;
-}
-
-function prepareBrowserRequestBody(
-  init: BrowserRequestOptions | undefined,
-  baseHeaders: Record<string, string>,
-): RequestInit["body"] {
-  if (init?.multipart) {
-    // Remove any explicit content-type so fetch generates the multipart boundary
-    stripHeaderIgnoreCase(baseHeaders, "content-type");
-    return buildMultipartFormData(init.multipart);
-  }
-  const body = init?.body;
-  if (body === undefined) return undefined;
-  if (typeof body === "string" || isFormDataValue(body) || isBlobValue(body)) {
-    return body;
-  }
-  if (Predicate.isUint8Array(body)) {
-    return new Uint8Array(body);
-  }
-  if (!hasHeaderIgnoreCase(baseHeaders, "content-type")) {
-    baseHeaders["content-type"] = "application/json";
-  }
-  return JSON.stringify(body);
-}
-
-function extractRawSetCookies(headers: Headers): string[] {
-  if (typeof headers.getSetCookie === "function") {
-    return headers.getSetCookie();
-  }
-  const single = headers.get("set-cookie");
-  return single ? [single] : [];
-}
-
-async function syncBrowserResponseCookies<T extends string, R extends string>(
-  driver: RawDriverService<T, R>,
-  headers: Headers,
-  currentUrl: URL,
-): Promise<void> {
-  if (!driver.setCookies) return;
-  const parsedCookies = extractRawSetCookies(headers)
-    .map((line) => parseSetCookieHeader(line, currentUrl))
-    .filter((c): c is BrowserCookie => c !== null);
-  if (parsedCookies.length > 0) {
-    await runEffectPromise(driver.setCookies(parsedCookies)).catch(() => {});
-  }
-}
-
-async function buildRequestHopHeaders<T extends string, R extends string>(
-  driver: RawDriverService<T, R>,
-  baseHeaders: Record<string, string>,
-  hasExplicitCookie: boolean,
-  currentUrl: URL,
-): Promise<Record<string, string>> {
-  const hopHeaders = { ...baseHeaders };
-  if (hasExplicitCookie || !driver.getCookies) return hopHeaders;
-  const cookies = await runEffectPromise(driver.getCookies([currentUrl.toString()])).catch(
-    () => [],
-  );
-  if (cookies.length > 0) {
-    hopHeaders["cookie"] = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-  }
-  return hopHeaders;
-}
-
-function shouldSwitchRedirectToGet(status: number, method: string): boolean {
-  return status === 303 || ((status === 301 || status === 302) && method === "POST");
-}
-
-const BrowserJsonFromString = Schema.fromJsonString(Schema.Json);
-
-function tryParseJsonOrFallback(rawText: string): Schema.Json {
-  return Option.getOrElse(Schema.decodeOption(BrowserJsonFromString)(rawText), () => rawText);
-}
-
-function parseBrowserResponseData(rawText: string, contentType: string): Schema.Json {
-  if (contentType.includes("application/json")) {
-    return tryParseJsonOrFallback(rawText);
-  }
-  const trimmed = rawText.trim();
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    return tryParseJsonOrFallback(rawText);
-  }
-  return rawText;
-}
-
-async function executeBrowserRequestHops<T extends string, R extends string>(
-  driver: RawDriverService<T, R>,
-  startUrl: URL,
-  startMethod: string,
-  baseHeaders: Record<string, string>,
-  initialBody: RequestInit["body"],
-  init: BrowserRequestOptions | undefined,
-): Promise<{ res: Response; finalUrl: URL }> {
-  const hasExplicitCookie = hasHeaderIgnoreCase(baseHeaders, "cookie");
-  const maxRedirects = Math.max(0, init?.maxRedirects ?? 10);
-
-  const runHop = async (
-    hop: number,
-    currentUrl: URL,
-    currentMethod: string,
-    requestBody: RequestInit["body"],
-  ): Promise<{ res: Response; finalUrl: URL }> => {
-    const hopHeaders = await buildRequestHopHeaders(
-      driver,
-      baseHeaders,
-      hasExplicitCookie,
-      currentUrl,
-    );
-    const res = await fetch(currentUrl.toString(), {
-      method: currentMethod,
-      headers: hopHeaders,
-      redirect: "manual",
-      ...ifDefined(requestBody, (v) => ({ body: v })),
-      ...ifTruthy(init?.signal, (signal) => ({ signal })),
-    });
-
-    // Sync any Set-Cookie headers on EVERY hop (including 3xx redirects!) back into the browser context (2.12)
-    await syncBrowserResponseCookies(driver, res.headers, currentUrl);
-
-    const location = res.headers.get("location");
-    if (!REDIRECT_STATUSES.has(res.status) || !location || hop >= maxRedirects) {
-      return { res, finalUrl: currentUrl };
-    }
-
-    const nextUrl = new URL(location, currentUrl);
-    if (shouldSwitchRedirectToGet(res.status, currentMethod)) {
-      stripHeaderIgnoreCase(baseHeaders, "content-type");
-      return runHop(hop + 1, nextUrl, "GET", undefined);
-    }
-    return runHop(hop + 1, nextUrl, currentMethod, requestBody);
-  };
-
-  return runHop(0, startUrl, startMethod, initialBody);
 }
 
 async function openSnapshotBlankPage<T extends string, R extends string>(
@@ -1402,91 +1088,32 @@ export function createPromiseApp<T extends string = string, R extends string = s
     );
   };
 
-  const resolveRequestUrl = async (rawUrl: string): Promise<URL> => {
-    if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-      return new URL(rawUrl);
-    }
-    const pageUrl = await getCurrentUrl();
-    const base =
-      pageUrl && (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))
-        ? pageUrl
-        : appId.startsWith("http://") || appId.startsWith("https://")
-          ? appId
-          : "http://localhost";
-    return new URL(rawUrl, base);
-  };
+  const defaultHttpBaseUrl =
+    options.flowBaseUrl &&
+    (options.flowBaseUrl.startsWith("http://") || options.flowBaseUrl.startsWith("https://"))
+      ? options.flowBaseUrl
+      : appId.startsWith("http://") || appId.startsWith("https://")
+        ? appId
+        : undefined;
 
-  const performBrowserRequest = async <Res = unknown>(
-    method: string,
-    rawUrl: string,
-    init?: BrowserRequestOptions,
-  ): Promise<BrowserRequestResponse<Res>> => {
-    const startUrl = await resolveRequestUrl(rawUrl);
-    applyQueryParams(startUrl, init?.query);
-
-    const baseHeaders = { ...init?.headers };
-    const requestBody = prepareBrowserRequestBody(init, baseHeaders);
-    const { res, finalUrl } = await executeBrowserRequestHops(
-      driver,
-      startUrl,
-      method.toUpperCase(),
-      baseHeaders,
-      requestBody,
-      init,
-    );
-
-    const rawText = await res.text();
-    const data = parseBrowserResponseData(rawText, res.headers.get("content-type") ?? "");
-
-    return {
-      status: res.status,
-      statusText: res.statusText,
-      ok: res.ok,
-      url: res.url || finalUrl.toString(),
-      headers: res.headers,
-      data: uncheckedCast<Res>(data),
-      text: async () => rawText,
-      json: async <U = Res>() =>
-        uncheckedCast<U>(Schema.decodeSync(BrowserJsonFromString)(rawText)),
-    };
-  };
-
-  const requestClient: BrowserRequestClient = {
-    fetch: <Res = unknown>(url: string, init?: BrowserRequestOptions & { method?: string }) => {
-      const method = (init?.method ?? "GET").toUpperCase();
-      return runStep(`request.${method}(${url})`, () =>
-        performBrowserRequest<Res>(method, url, init),
-      );
+  const requestClient: ApiRequestContext = createRequestContext({
+    ...(defaultHttpBaseUrl ? { baseURL: defaultHttpBaseUrl } : {}),
+    resolveBaseUrl: async () => {
+      const pageUrl = await getCurrentUrl();
+      if (pageUrl && (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))) {
+        return pageUrl;
+      }
+      return defaultHttpBaseUrl;
     },
-    get: <Res = unknown>(url: string, opts?: BrowserRequestOptions) =>
-      runStep(`request.GET(${url})`, () => performBrowserRequest<Res>("GET", url, opts)),
-    post: <Res = unknown>(
-      url: string,
-      body?: BrowserRequestOptions["body"],
-      opts?: BrowserRequestOptions,
-    ) =>
-      runStep(`request.POST(${url})`, () =>
-        performBrowserRequest<Res>("POST", url, { ...opts, body }),
-      ),
-    put: <Res = unknown>(
-      url: string,
-      body?: BrowserRequestOptions["body"],
-      opts?: BrowserRequestOptions,
-    ) =>
-      runStep(`request.PUT(${url})`, () =>
-        performBrowserRequest<Res>("PUT", url, { ...opts, body }),
-      ),
-    patch: <Res = unknown>(
-      url: string,
-      body?: BrowserRequestOptions["body"],
-      opts?: BrowserRequestOptions,
-    ) =>
-      runStep(`request.PATCH(${url})`, () =>
-        performBrowserRequest<Res>("PATCH", url, { ...opts, body }),
-      ),
-    delete: <Res = unknown>(url: string, opts?: BrowserRequestOptions) =>
-      runStep(`request.DELETE(${url})`, () => performBrowserRequest<Res>("DELETE", url, opts)),
-  };
+    cookieBridge: {
+      getCookies: (urls) =>
+        driver.getCookies ? runEffectPromise(driver.getCookies(urls)) : Promise.resolve([]),
+      setCookies: (cookies) =>
+        driver.setCookies ? runEffectPromise(driver.setCookies(cookies)) : Promise.resolve(),
+      getCurrentUrl,
+    },
+    runStep: (command, action) => runStep(command, action),
+  });
 
   type ClockMode = "running" | "fixed" | "paused";
   let clockInitVersion = 0;

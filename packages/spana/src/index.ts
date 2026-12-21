@@ -34,6 +34,13 @@ export {
   type EffectMouse,
 } from "./api/effect-flow.js";
 export {
+  createRequestContext,
+  type ApiRequestContext,
+  type ApiRequestOptions,
+  type ApiResponse,
+  type CreateRequestContextOptions,
+} from "./api/request-context.js";
+export {
   createPromiseApp,
   type PromiseApp,
   type PromiseAppOptions,
@@ -396,8 +403,8 @@ export {
   type ExtendedFlowConfig,
   type CreateFixturesOptions,
   type ApiClientOptions,
-  type ApiRequestOptions,
-  type ApiResponse,
+  type ApiClientRequestOptions,
+  type ApiClientResponse,
   type ApiClient,
   type PersonaDefinition,
   type CachedPersonaState,
