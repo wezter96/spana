@@ -19,6 +19,11 @@
   "type": "module",
   "scripts": {
     "dev": "turbo dev",
+    "doctor": "bun --version && ./node_modules/.bin/oxlint --version && bun run lint:debt",
+    "gate": "bun run lint && bun run check-types && bun run test",
+    "gate:full": "bun run gate && bun run knip && (test -x \"$HOME/.elan/bin/lake\" && bun run lean:verify || echo 'Skipping lean:verify (elan not installed)')",
+    "score": "node \"${WEZ_LINT_DIR:-../wez-lint}/src/score/run.ts\" .",
+    "land": "bun run gate && git push origin HEAD:main",
     "build": "turbo build",
     "prepare": "lefthook install && effect-tsgo patch",
     "lint": "effect-tsgo --tsrs-lint oxlint .",
