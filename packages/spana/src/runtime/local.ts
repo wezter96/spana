@@ -56,6 +56,7 @@ import {
   createLightweightCdpDriver,
   type DirectCdpBrowserHandle,
 } from "../drivers/cdp-browser.js";
+import { createBidiBrowserDriver } from "../drivers/bidi-browser.js";
 import { CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
 import { launchObscura } from "../drivers/obscura.js";
 import { resolveChromiumGpuArgs } from "../drivers/wasm-utils.js";
@@ -277,26 +278,33 @@ export function isPlaywrightCoreAvailable(): boolean {
 /**
  * Resolve the effective web browser engine.
  * - `"auto"`: automatically selects direct CDP (`"cdp"`, zero Playwright pipe) for Chromium
- *   when no Playwright-only features (`wsEndpoint`, `channel`) are requested,
+ *   when no Playwright-only features (`wsEndpoint`, `channel`) are requested; selects `"bidi"`
+ *   for Firefox when `playwright-core` is not installed and no `wsEndpoint`/`channel` is set;
  *   and falls back seamlessly to `"playwright"` otherwise.
- * - Omitted: selects `"cdp"` automatically when the optional `playwright-core` add-on is not
- *   installed and Chromium is targeted; otherwise uses `"playwright"` for backwards compatibility.
- * - Explicit `"cdp"`, `"playwright"`, or `"lightpanda"` is respected verbatim.
+ * - Explicit `"cdp"`, `"bidi"`, `"playwright"`, or `"lightpanda"` is respected verbatim.
  */
-export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "lightpanda" {
+export function resolveWebEngine(config: ProvConfig): "playwright" | "cdp" | "lightpanda" | "bidi" {
   const webExecution = config.execution?.web;
   const requested = webExecution?.engine;
   // obscura is driven over the Direct CDP path; only its launch differs (launchWebCdpBrowser).
   if (requested === "obscura") return "cdp";
-  if (requested === "cdp" || requested === "lightpanda" || requested === "playwright") {
+  if (
+    requested === "cdp" ||
+    requested === "lightpanda" ||
+    requested === "playwright" ||
+    requested === "bidi"
+  ) {
     return requested;
   }
-  const isChromium = (webExecution?.browser ?? "chromium") === "chromium";
+  const browser = webExecution?.browser ?? "chromium";
   // artifacts.har works on Direct CDP since 0.26 (Network-event HAR).
   const needsPlaywrightOnly = Boolean(webExecution?.wsEndpoint || webExecution?.channel);
+  if (browser === "firefox" && !needsPlaywrightOnly && !isPlaywrightCoreAvailable()) {
+    return "bidi";
+  }
   // Omitted means "auto" since 0.22: Direct CDP for Chromium unless the config needs Playwright.
   // (0.21 kept Playwright whenever playwright-core was installed.)
-  return isChromium && !needsPlaywrightOnly ? "cdp" : "playwright";
+  return browser === "chromium" && !needsPlaywrightOnly ? "cdp" : "playwright";
 }
 
 const isObscura = (config: ProvConfig) => config.execution?.web?.engine === "obscura";
@@ -454,7 +462,7 @@ export function speculativelyPrelaunchWebBrowser(
   config: ProvConfig,
 ): PrelaunchedWebBrowser | undefined {
   const engine = resolveWebEngine(config);
-  if (engine === "lightpanda") return undefined;
+  if (engine === "lightpanda" || engine === "bidi") return undefined;
   if (engine === "cdp") return speculativelyPrelaunchCdpBrowser(config);
 
   const webExecution = config.execution?.web;
@@ -708,6 +716,30 @@ async function buildWebCdpDriver(
   return { rawDriver: recovery.driver, launchedDirectCdp, recoveryClose: recovery.close };
 }
 
+async function buildWebBidiDriver(config: ProvConfig, webUrl: string): Promise<RawDriverService> {
+  const webExecution = config.execution?.web;
+  const webDeviceOpts = resolveWebDeviceOptions(webExecution);
+  return runEffectPromise(
+    createBidiBrowserDriver({
+      wsEndpoint: webExecution?.wsEndpoint,
+      executablePath: webExecution?.executablePath,
+      headless: webExecution?.headless ?? true,
+      args: webExecution?.args,
+      launchTimeout: webExecution?.launchTimeout,
+      evaluateTimeout: webExecution?.evaluateTimeout,
+      navigationTimeout: webExecution?.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+      baseUrl: webUrl,
+      viewport: webDeviceOpts.viewport,
+      deviceScaleFactor: webDeviceOpts.deviceScaleFactor,
+      waitUntil: webExecution?.waitUntil,
+      contextIsolation: webExecution?.contextIsolation,
+      hydratedResetScript: webExecution?.hydratedResetScript,
+      instantAnimations: webExecution?.instantAnimations ?? config.defaults?.disableAnimations,
+      locale: webExecution?.locale ?? config.defaults?.locale,
+    }),
+  );
+}
+
 async function buildWebPlaywrightDriver(
   config: ProvConfig,
   webUrl: string,
@@ -761,7 +793,9 @@ export async function buildWebRuntime(
   const resolved =
     engine === "cdp" || engine === "lightpanda"
       ? await buildWebCdpDriver(config, engine, webUrl, prelaunched)
-      : { rawDriver: await buildWebPlaywrightDriver(config, webUrl, prelaunchedBrowser) };
+      : engine === "bidi"
+        ? { rawDriver: await buildWebBidiDriver(config, webUrl) }
+        : { rawDriver: await buildWebPlaywrightDriver(config, webUrl, prelaunchedBrowser) };
 
   const driver = bridge ? { ...resolved.rawDriver, domChannel: bridge } : resolved.rawDriver;
   const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
@@ -1269,7 +1303,7 @@ export async function buildWebRuntimePool(
   prelaunched?: PrelaunchedWebBrowser,
 ): Promise<RuntimeResult[]> {
   const engine = resolveWebEngine(config);
-  if (workerCount <= 1 || engine === "lightpanda") {
+  if (workerCount <= 1 || engine === "lightpanda" || engine === "bidi") {
     return [await buildWebRuntime(config, prelaunched)];
   }
 

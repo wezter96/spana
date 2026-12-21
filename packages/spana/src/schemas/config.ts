@@ -258,7 +258,7 @@ export interface TvOSAppConfig {
 }
 
 export type BrowserName = "chromium" | "firefox" | "webkit";
-export type WebBrowserEngine = "auto" | "playwright" | "cdp" | "lightpanda" | "obscura";
+export type WebBrowserEngine = "auto" | "playwright" | "cdp" | "lightpanda" | "obscura" | "bidi";
 export type WebContextIsolation = "fresh" | "hot-cache" | "hydrated";
 export type WebGpuMode = "auto" | "swiftshader" | "hardware" | "disabled";
 export type WebResourceBlockType = "image" | "font" | "media" | "stylesheet";
@@ -319,10 +319,12 @@ export interface WebDeviceConfig {
 export interface WebExecutionConfig {
   browser?: BrowserName;
   /**
-   * Browser engine backend: "cdp" (direct CDP WebSocket, no Playwright), "playwright", "lightpanda",
-   * "obscura" (Spana starts the obscura light engine and drives it over Direct CDP; install it with
-   * `spana install obscura`), or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless `wsEndpoint` or `channel`
-   * need Playwright. HAR, ARIA snapshots and setOrientation() work on "cdp" since 0.26.
+   * Browser engine backend: "cdp" (direct CDP WebSocket, no Playwright), "bidi" (direct W3C
+   * WebDriver BiDi for Firefox, no Playwright), "playwright", "lightpanda", "obscura" (Spana
+   * starts the obscura light engine and drives it over Direct CDP; install it with
+   * `spana install obscura`), or "auto". Omitted = "auto" since 0.22: "cdp" for Chromium unless
+   * `wsEndpoint` or `channel` need Playwright, and "bidi" for Firefox when `playwright-core`
+   * is not installed. HAR, ARIA snapshots and setOrientation() work on "cdp" since 0.26.
    */
   engine?: WebBrowserEngine;
   /** Connect to an existing CDP browser / Lightpanda endpoint (e.g. "http://127.0.0.1:9222"). */
@@ -1095,7 +1097,7 @@ const virtualAuthenticatorOptionsSchema = z
 const webExecutionConfigSchema = z
   .object({
     browser: z.enum(["chromium", "firefox", "webkit"]).optional(),
-    engine: z.enum(["auto", "playwright", "cdp", "lightpanda", "obscura"]).optional(),
+    engine: z.enum(["auto", "playwright", "cdp", "lightpanda", "obscura", "bidi"]).optional(),
     cdpUrl: z.string().url().optional(),
     wsEndpoint: z.string().url().optional(),
     executablePath: z.string().min(1).optional(),

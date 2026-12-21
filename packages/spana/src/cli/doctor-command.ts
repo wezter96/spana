@@ -337,6 +337,41 @@ async function checkWebPlatform(ctx: PlatformCheckContext): Promise<PlatformChec
     return checkWebObscura();
   }
 
+  if (engine === "bidi") {
+    if (webCfg?.wsEndpoint) {
+      return {
+        checks: [
+          {
+            name: "web",
+            status: "ok",
+            message: `WebDriver BiDi attaches to ${webCfg.wsEndpoint}`,
+          },
+        ],
+        ok: true,
+      };
+    }
+    try {
+      const { resolveFirefoxExecutable } = await import("../drivers/bidi-browser.js");
+      const bin = resolveFirefoxExecutable(webCfg?.executablePath);
+      return {
+        checks: [{ name: "web", status: "ok", message: `Firefox BiDi ready (${bin})` }],
+        ok: true,
+      };
+    } catch (error) {
+      return {
+        checks: [
+          {
+            name: "web",
+            status: "fail",
+            message: error instanceof Error ? error.message : String(error),
+            fix: "Install Firefox, set SPANA_FIREFOX_PATH, or configure execution.web.wsEndpoint.",
+          },
+        ],
+        ok: false,
+      };
+    }
+  }
+
   if (engine === "lightpanda" || webCfg?.cdpUrl) {
     return {
       checks: [
