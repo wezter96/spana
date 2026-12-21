@@ -34,6 +34,8 @@ describe("config schema parity with TypeScript types", () => {
       syncInput: false,
       screenshotFormat: "jpeg" as const,
       screenshotQuality: 80,
+      reuseRunningApp: true,
+      warmAgent: true,
       bridge: { enabled: true },
     } satisfies Required<AppConfig>;
 
@@ -85,6 +87,8 @@ describe("config schema parity with TypeScript types", () => {
 
     expect(parsed.defaults?.disableAnimations).toBe(true);
     expect(parsed.apps?.android?.agentJarPath).toBe("/tmp/spana-android-agent.jar");
+    expect(parsed.apps?.android?.reuseRunningApp).toBe(true);
+    expect(parsed.apps?.android?.warmAgent).toBe(true);
     expect(parsed.apps?.ios?.engine).toBe("agent-sim");
     expect(parsed.apps?.ios?.inputEngine).toBe("wda");
     expect(parsed.apps?.ios?.reduceMotion).toBe(true);
@@ -110,12 +114,15 @@ describe("config schema parity with TypeScript types", () => {
           hydratedResetScript: "window.__spanaReset?.()",
           autoLaunch: false,
         },
+        android: { autoLaunch: false },
       },
     });
     expect(parsed.apps?.android?.engine).toBe("apksim");
     expect(parsed.apps?.ios?.slim).toBe(true);
     expect(parsed.execution?.web?.contextIsolation).toBe("hydrated");
     expect(parsed.execution?.web?.autoLaunch).toBe(false);
+    expect(parsed.execution?.android?.autoLaunch).toBe(false);
+    expect(() => validateConfig({ execution: { android: { launch: false } } })).toThrow();
   });
 
   test("accepts every replayCache key and mode, rejects unknown ones", () => {

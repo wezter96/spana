@@ -185,29 +185,69 @@ export function firstAndroidDevice(): AndroidDevice | null {
   return devices.find((d) => d.state === "device") ?? null;
 }
 
+const ANIMATION_SCALE_KEYS = [
+  "window_animation_scale",
+  "transition_animation_scale",
+  "animator_duration_scale",
+];
+
+const HIDDEN_API_KEYS = [
+  "hidden_api_policy",
+  "hidden_api_policy_pre_p_apps",
+  "hidden_api_policy_p_apps",
+];
+
+const quietAdbRun = (file: string, args: string[]): string => {
+  execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
+  return "";
+};
+
 /**
  * Enable or disable Android window/transition/animator animations via `adb shell settings`.
  * Disabling animations removes 200–400 ms transition stalls per navigation and prevents
  * mid-transition tap drops on emulators.
  */
-export function setAndroidAnimations(serial: string, enabled: boolean): void {
-  const adb = findADB();
-  if (!adb) return;
+export function setAndroidAnimations(
+  serial: string,
+  enabled: boolean,
+  deps?: AdbCommandDeps,
+): void {
   const scale = enabled ? "1" : "0";
+  const command = ANIMATION_SCALE_KEYS.map((key) => `settings put global ${key} ${scale}`).join(
+    " && ",
+  );
   try {
-    execFileSync(
-      adb,
-      [
-        "-s",
-        serial,
-        "shell",
-        `settings put global window_animation_scale ${scale} && settings put global transition_animation_scale ${scale} && settings put global animator_duration_scale ${scale}`,
-      ],
-      { stdio: "ignore", timeout: 5000 },
-    );
+    runAdb(serial, ["shell", command], { command: quietAdbRun, ...deps });
   } catch {
     // Non-critical — some locked physical devices restrict global settings writes
   }
+}
+
+/** One shell line that sets (`put`) or clears (`delete`) every hidden-API policy key. */
+export function hiddenApiPolicyCommand(action: "put" | "delete"): string {
+  return HIDDEN_API_KEYS.map((key) =>
+    action === "put" ? `settings put global ${key} 1` : `settings delete global ${key}`,
+  ).join("; ");
+}
+
+/**
+ * App lifecycle state in one `adb shell` call. The script always exits 0, since `pidof` and
+ * `grep` exit 1 on no match and adb would turn that into a thrown error.
+ */
+export function adbAppState(
+  serial: string,
+  packageName: string,
+  deps?: AdbCommandDeps,
+): "not_installed" | "not_running" | "background" | "foreground" {
+  const pkg = validateAndroidPackage(packageName);
+  const script =
+    `if pidof ${pkg} >/dev/null; then dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; echo __running; ` +
+    `elif pm list packages ${pkg} | grep -qx 'package:${pkg}'; then echo __not_running; ` +
+    `else echo __not_installed; fi`;
+  const out = runAdb(serial, ["shell", script], deps);
+  if (out.includes("__not_installed")) return "not_installed";
+  if (out.includes("__not_running")) return "not_running";
+  return out.includes(`${pkg}/`) ? "foreground" : "background";
 }
 
 /** Find the emulator binary */

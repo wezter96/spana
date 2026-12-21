@@ -1,11 +1,11 @@
 import { Effect, Option, Schedule, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import {
+  adbAppState,
   adbLaunchApp,
   adbForceStop,
   adbClearApp,
   adbOpenLink,
-  adbShell,
   adbSetAirplaneMode,
   adbSetNetworkProfile,
   adbSetCustomNetwork,
@@ -460,15 +460,9 @@ function createUi2DomChannel(
   return channels.length > 1 ? createCompositeDomChannel(channels) : channels[0];
 }
 
-function queryAndroidAppState(serial: string, pkg: string) {
-  if (!pkg) return "unknown" as const;
-  const pids = adbShell(serial, `pidof ${pkg}`).trim();
-  if (!pids) {
-    const installed = adbShell(serial, `pm list packages ${pkg}`).trim();
-    return installed.includes(pkg) ? ("not_running" as const) : ("not_installed" as const);
-  }
-  const focus = adbShell(serial, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'");
-  return focus.includes(pkg) ? ("foreground" as const) : ("background" as const);
+/** `unknown` when no package is configured; otherwise one `adb shell` lifecycle probe. */
+function androidAppState(serial: string, pkg: string) {
+  return pkg ? adbAppState(serial, pkg) : ("unknown" as const);
 }
 
 async function listUi2Contexts(
@@ -599,7 +593,7 @@ function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
 
     getAppState: (targetPackage) =>
       ui2Effect("Get app state failed", async () =>
-        queryAndroidAppState(serial, targetPackage ?? packageName),
+        androidAppState(serial, targetPackage ?? packageName),
       ),
 
     acceptSystemAlert: () =>
