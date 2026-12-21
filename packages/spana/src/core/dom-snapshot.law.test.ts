@@ -2,19 +2,26 @@ import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { sanitizeSnapshotHtml } from "./dom-snapshot.js";
 
-// Fragments a hostile page could combine; the law: no script tag, no on*= handler and no
-// javascript: value survives, and a second pass changes nothing.
+// Fragments a hostile page could combine; the law: no dangerous tag, no on*=/srcdoc= attribute
+// inside any HTML tag, no script URL inside any HTML attribute value, idempotence, and ordinary
+// text mentioning onclick=/javascript: is left intact.
 const fragment = fc.constantFrom(
   "<",
   ">",
   "/",
+  "<!",
+  "<!--",
+  "-->",
   "<script>",
   "<SCRIPT ",
   "</script>",
+  "<noscript>",
+  "<meta ",
   "<scr",
   "ipt>",
   "<base href=x>",
   "<img",
+  '<template shadowrootmode="open">',
   " src=",
   " onclick=",
   "/onerror=",
@@ -30,6 +37,8 @@ const fragment = fc.constantFrom(
   "\n",
   "javascript:",
   "java\tscript:",
+  "vbscript:",
+  "data:text/html,",
   "&#106;",
   "&#x6A;",
   "avascript",
@@ -42,31 +51,165 @@ const fragment = fc.constantFrom(
 
 const html = fc.array(fragment, { maxLength: 40 }).map((parts) => parts.join(""));
 
-function attrValues(out: string): string[] {
-  return [...out.matchAll(/=\s*("[^"]*"|'[^']*'|[^\s>"']+)/g)].map((m) => m[1] ?? "");
+const DANGEROUS_TAG_RE =
+  /<\/?(?:script|noscript|meta|base|object|embed|frame|applet)(?![a-z0-9:-])/i;
+
+interface ParsedAttr {
+  name: string;
+  value: string;
 }
 
-test("sanitizeSnapshotHtml leaves no executable markup and is idempotent", () => {
+function isAlpha(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
+}
+
+function isWs(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+function isTagHead(input: string, idx: number): boolean {
+  const next = input[idx + 1] ?? "";
+  return isAlpha(next) || (next === "/" && isAlpha(input[idx + 2] ?? ""));
+}
+
+/** Independent HTML opening-tag attribute scanner for the property test. */
+function collectTagAttrs(out: string): { attrs: ParsedAttr[]; tags: string[] } {
+  const attrs: ParsedAttr[] = [];
+  const tags: string[] = [];
+  let i = 0;
+  while (i < out.length) {
+    const lt = out.indexOf("<", i);
+    if (lt === -1) break;
+    if (out.startsWith("<!--", lt)) {
+      const end = out.indexOf("-->", lt + 4);
+      i = end === -1 ? out.length : end + 3;
+      continue;
+    }
+    if (out.slice(lt, lt + 9).toLowerCase() === "<!doctype") {
+      const gt = out.indexOf(">", lt + 9);
+      i = gt === -1 ? out.length : gt + 1;
+      continue;
+    }
+    if (out[lt + 1] === "/") {
+      const first = out[lt + 2] ?? "";
+      if (isAlpha(first)) {
+        let end = lt + 3;
+        while (end < out.length && /[a-z0-9:-]/i.test(out[end] ?? "")) end++;
+        tags.push(`/${out.slice(lt + 2, end).toLowerCase()}`);
+        i = end;
+        continue;
+      }
+      i = lt + 1;
+      continue;
+    }
+    if (!isAlpha(out[lt + 1] ?? "")) {
+      i = lt + 1;
+      continue;
+    }
+    let nameEnd = lt + 2;
+    while (nameEnd < out.length && /[a-z0-9:-]/i.test(out[nameEnd] ?? "")) nameEnd++;
+    tags.push(out.slice(lt + 1, nameEnd).toLowerCase());
+    i = nameEnd;
+    while (i < out.length) {
+      const ch = out[i] ?? "";
+      if (ch === ">") {
+        i++;
+        break;
+      }
+      if (ch === "<" && isTagHead(out, i)) break;
+      if (isWs(ch) || ch === "/" || ch === '"' || ch === "'" || ch === "=") {
+        i++;
+        continue;
+      }
+      const ns = i;
+      while (i < out.length && !/[\s/>="'<]/.test(out[i] ?? "")) i++;
+      const name = out.slice(ns, i);
+      if (name.length === 0) {
+        i++;
+        continue;
+      }
+      while (i < out.length && isWs(out[i] ?? "")) i++;
+      if (out[i] !== "=") continue;
+      i++;
+      while (i < out.length && isWs(out[i] ?? "")) i++;
+      const q = out[i];
+      let value = "";
+      if (q === '"' || q === "'") {
+        const vs = ++i;
+        while (i < out.length && out[i] !== q) i++;
+        value = out.slice(vs, i);
+        if (out[i] === q) i++;
+      } else {
+        const vs = i;
+        while (
+          i < out.length &&
+          !/[\s>"']/.test(out[i] ?? "") &&
+          !(out[i] === "<" && isTagHead(out, i))
+        ) {
+          i++;
+        }
+        value = out.slice(vs, i);
+      }
+      attrs.push({ name: name.toLowerCase(), value });
+    }
+  }
+  return { attrs, tags };
+}
+
+function decodeForCheck(value: string): string {
+  return Array.from(
+    value
+      .replaceAll(/&#x6a;?/gi, "j")
+      .replaceAll(/&#106;?/g, "j")
+      .replaceAll(/&colon;?/gi, ":")
+      .replaceAll(/&tab;?/gi, "")
+      .replaceAll(/&newline;?/gi, ""),
+  )
+    .filter((c) => c.charCodeAt(0) > 0x20)
+    .join("")
+    .toLowerCase();
+}
+
+test("sanitizeSnapshotHtml leaves no executable markup inside tags and is idempotent", () => {
   fc.assert(
     fc.property(html, (input) => {
       const out = sanitizeSnapshotHtml(input);
-      expect(out).not.toMatch(/<\/?(?:script|base)(?![a-z0-9-])/i);
-      expect(out).not.toMatch(/[\s/"'](?:on[a-z0-9_-]*|srcdoc)\s*=/i);
-      for (const value of attrValues(out)) {
-        const decoded = Array.from(
-          value
-            .replaceAll(/&#x6a;?/gi, "j")
-            .replaceAll(/&#106;?/g, "j")
-            .replaceAll(/&colon;?/gi, ":")
-            .replaceAll(/&tab;?/gi, ""),
-        )
-          .filter((c) => c.charCodeAt(0) > 0x20 && c !== '"' && c !== "'")
-          .join("")
-          .toLowerCase();
-        expect(decoded.startsWith("javascript:")).toBe(false);
+      const { attrs, tags } = collectTagAttrs(out);
+      for (const tag of tags) {
+        const bare = tag.startsWith("/") ? tag.slice(1) : tag;
+        expect(DANGEROUS_TAG_RE.test(`<${bare}`)).toBe(false);
+      }
+      for (const { name, value } of attrs) {
+        expect(/^(?:on[a-z0-9_-]*|srcdoc)$/.test(name)).toBe(false);
+        const decoded = decodeForCheck(value);
+        expect(/^(?:javascript|vbscript|data:text\/html)/.test(decoded)).toBe(false);
       }
       expect(sanitizeSnapshotHtml(out)).toBe(out);
     }),
     { numRuns: 2000 },
+  );
+});
+
+test("sanitizeSnapshotHtml preserves visible text mentioning event handlers or script schemes", () => {
+  const safeText = fc.constantFrom(
+    "onclick=foo",
+    "javascript:bar",
+    "onerror=alert(1)",
+    "srcdoc=baz",
+    "vbscript:x",
+    "data:text/html,hi",
+    "plain words",
+    " ",
+    ":",
+  );
+  const textBody = fc
+    .array(safeText, { minLength: 1, maxLength: 12 })
+    .map((parts) => parts.join(""));
+  fc.assert(
+    fc.property(textBody, (body) => {
+      const doc = `<p>${body}</p>`;
+      expect(sanitizeSnapshotHtml(doc)).toBe(doc);
+    }),
+    { numRuns: 200 },
   );
 });

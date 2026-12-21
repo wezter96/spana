@@ -31,6 +31,54 @@ document.querySelector('[data-testid=go]').addEventListener('click', () => {
 });
 </script></body></html>`;
 
+const RICH_PAGE = `<!doctype html><html><head><meta charset="utf-8">
+<title>Rich Snap</title></head>
+<body style="margin:0;width:2400px">
+<p data-testid="literal">Use onclick=foo and javascript:bar safely</p>
+<shadow-card data-testid="card"></shadow-card>
+<canvas data-testid="paint" width="40" height="20" style="border:1px solid #000"></canvas>
+<iframe data-testid="child" src="/iframe" style="width:200px;height:60px"></iframe>
+<div data-testid="scroller" style="width:200px;height:60px;overflow:auto">
+  <div style="height:400px;padding-top:150px">Scrolled content</div>
+</div>
+<button data-testid="trigger">Trigger</button>
+<p data-testid="result"></p>
+<script>
+class ShadowCard extends HTMLElement {
+  constructor() {
+    super();
+    const sr = this.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('.badge { color: rgb(0, 100, 200); font-weight: bold; }');
+    sr.adoptedStyleSheets = [sheet];
+    const span = document.createElement('span');
+    span.className = 'badge';
+    span.textContent = 'Shadow Hello';
+    sr.appendChild(span);
+  }
+}
+customElements.define('shadow-card', ShadowCard);
+
+const canvas = document.querySelector('[data-testid=paint]');
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = 'rgb(255, 0, 0)';
+ctx.fillRect(0, 0, 40, 20);
+
+const scroller = document.querySelector('[data-testid=scroller]');
+scroller.scrollTop = 120;
+window.scrollTo(200, 0);
+
+document.querySelector('[data-testid=trigger]').addEventListener('click', () => {
+  scroller.scrollTop = 120;
+  window.scrollTo(200, 0);
+  document.querySelector('[data-testid=result]').textContent = 'Ready';
+});
+</script></body></html>`;
+
+const IFRAME_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Inner</title>
+<script>window.innerScriptRan = true;</script></head>
+<body><p id="inner-text">Inside same-origin iframe</p></body></html>`;
+
 describe("trace.json DOM time-travel snapshots", () => {
   let server: http.Server;
   let base = "";
@@ -39,9 +87,15 @@ describe("trace.json DOM time-travel snapshots", () => {
   const outputDir = mkdtempSync(join(tmpdir(), "spana-dom-snap-"));
 
   beforeAll(async () => {
-    server = http.createServer((_req, res) => {
+    server = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(PAGE);
+      if (req.url === "/rich") {
+        res.end(RICH_PAGE);
+      } else if (req.url === "/iframe") {
+        res.end(IFRAME_PAGE);
+      } else {
+        res.end(PAGE);
+      }
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     const addr = server.address();
@@ -153,5 +207,115 @@ describe("trace.json DOM time-travel snapshots", () => {
     // The standalone viewer page does not embed the snapshots a second time.
     const viewer = res.attachments?.find((a) => a.name === "trace-viewer")?.path;
     bunExpect(readFileSync(viewer ?? "", "utf8")).not.toContain("data-spana-inlined");
+  });
+
+  test("captures Shadow DOM, canvas, same-origin iframe, inner scroll, horizontal scroll and literal handler text", async () => {
+    const f = flow("rich dom snap", { autoLaunch: false }, async ({ app, expect }) => {
+      await app.openLink(`${base}/rich`);
+      await app.evaluate(`new Promise((r) => {
+        const frame = document.querySelector('[data-testid=child]');
+        if (frame.contentDocument?.getElementById('inner-text')) return r(true);
+        frame.addEventListener('load', () => r(true), { once: true });
+      })`);
+      await app.tap({ testID: "trigger" });
+      await expect({ testID: "result" }).toHaveText("Ready");
+    });
+    const config: EngineConfig = {
+      appId: base,
+      platform: "web",
+      coordinatorConfig: { parse: parseWebHierarchy, platform: "web" },
+      artifactConfig: { outputDir, trace: true, captureOnFailure: false },
+    };
+    if (!driver) throw new Error("expected driver");
+    const res = await executeFlow(f, driver, config);
+    bunExpect(res.error?.message).toBeUndefined();
+    bunExpect(res.status).toBe("passed");
+
+    const tracePath = res.attachments?.find((a) => a.name === "trace-json")?.path;
+    if (!tracePath) throw new Error("expected a trace.json attachment");
+    const trace: RichFlowTrace = JSON.parse(readFileSync(tracePath, "utf8"));
+    const snapshots = parseDomSnapshots(trace.domSnapshots);
+    const tap = trace.steps.findLast((s) => s.command === "tap");
+    const afterEntry = snapshots.get(tap?.afterSnapshotId ?? "");
+    const html = afterEntry?.html ?? "";
+    if (!afterEntry || !html) throw new Error("expected rich After snapshot HTML");
+
+    // Zero script tags survive anywhere.
+    bunExpect(html).not.toMatch(/<script/i);
+    bunExpect(html).not.toMatch(/innerScriptRan/i);
+
+    // Declarative Shadow DOM with adoptedStyleSheets.
+    bunExpect(html).toContain('<template shadowrootmode="open">');
+    bunExpect(html).toContain("Shadow Hello");
+    bunExpect(html).toContain("data-spana-inlined");
+    bunExpect(html).toContain("rgb(0, 100, 200)");
+
+    // Rasterized <canvas> preserved as an <img> with dimensions and styles.
+    bunExpect(html).toContain('data-spana-canvas="1"');
+    bunExpect(html).toContain('src="data:image/png;base64,');
+    bunExpect(html).toMatch(/width="40"[^>]*height="20"|height="20"[^>]*width="40"/);
+
+    // Same-origin <iframe> interior serialized into srcdoc with src removed.
+    bunExpect(html).toContain('data-spana-iframe="1"');
+    bunExpect(html).toContain('srcdoc="');
+    bunExpect(html).toContain("Inside same-origin iframe");
+    bunExpect(html).not.toContain('src="/iframe"');
+    bunExpect(html).not.toContain("data-spana-srcdoc=");
+
+    // Inner-container scroll captured with pure-CSS offset.
+    bunExpect(html).toContain('data-spana-scroll-top="120"');
+    bunExpect(html).toContain('data-spana-scroll-inner="1"');
+    bunExpect(html).toContain("transform:translate(");
+    bunExpect(html).toContain("overflow:hidden");
+
+    // Horizontal page scroll captured on entry.scroll.x.
+    bunExpect(afterEntry.scroll.x).toBeGreaterThan(0);
+
+    // Literal text mentioning onclick= and javascript: survives unmangled.
+    bunExpect(html).toContain("Use onclick=foo and javascript:bar safely");
+
+    // Verify zero-JS rendering in live Chromium via sandbox="allow-same-origin" (no allow-scripts).
+    await runEffectPromise(driver.openLink("about:blank"));
+    const verified = await runEffectPromise(
+      driver.evaluate<{
+        shadowText: string | null;
+        shadowColor: string | null;
+        canvasLoaded: boolean;
+        canvasWidth: number;
+        iframeText: string | null;
+        literalText: string | null;
+      }>(`new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.setAttribute('sandbox', 'allow-same-origin');
+        frame.srcdoc = ${JSON.stringify(html)};
+        frame.addEventListener('load', () => {
+          const d = frame.contentDocument;
+          const card = d.querySelector('[data-testid=card]');
+          const badge = card?.shadowRoot?.querySelector('.badge');
+          const canvasImg = d.querySelector('[data-spana-canvas="1"]');
+          const innerFrame = d.querySelector('[data-spana-iframe="1"]');
+          const check = () => resolve({
+            shadowText: badge?.textContent ?? null,
+            shadowColor: badge ? frame.contentWindow.getComputedStyle(badge).color : null,
+            canvasLoaded: Boolean(canvasImg?.complete && canvasImg?.naturalWidth === 40),
+            canvasWidth: canvasImg?.naturalWidth ?? 0,
+            iframeText: innerFrame?.contentDocument?.getElementById('inner-text')?.textContent ?? null,
+            literalText: d.querySelector('[data-testid=literal]')?.textContent ?? null,
+          });
+          if (innerFrame?.contentDocument?.getElementById('inner-text') && canvasImg?.complete) {
+            check();
+          } else {
+            setTimeout(check, 200);
+          }
+        }, { once: true });
+        document.body.appendChild(frame);
+      })`),
+    );
+    bunExpect(verified.shadowText).toBe("Shadow Hello");
+    bunExpect(verified.shadowColor).toBe("rgb(0, 100, 200)");
+    bunExpect(verified.canvasLoaded).toBe(true);
+    bunExpect(verified.canvasWidth).toBe(40);
+    bunExpect(verified.iframeText).toBe("Inside same-origin iframe");
+    bunExpect(verified.literalText).toBe("Use onclick=foo and javascript:bar safely");
   });
 });
