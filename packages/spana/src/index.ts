@@ -134,6 +134,7 @@ export {
   type DeviceStateConfig,
   type LaunchOptions,
   type ArtifactConfig,
+  type HarArtifactOptions,
 } from "./schemas/config.js";
 export { type Element } from "./schemas/element.js";
 export { type DeviceInfo } from "./schemas/device.js";
@@ -704,6 +705,19 @@ export type {
   BrowserDownloadInfo,
 } from "./drivers/raw-driver.js";
 export type { SelectOptionInput } from "./channels/dom-channel.js";
+export {
+  CdpHarRecorder,
+  createCdpHarRecorder,
+  type CdpHarBodyFetcher,
+  type CdpHarOptions,
+  type HarCookie,
+  type HarEntry,
+  type HarFile,
+  type HarLog,
+  type HarRequest,
+  type HarResponse,
+  type HarTimings,
+} from "./channels/cdp-har.js";
 
 // WebAssembly (WASM) & Canvas / WebGPU / WASI support
 export {

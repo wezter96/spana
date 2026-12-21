@@ -305,6 +305,8 @@ Headless Chromium runs use `chrome-headless-shell` by default (0.24+): it starts
 
 `engine: "auto"` uses the direct CDP engine when `browser` is `chromium` and you have not set `wsEndpoint` or `channel`; otherwise it uses Playwright. Since 0.26 the direct CDP engine records `artifacts.har` / `app.getHAR()` itself and supports `toMatchAriaSnapshot()` (same YAML as Playwright) and `setOrientation()`.
 
+On Direct CDP, `artifacts.har` also takes options: `har: { content: "omit" | "embed", urlFilter, redactHeaders, maxBodyBytes }`. By default response bodies are embedded (binary ones as base64), cut to 256 KB each. `urlFilter` is a glob or substring, and `redactHeaders` (for example `["authorization", "cookie", "set-cookie"]`) replaces those header and cookie values with `[REDACTED]`. A trace with HAR off records requests without bodies. The Playwright engine treats any object as `har: true`.
+
 ### Multi-context (`app.newContext()`) and network scope notes
 
 - Child contexts created with `app.newContext()` have independent browser contexts, cookies, storage, and WebAuthn authenticators. They are automatically closed when the owning flow exits (pass or fail). Calling any method on a closed context immediately rejects with an error containing `"Browser context closed"`.

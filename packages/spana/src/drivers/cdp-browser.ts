@@ -51,7 +51,7 @@ import {
   type WasmTrap,
 } from "./wasm-utils.js";
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
-import { CdpHarRecorder } from "./cdp-har.js";
+import { CdpHarRecorder } from "../channels/cdp-har.js";
 import {
   WARM_DOCUMENT_PATH,
   buildWarmDocument,
@@ -2152,7 +2152,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   });
 
   // HAR (artifacts.har / app.getHAR) from Network events; requests of this driver's tabs and frames only.
-  const har = new CdpHarRecorder();
+  const har = new CdpHarRecorder(
+    typeof options.recordHar === "object" ? options.recordHar : undefined,
+  );
   if (options.recordHar) {
     const harPage = (sid: string | undefined): string | undefined => {
       if (!activeSlot || !sid) return activeSlot?.tabs[0]?.tabId ?? "page_1";
@@ -2180,7 +2182,11 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     on("Network.requestWillBeSentExtraInfo", (k, p) => har.onRequestExtraInfo(k, p));
     on("Network.responseReceived", (k, p) => har.onResponseReceived(k, p));
     on("Network.responseReceivedExtraInfo", (k, p) => har.onResponseExtraInfo(k, p));
-    on("Network.loadingFinished", (k, p) => har.onLoadingFinished(k, p));
+    on("Network.loadingFinished", (k, p, sid) =>
+      har.onLoadingFinished(k, p, () =>
+        cdpChannel.sendCommand("Network.getResponseBody", { requestId: p["requestId"] }, sid),
+      ),
+    );
     on("Network.loadingFailed", (k, p) => har.onLoadingFailed(k, p));
   }
 
@@ -5397,7 +5403,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     getConsoleLogs: () => Effect.succeed([...consoleLogs]),
     getJSErrors: () => Effect.succeed([...jsErrors]),
 
-    getHAR: () => Effect.sync(() => har.toHAR()),
+    getHAR: () => Effect.promise(() => har.flush()).pipe(Effect.map(() => har.toHAR())),
 
     // Same YAML as Playwright's locator.ariaSnapshot(); waits for the element like Playwright does.
     getAriaSnapshot: (selector, timeout) =>

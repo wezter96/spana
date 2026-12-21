@@ -4,7 +4,10 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { Effect } from "effect";
-import type { ArtifactConfig as ArtifactConfigInput } from "../schemas/config.js";
+import type {
+  ArtifactConfig as ArtifactConfigInput,
+  HarArtifactOptions,
+} from "../schemas/config.js";
 import type { Attachment } from "../report/types.js";
 import { captureAndroidLogcat, captureIosSimulatorCrashLogs } from "../diagnostics/native-logs.js";
 
@@ -17,7 +20,7 @@ export interface ResolvedArtifactConfig {
   uiHierarchy: boolean;
   consoleLogs: boolean;
   jsErrors: boolean;
-  har: boolean;
+  har: boolean | HarArtifactOptions;
   jsCoverage: boolean;
   /** Also map each flow's coverage to the app sources it ran (`--record-impact`). */
   recordImpact: boolean;

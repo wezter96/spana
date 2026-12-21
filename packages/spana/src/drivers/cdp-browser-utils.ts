@@ -1,6 +1,7 @@
 import { ifTruthy, whenItems, whenObj } from "../core/compact.js";
 import { Option, Predicate, Schema } from "effect";
 import type { CdpJsonValue, WebSocketFactory } from "../channels/cdp-client.js";
+import type { CdpHarOptions } from "../channels/cdp-har.js";
 import type {
   BrowserEmulationOptions,
   BrowserMockResponse,
@@ -163,7 +164,7 @@ export interface LightweightCdpDriverOptions {
   /** Engine label reported in `getDeviceInfo()` (e.g. `"lightpanda"` or `"cdp"`). */
   engineLabel?: string;
   /** Record a HAR from Network events for `artifacts.har` and `app.getHAR()`. Default: false. */
-  recordHar?: boolean;
+  recordHar?: boolean | CdpHarOptions;
   /** Optional viewport dimensions & mobile metrics reported to coordinator (default: 1280×720). */
   viewport?: {
     width: number;
