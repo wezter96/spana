@@ -613,6 +613,8 @@ function buildPlaywrightDriverBaseOptions(
     profiling: Boolean(config.profiling?.enabled || webExecution?.profiling),
     blockResources: webExecution?.blockResources,
     freshContextPerFlow: webExecution?.freshContextPerFlow,
+    contextIsolation: webExecution?.contextIsolation,
+    hydratedResetScript: webExecution?.hydratedResetScript,
     virtualAuthenticator: webExecution?.virtualAuthenticator,
     readyExpression: webExecution?.readyExpression,
     warmBrowserScope: webExecution?.warmBrowserScope,

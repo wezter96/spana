@@ -59,7 +59,7 @@ import {
 import { hasLaunchDeviceState } from "./launch-options.js";
 import { deviceEffect } from "./device-controls.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
-import type { BrowserName, WebViewportConfig } from "../schemas/config.js";
+import type { BrowserName, WebContextIsolation, WebViewportConfig } from "../schemas/config.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
   RawDriverService,
@@ -145,6 +145,23 @@ export interface PlaywrightConfig {
   navigationTimeout?: number;
   /** Record per-request HAR metadata over CDP/IPC. Disable when `artifacts.har` is off for faster page loads. Default: true. */
   recordHar?: boolean;
+  /** Optional Playwright video recording config (or `true` to force per-flow fresh context teardown). */
+  recordVideo?: boolean | { dir: string; size?: { width: number; height: number } };
+  /**
+   * Context isolation strategy when `freshContextPerFlow` is enabled:
+   * - `"hot-cache"` (default): keeps the BrowserContext & HTTP/bytecode caches warm while wiping
+   *   cookies, localStorage, sessionStorage, IndexedDB, CacheStorage, service workers, extra tabs,
+   *   and dirty emulation/routes between flows.
+   * - `"fresh"`: creates a brand-new `BrowserContext` per flow (strictest isolation).
+   * - `"hydrated"`: keeps the live SPA document and JS runtime across flows, clearing cookies,
+   *   storage, and dirty emulation/routes, and running `hydratedResetScript` (or `window.__spanaReset()`).
+   */
+  contextIsolation?: WebContextIsolation;
+  /**
+   * JS expression evaluated on the live page between flows under `contextIsolation: "hydrated"`
+   * (e.g. `"window.__spanaReset?.()"`). Defaults to calling `window.__spanaReset()` when defined.
+   */
+  hydratedResetScript?: string;
   /** Flashwright-inspired: speed up CSS transitions & animations to 0.001ms so actions never stall on transitions. */
   instantAnimations?: boolean;
   profiling?: boolean;
@@ -417,6 +434,110 @@ const CLEAR_STORAGE_SCRIPT = `
     try { sessionStorage.clear(); } catch {}
   })();
 `;
+
+const WIPE_ORIGIN_STATE_BODY = `
+  try { localStorage.clear(); } catch {}
+  try { sessionStorage.clear(); } catch {}
+  try {
+    if (typeof indexedDB !== "undefined" && typeof indexedDB.databases === "function") {
+      const dbs = await indexedDB.databases();
+      await Promise.all(
+        (dbs || []).map((db) =>
+          db && db.name
+            ? new Promise((resolve) => {
+                try {
+                  const req = indexedDB.deleteDatabase(db.name);
+                  req.onsuccess = () => resolve();
+                  req.onerror = () => resolve();
+                  req.onblocked = () => resolve();
+                } catch {
+                  resolve();
+                }
+              })
+            : Promise.resolve(),
+        ),
+      );
+    }
+  } catch {}
+  try {
+    if (typeof caches !== "undefined" && typeof caches.keys === "function") {
+      const keys = await caches.keys();
+      await Promise.all((keys || []).map((key) => caches.delete(key).catch(() => false)));
+    }
+  } catch {}
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.serviceWorker &&
+      typeof navigator.serviceWorker.getRegistrations === "function"
+    ) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all((regs || []).map((reg) => reg.unregister().catch(() => false)));
+    }
+  } catch {}
+`;
+
+const WIPE_ORIGIN_STATE_SCRIPT = `(async () => {
+  if (location.protocol !== "http:" && location.protocol !== "https:") return false;
+  ${WIPE_ORIGIN_STATE_BODY}
+  return true;
+})()`;
+
+function buildHydratedResetScript(customReset?: string): string {
+  const hookSnippet = customReset
+    ? `const hookResult = await (${customReset}); ranHook = Boolean(hookResult);`
+    : `if (typeof window.__spanaReset === "function") { const hookResult = await window.__spanaReset(); ranHook = Boolean(hookResult); }`;
+  return `(async () => {
+    const isHttp = location.protocol === "http:" || location.protocol === "https:";
+    if (isHttp) {
+      ${WIPE_ORIGIN_STATE_BODY}
+    } else {
+      try { localStorage.clear(); } catch {}
+      try { sessionStorage.clear(); } catch {}
+    }
+    let ranHook = false;
+    try {
+      ${hookSnippet}
+    } catch {
+      return { ranHook: false, origin: null };
+    }
+    return { ranHook, origin: isHttp ? location.origin : null };
+  })()`;
+}
+
+function extractHttpOrigin(url: string): string | null {
+  if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
+  const parsed = URL.parse(url);
+  if (!parsed) return null;
+  return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
+}
+
+function isHttpOriginUrl(url: string): boolean {
+  return extractHttpOrigin(url) !== null;
+}
+
+interface PlaywrightContextIsolationConfig {
+  readonly enabled: boolean;
+  readonly mode: WebContextIsolation;
+}
+
+function resolvePlaywrightContextIsolation(
+  config: PlaywrightConfig,
+): PlaywrightContextIsolationConfig {
+  const enabled = Boolean(config.freshContextPerFlow) || config.contextIsolation !== undefined;
+  const forcesFresh = Boolean(config.recordHar) || Boolean(config.recordVideo);
+  const mode: WebContextIsolation = forcesFresh
+    ? "fresh"
+    : (config.contextIsolation ?? "hot-cache");
+  return { enabled, mode };
+}
+
+function parseHydratedResetResult(value: unknown): { ranHook: boolean; origin: string | null } {
+  if (!isRecord(value)) return { ranHook: false, origin: null };
+  const ranHook = value["ranHook"] === true;
+  const origin = typeof value["origin"] === "string" ? value["origin"] : null;
+  return { ranHook, origin };
+}
 
 function hasContentTypeHeader(headers: Record<string, string>): boolean {
   return Object.keys(headers).some((key) => key.toLowerCase() === "content-type");
@@ -1078,13 +1199,13 @@ async function applyContextResourceBlocking(
   ctx: BrowserContext,
   config: PlaywrightConfig,
   pageBlockReady: WeakMap<Page, Promise<void>>,
-) {
+): Promise<boolean> {
   if (
     !config.blockResources ||
     config.blockResources.length === 0 ||
     typeof ctx.route !== "function"
   ) {
-    return;
+    return false;
   }
   if ((config.browser ?? "chromium") === "chromium" && typeof ctx.newCDPSession === "function") {
     // Chromium: block in the network stack with Network.setBlockedURLs, per page. A
@@ -1104,7 +1225,7 @@ async function applyContextResourceBlocking(
       pageBlockReady.set(p, blockOn(p));
     });
     await Promise.all(ctx.pages().map(blockOn));
-    return;
+    return false;
   }
   const blocked = new Set<string>(config.blockResources);
   await ctx.route("**/*", async (route) => {
@@ -1114,6 +1235,7 @@ async function applyContextResourceBlocking(
       await route.continue();
     }
   });
+  return true;
 }
 
 async function waitForIframeContentFrame(
@@ -1142,11 +1264,25 @@ export const makePlaywrightDriver: (
       !config.sharedBrowser && !config.cdpEndpoint && !config.wsEndpoint && !config.warmBrowser;
     const browser = yield* acquirePlaywrightBrowser(config, browserName);
 
+    const isolation = resolvePlaywrightContextIsolation(config);
     let context!: BrowserContext;
     let page!: Page;
     let cdpSession: CDPSession | undefined;
     let activeAuthenticatorId: string | undefined;
     let hasRunFirstFlow = false;
+    let contextHasPersistentBlockRoute = false;
+    let isAtBlank = true;
+    let hydratedReadyOrigin: string | null = null;
+    let routesDirty = false;
+    let viewportDirty = false;
+    let chromiumViewportMetricsDirty = false;
+    let mediaDirty = false;
+    let chromiumEmulationDirty = false;
+    let geolocationDirty = false;
+    let permissionsDirty = false;
+    let offlineDirty = false;
+    let networkThrottlingDirty = false;
+    let clockDirty = false;
     let prefetchedSlotPromise:
       | Promise<{
           context: BrowserContext;
@@ -1528,10 +1664,16 @@ export const makePlaywrightDriver: (
       const shouldUseCDP =
         browserName === "chromium" && (needsThrottling || cdpSession !== undefined);
 
+      if (resolved.offline || needsThrottling) {
+        offlineDirty = true;
+      }
       if (!shouldUseCDP) {
         return;
       }
 
+      if (needsThrottling) {
+        networkThrottlingDirty = true;
+      }
       const session = cdpSession ?? (cdpSession = await context.newCDPSession(page));
       await session.send("Network.enable");
       await session.send("Network.emulateNetworkConditions", {
@@ -1618,6 +1760,7 @@ export const makePlaywrightDriver: (
       routeDefinitions.push(definition);
       try {
         await applyRouteDefinition(definition);
+        routesDirty = true;
       } catch (error) {
         const index = routeDefinitions.lastIndexOf(definition);
         if (index !== -1) routeDefinitions.splice(index, 1);
@@ -1701,9 +1844,9 @@ export const makePlaywrightDriver: (
 
     // Resolves once a new page's resource blocking is in place (before spana navigates it).
     const pageBlockReady = new WeakMap<Page, Promise<void>>();
-    const applyContextSpeedOptions = async (ctx: BrowserContext) => {
+    const applyContextSpeedOptions = async (ctx: BrowserContext): Promise<boolean> => {
       await applyContextInitScripts(ctx, config);
-      await applyContextResourceBlocking(ctx, config, pageBlockReady);
+      return await applyContextResourceBlocking(ctx, config, pageBlockReady);
     };
 
     const ensureCdpSession = async (
@@ -1769,6 +1912,7 @@ export const makePlaywrightDriver: (
       const effectiveIsMobile =
         config.isMobile ?? config.mobile ?? config.viewport?.isMobile ?? config.viewport?.mobile;
       const effectiveHasTouch = config.hasTouch ?? config.viewport?.hasTouch;
+      const videoOpts = typeof config.recordVideo === "object" ? config.recordVideo : undefined;
       const nextCtx = await browser.newContext({
         acceptDownloads: true,
         ...ifTruthy(storageStatePath, (val) => ({ storageState: val })),
@@ -1782,8 +1926,9 @@ export const makePlaywrightDriver: (
         ...ifTruthy(config.timezoneId, (v) => ({ timezoneId: v })),
         ...ifTruthy(config.colorScheme, (v) => ({ colorScheme: v })),
         ...ifTruthy(config.reducedMotion, (v) => ({ reducedMotion: v })),
+        ...ifTruthy(videoOpts, (v) => ({ recordVideo: v })),
       });
-      await applyContextSpeedOptions(nextCtx);
+      contextHasPersistentBlockRoute = await applyContextSpeedOptions(nextCtx);
       const nextPage = await nextCtx.newPage();
       await pageBlockReady.get(nextPage);
       let nextCdp: CDPSession | undefined;
@@ -1804,11 +1949,24 @@ export const makePlaywrightDriver: (
     };
 
     const schedulePrefetchNextContext = () => {
-      if (!config.freshContextPerFlow || prefetchedSlotPromise) return;
+      if (!isolation.enabled || isolation.mode !== "fresh" || prefetchedSlotPromise) return;
       prefetchedSlotPromise = prepareContextSlot(config.storageState);
       prefetchedSlotPromise.catch(() => {
         prefetchedSlotPromise = undefined;
       });
+    };
+
+    const clearAllDirtyFlags = () => {
+      routesDirty = false;
+      viewportDirty = false;
+      chromiumViewportMetricsDirty = false;
+      mediaDirty = false;
+      chromiumEmulationDirty = false;
+      geolocationDirty = false;
+      permissionsDirty = false;
+      offlineDirty = false;
+      networkThrottlingDirty = false;
+      clockDirty = false;
     };
 
     const createContextAndPage = async (storageStatePath?: string) => {
@@ -1817,13 +1975,18 @@ export const makePlaywrightDriver: (
       page = slot.page;
       cdpSession = slot.cdpSession;
       activeAuthenticatorId = slot.authenticatorId;
+      isAtBlank = true;
+      hydratedReadyOrigin = null;
+      clearAllDirtyFlags();
       attachPageDiagnostics(page);
       // failFastWhenIdle must see requests from the first navigation on (an EventSource opened
       // by an inline script would otherwise start before the tracker's Network.enable).
       await idleTrackerFor(page);
 
       await reapplyRoutes();
-      await applyNetworkConditions();
+      if (Object.keys(currentNetworkConditions).length > 0) {
+        await applyNetworkConditions();
+      }
     };
 
     const replaceContext = async (storageStatePath?: string) => {
@@ -1835,14 +1998,231 @@ export const makePlaywrightDriver: (
 
       if (url && url !== "about:blank") {
         await page.goto(url);
+        isAtBlank = false;
       }
 
       closeContextInBackground(previousContext, previousPage);
     };
 
+    const closeExtraPagesAndWipeOrigins = async (): Promise<void> => {
+      const [firstPage, ...extraPages] = context.pages();
+      if (!firstPage) {
+        page = await context.newPage();
+        await pageBlockReady.get(page);
+        isAtBlank = true;
+        return;
+      }
+      page = firstPage;
+      if (extraPages.length === 0) return;
+      const primaryOrigin = extractHttpOrigin(currentPageUrl(firstPage));
+      await Promise.all(
+        extraPages.map(async (extraPage) => {
+          const extraOrigin = extractHttpOrigin(currentPageUrl(extraPage));
+          if (extraOrigin && extraOrigin !== primaryOrigin) {
+            await extraPage.evaluate(WIPE_ORIGIN_STATE_SCRIPT).catch(() => {});
+          }
+          await extraPage.close().catch(() => {});
+        }),
+      );
+    };
+
+    const pushDirtyStateResets = (resetOps: Array<Promise<unknown>>) => {
+      if (routesDirty) {
+        routesDirty = false;
+        const toUnroute = appliedRoutes;
+        appliedRoutes = [];
+        routeDefinitions.length = 0;
+        if (!contextHasPersistentBlockRoute && typeof context.unrouteAll === "function") {
+          resetOps.push(context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {}));
+        } else if (toUnroute.length > 0) {
+          resetOps.push(
+            Promise.all(
+              toUnroute.map((appliedRoute) =>
+                context.unroute(appliedRoute.matcher, appliedRoute.handler).catch(() => {}),
+              ),
+            ),
+          );
+        }
+      }
+      if (viewportDirty) {
+        viewportDirty = false;
+        const defaultViewport = config.viewport
+          ? { width: config.viewport.width, height: config.viewport.height }
+          : { width: 1280, height: 720 };
+        if (typeof page.setViewportSize === "function") {
+          resetOps.push(page.setViewportSize(defaultViewport).catch(() => {}));
+        }
+        if (chromiumViewportMetricsDirty) {
+          chromiumViewportMetricsDirty = false;
+          if (cdpSession) {
+            resetOps.push(cdpSession.send("Emulation.clearDeviceMetricsOverride").catch(() => {}));
+            resetOps.push(
+              cdpSession
+                .send("Emulation.setTouchEmulationEnabled", { enabled: Boolean(config.hasTouch) })
+                .catch(() => {}),
+            );
+          }
+        }
+      }
+      if (mediaDirty) {
+        mediaDirty = false;
+        if (typeof page.emulateMedia === "function") {
+          resetOps.push(
+            page
+              .emulateMedia({
+                colorScheme: config.colorScheme ?? null,
+                reducedMotion: config.reducedMotion ?? null,
+              })
+              .catch(() => {}),
+          );
+        }
+      }
+      if (chromiumEmulationDirty) {
+        chromiumEmulationDirty = false;
+        if (cdpSession) {
+          resetOps.push(
+            cdpSession
+              .send("Emulation.setLocaleOverride", { locale: config.locale ?? "" })
+              .catch(() => {}),
+          );
+          resetOps.push(
+            cdpSession
+              .send("Emulation.setTimezoneOverride", { timezoneId: config.timezoneId ?? "" })
+              .catch(() => {}),
+          );
+          if (config.userAgent !== undefined) {
+            resetOps.push(
+              cdpSession
+                .send("Emulation.setUserAgentOverride", {
+                  userAgent: config.userAgent,
+                  ...ifTruthy(config.locale, (val) => ({ acceptLanguage: val })),
+                })
+                .catch(() => {}),
+            );
+          }
+        }
+      }
+      if (geolocationDirty) {
+        geolocationDirty = false;
+        if (typeof context.setGeolocation === "function") {
+          resetOps.push(context.setGeolocation(null).catch(() => {}));
+        }
+      }
+      if (permissionsDirty) {
+        permissionsDirty = false;
+        if (typeof context.clearPermissions === "function") {
+          resetOps.push(context.clearPermissions().catch(() => {}));
+        }
+      }
+      if (offlineDirty) {
+        offlineDirty = false;
+        currentNetworkConditions = {};
+        if (typeof context.setOffline === "function") {
+          resetOps.push(context.setOffline(false).catch(() => {}));
+        }
+        if (networkThrottlingDirty) {
+          networkThrottlingDirty = false;
+          if (cdpSession) {
+            resetOps.push(
+              cdpSession
+                .send("Network.emulateNetworkConditions", {
+                  offline: false,
+                  latency: 0,
+                  downloadThroughput: -1,
+                  uploadThroughput: -1,
+                })
+                .catch(() => {}),
+            );
+          }
+        }
+      }
+      if (clockDirty) {
+        clockDirty = false;
+        if (page.clock) {
+          if (typeof page.clock.setSystemTime === "function") {
+            resetOps.push(page.clock.setSystemTime(Date.now()).catch(() => {}));
+          }
+          if (typeof page.clock.resume === "function") {
+            resetOps.push(page.clock.resume().catch(() => {}));
+          }
+        }
+      }
+    };
+
+    const navigateToBlank = async () => {
+      await page.goto("about:blank");
+      isAtBlank = true;
+      hydratedReadyOrigin = null;
+    };
+
+    const resetHotCacheContext = async () => {
+      await closeExtraPagesAndWipeOrigins();
+      const resetOps: Array<Promise<unknown>> = [context.clearCookies().catch(() => {})];
+      pushDirtyStateResets(resetOps);
+      const curUrl = currentPageUrl(page);
+      const onHttp = !isAtBlank && isHttpOriginUrl(curUrl);
+      if (onHttp) {
+        resetOps.push(page.evaluate(WIPE_ORIGIN_STATE_SCRIPT).catch(() => {}));
+      }
+      await Promise.all(resetOps);
+      if (!isAtBlank || (curUrl && curUrl !== "about:blank")) {
+        await navigateToBlank();
+      }
+    };
+
+    const resetHydratedContext = async () => {
+      await closeExtraPagesAndWipeOrigins();
+      const resetOps: Array<Promise<unknown>> = [context.clearCookies().catch(() => {})];
+      pushDirtyStateResets(resetOps);
+      const curUrl = currentPageUrl(page);
+      const onHttp = !isAtBlank && isHttpOriginUrl(curUrl);
+      if (!onHttp) {
+        await Promise.all(resetOps);
+        if (!isAtBlank || (curUrl && curUrl !== "about:blank")) {
+          await navigateToBlank();
+        }
+        return;
+      }
+      const script = buildHydratedResetScript(config.hydratedResetScript);
+      const [rawRes] = await Promise.all([
+        page.evaluate<unknown>(script).catch(() => null),
+        ...resetOps,
+      ]);
+      const parsed = parseHydratedResetResult(rawRes);
+      if (parsed.ranHook && parsed.origin) {
+        hydratedReadyOrigin = parsed.origin;
+        isAtBlank = false;
+      } else {
+        await navigateToBlank();
+      }
+    };
+
     let hasFlowInitScripts = false;
+    const rotateFreshContext = async () => {
+      hasFlowInitScripts = false;
+      clearAllDirtyFlags();
+      isAtBlank = true;
+      hydratedReadyOrigin = null;
+      const previousContext = context;
+      const pendingSlot = prefetchedSlotPromise;
+      prefetchedSlotPromise = undefined;
+      const slot = pendingSlot ? await pendingSlot : await prepareContextSlot(config.storageState);
+      context = slot.context;
+      page = slot.page;
+      cdpSession = slot.cdpSession;
+      activeAuthenticatorId = slot.authenticatorId;
+      attachPageDiagnostics(page);
+      await reapplyRoutes();
+      if (Object.keys(currentNetworkConditions).length > 0) {
+        await applyNetworkConditions();
+      }
+      // Close old context asynchronously after navigation settles (avoids colliding with next page load)
+      closeContextInBackground(previousContext, undefined, 120);
+    };
+
     const beginFlow = async (flowName: string) => {
       currentFlowName = flowName;
+      hydratedReadyOrigin = null;
       resetWebDiagnostics();
       navigationUrls.length = 0;
       lastNavigationStatus = null;
@@ -1860,28 +2240,21 @@ export const makePlaywrightDriver: (
       }
       downloadWaiters = [];
 
-      if ((config.freshContextPerFlow || hasFlowInitScripts) && hasRunFirstFlow) {
-        hasFlowInitScripts = false;
-        const previousContext = context;
-        const pendingSlot = prefetchedSlotPromise;
-        prefetchedSlotPromise = undefined;
-        const slot = pendingSlot
-          ? await pendingSlot
-          : await prepareContextSlot(config.storageState);
-        context = slot.context;
-        page = slot.page;
-        cdpSession = slot.cdpSession;
-        activeAuthenticatorId = slot.authenticatorId;
-        attachPageDiagnostics(page);
-        await reapplyRoutes();
-        await applyNetworkConditions();
-        // Close old context asynchronously after navigation settles (avoids colliding with next page load)
-        closeContextInBackground(previousContext, undefined, 120);
+      if (
+        hasRunFirstFlow &&
+        (hasFlowInitScripts || (isolation.enabled && isolation.mode === "fresh"))
+      ) {
+        await rotateFreshContext();
+      } else if (hasRunFirstFlow && isolation.enabled && isolation.mode === "hydrated") {
+        await resetHydratedContext();
+      } else if (hasRunFirstFlow && isolation.enabled) {
+        await resetHotCacheContext();
       } else {
         const [firstPage, ...extraPages] = context.pages();
         if (!firstPage) {
           page = await context.newPage();
           await pageBlockReady.get(page);
+          isAtBlank = true;
         } else {
           page = firstPage;
           await Promise.all(extraPages.map((extraPage) => extraPage.close()));
@@ -2156,6 +2529,7 @@ export const makePlaywrightDriver: (
 
     const applyChromiumViewportMetrics = async (viewport: WebViewportConfig) => {
       if (browserName !== "chromium" || !hasViewportMobileOptions(viewport)) return;
+      chromiumViewportMetricsDirty = true;
       const session = await ensureCdpSession();
       await session
         .send("Emulation.setDeviceMetricsOverride", buildViewportMetricsOverride(viewport, config))
@@ -2182,6 +2556,7 @@ export const makePlaywrightDriver: (
         emulationOpts.timezoneId !== undefined ||
         emulationOpts.userAgent !== undefined;
       if (browserName !== "chromium" || !hasCdpOverrides) return;
+      chromiumEmulationDirty = true;
       const session = await ensureCdpSession();
       if (emulationOpts.locale !== undefined) {
         await session
@@ -2433,6 +2808,14 @@ export const makePlaywrightDriver: (
           try: async () => {
             const rawTarget = opts?.deepLink || url || config.baseUrl || "about:blank";
             const targetUrl = resolveNavTargetUrl(rawTarget, config.baseUrl, page);
+            const skipReload =
+              isolation.mode === "hydrated" &&
+              !opts?.clearState &&
+              !opts?.deepLink &&
+              !isAtBlank &&
+              hydratedReadyOrigin !== null &&
+              extractHttpOrigin(targetUrl) === hydratedReadyOrigin;
+            hydratedReadyOrigin = null;
             if (opts?.clearState) {
               await clearStorage();
             }
@@ -2442,10 +2825,16 @@ export const makePlaywrightDriver: (
                   "Use browser-specific emulation when execution.web adds that support.",
               );
             }
+            if (skipReload) {
+              updateHarPage(page);
+              debugLog("launchApp (hydrated skip)", targetUrl);
+              return;
+            }
             await page.goto(
               targetUrl,
               buildNavigationOptions(config.waitUntil, config.navigationTimeout),
             );
+            isAtBlank = targetUrl === "about:blank";
             updateHarPage(page);
             schedulePrefetchNextContext();
             debugLog("launchApp", targetUrl);
@@ -2458,6 +2847,8 @@ export const makePlaywrightDriver: (
         Effect.tryPromise({
           try: async () => {
             await page.goto("about:blank");
+            isAtBlank = true;
+            hydratedReadyOrigin = null;
             updateHarPage(page);
             debugLog("stopApp");
           },
@@ -2495,6 +2886,7 @@ export const makePlaywrightDriver: (
       clearAppState: (_id) =>
         Effect.tryPromise({
           try: async () => {
+            hydratedReadyOrigin = null;
             await clearStorage();
             debugLog("clearAppState");
           },
@@ -2506,10 +2898,12 @@ export const makePlaywrightDriver: (
         Effect.tryPromise({
           try: async () => {
             const targetUrl = resolveNavTargetUrl(url, config.baseUrl, page);
+            hydratedReadyOrigin = null;
             const navRes = await page.goto(
               targetUrl,
               buildNavigationOptions(config.waitUntil, config.navigationTimeout),
             );
+            isAtBlank = targetUrl === "about:blank";
             lastNavigationStatus = navRes ? navRes.status() : null;
             updateHarPage(page);
             schedulePrefetchNextContext();
@@ -2658,12 +3052,20 @@ export const makePlaywrightDriver: (
       }),
 
       setGeolocation: (point) =>
-        deviceEffect("setGeolocation", () => context.setGeolocation(point)),
+        deviceEffect("setGeolocation", async () => {
+          geolocationDirty = true;
+          await context.setGeolocation(point);
+        }),
 
-      setSystemTime: (time) => deviceEffect("setSystemTime", () => page.clock.setSystemTime(time)),
+      setSystemTime: (time) =>
+        deviceEffect("setSystemTime", async () => {
+          clockDirty = true;
+          await page.clock.setSystemTime(time);
+        }),
 
       setPermission: (_appId, permission, state, options) =>
         deviceEffect("setPermission", async () => {
+          permissionsDirty = true;
           if (state === "grant") {
             await context.grantPermissions([permission], options);
             return;
@@ -2697,6 +3099,7 @@ export const makePlaywrightDriver: (
             (orientation === "portrait" && width > height) ||
             (orientation === "landscape" && height > width)
           ) {
+            viewportDirty = true;
             await page.setViewportSize({ width: height, height: width });
           }
         }),
@@ -2871,6 +3274,9 @@ export const makePlaywrightDriver: (
                 routeDefinitions.splice(i, 1);
               }
             }
+            if (appliedRoutes.length === 0 && routeDefinitions.length === 0) {
+              routesDirty = false;
+            }
             debugLog("unroute", typeof matcher === "string" ? matcher : matcher.toString());
           },
           catch: (e) => new DriverError({ message: `Failed to unroute: ${formatError(e)}` }),
@@ -2909,6 +3315,7 @@ export const makePlaywrightDriver: (
             );
             appliedRoutes = [];
             routeDefinitions.length = 0;
+            routesDirty = false;
             debugLog("clearNetworkMocks");
           },
           catch: (e) =>
@@ -3070,6 +3477,7 @@ export const makePlaywrightDriver: (
             ...config,
             sharedBrowser: browser,
             freshContextPerFlow: false,
+            contextIsolation: undefined,
             warmBrowser: false,
             cdpEndpoint: undefined,
             wsEndpoint: undefined,
@@ -3150,6 +3558,7 @@ export const makePlaywrightDriver: (
       setViewport: (viewport) =>
         Effect.tryPromise({
           try: async () => {
+            viewportDirty = true;
             await page.setViewportSize({ width: viewport.width, height: viewport.height });
             await applyChromiumViewportMetrics(viewport);
           },
@@ -3163,6 +3572,7 @@ export const makePlaywrightDriver: (
               emulationOpts.colorScheme !== undefined ||
               emulationOpts.reducedMotion !== undefined
             ) {
+              mediaDirty = true;
               await page.emulateMedia({
                 ...ifDefined(emulationOpts.colorScheme, (v) => ({ colorScheme: v })),
                 ...ifDefined(emulationOpts.reducedMotion, (v) => ({ reducedMotion: v })),
@@ -3312,6 +3722,8 @@ export const makePlaywrightDriver: (
             const openPages = context.pages();
             if (openPages.length <= 1) {
               await page.goto("about:blank");
+              isAtBlank = true;
+              hydratedReadyOrigin = null;
               updateHarPage(page);
               debugLog("closeTab", "last-tab-reset");
               return;
