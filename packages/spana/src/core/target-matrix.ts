@@ -1,7 +1,7 @@
 import type { Platform } from "../schemas/selector.js";
 import type { ProvConfig } from "../schemas/config.js";
 
-export type TargetShell = "browser" | "capacitor" | "electron" | "electrobun";
+export type TargetShell = "browser" | "capacitor" | "electron" | "electrobun" | "native";
 
 export type TargetEngine =
   | "chromium"
@@ -11,7 +11,11 @@ export type TargetEngine =
   | "webview2"
   | "webkitgtk"
   | "android-webview"
-  | "cef";
+  | "cef"
+  | "macos-ax"
+  | "windows-uia"
+  | "android-tv"
+  | "tvos";
 
 export type TargetChannel = "bridge" | "cdp" | "webkit-inspector" | "native-ax";
 
@@ -98,6 +102,46 @@ export const TARGET_CHANNEL_MATRIX: Record<Platform, TargetDescriptor> = {
     supportsSystemSheets: false,
     notes:
       "System webview by default (macOS WKWebView / Windows WebView2 / Linux WebKitGTK) or bundled CEF via chromiumFlags remote-debugging-port + spana-bridge",
+  },
+  macos: {
+    platform: "macos",
+    shell: "native",
+    engine: "macos-ax",
+    channels: ["native-ax"],
+    domChannels: [],
+    nativeChannel: "native-ax",
+    supportsSystemSheets: true,
+    notes: "macOS System Events Accessibility via JXA (zero Appium) or Appium Mac2 fallback",
+  },
+  windows: {
+    platform: "windows",
+    shell: "native",
+    engine: "windows-uia",
+    channels: ["native-ax"],
+    domChannels: [],
+    nativeChannel: "native-ax",
+    supportsSystemSheets: true,
+    notes: "Windows UI Automation via PowerShell or WinAppDriver W3C fallback",
+  },
+  "android-tv": {
+    platform: "android-tv",
+    shell: "native",
+    engine: "android-tv",
+    channels: ["native-ax"],
+    domChannels: [],
+    nativeChannel: "native-ax",
+    supportsSystemSheets: true,
+    notes: "Android TV adb + Lean Agent / UiAutomator2 with spatial D-pad focus navigation",
+  },
+  tvos: {
+    platform: "tvos",
+    shell: "native",
+    engine: "tvos",
+    channels: ["native-ax"],
+    domChannels: [],
+    nativeChannel: "native-ax",
+    supportsSystemSheets: true,
+    notes: "Apple tvOS Simulator via xcrun simctl + WDA Siri Remote endpoints",
   },
 };
 

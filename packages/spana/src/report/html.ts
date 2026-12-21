@@ -46,12 +46,23 @@ const DRIVER_TYPE_NAMES = new Map<string, string>([
   ["electron", "Electron"],
   ["electrobun", "Electrobun"],
   ["wasm", "WASM"],
+  ["macos-jxa", "macOS Accessibility (JXA)"],
+  ["appium-mac2", "Appium Mac2"],
+  ["windows-uia", "Windows UI Automation"],
+  ["winappdriver", "WinAppDriver"],
+  ["android-tv", "Android TV"],
+  ["tvos-wda", "tvOS WebDriverAgent"],
+  ["tvos-simctl", "tvOS Simulator"],
 ]);
 
 const PLATFORM_DRIVER_NAMES = new Map<string, string>([
   ["web", "Playwright"],
   ["android", "UiAutomator2"],
   ["ios", "WebDriverAgent"],
+  ["macos", "macOS Accessibility (JXA)"],
+  ["windows", "Windows UI Automation"],
+  ["android-tv", "Android TV"],
+  ["tvos", "tvOS Simulator"],
 ]);
 
 export function driverName(platform: string, driverType?: string): string {

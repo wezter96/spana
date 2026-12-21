@@ -610,6 +610,10 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
     case "electrobun":
       return connectElectrobun(opts);
     case "harmonyos":
+    case "macos":
+    case "windows":
+    case "tvos":
+    case "android-tv":
       throw new Error(`Unsupported platform: ${opts.platform}`);
   }
   throw new Error("Unsupported platform");

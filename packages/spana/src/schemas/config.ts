@@ -180,6 +180,70 @@ export interface ElectrobunAppConfig {
   bridge?: BridgeConfig;
 }
 
+export interface MacOSAppConfig {
+  /** macOS bundle identifier (e.g. "com.apple.Calculator") */
+  bundleId?: string;
+  /** macOS application name as known to System Events / `open -a` */
+  appName?: string;
+  /** Path to a `.app` bundle */
+  appPath?: string;
+  /** Driver engine: `"jxa"` (default, zero Appium) or `"appium-mac2"` (W3C Appium Mac2 fallback) */
+  engine?: "jxa" | "appium-mac2";
+  /** Appium Mac2 server URL when `engine: "appium-mac2"` */
+  appiumUrl?: string;
+  /** Optional spana-bridge config */
+  bridge?: BridgeConfig;
+}
+
+export interface WindowsAppConfig {
+  /** Path to a Windows executable (`.exe`) */
+  appPath?: string;
+  /** UWP / MSIX Application User Model ID or AppId */
+  appId?: string;
+  /** Target window title (substring or exact) for UI Automation tree attachment */
+  windowTitle?: string;
+  /** Driver engine: `"uia"` (default, PowerShell UI Automation) or `"winappdriver"` (W3C WinAppDriver fallback) */
+  engine?: "uia" | "winappdriver";
+  /** WinAppDriver server URL when `engine: "winappdriver"` */
+  appiumUrl?: string;
+  /** Optional spana-bridge config */
+  bridge?: BridgeConfig;
+}
+
+export interface AndroidTvAppConfig {
+  /** Android TV application package name */
+  packageName: string;
+  /** Optional launchable activity name */
+  activity?: string;
+  /** Path to `.apk` for auto-install */
+  appPath?: string;
+  /** Explicit ADB device serial */
+  deviceId?: string;
+  /** Driver engine: `"agent"` (default lean agent) or `"uiautomator2"` */
+  engine?: "agent" | "uiautomator2";
+  /** Override path to `spana-android-agent.jar` */
+  agentJarPath?: string;
+  /** Disable animations on the target Android TV device */
+  disableAnimations?: boolean;
+  /** Optional spana-bridge config */
+  bridge?: BridgeConfig;
+}
+
+export interface TvOSAppConfig {
+  /** tvOS application bundle identifier */
+  bundleId: string;
+  /** Path to `.app` bundle for auto-install on simulator */
+  appPath?: string;
+  /** Explicit tvOS simulator UDID */
+  udid?: string;
+  /** Explicit WebDriverAgent URL for tvOS Siri Remote + hierarchy */
+  wdaUrl?: string;
+  /** Driver engine: `"wda"` (default when WDA is configured/available) or `"simctl"` */
+  engine?: "wda" | "simctl";
+  /** Optional spana-bridge config */
+  bridge?: BridgeConfig;
+}
+
 export type BrowserName = "chromium" | "firefox" | "webkit";
 export type WebBrowserEngine = "auto" | "playwright" | "cdp" | "lightpanda" | "obscura";
 export type WebContextIsolation = "fresh" | "hot-cache" | "hydrated";
@@ -575,6 +639,10 @@ export interface ProvConfig {
     harmonyos?: AppConfig;
     electron?: ElectronAppConfig;
     electrobun?: ElectrobunAppConfig;
+    macos?: MacOSAppConfig;
+    windows?: WindowsAppConfig;
+    "android-tv"?: AndroidTvAppConfig;
+    tvos?: TvOSAppConfig;
   };
   defaults?: {
     /**
@@ -738,7 +806,18 @@ export interface ProvConfig {
   };
 }
 
-const platformSchema = z.enum(["web", "android", "ios", "harmonyos", "electron", "electrobun"]);
+const platformSchema = z.enum([
+  "web",
+  "android",
+  "ios",
+  "harmonyos",
+  "electron",
+  "electrobun",
+  "macos",
+  "windows",
+  "tvos",
+  "android-tv",
+]);
 const reporterSchema = z.string().min(1);
 const hookSchema = z.custom<(...args: unknown[]) => Promise<void>>(
   (value) => typeof value === "function",
@@ -840,6 +919,52 @@ const electrobunAppConfigSchema = z
     cdpPort: z.number().int().positive().optional(),
     webkitInspectorPort: z.number().int().positive().optional(),
     url: z.string().url().optional(),
+    bridge: bridgeConfigSchema.optional(),
+  })
+  .strict();
+
+const macosAppConfigSchema = z
+  .object({
+    bundleId: z.string().min(1).optional(),
+    appName: z.string().min(1).optional(),
+    appPath: z.string().min(1).optional(),
+    engine: z.enum(["jxa", "appium-mac2"]).optional(),
+    appiumUrl: z.string().url().optional(),
+    bridge: bridgeConfigSchema.optional(),
+  })
+  .strict();
+
+const windowsAppConfigSchema = z
+  .object({
+    appPath: z.string().min(1).optional(),
+    appId: z.string().min(1).optional(),
+    windowTitle: z.string().min(1).optional(),
+    engine: z.enum(["uia", "winappdriver"]).optional(),
+    appiumUrl: z.string().url().optional(),
+    bridge: bridgeConfigSchema.optional(),
+  })
+  .strict();
+
+const androidTvAppConfigSchema = z
+  .object({
+    packageName: z.string().min(1),
+    activity: z.string().min(1).optional(),
+    appPath: z.string().min(1).optional(),
+    deviceId: z.string().min(1).optional(),
+    engine: z.enum(["agent", "uiautomator2"]).optional(),
+    agentJarPath: z.string().min(1).optional(),
+    disableAnimations: z.boolean().optional(),
+    bridge: bridgeConfigSchema.optional(),
+  })
+  .strict();
+
+const tvosAppConfigSchema = z
+  .object({
+    bundleId: z.string().min(1),
+    appPath: z.string().min(1).optional(),
+    udid: z.string().min(1).optional(),
+    wdaUrl: z.string().url().optional(),
+    engine: z.enum(["wda", "simctl"]).optional(),
     bridge: bridgeConfigSchema.optional(),
   })
   .strict();
@@ -1101,6 +1226,10 @@ const provConfigZodSchema = z
         harmonyos: appConfigSchema.optional(),
         electron: electronAppConfigSchema.optional(),
         electrobun: electrobunAppConfigSchema.optional(),
+        macos: macosAppConfigSchema.optional(),
+        windows: windowsAppConfigSchema.optional(),
+        "android-tv": androidTvAppConfigSchema.optional(),
+        tvos: tvosAppConfigSchema.optional(),
       })
       .strict()
       .optional(),

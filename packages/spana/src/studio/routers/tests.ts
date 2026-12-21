@@ -37,7 +37,18 @@ function mapAttachments(root: string, attachments?: readonly Attachment[]) {
   );
 }
 
-const PLATFORMS = ["web", "ios", "android", "electron", "electrobun", "harmonyos"] as const;
+const PLATFORMS = [
+  "web",
+  "ios",
+  "android",
+  "electron",
+  "electrobun",
+  "harmonyos",
+  "macos",
+  "windows",
+  "tvos",
+  "android-tv",
+] as const;
 const PlatformSchema = Schema.Literals(PLATFORMS);
 
 const FailureCategorySchema = Schema.Literals([

@@ -150,6 +150,35 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+/** Returns true when Android build characteristics or system features indicate Android TV / Leanback. */
+export function isAndroidTvProperties(characteristics: string, features: string): boolean {
+  const tokens = characteristics
+    .toLowerCase()
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (tokens.includes("tv")) return true;
+  return features.toLowerCase().includes("android.software.leanback");
+}
+
+/** Check whether a connected ADB device reports Android TV characteristics or Leanback feature. */
+function isAndroidTvDevice(serial: string, deps?: AdbCommandDeps): boolean {
+  try {
+    const characteristics = runAdb(serial, ["shell", "getprop", "ro.build.characteristics"], deps);
+    const features = runAdb(serial, ["shell", "pm", "list", "features"], deps);
+    return isAndroidTvProperties(characteristics, features);
+  } catch {
+    return false;
+  }
+}
+
+/** List connected Android TV devices (devices matching `ro.build.characteristics=tv` or `leanback`). */
+export function listAndroidTvDevices(deps?: AdbCommandDeps): AndroidDevice[] {
+  return listAndroidDevices().filter(
+    (d) => d.state === "device" && isAndroidTvDevice(d.serial, deps),
+  );
+}
+
 /** Get first available (state === "device") Android device */
 export function firstAndroidDevice(): AndroidDevice | null {
   const devices = listAndroidDevices();

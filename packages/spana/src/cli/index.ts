@@ -25,6 +25,10 @@ function parsePlatform(value: string): Platform | undefined {
     case "web":
     case "electron":
     case "electrobun":
+    case "macos":
+    case "windows":
+    case "tvos":
+    case "android-tv":
       return value;
     default:
       return undefined;
@@ -67,7 +71,7 @@ function printTestHelp(): void {
   console.log("");
   console.log("Options:");
   console.log(
-    "  --platform <list>          Platforms to test (web,android,ios,electron,electrobun)",
+    "  --platform <list>          Platforms to test (web,android,ios,electron,electrobun,macos,windows,tvos,android-tv)",
   );
   console.log(
     "  --project <name>           Named project(s) from spana.config.ts (comma-separated)",
@@ -935,7 +939,17 @@ if (command === "test") {
 } else if (command === "devices") {
   const jsonMode = args.includes("--json");
   const { discoverDevices } = await import("../device/discover.js");
-  const devices = discoverDevices(["web", "android", "ios", "electron", "electrobun"]);
+  const devices = discoverDevices([
+    "web",
+    "android",
+    "android-tv",
+    "ios",
+    "tvos",
+    "electron",
+    "electrobun",
+    "macos",
+    "windows",
+  ]);
   if (jsonMode) {
     printMachinePayload(
       createMachineSuccess("devices", {
@@ -1063,7 +1077,7 @@ if (command === "test") {
   console.log("");
   console.log("Options:");
   console.log(
-    "  --platform web,android,ios,electron,electrobun  Platforms to test (default: spana.config.ts or web)",
+    "  --platform web,android,ios,electron,electrobun,macos,windows,tvos,android-tv  Platforms to test (default: spana.config.ts or web)",
   );
   console.log("  --tag smoke,auth           Filter by tags");
   console.log("  --grep login               Filter by name pattern");

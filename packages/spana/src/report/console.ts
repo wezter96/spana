@@ -57,6 +57,10 @@ const driverNames: Record<Platform, string> = {
   harmonyos: "HarmonyOS (hdc/uitest)",
   electron: "Electron",
   electrobun: "Electrobun",
+  macos: "macOS (JXA AX)",
+  windows: "Windows (UIA)",
+  tvos: "tvOS (simctl/WDA)",
+  "android-tv": "Android TV (adb/D-pad)",
 };
 
 function getDriverLabel(

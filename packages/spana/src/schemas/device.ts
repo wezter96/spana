@@ -1,7 +1,18 @@
 import { Schema } from "effect";
 
 export const DeviceInfo = Schema.Struct({
-  platform: Schema.Literals(["android", "ios", "harmonyos", "web", "electron", "electrobun"]),
+  platform: Schema.Literals([
+    "android",
+    "ios",
+    "harmonyos",
+    "web",
+    "electron",
+    "electrobun",
+    "macos",
+    "windows",
+    "tvos",
+    "android-tv",
+  ]),
   deviceId: Schema.String,
   name: Schema.String,
   isEmulator: Schema.Boolean,
@@ -20,6 +31,13 @@ export const DeviceInfo = Schema.Struct({
     "electron",
     "electrobun",
     "wasm",
+    "macos-jxa",
+    "appium-mac2",
+    "windows-uia",
+    "winappdriver",
+    "android-tv",
+    "tvos-wda",
+    "tvos-simctl",
   ]),
 });
 export type DeviceInfo = typeof DeviceInfo.Type;

@@ -72,22 +72,55 @@ function mapSimctlRuntimeDevices(
   }));
 }
 
-/** List iOS simulators */
-export function listIOSSimulators(): IOSSimulator[] {
+/** Parse `xcrun simctl list devices -j` output, optionally filtering by runtime prefix (e.g. `"tvOS"`). */
+export function parseSimctlSimulatorsOutput(
+  output: string,
+  runtimePrefix?: string,
+): IOSSimulator[] {
+  const decoded = Schema.decodeOption(SimctlListJsonSchema)(output);
+  if (Option.isNone(decoded) || !decoded.value.devices) return [];
+
+  const simulators: IOSSimulator[] = [];
+  for (const [runtime, devices] of Object.entries(decoded.value.devices)) {
+    const mapped = mapSimctlRuntimeDevices(runtime, devices);
+    if (!runtimePrefix) {
+      simulators.push(...mapped);
+      continue;
+    }
+    const prefixLower = runtimePrefix.toLowerCase();
+    for (const sim of mapped) {
+      if (sim.runtime.toLowerCase().startsWith(prefixLower)) {
+        simulators.push(sim);
+      }
+    }
+  }
+  return simulators;
+}
+
+/** List simulators for a given runtime prefix via `xcrun simctl list devices -j`. */
+function listSimctlSimulators(runtimePrefix?: string): IOSSimulator[] {
   const res = spawnSync("xcrun", ["simctl", "list", "devices", "-j"], {
     encoding: "utf-8",
     stdio: ["ignore", "pipe", "ignore"],
   });
   if (res.error || res.status !== 0 || !res.stdout) return [];
+  return parseSimctlSimulatorsOutput(res.stdout, runtimePrefix);
+}
 
-  const decoded = Schema.decodeOption(SimctlListJsonSchema)(res.stdout);
-  if (Option.isNone(decoded) || !decoded.value.devices) return [];
+/** List iOS simulators */
+export function listIOSSimulators(): IOSSimulator[] {
+  return listSimctlSimulators("iOS");
+}
 
-  const simulators: IOSSimulator[] = [];
-  for (const [runtime, devices] of Object.entries(decoded.value.devices)) {
-    simulators.push(...mapSimctlRuntimeDevices(runtime, devices));
-  }
-  return simulators;
+/** List tvOS simulators (filtering `tvOS` runtimes). */
+export function listTvOSSimulators(): IOSSimulator[] {
+  return listSimctlSimulators("tvOS");
+}
+
+/** Get first booted tvOS simulator, or first available tvOS simulator if none booted. */
+export function firstTvOSSimulator(): IOSSimulator | null {
+  const all = listTvOSSimulators().filter((s) => s.isAvailable);
+  return all.find((s) => s.state === "Booted") ?? all[0] ?? null;
 }
 
 /** List booted iOS simulators */

@@ -113,6 +113,10 @@ export {
   type ElectronAppConfig,
   type ElectrobunAppConfig,
   type ElectrobunRenderer,
+  type MacOSAppConfig,
+  type WindowsAppConfig,
+  type AndroidTvAppConfig,
+  type TvOSAppConfig,
   type BridgeConfig,
   type WarmDaemonConfig,
   type BrowserName,
@@ -297,6 +301,34 @@ export {
   type ElectrobunDriverOptions,
   type ElectrobunLaunchPlan,
 } from "./drivers/electrobun.js";
+export {
+  createMacOSDriver,
+  parseMacOSAXTree,
+  buildMacOSAXDumpScript,
+  type MacOSDriverOptions,
+  type MacOSCommandRunner,
+  type MacOSAXNode,
+} from "./drivers/macos/index.js";
+export {
+  createWindowsDriver,
+  parseWindowsUIATree,
+  buildWindowsUIADumpScript,
+  type WindowsDriverOptions,
+  type WindowsCommandRunner,
+  type WindowsUIANode,
+} from "./drivers/windows/index.js";
+export {
+  createAndroidTvDriver,
+  type AndroidTvDriverOptions,
+  type AndroidTvAdbRunner,
+  type AndroidTvDriverService,
+} from "./drivers/android-tv/index.js";
+export {
+  createTvOSDriver,
+  type TvOSDriverOptions,
+  type TvOSCommandRunner,
+  type SiriRemoteButton,
+} from "./drivers/tvos/index.js";
 export {
   DEFAULT_WARM_DAEMON_IDLE_TTL_MS,
   listWarmDaemons,

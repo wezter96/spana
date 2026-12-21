@@ -1,5 +1,15 @@
 import { Predicate } from "effect";
-export type Platform = "android" | "ios" | "harmonyos" | "web" | "electron" | "electrobun";
+export type Platform =
+  | "android"
+  | "ios"
+  | "harmonyos"
+  | "web"
+  | "electron"
+  | "electrobun"
+  | "macos"
+  | "windows"
+  | "tvos"
+  | "android-tv";
 
 export type TapMode = "native" | "dom";
 
