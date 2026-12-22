@@ -283,20 +283,20 @@ function buildAppScript(embedOrigin) {
       <section>
         <h1 data-testid="listings-heading">Bostäder</h1>
         <div class="filters">
-          <input data-testid="search-input" placeholder="Search area or city" value="\${state.query}" />
-          <select data-testid="rooms-select">
+          <input data-testid="search-input" aria-label="Search area or city" placeholder="Search area or city" value="\${state.query}" />
+          <select data-testid="rooms-select" aria-label="Minimum rooms">
             <option value="0" \${state.minRooms===0?"selected":""}>Any rooms</option>
             <option value="2" \${state.minRooms===2?"selected":""}>2+ rooms</option>
             <option value="4" \${state.minRooms===4?"selected":""}>4+ rooms</option>
           </select>
-          <select data-testid="type-select">
+          <select data-testid="type-select" aria-label="Property type">
             <option value="all" \${state.type==="all"?"selected":""}>All types</option>
             <option value="Lägenhet" \${state.type==="Lägenhet"?"selected":""}>Lägenhet</option>
             <option value="Villa" \${state.type==="Villa"?"selected":""}>Villa</option>
             <option value="Radhus" \${state.type==="Radhus"?"selected":""}>Radhus</option>
           </select>
-          <input data-testid="max-price" type="number" value="\${state.maxPrice}" />
-          <select data-testid="sort-select">
+          <input data-testid="max-price" aria-label="Maximum price" type="number" value="\${state.maxPrice}" />
+          <select data-testid="sort-select" aria-label="Sort listings">
             <option value="default" \${state.sort==="default"?"selected":""}>Recommended</option>
             <option value="price-asc" \${state.sort==="price-asc"?"selected":""}>Price: Low to High</option>
             <option value="price-desc" \${state.sort==="price-desc"?"selected":""}>Price: High to Low</option>
@@ -352,7 +352,7 @@ function buildAppScript(embedOrigin) {
     return \`
       <section>
         <h1 data-testid="knowledge-heading">Kunskapsbank</h1>
-        <input data-testid="article-search" placeholder="Filter articles" value="\${state.articleQuery}" />
+        <input data-testid="article-search" aria-label="Filter articles" placeholder="Filter articles" value="\${state.articleQuery}" />
         <ul data-testid="article-list">
           \${list.map((a) => \`
             <li>
@@ -370,8 +370,8 @@ function buildAppScript(embedOrigin) {
       <section>
         <h1 data-testid="login-heading">Sign in</h1>
         <form data-testid="login-form">
-          <input data-testid="login-email" type="email" placeholder="Email" />
-          <input data-testid="login-password" type="password" placeholder="Password" />
+          <input data-testid="login-email" aria-label="Email" type="email" placeholder="Email" />
+          <input data-testid="login-password" aria-label="Password" type="password" placeholder="Password" />
           <button type="submit" data-testid="login-submit">Sign in</button>
           <p data-testid="login-error" role="alert"></p>
         </form>
@@ -407,19 +407,19 @@ function buildAppScript(embedOrigin) {
         <h1 data-testid="wizard-heading">Application Step \${state.wizardStep} of 3</h1>
         \${state.wizardStep === 1 ? \`
           <div>
-            <input data-testid="wiz-name" placeholder="Full name" value="\${state.wizardData.name}" />
-            <input data-testid="wiz-email" placeholder="Email" value="\${state.wizardData.email}" />
+            <input data-testid="wiz-name" aria-label="Full name" placeholder="Full name" value="\${state.wizardData.name}" />
+            <input data-testid="wiz-email" aria-label="Email" placeholder="Email" value="\${state.wizardData.email}" />
             <p data-testid="wiz-err" role="alert"></p>
             <button type="button" data-testid="wiz-next-1">Continue</button>
           </div>
         \` : state.wizardStep === 2 ? \`
           <div>
-            <input data-testid="wiz-income" placeholder="Annual income" value="\${state.wizardData.income}" />
-            <select data-testid="wiz-tier">
+            <input data-testid="wiz-income" aria-label="Annual income" placeholder="Annual income" value="\${state.wizardData.income}" />
+            <select data-testid="wiz-tier" aria-label="Application tier">
               <option value="standard" \${state.wizardData.tier==="standard"?"selected":""}>Standard</option>
               <option value="priority" \${state.wizardData.tier==="priority"?"selected":""}>Priority</option>
             </select>
-            <textarea data-testid="wiz-note" placeholder="Additional notes">\${state.wizardData.note}</textarea>
+            <textarea data-testid="wiz-note" aria-label="Additional notes" placeholder="Additional notes">\${state.wizardData.note}</textarea>
             <span data-testid="wiz-note-count">\${state.wizardData.note.length} chars</span>
             <button type="button" data-testid="wiz-next-2">Review</button>
           </div>
@@ -440,7 +440,7 @@ function buildAppScript(embedOrigin) {
       <section>
         <h1 data-testid="workspace-heading">Workspace</h1>
         <div class="inline-create">
-          <input data-testid="new-card-input" placeholder="New task title" />
+          <input data-testid="new-card-input" aria-label="New task title" placeholder="New task title" />
           <button type="button" data-testid="add-card-btn">Add task</button>
           <button type="button" data-testid="open-modal-btn">Open checklist modal</button>
         </div>
@@ -452,9 +452,9 @@ function buildAppScript(embedOrigin) {
         <ul data-testid="card-list">
           \${visible.map((c) => \`
             <li data-testid="card-\${c.id}">
-              <input type="checkbox" data-testid="toggle-\${c.id}" data-toggle-card="\${c.id}" \${c.status==="done"?"checked":""} />
+              <input type="checkbox" data-testid="toggle-\${c.id}" aria-label="Task completed" data-toggle-card="\${c.id}" \${c.status==="done"?"checked":""} />
               \${state.editingCardId === c.id ? \`
-                <input data-testid="edit-input-\${c.id}" value="\${c.title}" />
+                <input data-testid="edit-input-\${c.id}" aria-label="Edit task title" value="\${c.title}" />
                 <button type="button" data-testid="save-edit-\${c.id}" data-save-card="\${c.id}">Save</button>
               \` : \`
                 <span data-testid="card-title-\${c.id}">\${c.title}</span>
@@ -500,7 +500,7 @@ function buildAppScript(embedOrigin) {
         <h1 data-testid="async-heading">Live Feed &amp; Async UI</h1>
         <div data-testid="stats-box">\${state.stats ? \`Active: \${state.stats.active} · Avg: \${state.stats.avgPrice} kr\` : "Loading stats..."}</div>
         <div class="typeahead">
-          <input data-testid="city-typeahead" placeholder="Type city" value="\${state.typeahead}" />
+          <input data-testid="city-typeahead" aria-label="City" placeholder="Type city" value="\${state.typeahead}" />
           \${matches.length ? \`<ul data-testid="city-suggestions">\${matches.map((c) => \`<li><button type="button" data-testid="pick-\${c}" data-pick-city="\${c}">\${c}</button></li>\`).join("")}</ul>\` : ""}
           <p data-testid="selected-city">\${state.selectedCity}</p>
         </div>
