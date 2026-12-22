@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
 import type { Schema } from "effect";
 import { z } from "zod";
 import { createCdpDomChannel, selectCdpTarget, type MinimalWebSocket } from "./cdp-client.js";
@@ -347,6 +348,49 @@ describe("Android WebView CDP channel", () => {
 });
 
 describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
+  test("refuses non-loopback listeners", () => {
+    expect(() => createSpanaBridgeChannel({ host: "0.0.0.0" })).toThrow("must listen on localhost");
+  });
+
+  test.each([
+    ["missing", []],
+    ["wrong", [{ type: "auth-challenge" }]],
+  ] as const)(
+    "rejects a %s app credential before becoming active",
+    async (credential, expectedMessages) => {
+      const server = createSpanaBridgeChannel({ port: 0 });
+      const started = await server.start();
+      const ws = new WebSocket(started.url);
+      try {
+        const nonce = randomBytes(32).toString("hex");
+        const received: unknown[] = [];
+        const closed = new Promise<number>((resolve) => {
+          ws.addEventListener("close", (event) => resolve(event.code), { once: true });
+        });
+        ws.addEventListener("open", () => {
+          ws.send(
+            JSON.stringify(
+              credential === "missing" ? { type: "hello" } : { type: "auth-init", nonce },
+            ),
+          );
+        });
+        ws.addEventListener("message", (event) => {
+          const message: unknown = JSON.parse(String(event.data));
+          received.push(message);
+          if (credential === "wrong") {
+            ws.send(JSON.stringify({ type: "auth-response", proof: "0".repeat(64) }));
+          }
+        });
+        expect(await closed).toBe(1008);
+        expect(received).toMatchObject(expectedMessages);
+        expect(await rejectionOf(server.waitForClient(20))).toContain("Timed out");
+      } finally {
+        ws.close();
+        await server.disconnect();
+      }
+    },
+  );
+
   test("runs query, evaluate, setStorage/clearStorage, idle, and console capture over real WebSocket", async () => {
     const server = createSpanaBridgeChannel({ host: "127.0.0.1", port: 0, connectTimeoutMs: 3000 });
     const started = await server.start();
@@ -358,11 +402,33 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
 
     // Connect a real WebSocket client speaking the spana-bridge JSON-RPC protocol
     const ws = new WebSocket(started.url);
+    const nonce = randomBytes(32).toString("hex");
     ws.addEventListener("open", () => {
-      ws.send(JSON.stringify({ type: "hello", meta: { shell: "capacitor", platform: "ios" } }));
+      ws.send(JSON.stringify({ type: "auth-init", nonce }));
     });
     ws.addEventListener("message", (event) => {
       const raw: unknown = JSON.parse(String(event.data));
+      const auth = z
+        .object({
+          type: z.enum(["auth-challenge", "auth-ready"]),
+          challenge: z.string().optional(),
+        })
+        .safeParse(raw);
+      if (auth.success) {
+        if (auth.data.type === "auth-challenge") {
+          const proof = createHmac("sha256", server.token)
+            .update(`spana-bridge:v1:app:${nonce}:${auth.data.challenge}`)
+            .digest("hex");
+          ws.send(
+            JSON.stringify({
+              type: "auth-response",
+              proof,
+              meta: { shell: "capacitor", platform: "ios" },
+            }),
+          );
+        }
+        return;
+      }
       const req = BridgeRequestSchema.parse(raw);
       let result: Schema.Json = null;
       switch (req.method) {

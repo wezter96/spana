@@ -512,6 +512,10 @@ export default flow("primary button story", async ({ app, expect, platform }) =>
 
 ### Hybrid / WebView & `spana-bridge` helpers
 
+The bridge is loopback-only and requires both peers to authenticate. See the
+[test-build setup guide](https://spana.antonwester.se/getting-started/fastest-path/)
+for how to pass the session token to Electron, Electrobun, or Capacitor.
+
 With Spana's dual-channel resolver, you rarely need manual `switchToWebView()` calls. `{ testID }` queries resolve inside WebViews (including Shadow DOM and same-origin `<iframe>`s) over `spana-bridge`, Android CDP, iOS WebKit Inspector, or Apple `webinspectord`, while `systemUI(...)` targets native sheets like `SFSafariViewController`, Chrome Custom Tabs, or OS permission prompts:
 
 ```ts

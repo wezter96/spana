@@ -1,4 +1,5 @@
 import { Predicate } from "effect";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Selector } from "../schemas/selector.js";
@@ -20,6 +21,7 @@ import { startMinimalWsServer, type MinimalWsServer, type WsConnection } from ".
 export interface SpanaBridgeServerOptions {
   host?: string;
   port?: number;
+  token?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
@@ -64,6 +66,21 @@ interface PendingBridgeCall {
   timer: ReturnType<typeof setTimeout>;
 }
 
+const AUTH_HEX = /^[0-9a-f]{64}$/;
+
+function authProof(token: string, role: "runner" | "app", client: string, server: string): Buffer {
+  return createHmac("sha256", token).update(`spana-bridge:v1:${role}:${client}:${server}`).digest();
+}
+
+function parseBridgeMessage(raw: string): Record<string, unknown> | null {
+  try {
+    const message: unknown = JSON.parse(raw);
+    return isRecord(message) ? message : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Runner-side WebSocket server that accepts connections from `spana-bridge`
  * running inside the app under test (web, Capacitor iOS/Android, Electron,
@@ -71,6 +88,7 @@ interface PendingBridgeCall {
  */
 export class SpanaBridgeChannel implements DomChannel {
   readonly kind = "bridge" as const;
+  readonly #token: string;
 
   private readonly host: string;
   private readonly requestedPort: number;
@@ -89,7 +107,15 @@ export class SpanaBridgeChannel implements DomChannel {
   private helloMeta: BridgeJsonObject | null = null;
 
   constructor(options: SpanaBridgeServerOptions = {}) {
-    this.host = options.host ?? "127.0.0.1";
+    const host = options.host ?? "127.0.0.1";
+    if (host !== "localhost" && host !== "127.0.0.1" && host !== "::1") {
+      throw new Error("spana-bridge must listen on localhost (127.0.0.1 or ::1)");
+    }
+    this.host = host === "localhost" ? "127.0.0.1" : host;
+    this.#token = options.token ?? randomBytes(32).toString("hex");
+    if (!AUTH_HEX.test(this.#token)) {
+      throw new Error("spana-bridge token must be 32 random bytes encoded as lowercase hex");
+    }
     this.requestedPort = options.port ?? 9333;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 5000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
@@ -97,6 +123,10 @@ export class SpanaBridgeChannel implements DomChannel {
 
   get url(): string | null {
     return this.server?.url ?? null;
+  }
+
+  get token(): string {
+    return this.#token;
   }
 
   get port(): number | null {
@@ -120,25 +150,60 @@ export class SpanaBridgeChannel implements DomChannel {
     const server = await startMinimalWsServer(this.host, this.requestedPort);
     this.server = server;
 
-    server.onConnection((conn) => {
-      this.activeConn = conn;
-      conn.onMessage((raw) => this.handleMessage(raw));
-      conn.onClose(() => {
-        if (this.activeConn === conn) {
-          this.activeConn = null;
-          this.rejectAllPending(new Error("spana-bridge client disconnected"));
-        }
-      });
+    server.onConnection((conn) => this.authenticateConnection(conn));
 
-      while (this.connectionWaiters.length > 0) {
-        const waiter = this.connectionWaiters.shift();
-        if (!waiter) break;
+    return { host: server.host, port: server.port, url: server.url };
+  }
+
+  private authenticateConnection(conn: WsConnection): void {
+    const timer = setTimeout(() => conn.close(1008), this.connectTimeoutMs);
+    let expectedProof: Buffer | undefined;
+    conn.onClose(() => {
+      clearTimeout(timer);
+      if (this.activeConn === conn) {
+        this.activeConn = null;
+        this.helloMeta = null;
+        this.rejectAllPending(new Error("spana-bridge client disconnected"));
+      }
+    });
+    conn.onMessage((raw) => {
+      if (!conn.isOpen) return;
+      const message = parseBridgeMessage(raw);
+      if (this.activeConn === conn) {
+        if (message) this.handleMessage(message);
+        return;
+      }
+      if (!expectedProof && message?.["type"] === "auth-init") {
+        const nonce = message["nonce"];
+        if (typeof nonce === "string" && AUTH_HEX.test(nonce)) {
+          const challenge = randomBytes(32).toString("hex");
+          expectedProof = authProof(this.token, "app", nonce, challenge);
+          const proof = authProof(this.token, "runner", nonce, challenge).toString("hex");
+          conn.send(JSON.stringify({ type: "auth-challenge", challenge, proof }));
+          return;
+        }
+      }
+      const proof = message?.["proof"];
+      if (
+        !expectedProof ||
+        message?.["type"] !== "auth-response" ||
+        typeof proof !== "string" ||
+        !AUTH_HEX.test(proof) ||
+        !timingSafeEqual(expectedProof, Buffer.from(proof, "hex"))
+      ) {
+        conn.close(1008);
+        return;
+      }
+      clearTimeout(timer);
+      this.activeConn?.close();
+      this.helloMeta = toBridgeJsonObject(message["meta"]);
+      this.activeConn = conn;
+      conn.send(JSON.stringify({ type: "auth-ready" }));
+      for (const waiter of this.connectionWaiters.splice(0)) {
         clearTimeout(waiter.timer);
         waiter.resolve(conn);
       }
     });
-
-    return { host: server.host, port: server.port, url: server.url };
   }
 
   /** Wait until a `spana-bridge` client connects (starting the server if needed). */
@@ -173,20 +238,7 @@ export class SpanaBridgeChannel implements DomChannel {
     });
   }
 
-  private handleMessage(raw: string): void {
-    let parsedRaw: unknown;
-    try {
-      parsedRaw = JSON.parse(raw);
-    } catch {
-      return;
-    }
-    if (!isRecord(parsedRaw)) return;
-
-    if (parsedRaw["type"] === "hello") {
-      this.helloMeta = toBridgeJsonObject(parsedRaw["meta"]);
-      return;
-    }
-
+  private handleMessage(parsedRaw: Record<string, unknown>): void {
     const id = parsedRaw["id"];
     if (typeof id !== "number") return;
     const entry = this.pending.get(id);
@@ -334,6 +386,7 @@ export class SpanaBridgeChannel implements DomChannel {
     this.connectionWaiters = [];
     this.rejectAllPending(new Error("spana-bridge server stopped"));
     this.activeConn = null;
+    this.helloMeta = null;
     if (this.server) {
       await this.server.close();
       this.server = null;

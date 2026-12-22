@@ -30,7 +30,7 @@ export interface BridgeConfig {
   enabled?: boolean;
   /** Port for the runner's spana-bridge WebSocket server (default: 9333). */
   port?: number;
-  /** Host to bind the bridge server on (default: "127.0.0.1"). */
+  /** Loopback host to bind the bridge server on (default: "127.0.0.1"). */
   host?: string;
   /** Explicit external bridge URL if already running (e.g. ws://127.0.0.1:9333). */
   url?: string;
@@ -880,7 +880,7 @@ const bridgeConfigSchema = z
   .object({
     enabled: z.boolean().optional(),
     port: z.number().int().positive().optional(),
-    host: z.string().min(1).optional(),
+    host: z.enum(["localhost", "127.0.0.1", "::1"]).optional(),
     url: z.string().min(1).optional(),
     connectTimeout: z.number().positive().optional(),
   })

@@ -263,7 +263,7 @@ export async function startMinimalWsServer(host = "127.0.0.1", port = 0): Promis
   return {
     port: actualPort,
     host,
-    url: `ws://${host}:${actualPort}`,
+    url: `ws://${host.includes(":") ? `[${host}]` : host}:${actualPort}`,
     onConnection(listener) {
       connectionListeners.push(listener);
     },

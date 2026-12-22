@@ -1,4 +1,10 @@
 import { evaluateScript } from "./eval-script.js";
+import {
+  authenticateRunner,
+  createBridgeNonce,
+  isAuthHex,
+  parseAuthMessage,
+} from "./socket-auth.js";
 import type {
   BridgeClearStorageOptions,
   BridgeConsoleLog,
@@ -242,7 +248,9 @@ export interface SpanaBridgeClientOptions {
   port?: number;
   /** Host shorthand when url is omitted (default: `127.0.0.1`) */
   host?: string;
-  /** Optional metadata sent in the hello handshake (shell, appVersion, etc.) */
+  /** Test-only pre-shared token (32 random bytes encoded as lowercase hex). Without it, no socket opens. */
+  token?: string;
+  /** Optional metadata sent during authentication (shell, appVersion, etc.) */
   meta?: BridgeMetadata;
   /** Reconnect delay in ms on disconnect (default: 500; 0 disables reconnect) */
   reconnectDelayMs?: number;
@@ -1678,6 +1686,7 @@ interface BridgeSocketController {
 
 function createBridgeSocketController(config: {
   url: string;
+  token: string | undefined;
   reconnectDelayMs: number;
   WsCtor: SpanaBridgeClientOptions["WebSocketImpl"];
   win: BridgeDomWindowLike | undefined;
@@ -1686,6 +1695,7 @@ function createBridgeSocketController(config: {
 }): BridgeSocketController {
   let ws: BridgeSocketLike | null = null;
   let connected = false;
+  let clearAuthTimeout: (() => void) | undefined;
   let destroyed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1697,28 +1707,67 @@ function createBridgeSocketController(config: {
     }, config.reconnectDelayMs);
   };
 
-  const attachSocketListeners = (socket: BridgeSocketLike) => {
+  const attachSocketListeners = (socket: BridgeSocketLike, token: string) => {
+    const nonce = createBridgeNonce();
+    let phase: "challenge" | "verifying" | "ready" = "challenge";
+    let rejected = false;
+    const reject = () => {
+      rejected = true;
+      socket.close();
+    };
+    const authTimeout = setTimeout(reject, 5000);
+    const clearTimeoutForSocket = () => clearTimeout(authTimeout);
+    clearAuthTimeout = clearTimeoutForSocket;
     socket.addEventListener("open", () => {
-      connected = true;
-      socket.send(
-        JSON.stringify({
-          type: "hello",
-          meta: {
-            userAgent: config.win?.navigator?.userAgent,
-            href: config.win?.location?.href,
-            ...config.meta,
-          },
-        }),
-      );
+      socket.send(JSON.stringify({ type: "auth-init", nonce }));
     });
     socket.addEventListener("message", (event: BridgeSocketEventLike) => {
-      const parsed = parseBridgeSocketMessage(event, config.win);
-      if (parsed) void config.onRequest(parsed);
+      if (ws !== socket || destroyed || rejected) return;
+      if (connected) {
+        const parsed = parseBridgeSocketMessage(event, config.win);
+        if (parsed) void config.onRequest(parsed);
+        return;
+      }
+      const message = parseAuthMessage(event.data);
+      if (phase === "ready" && message?.["type"] === "auth-ready") {
+        clearTimeoutForSocket();
+        connected = true;
+        return;
+      }
+      if (phase !== "challenge" || !message) {
+        reject();
+        return;
+      }
+      phase = "verifying";
+      void authenticateRunner(token, nonce, message)
+        .then((proof) => {
+          if (ws !== socket || destroyed || rejected) return;
+          if (!proof) {
+            reject();
+            return;
+          }
+          phase = "ready";
+          socket.send(
+            JSON.stringify({
+              type: "auth-response",
+              proof,
+              meta: {
+                userAgent: config.win?.navigator?.userAgent,
+                href: config.win?.location?.href,
+                ...config.meta,
+              },
+            }),
+          );
+        })
+        .catch(reject);
     });
     socket.addEventListener("close", () => {
-      connected = false;
-      if (ws === socket) ws = null;
-      scheduleReconnect();
+      clearTimeoutForSocket();
+      if (ws === socket) {
+        connected = false;
+        ws = null;
+        scheduleReconnect();
+      }
     });
     socket.addEventListener("error", () => {
       // close event will trigger reconnect
@@ -1726,11 +1775,12 @@ function createBridgeSocketController(config: {
   };
 
   const connectSocket = () => {
-    if (destroyed || !config.WsCtor) return;
+    if (destroyed || !config.WsCtor || !isAuthHex(config.token) || !globalThis.crypto?.subtle)
+      return;
     try {
       const socket: BridgeSocketLike = new config.WsCtor(config.url);
       ws = socket;
-      attachSocketListeners(socket);
+      attachSocketListeners(socket, config.token);
     } catch {
       scheduleReconnect();
     }
@@ -1746,6 +1796,7 @@ function createBridgeSocketController(config: {
     close: () => {
       destroyed = true;
       connected = false;
+      clearAuthTimeout?.();
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -1761,7 +1812,7 @@ function createBridgeSocketController(config: {
 }
 
 function resolveBridgeConnectionOptions(options: SpanaBridgeClientOptions) {
-  const host = options.host ?? "127.0.0.1";
+  const host = options.host === "::1" ? "[::1]" : (options.host ?? "127.0.0.1");
   const port = options.port ?? 9333;
   return {
     url: options.url ?? `ws://${host}:${port}`,
@@ -1925,6 +1976,7 @@ export function initSpanaBridge(options: SpanaBridgeClientOptions = {}): SpanaBr
 
   const socketController = createBridgeSocketController({
     url,
+    token: options.token,
     reconnectDelayMs,
     WsCtor,
     win,

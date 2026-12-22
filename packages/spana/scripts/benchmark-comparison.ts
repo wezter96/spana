@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { launchPlaywrightBrowser, createPlaywrightDriver } from "../src/drivers/playwright.js";
+import type { RawDriverService } from "../src/drivers/raw-driver.js";
 import { launchDirectCdpBrowser, createLightweightCdpDriver } from "../src/drivers/cdp-browser.js";
 import { startCdpScreencastRecorder, type CdpScreencastLike } from "../src/core/video-recorder.js";
 import { comparePngNative, isNativeAcceleratorActive } from "../src/core/native-accel.js";
@@ -276,7 +277,11 @@ function buildMultiModuleAppHtml(bridgeUrl: string): string {
   <div id="app"></div>
   <script type="module">
     import { initSpanaBridge } from "/spana-bridge.js";
-    window.__bridge = initSpanaBridge({ url: ${JSON.stringify(bridgeUrl)}, reconnectDelayMs: 50 });
+    if (window.__spanaBenchmarkBridgeToken) {
+      const token = window.__spanaBenchmarkBridgeToken;
+      delete window.__spanaBenchmarkBridgeToken;
+      window.__bridge = initSpanaBridge({ url: ${JSON.stringify(bridgeUrl)}, token, reconnectDelayMs: 50 });
+    }
 
     const root = document.getElementById("app");
     let activeModule = "billing";
@@ -829,6 +834,19 @@ async function runPlaywrightMultiStepSuite(
   return { totalMs, avgFlowMs: Math.round(totalMs / flows.length), flowCount: flows.length };
 }
 
+async function installBenchmarkBridgeToken(
+  driver: RawDriverService,
+  appUrl: string,
+  token: string,
+): Promise<void> {
+  if (!driver.addInitScript) throw new Error("Bridge benchmark requires an init script");
+  await runEffectPromise(
+    driver.addInitScript(
+      `if (location.origin === ${JSON.stringify(appUrl)}) window.__spanaBenchmarkBridgeToken = ${JSON.stringify(token)};`,
+    ),
+  );
+}
+
 async function runSpanaBridgeMultiStepSuite(
   sharedBrowser: Browser,
   appUrl: string,
@@ -839,6 +857,7 @@ async function runSpanaBridgeMultiStepSuite(
   const rawDriver = await runEffectPromise(
     createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
   );
+  await installBenchmarkBridgeToken(rawDriver, appUrl, bridge.token);
   const driver = { ...rawDriver, domChannel: bridge };
   const coord = createCoordinator(driver, {
     parse: parseWebHierarchy,
@@ -1132,6 +1151,7 @@ async function runAgenticVsReplayCacheBenchmark(
   const rawDriver = await runEffectPromise(
     createPlaywrightDriver({ sharedBrowser, baseUrl: appUrl }),
   );
+  await installBenchmarkBridgeToken(rawDriver, appUrl, bridge.token);
   const driver = { ...rawDriver, domChannel: bridge };
   const coord = createCoordinator(driver, {
     parse: parseWebHierarchy,

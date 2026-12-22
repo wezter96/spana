@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
 import { initSpanaBridge, type BridgeDomWindowLike } from "./client.js";
 import { initCapacitorSpanaBridge, resolveCapacitorBridgeHost } from "./capacitor.js";
 import { initElectronSpanaBridge } from "./electron.js";
@@ -135,6 +136,90 @@ function createFakeEnv() {
 }
 
 describe("spana-bridge client", () => {
+  test("does not open a socket without a token", () => {
+    let opened = false;
+    const { fakeWin, fakeDoc } = createFakeEnv();
+    const bridge = initSpanaBridge({
+      WebSocketImpl: class extends WebSocket {
+        constructor(url: string) {
+          opened = true;
+          super(url);
+        }
+      },
+      env: { window: fakeWin, document: fakeDoc },
+    });
+    bridge.destroy();
+    expect(opened).toBe(false);
+  });
+
+  test.each([
+    ["early RPC", false, []],
+    ["wrong proof", false, []],
+    ["authenticated", true, [{ type: "auth-response" }, { id: 1, result: 42 }]],
+  ] as const)("handles %s from the runner", async (mode, authenticated, expectedMessages) => {
+    const token = randomBytes(32).toString("hex");
+    const challenge = randomBytes(32).toString("hex");
+    const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
+    const marker = `spana-bridge-test-${challenge}`;
+    const request = JSON.stringify({
+      id: 1,
+      method: "evaluate",
+      params: { script: `Reflect.set(globalThis, ${JSON.stringify(marker)}, true), 42` },
+    });
+    const received: unknown[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, srv) {
+        if (!srv.upgrade(req)) return new Response(null, { status: 400 });
+        return undefined;
+      },
+      websocket: {
+        message(ws, data) {
+          const message: unknown = JSON.parse(String(data));
+          received.push(message);
+          if (typeof message !== "object" || message === null) return;
+          if ("nonce" in message && typeof message.nonce === "string") {
+            if (mode === "early RPC") {
+              ws.send(request);
+              return;
+            }
+            const proof = createHmac("sha256", mode === "wrong proof" ? challenge : token)
+              .update(`spana-bridge:v1:runner:${message.nonce}:${challenge}`)
+              .digest("hex");
+            ws.send(JSON.stringify({ type: "auth-challenge", challenge, proof }));
+          } else if ("type" in message && message.type === "auth-response") {
+            ws.send(JSON.stringify({ type: "auth-ready" }));
+            ws.send(request);
+          } else {
+            finish();
+          }
+        },
+        close() {
+          finish();
+        },
+      },
+    });
+    const { fakeWin, fakeDoc } = createFakeEnv();
+    const bridge = initSpanaBridge({
+      url: `ws://127.0.0.1:${server.port}`,
+      token,
+      reconnectDelayMs: 0,
+      env: { window: fakeWin, document: fakeDoc },
+    });
+    try {
+      await finished;
+      expect(received[0]).toMatchObject({ type: "auth-init" });
+      expect(bridge.isConnected()).toBe(authenticated);
+      expect(Reflect.has(globalThis, marker)).toBe(authenticated);
+      expect(received.slice(1)).toMatchObject(expectedMessages);
+    } finally {
+      Reflect.deleteProperty(globalThis, marker);
+      bridge.destroy();
+      await server.stop(true);
+    }
+  });
+
   test("idle() waits for in-flight fetch requests and finite animations to finish", async () => {
     const env = createFakeEnv();
     const bridge = initSpanaBridge({

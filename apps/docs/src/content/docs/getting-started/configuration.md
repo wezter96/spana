@@ -235,7 +235,7 @@ execution?: {
   bridge?: {
     enabled?: boolean;
     port?: number;           // default 9333
-    host?: string;           // default "127.0.0.1"
+    host?: "localhost" | "127.0.0.1" | "::1"; // default "127.0.0.1"
     url?: string;
     connectTimeout?: number; // ms, default 5000
   };
