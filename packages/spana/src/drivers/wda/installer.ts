@@ -1,5 +1,5 @@
 import { startIproxy } from "../../device/ios.js";
-import { execSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,6 +80,37 @@ export function findXctestrunFile(derivedDataPath: string): string | null {
   return xctestrun ? join(productsDir, xctestrun) : null;
 }
 
+export function buildWdaBuildArgs(
+  wdaPath: string,
+  udid: string,
+  derivedDataPath: string,
+  signing?: { teamId: string; identity: string },
+): string[] {
+  const platform = signing ? "iOS" : "iOS Simulator";
+  return [
+    "build-for-testing",
+    "-project",
+    resolve(wdaPath, "WebDriverAgent.xcodeproj"),
+    "-scheme",
+    "WebDriverAgentRunner",
+    "-destination",
+    `platform=${platform},id=${udid}`,
+    "-derivedDataPath",
+    derivedDataPath,
+    ...(signing
+      ? [
+          `DEVELOPMENT_TEAM=${signing.teamId}`,
+          `CODE_SIGN_IDENTITY=${signing.identity}`,
+          "CODE_SIGNING_REQUIRED=YES",
+          "CODE_SIGNING_ALLOWED=YES",
+        ]
+      : ["CODE_SIGN_IDENTITY=", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGNING_ALLOWED=NO"]),
+    "GCC_TREAT_WARNINGS_AS_ERRORS=0",
+    ...(signing ? ["-allowProvisioningUpdates"] : []),
+    "-quiet",
+  ];
+}
+
 /** Build WDA for a specific simulator using build-for-testing */
 export function buildWDA(simulatorUDID: string): string {
   const wdaPath = findWDAProject();
@@ -93,22 +124,10 @@ export function buildWDA(simulatorUDID: string): string {
 
   console.log("Building WebDriverAgent for simulator...");
 
-  execSync(
-    [
-      "xcodebuild",
-      "build-for-testing",
-      `-project "${resolve(wdaPath, "WebDriverAgent.xcodeproj")}"`,
-      "-scheme WebDriverAgentRunner",
-      `-destination "platform=iOS Simulator,id=${simulatorUDID}"`,
-      `-derivedDataPath "${derivedDataPath}"`,
-      'CODE_SIGN_IDENTITY=""',
-      "CODE_SIGNING_REQUIRED=NO",
-      "CODE_SIGNING_ALLOWED=NO",
-      "GCC_TREAT_WARNINGS_AS_ERRORS=0",
-      "-quiet",
-    ].join(" "),
-    { stdio: "inherit", timeout: 600_000 },
-  );
+  execFileSync("xcodebuild", buildWdaBuildArgs(wdaPath, simulatorUDID, derivedDataPath), {
+    stdio: "inherit",
+    timeout: 600_000,
+  });
 
   console.log("WebDriverAgent built successfully.");
   return derivedDataPath;
@@ -218,22 +237,9 @@ function buildWDAForDevice(
 
   console.log("Building WebDriverAgent for physical device...");
 
-  execSync(
-    [
-      "xcodebuild",
-      "build-for-testing",
-      `-project "${resolve(wdaPath, "WebDriverAgent.xcodeproj")}"`,
-      "-scheme WebDriverAgentRunner",
-      `-destination "platform=iOS,id=${deviceUDID}"`,
-      `-derivedDataPath "${derivedDataPath}"`,
-      `DEVELOPMENT_TEAM=${teamId}`,
-      `CODE_SIGN_IDENTITY="${signingIdentity}"`,
-      "CODE_SIGNING_REQUIRED=YES",
-      "CODE_SIGNING_ALLOWED=YES",
-      "GCC_TREAT_WARNINGS_AS_ERRORS=0",
-      "-allowProvisioningUpdates",
-      "-quiet",
-    ].join(" "),
+  execFileSync(
+    "xcodebuild",
+    buildWdaBuildArgs(wdaPath, deviceUDID, derivedDataPath, { teamId, identity: signingIdentity }),
     { stdio: "inherit", timeout: 600_000 },
   );
 
@@ -336,8 +342,9 @@ function terminateStaleSimulatorWda(simulatorUDID: string): void {
   // Terminate any stale WDA runner (e.g. left behind by an earlier Appium
   // session) before launching ours so its port doesn't fool the /status check.
   try {
-    execSync(
-      `xcrun simctl terminate "${simulatorUDID}" com.facebook.WebDriverAgentRunner.xctrunner`,
+    execFileSync(
+      "xcrun",
+      ["simctl", "terminate", simulatorUDID, "com.facebook.WebDriverAgentRunner.xctrunner"],
       {
         stdio: "ignore",
         timeout: 5000,

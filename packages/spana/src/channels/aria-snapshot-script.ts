@@ -28,7 +28,7 @@ export const ARIA_SNAPSHOT_HELPERS = String.raw`
 
   function has(list, v) { return list.indexOf(v) !== -1; }
   function snapTag(el) { return el && el.tagName ? el.tagName.toUpperCase() : ""; }
-  function snapWs(t) { return String(t == null ? "" : t).replace(/[​­]/g, "").trim().replace(/\s+/g, " "); }
+  function snapWs(t) { return String(t == null ? "" : t).replace(/[\u200B\u00AD]/g, "").trim().replace(/\s+/g, " "); }
   function snapStyle(el, pseudo) {
     var win = el.ownerDocument && el.ownerDocument.defaultView;
     return win ? win.getComputedStyle(el, pseudo) : null;

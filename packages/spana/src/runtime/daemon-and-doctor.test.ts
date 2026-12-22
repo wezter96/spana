@@ -8,7 +8,11 @@ import {
   registerWarmDaemon,
   stopWarmDaemon,
 } from "./daemon-manager.js";
-import { buildWdaLaunchArgs, findXctestrunFile } from "../drivers/wda/installer.js";
+import {
+  buildWdaBuildArgs,
+  buildWdaLaunchArgs,
+  findXctestrunFile,
+} from "../drivers/wda/installer.js";
 import { collectDoctorReport } from "../cli/doctor-command.js";
 
 describe("Warm daemon manager & prebuilt WDA xctestrun", () => {
@@ -71,6 +75,46 @@ describe("Warm daemon manager & prebuilt WDA xctestrun", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("keeps paths and signing settings as individual WDA build arguments", () => {
+    const project = join(tmpdir(), 'WDA "Test"');
+    const derived = join(tmpdir(), "WDA Builds");
+    const simulator = buildWdaBuildArgs(project, "SIM-UDID", derived);
+    expect(simulator).toEqual([
+      "build-for-testing",
+      "-project",
+      join(project, "WebDriverAgent.xcodeproj"),
+      "-scheme",
+      "WebDriverAgentRunner",
+      "-destination",
+      "platform=iOS Simulator,id=SIM-UDID",
+      "-derivedDataPath",
+      derived,
+      "CODE_SIGN_IDENTITY=",
+      "CODE_SIGNING_REQUIRED=NO",
+      "CODE_SIGNING_ALLOWED=NO",
+      "GCC_TREAT_WARNINGS_AS_ERRORS=0",
+      "-quiet",
+    ]);
+    expect(
+      buildWdaBuildArgs(project, "DEVICE-UDID", derived, {
+        teamId: "TEAM-ID",
+        identity: "Apple Development: Team Name",
+      }),
+    ).toEqual([
+      ...simulator.slice(0, 6),
+      "platform=iOS,id=DEVICE-UDID",
+      "-derivedDataPath",
+      derived,
+      "DEVELOPMENT_TEAM=TEAM-ID",
+      "CODE_SIGN_IDENTITY=Apple Development: Team Name",
+      "CODE_SIGNING_REQUIRED=YES",
+      "CODE_SIGNING_ALLOWED=YES",
+      "GCC_TREAT_WARNINGS_AS_ERRORS=0",
+      "-allowProvisioningUpdates",
+      "-quiet",
+    ]);
   });
 
   test("discovers cached *.xctestrun and builds test-without-building args", () => {

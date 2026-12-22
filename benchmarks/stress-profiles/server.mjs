@@ -149,7 +149,7 @@ function renderP2Forms() {
       </div>
 
       <div class="card">
-        <input id="shortcut-input" data-testid="shortcut-input" type="text" placeholder="Focus for shortcuts" />
+        <input id="shortcut-input" data-testid="shortcut-input" aria-label="Focus for shortcuts" type="text" placeholder="Focus for shortcuts" />
         <div id="shortcut-log" data-testid="shortcut-log">none</div>
         <button id="mod-click-btn" data-testid="mod-click-btn" type="button">Modifier Click Target</button>
         <div id="mod-click-log" data-testid="mod-click-log">none</div>
@@ -876,12 +876,12 @@ function renderWave2(req) {
         <div id="w2-nbsp" data-testid="w2-nbsp">4 200 000 kr</div>
         <div id="w2-nnbsp" data-testid="w2-nnbsp">9 500 kr</div>
         <iframe id="w2-sb-noscript" data-testid="w2-sb-noscript" sandbox="allow-same-origin" width="300" height="120"
-          srcdoc="<!doctype html><html><body><h3 data-testid='w2-sb-h'>Sandboxed No-Scripts</h3><input id='w2-sb-input' data-testid='w2-sb-input' value='' /><div id='w2-sb-badge' data-testid='w2-sb-badge'>visible</div></body></html>"></iframe>
+          srcdoc="<!doctype html><html><body><h3 data-testid='w2-sb-h'>Sandboxed No-Scripts</h3><input id='w2-sb-input' data-testid='w2-sb-input' aria-label='Sandboxed text input' value='' /><div id='w2-sb-badge' data-testid='w2-sb-badge'>visible</div></body></html>"></iframe>
         <div>
           <label for="w2_lbl_in"><span>Lägg till en bild</span>: <span>beskriv bilden</span></label>
           <input id="w2_lbl_in" data-testid="w2-lbl-in" type="text" value="" />
         </div>
-        <input id="w2-sv-in" data-testid="w2-sv-in" type="text" value="" />
+        <input id="w2-sv-in" data-testid="w2-sv-in" aria-label="Scroll target input" type="text" value="" />
         <div class="w2-spacer">Spacer</div>
         <button id="w2-off-fold-btn" data-testid="w2-off-fold-btn" aria-disabled="true"
           onclick="document.getElementById('w2-off-fold-out').textContent='forced-ok:' + Math.round(window.scrollY)">Off-Fold Force</button>

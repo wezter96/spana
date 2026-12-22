@@ -60,7 +60,10 @@
   },
   "overrides": {
     "cross-spawn": "^7.1.2",
-    "esbuild": "^0.28.2"
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0",
+    "esbuild": "^0.28.2",
+    "plist": "^5.2.2"
   },
   "engines": {
     "node": ">=22"

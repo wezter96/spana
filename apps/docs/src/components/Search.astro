@@ -121,10 +121,21 @@ const indexUrl = `${base}/search-index.json`;
     );
   }
 
+  function isDocsPath(path: string): boolean {
+    if (!path.startsWith("/")) return false;
+    const origin = window.location.origin;
+    try {
+      return new URL(path, origin).origin === origin;
+    } catch {
+      return false;
+    }
+  }
+
   function isSearchEntry(value: unknown): value is SearchEntry {
     return (
       isJsonObject(value) &&
       typeof value["url"] === "string" &&
+      isDocsPath(value["url"]) &&
       typeof value["title"] === "string" &&
       typeof value["description"] === "string" &&
       Array.isArray(value["sections"]) &&
@@ -160,20 +171,21 @@ const indexUrl = `${base}/search-index.json`;
     return searchIndexCache.promise;
   }
 
-  function escapeHtml(str: string): string {
-    return str
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
-  }
-
-  function highlight(text: string, terms: string[]): string {
-    const safe = escapeHtml(text);
-    if (terms.length === 0) return safe;
+  function appendHighlighted(el: HTMLElement, text: string, terms: string[]): void {
+    if (terms.length === 0) {
+      el.textContent = text;
+      return;
+    }
     const escaped = terms.map((t) => t.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     const re = new RegExp(`(${escaped.join("|")})`, "gi");
-    return safe.replaceAll(re, "<mark>$1</mark>");
+    let offset = 0;
+    for (const match of text.matchAll(re)) {
+      const mark = document.createElement("mark");
+      mark.textContent = match[0];
+      el.append(text.slice(offset, match.index), mark);
+      offset = match.index + match[0].length;
+    }
+    el.append(text.slice(offset));
   }
 
   function makeExcerpt(text: string, terms: string[], maxLen = 160): string {
@@ -343,15 +355,36 @@ const indexUrl = `${base}/search-index.json`;
     );
   }
 
-  function renderHitHtml(hit: SearchHit, terms: string[], idx: number): string {
-    const titleHtml = highlight(hit.title, terms);
-    const headingHtml = hit.heading
-      ? `<span class="search-result-sep">›</span><span class="search-result-heading">${highlight(hit.heading, terms)}</span>`
-      : "";
-    const excerptHtml = hit.excerpt
-      ? `<p class="search-result-excerpt">${highlight(hit.excerpt, terms)}</p>`
-      : "";
-    return `<li role="option"><a class="search-result-link${idx === 0 ? " is-active" : ""}" aria-selected="${idx === 0}" href="${escapeHtml(hit.url)}"><div class="search-result-title"><strong>${titleHtml}</strong>${headingHtml}</div>${excerptHtml}</a></li>`;
+  function renderHit(hit: SearchHit, terms: string[], idx: number): HTMLLIElement {
+    const item = document.createElement("li");
+    item.setAttribute("role", "option");
+    const link = document.createElement("a");
+    link.className = idx === 0 ? "search-result-link is-active" : "search-result-link";
+    link.setAttribute("aria-selected", String(idx === 0));
+    link.href = hit.url;
+    const title = document.createElement("div");
+    title.className = "search-result-title";
+    const label = document.createElement("strong");
+    appendHighlighted(label, hit.title, terms);
+    title.append(label);
+    if (hit.heading) {
+      const separator = document.createElement("span");
+      separator.className = "search-result-sep";
+      separator.textContent = "›";
+      const heading = document.createElement("span");
+      heading.className = "search-result-heading";
+      appendHighlighted(heading, hit.heading, terms);
+      title.append(separator, heading);
+    }
+    link.append(title);
+    if (hit.excerpt) {
+      const excerpt = document.createElement("p");
+      excerpt.className = "search-result-excerpt";
+      appendHighlighted(excerpt, hit.excerpt, terms);
+      link.append(excerpt);
+    }
+    item.append(link);
+    return item;
   }
 
   function updateActiveResult(resultsEl: HTMLOListElement, idx: number): number {
@@ -386,7 +419,7 @@ const indexUrl = `${base}/search-index.json`;
         const trimmed = q.trim();
         if (!trimmed) {
           statusEl.textContent = "Type to search Spana docs…";
-          resultsEl.innerHTML = "";
+          resultsEl.replaceChildren();
           activeIndex = -1;
           return;
         }
@@ -400,16 +433,16 @@ const indexUrl = `${base}/search-index.json`;
           const hits = searchDocs(entries, trimmed, baseUrl);
           if (hits.length === 0) {
             statusEl.textContent = `No results for "${trimmed}"`;
-            resultsEl.innerHTML = "";
+            resultsEl.replaceChildren();
             activeIndex = -1;
             return;
           }
           statusEl.textContent = `${hits.length} result${hits.length === 1 ? "" : "s"} for "${trimmed}"`;
-          resultsEl.innerHTML = hits.map((hit, idx) => renderHitHtml(hit, terms, idx)).join("");
+          resultsEl.replaceChildren(...hits.map((hit, idx) => renderHit(hit, terms, idx)));
           activeIndex = 0;
         } catch {
           statusEl.textContent = "Search index failed to load. Please try again.";
-          resultsEl.innerHTML = "";
+          resultsEl.replaceChildren();
         }
       };
 
