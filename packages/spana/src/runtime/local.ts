@@ -112,7 +112,9 @@ function buildBridgeEnv(
 ): Record<string, string> {
   return {
     ...baseEnv,
-    ...ifTruthy(bridge?.url, (url) => ({ SPANA_BRIDGE: "1", SPANA_BRIDGE_URL: url })),
+    ...(bridge?.url
+      ? { SPANA_BRIDGE: "1", SPANA_BRIDGE_URL: bridge.url, SPANA_BRIDGE_TOKEN: bridge.token }
+      : {}),
   };
 }
 
@@ -136,6 +138,7 @@ async function maybeStartBridge(
   const channel = createSpanaBridgeChannel({
     host: merged.host ?? "127.0.0.1",
     port: merged.port ?? 9333,
+    token: process.env["SPANA_BRIDGE_TOKEN"],
     connectTimeoutMs: merged.connectTimeout ?? 5000,
   });
   await channel.start();

@@ -23,6 +23,7 @@ export interface ElectronPreloadBridgeOptions extends SpanaBridgeClientOptions {
 interface ElectronEnvInfo {
   readonly envFlag: string | undefined;
   readonly envUrl: string | undefined;
+  readonly envToken: string | undefined;
   readonly envPort: number | undefined;
   readonly electronVersion: string | undefined;
 }
@@ -32,6 +33,7 @@ function readElectronEnv(): ElectronEnvInfo {
     return {
       envFlag: undefined,
       envUrl: undefined,
+      envToken: undefined,
       envPort: undefined,
       electronVersion: undefined,
     };
@@ -40,6 +42,7 @@ function readElectronEnv(): ElectronEnvInfo {
   return {
     envFlag: process.env["SPANA_BRIDGE"],
     envUrl: process.env["SPANA_BRIDGE_URL"],
+    envToken: process.env["SPANA_BRIDGE_TOKEN"],
     envPort: rawPort ? Number.parseInt(rawPort, 10) : undefined,
     electronVersion: process.versions["electron"],
   };
@@ -78,8 +81,8 @@ function exposeElectronBridgeMeta(
 /**
  * Electron preload wrapper around `initSpanaBridge`.
  *
- * Call inside your Electron preload script (or when `SPANA_BRIDGE_URL` /
- * `SPANA_BRIDGE_PORT` is passed in the environment by Spana's Electron driver).
+ * Call inside your Electron test preload. Spana's Electron driver supplies
+ * `SPANA_BRIDGE_URL` and `SPANA_BRIDGE_TOKEN` in the launch environment.
  */
 export function initElectronSpanaBridge(
   options: ElectronPreloadBridgeOptions = {},
@@ -92,6 +95,7 @@ export function initElectronSpanaBridge(
   const handle = initSpanaBridge({
     ...options,
     url: options.url ?? envInfo.envUrl,
+    token: options.token ?? envInfo.envToken,
     port: options.port ?? envInfo.envPort ?? 9333,
     meta: {
       shell: "electron",
