@@ -1,5 +1,5 @@
-# Lefthook configuration
-# https://github.com/evilmartians/lefthook
+# Git hooks, run by bloodhook (reads lefthook config)
+# https://github.com/wezter96/bloodhook
 
 pre-commit:
   parallel: true
