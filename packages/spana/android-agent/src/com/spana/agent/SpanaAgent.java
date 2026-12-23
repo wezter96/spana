@@ -3,6 +3,7 @@ package com.spana.agent;
 import android.app.UiAutomation;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -351,7 +352,20 @@ public final class SpanaAgent {
   // Accessibility hierarchy & on-device queries
   // ---------------------------------------------------------------------------
 
+  // React Native can update a nested label without invalidating the cached
+  // accessibility subtree. Refresh once per query, not once per descendant.
+  private static void refreshAccessibilityCache() {
+    if (Build.VERSION.SDK_INT >= 34) {
+      uiAutomation.clearCache();
+    } else {
+      // Before API 34 setServiceInfo clears this connection's node cache.
+      android.accessibilityservice.AccessibilityServiceInfo info = uiAutomation.getServiceInfo();
+      if (info != null) uiAutomation.setServiceInfo(info);
+    }
+  }
+
   private static List<AccessibilityNodeInfo> getRoots() {
+    refreshAccessibilityCache();
     List<AccessibilityNodeInfo> roots = new ArrayList<>();
     try {
       List<AccessibilityWindowInfo> windows = uiAutomation.getWindows();
@@ -849,10 +863,11 @@ public final class SpanaAgent {
   private static boolean setFocusedText(String text, boolean replace) {
     AccessibilityNodeInfo focused = null;
     try {
+      refreshAccessibilityCache();
       focused = uiAutomation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
       if (focused != null) {
         String nextText = text;
-        if (!replace) {
+        if (!replace && !focused.isShowingHintText()) {
           CharSequence existing = focused.getText();
           if (existing != null && existing.length() > 0) {
             nextText = existing.toString() + text;

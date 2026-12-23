@@ -20,6 +20,8 @@ on:
     branches: [main]
     paths:
       - "packages/spana/src/drivers/**"
+      - "packages/spana/android-agent/**"
+      - "packages/spana/drivers/android/spana-android-agent.jar"
       - "packages/spana/src/runtime/appium**"
       - "packages/spana/flows/conformance/**"
       - "packages/spana/conformance.config.ts"
@@ -29,6 +31,8 @@ on:
     types: [opened, labeled, synchronize, reopened]
     paths:
       - "packages/spana/src/drivers/**"
+      - "packages/spana/android-agent/**"
+      - "packages/spana/drivers/android/spana-android-agent.jar"
       - "packages/spana/src/runtime/appium**"
       - "packages/spana/flows/conformance/**"
       - "packages/spana/conformance.config.ts"
@@ -59,7 +63,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: apps/native/android/app/build/outputs/apk/release/app-release.apk
-          key: conformance-android-apk-v1-${{ hashFiles('apps/native/**', 'patches/**', 'package.json') }}
+          key: conformance-android-apk-v2-x86_64-${{ hashFiles('apps/native/**', 'patches/**', 'package.json', 'bun.lock') }}
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.apk-cache.outputs.cache-hit != 'true'
@@ -83,8 +87,8 @@ jobs:
         run: |
           bun install --frozen-lockfile
           cd apps/native
-          bun run expo prebuild --platform android --no-install || true
-          cd android && ./gradlew :app:assembleRelease --no-daemon
+          bun run expo prebuild --platform android --no-install
+          cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --build-cache --no-daemon
 
       - name: Upload framework-app release APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -95,14 +99,17 @@ jobs:
           if-no-files-found: error
 
   android-test:
-    name: Android — conformance (${{ matrix.mode }})
+    name: Android — conformance (${{ matrix.mode }}, ${{ matrix.shard }})
     needs: android-build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        mode: [direct, appium]
+        include:
+          - { mode: direct, shard: 1/2, part: 1 }
+          - { mode: direct, shard: 2/2, part: 2 }
+          - { mode: appium, shard: 1/1, part: 1 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -111,7 +118,8 @@ jobs:
       - name: Install workspace deps & build spana
         run: |
           bun install --frozen-lockfile
-          bun run --cwd packages/spana build
+          # The CLI consumes JS only. Declaration checks run in the package CI.
+          (cd packages/spana && bun run tsup)
 
       - name: Download framework-app release APK
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -129,6 +137,7 @@ jobs:
           packages: platform-tools
 
       - name: Cache Appium UiAutomator2 driver
+        if: matrix.mode == 'appium'
         id: appium-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -136,22 +145,12 @@ jobs:
           key: appium-uiautomator2-4.2.9-${{ runner.os }}
 
       - name: Install Appium + UiAutomator2 driver
-        if: matrix.mode == 'appium' || steps.appium-cache.outputs.cache-hit != 'true'
+        if: matrix.mode == 'appium'
         run: |
           npm install -g appium@2
           if [ "${{ steps.appium-cache.outputs.cache-hit }}" != "true" ]; then
             appium driver install uiautomator2@4.2.9
           fi
-
-      # spana-test ships without the server APKs; reuse the ones the Appium driver installed.
-      - name: Provide UiAutomator2 server APKs to direct driver
-        if: matrix.mode == 'direct'
-        run: |
-          APKS=$(find "$HOME/.appium" -type d -path '*appium-uiautomator2-server/apks' -print -quit)
-          test -n "$APKS" || { echo "::error::appium-uiautomator2-server APKs not found under ~/.appium"; exit 1; }
-          mkdir -p packages/spana/drivers/android
-          cp "$APKS"/*.apk packages/spana/drivers/android/
-          ls packages/spana/drivers/android
 
       - name: Enable KVM
         run: |
@@ -160,11 +159,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run conformance — direct UiAutomator2
+      - name: Run conformance — direct Android agent
         if: matrix.mode == 'direct'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         env:
-          SPANA_OUTPUT_DIR: spana-conformance-output/direct-uiautomator2
+          SPANA_OUTPUT_DIR: spana-conformance-output/direct-android-agent
         with:
           api-level: 33
           target: google_apis
@@ -180,15 +179,15 @@ jobs:
             bun ./dist/cli.js test
             --driver local
             --platform android
-            --config ./conformance.config.ts ||
+            --shard ${{ matrix.shard }} --config ./conformance.config.ts ||
             { status=$?; adb logcat -d -s ActivityTaskManager AndroidRuntime ReactNativeJS; exit "$status"; }
 
-      - name: Require direct UiAutomator2 results
+      - name: Require direct Android agent results
         if: matrix.mode == 'direct'
         working-directory: packages/spana
         run: |
-          if ! grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' spana-conformance-output/direct-uiautomator2/junit-report.xml; then
-            echo "::error::Direct UiAutomator2 conformance did not produce any test results"
+          if ! grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' spana-conformance-output/direct-android-agent/junit-report.xml; then
+            echo "::error::Direct Android agent conformance did not produce any test results"
             exit 1
           fi
 
@@ -209,13 +208,13 @@ jobs:
             --driver appium
             --appium-auto-start
             --platform android
-            --config ./conformance.config.ts
+            --shard ${{ matrix.shard }} --config ./conformance.config.ts
 
       - name: Upload conformance artifacts on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: android-conformance-${{ matrix.mode }}-artifacts
+          name: android-conformance-${{ matrix.mode }}-${{ matrix.part }}-artifacts
           path: |
             packages/spana/spana-conformance-output/
             packages/spana/spana-output/
@@ -236,7 +235,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: apps/native/ios-artifact/spana.app.tar
-          key: conformance-ios-app-v1-xcode26.3-${{ hashFiles('apps/native/**', 'patches/**', 'package.json') }}
+          key: conformance-ios-app-v2-rncore-xcode26.3-${{ hashFiles('apps/native/**', 'patches/**', 'package.json', 'bun.lock') }}
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.ios-app-cache.outputs.cache-hit != 'true'
@@ -260,7 +259,9 @@ jobs:
           cd apps/native
           bun run expo prebuild --platform ios --no-install
           cd ios
-          pod install
+          # Expo's Podfile respects these overrides. Use versioned RN binaries
+          # for the simulator fixture, keeping the source build for development.
+          RCT_USE_PREBUILT_RNCORE=1 RCT_USE_RN_DEP=1 pod install
           xcodebuild \
             -workspace spana.xcworkspace \
             -scheme spana \
@@ -270,6 +271,7 @@ jobs:
             -derivedDataPath build \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
           mkdir -p "$GITHUB_WORKSPACE/apps/native/ios-artifact"
@@ -285,14 +287,17 @@ jobs:
           if-no-files-found: error
 
   ios-test:
-    name: iOS — conformance (${{ matrix.mode }})
+    name: iOS — conformance (${{ matrix.mode }}, ${{ matrix.shard }})
     needs: ios-build
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        mode: [direct, appium]
+        include:
+          - { mode: appium, shard: 1/2, part: 1 }
+          - { mode: appium, shard: 2/2, part: 2 }
+          - { mode: direct, shard: 1/1, part: 1 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -301,7 +306,8 @@ jobs:
       - name: Install workspace deps & build spana
         run: |
           bun install --frozen-lockfile
-          bun run --cwd packages/spana build
+          # The CLI consumes JS only. Declaration checks run in the package CI.
+          (cd packages/spana && bun run tsup)
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_26.3.app
@@ -388,7 +394,7 @@ jobs:
             --driver local \
             --platform ios \
             --device "$SPANA_IOS_UDID" \
-            --config ./conformance.config.ts
+            --shard ${{ matrix.shard }} --config ./conformance.config.ts
           if ! grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' "$SPANA_OUTPUT_DIR/junit-report.xml"; then
             echo "::error::Direct WDA conformance did not produce any test results"
             exit 1
@@ -413,13 +419,13 @@ jobs:
             --appium-auto-start \
             --platform ios \
             --caps-json "$CAPS" \
-            --config ./conformance.config.ts
+            --shard ${{ matrix.shard }} --config ./conformance.config.ts
 
       - name: Upload conformance artifacts on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ios-conformance-${{ matrix.mode }}-artifacts
+          name: ios-conformance-${{ matrix.mode }}-${{ matrix.part }}-artifacts
           path: |
             packages/spana/spana-conformance-output/
             packages/spana/spana-output/

@@ -4,7 +4,7 @@ import { ifTruthy, whenObj } from "./src/core/compact.js";
  *
  * This config drives the flows in `flows/conformance/` against any
  * `RawDriverService` implementation. Run it with `--driver local` (direct
- * WDA / UiAutomator2) and `--driver appium` (via local or remote Appium
+ * WDA / Android agent) and `--driver appium` (via local or remote Appium
  * server) — both runs must pass identically. That's what "driver conformance"
  * means in spana: same flows, same app, different driver paths, same result.
  *
@@ -44,6 +44,7 @@ export default defineConfig({
     web: { url: "http://127.0.0.1:8081" },
     android: {
       packageName: "com.wezter96.spana.testapp",
+      engine: "agent",
       ...ifTruthy(androidAppPath, (val) => ({ appPath: val })),
     },
     ios: {
@@ -78,12 +79,12 @@ export default defineConfig({
           ...ifTruthy(androidAppPath, (val) => ({ "appium:app": val })),
         },
         ...whenObj(appiumServerUrl, {
-              ios: {
-                "appium:deviceName": process.env.SPANA_IOS_DEVICE ?? "iPhone 15",
-                "appium:platformVersion": process.env.SPANA_IOS_VERSION ?? "17.0",
-                ...ifTruthy(iosAppPath, (v) => ({ "appium:app": v })),
-              },
-            }),
+          ios: {
+            "appium:deviceName": process.env.SPANA_IOS_DEVICE ?? "iPhone 15",
+            "appium:platformVersion": process.env.SPANA_IOS_VERSION ?? "17.0",
+            ...ifTruthy(iosAppPath, (v) => ({ "appium:app": v })),
+          },
+        }),
       },
     },
   },

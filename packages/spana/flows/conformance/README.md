@@ -9,7 +9,7 @@ The full set must pass identically on all `RawDriverService`
 implementations:
 
 - `wda/` direct driver (iOS simulator)
-- `uiautomator2/` direct driver (Android emulator)
+- `android-agent/` direct driver (Android emulator)
 - `appium/android.ts` via a local or remote Appium server
 - `appium/ios.ts` via a local or remote Appium server
 
@@ -49,9 +49,11 @@ spana test --driver appium --appium-auto-start --platform android \
 
 ## CI
 
-`.github/workflows/driver-conformance.yml` runs the full matrix on every PR
-touching `packages/spana/src/drivers/**` or `packages/spana/flows/**`. See
-that file for the exact invocation.
+`.github/workflows/driver-conformance.yml` runs on relevant pushes to main,
+manual dispatches and opted-in PRs. Android agent and iOS Appium each use two
+shards. Android Appium and direct WDA each run the whole platform suite once.
+Rebuild the tracked Android agent after Java edits with
+`bun run --cwd packages/spana build:android-agent`.
 
 ## Adding a new conformance flow
 

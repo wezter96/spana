@@ -26,6 +26,12 @@ export default flow(
     await app.inputText("conformance");
     await expect({ testID: "playground-input-mirror" }).toHaveText("conformance");
 
+    // A real value must survive the next append, unlike the initial Android hint.
+    if (platform === "android") {
+      await app.inputText(" test");
+      await expect({ testID: "playground-input-mirror" }).toHaveText("conformance test");
+    }
+
     // Dismiss keyboard via the platform-appropriate path.
     if (platform === "ios") {
       await app.tap({ testID: "playground-dismiss-keyboard" });
