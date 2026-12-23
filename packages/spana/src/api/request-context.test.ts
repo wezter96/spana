@@ -342,12 +342,12 @@ describe("request-context: createRequestContext", () => {
         if (url.pathname === "/login") {
           const headers = new Headers({ "content-type": "application/json" });
           headers.append("set-cookie", "sid=standalone-123; HttpOnly; Path=/");
-          return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+          return new Response(JSON.stringify({ ok: true }), { status: 200, headers: [...headers] });
         }
         if (url.pathname === "/redirect") {
           const headers = new Headers({ location: "/whoami" });
           headers.append("set-cookie", "hop=yes; Path=/");
-          return new Response(null, { status: 302, headers });
+          return new Response(null, { status: 302, headers: [...headers] });
         }
         if (url.pathname === "/whoami") {
           return Response.json({ cookie: req.headers.get("cookie") ?? "" });

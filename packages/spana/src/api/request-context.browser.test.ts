@@ -37,7 +37,10 @@ describe("app.request shared browser auth (Direct CDP Chromium)", () => {
               : "unknown";
           const headers = new Headers({ "content-type": "application/json" });
           headers.append("set-cookie", `session=abc-${user}; HttpOnly; Path=/`);
-          return new Response(JSON.stringify({ ok: true, user }), { status: 200, headers });
+          return new Response(JSON.stringify({ ok: true, user }), {
+            status: 200,
+            headers: [...headers],
+          });
         }
 
         if (url.pathname === "/api/me") {

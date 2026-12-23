@@ -45,7 +45,7 @@ export async function artifactResponse(root: string, name: string, range?: strin
     headers.set("Content-Length", String(end - start + 1));
     return new Response(Readable.toWeb(createReadStream(file, { start, end })), {
       status: range ? 206 : 200,
-      headers,
+      headers: [...headers],
     });
   } catch {
     return new Response(null, { status: 404 });
