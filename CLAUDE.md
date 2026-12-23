@@ -43,8 +43,8 @@ Covers: flow authoring, selectors, CLI commands (`spana selectors`, `spana valid
   jarvis-linux (cron 04:00, `scripts/mutation-nightly.sh`; HTML report under
   `~/spana-mutation/packages/spana/reports/mutation/`). Stryker runs through `npm exec` with
   TypeScript 5 because it cannot load the repo's TypeScript 7.
-- The full suite needs Playwright Chromium. Without it 13 browser tests fail and the pre-push hook
-  blocks; jarvis-linux has it.
+- The full suite needs Playwright Chromium. Without it 13 browser tests fail. The pre-push
+  hook runs no tests (CI does, on every push to main). jarvis-linux has Chromium.
 
 ## Quality gates and the Effect LSP
 
