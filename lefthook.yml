@@ -12,6 +12,7 @@ pre-commit:
       run: bun oxfmt --write --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
+# No tests here: CI runs the whole suite in six shards on every push to main (about 1 minute, against 3 here).
 pre-push:
   jobs:
     - name: lint
@@ -22,6 +23,3 @@ pre-push:
       run: bun run knip
     - name: check-types
       run: CI=1 bun run check-types
-    - name: tests
-      # The suite launches browsers: take the shared bench lock like benchmarks and the canary do.
-      run: sh scripts/with-bench-lock.sh bun run test
