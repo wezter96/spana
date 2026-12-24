@@ -73,6 +73,12 @@ export interface BrowserRequestInfo {
   postDataJSON<T = unknown>(): T | null;
 }
 
+export interface CaptureMetrics {
+  x: number;
+  y: number;
+  width: number;
+}
+
 export interface BrowserRoute {
   request(): BrowserRequestInfo;
   continue(overrides?: {
@@ -432,6 +438,8 @@ export interface RawDriverService<_T extends string = string, R extends string =
   /** Lossless capture for assertions when diagnostic screenshots can be JPEG. */
   readonly takeVisualScreenshot?: Effect.Effect<Uint8Array, DriverError>;
   readonly takeFullPageScreenshot?: () => Effect.Effect<Uint8Array, DriverError>;
+  /** Where screen point 0,0 lies in a screenshot, and the points it is wide, when it shows less than the screen. */
+  readonly captureMetrics?: Effect.Effect<CaptureMetrics, DriverError>;
   readonly takeClippedScreenshot?: (clip: {
     x: number;
     y: number;

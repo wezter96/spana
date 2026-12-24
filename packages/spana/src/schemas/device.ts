@@ -33,6 +33,7 @@ export const DeviceInfo = Schema.Struct({
     "electrobun",
     "wasm",
     "macos-jxa",
+    "macos-background",
     "appium-mac2",
     "windows-uia",
     "winappdriver",

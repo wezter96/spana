@@ -200,8 +200,13 @@ export interface MacOSAppConfig {
   appName?: string;
   /** Path to a `.app` bundle */
   appPath?: string;
-  /** Driver engine: `"jxa"` (default, zero Appium) or `"appium-mac2"` (W3C Appium Mac2 fallback) */
-  engine?: "jxa" | "appium-mac2";
+  /**
+   * Driver engine: `"jxa"` (default, zero Appium), `"background"` (clicks and types without your
+   * pointer, through `computer-use`; needs `appName`) or `"appium-mac2"` (W3C Appium Mac2 fallback)
+   */
+  engine?: "jxa" | "background" | "appium-mac2";
+  /** The `computer-use` program when `engine: "background"` (default: the one on `PATH`) */
+  computerUsePath?: string;
   /** Appium Mac2 server URL when `engine: "appium-mac2"` */
   appiumUrl?: string;
   /** Optional spana-bridge config */
@@ -975,7 +980,8 @@ const macosAppConfigSchema = z
     bundleId: z.string().min(1).optional(),
     appName: z.string().min(1).optional(),
     appPath: z.string().min(1).optional(),
-    engine: z.enum(["jxa", "appium-mac2"]).optional(),
+    engine: z.enum(["jxa", "background", "appium-mac2"]).optional(),
+    computerUsePath: z.string().min(1).optional(),
     appiumUrl: z.string().url().optional(),
     bridge: bridgeConfigSchema.optional(),
   })

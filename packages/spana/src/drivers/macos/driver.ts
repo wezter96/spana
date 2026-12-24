@@ -7,6 +7,12 @@ import type { DomChannel } from "../../channels/dom-channel.js";
 import { DriverError, formatError } from "../../errors.js";
 import { W3CDesktopClient, type DesktopFetchFn } from "../common/w3c-desktop.js";
 import type { RawDriverService } from "../raw-driver.js";
+import {
+  createBackgroundInput,
+  createComputerUseClient,
+  type BackgroundInput,
+  type ComputerUseClient,
+} from "./background.js";
 import { buildMacOSAXDumpScript, parseMacOSAXTree } from "./ax-tree.js";
 
 export type MacOSCommandRunner = (
@@ -22,8 +28,13 @@ export interface MacOSDriverOptions {
   appName?: string;
   /** Path to `.app` bundle. */
   appPath?: string;
-  /** Driver engine: `"jxa"` (default, zero Appium) or `"appium-mac2"` (W3C fallback). */
-  engine?: "jxa" | "appium-mac2";
+  /**
+   * Driver engine: `"jxa"` (default, zero Appium), `"background"` (clicks and types without the
+   * person's pointer, through `computer-use`) or `"appium-mac2"` (W3C fallback).
+   */
+  engine?: "jxa" | "background" | "appium-mac2";
+  /** The `computer-use` program for `engine: "background"` (default: the one on `PATH`). */
+  computerUsePath?: string;
   /** Appium Mac2 server URL when `engine: "appium-mac2"`. */
   appiumUrl?: string;
   /** Optional macOS window ID for targeted `screencapture -l <windowId>`. */
@@ -32,6 +43,8 @@ export interface MacOSDriverOptions {
   maxDepth?: number;
   /** Optional DOM channel (e.g. `spana-bridge`). */
   domChannel?: DomChannel;
+  /** Injectable `computer-use` client for unit tests. */
+  computerUse?: ComputerUseClient;
   /** Injectable command runner for unit tests. */
   runner?: MacOSCommandRunner;
   /** Injectable file reader for screenshot unit tests. */
@@ -176,6 +189,7 @@ function buildMacOSLaunchArgs(target: string, options: MacOSDriverOptions): stri
 function buildMacOSDriverService(
   options: MacOSDriverOptions,
   w3c: W3CDesktopClient | undefined,
+  background: BackgroundInput | undefined,
 ): RawDriverService {
   const run = options.runner ?? defaultExecRunner;
   const readBytes = options.readFile ?? ((p: string) => readFileSync(p));
@@ -191,9 +205,10 @@ function buildMacOSDriverService(
     const shotPath = join(dir, "screen.png");
     try {
       const args = ["-x", "-t", "png"];
-      if (options.windowId !== undefined) {
-        args.push("-l", String(options.windowId));
-      }
+      // In the background other apps may cover the window, so the screen would show those.
+      // -o leaves out the shadow, so the picture is exactly the window.
+      if (background) args.push("-o", "-l", (await background.windowInUse()).id.slice(1));
+      else if (options.windowId !== undefined) args.push("-l", String(options.windowId));
       args.push(shotPath);
       await run("screencapture", args);
       return readBytes(shotPath);
@@ -212,7 +227,7 @@ function buildMacOSDriverService(
       isEmulator: false,
       screenWidth: screenSize.width,
       screenHeight: screenSize.height,
-      driverType: w3c ? ("appium-mac2" as const) : ("macos-jxa" as const),
+      driverType: w3c ? "appium-mac2" : background ? "macos-background" : "macos-jxa",
     })),
 
     dumpHierarchy: macEffect("dumpHierarchy", async () => {
@@ -231,22 +246,35 @@ function buildMacOSDriverService(
     }),
 
     takeScreenshot: macEffect("takeScreenshot", captureScreenshot),
+    captureMetrics:
+      background &&
+      macEffect("captureMetrics", async () => {
+        const { x, y, width } = await background.windowInUse();
+        return { x: -x, y: -y, width };
+      }),
 
     tapAtCoordinate: (x, y) =>
-      macEffect("tap", () =>
-        w3c ? w3c.tap(x, y) : runJxa(buildCGClickScript(x, y, 1)).then(() => undefined),
-      ),
+      macEffect("tap", async () => {
+        if (w3c) await w3c.tap(x, y);
+        else if (background) await background.tap(x, y);
+        else await runJxa(buildCGClickScript(x, y, 1));
+      }),
 
     doubleTapAtCoordinate: (x, y) =>
-      macEffect("doubleTap", () =>
-        w3c ? w3c.doubleTap(x, y) : runJxa(buildCGClickScript(x, y, 2)).then(() => undefined),
-      ),
+      macEffect("doubleTap", async () => {
+        if (w3c) await w3c.doubleTap(x, y);
+        else if (background) await background.doubleTap(x, y);
+        else await runJxa(buildCGClickScript(x, y, 2));
+      }),
 
     longPressAtCoordinate: (x, y, durationMs) =>
       macEffect("longPress", async () => {
         if (w3c) {
           await w3c.longPress(x, y, durationMs);
           return;
+        }
+        if (background) {
+          throw new Error('engine "background" has no long press; use engine "jxa" for this flow');
         }
         const delaySec = Math.max(0.05, durationMs / 1000).toFixed(3);
         const rx = Math.round(x);
@@ -263,16 +291,20 @@ function buildMacOSDriverService(
       }),
 
     swipe: (sx, sy, ex, ey, durationMs) =>
-      macEffect("swipe", () =>
-        w3c
-          ? w3c.swipe(sx, sy, ex, ey, durationMs)
-          : runJxa(buildCGDragScript(sx, sy, ex, ey, durationMs)).then(() => undefined),
-      ),
+      macEffect("swipe", async () => {
+        if (w3c) await w3c.swipe(sx, sy, ex, ey, durationMs);
+        else if (background) await background.drag(sx, sy, ex, ey);
+        else await runJxa(buildCGDragScript(sx, sy, ex, ey, durationMs));
+      }),
 
     inputText: (text) =>
       macEffect("inputText", async () => {
         if (w3c) {
           await w3c.sendKeys(text);
+          return;
+        }
+        if (background) {
+          await background.type(text);
           return;
         }
         await runJxa(`Application("System Events").keystroke(${JSON.stringify(text)});`);
@@ -283,6 +315,10 @@ function buildMacOSDriverService(
         const lower = key.toLowerCase();
         if (w3c) {
           await w3c.pressKey(W3C_KEYS.get(lower) ?? key);
+          return;
+        }
+        if (background) {
+          await background.press(key);
           return;
         }
         const code = MACOS_KEY_CODES.get(lower);
@@ -306,7 +342,8 @@ function buildMacOSDriverService(
           ]);
           return;
         }
-        await run("open", buildMacOSLaunchArgs(currentTarget, options));
+        const args = buildMacOSLaunchArgs(currentTarget, options);
+        await run("open", background ? ["-g", ...args] : args);
       }),
 
     stopApp: (bundleId) =>
@@ -326,6 +363,7 @@ function buildMacOSDriverService(
       macEffect("killApp", async () => {
         if (!bundleId) {
           await w3c?.deleteSession();
+          background?.close();
           await domChannel?.disconnect().catch(() => undefined);
           return;
         }
@@ -350,6 +388,10 @@ function buildMacOSDriverService(
         await w3c.pressKey("\uE00C");
         return;
       }
+      if (background) {
+        await background.press("Escape");
+        return;
+      }
       await runJxa(`Application("System Events").keyCode(53);`);
     }),
 
@@ -370,7 +412,7 @@ function buildMacOSDriverService(
 export function createMacOSDriver(
   options: MacOSDriverOptions = {},
 ): Effect.Effect<RawDriverService, DriverError> {
-  return Effect.sync(() => {
+  return Effect.gen(function* () {
     const useW3c = options.engine === "appium-mac2" && Boolean(options.appiumUrl);
     const w3c =
       useW3c && options.appiumUrl
@@ -385,6 +427,18 @@ export function createMacOSDriver(
             fetchFn: options.fetchFn,
           })
         : undefined;
-    return buildMacOSDriverService(options, w3c);
+    if (options.engine !== "background") return buildMacOSDriverService(options, w3c, undefined);
+    if (!options.appName) {
+      return yield* new DriverError({
+        message: 'macOS engine "background" needs apps.macos.appName, the name in the menu bar',
+      });
+    }
+    const client =
+      options.computerUse ?? createComputerUseClient(options.computerUsePath ?? "computer-use");
+    return buildMacOSDriverService(
+      options,
+      undefined,
+      createBackgroundInput(client, options.appName),
+    );
   }).pipe(Effect.withSpan("Spana.createMacOSDriver"));
 }

@@ -2218,6 +2218,10 @@ export async function buildLocalMacOSRuntime(
       appName: macCfg.appName,
       appPath: resolveOptionalPath(macCfg.appPath, resolveFromConfig),
       engine: macCfg.engine,
+      // A bare name is looked up on PATH.
+      computerUsePath: macCfg.computerUsePath?.includes("/")
+        ? resolveFromConfig(macCfg.computerUsePath)
+        : macCfg.computerUsePath,
       appiumUrl: macCfg.appiumUrl,
       domChannel: bridge,
     }),

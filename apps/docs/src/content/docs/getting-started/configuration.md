@@ -126,6 +126,15 @@ apps: {
   };
   electron?:   ElectronAppConfig;
   electrobun?: ElectrobunAppConfig;
+  macos?: {
+    appName?: string;
+    bundleId?: string;
+    appPath?: string;
+    engine?: "jxa" | "background" | "appium-mac2";
+    computerUsePath?: string;
+    appiumUrl?: string;
+    bridge?: BridgeConfig;
+  };
 }
 ```
 
@@ -142,6 +151,22 @@ apps: {
 | `bridge`                  | All         | Per-app `spana-bridge` override (replaces `execution.bridge`)                                                                                  |
 
 `apps.electron` launches an Electron app (`entry` or `executablePath`, plus `args`, `cwd`, `env`, `url`) or attaches to a running one with `cdpUrl` / `cdpPort`. Since 0.26 it starts Electron with `--remote-debugging-port` and drives the first window with the Direct CDP engine, so `playwright-core` is not needed (the binary comes from `executablePath` or the `electron` package in the app folder). Set `engine: "playwright"` to keep Playwright's `_electron.launch()`. `apps.electrobun` takes `executablePath` or `appDir`, `args`, `cwd`, `env`, `renderer` (`"native"` or `"cef"`), `cdpUrl` / `cdpPort`, `webkitInspectorPort`, and `url`. Both accept `bridge`.
+
+### macOS in the background
+
+The default engine, `"jxa"`, clicks with the Mac's own pointer, so you cannot use the Mac during a run. `engine: "background"` clicks and types in the app's window while you keep working in another app:
+
+```ts
+apps: {
+  macos: { appName: "Notes", engine: "background", computerUsePath: "./tools/computer-use" },
+}
+```
+
+- It uses [blood-computer-use](https://github.com/robzilla1738/blood-computer-use), which you install yourself. It needs an Apple silicon Mac with macOS 15 or later. Without `computerUsePath`, spana looks for `computer-use` on your `PATH`.
+- `appName` is required, exactly as the menu bar shows it. Clicks and keys go only to windows with that app name, so close other copies of the app. Opening a link can still bring another app to the front.
+- Nothing asks before a click or a key press, also not on buttons such as Send or Delete.
+- Allow Accessibility and Screen Recording for the terminal that runs spana.
+- Long press is not supported, and a swipe ignores its duration. A swipe must start inside the app's window, so prefer swiping on an element. Screenshots show the window in use, not the whole screen.
 
 ## `platforms`
 

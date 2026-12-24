@@ -47,6 +47,7 @@ const DRIVER_TYPE_NAMES = new Map<string, string>([
   ["electrobun", "Electrobun"],
   ["wasm", "WASM"],
   ["macos-jxa", "macOS Accessibility (JXA)"],
+  ["macos-background", "macOS in the background"],
   ["appium-mac2", "Appium Mac2"],
   ["windows-uia", "Windows UI Automation"],
   ["winappdriver", "WinAppDriver"],

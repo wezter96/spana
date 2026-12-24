@@ -6,7 +6,7 @@ import { readBaseline, resolveBaselinePath, writeBaseline } from "../core/baseli
 import { ifTruthyItems, optionalItems } from "../core/compact.js";
 import { compareVisual } from "../core/visual-pool.js";
 import { applyMask, cropToElement } from "../core/screenshot-compare.js";
-import type { RawDriverService } from "../drivers/raw-driver.js";
+import type { CaptureMetrics, RawDriverService } from "../drivers/raw-driver.js";
 import {
   DriverError,
   type ElementNotFoundError,
@@ -193,12 +193,6 @@ function canDirectClipElement<T extends string, R extends string>(
   return typeof driver.takeClippedScreenshot === "function";
 }
 
-interface CaptureMetrics {
-  x: number;
-  y: number;
-  width: number;
-}
-
 const noMetrics = { x: 0, y: 0, width: 0 };
 
 function readCaptureMetrics<T extends string, R extends string>(
@@ -206,6 +200,7 @@ function readCaptureMetrics<T extends string, R extends string>(
   platform: string,
   fullPage: boolean,
 ): Effect.Effect<CaptureMetrics, DriverError> {
+  if (driver.captureMetrics) return driver.captureMetrics;
   if (platform === "ios") {
     return Effect.map(driver.getDeviceInfo, (info) => ({ ...noMetrics, width: info.screenWidth }));
   }

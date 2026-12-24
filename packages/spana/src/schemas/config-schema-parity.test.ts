@@ -179,7 +179,8 @@ describe("config schema parity with TypeScript types", () => {
           bundleId: "com.apple.Calculator",
           appName: "Calculator",
           appPath: "/System/Applications/Calculator.app",
-          engine: "jxa",
+          engine: "background",
+          computerUsePath: "./tools/computer-use",
         },
         windows: {
           appPath: "C:\\Windows\\notepad.exe",
@@ -201,7 +202,7 @@ describe("config schema parity with TypeScript types", () => {
       },
     });
     expect(parsed.platforms).toEqual(["macos", "windows", "android-tv", "tvos"]);
-    expect(parsed.apps?.macos?.engine).toBe("jxa");
+    expect(parsed.apps?.macos?.engine).toBe("background");
     expect(parsed.apps?.windows?.engine).toBe("uia");
     expect(parsed.apps?.["android-tv"]?.packageName).toBe("com.example.tv");
     expect(parsed.apps?.tvos?.engine).toBe("wda");
