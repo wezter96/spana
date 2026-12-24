@@ -82,6 +82,7 @@ jobs:
           (cd packages/spana-bridge && bun run build)
 
       - name: Exercise Studio playback, trace import and test selection
+        timeout-minutes: 3
         run: |
           # No apt here: a slow Ubuntu mirror has used up the whole job timeout.
           curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/ffmpeg.gz" https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz
