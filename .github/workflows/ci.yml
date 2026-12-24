@@ -83,9 +83,14 @@ jobs:
 
       - name: Exercise Studio playback, trace import and test selection
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          ./packages/spana/node_modules/.bin/playwright-core install --with-deps chromium-headless-shell
+          # No apt here: a slow Ubuntu mirror has used up the whole job timeout.
+          curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/ffmpeg.gz" https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz
+          echo "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa  $RUNNER_TEMP/ffmpeg.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/bin"
+          gunzip -c "$RUNNER_TEMP/ffmpeg.gz" > "$RUNNER_TEMP/bin/ffmpeg"
+          chmod +x "$RUNNER_TEMP/bin/ffmpeg"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          ./packages/spana/node_modules/.bin/playwright-core install chromium-headless-shell
           node packages/spana/scripts/studio-smoke.mjs
 
   test:
