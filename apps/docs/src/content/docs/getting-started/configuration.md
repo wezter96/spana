@@ -130,10 +130,37 @@ apps: {
     appName?: string;
     bundleId?: string;
     appPath?: string;
-    engine?: "jxa" | "background" | "appium-mac2";
+    engine?: "jxa" | "background" | "appium-mac2" | "o-negative";
+    oNegative?: ONegativeOptions;
     computerUsePath?: string;
     appiumUrl?: string;
     bridge?: BridgeConfig;
+  };
+  linux?: {
+    appPath?: string;
+    args?: string[];
+    cwd?: string;
+    env?: Record<string, string>;
+    engine?: "o-negative";
+    headless?: boolean;
+    xvfb?: boolean | "auto";
+    reuseRunningApp?: boolean;
+    dataDir?: string;
+    remoteHost?: string;
+    remotePort?: number;
+    remoteToken?: string;
+    idleTimeoutMs?: number;
+    viewport?: { width: number; height: number };
+    bridge?: BridgeConfig;
+  };
+  wasm?: {
+    modulePath?: string;
+    runtime?: "in-process" | "wasi" | "wasmtime";
+    args?: string[];
+    env?: Record<string, string>;
+    preopens?: Record<string, string>;
+    entryExport?: string;
+    snapshotMemory?: boolean; // default true for in-process
   };
 }
 ```
@@ -171,7 +198,20 @@ apps: {
 ## `platforms`
 
 ```ts
-platforms?: Array<"web" | "android" | "ios" | "electron" | "electrobun">
+platforms?: Array<
+  | "web"
+  | "android"
+  | "ios"
+  | "electron"
+  | "electrobun"
+  | "macos"
+  | "windows"
+  | "linux"
+  | "wasm"
+  | "android-tv"
+  | "tvos"
+  | "harmonyos"
+>
 ```
 
 Which platforms to run tests on by default. Can be overridden per-flow with `FlowConfig.platforms` and at the CLI with `--platform`.
@@ -247,7 +287,9 @@ execution?: {
     warmBrowser?: boolean;
     warmBrowserScope?: string;
     freshContextPerFlow?: boolean;
-    contextIsolation?: "hot-cache" | "fresh";
+    contextIsolation?: "hot-cache" | "fresh" | "hydrated";
+    hydratedResetScript?: string;
+    autoLaunch?: boolean;
     maxContextsPerBrowser?: number;
     virtualAuthenticator?: boolean | VirtualAuthenticatorOptions;
     storageState?: string;
@@ -449,23 +491,36 @@ artifacts?: {
   jsCoverage?:       boolean;
   video?:            "off" | "on" | "retain-on-failure";
   playback?:         boolean;
+  stepFrames?: {
+    enabled?:      boolean;
+    mode?:         "all" | "actions";
+    format?:       "jpeg" | "png";
+    quality?:      number;
+    deduplicate?:  boolean;
+    annotate?:     boolean;
+    visualDiff?:   boolean;
+    baselinesDir?: string;
+    exportMp4?:    boolean;
+    appLabel?:     string;
+  };
 }
 ```
 
-| Option             | Default            | Description                                                                                     |
-| ------------------ | ------------------ | ----------------------------------------------------------------------------------------------- |
-| `outputDir`        | `"./spana-output"` | Directory to write captured artifacts                                                           |
-| `captureOnFailure` | `true`             | Capture artifacts for failed flows                                                              |
-| `captureOnSuccess` | `false`            | Capture final artifacts for passed flows                                                        |
-| `captureSteps`     | `false`            | Capture screenshots after each recorded step                                                    |
-| `screenshot`       | `true`             | Include screenshots in captures                                                                 |
-| `uiHierarchy`      | `true`             | Include UI hierarchy dumps                                                                      |
-| `consoleLogs`      | `true`             | Include captured browser console logs on web                                                    |
-| `jsErrors`         | `true`             | Include uncaught browser JavaScript errors on web                                               |
-| `har`              | `true`             | Include HAR network traces on web                                                               |
-| `jsCoverage`       | `false`            | Write `js-coverage.json` as a flow attachment for Chromium web tests (Playwright or direct CDP) |
-| `video`            | `"off"`            | Record a video of each flow: `"on"`, or `"retain-on-failure"` to keep it only for failed flows  |
-| `playback`         | `false`            | Keep a step-by-step visual playback timeline for the HTML report                                |
+| Option             | Default              | Description                                                                                              |
+| ------------------ | -------------------- | -------------------------------------------------------------------------------------------------------- |
+| `outputDir`        | `"./spana-output"`   | Directory to write captured artifacts                                                                    |
+| `captureOnFailure` | `true`               | Capture artifacts for failed flows                                                                       |
+| `captureOnSuccess` | `false`              | Capture final artifacts for passed flows                                                                 |
+| `captureSteps`     | `false`              | Capture screenshots after each recorded step                                                             |
+| `screenshot`       | `true`               | Include screenshots in captures                                                                          |
+| `uiHierarchy`      | `true`               | Include UI hierarchy dumps                                                                               |
+| `consoleLogs`      | `true`               | Include captured browser console logs on web                                                             |
+| `jsErrors`         | `true`               | Include uncaught browser JavaScript errors on web                                                        |
+| `har`              | `true`               | Include HAR network traces on web                                                                        |
+| `jsCoverage`       | `false`              | Write `js-coverage.json` as a flow attachment for Chromium web tests (Playwright or direct CDP)          |
+| `video`            | `"off"`              | Record a video of each flow: `"on"`, or `"retain-on-failure"` to keep it only for failed flows           |
+| `playback`         | `false`              | Keep a step-by-step visual playback timeline for the HTML report                                         |
+| `stepFrames`       | `{ enabled: false }` | Capture every-step frames (`--filmstrip`) for dark HUD `filmstrip.html`, optional Rust diff & MP4 export |
 
 JavaScript coverage is collected for the primary page from before app launch through the end of the flow, whether the flow passes or fails. Secondary tabs and contexts are not included. Each flow gets a raw V8 coverage file; Spana does not merge coverage or generate a source-mapped report. Use `spana test --js-coverage` for a single run, or set `artifacts: { jsCoverage: true }` in the project or flow configuration.
 

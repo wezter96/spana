@@ -343,6 +343,25 @@ it reaches `localhost` sites; do the same if you start it yourself. Lightpanda 1
 did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
 stops after the first page).
 
+## 7c. High-scale combinatorial suites (`app.batch()` + local emulators)
+
+When validating hundreds of workspace × role × permission × data-state combinations, three more
+levers move you past step-by-step IPC overhead:
+
+- **`flowMatrix()` with `affinityBy`** — expands Cartesian or deterministic 2-wise pairwise suites
+  and groups matching cases onto the same worker.
+- **Compiled `app.batch(ops)`** — executes a sequence of actions and assertions inside Direct CDP in
+  **one round-trip per flow** (with automatic fallback on non-CDP drivers).
+- **Zero-dependency local emulators** — `createApiEmulator()` (in-memory SQLite CRUD/RBAC with
+  per-worker slots and sub-ms snapshots) and `createAiChatEmulator()` (5 streaming formats with tool
+  calls and citations).
+
+Measured on our 800-flow / 16,240-state matrix (32-core Ryzen 9 9950X3D, `hydrated`, real headless
+Chromium): step-by-step `native` **`6,486 ms`** → `dom` **`3,464 ms`** → compiled `app.batch()`
+**`1,377 ms` median** (**`1,046 ms` best cold CLI / `687 ms` in-runner**). See
+[High-Scale Matrices, Emulators & Filmstrips](/guides/scale-matrices-and-emulators/) and
+[High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).
+
 ## 8. Use Spana's own APIs, not ports of Playwright helpers
 
 These are built in since 0.27–0.28. Remove your own versions when you move a suite:

@@ -17,13 +17,13 @@ spana test [path] [options]
 
 ### Filtering and targeting
 
-| Flag                                               | Description                                  |
-| -------------------------------------------------- | -------------------------------------------- |
-| `--platform <web,android,ios,electron,electrobun>` | Restrict the run to one or more platforms    |
-| `--tag <tag1,tag2>`                                | Run only flows with matching tags            |
-| `--grep <pattern>`                                 | Run only flows whose names match the pattern |
-| `--device <id>`                                    | Run on one specific local device             |
-| `--devices <id1>,<id2>`                            | Run on specific devices in parallel mode     |
+| Flag                    | Description                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `--platform <list>`     | Restrict the run to one or more platforms (`web,android,ios,electron,electrobun,macos,windows,linux,wasm,android-tv,tvos,harmonyos`) |
+| `--tag <tag1,tag2>`     | Run only flows with matching tags                                                                                                    |
+| `--grep <pattern>`      | Run only flows whose names match the pattern                                                                                         |
+| `--device <id>`         | Run on one specific local device                                                                                                     |
+| `--devices <id1>,<id2>` | Run on specific devices in parallel mode                                                                                             |
 
 ### Parallelism and execution control
 
@@ -58,6 +58,8 @@ spana test [path] [options]
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `--reporter <names>` | Comma-separated reporters: `console`, `json`, `junit`, `html`, `allure`, `github`, or a custom module path (default `console`) |
 | `--js-coverage`      | Save JavaScript coverage for Chromium web flows                                                                                |
+| `--filmstrip`        | Capture every-step frames (actions + assertions) and write suite-wide `filmstrip.html` (alias `--step-frames`)                 |
+| `--profile`          | Collect performance profile metrics and emit budget summaries                                                                  |
 | `--config <path>`    | Use a non-default config file                                                                                                  |
 | `--validate-config`  | Validate config and exit before discovery                                                                                      |
 | `--quiet`, `-q`      | Suppress pass output and show failures plus summary                                                                            |

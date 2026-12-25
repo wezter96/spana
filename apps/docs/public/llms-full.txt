@@ -167,11 +167,13 @@ to the next one only when the "Does not apply when" column matches you.
 | 2   | Only the flows a change can affect                       | Local: `spana test --changed` or `--last-failed`. CI: `--changed-since origin/main` **and** a `filters` list                                                                                                                                                                                | No `filters` in `spana.config.ts`: then `--changed-since` runs every flow. A config or lockfile change runs every flow.                      |
 | 3   | Web: shared browser pool                                 | `spana test --platform web --workers 4` (or `defaults.workers: 4`). Flows reuse warm browser contexts.                                                                                                                                                                                      | Flows must not share any browser state: use #3b. `engine: "lightpanda"` (one worker only). `--parallel` without `--workers` uses one worker. |
 | 3b  | Web, fully isolated flows                                | `execution.web.engine: "auto"` (direct CDP for Chromium) plus `execution.web.freshContextPerFlow: true` (defaults to fast `"hot-cache"` isolation; set `contextIsolation: "fresh"` for brand-new browser contexts)                                                                          | You need `wsEndpoint`, a browser `channel`, HAR artifacts or a non-Chromium browser: `"auto"` then falls back to Playwright.                 |
-| 4   | Hybrid, Electron or Electrobun: spana-bridge             | Set `execution.bridge.enabled: true` and configure the authenticated bridge in the app's test build (see below).                                                                                                                                                                       | You cannot change the app. Pure native React Native screens (no WebView DOM). Multi-worker web runs (use #3).                                |
+| 4   | Hybrid, Electron or Electrobun: spana-bridge             | Set `execution.bridge.enabled: true` and configure the authenticated bridge in the app's test build (see below).                                                                                                                                                                            | You cannot change the app. Pure native React Native screens (no WebView DOM). Multi-worker web runs (use #3).                                |
 | 5   | Skip UI sign-in                                          | Web: `execution.web.storageState: "./auth/user.json"`                                                                                                                                                                                                                                       | Not web. On mobile and desktop, use the bridge (#4) to inject sign-in state.                                                                 |
 | 6   | Keep drivers warm between runs                           | Web: `execution.web.warmBrowser: true` (Chromium only). Mobile: `execution.warmDaemons.enabled: true` (6 ms warm Android agent reconnect)                                                                                                                                                   | Not Chromium. `cdpUrl` or `wsEndpoint` is set.                                                                                               |
 | 7   | Fast mobile simulators & emulators (99% of runs)         | Android: `apps.android.engine: "auto"` (lean `app_process` agent, `syncInput: false`, `screenshotFormat: "jpeg"`). iOS macOS: `inputEngine: "auto"` (`spana-ios-hid`, 38 ms taps) + `reduceMotion: true`. iOS Linux CI: `apps.ios.engine: "agent-sim"` ([guide](/guides/linux-mobile-ci/)). | You need a real physical phone for hardware-specific checks (1% gate).                                                                       |
 | 8   | Physical devices or device cloud (1% gate)               | USB: `spana test --platform android,ios` (direct lean agent / WDA). Cloud: `--driver appium --appium-url <url>`, or [BrowserStack / Sauce Labs](/guides/cloud-providers/)                                                                                                                   | —                                                                                                                                            |
+| 9   | High-scale combinatorial suites (100s–1,000s of flows)   | `flowMatrix()` with `affinityBy`, compiled `app.batch()` (1 CDP RTT/flow), `contextIsolation: "hydrated"`, and built-in SQLite/AI emulators ([guide](/guides/scale-matrices-and-emulators/))                                                                                                | You need strict cold-browser isolation (`"fresh"`) or non-batchable dynamic waits on every step.                                             |
+| 10  | Blood / O-negative & Blood WASM apps                     | `--platform linux` (`engine: "o-negative"`, shared `Xvfb`, `reuseRunningApp: true`) or `--platform wasm` (`snapshotMemory: true`) ([guide](/guides/blood-and-onegative/))                                                                                                                   | You are targeting standard web or OS-accessibility-only binaries.                                                                            |
 
 The bridge listens on loopback only (`127.0.0.1` by default, or `::1`) and both sides
 authenticate before RPCs can run. Launch Electron with `initElectronSpanaBridge()`
@@ -604,6 +606,25 @@ it reaches `localhost` sites; do the same if you start it yourself. Lightpanda 1
 did not run this flow with Spana 0.29 (`engine: "lightpanda"`: no page target; `engine: "cdp"`:
 stops after the first page).
 
+## 7c. High-scale combinatorial suites (`app.batch()` + local emulators)
+
+When validating hundreds of workspace × role × permission × data-state combinations, three more
+levers move you past step-by-step IPC overhead:
+
+- **`flowMatrix()` with `affinityBy`** — expands Cartesian or deterministic 2-wise pairwise suites
+  and groups matching cases onto the same worker.
+- **Compiled `app.batch(ops)`** — executes a sequence of actions and assertions inside Direct CDP in
+  **one round-trip per flow** (with automatic fallback on non-CDP drivers).
+- **Zero-dependency local emulators** — `createApiEmulator()` (in-memory SQLite CRUD/RBAC with
+  per-worker slots and sub-ms snapshots) and `createAiChatEmulator()` (5 streaming formats with tool
+  calls and citations).
+
+Measured on our 800-flow / 16,240-state matrix (32-core Ryzen 9 9950X3D, `hydrated`, real headless
+Chromium): step-by-step `native` **`6,486 ms`** → `dom` **`3,464 ms`** → compiled `app.batch()`
+**`1,377 ms` median** (**`1,046 ms` best cold CLI / `687 ms` in-runner**). See
+[High-Scale Matrices, Emulators & Filmstrips](/guides/scale-matrices-and-emulators/) and
+[High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).
+
 ## 8. Use Spana's own APIs, not ports of Playwright helpers
 
 These are built in since 0.27–0.28. Remove your own versions when you move a suite:
@@ -797,6 +818,42 @@ apps: {
   };
   electron?:   ElectronAppConfig;
   electrobun?: ElectrobunAppConfig;
+  macos?: {
+    appName?: string;
+    bundleId?: string;
+    appPath?: string;
+    engine?: "jxa" | "background" | "appium-mac2" | "o-negative";
+    oNegative?: ONegativeOptions;
+    computerUsePath?: string;
+    appiumUrl?: string;
+    bridge?: BridgeConfig;
+  };
+  linux?: {
+    appPath?: string;
+    args?: string[];
+    cwd?: string;
+    env?: Record<string, string>;
+    engine?: "o-negative";
+    headless?: boolean;
+    xvfb?: boolean | "auto";
+    reuseRunningApp?: boolean;
+    dataDir?: string;
+    remoteHost?: string;
+    remotePort?: number;
+    remoteToken?: string;
+    idleTimeoutMs?: number;
+    viewport?: { width: number; height: number };
+    bridge?: BridgeConfig;
+  };
+  wasm?: {
+    modulePath?: string;
+    runtime?: "in-process" | "wasi" | "wasmtime";
+    args?: string[];
+    env?: Record<string, string>;
+    preopens?: Record<string, string>;
+    entryExport?: string;
+    snapshotMemory?: boolean; // default true for in-process
+  };
 }
 ```
 
@@ -814,10 +871,39 @@ apps: {
 
 `apps.electron` launches an Electron app (`entry` or `executablePath`, plus `args`, `cwd`, `env`, `url`) or attaches to a running one with `cdpUrl` / `cdpPort`. Since 0.26 it starts Electron with `--remote-debugging-port` and drives the first window with the Direct CDP engine, so `playwright-core` is not needed (the binary comes from `executablePath` or the `electron` package in the app folder). Set `engine: "playwright"` to keep Playwright's `_electron.launch()`. `apps.electrobun` takes `executablePath` or `appDir`, `args`, `cwd`, `env`, `renderer` (`"native"` or `"cef"`), `cdpUrl` / `cdpPort`, `webkitInspectorPort`, and `url`. Both accept `bridge`.
 
+### macOS in the background
+
+The default engine, `"jxa"`, clicks with the Mac's own pointer, so you cannot use the Mac during a run. `engine: "background"` clicks and types in the app's window while you keep working in another app:
+
+```ts
+apps: {
+  macos: { appName: "Notes", engine: "background", computerUsePath: "./tools/computer-use" },
+}
+```
+
+- It uses [blood-computer-use](https://github.com/robzilla1738/blood-computer-use), which you install yourself. It needs an Apple silicon Mac with macOS 15 or later. Without `computerUsePath`, spana looks for `computer-use` on your `PATH`.
+- `appName` is required, exactly as the menu bar shows it. Clicks and keys go only to windows with that app name, so close other copies of the app. Opening a link can still bring another app to the front.
+- Nothing asks before a click or a key press, also not on buttons such as Send or Delete.
+- Allow Accessibility and Screen Recording for the terminal that runs spana.
+- Long press is not supported, and a swipe ignores its duration. A swipe must start inside the app's window, so prefer swiping on an element. Screenshots show the window in use, not the whole screen.
+
 ## `platforms`
 
 ```ts
-platforms?: Array<"web" | "android" | "ios" | "electron" | "electrobun">
+platforms?: Array<
+  | "web"
+  | "android"
+  | "ios"
+  | "electron"
+  | "electrobun"
+  | "macos"
+  | "windows"
+  | "linux"
+  | "wasm"
+  | "android-tv"
+  | "tvos"
+  | "harmonyos"
+>
 ```
 
 Which platforms to run tests on by default. Can be overridden per-flow with `FlowConfig.platforms` and at the CLI with `--platform`.
@@ -893,7 +979,9 @@ execution?: {
     warmBrowser?: boolean;
     warmBrowserScope?: string;
     freshContextPerFlow?: boolean;
-    contextIsolation?: "hot-cache" | "fresh";
+    contextIsolation?: "hot-cache" | "fresh" | "hydrated";
+    hydratedResetScript?: string;
+    autoLaunch?: boolean;
     maxContextsPerBrowser?: number;
     virtualAuthenticator?: boolean | VirtualAuthenticatorOptions;
     storageState?: string;
@@ -1095,23 +1183,36 @@ artifacts?: {
   jsCoverage?:       boolean;
   video?:            "off" | "on" | "retain-on-failure";
   playback?:         boolean;
+  stepFrames?: {
+    enabled?:      boolean;
+    mode?:         "all" | "actions";
+    format?:       "jpeg" | "png";
+    quality?:      number;
+    deduplicate?:  boolean;
+    annotate?:     boolean;
+    visualDiff?:   boolean;
+    baselinesDir?: string;
+    exportMp4?:    boolean;
+    appLabel?:     string;
+  };
 }
 ```
 
-| Option             | Default            | Description                                                                                     |
-| ------------------ | ------------------ | ----------------------------------------------------------------------------------------------- |
-| `outputDir`        | `"./spana-output"` | Directory to write captured artifacts                                                           |
-| `captureOnFailure` | `true`             | Capture artifacts for failed flows                                                              |
-| `captureOnSuccess` | `false`            | Capture final artifacts for passed flows                                                        |
-| `captureSteps`     | `false`            | Capture screenshots after each recorded step                                                    |
-| `screenshot`       | `true`             | Include screenshots in captures                                                                 |
-| `uiHierarchy`      | `true`             | Include UI hierarchy dumps                                                                      |
-| `consoleLogs`      | `true`             | Include captured browser console logs on web                                                    |
-| `jsErrors`         | `true`             | Include uncaught browser JavaScript errors on web                                               |
-| `har`              | `true`             | Include HAR network traces on web                                                               |
-| `jsCoverage`       | `false`            | Write `js-coverage.json` as a flow attachment for Chromium web tests (Playwright or direct CDP) |
-| `video`            | `"off"`            | Record a video of each flow: `"on"`, or `"retain-on-failure"` to keep it only for failed flows  |
-| `playback`         | `false`            | Keep a step-by-step visual playback timeline for the HTML report                                |
+| Option             | Default              | Description                                                                                              |
+| ------------------ | -------------------- | -------------------------------------------------------------------------------------------------------- |
+| `outputDir`        | `"./spana-output"`   | Directory to write captured artifacts                                                                    |
+| `captureOnFailure` | `true`               | Capture artifacts for failed flows                                                                       |
+| `captureOnSuccess` | `false`              | Capture final artifacts for passed flows                                                                 |
+| `captureSteps`     | `false`              | Capture screenshots after each recorded step                                                             |
+| `screenshot`       | `true`               | Include screenshots in captures                                                                          |
+| `uiHierarchy`      | `true`               | Include UI hierarchy dumps                                                                               |
+| `consoleLogs`      | `true`               | Include captured browser console logs on web                                                             |
+| `jsErrors`         | `true`               | Include uncaught browser JavaScript errors on web                                                        |
+| `har`              | `true`               | Include HAR network traces on web                                                                        |
+| `jsCoverage`       | `false`              | Write `js-coverage.json` as a flow attachment for Chromium web tests (Playwright or direct CDP)          |
+| `video`            | `"off"`              | Record a video of each flow: `"on"`, or `"retain-on-failure"` to keep it only for failed flows           |
+| `playback`         | `false`              | Keep a step-by-step visual playback timeline for the HTML report                                         |
+| `stepFrames`       | `{ enabled: false }` | Capture every-step frames (`--filmstrip`) for dark HUD `filmstrip.html`, optional Rust diff & MP4 export |
 
 JavaScript coverage is collected for the primary page from before app launch through the end of the flow, whether the flow passes or fails. Secondary tabs and contexts are not included. Each flow gets a raw V8 coverage file; Spana does not merge coverage or generate a source-mapped report. Use `spana test --js-coverage` for a single run, or set `artifacts: { jsCoverage: true }` in the project or flow configuration.
 
@@ -1657,6 +1758,19 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Prototype macOS (<code>agent-desktop</code>)</span></td>
       </tr>
 
+      <tr>
+        <th scope="row">Native Linux / Blood O-negative &amp; WASM</th>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>linux</code> (<code>ONEG_TEST</code> v1, shared <code>Xvfb</code>, 0.16–0.92 ms trees) + <code>wasm</code> (cached compile + in-place <code>snapshotMemory</code>)</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only (browser-hosted WASM only)</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only (browser-hosted WASM only)</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No O-negative or headless WASM linear-memory runner</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Mobile &amp; web only</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">iOS &amp; Android RN only</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native O-negative or WASM runner</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Mobile, TV &amp; macOS focus</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web &amp; mobile focus</span></td>
+      </tr>
+
       <tr class="cmp-cat"><th colspan="10">2. Authoring, Languages &amp; Selectors</th></tr>
 
       <tr>
@@ -1815,6 +1929,19 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Universal standard on every real-device cloud</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>argent cloud</code> leases remote iOS simulators &amp; Android emulators; <code>argent providers</code> + Maestro/Appium shims</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">MicroVM / CI runners; limited mobile device clouds</span></td>
+      </tr>
+
+      <tr>
+        <th scope="row">Combinatorial Matrices, Local SQLite / AI Emulators &amp; Step Filmstrip</th>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>flowMatrix</code> (cartesian / pairwise + worker affinity), <code>app.batch()</code>, zero-dep SQLite CRUD/RBAC &amp; AI SSE emulators, <code>--filmstrip</code></span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Parameterized loops &amp; traces; bring your own DB/AI mocks &amp; matrix scheduler</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">JS loops &amp; <code>cy.intercept</code>; no built-in SQLite CRUD/RBAC or AI SSE emulator</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Custom fixtures &amp; mocks; no built-in SQLite/AI emulator or step filmstrip</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">YAML flows; no matrix/emulator toolkit</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Bring your own Jest fixtures &amp; backend mocks</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Bring your own runner &amp; backend mocks</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Single-replay focus; no built-in SQLite/AI emulator</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No built-in matrix scheduler or SQLite/AI emulator</span></td>
       </tr>
 
       <tr class="cmp-cat"><th colspan="10">4. Debugging, Observability &amp; Quality</th></tr>
@@ -2218,6 +2345,25 @@ With `--changed-since origin/main` and `pathRuleFilter`, Spana ran only the **5 
 change could affect, in `2.76 s` (4w Direct CDP). This is **not** a full-suite speed comparison — it
 measures the wall time saved by skipping unaffected flows in CI.
 
+### High-Scale Matrix (800 Flows / 16,240 States) & Blood Native Benchmarks
+
+In a separate standalone suite on 32-core Linux x64 (Ryzen 9 9950X3D, Bun 1.5.0, real headless
+Chromium + built-in SQLite CRUD/RBAC + OpenAI SSE AI chat emulator):
+
+- **800 flows / 16,240 UI states (`hydrated`):** `6,486 ms` median step-by-step `native` →
+  `3,464 ms` `dom` → **`1,377 ms` median** (**`1,046 ms` best cold CLI / `687 ms` in-runner**,
+  `1,164.5 flows/s · 23,639.0 states/s`) with compiled `app.batch()`. (`hot-cache`: `7,169 ms`
+  median; full every-step PNG capture runs ~`254 frames/s`.)
+- **1080p raw RGBA kernels (Rust vs Blood v0.0.22):** Eliminating PNG encode/decode gives
+  **83×–208×** speedups (`0.438 ms` vs `36.484 ms` diff; `0.122 ms` vs `25.405 ms` HUD annotate).
+  Blood v0.0.22 (`101 KB` cdylib) ties Rust on FNV-1a + dHash (`6.100 ms` vs `6.088 ms`, **39×**
+  faster than JS).
+- **Blood / O-negative & Blood WASM:** `tree` dumps in **0.16–0.92 ms**, taps in **1.83–4.41 ms**
+  (0 doubled IDs, 0 slow `EyeSeen` frames); `bloodver.wasm` ran **576/576 flows in `236 ms`**
+  (`2,440.7 flows/s`).
+
+[Full High-Scale & Blood Benchmarks →](/compare/high-scale-and-blood/)
+
 ### Run it yourself
 
 ```bash
@@ -2372,6 +2518,108 @@ comparable or faster per-action speeds **without requiring React Native or custo
   RN JS-thread / timer synchronization.
 
 [See the full 9-framework comparison →](/compare/) · [Linux iOS & Android CI guide →](/guides/linux-mobile-ci/)
+
+---
+
+## High-Scale & Blood Benchmarks
+
+This page records Spana's standalone high-scale, native image-kernel, and Blood / O-negative
+benchmarks. These runs are separate from the [9-framework comparison suite](/compare/) and answer
+three specific engineering questions:
+
+1. How fast can Spana validate **800 combinatorial user flows (16,240 UI states/assertions)**
+   against a real Chromium browser with SQLite CRUD/RBAC and streaming AI chat?
+2. Is rewriting Spana's image-diff/HUD kernels from **Rust** to **Blood v0.0.22** faster?
+3. How fast does Spana drive real **Blood / O-negative** native apps and **Blood WebAssembly**
+   modules?
+
+All numbers below were recorded on Linux x64 (AMD Ryzen 9 9950X3D, 32 threads, NVIDIA RTX 5090,
+Bun 1.5.0). Raw data lives in
+[`benchmarks/scale-matrix/`](https://github.com/wezter96/spana/tree/main/benchmarks/scale-matrix)
+and [`benchmarks/blood-oneg/`](https://github.com/wezter96/spana/tree/main/benchmarks/blood-oneg).
+
+## 1. 800 Flows / 16,240 UI States — Paired Ceiling Ladder
+
+Inspired by large agent-maintained desktop interface suites (similar to custom Rust/Rune runners
+validating 800 flows / 10k states in ~15 s against SQLite + mocked AI chats), this benchmark runs
+`4 workspaces × 4 roles × 5 data states × 10 journeys` (**800 flows, 16,240 steps/assertions**) in
+real headless Chromium backed by Spana's `createApiEmulator()` (SQLite CRUD/RBAC) and
+`createAiChatEmulator()` (OpenAI SSE with tool calls and citations) over `Bun.serve`.
+
+| Variant (`800 / 800` passed · `16,240` states)                      | 3-run median |         Best |                            Throughput | Speedup vs `native` |
+| ------------------------------------------------------------------- | -----------: | -----------: | ------------------------------------: | ------------------: |
+| Step-by-step `native` (`32w/16wpp/16ctx`, `hydrated`)               |     6,486 ms |     6,197 ms |      123.3 flows/s · 2,503.9 states/s |               1.00× |
+| Step-by-step `dom` (`32w/32wpp/32ctx`, `hydrated`)                  |     3,464 ms |     3,449 ms |      230.9 flows/s · 4,688.2 states/s |               1.87× |
+| **Compiled `app.batch()` cold CLI (`32w/32wpp/32ctx`, `hydrated`)** | **1,377 ms** | **1,311 ms** | **581.0 flows/s · 11,793.8 states/s** |           **4.71×** |
+| Compiled `app.batch()` warm daemon (`32w/32wpp/32ctx`, `hydrated`)  |     1,407 ms |     1,398 ms |     568.6 flows/s · 11,542.3 states/s |               4.61× |
+| Compiled `app.batch()` cold CLI (`48w/24wpp/24ctx`, `hydrated`)     |     1,436 ms |     1,436 ms |     557.1 flows/s · 11,309.2 states/s |               4.52× |
+| Compiled `app.batch()` cold CLI (`64w/32wpp/32ctx`, `hydrated`)     |     1,670 ms |     1,639 ms |      479.0 flows/s · 9,724.6 states/s |               3.88× |
+| Compiled `app.batch()` `hot-cache` (`32w/16wpp/16ctx`)              |     7,169 ms |     7,148 ms |      111.6 flows/s · 2,265.3 states/s |               0.90× |
+
+On a clean single-run breakdown, compiled `app.batch()` cold CLI (`32w/32wpp/32ctx`, `hydrated`)
+completed in **`1,046 ms` total wall time** (`687 ms` in-runner + `359 ms` Chromium/CLI startup and
+teardown): **98.3% 32-core parallel efficiency** (`27.0 ms` avg/flow ÷ 32 = `675 ms`),
+**`1,164.5 flows/s`**, and **`23,639.0 states/s`**.
+
+:::tip[Honest caveats]
+- **`hydrated` mode** keeps each worker's booted SPA runtime alive across flows while wiping cookies,
+  storage, and state. For strict `hot-cache` storage wipes + reloads, the same 800-flow suite takes
+  **7,169 ms** median (`app.batch()`), and a 200-flow `fresh` context slice takes **4,067 ms**.
+- **Visual capture vs assertion speed:** In a 50-flow / 1,015-step `--filmstrip` slice (`16w`,
+  `hydrated`), full PNG step capture ran in **3,990 ms** (**254.4 frames/s**), so capturing all
+  16,240 individual step PNGs would take roughly **60 seconds**. Use `app.batch()` for fast
+  every-commit validation and enable `--filmstrip` selectively on slices, failures, or release gates.
+- **Comparison note:** Spana's benchmark runs inside real headless Chromium with TypeScript flows
+  and zero external runtime dependencies — not a bespoke closed-source runner or a mock DOM.
+:::
+
+## 2. Raw-RGBA Image Kernels: Rust vs Blood v0.0.22 vs PNG vs Pure JS
+
+To test whether moving native image kernels from Rust (`packages/spana-native`) to **Blood
+v0.0.22** (`packages/spana-blood`, compiled `--release --emit cdylib --opt 3 --lto full`, `101 KB`
+shared library) would accelerate frame diffing, hashing, and HUD annotation, both implementations
+were benchmarked against identical **1920×1080 raw RGBA8888 buffers (8.29 MB)** alongside Rust PNG
+round-trips and pure JS:
+
+| Operation (1920×1080 RGBA)      | Rust raw RGBA | Blood v0.0.22 (`101 KB`) | Rust PNG round-trip | Pure JS raw RGBA |
+| ------------------------------- | ------------: | -----------------------: | ------------------: | ---------------: |
+| Diff (identical)                |  **0.054 ms** |                 1.199 ms |                   — |         1.246 ms |
+| Diff (~1% changed)              |  **0.438 ms** |                 1.277 ms |           36.484 ms |         1.336 ms |
+| Fingerprint (FNV-1a 64 + dHash) |  **6.088 ms** |             **6.100 ms** |           18.735 ms |       237.982 ms |
+| Annotate 36 px HUD + click ring |  **0.122 ms** |                 0.188 ms |           25.405 ms |                — |
+
+Bit-exact parity verified across implementations: `20,271` diff pixels, FNV-1a
+`2e15c97cd1e54c25`, dHash `aebad73ce7bef7be`, HUD dot match `true`.
+
+**Takeaway:**
+
+- **Raw RGBA beat PNG codec overhead by 83×–208×** (`0.438 ms` vs `36.484 ms` diff; `0.122 ms` vs
+  `25.405 ms` HUD annotation) — eliminating PNG encode/decode mattered far more than switching
+  systems languages.
+- **Blood v0.0.22 tied Rust within 0.2% on serial FNV-1a hashing** (`6.100 ms` vs `6.088 ms`, **39×
+  faster than JS**) and trailed on bulk `memcmp`/diff (`0.054–0.438 ms` Rust SIMD vs
+  `1.199–1.277 ms` Blood). Spana keeps **Rust** for its production cross-platform native library
+  (`linux-x64/arm64`, `darwin-arm64/x64`, `win32-x64`) while maintaining `packages/spana-blood` as a
+  working Blood v0.0.22 benchmark crate.
+
+## 3. Blood / O-negative Native Protocol vs OS Accessibility Trees
+
+Traditional mobile/desktop OS accessibility tree dumps (Android UiAutomator2, iOS WDA/XCTest)
+typically take **200–566 ms per screen**. Blood / O-negative apps speaking `ONEG_TEST` protocol v1
+over loopback TCP return structured JSON trees and dispatch input in low single-digit milliseconds:
+
+| Target                                                  | Tree dump (median) | Tap / input (median) | Screenshot (median) | Notes                                               |
+| ------------------------------------------------------- | -----------------: | -------------------: | ------------------: | --------------------------------------------------- |
+| **Blood / O-negative `notes`** (Linux `Xvfb`)           |        **0.16 ms** |          **1.83 ms** |         **1.03 ms** | 0 doubled IDs · 400 `EyeSeen` frames avg 1.26 ms    |
+| **Blood / O-negative `workbench`** (Linux `Xvfb`)       |        **0.30 ms** |          **2.37 ms** |         **2.74 ms** | 0 doubled IDs · 40 `EyeSeen` frames avg 2.31 ms     |
+| **Blood / O-negative `gallery`** (Linux `Xvfb`)         |        **0.92 ms** |          **4.41 ms** |         **4.47 ms** | 0 doubled IDs · 18 `EyeSeen` frames avg 3.08 ms     |
+| **Blood WASM `bloodver.wasm`** (`snapshotMemory: true`) |                  — |                    — |                   — | **576 / 576 flows in 236 ms** (**2,440.7 flows/s**) |
+| Android Pixel 8 Pro (Direct UiAutomator2, Settings)     |             518 ms |                    — |              484 ms | OS accessibility XML dump                           |
+| iPhone 17 Pro (Direct WDA, Settings)                    |             525 ms |                    — |              150 ms | OS accessibility XML dump                           |
+
+_(Different app types and protocols — compare O-negative to OS AX drivers to understand protocol
+ceiling, not feature parity. See [Blood & O-negative Apps](/guides/blood-and-onegative/) for setup
+and reproduction steps.)_
 
 ---
 
@@ -3779,13 +4027,13 @@ spana test [path] [options]
 
 ### Filtering and targeting
 
-| Flag                                               | Description                                  |
-| -------------------------------------------------- | -------------------------------------------- |
-| `--platform <web,android,ios,electron,electrobun>` | Restrict the run to one or more platforms    |
-| `--tag <tag1,tag2>`                                | Run only flows with matching tags            |
-| `--grep <pattern>`                                 | Run only flows whose names match the pattern |
-| `--device <id>`                                    | Run on one specific local device             |
-| `--devices <id1>,<id2>`                            | Run on specific devices in parallel mode     |
+| Flag                    | Description                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `--platform <list>`     | Restrict the run to one or more platforms (`web,android,ios,electron,electrobun,macos,windows,linux,wasm,android-tv,tvos,harmonyos`) |
+| `--tag <tag1,tag2>`     | Run only flows with matching tags                                                                                                    |
+| `--grep <pattern>`      | Run only flows whose names match the pattern                                                                                         |
+| `--device <id>`         | Run on one specific local device                                                                                                     |
+| `--devices <id1>,<id2>` | Run on specific devices in parallel mode                                                                                             |
 
 ### Parallelism and execution control
 
@@ -3820,6 +4068,8 @@ spana test [path] [options]
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `--reporter <names>` | Comma-separated reporters: `console`, `json`, `junit`, `html`, `allure`, `github`, or a custom module path (default `console`) |
 | `--js-coverage`      | Save JavaScript coverage for Chromium web flows                                                                                |
+| `--filmstrip`        | Capture every-step frames (actions + assertions) and write suite-wide `filmstrip.html` (alias `--step-frames`)                 |
+| `--profile`          | Collect performance profile metrics and emit budget summaries                                                                  |
 | `--config <path>`    | Use a non-default config file                                                                                                  |
 | `--validate-config`  | Validate config and exit before discovery                                                                                      |
 | `--quiet`, `-q`      | Suppress pass output and show failures plus summary                                                                            |
@@ -5793,6 +6043,25 @@ Without `signing`, spana assumes WDA is already running on the device and only o
 - `POST /wda/tap` — taps at coordinates
 - `POST /wda/apps/launch` — launches the app by bundle ID
 
+## O-negative native driver (Blood / Linux / macOS / mobile)
+
+`src/drivers/o-negative/` speaks O-negative protocol v1 (`ONEG_TEST` JSON-lines over loopback TCP
+with a CSPRNG auth token) to native Blood / O-negative apps on `linux`, `macos`, `ios`, and
+`android`:
+
+- Commands: `tree`, `tap`, `reach` (native scroll), `type`, `key`, `dark`, `idle`, `reset`, `shot`,
+  and `pictures` (`EyeSeen` frame-phase profiler).
+- Manages ref-counted shared headless `Xvfb` on Linux, per-worker isolated `ONEG_DIR` directories,
+  live process reuse with `reset`, X11 `import` screenshot fallback, and duplicate `testID`
+  detection (`extractDoubledTestIds()`).
+
+## WebAssembly driver (linear-memory snapshots)
+
+`src/drivers/wasm.ts` runs compiled `.wasm` modules via `"in-process"`, `"wasi"` (`node:wasi`), or
+`"wasmtime"`. In `"in-process"` mode it caches compiled `WebAssembly.Module` instances and, with
+`snapshotMemory: true` (default), snapshots initial linear memory after instantiation and restores
+it in-place between flows instead of re-instantiating from scratch.
+
 ## Hierarchy parsing
 
 Each platform returns a different hierarchy format:
@@ -5802,6 +6071,8 @@ Each platform returns a different hierarchy format:
 | Android                     | XML (UiAutomator ViewHierarchy) | `src/drivers/uiautomator2/pagesource.ts` |
 | iOS                         | XML (WDA accessibility tree)    | `src/drivers/wda/pagesource.ts`          |
 | Web / Electron / Electrobun | JSON (in-page DOM walk)         | `src/drivers/playwright-parser.ts`       |
+| Linux / O-negative          | JSON (`ONEG_TEST` v1 `tree`)    | `src/drivers/o-negative/tree.ts`         |
+| WASM                        | JSON (`spana_tree_json` export) | `src/drivers/wasm.ts`                    |
 
 All parsers output the same unified `Element` type:
 
@@ -6202,6 +6473,375 @@ Run `npx spana doctor --platform ios` to verify whether `ios-simulator-hid` (mac
 `ios-agent-sim` (Linux) is active.
 
 See the full live-measured numbers across all runners on the [Comparison & Benchmarks page](/compare/#native-mobile-runners-spana-lean-engines-vs-uiautomator2-wdaxctest--appium).
+
+---
+
+## Blood & O-negative Apps
+
+Spana supports native **Blood / O-negative** applications directly through `engine: "o-negative"`
+(protocol v1 `ONEG_TEST` JSON-lines TCP) and compiled **Blood WebAssembly** modules through
+`--platform wasm` with cached `WebAssembly.Module` compilation and in-place linear-memory
+snapshots.
+
+No Appium server, XCUITest, or UiAutomator2 APK is required.
+
+## O-negative native driver (`--platform linux`)
+
+Configure `apps.linux` (or `apps.macos`, `apps.ios`, `apps.android` with `engine: "o-negative"`):
+
+```ts
+// spana.config.ts
+import { defineConfig } from "spana-test";
+
+export default defineConfig({
+  apps: {
+    linux: {
+      appPath: "./dist/linux/gallery/gallery",
+      engine: "o-negative",
+      headless: true,
+      xvfb: true,
+      reuseRunningApp: true,
+    },
+  },
+  flowDir: "./flows",
+  platforms: ["linux"],
+  defaults: {
+    waitTimeout: 10_000,
+    workers: 4,
+  },
+  artifacts: {
+    outputDir: ".spana/o-negative",
+    stepFrames: {
+      enabled: true,
+      mode: "all",
+      format: "png",
+      deduplicate: true,
+      annotate: true,
+      appLabel: "O-negative Gallery",
+    },
+  },
+});
+```
+
+Write standard cross-platform Spana flows — selectors, scrolling, input, and assertions work the
+same way as on web and mobile:
+
+```ts
+// flows/gallery.flow.ts
+import { flow } from "spana-test";
+
+export default [
+  flow("gallery: theme toggle and core widgets", async ({ app, expect }) => {
+    await expect({ testID: "dark" }).toBeVisible();
+    await expect({ testID: "main" }).toBeVisible();
+    await app.tap({ testID: "dark" });
+    await app.tap({ testID: "more" });
+    await app.tap({ testID: "sync" });
+    await expect({ testID: "sync" }).toBeVisible();
+  }),
+  flow("gallery: scroll to icon section", async ({ app, expect }) => {
+    // Dispatches O-negative's native `reach` scroll command.
+    await app.scrollUntilVisible({ testID: "icon-Check" }, { maxScrolls: 6 });
+    await expect({ testID: "icon-Check" }).toBeVisible();
+  }),
+];
+```
+
+Run it with:
+
+```bash
+npx spana test --platform linux --workers 4
+```
+
+### How the `ONEG_TEST` v1 driver works
+
+- **Protocol v1 over loopback TCP:** Spana spawns the binary with an ephemeral port and a CSPRNG
+  auth token (at least 16 characters) on `127.0.0.1`, speaking JSON-lines commands: `tree`, `tap`,
+  `reach`, `type`, `key`, `dark`, `idle`, `reset`, `shot`, and `pictures`.
+- **Isolated `ONEG_DIR` per worker:** Each worker gets a private temporary data directory unless
+  `dataDir` is set explicitly, so parallel workers (`--workers 4`, `--workers 8`) never collide.
+- **Ref-counted shared headless `Xvfb`:** On Linux without `DISPLAY` or `WAYLAND_DISPLAY`, Spana
+  manages one shared `Xvfb` display across workers (`xvfb: "auto" | true | false`) and tears it
+  down once the last worker exits.
+- **Live process reuse:** With `reuseRunningApp: true` (default), flows reuse the running binary
+  and issue protocol `reset` between flows instead of relaunching on every test.
+- **X11 screenshot fallback:** If protocol `shot` returns `NO_SHOT` under headless `Xvfb`, the
+  driver falls back to X11 `import` capture so `--filmstrip` and screenshot assertions still work.
+- **Cycle-safe tree parsing & `doubled` testID detection:** `parseONegativeTree()` guards against
+  cyclic trees, and `extractDoubledTestIds()` surfaces duplicate `testID`s reported by the app.
+- **`EyeSeen` frame-phase profiling:** `pictures` returns per-frame timing phases exposed via
+  `buildONegativeProfileReport()` with `source: "o-negative"`.
+
+### `ONegativeOptions` reference
+
+| Field             | Default     | Description                                                                                            |
+| ----------------- | ----------- | ------------------------------------------------------------------------------------------------------ |
+| `remoteHost`      | `127.0.0.1` | Loopback host for the `ONEG_TEST` socket                                                               |
+| `remotePort`      | —           | Attach to an already-listening `ONEG_TEST` port instead of launching                                   |
+| `remoteToken`     | generated   | Auth token paired with `remotePort` (at least 16 characters)                                           |
+| `dataDir`         | temp dir    | Explicit `ONEG_DIR` override (defaults to an isolated directory per worker)                            |
+| `idleTimeoutMs`   | `10000`     | Default timeout for `idle` and `reset` requests                                                        |
+| `reuseRunningApp` | `true`      | Keep the process alive across flows and call `reset` between them                                      |
+| `viewport`        | `1280×820`  | Window / headless `Xvfb` viewport dimensions                                                           |
+| `xvfb`            | `"auto"`    | Shared headless `Xvfb` on Linux (`"auto"` activates when headless with no `DISPLAY`/`WAYLAND_DISPLAY`) |
+
+## Blood WebAssembly (`--platform wasm`)
+
+For Blood modules compiled to `.wasm`, Spana caches `WebAssembly.Module` compilation across flows
+and snapshots initial linear memory after instantiation so each flow restores clean state in-place:
+
+```ts
+// spana.config.ts
+import { defineConfig } from "spana-test";
+
+export default defineConfig({
+  apps: {
+    wasm: {
+      modulePath: "./bloodver.wasm",
+      runtime: "in-process", // or "wasi" | "wasmtime"
+      snapshotMemory: true, // default true for in-process
+    },
+  },
+  platforms: ["wasm"],
+});
+```
+
+With `snapshotMemory: true`, Spana avoids re-compiling or re-allocating the module between flows,
+making hundreds of deterministic state checks finish in a fraction of a second.
+
+## Live Measured Benchmarks
+
+Measured on Linux x64 (32-core Ryzen 9 9950X3D, Bun 1.5.0) against real Blood / O-negative Linux
+binaries (`gallery`, `notes`, `workbench`) and `bloodver.wasm` (raw output in
+[`benchmarks/blood-oneg/results.json`](https://github.com/wezter96/spana/blob/main/benchmarks/blood-oneg/results.json)):
+
+### O-negative protocol v1 latency (headless `Xvfb`)
+
+| App                        |   Launch | `tree` (p50 / p95) |  `tap` (p50 / p95) | `dark` (p50 / p95) | `shot` (p50 / p95) | `reset` (p50 / p95) | Doubled IDs | `EyeSeen` frames (avg / p95 / slow)      |
+| -------------------------- | -------: | -----------------: | -----------------: | -----------------: | -----------------: | ------------------: | ----------: | ---------------------------------------- |
+| `gallery` (19.9 KB tree)   | 2,372 ms | **0.92 / 1.26 ms** | **4.41 / 6.23 ms** | **0.57 / 0.65 ms** | **4.47 / 5.30 ms** |      5.07 / 8.74 ms |       **0** | 18 frames · **3.08 / 4.34 ms** · 0 slow  |
+| `notes` (0.6 KB tree)      | 2,373 ms | **0.16 / 0.34 ms** | **1.83 / 2.85 ms** | **0.21 / 0.38 ms** | **1.03 / 1.17 ms** |      2.05 / 3.70 ms |       **0** | 400 frames · **1.26 / 2.58 ms** · 0 slow |
+| `workbench` (10.5 KB tree) | 2,349 ms | **0.30 / 0.44 ms** | **2.37 / 4.32 ms** | **0.21 / 0.28 ms** | **2.74 / 3.06 ms** |    21.87 / 25.80 ms |       **0** | 40 frames · **2.31 / 3.70 ms** · 0 slow  |
+
+### Spana CLI runs
+
+| Target                               | Mode                                 |         Flows |    Wall time | Notes                                                   |
+| ------------------------------------ | ------------------------------------ | ------------: | -----------: | ------------------------------------------------------- |
+| `gallery.flow.ts`                    | `linux`, `4w` (shared `Xvfb`)        |     **4 / 4** | **3,358 ms** | Isolated `ONEG_DIR` per worker                          |
+| `gallery.flow.ts`                    | `linux`, `8w` (shared `Xvfb`)        |     **4 / 4** | **3,518 ms** | Isolated `ONEG_DIR` per worker                          |
+| `notes.flow.ts`                      | `linux`, `1w`                        |     **4 / 4** | **3,828 ms** | Real note editor navigation & input                     |
+| `workbench.flow.ts`                  | `linux`, `1w`                        |     **4 / 4** | **2,766 ms** | Real topic switching & panel toggles                    |
+| `gallery.flow.ts`                    | `linux`, `1w`, `--filmstrip`         |         3 / 4 |     4,565 ms | 28 PNG frames (6 deduped), Rust HUD annotated           |
+| `bloodver.flow.ts` (`bloodver.wasm`) | `wasm`, `1w`, `snapshotMemory: true` | **576 / 576** |   **236 ms** | **2,440.7 flows/s** (`bv_tag`, `bv_compare`, `bv_test`) |
+
+:::note[Single-worker reset caveat]
+In the `gallery` 1-worker `reuseRunningApp: true` run, 3 of 4 flows passed (the 4th looked for
+`icon-Check` while a search filter from flow 3 remained active). With isolated per-worker processes
+(`4w` / `8w`), all 4/4 flows pass.
+:::
+
+## Runnable example
+
+See [`examples/o-negative/`](https://github.com/wezter96/spana/tree/main/examples/o-negative) and
+[`benchmarks/blood-oneg/`](https://github.com/wezter96/spana/tree/main/benchmarks/blood-oneg) for
+runnable configs, flows, and reproduction commands.
+
+---
+
+## High-Scale Matrices, Emulators & Filmstrips
+
+When coding agents modify a complex UI, verifying a handful of happy paths is not enough: regressions
+hide in the cross-product of **workspaces, roles, permissions, data states, and user journeys**.
+Spana ships four zero-dependency building blocks designed for high-scale interface validation:
+
+1. **Combinatorial state matrices** (`flowMatrix()` / `s.matrix()`) with worker-affinity scheduling.
+2. **Compiled in-page step batching** (`app.batch()`) — 1 CDP round-trip per flow.
+3. **Built-in SQLite API & AI chat emulators** (`createApiEmulator()`, `createAiChatEmulator()`).
+4. **Every-step filmstrips & raw-RGBA video export** (`--filmstrip`, `artifacts.stepFrames`,
+   `exportRawRgbaVideo()`).
+
+## 1. Combinatorial matrices (`flowMatrix` & `s.matrix`)
+
+Use `flowMatrix()` (or `s.matrix()` inside a `suite()`) to expand named axes into deterministic
+Spana flows with either full Cartesian coverage or a deterministic 2-wise **pairwise** covering
+array:
+
+```ts
+import { flowMatrix } from "spana-test";
+
+export default flowMatrix(
+  "Context Manager",
+  {
+    axes: {
+      workspace: ["weyland", "tyrell", "stark", "cyberdyne"] as const,
+      role: ["admin", "editor", "analyst", "viewer"] as const,
+      dataState: ["empty", "seeded", "populated", "enterprise", "archived"] as const,
+      journey: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const,
+    },
+    // Use "pairwise" for a compact 2-wise covering array instead of all combinations.
+    strategy: "cartesian",
+    // Optional filters:
+    exclude: (c) => c.role === "viewer" && c.dataState === "archived" && c.journey === 9,
+    // Keep same-workspace flows grouped on the same worker for warm caches/data locality.
+    affinityBy: "workspace",
+    caseName: (c, idx) =>
+      `CM #${String(idx).padStart(3, "0")} [${c.workspace}/${c.role}/${c.dataState}/j${c.journey}]`,
+  },
+  async ({ app, expect, case: c, workerIndex }) => {
+    // Runs as a normal flow with typed `c.workspace`, `c.role`, `c.dataState`, `c.journey`.
+    await app.launch();
+    await expect({ testID: "role-badge" }).toHaveText(c.role);
+  },
+);
+```
+
+- `affinityBy` attaches worker-affinity hints consumed by Spana's parallel scheduler
+  (`core/scheduling.ts` and multi-process worker queues) so workers pull adjacent matching cases
+  first.
+- `where` and `exclude` prune invalid combinations before scheduling (and before pairwise pair
+  coverage is computed).
+
+## 2. Compiled in-page step batching (`app.batch`)
+
+For deterministic DOM flows with dozens of checks, step-by-step IPC pays one round-trip per action
+and assertion. `app.batch(ops)` sends a compiled list of operations to Direct CDP's injected runtime
+(`window.__spanaRt.runBatch(...)`) in **one round-trip per flow**, while falling back cleanly to
+step-by-step execution on non-CDP drivers:
+
+```ts
+import type { BatchStepOp } from "spana-test";
+
+const ops: BatchStepOp[] = [
+  {
+    op: "evaluate",
+    label: "bootCase",
+    expr: `window.__spanaBoot(${JSON.stringify({ workspace, role, dataState, slot })})`,
+  },
+  { op: "expectVisible", selector: { testID: "cm-title" } },
+  { op: "expectText", selector: { testID: "role-badge" }, text: role, exact: true },
+  { op: "expectEnabled", selector: { testID: "btn-add-context" } },
+  { op: "tap", selector: { testID: "btn-add-context" } },
+  { op: "fill", selector: { testID: "input-ctx-title" }, text: "Spec #1" },
+  { op: "tap", selector: { testID: "btn-save-context" } },
+  { op: "expectText", selector: { testID: "toast" }, text: "Spec #1", exact: false },
+];
+
+await app.batch(ops);
+```
+
+Supported `BatchStepOp` entries: `evaluate`, `tap`, `fill`, `pressKey`, `expectVisible`,
+`expectHidden`, `expectText`, `expectEnabled`, `expectDisabled`, `expectValue`, and `expectCount`.
+Every entry is still recorded in the flow's step timeline and fails with the failing step index and
+command details.
+
+On our 800-flow / 16,240-state benchmark (32-core Linux, `hydrated`), `app.batch()` cut median
+suite wall time from **6,486 ms** (`native`) and **3,464 ms** (`dom`) down to **1,377 ms** median
+(**1,046 ms** best cold CLI / **687 ms** in-runner). See
+[High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).
+
+## 3. Zero-dependency SQLite API & AI chat emulators
+
+`spana-test` ships zero-runtime-dependency emulators (`packages/spana/src/emulator/`) so frontends
+can test full CRUD, RBAC permissions, and streaming AI chats locally without external services.
+
+### SQLite API emulator (`createApiEmulator`)
+
+Backed by `bun:sqlite` (with `PRAGMA synchronous=OFF`, `journal_mode=MEMORY`, `temp_store=MEMORY`,
+cached prepared statements, and automatic `node:sqlite`/in-memory fallbacks). Each worker slot gets
+an isolated database with sub-millisecond `serialize`/`deserialize` snapshots and built-in
+`/__spana/{reset,seed,snapshot/:name,restore/:name,requests}` control endpoints:
+
+```ts
+import { createApiEmulator } from "spana-test";
+
+const api = createApiEmulator({
+  resources: {
+    contexts: {
+      path: "/api/contexts",
+      seed: [{ id: "ctx-1", title: "Brand Voice", workspaceId: "weyland" }],
+      permissions: {
+        list: ["admin", "editor", "analyst", "viewer"],
+        create: ["admin", "editor"],
+        update: ["admin", "editor"],
+        delete: ["admin"],
+      },
+      validate: (body) => (typeof body["title"] === "string" ? null : "title is required"),
+    },
+  },
+});
+
+const started = await api.start(); // or pass api.toRouteHandler() to app.route(...)
+console.log(started.url);
+```
+
+### Deterministic AI chat emulator (`createAiChatEmulator`)
+
+Stream repeatable assistant turns, tool calls, citations, HTTP errors, or mid-stream failures across
+5 wire formats: `"openai"`, `"anthropic"`, `"vercel-ai"`, `"raw-sse"`, and `"ndjson"`:
+
+```ts
+import { createAiChatEmulator } from "spana-test";
+
+const ai = createAiChatEmulator({
+  format: "openai",
+  turns: [
+    {
+      match: /brand context/i,
+      content: "Summary complete.",
+      toolCalls: [{ name: "lookup_context", arguments: { scope: "brand" } }],
+      citations: [{ id: "src-1", title: "Brand Guidelines" }],
+    },
+  ],
+  fallback: { content: "Default emulated answer." },
+});
+
+// Mount inside a server via `ai.handleRequest(...)` or intercept browser calls:
+// await app.route("**/api/chat", ai.toRouteHandler());
+```
+
+## 4. Every-step filmstrips & raw-RGBA video export
+
+Enable `artifacts.stepFrames` or pass `--filmstrip` (alias `--step-frames`) to capture every action
+and assertion as a dark HUD-annotated frame (`filmstrip.html` + `filmstrip-manifest.json`):
+
+```ts
+// spana.config.ts
+export default defineConfig({
+  artifacts: {
+    stepFrames: {
+      enabled: true,
+      mode: "all", // "all" (actions + assertions) or "actions"
+      format: "png", // default "jpeg" ("png" when annotate or visualDiff is enabled)
+      quality: 72,
+      deduplicate: true, // skip consecutive identical frames by FNV-1a hash
+      annotate: true, // burn bottom HUD strip + click ring via Rust native accel
+      visualDiff: false, // compare each step against baselinesDir via Rust native diff
+      baselinesDir: ".spana/step-baselines",
+      exportMp4: false,
+      appLabel: "My App",
+    },
+  },
+});
+```
+
+```bash
+npx spana test --filmstrip
+```
+
+- Multi-process worker runs forward `--filmstrip` / `--profile`, rewrite frame paths relative to the
+  output root, and merge all worker manifests into one suite-wide `filmstrip.html`.
+- `filmstrip.html` renders all labels safely with `textContent` and groups consecutive duplicate
+  states detected via FNV-1a hashing.
+- For programmatic video capture without PNG/JPEG temp files, use `exportRawRgbaVideo(frames, width, height, outputPath, { fps, useNvenc })`
+  which pipes raw RGBA8888 buffers straight into `ffmpeg` (`h264_nvenc` with automatic `libx264`
+  fallback).
+
+:::tip[Separate fast validation from full visual capture]
+Every-step Chromium PNG screenshot capture runs at roughly **254 frames/s** (~60 s projected for
+16,240 full PNG frames). Keep full-matrix runs in assertion-only `app.batch()` mode (~1–1.4 s for
+16,240 states) and turn on `--filmstrip` on representative slices, failed flows, or targeted PR
+checks.
+:::
 
 ---
 

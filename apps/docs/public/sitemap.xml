@@ -9,6 +9,7 @@
   <url><loc>https://spana.antonwester.se/compare/</loc></url>
   <url><loc>https://spana.antonwester.se/compare/spana-vs-appium-webdriverio/</loc></url>
   <url><loc>https://spana.antonwester.se/compare/spana-vs-maestro-detox/</loc></url>
+  <url><loc>https://spana.antonwester.se/compare/high-scale-and-blood/</loc></url>
   <url><loc>https://spana.antonwester.se/writing-tests/flows/</loc></url>
   <url><loc>https://spana.antonwester.se/writing-tests/selectors/</loc></url>
   <url><loc>https://spana.antonwester.se/writing-tests/assertions/</loc></url>
@@ -29,6 +30,8 @@
   <url><loc>https://spana.antonwester.se/guides/device-setup/</loc></url>
   <url><loc>https://spana.antonwester.se/guides/harmonyos/</loc></url>
   <url><loc>https://spana.antonwester.se/guides/linux-mobile-ci/</loc></url>
+  <url><loc>https://spana.antonwester.se/guides/blood-and-onegative/</loc></url>
+  <url><loc>https://spana.antonwester.se/guides/scale-matrices-and-emulators/</loc></url>
   <url><loc>https://spana.antonwester.se/guides/remote-execution/</loc></url>
   <url><loc>https://spana.antonwester.se/guides/cloud-providers/</loc></url>
   <url><loc>https://spana.antonwester.se/guides/ci-integration/</loc></url>

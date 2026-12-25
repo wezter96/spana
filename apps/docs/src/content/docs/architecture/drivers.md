@@ -138,6 +138,25 @@ Without `signing`, spana assumes WDA is already running on the device and only o
 - `POST /wda/tap` — taps at coordinates
 - `POST /wda/apps/launch` — launches the app by bundle ID
 
+## O-negative native driver (Blood / Linux / macOS / mobile)
+
+`src/drivers/o-negative/` speaks O-negative protocol v1 (`ONEG_TEST` JSON-lines over loopback TCP
+with a CSPRNG auth token) to native Blood / O-negative apps on `linux`, `macos`, `ios`, and
+`android`:
+
+- Commands: `tree`, `tap`, `reach` (native scroll), `type`, `key`, `dark`, `idle`, `reset`, `shot`,
+  and `pictures` (`EyeSeen` frame-phase profiler).
+- Manages ref-counted shared headless `Xvfb` on Linux, per-worker isolated `ONEG_DIR` directories,
+  live process reuse with `reset`, X11 `import` screenshot fallback, and duplicate `testID`
+  detection (`extractDoubledTestIds()`).
+
+## WebAssembly driver (linear-memory snapshots)
+
+`src/drivers/wasm.ts` runs compiled `.wasm` modules via `"in-process"`, `"wasi"` (`node:wasi`), or
+`"wasmtime"`. In `"in-process"` mode it caches compiled `WebAssembly.Module` instances and, with
+`snapshotMemory: true` (default), snapshots initial linear memory after instantiation and restores
+it in-place between flows instead of re-instantiating from scratch.
+
 ## Hierarchy parsing
 
 Each platform returns a different hierarchy format:
@@ -147,6 +166,8 @@ Each platform returns a different hierarchy format:
 | Android                     | XML (UiAutomator ViewHierarchy) | `src/drivers/uiautomator2/pagesource.ts` |
 | iOS                         | XML (WDA accessibility tree)    | `src/drivers/wda/pagesource.ts`          |
 | Web / Electron / Electrobun | JSON (in-page DOM walk)         | `src/drivers/playwright-parser.ts`       |
+| Linux / O-negative          | JSON (`ONEG_TEST` v1 `tree`)    | `src/drivers/o-negative/tree.ts`         |
+| WASM                        | JSON (`spana_tree_json` export) | `src/drivers/wasm.ts`                    |
 
 All parsers output the same unified `Element` type:
 

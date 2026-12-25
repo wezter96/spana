@@ -36,6 +36,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [Quick Start](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/getting-started/quick-start.md): Install spana, add config, and run the first flow.
 - [Configuration](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/getting-started/configuration.md): `defineConfig()` reference and core runtime settings.
 - [Compare with other tools](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare.mdx): Spana vs Playwright, WebdriverIO, Maestro, Detox and Appium, with benchmark numbers.
+- [High-Scale & Blood Benchmarks](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare/high-scale-and-blood.md): 800-flow / 16,240-state ceiling ladder, Rust vs Blood v0.0.22 raw-RGBA kernel shootout, and O-negative / WASM benchmarks.
 
 ## Writing tests
 
@@ -68,6 +69,8 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [Cloud Providers](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/cloud-providers.md): BrowserStack and Sauce Labs guidance.
 - [CI/CD Integration](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/ci-integration.md): CI patterns, artifacts, and structured output.
 - [Debugging](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/debugging.md): Interactive debugging and failure investigation.
+- [Blood & O-negative Apps](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/blood-and-onegative.md): Testing native Blood / O-negative binaries (`--platform linux`, `ONEG_TEST` v1) and Blood WASM modules (`snapshotMemory: true`).
+- [High-Scale Matrices, Emulators & Filmstrips](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/scale-matrices-and-emulators.md): `flowMatrix()`, compiled `app.batch()`, zero-dependency SQLite CRUD/RBAC & AI chat emulators, and `--filmstrip` raw-RGBA video export.
 
 ## Optional
 

@@ -186,6 +186,19 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Prototype macOS (<code>agent-desktop</code>)</span></td>
       </tr>
 
+      <tr>
+        <th scope="row">Native Linux / Blood O-negative &amp; WASM</th>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>linux</code> (<code>ONEG_TEST</code> v1, shared <code>Xvfb</code>, 0.16–0.92 ms trees) + <code>wasm</code> (cached compile + in-place <code>snapshotMemory</code>)</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only (browser-hosted WASM only)</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web only (browser-hosted WASM only)</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No O-negative or headless WASM linear-memory runner</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Mobile &amp; web only</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">iOS &amp; Android RN only</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native O-negative or WASM runner</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Mobile, TV &amp; macOS focus</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Web &amp; mobile focus</span></td>
+      </tr>
+
       <tr class="cmp-cat"><th colspan="10">2. Authoring, Languages &amp; Selectors</th></tr>
 
       <tr>
@@ -344,6 +357,19 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
         <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Universal standard on every real-device cloud</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note"><code>argent cloud</code> leases remote iOS simulators &amp; Android emulators; <code>argent providers</code> + Maestro/Appium shims</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">MicroVM / CI runners; limited mobile device clouds</span></td>
+      </tr>
+
+      <tr>
+        <th scope="row">Combinatorial Matrices, Local SQLite / AI Emulators &amp; Step Filmstrip</th>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note"><code>flowMatrix</code> (cartesian / pairwise + worker affinity), <code>app.batch()</code>, zero-dep SQLite CRUD/RBAC &amp; AI SSE emulators, <code>--filmstrip</code></span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Parameterized loops &amp; traces; bring your own DB/AI mocks &amp; matrix scheduler</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">JS loops &amp; <code>cy.intercept</code>; no built-in SQLite CRUD/RBAC or AI SSE emulator</span></td>
+        <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Custom fixtures &amp; mocks; no built-in SQLite/AI emulator or step filmstrip</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">YAML flows; no matrix/emulator toolkit</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Bring your own Jest fixtures &amp; backend mocks</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Bring your own runner &amp; backend mocks</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">Single-replay focus; no built-in SQLite/AI emulator</span></td>
+        <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No built-in matrix scheduler or SQLite/AI emulator</span></td>
       </tr>
 
       <tr class="cmp-cat"><th colspan="10">4. Debugging, Observability &amp; Quality</th></tr>
@@ -746,6 +772,25 @@ _(Notice the honest takeaway: pure native OS accessibility tree dumps take ~518�
 With `--changed-since origin/main` and `pathRuleFilter`, Spana ran only the **5 of 20** flows a PR
 change could affect, in `2.76 s` (4w Direct CDP). This is **not** a full-suite speed comparison — it
 measures the wall time saved by skipping unaffected flows in CI.
+
+### High-Scale Matrix (800 Flows / 16,240 States) & Blood Native Benchmarks
+
+In a separate standalone suite on 32-core Linux x64 (Ryzen 9 9950X3D, Bun 1.5.0, real headless
+Chromium + built-in SQLite CRUD/RBAC + OpenAI SSE AI chat emulator):
+
+- **800 flows / 16,240 UI states (`hydrated`):** `6,486 ms` median step-by-step `native` →
+  `3,464 ms` `dom` → **`1,377 ms` median** (**`1,046 ms` best cold CLI / `687 ms` in-runner**,
+  `1,164.5 flows/s · 23,639.0 states/s`) with compiled `app.batch()`. (`hot-cache`: `7,169 ms`
+  median; full every-step PNG capture runs ~`254 frames/s`.)
+- **1080p raw RGBA kernels (Rust vs Blood v0.0.22):** Eliminating PNG encode/decode gives
+  **83×–208×** speedups (`0.438 ms` vs `36.484 ms` diff; `0.122 ms` vs `25.405 ms` HUD annotate).
+  Blood v0.0.22 (`101 KB` cdylib) ties Rust on FNV-1a + dHash (`6.100 ms` vs `6.088 ms`, **39×**
+  faster than JS).
+- **Blood / O-negative & Blood WASM:** `tree` dumps in **0.16–0.92 ms**, taps in **1.83–4.41 ms**
+  (0 doubled IDs, 0 slow `EyeSeen` frames); `bloodver.wasm` ran **576/576 flows in `236 ms`**
+  (`2,440.7 flows/s`).
+
+[Full High-Scale & Blood Benchmarks →](/compare/high-scale-and-blood/)
 
 ### Run it yourself
 
