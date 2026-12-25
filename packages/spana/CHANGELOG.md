@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.45.0
+
+- **Blood / O-negative native driver & Blood WASM linear-memory snapshots:**
+  - Added `"linux"` and `"wasm"` platforms, `"o-negative"` driver engine (`apps.linux`, `apps.macos`, `apps.ios`, `apps.android` with `oNegative: ONegativeOptions`), and `ONEG_TEST` JSON-lines TCP v1 client (`tree`, `tap`, `reach`, `type`, `key`, `dark`, `idle`, `reset`, `shot`, `pictures`).
+  - Added per-worker isolated `ONEG_DIR`, ref-counted shared headless `Xvfb` on Linux, live process reuse with `reset`, X11 `import` screenshot fallback, cycle-safe `parseONegativeTree` (+ fast-check law test), `extractDoubledTestIds()`, and `EyeSeen` frame-phase profiling (`source: "o-negative"`).
+  - Upgraded `createWasmDriver` with cached `WebAssembly.Module` compilation and in-place linear-memory snapshot/restore (`apps.wasm.snapshotMemory`, default `true` for `"in-process"`).
+  - Measured live on Linux x64: `gallery` (`0.92 ms` tree / `4.41 ms` tap), `notes` (`0.16 ms` tree / `1.83 ms` tap), `workbench` (`0.30 ms` tree / `2.37 ms` tap), 0 doubled IDs, 0 slow `EyeSeen` frames; `bloodver.wasm` ran **576/576 flows in `236 ms`** (`2,440.7 flows/s`).
+- **Combinatorial state-matrix specs & worker-affinity scheduling:**
+  - Added `flowMatrix()` and `suite.matrix()` with `cartesian` and deterministic 2-wise `pairwise` expansion, `where`/`exclude` filters, and `affinityBy` worker-affinity lookahead scheduling across in-process and multi-process worker queues.
+- **Zero-dependency SQLite API & deterministic AI chat emulators:**
+  - Added `createApiEmulator()` backed by `bun:sqlite` (`PRAGMA synchronous=OFF; journal_mode=MEMORY; temp_store=MEMORY`, cached prepared statements, `node:sqlite`/memory fallbacks) with declarative CRUD, RBAC rules, per-worker isolated slots, sub-ms `serialize`/`deserialize` snapshots, and `/__spana/*` control endpoints.
+  - Added `createAiChatEmulator()` supporting 5 wire formats (`"openai"`, `"anthropic"`, `"vercel-ai"`, `"raw-sse"`, `"ndjson"`), scripted tool calls, citations, error injection, and `toRouteHandler()`.
+- **Compiled in-page step batching (`app.batch()`) & hydrated fixes:**
+  - Added `app.batch(ops)` (`BatchStepOp`) executing actions and assertions in a single CDP round-trip via `window.__spanaRt.runBatch(...)` with automatic cross-platform fallback.
+  - On the 800-flow / 16,240-state benchmark (32-core Linux, `hydrated`, real headless Chromium + SQLite + OpenAI SSE), suite wall time dropped from `6,486 ms` (`native`) and `3,464 ms` (`dom`) to **`1,377 ms` median** (**`1,046 ms` best cold CLI / `687 ms` in-runner**, `1,164.5 flows/s · 23,639.0 states/s`).
+  - Fixed hydrated untouched-tab double-launch reload in `cdp-browser.ts` and switched worker process reports to compact JSON.
+- **Every-step filmstrips & zero-PNG raw-RGBA native acceleration:**
+  - Added `--filmstrip` / `--step-frames` and `artifacts.stepFrames` (`StepFramesConfig`) generating a dark HUD-annotated `filmstrip.html` viewer with FNV-1a deduplication, optional Rust visual diffing, multi-process worker forwarding/merging, and `exportRawRgbaVideo()` (`h264_nvenc` with `libx264` fallback).
+  - Added Rust FFI exports (`spana_frame_fingerprint`, `spana_annotate_frame`, `spana_diff_rgba`, `spana_fingerprint_rgba`, `spana_annotate_rgba`) in `packages/spana-native` (eliminating PNG codec overhead for 83×–208× faster 1080p diff/HUD ops) plus the `packages/spana-blood` Blood v0.0.22 raw-RGBA benchmark crate.
+
 ## 0.44.0
 
 - **`webServer` per worker:** `webServer` can be a function, `({ workerIndex }) => ({ command, url })`. Each worker then gets its own servers, from its first flow to its last, so flows that write to the same data can run in parallel. Creating the data stays in your command. A 200-flow suite that shared one database went from 104 s to about 11 s with 16 workers, a pre-built app and an in-memory Postgres (see [Write fast flows](https://spana.antonwester.se/guides/fast-flows/)).
