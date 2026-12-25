@@ -46,6 +46,8 @@ const PLATFORMS = [
   "harmonyos",
   "macos",
   "windows",
+  "linux",
+  "wasm",
   "tvos",
   "android-tv",
 ] as const;

@@ -171,7 +171,7 @@ export interface WorkScheduler<T> {
   /** The next unit that conflicts with nothing running; waits while every remaining unit conflicts. `null` when none remain. */
   next(preference?: WorkerPreference<T>): Promise<WorkLease<T> | null>;
   /** Like `next`, without waiting: `"wait"` when units remain but none can start now. */
-  tryNext(): WorkLease<T> | null | "wait";
+  tryNext(preference?: WorkerPreference<T>): WorkLease<T> | null | "wait";
   /** Remove and return every unit not started yet (bail). */
   takeRemaining(): T[][];
   remaining(): number;

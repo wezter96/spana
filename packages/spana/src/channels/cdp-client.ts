@@ -19,6 +19,8 @@ import {
   serializeEvaluateArg,
   SPANA_INJECTED_RUNTIME_SCRIPT,
   SPANA_RUNTIME_MISSING_SENTINEL,
+  type BatchRunResponse,
+  type BatchStepOp,
   type DomChannel,
   type DomElementMatch,
   type DomFillOptions,
@@ -3910,6 +3912,17 @@ export class CdpDomChannel implements DomChannel {
     );
     if (mainFilled) return true;
     return (await this.fillChildSessions(selector, innerSel, value, rpcTimeout, opts)).ok;
+  }
+
+  async runBatch(ops: readonly BatchStepOp[], defaultTimeoutMs = 5_000): Promise<BatchRunResponse> {
+    const rpcTimeout = Math.max(defaultTimeoutMs + 10_000, this.timeoutMs, ops.length * 1_000);
+    const callExpr = buildInjectedCallScript("runBatch", ops, defaultTimeoutMs);
+    const res = await this.evaluateOnSessionWithTimeout<
+      BatchRunResponse | typeof SPANA_RUNTIME_MISSING_SENTINEL
+    >(undefined, callExpr, rpcTimeout);
+    if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res;
+    await this.evaluateOnSessionWithTimeout(undefined, SPANA_INJECTED_RUNTIME_SCRIPT, rpcTimeout);
+    return this.evaluateOnSessionWithTimeout<BatchRunResponse>(undefined, callExpr, rpcTimeout);
   }
 
   async fillDom(selector: Selector, value: string, opts?: DomFillOptions): Promise<boolean> {

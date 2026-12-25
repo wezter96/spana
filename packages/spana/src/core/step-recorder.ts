@@ -7,6 +7,7 @@ import type { Attachment, StepResult } from "../report/types.js";
 import type { ResolvedArtifactConfig } from "./artifacts.js";
 import { captureStepScreenshot } from "./artifacts.js";
 import { StepTimings, withStepTimings } from "./step-timing.js";
+import { createStepFilmstripRecorder, type StepFrameEntry } from "./step-filmstrip.js";
 import {
   createDomSnapshotStore,
   domSnapshotScript,
@@ -54,6 +55,10 @@ export interface StepRecorder {
   getDomSnapshots?(): DomSnapshotTrace | undefined;
   /** Call-site stack captured synchronously when the most recent failed step was invoked. */
   getLastFailureStack?(): string | undefined;
+  /** Flush any pending async filmstrip frame writes and return recorded entries. */
+  flushStepFrames?(): Promise<StepFrameEntry[]>;
+  /** Append already-executed step results from an in-page compiled `app.batch(...)` call. */
+  recordBatchSteps?(batchSteps: readonly StepResult[]): void;
 }
 
 export interface DomSnapshotTrace {
@@ -139,8 +144,32 @@ export function createStepRecorder(
   const steps: StepResult[] = [];
   let lastFailureStack: string | undefined;
   const dom = createDomSnapshotRecorder(driver, artifactConfig, platform);
-  const record = async (step: StepResult, before: DomCapture | undefined, startedAt: number) => {
+  const filmstrip = artifactConfig.stepFrames?.enabled
+    ? createStepFilmstripRecorder(
+        driver,
+        artifactConfig.outputDir,
+        artifactConfig.stepFrames,
+        flowName,
+        platform,
+      )
+    : undefined;
+  const record = async (
+    step: StepResult,
+    before: DomCapture | undefined,
+    startedAt: number,
+    isAction: boolean,
+  ) => {
     steps.push(step);
+    if (filmstrip) {
+      await filmstrip.capture({
+        stepIndex: steps.length,
+        command: step.command,
+        selector: step.selector,
+        status: step.status,
+        durationMs: step.durationMs,
+        isAction,
+      });
+    }
     if (dom) await runEffectPromise(dom.after(step, before, startedAt));
   };
 
@@ -181,6 +210,7 @@ export function createStepRecorder(
           ),
           before,
           startedAt,
+          Boolean(opts?.captureScreenshot),
         );
         return result;
       } catch (error) {
@@ -197,6 +227,7 @@ export function createStepRecorder(
           ),
           before,
           startedAt,
+          Boolean(opts?.captureScreenshot),
         );
         throw error;
       }
@@ -260,6 +291,21 @@ export function createStepRecorder(
         const timings: Record<string, number> = {};
         const afterDom = (step: StepResult) =>
           dom ? dom.after(step, domBefore, startedAt) : Effect.void;
+        const captureFilmstrip = (step: StepResult, stepIndex: number) =>
+          filmstrip
+            ? Effect.tryPromise({
+                try: () =>
+                  filmstrip.capture({
+                    stepIndex,
+                    command: step.command,
+                    selector: step.selector,
+                    status: step.status,
+                    durationMs: step.durationMs,
+                    isAction: Boolean(opts?.captureScreenshot),
+                  }),
+                catch: () => undefined,
+              }).pipe(Effect.ignore)
+            : Effect.void;
         const failed = (error: string, captureDom = true) =>
           Effect.suspend(() => {
             lastFailureStack = opts?.callSite?.stack;
@@ -273,7 +319,10 @@ export function createStepRecorder(
               timings,
             );
             steps.push(step);
-            return captureDom ? afterDom(step) : Effect.void;
+            const stepIndex = steps.length;
+            return captureDom
+              ? Effect.all([captureFilmstrip(step, stepIndex), afterDom(step)]).pipe(Effect.asVoid)
+              : Effect.void;
           });
         const passed = Effect.gen(function* () {
           const attachments: Attachment[] = [];
@@ -310,6 +359,7 @@ export function createStepRecorder(
             timings,
           );
           steps.push(step);
+          yield* captureFilmstrip(step, steps.length);
           yield* afterDom(step);
         });
         return effect.pipe(
@@ -334,6 +384,14 @@ export function createStepRecorder(
 
     getLastFailureStack() {
       return lastFailureStack;
+    },
+
+    async flushStepFrames() {
+      return filmstrip ? filmstrip.flush() : [];
+    },
+
+    recordBatchSteps(batchSteps) {
+      for (const s of batchSteps) steps.push(s);
     },
   };
 }

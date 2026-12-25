@@ -612,6 +612,8 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
     case "harmonyos":
     case "macos":
     case "windows":
+    case "linux":
+    case "wasm":
     case "tvos":
     case "android-tv":
       throw new Error(`Unsupported platform: ${opts.platform}`);

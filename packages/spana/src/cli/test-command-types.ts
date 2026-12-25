@@ -70,6 +70,8 @@ export interface TestCommandOptions {
   headed?: boolean;
   /** Enable Playwright-style interactive `trace.json` + `trace-viewer.html` generation. */
   trace?: boolean;
+  /** Capture every-step frames and write suite-wide `filmstrip.html` (`--filmstrip` / `--step-frames`). */
+  filmstrip?: boolean;
   /** Enable built-in browser web-app performance profiling (`--profile`). */
   profile?: boolean;
   /** Named projects to run (expands transitive `dependencies`). */
@@ -304,13 +306,23 @@ function applyWebAndCacheOverrides(config: ProvConfig, opts: TestCommandOptions)
     };
   }
   applyReplayCacheOverrides(config, opts);
-  if (opts.profile) {
-    return {
-      ...config,
-      profiling: { ...config.profiling, enabled: true },
+  let nextConfig = config;
+  if (opts.filmstrip) {
+    nextConfig = {
+      ...nextConfig,
+      artifacts: {
+        ...nextConfig.artifacts,
+        stepFrames: { ...nextConfig.artifacts?.stepFrames, enabled: true },
+      },
     };
   }
-  return config;
+  if (opts.profile) {
+    nextConfig = {
+      ...nextConfig,
+      profiling: { ...nextConfig.profiling, enabled: true },
+    };
+  }
+  return nextConfig;
 }
 
 function validateCapsJson(capsJson: string | undefined): boolean {

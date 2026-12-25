@@ -40,6 +40,37 @@ interface LoadedNativeLib {
     maxDiffRatio: number,
     layoutTolerant: boolean,
   ) => NativePngCompareResult | null;
+  fingerprintPng?: (png: Buffer | Uint8Array) => { fnv64: bigint; dhash64: bigint } | null;
+  annotateFrame?: (
+    png: Buffer | Uint8Array,
+    label: string,
+    statusOk: boolean,
+    clickX?: number,
+    clickY?: number,
+  ) => Buffer | null;
+  diffRgba?: (
+    a: Uint8Array,
+    b: Uint8Array,
+    width: number,
+    height: number,
+    threshold: number,
+    diffOut?: Uint8Array,
+  ) => number;
+  fingerprintRgba?: (
+    rgba: Uint8Array,
+    width: number,
+    height: number,
+  ) => { fnv64: bigint; dhash64: bigint } | null;
+  annotateRgba?: (
+    src: Uint8Array,
+    width: number,
+    height: number,
+    label: string,
+    statusOk: boolean,
+    clickX?: number,
+    clickY?: number,
+    dst?: Uint8Array,
+  ) => Uint8Array | null;
   tokenizeXml: (xml: string, wrapperTag: string) => NativeXmlRawNode[] | null;
   libraryPath: string;
 }
@@ -69,6 +100,53 @@ type CompareRgbaSymbol = (
   layoutTolerant: number,
   resultPtr: number,
 ) => void;
+
+type FingerprintPngSymbol = (
+  pngPtr: number,
+  pngLen: number,
+  outFnv: number,
+  outDhash: number,
+) => number;
+
+type AnnotateFrameSymbol = (
+  pngPtr: number,
+  pngLen: number,
+  labelPtr: number,
+  labelLen: number,
+  statusOk: number,
+  clickX: number,
+  clickY: number,
+  outBufPtr: number,
+) => number;
+
+type DiffRgbaSymbol = (
+  aPtr: number,
+  bPtr: number,
+  width: number,
+  height: number,
+  threshold: number,
+  diffOutPtr: number,
+) => bigint | number;
+
+type FingerprintRgbaSymbol = (
+  rgbaPtr: number,
+  width: number,
+  height: number,
+  outFnv: number,
+  outDhash: number,
+) => number;
+
+type AnnotateRgbaSymbol = (
+  srcPtr: number,
+  width: number,
+  height: number,
+  labelPtr: number,
+  labelLen: number,
+  passed: number,
+  tapX: number,
+  tapY: number,
+  dstPtr: number,
+) => number;
 
 type TokenizeXmlSymbol = (
   xmlPtr: number,
@@ -406,6 +484,194 @@ function createNativeTokenizeXml(
   };
 }
 
+function isFingerprintPngSymbol(value: unknown): value is FingerprintPngSymbol {
+  return typeof value === "function";
+}
+
+function isAnnotateFrameSymbol(value: unknown): value is AnnotateFrameSymbol {
+  return typeof value === "function";
+}
+
+function isDiffRgbaSymbol(value: unknown): value is DiffRgbaSymbol {
+  return typeof value === "function";
+}
+
+function isFingerprintRgbaSymbol(value: unknown): value is FingerprintRgbaSymbol {
+  return typeof value === "function";
+}
+
+function isAnnotateRgbaSymbol(value: unknown): value is AnnotateRgbaSymbol {
+  return typeof value === "function";
+}
+
+function openFilmstripSymbols(
+  ffi: BunFfiModule,
+  libPath: string,
+): {
+  fingerprint: FingerprintPngSymbol | null;
+  annotate: AnnotateFrameSymbol | null;
+  diffRgba: DiffRgbaSymbol | null;
+  fingerprintRgba: FingerprintRgbaSymbol | null;
+  annotateRgba: AnnotateRgbaSymbol | null;
+} {
+  try {
+    const { u8, u32, u64, f64, i32, ptr } = Object.assign({ u8: "u8" }, ffi.FFIType);
+    const lib = ffi.dlopen(libPath, {
+      spana_frame_fingerprint: {
+        args: [ptr, u64, ptr, ptr],
+        returns: i32,
+      },
+      spana_annotate_frame: {
+        args: [ptr, u64, ptr, u64, i32, i32, i32, ptr],
+        returns: i32,
+      },
+      spana_diff_rgba: {
+        args: [ptr, ptr, u32, u32, f64, ptr],
+        returns: u64,
+      },
+      spana_fingerprint_rgba: {
+        args: [ptr, u32, u32, ptr, ptr],
+        returns: i32,
+      },
+      spana_annotate_rgba: {
+        args: [ptr, u32, u32, ptr, u64, u8, i32, i32, ptr],
+        returns: i32,
+      },
+    });
+    const syms = isRecord(lib.symbols) ? lib.symbols : {};
+    const fp = syms["spana_frame_fingerprint"];
+    const ann = syms["spana_annotate_frame"];
+    const dRgba = syms["spana_diff_rgba"];
+    const fpRgba = syms["spana_fingerprint_rgba"];
+    const annRgba = syms["spana_annotate_rgba"];
+    return {
+      fingerprint: isFingerprintPngSymbol(fp) ? fp : null,
+      annotate: isAnnotateFrameSymbol(ann) ? ann : null,
+      diffRgba: isDiffRgbaSymbol(dRgba) ? dRgba : null,
+      fingerprintRgba: isFingerprintRgbaSymbol(fpRgba) ? fpRgba : null,
+      annotateRgba: isAnnotateRgbaSymbol(annRgba) ? annRgba : null,
+    };
+  } catch {
+    return {
+      fingerprint: null,
+      annotate: null,
+      diffRgba: null,
+      fingerprintRgba: null,
+      annotateRgba: null,
+    };
+  }
+}
+
+function createNativeDiffRgba(
+  ffi: BunFfiModule,
+  diffFn: DiffRgbaSymbol,
+): NonNullable<LoadedNativeLib["diffRgba"]> {
+  return (a, b, width, height, threshold, diffOut) => {
+    const outPtr = diffOut ? ffi.ptr(diffOut) : 0;
+    return Number(diffFn(ffi.ptr(a), ffi.ptr(b), width, height, threshold, outPtr));
+  };
+}
+
+function createNativeFingerprintRgba(
+  ffi: BunFfiModule,
+  fingerprintFn: FingerprintRgbaSymbol,
+): NonNullable<LoadedNativeLib["fingerprintRgba"]> {
+  const fnvBuf = new ArrayBuffer(8);
+  const dhashBuf = new ArrayBuffer(8);
+  const fnvBytes = new Uint8Array(fnvBuf);
+  const dhashBytes = new Uint8Array(dhashBuf);
+  const fnvView = new DataView(fnvBuf);
+  const dhashView = new DataView(dhashBuf);
+  return (rgba, width, height) => {
+    const rc = fingerprintFn(ffi.ptr(rgba), width, height, ffi.ptr(fnvBytes), ffi.ptr(dhashBytes));
+    if (rc !== 0) return null;
+    return {
+      fnv64: fnvView.getBigUint64(0, true),
+      dhash64: dhashView.getBigUint64(0, true),
+    };
+  };
+}
+
+function createNativeAnnotateRgba(
+  ffi: BunFfiModule,
+  annotateFn: AnnotateRgbaSymbol,
+): NonNullable<LoadedNativeLib["annotateRgba"]> {
+  const encoder = new TextEncoder();
+  return (src, width, height, label, statusOk, clickX = -1, clickY = -1, dst) => {
+    const target = dst ?? new Uint8Array(width * (height + 36) * 4);
+    const labelBytes = encoder.encode(label);
+    const rc = annotateFn(
+      ffi.ptr(src),
+      width,
+      height,
+      labelBytes.byteLength > 0 ? ffi.ptr(labelBytes) : 0,
+      labelBytes.byteLength,
+      statusOk ? 1 : 0,
+      Math.round(clickX),
+      Math.round(clickY),
+      ffi.ptr(target),
+    );
+    return rc === 0 ? target : null;
+  };
+}
+
+function createNativeFingerprintPng(
+  ffi: BunFfiModule,
+  fingerprintFn: FingerprintPngSymbol,
+): NonNullable<LoadedNativeLib["fingerprintPng"]> {
+  const fnvBuf = new ArrayBuffer(8);
+  const dhashBuf = new ArrayBuffer(8);
+  const fnvBytes = new Uint8Array(fnvBuf);
+  const dhashBytes = new Uint8Array(dhashBuf);
+  const fnvView = new DataView(fnvBuf);
+  const dhashView = new DataView(dhashBuf);
+  return (png) => {
+    const arr = toBytes(png);
+    if (arr.byteLength === 0) return null;
+    const rc = fingerprintFn(ffi.ptr(arr), arr.byteLength, ffi.ptr(fnvBytes), ffi.ptr(dhashBytes));
+    if (rc !== 0) return null;
+    return {
+      fnv64: fnvView.getBigUint64(0, true),
+      dhash64: dhashView.getBigUint64(0, true),
+    };
+  };
+}
+
+function createNativeAnnotateFrame(
+  ffi: BunFfiModule,
+  symbols: SpanaFfiSymbols,
+  annotateFn: AnnotateFrameSymbol,
+): NonNullable<LoadedNativeLib["annotateFrame"]> {
+  const bufScratch = new ArrayBuffer(16);
+  const bufView = new DataView(bufScratch);
+  const bufBytes = new Uint8Array(bufScratch);
+  const encoder = new TextEncoder();
+  return (png, label, statusOk, clickX = -1, clickY = -1) => {
+    const arr = toBytes(png);
+    if (arr.byteLength === 0) return null;
+    const labelBytes = encoder.encode(label);
+    const rc = annotateFn(
+      ffi.ptr(arr),
+      arr.byteLength,
+      labelBytes.byteLength > 0 ? ffi.ptr(labelBytes) : 0,
+      labelBytes.byteLength,
+      statusOk ? 1 : 0,
+      Math.round(clickX),
+      Math.round(clickY),
+      ffi.ptr(bufBytes),
+    );
+    if (rc !== 0) return null;
+    const outPtr = Number(bufView.getBigUint64(0, true));
+    const outLen = Number(bufView.getBigUint64(8, true));
+    if (outPtr === 0 || outLen === 0) return null;
+    try {
+      return Buffer.from(new Uint8Array(ffi.toArrayBuffer(outPtr, 0, outLen)));
+    } finally {
+      symbols.spana_free_buffer(outPtr, outLen);
+    }
+  };
+}
+
 function loadNativeAccelerator(): LoadedNativeLib | null {
   if (nativeState.attempted) return nativeState.lib;
   nativeState.attempted = true;
@@ -422,10 +688,26 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
     const symbols = ffi ? openNativeSymbols(ffi, libPath) : null;
     if (ffi && symbols) {
       const rgba = openCompareRgbaSymbol(ffi, libPath);
+      const filmstrip = openFilmstripSymbols(ffi, libPath);
       nativeState.lib = {
         libraryPath: libPath,
         comparePng: createNativeComparePng(ffi, symbols),
         ...ifTruthy(rgba, (fn) => ({ compareRgba: createNativeCompareRgba(ffi, symbols, fn) })),
+        ...ifTruthy(filmstrip.fingerprint, (fn) => ({
+          fingerprintPng: createNativeFingerprintPng(ffi, fn),
+        })),
+        ...ifTruthy(filmstrip.annotate, (fn) => ({
+          annotateFrame: createNativeAnnotateFrame(ffi, symbols, fn),
+        })),
+        ...ifTruthy(filmstrip.diffRgba, (fn) => ({
+          diffRgba: createNativeDiffRgba(ffi, fn),
+        })),
+        ...ifTruthy(filmstrip.fingerprintRgba, (fn) => ({
+          fingerprintRgba: createNativeFingerprintRgba(ffi, fn),
+        })),
+        ...ifTruthy(filmstrip.annotateRgba, (fn) => ({
+          annotateRgba: createNativeAnnotateRgba(ffi, fn),
+        })),
         tokenizeXml: createNativeTokenizeXml(ffi, symbols),
       };
     }
@@ -518,4 +800,81 @@ export function tokenizeXmlNative(xml: string, wrapperTag: string): NativeXmlRaw
     }
   }
   return result;
+}
+
+/** Compute 64-bit FNV-1a exact hash + 9x8 perceptual dHash from PNG bytes via native Rust. */
+export function fingerprintPngNative(
+  png: Buffer | Uint8Array,
+): { fnv64: bigint; dhash64: bigint } | null {
+  const fn = loadNativeAccelerator()?.fingerprintPng;
+  if (!fn) return null;
+  try {
+    return fn(png);
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Native fingerprintPng failed: ${String(err)}\n`);
+    }
+    return null;
+  }
+}
+
+/** Annotate a PNG frame with a crisp dark bottom HUD bar and optional click ring via native Rust. */
+export function annotateFrameNative(
+  png: Buffer | Uint8Array,
+  label: string,
+  statusOk: boolean,
+  clickX = -1,
+  clickY = -1,
+): Buffer | null {
+  const fn = loadNativeAccelerator()?.annotateFrame;
+  if (!fn) return null;
+  try {
+    return fn(png, label, statusOk, clickX, clickY);
+  } catch (err) {
+    if (process.env["SPANA_DEBUG"]) {
+      process.stderr.write(`[spana] Native annotateFrame failed: ${String(err)}\n`);
+    }
+    return null;
+  }
+}
+
+/** Zero-PNG raw RGBA8888 perceptual diff count via native Rust. */
+export function diffRgbaNative(
+  a: Uint8Array,
+  b: Uint8Array,
+  width: number,
+  height: number,
+  threshold: number,
+  diffOut?: Uint8Array,
+): number | null {
+  const fn = loadNativeAccelerator()?.diffRgba;
+  if (!fn) return null;
+  return fn(a, b, width, height, threshold, diffOut);
+}
+
+/** Zero-PNG raw RGBA8888 FNV-1a 64-bit exact hash + 9x8 perceptual dHash via native Rust. */
+export function fingerprintRgbaNative(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+): { fnv64: bigint; dhash64: bigint } | null {
+  const fn = loadNativeAccelerator()?.fingerprintRgba;
+  if (!fn) return null;
+  return fn(rgba, width, height);
+}
+
+/** Zero-PNG raw RGBA8888 36px dark HUD bar + status dot + click ring via native Rust. */
+export function annotateRgbaNative(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  label: string,
+  statusOk: boolean,
+  clickX = -1,
+  clickY = -1,
+  dst?: Uint8Array,
+): Uint8Array | null {
+  const fn = loadNativeAccelerator()?.annotateRgba;
+  if (!fn) return null;
+  return fn(src, width, height, label, statusOk, clickX, clickY, dst);
 }

@@ -1,0 +1,142 @@
+{
+  "recordedAt": "2026-12-26T00:12:00Z",
+  "host": {
+    "cpus": 32,
+    "runtime": "bun 1.5.0",
+    "os": "linux",
+    "gpu": "NVIDIA GeForce RTX 5090 (32 GiB)"
+  },
+  "matrix": {
+    "axes": {
+      "workspace": ["weyland", "tyrell", "stark", "cyberdyne"],
+      "role": ["admin", "editor", "analyst", "viewer"],
+      "dataState": ["empty", "seeded", "populated", "enterprise", "archived"],
+      "journey": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    },
+    "totalFlows": 800,
+    "totalSteps": 16240,
+    "backend": "Spana createApiEmulator (SQLite CRUD/RBAC, PRAGMA synchronous=OFF/MEMORY, cached prepared statements) + createAiChatEmulator (OpenAI SSE streaming with tool calls and citations) over Bun.serve"
+  },
+  "pairedCeilingLadder": {
+    "loadAverage": 10.78,
+    "variants": [
+      {
+        "name": "step-by-step native (32w/16wpp/16ctx, hydrated)",
+        "runsMs": [6733, 6197, 6486],
+        "medianMs": 6486,
+        "flowsPerSec": 123.3,
+        "statesPerSec": 2503.9,
+        "speedupVsBaseline": 1.0
+      },
+      {
+        "name": "step-by-step dom (32w/32wpp/32ctx, hydrated)",
+        "runsMs": [3449, 3464, 3535],
+        "medianMs": 3464,
+        "flowsPerSec": 230.9,
+        "statesPerSec": 4688.2,
+        "speedupVsBaseline": 1.87
+      },
+      {
+        "name": "compiled app.batch() cold CLI (32w/32wpp/32ctx, hydrated)",
+        "runsMs": [1311, 1377, 1406],
+        "medianMs": 1377,
+        "flowsPerSec": 581.0,
+        "statesPerSec": 11793.8,
+        "speedupVsBaseline": 4.71
+      },
+      {
+        "name": "compiled app.batch() warm daemon (32w/32wpp/32ctx, hydrated)",
+        "runsMs": [1493, 1398, 1407],
+        "medianMs": 1407,
+        "flowsPerSec": 568.6,
+        "statesPerSec": 11542.3,
+        "speedupVsBaseline": 4.61
+      },
+      {
+        "name": "compiled app.batch() cold CLI (48w/24wpp/24ctx, hydrated)",
+        "runsMs": [1436, 1436, 1458],
+        "medianMs": 1436,
+        "flowsPerSec": 557.1,
+        "statesPerSec": 11309.2,
+        "speedupVsBaseline": 4.52
+      },
+      {
+        "name": "compiled app.batch() cold CLI (64w/32wpp/32ctx, hydrated)",
+        "runsMs": [1639, 2063, 1670],
+        "medianMs": 1670,
+        "flowsPerSec": 479.0,
+        "statesPerSec": 9724.6,
+        "speedupVsBaseline": 3.88
+      },
+      {
+        "name": "compiled app.batch() hot-cache (32w/16wpp/16ctx)",
+        "runsMs": [7250, 7148, 7169],
+        "medianMs": 7169,
+        "flowsPerSec": 111.6,
+        "statesPerSec": 2265.3,
+        "speedupVsBaseline": 0.9
+      }
+    ],
+    "bestSingleRunBreakdown": {
+      "variant": "compiled app.batch() cold CLI (32w/32wpp/32ctx, hydrated)",
+      "wallMs": 1046,
+      "runnerDurationMs": 687,
+      "startupAndTeardownMs": 359,
+      "avgPerFlowMs": 27.0,
+      "avgBodyMs": 22.1,
+      "avgSetupMs": 4.86,
+      "inFlowParallelEstMs": 675,
+      "runnerFlowsPerSec": 1164.5,
+      "runnerStatesPerSec": 23639.0,
+      "passed": 800,
+      "failed": 0
+    }
+  },
+  "priorRunModes": {
+    "hydratedPreBatch": {
+      "workers": 32,
+      "maxWorkersPerProcess": 16,
+      "flows": 800,
+      "steps": 16240,
+      "runsMs": [5606, 5514, 5250],
+      "medianMs": 5514
+    },
+    "hydratedProfilePreBatch": {
+      "workers": 32,
+      "maxWorkersPerProcess": 16,
+      "flows": 800,
+      "steps": 17040,
+      "runsMs": [5418],
+      "medianMs": 5418
+    },
+    "hotCachePreBatch": {
+      "workers": 32,
+      "maxWorkersPerProcess": 16,
+      "flows": 800,
+      "steps": 16240,
+      "runsMs": [10457, 10233, 10687],
+      "medianMs": 10457
+    },
+    "freshSlice200": {
+      "workers": 32,
+      "maxWorkersPerProcess": 16,
+      "grep": "weyland",
+      "flows": 200,
+      "steps": 4060,
+      "runsMs": [4067],
+      "medianMs": 4067
+    },
+    "hydratedFilmstripSlice50": {
+      "workers": 16,
+      "maxWorkersPerProcess": 16,
+      "grep": "weyland/admin",
+      "flows": 50,
+      "steps": 1015,
+      "runsMs": [3990],
+      "medianMs": 3990,
+      "framesPerSec": 254.4
+    }
+  },
+  "bloodVsRustSummaryFile": "blood-vs-rust.json",
+  "demoRecording": "spana-ceiling-demo.mp4"
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "spana_blood"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["spana_blood_*"] }
+}

@@ -160,6 +160,9 @@ export function normalizeRole(
     case "macos":
     case "windows":
       return elementType.replace(/^AX/, "").toLowerCase();
+    case "linux":
+    case "wasm":
+      return elementType.toLowerCase();
   }
   return elementType.toLowerCase();
 }
@@ -235,6 +238,7 @@ export function isFocusable(
       );
     case "macos":
     case "windows":
+    case "linux":
       return element.focused === true || element.clickable === true;
   }
   return false;

@@ -53,6 +53,42 @@ export type WebUrlResolver =
   | string
   | ((ctx: { workerIndex: number; parallelIndex: number }) => string);
 
+export interface ONegativeOptions {
+  /** Loopback host for the O-negative protocol v1 test socket (default: "127.0.0.1"). */
+  remoteHost?: string;
+  /** Attach directly to an already-listening `ONEG_TEST` port. */
+  remotePort?: number;
+  /** Auth token paired with `remotePort` (at least 16 characters). */
+  remoteToken?: string;
+  /** Isolated app data directory (`ONEG_DIR`). Defaults to a temporary directory per worker. */
+  dataDir?: string;
+  /** Default idle/reset timeout in ms (default: 10000). */
+  idleTimeoutMs?: number;
+  /** Reuse the live running process across flows via protocol `reset` (default: true). */
+  reuseRunningApp?: boolean;
+  /** Window / headless Xvfb viewport dimensions (default: 1280x820). */
+  viewport?: { width: number; height: number };
+  /** Use a shared headless `Xvfb` display on Linux: `"auto"` (default when headless and no DISPLAY/WAYLAND_DISPLAY), `true`, or `false`. */
+  xvfb?: boolean | "auto";
+}
+
+export interface LinuxAppConfig extends ONegativeOptions {
+  /** Path to the compiled Linux native executable (e.g. `dist/linux/notes/notes`). */
+  appPath?: string;
+  /** Extra CLI arguments passed to the binary. */
+  args?: string[];
+  /** Working directory for launch. */
+  cwd?: string;
+  /** Extra environment variables passed to the binary. */
+  env?: Record<string, string>;
+  /** Driver engine: `"o-negative"` (default for Linux native Blood apps). */
+  engine?: "o-negative";
+  /** Run headless via shared `Xvfb` when no display is attached (default: true). */
+  headless?: boolean;
+  /** Optional spana-bridge override. */
+  bridge?: BridgeConfig;
+}
+
 export interface AppConfig {
   url?: WebUrlResolver;
   packageName?: string;
@@ -76,7 +112,9 @@ export interface AppConfig {
    * - iOS: `"auto"` (default, WDA on macOS or `agent-sim` on Linux when available), `"wda"`, or
    *   `"agent-sim"` (Linux iOS Simulator via `Developing-Gamer/agent-sim`).
    */
-  engine?: "auto" | "agent" | "uiautomator2" | "apksim" | "wda" | "agent-sim";
+  engine?: "auto" | "agent" | "uiautomator2" | "apksim" | "wda" | "agent-sim" | "o-negative";
+  /** Options for `engine: "o-negative"` (Blood / O-negative protocol v1 apps). */
+  oNegative?: ONegativeOptions;
   /** Path to the `apksim` binary for `engine: "apksim"` (default: `apksim` on PATH). */
   apksimBinaryPath?: string;
   /** Attach to an already-running `apksim --control <port>` instead of launching one. */
@@ -204,7 +242,9 @@ export interface MacOSAppConfig {
    * Driver engine: `"jxa"` (default, zero Appium), `"background"` (clicks and types without your
    * pointer, through `computer-use`; needs `appName`) or `"appium-mac2"` (W3C Appium Mac2 fallback)
    */
-  engine?: "jxa" | "background" | "appium-mac2";
+  engine?: "jxa" | "background" | "appium-mac2" | "o-negative";
+  /** Options for `engine: "o-negative"` (Blood / O-negative protocol v1 apps). */
+  oNegative?: ONegativeOptions;
   /** The `computer-use` program when `engine: "background"` (default: the one on `PATH`) */
   computerUsePath?: string;
   /** Appium Mac2 server URL when `engine: "appium-mac2"` */
@@ -289,6 +329,8 @@ export interface WasmAppConfig {
   preopens?: Record<string, string>;
   /** Optional export function name invoked on launch (default: `_start` for WASI). */
   entryExport?: string;
+  /** Snapshot initial linear memory after instantiation and restore in-place between flows (default: true for in-process). */
+  snapshotMemory?: boolean;
 }
 
 export type StorybookValue = string | number | boolean | null;
@@ -597,6 +639,28 @@ export interface HarArtifactOptions {
   maxBodyBytes?: number;
 }
 
+export interface StepFramesConfig {
+  enabled?: boolean;
+  /** `"all"` captures actions + assertions; `"actions"` captures action steps only. Default: `"all"`. */
+  mode?: "all" | "actions";
+  /** Image format for captured frames. Default: `"jpeg"` (`"png"` when `visualDiff` or `annotate` is enabled). */
+  format?: "jpeg" | "png";
+  /** JPEG quality 1–100. Default: 72. */
+  quality?: number;
+  /** Skip re-writing consecutive identical frames by FNV-1a hash. Default: true. */
+  deduplicate?: boolean;
+  /** Burn dark Profound-style bottom HUD strip & click ring into saved PNGs via Rust `spana_annotate_frame`. Default: false. */
+  annotate?: boolean;
+  /** Compare each step frame against baselines via Rust native visual diff. Default: false. */
+  visualDiff?: boolean;
+  /** Directory for step-level visual baselines. Default: `".spana/step-baselines"`. */
+  baselinesDir?: string;
+  /** Export a compiled MP4 reel via `ffmpeg`. Default: false. */
+  exportMp4?: boolean;
+  /** App label displayed in the left HUD breadcrumb. */
+  appLabel?: string;
+}
+
 export interface ArtifactConfig {
   outputDir?: string;
   captureOnFailure?: boolean;
@@ -626,6 +690,8 @@ export interface ArtifactConfig {
   domSnapshots?: boolean;
   /** Automatically attach Android `adb logcat` / iOS Simulator crash logs on native failure (default: true). */
   nativeLogs?: boolean;
+  /** Capture every-step frames (actions + assertions) for Profound-style virtualized `filmstrip.html` review & optional visual diffing. */
+  stepFrames?: StepFramesConfig;
 }
 
 /** Flow outcome passed to `hooks.afterEach` (`result`) and `hooks.afterAll` (`summary.results`). */
@@ -688,6 +754,8 @@ export interface ProvConfig {
     electrobun?: ElectrobunAppConfig;
     macos?: MacOSAppConfig;
     windows?: WindowsAppConfig;
+    linux?: LinuxAppConfig;
+    wasm?: WasmAppConfig;
     "android-tv"?: AndroidTvAppConfig;
     tvos?: TvOSAppConfig;
   };
@@ -865,6 +933,8 @@ const platformSchema = z.enum([
   "electrobun",
   "macos",
   "windows",
+  "linux",
+  "wasm",
   "tvos",
   "android-tv",
 ]);
@@ -908,6 +978,49 @@ const webUrlResolverSchema = z.union([
   ),
 ]);
 
+const oNegativeOptionsSchema = z
+  .object({
+    remoteHost: z.string().min(1).optional(),
+    remotePort: z.number().int().positive().optional(),
+    remoteToken: z.string().min(16).optional(),
+    dataDir: z.string().min(1).optional(),
+    idleTimeoutMs: z.number().positive().optional(),
+    reuseRunningApp: z.boolean().optional(),
+    viewport: z
+      .object({
+        width: z.number().int().positive(),
+        height: z.number().int().positive(),
+      })
+      .strict()
+      .optional(),
+    xvfb: z.union([z.boolean(), z.literal("auto")]).optional(),
+  })
+  .strict();
+
+const linuxAppConfigSchema = oNegativeOptionsSchema
+  .extend({
+    appPath: z.string().min(1).optional(),
+    args: z.array(z.string()).optional(),
+    cwd: z.string().min(1).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    engine: z.literal("o-negative").optional(),
+    headless: z.boolean().optional(),
+    bridge: bridgeConfigSchema.optional(),
+  })
+  .strict();
+
+const wasmAppConfigSchema = z
+  .object({
+    modulePath: z.string().min(1).optional(),
+    runtime: z.enum(["in-process", "wasi", "wasmtime"]).optional(),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    preopens: z.record(z.string(), z.string()).optional(),
+    entryExport: z.string().min(1).optional(),
+    snapshotMemory: z.boolean().optional(),
+  })
+  .strict();
+
 const appConfigSchema = z
   .object({
     url: webUrlResolverSchema.optional(),
@@ -919,7 +1032,10 @@ const appConfigSchema = z
     webkitInspectorPort: z.number().int().positive().optional(),
     cdpPort: z.number().int().positive().optional(),
     locale: z.string().min(1).optional(),
-    engine: z.enum(["auto", "agent", "uiautomator2", "apksim", "wda", "agent-sim"]).optional(),
+    engine: z
+      .enum(["auto", "agent", "uiautomator2", "apksim", "wda", "agent-sim", "o-negative"])
+      .optional(),
+    oNegative: oNegativeOptionsSchema.optional(),
     apksimBinaryPath: z.string().min(1).optional(),
     apksimControlPort: z.number().int().positive().optional(),
     apksimHeadless: z.boolean().optional(),
@@ -980,7 +1096,8 @@ const macosAppConfigSchema = z
     bundleId: z.string().min(1).optional(),
     appName: z.string().min(1).optional(),
     appPath: z.string().min(1).optional(),
-    engine: z.enum(["jxa", "background", "appium-mac2"]).optional(),
+    engine: z.enum(["jxa", "background", "appium-mac2", "o-negative"]).optional(),
+    oNegative: oNegativeOptionsSchema.optional(),
     computerUsePath: z.string().min(1).optional(),
     appiumUrl: z.string().url().optional(),
     bridge: bridgeConfigSchema.optional(),
@@ -1263,6 +1380,21 @@ const artifactConfigSchema = z
     trace: z.boolean().optional(),
     domSnapshots: z.boolean().optional(),
     nativeLogs: z.boolean().optional(),
+    stepFrames: z
+      .object({
+        enabled: z.boolean().optional(),
+        mode: z.enum(["all", "actions"]).optional(),
+        format: z.enum(["jpeg", "png"]).optional(),
+        quality: z.number().int().min(1).max(100).optional(),
+        deduplicate: z.boolean().optional(),
+        annotate: z.boolean().optional(),
+        visualDiff: z.boolean().optional(),
+        baselinesDir: z.string().min(1).optional(),
+        exportMp4: z.boolean().optional(),
+        appLabel: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -1296,6 +1428,8 @@ const provConfigZodSchema = z
         electrobun: electrobunAppConfigSchema.optional(),
         macos: macosAppConfigSchema.optional(),
         windows: windowsAppConfigSchema.optional(),
+        linux: linuxAppConfigSchema.optional(),
+        wasm: wasmAppConfigSchema.optional(),
         "android-tv": androidTvAppConfigSchema.optional(),
         tvos: tvosAppConfigSchema.optional(),
       })

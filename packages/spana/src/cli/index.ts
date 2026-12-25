@@ -27,6 +27,8 @@ function parsePlatform(value: string): Platform | undefined {
     case "electrobun":
     case "macos":
     case "windows":
+    case "linux":
+    case "wasm":
     case "tvos":
     case "android-tv":
       return value;
@@ -73,7 +75,7 @@ function printTestHelp(): void {
   console.log("");
   console.log("Options:");
   console.log(
-    "  --platform <list>          Platforms to test (web,android,ios,electron,electrobun,macos,windows,tvos,android-tv)",
+    "  --platform <list>          Platforms to test (web,android,ios,linux,wasm,electron,electrobun,macos,windows,tvos,android-tv)",
   );
   console.log(
     "  --project <name>           Named project(s) from spana.config.ts (comma-separated)",
@@ -100,6 +102,9 @@ function printTestHelp(): void {
   console.log("  --browser <name>           chromium|firefox|webkit");
   console.log("  --headed                   Run web browser visibly");
   console.log("  --trace                    Record interactive trace bundle");
+  console.log(
+    "  --filmstrip                Capture every-step frames (actions + assertions) & write filmstrip.html",
+  );
   console.log(
     "  --profile                  Profile web app performance (Web Vitals, LoAF, slow APIs) and write perf-report.json",
   );
@@ -156,6 +161,7 @@ if (command === "test") {
   let recordImpact = false;
   let headed = false;
   let trace = false;
+  let filmstrip = false;
   let profile = false;
   let projects: string[] | undefined;
 
@@ -290,6 +296,8 @@ if (command === "test") {
       headed = true;
     } else if (arg === "--trace") {
       trace = true;
+    } else if (arg === "--filmstrip" || arg === "--step-frames") {
+      filmstrip = true;
     } else if (arg === "--profile") {
       profile = true;
     } else if (arg === "--project" && next) {
@@ -348,6 +356,7 @@ if (command === "test") {
     recordImpact,
     headed,
     trace,
+    filmstrip,
     profile,
     projects,
   });
@@ -951,6 +960,8 @@ if (command === "test") {
     "electrobun",
     "macos",
     "windows",
+    "linux",
+    "wasm",
   ]);
   if (jsonMode) {
     printMachinePayload(

@@ -40,12 +40,15 @@ export interface ParallelRunnerConfig {
    */
   durationHintsMs?: Record<string, number>;
   /** Optional dynamic cross-process queue claimer (used by `spana test --workers N --processes M`). */
-  claimNextFlow?: () => Promise<FlowDefinition | null>;
+  claimNextFlow?: (affinity?: string) => Promise<FlowDefinition | null>;
   /**
    * Optional dynamic cross-process work-unit claimer preserving indivisible serial groups across
    * `--processes M`. `finished` is the unit this worker just completed (its locks are released).
    */
-  claimNextWorkUnit?: (finished?: FlowDefinition[]) => Promise<FlowDefinition[] | null>;
+  claimNextWorkUnit?: (
+    finished?: FlowDefinition[],
+    affinity?: string,
+  ) => Promise<FlowDefinition[] | null>;
   /** Give back a claimed unit's locks when a worker stops without claiming again. */
   releaseWorkUnit?: (unit: FlowDefinition[]) => Promise<void>;
   /** Exclusive flows / locks by tag (`config.scheduling`). Flow-level `exclusive` / `locks` always apply. */
@@ -118,6 +121,7 @@ export interface ParallelResult {
 
 interface HeldWorkUnitRef {
   current: FlowDefinition[] | undefined;
+  lastAffinity: string | undefined;
 }
 
 interface WorkerStatsEntry {
@@ -296,25 +300,37 @@ function processNextWorkerUnit(
 ): Effect.Effect<boolean> {
   return Effect.gen(function* () {
     const { claimNextWorkUnit, claimNextFlow } = state.config;
+    const preferredAffinity = heldRef.lastAffinity;
     if (claimNextWorkUnit) {
       const finished = heldRef.current;
       heldRef.current = undefined;
-      const claimedUnit = yield* tryAsDriverEffect(() => claimNextWorkUnit(finished));
+      const claimedUnit = yield* tryAsDriverEffect(() =>
+        claimNextWorkUnit(finished, preferredAffinity),
+      );
       if (!claimedUnit || claimedUnit.length === 0) return false;
       heldRef.current = claimedUnit;
+      heldRef.lastAffinity = claimedUnit[0]?.config.affinity ?? preferredAffinity;
       yield* runUnit(claimedUnit);
       return true;
     }
 
     if (claimNextFlow) {
-      const claimed = yield* tryAsDriverEffect(() => claimNextFlow());
+      const claimed = yield* tryAsDriverEffect(() => claimNextFlow(preferredAffinity));
       if (!claimed) return false;
+      heldRef.lastAffinity = claimed.config.affinity ?? preferredAffinity;
       yield* runUnit([claimed]);
       return true;
     }
 
-    const lease = yield* tryAsDriverEffect(() => state.scheduler.next());
+    const preference = preferredAffinity
+      ? {
+          lookahead: 16,
+          matches: (unit: FlowDefinition[]) => unit[0]?.config.affinity === preferredAffinity,
+        }
+      : undefined;
+    const lease = yield* tryAsDriverEffect(() => state.scheduler.next(preference));
     if (!lease) return false;
+    heldRef.lastAffinity = lease.unit[0]?.config.affinity ?? preferredAffinity;
     yield* runUnit(lease.unit).pipe(Effect.ensuring(Effect.sync(() => lease.release())));
     return true;
   });
@@ -345,7 +361,7 @@ function runSingleWorker(
       executeWorkUnit(unit, worker, workerEngineConfig, workerHooks, state, stats);
 
     // A remote unit this worker holds (its locks are given back with the next claim).
-    const heldRef: HeldWorkUnitRef = { current: undefined };
+    const heldRef: HeldWorkUnitRef = { current: undefined, lastAffinity: undefined };
 
     yield* Effect.gen(function* () {
       let keepRunning = !isBailed(state);

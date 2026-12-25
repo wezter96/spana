@@ -111,6 +111,8 @@ const ENGINE_CONFIGURERS: Record<TargetEngine, (input: EngineConfigInput) => Eng
   "android-webview": configureWkWebViewFallback,
   "macos-ax": configureWkWebViewFallback,
   "windows-uia": configureWkWebViewFallback,
+  "o-negative": configureWkWebViewFallback,
+  wasm: configureWkWebViewFallback,
   "android-tv": configureWkWebViewFallback,
   tvos: configureWkWebViewFallback,
 };

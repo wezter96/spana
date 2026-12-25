@@ -3,17 +3,20 @@
   "ignoreBinaries": [
     "adb",
     "apt-cache",
+    "ffmpeg",
     "ios_webkit_debug_proxy",
     "iproxy",
     "javac",
     "plutil",
     "simslim",
     "ssh-keygen",
-    "system_profiler"
+    "system_profiler",
+    "Xvfb"
   ],
   "ignoreIssues": {
     "packages/spana/src/drivers/cdp-embed.ts": ["duplicates"],
-    "benchmarks/cross-platform-suite/e2e/**/*.ts": ["unlisted"]
+    "benchmarks/cross-platform-suite/e2e/**/*.ts": ["unlisted"],
+    "benchmarks/scale-matrix/**/*.ts": ["unlisted"]
   },
   "workspaces": {
     ".": {

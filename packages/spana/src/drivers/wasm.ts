@@ -39,6 +39,8 @@ export interface WasmDriverOptions {
   preopens?: Record<string, string>;
   /** Optional export function name invoked on `launchApp` (default: `_start` for WASI). */
   entryExport?: string;
+  /** Snapshot initial linear memory after instantiation and restore in-place between flows (default: true for in-process). */
+  snapshotMemory?: boolean;
   /**
    * Optional state/UI tree projection for headless WASM apps.
    * When provided (or when the module exports `spana_tree_json`), Spana's `{ testID }`
@@ -56,6 +58,10 @@ export interface WasmEvalContext {
   readUtf8(ptr: number, byteLength: number): string;
   /** Helper to write a UTF-8 string into linear memory. */
   writeUtf8(ptr: number, text: string): number;
+  /** Snapshot the current linear memory buffer (returns a copy). */
+  snapshotMemory(): Uint8Array | null;
+  /** Restore a previously captured linear memory snapshot in-place when lengths match. */
+  restoreMemory(snapshot: Uint8Array): boolean;
 }
 
 const WASM_IMPORT_OBJECT_TAGS = new Set([
@@ -215,8 +221,10 @@ export function createWasmDriver(
 ): Effect.Effect<RawDriverService, DriverError> {
   return Effect.sync(() => {
     const runtime: WasmRuntimeMode = options.runtime ?? "in-process";
+    const snapshotEnabled = options.snapshotMemory !== false && runtime === "in-process";
     let instance: WebAssembly.Instance | null = null;
     let compiledModule: WebAssembly.Module | null = null;
+    let initialMemorySnapshot: Uint8Array | null = null;
     let lastBytes: Uint8Array | null = null;
     let peakMemoryBytes = 0;
     let instantiateMs = 0;
@@ -314,9 +322,26 @@ export function createWasmDriver(
       readMemoryBytes();
     };
 
-    const runInProcess = async (bytes: Uint8Array, t0: number) => {
+    const captureInitialMemory = () => {
+      if (!snapshotEnabled) return;
+      const mem = findPrimaryMemory(instance?.exports ?? null);
+      if (mem) {
+        initialMemorySnapshot = new Uint8Array(mem.buffer).slice();
+      }
+    };
+
+    const tryRestoreInitialMemory = (): boolean => {
+      if (!snapshotEnabled || !instance || !initialMemorySnapshot) return false;
+      const mem = findPrimaryMemory(instance.exports);
+      if (!mem || mem.buffer.byteLength !== initialMemorySnapshot.byteLength) return false;
+      new Uint8Array(mem.buffer).set(initialMemorySnapshot);
+      return true;
+    };
+
+    const runInProcess = async (t0: number, bytes?: Uint8Array) => {
       try {
-        const mod = await WebAssembly.compile(bytes);
+        const mod = compiledModule ?? (bytes ? await WebAssembly.compile(bytes) : null);
+        if (!mod) throw new Error("WASM module bytes unavailable");
         compiledModule = mod;
         const inst = await WebAssembly.instantiate(mod, toWebAssemblyImports(options.imports));
         instance = inst;
@@ -328,6 +353,7 @@ export function createWasmDriver(
           uncheckedCast<() => void>(entryFn)();
           readMemoryBytes();
         }
+        captureInitialMemory();
       } catch (err) {
         recordJsError(
           Predicate.isError(err)
@@ -340,7 +366,11 @@ export function createWasmDriver(
 
     const instantiateNow = async (bundleId?: string) => {
       const t0 = performance.now();
-      const bytes = await loadBytes(bundleId);
+      if (runtime === "in-process" && compiledModule) {
+        await runInProcess(t0);
+        return;
+      }
+      const bytes = lastBytes ?? (await loadBytes(bundleId));
       lastBytes = bytes;
       if (runtime === "wasmtime") {
         await runWasmtime(t0);
@@ -350,7 +380,7 @@ export function createWasmDriver(
         await runWasi(bytes, t0);
         return;
       }
-      await runInProcess(bytes, t0);
+      await runInProcess(t0, bytes);
     };
 
     const buildEvalContext = (): WasmEvalContext => {
@@ -370,6 +400,15 @@ export function createWasmDriver(
           const encoded = encoder.encode(text);
           new Uint8Array(memory.buffer, ptr, encoded.byteLength).set(encoded);
           return encoded.byteLength;
+        },
+        snapshotMemory(): Uint8Array | null {
+          if (!memory) return null;
+          return new Uint8Array(memory.buffer).slice();
+        },
+        restoreMemory(snapshot: Uint8Array): boolean {
+          if (!memory || memory.buffer.byteLength !== snapshot.byteLength) return false;
+          new Uint8Array(memory.buffer).set(snapshot);
+          return true;
         },
       };
     };
@@ -408,33 +447,40 @@ export function createWasmDriver(
           consoleLogs.length = 0;
           jsErrors.length = 0;
           wasmTraps.length = 0;
+          // Sub-ms state reset between flows when memory size is unchanged.
+          tryRestoreInitialMemory();
         }),
 
       launchApp: (bundleId) =>
         Effect.tryPromise({
-          try: () => instantiateNow(bundleId),
+          try: async () => {
+            if (tryRestoreInitialMemory()) return;
+            await instantiateNow(bundleId);
+          },
           catch: (e) => new DriverError({ message: `WASM launchApp failed: ${formatError(e)}` }),
         }),
 
       stopApp: () =>
         Effect.sync(() => {
-          instance = null;
+          if (!snapshotEnabled) instance = null;
         }),
 
       killApp: () =>
         Effect.sync(() => {
           instance = null;
           compiledModule = null;
+          initialMemorySnapshot = null;
         }),
 
       clearAppState: (bundleId) =>
         Effect.tryPromise({
           try: async () => {
-            instance = null;
             consoleLogs.length = 0;
             jsErrors.length = 0;
             wasmTraps.length = 0;
-            if (lastBytes || options.modulePath || options.wasmBytes) {
+            if (tryRestoreInitialMemory()) return;
+            instance = null;
+            if (compiledModule || lastBytes || options.modulePath || options.wasmBytes) {
               await instantiateNow(bundleId);
             }
           },

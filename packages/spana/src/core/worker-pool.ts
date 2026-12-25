@@ -40,6 +40,8 @@ export interface SharedFlowQueueOptions {
   locks?: ScheduleLocks;
   /** How long one `/claim` waits for a conflicting unit to become free before answering `wait`. */
   longPollMs?: number;
+  /** Optional map of flow name -> affinity hint for cross-process worker affinity. */
+  affinityByFlow?: ReadonlyMap<string, string>;
 }
 
 interface ClaimResponseBody {
@@ -187,9 +189,24 @@ export async function startSharedFlowQueueServer(
     lease.release();
   };
 
-  const claimWithin = async (deadline: number): Promise<ReturnType<typeof scheduler.tryNext>> => {
+  const claimWithin = async (
+    deadline: number,
+    preferredAffinity?: string,
+  ): Promise<ReturnType<typeof scheduler.tryNext>> => {
     if (closed) return null;
-    const r = scheduler.tryNext();
+    const preference =
+      preferredAffinity && options.affinityByFlow
+        ? {
+            lookahead: 16,
+            matches: (unit: string[]) => {
+              const first = unit[0];
+              return (
+                first !== undefined && options.affinityByFlow?.get(first) === preferredAffinity
+              );
+            },
+          }
+        : undefined;
+    const r = scheduler.tryNext(preference);
     if (r !== "wait") return r;
     const remaining = deadline - Date.now();
     if (remaining <= 0) return "wait";
@@ -201,11 +218,15 @@ export async function startSharedFlowQueueServer(
       }),
     ]);
     if (timer) clearTimeout(timer);
-    return claimWithin(deadline);
+    return claimWithin(deadline, preferredAffinity);
   };
 
-  const handleClaim = async (claimant: string | undefined, res: ServerResponse): Promise<void> => {
-    const r = await claimWithin(Date.now() + longPollMs);
+  const handleClaim = async (
+    claimant: string | undefined,
+    preferredAffinity: string | undefined,
+    res: ServerResponse,
+  ): Promise<void> => {
+    const r = await claimWithin(Date.now() + longPollMs, preferredAffinity);
     let body: ClaimResponseBody;
     if (r === "wait") {
       body = { flowName: null, flowNames: null, wait: true };
@@ -244,7 +265,8 @@ export async function startSharedFlowQueueServer(
     if (req.url === "/claim" && (req.method === "POST" || req.method === "GET")) {
       releaseLease(readRequestHeader(req, "x-spana-done"));
       const claimant = readRequestHeader(req, "x-spana-claimant");
-      void handleClaim(claimant, res);
+      const preferredAffinity = readRequestHeader(req, "x-spana-affinity");
+      void handleClaim(claimant, preferredAffinity, res);
       return;
     }
     res.writeHead(404);
@@ -288,11 +310,13 @@ function claimHeaders(): Record<string, string> {
   return claimant ? { "x-spana-claimant": claimant } : {};
 }
 
-export function createRemoteFlowClaimer(queueUrl: string): () => Promise<string | null> {
+export function createRemoteFlowClaimer(
+  queueUrl: string,
+): (affinity?: string) => Promise<string | null> {
   const claim = createRemoteWorkUnitClaimer(queueUrl);
   let previous: string[] | undefined;
-  return async () => {
-    const names = await claim(previous);
+  return async (affinity?: string) => {
+    const names = await claim(previous, affinity);
     previous = names ?? undefined;
     return names?.[0] ?? null;
   };
@@ -304,7 +328,7 @@ export interface RemoteWorkUnitClaimer {
    * worker just finished so the queue releases its locks in the same request. Waits while every
    * remaining unit conflicts with one running elsewhere; `null` when the queue is empty.
    */
-  (finished?: string[]): Promise<string[] | null>;
+  (finished?: string[], affinity?: string): Promise<string[] | null>;
   /** Give back a claimed unit without claiming another (the worker stops). */
   release(unit: string[]): Promise<void>;
 }
@@ -335,19 +359,27 @@ export function createRemoteWorkUnitClaimer(queueUrl: string): RemoteWorkUnitCla
     return id ? { "x-spana-done": id } : {};
   };
 
-  const pollClaim = async (done: Record<string, string>): Promise<string[] | null> => {
+  const pollClaim = async (
+    done: Record<string, string>,
+    affinity?: string,
+  ): Promise<string[] | null> => {
     const res = await fetch(`${base}/claim`, {
       method: "POST",
-      headers: { ...claimHeaders(), ...done },
+      headers: {
+        ...claimHeaders(),
+        ...done,
+        ...(affinity ? { "x-spana-affinity": affinity } : {}),
+      },
     });
     if (!res.ok) return null;
     const payload = decodeClaimResponse(await res.text());
-    if (payload.wait) return pollClaim({});
+    if (payload.wait) return pollClaim({}, affinity);
     if (payload.unit && payload.leaseId) leaseOf.set(payload.unit, payload.leaseId);
     return payload.unit;
   };
 
-  const claim = (finished?: string[]): Promise<string[] | null> => pollClaim(doneHeader(finished));
+  const claim = (finished?: string[], affinity?: string): Promise<string[] | null> =>
+    pollClaim(doneHeader(finished), affinity);
 
   return Object.assign(claim, {
     release: async (unit: string[]) => {
@@ -536,7 +568,7 @@ export async function writeWorkerProcessReport(
   const reportPath = env["SPANA_WORKER_REPORT_PATH"];
   if (!reportPath) return null;
   await mkdir(dirname(reportPath), { recursive: true });
-  await writeFile(reportPath, JSON.stringify({ results }, null, 2), "utf8");
+  await writeFile(reportPath, JSON.stringify({ results }), "utf8");
   return reportPath;
 }
 

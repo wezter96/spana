@@ -384,6 +384,18 @@ async function executeSingleProcessRun(
     notifySingleProcessReporters(reporters, result, redactedResults, platforms);
     await writeWorkerProcessReport(redactedResults);
     const webPerfOutcome = await finalizeWebPerfProfile(redactedResults, config, outputDir);
+    if (config.artifacts?.stepFrames?.enabled && !process.env.SPANA_WORKER_PROCESS) {
+      const { writeSuiteFilmstrip } = await import("../core/step-filmstrip.js");
+      const written = await writeSuiteFilmstrip(redactedResults, outputDir, {
+        appLabel: config.artifacts.stepFrames.appLabel,
+        exportMp4: config.artifacts.stepFrames.exportMp4,
+      });
+      if (written) {
+        console.log(
+          `Filmstrip: ${written.manifest.totalFrames} frames (${written.manifest.dedupedFrames} deduped) → ${written.htmlPath}`,
+        );
+      }
+    }
     await persistSingleProcessArtifacts({
       opts,
       outputDir,

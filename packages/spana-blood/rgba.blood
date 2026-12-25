@@ -1,0 +1,337 @@
+namespace spana_blood
+
+// Raw RGBA8888 hot-path kernels compiled to a native cdylib with Blood v0.0.22.
+// Mirrors packages/spana-native's diff, fingerprint (FNV-1a 64 + 9x8 dHash), and 36px HUD overlay.
+
+const HUD_HEIGHT: u64 = 36
+
+priv fn bt601_luma(r: u8, g: u8, b: u8) -> u32 {
+    (77 * r.to_u32() + 150 * g.to_u32() + 29 * b.to_u32()) >> 8
+}
+
+priv fn color_delta_yiq_scaled(r1i: i32, g1i: i32, b1i: i32, a1: u8, r2i: i32, g2i: i32, b2i: i32, a2: u8) -> f32 {
+    let r1 = r1i.to_f32()
+    let g1 = g1i.to_f32()
+    let b1 = b1i.to_f32()
+    let r2 = r2i.to_f32()
+    let g2 = g2i.to_f32()
+    let b2 = b2i.to_f32()
+    if a1 < 255 {
+        let alpha = a1.to_f32() * (1.0 / 255.0)
+        r1 = 255.0 + (r1 - 255.0) * alpha
+        g1 = 255.0 + (g1 - 255.0) * alpha
+        b1 = 255.0 + (b1 - 255.0) * alpha
+    }
+    if a2 < 255 {
+        let alpha = a2.to_f32() * (1.0 / 255.0)
+        r2 = 255.0 + (r2 - 255.0) * alpha
+        g2 = 255.0 + (g2 - 255.0) * alpha
+        b2 = 255.0 + (b2 - 255.0) * alpha
+    }
+    let dr = r1 - r2
+    let dg = g1 - g2
+    let db = b1 - b2
+    let y = dr * 0.2988953 + dg * 0.5866225 + db * 0.11448223
+    let i = dr * 0.595978 - dg * 0.2741761 - db * 0.3218019
+    let q = dr * 0.21147017 - dg * 0.5226171 + db * 0.31114695
+    0.5053 * y * y + 0.299 * i * i + 0.1957 * q * q
+}
+
+/// Zero-PNG raw RGBA8888 perceptual YIQ diff.
+/// `threshold_q16`: threshold * 65536 (e.g. 0.2 -> 13107).
+/// Returns differing pixel count. If `diff_out.len() >= a.len()`, writes diff visualization.
+@export("spana_blood_diff_rgba")
+pub fn diff_rgba(a: [u8], b: [u8], threshold_q16: u32, mut diff_out: [u8]) -> u64 {
+    let n = a.len()
+    if n == 0 || b.len() != n { return 0 }
+    let t = threshold_q16.to_f32() / 65536.0
+    let max_delta = 35215.0 * t * t
+    let write_diff = diff_out.len() >= n
+    let diffs: u64 = 0
+    let idx: u64 = 0
+    while idx + 4 <= n {
+        let r1 = a[idx]
+        let g1 = a[idx + 1]
+        let b1 = a[idx + 2]
+        let a1 = a[idx + 3]
+        let r2 = b[idx]
+        let g2 = b[idx + 1]
+        let b2 = b[idx + 2]
+        let a2 = b[idx + 3]
+        let is_diff = false
+        if r1 != r2 || g1 != g2 || b1 != b2 || a1 != a2 {
+            if color_delta_yiq_scaled(r1.to_i32(), g1.to_i32(), b1.to_i32(), a1, r2.to_i32(), g2.to_i32(), b2.to_i32(), a2) > max_delta {
+                is_diff = true
+                diffs += 1
+            }
+        }
+        if write_diff {
+            if is_diff {
+                diff_out[idx] = 255
+                diff_out[idx + 1] = 0
+                diff_out[idx + 2] = 0
+                diff_out[idx + 3] = 255
+            } else {
+                let luma = bt601_luma(r1, g1, b1)
+                let dim = ((luma / 2) + 127).to_u8()
+                diff_out[idx] = dim
+                diff_out[idx + 1] = dim
+                diff_out[idx + 2] = dim
+                diff_out[idx + 3] = 255
+            }
+        }
+        idx += 4
+    }
+    diffs
+}
+
+priv fn write_u64_le(mut out: [u8], offset: u64, val: u64) {
+    let i: u64 = 0
+    while i < 8 {
+        out[offset + i] = ((val >> (i * 8)) & 255).to_u8()
+        i += 1
+    }
+}
+
+/// Zero-PNG raw RGBA8888 FNV-1a 64-bit exact hash + 9x8 perceptual dHash.
+/// Writes 16 bytes little-endian (`[fnv64, dhash64]`) into `out_hashes`.
+@export("spana_blood_fingerprint_rgba")
+pub fn fingerprint_rgba(rgba: [u8], width: u32, height: u32, mut out_hashes: [u8]) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let n = w * h * 4
+    if w == 0 || h == 0 || rgba.len() < n || out_hashes.len() < 16 { return 1 }
+
+    let fnv: u64 = 14695981039346656037
+    let prime: u64 = 1099511628211
+    let i: u64 = 0
+    while i < n {
+        fnv = std.u64.wrapping_mul(fnv ^ rgba[i].to_u64(), prime)
+        i += 1
+    }
+
+    let grid = [0u32; 72]
+    let gy: u64 = 0
+    while gy < 8 {
+        let sy = (gy * h) / 8
+        let row = sy * w
+        let gx: u64 = 0
+        while gx < 9 {
+            let sx = (gx * w) / 9
+            let idx = (row + sx) * 4
+            grid[gy * 9 + gx] = bt601_luma(rgba[idx], rgba[idx + 1], rgba[idx + 2])
+            gx += 1
+        }
+        gy += 1
+    }
+
+    let dhash: u64 = 0
+    let bit: u64 = 0
+    gy = 0
+    while gy < 8 {
+        let row = gy * 9
+        let gx: u64 = 0
+        while gx < 8 {
+            if grid[row + gx] > grid[row + gx + 1] {
+                dhash = dhash | (1 << bit)
+            }
+            bit += 1
+            gx += 1
+        }
+        gy += 1
+    }
+
+    write_u64_le(mut out_hashes, 0, fnv)
+    write_u64_le(mut out_hashes, 8, dhash)
+    0
+}
+
+priv fn set_px(mut dst: [u8], w: u64, h: u64, x: i64, y: i64, r: u8, g: u8, b: u8) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= w || uy >= h { return }
+    let idx = (uy * w + ux) * 4
+    dst[idx] = r
+    dst[idx + 1] = g
+    dst[idx + 2] = b
+    dst[idx + 3] = 255
+}
+
+priv fn glyph_row(ch: u8, row: u64) -> u8 {
+    let c = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    if c == 32 { return 0 }
+    if c == 65 { return match row { 0 => 14, 3 => 31, _ => 17 } }
+    if c == 66 { return match row { 0 => 30, 3 => 30, 6 => 30, _ => 17 } }
+    if c == 67 { return match row { 0 => 14, 6 => 14, 1 => 17, 5 => 17, _ => 16 } }
+    if c == 68 { return match row { 0 => 28, 6 => 28, 1 => 18, 5 => 18, _ => 17 } }
+    if c == 69 { return match row { 0 => 31, 3 => 30, 6 => 31, _ => 16 } }
+    if c == 70 { return match row { 0 => 31, 3 => 30, _ => 16 } }
+    if c == 71 { return match row { 0 => 14, 1 => 17, 2 => 16, 3 => 23, 4 => 17, 5 => 17, _ => 14 } }
+    if c == 72 { return match row { 3 => 31, _ => 17 } }
+    if c == 73 { return match row { 0 => 14, 6 => 14, _ => 4 } }
+    if c == 76 { return match row { 6 => 31, _ => 16 } }
+    if c == 77 { return match row { 1 => 27, 2 => 21, 3 => 21, _ => 17 } }
+    if c == 78 { return match row { 1 => 25, 2 => 21, 3 => 19, _ => 17 } }
+    if c == 79 { return match row { 0 => 14, 6 => 14, _ => 17 } }
+    if c == 80 { return match row { 0 => 30, 3 => 30, 1 => 17, 2 => 17, _ => 16 } }
+    if c == 82 { return match row { 0 => 30, 3 => 30, 4 => 20, 5 => 18, _ => 17 } }
+    if c == 83 { return match row { 0 => 15, 3 => 14, 6 => 30, 1 => 16, 2 => 16, _ => 1 } }
+    if c == 84 { return match row { 0 => 31, _ => 4 } }
+    if c == 85 { return match row { 6 => 14, _ => 17 } }
+    if c == 86 { return match row { 5 => 10, 6 => 4, _ => 17 } }
+    if c == 87 { return match row { 3 => 21, 4 => 21, 5 => 27, _ => 17 } }
+    if c == 88 { return match row { 2 => 10, 3 => 4, 4 => 10, _ => 17 } }
+    if c == 89 { return match row { 0 => 17, 1 => 17, 2 => 10, _ => 4 } }
+    if c == 90 { return match row { 0 => 31, 1 => 1, 2 => 2, 3 => 4, 4 => 8, 5 => 16, _ => 31 } }
+    if c == 48 { return match row { 0 => 14, 6 => 14, 1 => 19, 2 => 21, 3 => 21, 4 => 25, _ => 17 } }
+    if c == 49 { return match row { 0 => 4, 1 => 12, 6 => 14, _ => 4 } }
+    if c == 50 { return match row { 0 => 14, 1 => 17, 2 => 1, 3 => 6, 4 => 8, 5 => 16, _ => 31 } }
+    if c == 51 { return match row { 0 => 30, 3 => 14, 6 => 30, _ => 1 } }
+    if c == 52 { return match row { 0 => 2, 1 => 6, 2 => 10, 3 => 18, 4 => 31, _ => 2 } }
+    if c == 53 { return match row { 0 => 31, 1 => 16, 2 => 30, 5 => 17, 6 => 14, _ => 1 } }
+    if c == 54 { return match row { 0 => 14, 3 => 30, 6 => 14, 4 => 17, 5 => 17, _ => 16 } }
+    if c == 55 { return match row { 0 => 31, 1 => 1, 2 => 2, _ => 4 } }
+    if c == 56 { return match row { 0 => 14, 3 => 14, 6 => 14, _ => 17 } }
+    if c == 57 { return match row { 0 => 14, 3 => 15, 6 => 14, 1 => 17, 2 => 17, _ => 1 } }
+    if c == 47 { return match row { 0 => 1, 1 => 2, 2 => 2, 3 => 4, 4 => 8, 5 => 8, _ => 16 } }
+    if c == 58 { return match row { 1 => 4, 2 => 4, 4 => 4, 5 => 4, _ => 0 } }
+    if c == 45 { return if row == 3 { 31 } else { 0 } }
+    if row == 3 { 14 } else { 0 }
+}
+
+/// Zero-PNG raw RGBA8888 36px dark HUD bar + status dot + optional click ring.
+@export("spana_blood_annotate_rgba")
+pub fn annotate_rgba(src: [u8], width: u32, height: u32, text: [u8], passed: u32, tap_x: i32, tap_y: i32, mut dst: [u8]) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let out_h = h + HUD_HEIGHT
+    let src_len = w * h * 4
+    let dst_len = w * out_h * 4
+    if w == 0 || h == 0 || src.len() < src_len || dst.len() < dst_len { return 1 }
+
+    let i: u64 = 0
+    while i < src_len {
+        dst[i] = src[i]
+        i += 1
+    }
+
+    if tap_x >= 0 && tap_y >= 0 && tap_x.to_u64() < w && tap_y.to_u64() < h {
+        let rr: u8 = if passed != 0 { 56 } else { 248 }
+        let rg: u8 = if passed != 0 { 189 } else { 81 }
+        let rb: u8 = if passed != 0 { 248 } else { 73 }
+        let dy: i64 = -16
+        while dy <= 16 {
+            let dx: i64 = -16
+            while dx <= 16 {
+                let d2 = dx * dx + dy * dy
+                if d2 >= 169 && d2 <= 256 {
+                    set_px(mut dst, w, h, tap_x.to_i64() + dx, tap_y.to_i64() + dy, rr, rg, rb)
+                }
+                dx += 1
+            }
+            dy += 1
+        }
+    }
+
+    let x: u64 = 0
+    while x < w {
+        let idx = (h * w + x) * 4
+        dst[idx] = 43
+        dst[idx + 1] = 48
+        dst[idx + 2] = 59
+        dst[idx + 3] = 255
+        x += 1
+    }
+    let y: u64 = h + 1
+    while y < out_h {
+        let row = y * w * 4
+        x = 0
+        while x < w {
+            let idx = row + x * 4
+            dst[idx] = 17
+            dst[idx + 1] = 19
+            dst[idx + 2] = 24
+            dst[idx + 3] = 255
+            x += 1
+        }
+        y += 1
+    }
+
+    let dr: u8 = if passed != 0 { 63 } else { 248 }
+    let dg: u8 = if passed != 0 { 185 } else { 81 }
+    let db: u8 = if passed != 0 { 80 } else { 73 }
+    let dot_cy = (h + HUD_HEIGHT / 2).to_i64()
+    let ddy: i64 = -5
+    while ddy <= 5 {
+        let ddx: i64 = -5
+        while ddx <= 5 {
+            if ddx * ddx + ddy * ddy <= 25 {
+                set_px(mut dst, w, out_h, 18 + ddx, dot_cy + ddy, dr, dg, db)
+            }
+            ddx += 1
+        }
+        ddy += 1
+    }
+
+    let cursor_x: u64 = 34
+    let start_y = h + (HUD_HEIGHT - 14) / 2
+    let ti: u64 = 0
+    while ti < text.len() && cursor_x + 12 < w {
+        let ch = text[ti]
+        let ry: u64 = 0
+        while ry < 7 {
+            let bits = glyph_row(ch, ry)
+            let rx: u64 = 0
+            while rx < 5 {
+                if (bits & (1u8 << (4 - rx).to_u8())) != 0 {
+                    let px = (cursor_x + rx * 2).to_i64()
+                    let py = (start_y + ry * 2).to_i64()
+                    set_px(mut dst, w, out_h, px, py, 230, 237, 243)
+                    set_px(mut dst, w, out_h, px + 1, py, 230, 237, 243)
+                    set_px(mut dst, w, out_h, px, py + 1, 230, 237, 243)
+                    set_px(mut dst, w, out_h, px + 1, py + 1, 230, 237, 243)
+                }
+                rx += 1
+            }
+            ry += 1
+        }
+        cursor_x += 12
+        ti += 1
+    }
+    0
+}
+
+test "rgba diff matches expected count" {
+    let a = [10u8; 64]
+    let b = [10u8; 64]
+    a[3] = 255
+    b[3] = 255
+    b[0] = 250
+    b[1] = 0
+    b[2] = 0
+    let out = [0u8; 64]
+    assert diff_rgba(a, b, 13107, mut out) == 1
+    assert out[0] == 255
+}
+
+test "rgba fingerprint deterministic" {
+    let img = [40u8; 256]
+    let h1 = [0u8; 16]
+    let h2 = [0u8; 16]
+    assert fingerprint_rgba(img, 8, 8, mut h1) == 0
+    assert fingerprint_rgba(img, 8, 8, mut h2) == 0
+    assert h1[0] == h2[0]
+    assert h1[7] == h2[7]
+}
+
+test "rgba annotate draws status dot" {
+    let src = [20u8; 16000]
+    let dst = [0u8; 30400]
+    let text = [83u8, 80u8, 65u8, 78u8, 65u8]
+    assert annotate_rgba(src, 100, 40, text, 1, 50, 20, mut dst) == 0
+    let dot_idx = ((40 + 18) * 100 + 18) * 4
+    assert dst[dot_idx] == 63
+    assert dst[dot_idx + 1] == 185
+    assert dst[dot_idx + 2] == 80
+}

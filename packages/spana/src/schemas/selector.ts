@@ -8,6 +8,8 @@ export type Platform =
   | "electrobun"
   | "macos"
   | "windows"
+  | "linux"
+  | "wasm"
   | "tvos"
   | "android-tv";
 

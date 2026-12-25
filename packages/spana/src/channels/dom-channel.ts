@@ -264,6 +264,57 @@ export interface DomChannel {
   supportsInlineTapGuard?(): boolean;
   /** Fast single-attempt check & cleanup of the inline moving-target tap guard (fails open immediately on navigation). */
   checkTapGuard?(): Promise<boolean>;
+  /** Execute a compiled sequence of DOM actions & assertions in a single in-page round-trip. */
+  runBatch?(ops: readonly BatchStepOp[], defaultTimeoutMs?: number): Promise<BatchRunResponse>;
+}
+
+export type BatchStepOp =
+  | { readonly op: "evaluate"; readonly expr: string; readonly label?: string }
+  | { readonly op: "tap"; readonly selector: Selector; readonly timeoutMs?: number }
+  | {
+      readonly op: "fill";
+      readonly selector: Selector;
+      readonly text: string;
+      readonly timeoutMs?: number;
+    }
+  | { readonly op: "pressKey"; readonly key: string; readonly selector?: Selector }
+  | { readonly op: "expectVisible"; readonly selector: Selector; readonly timeoutMs?: number }
+  | { readonly op: "expectHidden"; readonly selector: Selector; readonly timeoutMs?: number }
+  | {
+      readonly op: "expectText";
+      readonly selector: Selector;
+      readonly text: string;
+      readonly exact?: boolean;
+      readonly timeoutMs?: number;
+    }
+  | { readonly op: "expectEnabled"; readonly selector: Selector; readonly timeoutMs?: number }
+  | { readonly op: "expectDisabled"; readonly selector: Selector; readonly timeoutMs?: number }
+  | {
+      readonly op: "expectValue";
+      readonly selector: Selector;
+      readonly value: string;
+      readonly timeoutMs?: number;
+    }
+  | {
+      readonly op: "expectCount";
+      readonly selector: Selector;
+      readonly count: number;
+      readonly timeoutMs?: number;
+    };
+
+export interface BatchStepResult {
+  readonly command: string;
+  readonly selector?: unknown;
+  readonly status: "passed" | "failed";
+  readonly durationMs: number;
+  readonly error?: string;
+}
+
+export interface BatchRunResponse {
+  readonly ok: boolean;
+  readonly failedIndex?: number;
+  readonly error?: string;
+  readonly steps: readonly BatchStepResult[];
 }
 
 /** Convert a DomElementMatch + resolved screen bounds into Spana's unified Element shape. */
@@ -4720,6 +4771,125 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     return true;
   }
 
+  async function runBatch(ops, defaultTimeoutMs) {
+    var steps = [];
+    var defT = Math.max(10, Math.round(defaultTimeoutMs != null ? defaultTimeoutMs : 5000));
+    function failAt(idx, cmd, sel, started, msg) {
+      var dur = Math.round((performance.now() - started) * 100) / 100;
+      steps.push({ command: cmd, selector: sel, status: "failed", durationMs: dur, error: msg });
+      return { ok: false, failedIndex: idx, error: msg, steps: steps };
+    }
+    function passAt(cmd, sel, started) {
+      var dur = Math.round((performance.now() - started) * 100) / 100;
+      steps.push({ command: cmd, selector: sel, status: "passed", durationMs: dur });
+    }
+    for (var i = 0; i < ops.length; i++) {
+      var item = ops[i];
+      var t = Math.max(10, Math.round(item.timeoutMs != null ? item.timeoutMs : defT));
+      var started = performance.now();
+      var kind = item.op;
+      if (kind === "evaluate") {
+        var evCmd = item.label || "evaluate";
+        try {
+          await (0, eval)("(" + item.expr + ")");
+          passAt(evCmd, undefined, started);
+        } catch (err) {
+          return failAt(i, evCmd, undefined, started, String(err && err.message ? err.message : err));
+        }
+      } else if (kind === "tap") {
+        var wTap = await waitForSelector(item.selector, {
+          timeoutMs: t,
+          forAction: true,
+          checkHitTest: false,
+          stableFrames: 0
+        });
+        if (!wTap || (Array.isArray(wTap) && wTap.length === 0)) {
+          return failAt(i, "tap", item.selector, started, "tap target not found or not actionable");
+        }
+        var tapped = tap(item.selector);
+        if (!tapped) {
+          return failAt(i, "tap", item.selector, started, "tap dispatch failed");
+        }
+        passAt("tap", item.selector, started);
+      } else if (kind === "fill") {
+        var filled = await fill(item.selector, item.text, { timeoutMs: t, verifyDelayMs: 0 });
+        if (!filled) {
+          return failAt(i, "fill", item.selector, started, "fill failed or target not editable");
+        }
+        passAt("fill", item.selector, started);
+      } else if (kind === "pressKey") {
+        if (item.selector) focus(item.selector);
+        var keyTarget = document.activeElement || document.body || document;
+        var kInit = { key: item.key, bubbles: true, cancelable: true };
+        keyTarget.dispatchEvent(new KeyboardEvent("keydown", kInit));
+        keyTarget.dispatchEvent(new KeyboardEvent("keyup", kInit));
+        passAt("pressKey(" + item.key + ")", item.selector, started);
+      } else if (kind === "expectVisible") {
+        var vis = await waitForSelector(item.selector, { timeoutMs: t, forAction: false });
+        if (!vis || (Array.isArray(vis) && vis.length === 0)) {
+          return failAt(i, "expect.toBeVisible", item.selector, started, "element not visible");
+        }
+        passAt("expect.toBeVisible", item.selector, started);
+      } else if (kind === "expectHidden") {
+        var hid = await waitForHidden(item.selector, { timeoutMs: t });
+        if (!hid) {
+          return failAt(i, "expect.toBeHidden", item.selector, started, "element still visible");
+        }
+        passAt("expect.toBeHidden", item.selector, started);
+      } else if (kind === "expectText") {
+        var isExact = Boolean(item.exact);
+        var tCmd = isExact ? "expect.toHaveText" : "expect.toContainText";
+        var tRes = await waitForMatch(item.selector, {
+          kind: isExact ? "text" : "containsText",
+          expected: item.text,
+          timeoutMs: t
+        });
+        if (!tRes || !tRes.matched) {
+          var actualTxt = tRes && tRes.actual !== undefined ? String(tRes.actual) : "";
+          return failAt(i, tCmd, item.selector, started, "expected " + JSON.stringify(item.text) + " got " + JSON.stringify(actualTxt));
+        }
+        passAt(tCmd, item.selector, started);
+      } else if (kind === "expectEnabled" || kind === "expectDisabled") {
+        var wantDis = kind === "expectDisabled";
+        var eCmd = wantDis ? "expect.toBeDisabled" : "expect.toBeEnabled";
+        var eRes = await waitForMatch(item.selector, {
+          kind: "enabled",
+          negate: wantDis,
+          timeoutMs: t
+        });
+        if (!eRes || !eRes.matched) {
+          return failAt(i, eCmd, item.selector, started, wantDis ? "element remained enabled" : "element remained disabled");
+        }
+        passAt(eCmd, item.selector, started);
+      } else if (kind === "expectValue") {
+        var vRes = await waitForMatch(item.selector, {
+          kind: "value",
+          expected: item.value,
+          timeoutMs: t
+        });
+        if (!vRes || !vRes.matched) {
+          var actualV = vRes && vRes.actual !== undefined ? String(vRes.actual) : "";
+          return failAt(i, "expect.toHaveValue", item.selector, started, "expected value " + JSON.stringify(item.value) + " got " + JSON.stringify(actualV));
+        }
+        passAt("expect.toHaveValue", item.selector, started);
+      } else if (kind === "expectCount") {
+        var cRes = await waitForMatch(item.selector, {
+          kind: "count",
+          expectedCount: item.count,
+          timeoutMs: t
+        });
+        if (!cRes || !cRes.matched) {
+          var actualC = cRes && cRes.actual !== undefined ? String(cRes.actual) : "";
+          return failAt(i, "expect.toHaveCount", item.selector, started, "expected count " + String(item.count) + " got " + actualC);
+        }
+        passAt("expect.toHaveCount", item.selector, started);
+      } else {
+        return failAt(i, String(kind), undefined, started, "unsupported batch op: " + String(kind));
+      }
+    }
+    return { ok: true, steps: steps };
+  }
+
   window.__spanaRt = {
     query: query,
     focus: focus,
@@ -4729,7 +4899,8 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     waitForHidden: waitForHidden,
     waitForMatch: waitForMatch,
     fill: fill,
-    checkTapGuard: checkTapGuard
+    checkTapGuard: checkTapGuard,
+    runBatch: runBatch
   };
   return true;
 })();`;
@@ -4742,7 +4913,8 @@ export type InjectedRuntimeMethod =
   | "waitForSelector"
   | "waitForHidden"
   | "waitForMatch"
-  | "fill";
+  | "fill"
+  | "runBatch";
 
 export type SelectOptionInput =
   | string

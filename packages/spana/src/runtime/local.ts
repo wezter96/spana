@@ -1782,6 +1782,17 @@ export async function buildLocalAndroidRuntime(
   if (config.apps?.android?.engine === "apksim") {
     return buildApksimAndroidRuntime(config, resolveFromConfig);
   }
+  if (config.apps?.android?.engine === "o-negative") {
+    return buildONegativeRuntime(
+      config,
+      "android",
+      config.apps.android.appPath,
+      packageName,
+      config.apps.android.oNegative,
+      resolveFromConfig,
+      targetDevice?.platform === "android" ? targetDevice.id : undefined,
+    );
+  }
 
   const device = resolveAndroidTargetDevice(targetDevice);
   if (!device) {
@@ -2076,6 +2087,20 @@ export async function buildLocalIOSRuntime(
   const agentSimRuntime = await tryBuildAgentSimRuntime(ctx, targetDevice);
   if (agentSimRuntime) return agentSimRuntime;
 
+  if (config.apps?.ios?.engine === "o-negative") {
+    await disconnectBridgeQuietly(bridge);
+    return buildONegativeRuntime(
+      config,
+      "ios",
+      config.apps.ios.appPath,
+      bundleId,
+      config.apps.ios.oNegative,
+      resolveFromConfig,
+      undefined,
+      targetDevice?.platform === "ios" ? targetDevice.id : undefined,
+    );
+  }
+
   // If a specific simulator or physical device was targeted, use it directly.
   if (targetDevice?.platform === "ios" && targetDevice.type === "simulator") {
     return connectSimulatorIOSRuntime(ctx, targetDevice.id, `for device ${targetDevice.id}`);
@@ -2210,6 +2235,16 @@ export async function buildLocalMacOSRuntime(
 ): Promise<RuntimeResult | null> {
   const macCfg = config.apps?.macos ?? {};
   const appId = macCfg.bundleId ?? macCfg.appName ?? macCfg.appPath ?? "macos";
+  if (macCfg.engine === "o-negative") {
+    return buildONegativeRuntime(
+      config,
+      "macos",
+      macCfg.appPath,
+      appId,
+      macCfg.oNegative,
+      resolveFromConfig,
+    );
+  }
   const bridge = await maybeStartBridge(macCfg.bridge, config.execution?.bridge);
   const { createMacOSDriver, parseMacOSAXTree } = await import("../drivers/macos/index.js");
   const driver = await runEffectPromise(
@@ -2425,4 +2460,160 @@ export async function buildLocalTvOSRuntime(
       deviceInfo.driverType,
     ),
   };
+}
+
+async function buildONegativeRuntime(
+  config: ProvConfig,
+  platform: "linux" | "macos" | "ios" | "android",
+  rawAppPath: string | undefined,
+  appId: string,
+  opts:
+    | {
+        remoteHost?: string;
+        remotePort?: number;
+        remoteToken?: string;
+        dataDir?: string;
+        idleTimeoutMs?: number;
+        reuseRunningApp?: boolean;
+        viewport?: { width: number; height: number };
+        xvfb?: boolean | "auto";
+        headless?: boolean;
+        args?: string[];
+        cwd?: string;
+        env?: Record<string, string>;
+      }
+    | undefined,
+  resolveFromConfig: (p: string) => string,
+  androidSerial?: string,
+  iosUdid?: string,
+): Promise<RuntimeResult> {
+  const { createONegativeDriver, parseONegativeTree } =
+    await import("../drivers/o-negative/index.js");
+  const appPath = resolveOptionalPath(rawAppPath, resolveFromConfig);
+  const driver = await runEffectPromise(
+    createONegativeDriver({
+      platform,
+      appPath,
+      appId,
+      args: opts?.args,
+      cwd: opts?.cwd ? resolveFromConfig(opts.cwd) : undefined,
+      env: opts?.env,
+      remoteHost: opts?.remoteHost,
+      remotePort: opts?.remotePort,
+      remoteToken: opts?.remoteToken,
+      dataDir: opts?.dataDir ? resolveFromConfig(opts.dataDir) : undefined,
+      idleTimeoutMs: opts?.idleTimeoutMs,
+      reuseRunningApp: opts?.reuseRunningApp,
+      viewport: opts?.viewport,
+      xvfb: opts?.xvfb,
+      headless: opts?.headless,
+      androidSerial,
+      iosUdid,
+    }),
+  );
+  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+  return {
+    runtime: {
+      driver,
+      cleanup: cleanupOnce(() => runEffectPromise(driver.killApp(""))),
+      metadata: {
+        platform,
+        mode: "local",
+        adapter: "o-negative",
+        deviceId: deviceInfo.deviceId,
+      },
+    },
+    engineConfig: buildEngineConfig(
+      appPath ?? appId,
+      platform,
+      parseONegativeTree,
+      config,
+      {
+        width: deviceInfo.screenWidth,
+        height: deviceInfo.screenHeight,
+      },
+      deviceInfo.driverType,
+    ),
+  };
+}
+
+export async function buildLocalLinuxRuntime(
+  config: ProvConfig,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult | null> {
+  const linuxCfg = config.apps?.linux ?? {};
+  const appId = linuxCfg.appPath ?? "linux";
+  return buildONegativeRuntime(
+    config,
+    "linux",
+    linuxCfg.appPath,
+    appId,
+    linuxCfg,
+    resolveFromConfig,
+  );
+}
+
+export async function buildLinuxRuntimePool(
+  config: ProvConfig,
+  workerCount: number,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult[]> {
+  const count = Math.max(1, workerCount);
+  const linuxCfg = config.apps?.linux ?? {};
+  if (count <= 1 || (linuxCfg.remotePort && linuxCfg.remoteToken && !linuxCfg.appPath)) {
+    const single = await buildLocalLinuxRuntime(config, resolveFromConfig);
+    return single ? [single] : [];
+  }
+  const results = await Promise.all(
+    Array.from({ length: count }, () => buildLocalLinuxRuntime(config, resolveFromConfig)),
+  );
+  return results.filter((r): r is RuntimeResult => r !== null);
+}
+
+export async function buildLocalWasmRuntime(
+  config: ProvConfig,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult> {
+  const wasmCfg = config.apps?.wasm ?? {};
+  const { createWasmDriverAdapter } = await import("../drivers/wasm.js");
+  const adapter = createWasmDriverAdapter({
+    modulePath: resolveOptionalPath(wasmCfg.modulePath, resolveFromConfig),
+    runtime: wasmCfg.runtime,
+    args: wasmCfg.args,
+    env: wasmCfg.env,
+    preopens: wasmCfg.preopens,
+    entryExport: wasmCfg.entryExport,
+    snapshotMemory: wasmCfg.snapshotMemory,
+  });
+  const appId = wasmCfg.modulePath ?? "wasm-module";
+  return buildCustomAdapterRuntime({
+    customAdapter: adapter,
+    platform: "wasm",
+    engine: wasmCfg.runtime ?? "wasm",
+    appId,
+    config,
+    bridge: undefined,
+    resolvePath: resolveFromConfig,
+    defaultParse: () => ({
+      id: "wasm-root",
+      elementType: "WasmModule",
+      bounds: { x: 0, y: 0, width: 1280, height: 720 },
+      enabled: true,
+      visible: true,
+      clickable: false,
+      children: [],
+    }),
+    includeDriverType: true,
+  });
+}
+
+export async function buildWasmRuntimePool(
+  config: ProvConfig,
+  workerCount: number,
+  resolveFromConfig: (p: string) => string,
+): Promise<RuntimeResult[]> {
+  const count = Math.max(1, workerCount);
+  return Promise.all(
+    Array.from({ length: count }, () => buildLocalWasmRuntime(config, resolveFromConfig)),
+  );
 }

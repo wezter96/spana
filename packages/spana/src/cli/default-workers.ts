@@ -31,7 +31,9 @@ function hasExplicitOrSerialMode(input: DefaultWorkersInput): boolean {
 }
 
 function isAutoParallelWebTarget(input: DefaultWorkersInput): boolean {
-  if (input.platforms.length === 0 || input.platforms.some((p) => p !== "web")) return false;
+  if (input.platforms.length === 0 || input.platforms.some((p) => p !== "web" && p !== "wasm")) {
+    return false;
+  }
   return !input.device && (input.devices?.length ?? 0) === 0;
 }
 

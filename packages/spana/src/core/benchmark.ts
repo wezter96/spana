@@ -133,6 +133,20 @@ const HARNESS_PROFILES: Record<Platform, LatencyProfile> = {
     oauthRedirectMs: 200,
     bridgeStorageReloadMs: 30,
   },
+  linux: {
+    domQueryMs: 0,
+    nativeDumpMs: 1,
+    nativeTapMs: 5,
+    oauthRedirectMs: 50,
+    bridgeStorageReloadMs: 5,
+  },
+  wasm: {
+    domQueryMs: 0,
+    nativeDumpMs: 0,
+    nativeTapMs: 0,
+    oauthRedirectMs: 0,
+    bridgeStorageReloadMs: 0,
+  },
   windows: {
     domQueryMs: 0,
     nativeDumpMs: 180,
@@ -178,6 +192,10 @@ function resolveBenchmarkDriverType(platform: Platform) {
       return "macos-jxa" as const;
     case "windows":
       return "windows-uia" as const;
+    case "linux":
+      return "o-negative" as const;
+    case "wasm":
+      return "wasm" as const;
     case "android-tv":
       return "android-tv" as const;
     case "tvos":

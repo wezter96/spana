@@ -1,0 +1,220 @@
+{
+  "recordedAt": "2026-12-25T22:57:12.933Z",
+  "host": {
+    "cpus": 32,
+    "runtime": "bun 1.5.0",
+    "os": "linux"
+  },
+  "onegLatency": [
+    {
+      "app": "gallery",
+      "binary": "o-negative-2/dist/linux/gallery/gallery",
+      "launchMs": 2372,
+      "treeBytes": 19882,
+      "doubledTestIds": 0,
+      "metrics": {
+        "tree": {
+          "medianMs": 0.92,
+          "p95Ms": 1.26,
+          "samples": 8
+        },
+        "tap": {
+          "medianMs": 4.41,
+          "p95Ms": 6.23,
+          "samples": 8
+        },
+        "dark": {
+          "medianMs": 0.57,
+          "p95Ms": 0.65,
+          "samples": 5
+        },
+        "idle": {
+          "medianMs": 17.5,
+          "p95Ms": 17.79,
+          "samples": 8
+        },
+        "reset": {
+          "medianMs": 5.07,
+          "p95Ms": 8.74,
+          "samples": 5
+        },
+        "shot": {
+          "medianMs": 4.47,
+          "p95Ms": 5.3,
+          "samples": 3
+        },
+        "pictures": {
+          "medianMs": 1.35,
+          "p95Ms": 1.35,
+          "samples": 1
+        }
+      },
+      "profiler": {
+        "frameCount": 18,
+        "avgTotalMs": 3.08,
+        "p95TotalMs": 4.34,
+        "slowFrames": 0
+      }
+    },
+    {
+      "app": "notes",
+      "binary": "o-negative-2/dist/linux/notes/notes",
+      "launchMs": 2373,
+      "treeBytes": 587,
+      "doubledTestIds": 0,
+      "metrics": {
+        "tree": {
+          "medianMs": 0.16,
+          "p95Ms": 0.34,
+          "samples": 8
+        },
+        "tap": {
+          "medianMs": 1.83,
+          "p95Ms": 2.85,
+          "samples": 8
+        },
+        "dark": {
+          "medianMs": 0.21,
+          "p95Ms": 0.38,
+          "samples": 5
+        },
+        "idle": {
+          "medianMs": 654.76,
+          "p95Ms": 658.46,
+          "samples": 8
+        },
+        "reset": {
+          "medianMs": 2.05,
+          "p95Ms": 3.7,
+          "samples": 5
+        },
+        "shot": {
+          "medianMs": 1.03,
+          "p95Ms": 1.17,
+          "samples": 3
+        },
+        "pictures": {
+          "medianMs": 2.83,
+          "p95Ms": 2.83,
+          "samples": 1
+        }
+      },
+      "profiler": {
+        "frameCount": 400,
+        "avgTotalMs": 1.26,
+        "p95TotalMs": 2.58,
+        "slowFrames": 0
+      }
+    },
+    {
+      "app": "workbench",
+      "binary": "o-negative-2/dist/linux/workbench/workbench",
+      "launchMs": 2349,
+      "treeBytes": 10491,
+      "doubledTestIds": 0,
+      "metrics": {
+        "tree": {
+          "medianMs": 0.3,
+          "p95Ms": 0.44,
+          "samples": 8
+        },
+        "tap": {
+          "medianMs": 2.37,
+          "p95Ms": 4.32,
+          "samples": 8
+        },
+        "dark": {
+          "medianMs": 0.21,
+          "p95Ms": 0.28,
+          "samples": 5
+        },
+        "idle": {
+          "medianMs": 520.81,
+          "p95Ms": 521.9,
+          "samples": 8
+        },
+        "reset": {
+          "medianMs": 21.87,
+          "p95Ms": 25.8,
+          "samples": 5
+        },
+        "shot": {
+          "medianMs": 2.74,
+          "p95Ms": 3.06,
+          "samples": 3
+        },
+        "pictures": {
+          "medianMs": 0.52,
+          "p95Ms": 0.52,
+          "samples": 1
+        }
+      },
+      "profiler": {
+        "frameCount": 40,
+        "avgTotalMs": 2.31,
+        "p95TotalMs": 3.7,
+        "slowFrames": 0
+      }
+    }
+  ],
+  "onegParallel": [
+    {
+      "app": "gallery",
+      "workers": 1,
+      "wallMs": 3313,
+      "passed": 3,
+      "failed": 1,
+      "totalFlows": 4
+    },
+    {
+      "app": "gallery",
+      "workers": 4,
+      "wallMs": 3358,
+      "passed": 4,
+      "failed": 0,
+      "totalFlows": 4
+    },
+    {
+      "app": "gallery",
+      "workers": 8,
+      "wallMs": 3518,
+      "passed": 4,
+      "failed": 0,
+      "totalFlows": 4
+    }
+  ],
+  "onegAppsCli": [
+    {
+      "app": "notes",
+      "workers": 1,
+      "wallMs": 3828,
+      "passed": 4,
+      "failed": 0,
+      "totalFlows": 4
+    },
+    {
+      "app": "workbench",
+      "workers": 1,
+      "wallMs": 2766,
+      "passed": 4,
+      "failed": 0,
+      "totalFlows": 4
+    }
+  ],
+  "onegFilmstrip": {
+    "app": "gallery",
+    "wallMs": 4565,
+    "passed": 3,
+    "failed": 1,
+    "totalFrames": 28,
+    "dedupedFrames": 6
+  },
+  "bloodverWasm": {
+    "modulePath": "bloodver/bloodver.wasm",
+    "wallMs": 236,
+    "passed": 576,
+    "failed": 0,
+    "totalFlows": 576,
+    "flowsPerSec": 2440.7
+  }
+}

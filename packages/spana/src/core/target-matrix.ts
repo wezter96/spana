@@ -14,6 +14,8 @@ export type TargetEngine =
   | "cef"
   | "macos-ax"
   | "windows-uia"
+  | "o-negative"
+  | "wasm"
   | "android-tv"
   | "tvos";
 
@@ -122,6 +124,27 @@ export const TARGET_CHANNEL_MATRIX: Record<Platform, TargetDescriptor> = {
     nativeChannel: "native-ax",
     supportsSystemSheets: true,
     notes: "Windows UI Automation via PowerShell or WinAppDriver W3C fallback",
+  },
+  linux: {
+    platform: "linux",
+    shell: "native",
+    engine: "o-negative",
+    channels: ["native-ax"],
+    domChannels: [],
+    nativeChannel: "native-ax",
+    supportsSystemSheets: false,
+    notes: "Blood / O-negative protocol v1 native Linux driver over persistent TCP JSON-lines",
+  },
+  wasm: {
+    platform: "wasm",
+    shell: "native",
+    engine: "wasm",
+    channels: ["bridge"],
+    domChannels: ["bridge"],
+    nativeChannel: null,
+    supportsSystemSheets: false,
+    notes:
+      "Headless WebAssembly / WASI runner (in-process linear memory snapshots, node:wasi, wasmtime)",
   },
   "android-tv": {
     platform: "android-tv",

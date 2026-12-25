@@ -490,3 +490,110 @@ describe("Live Chromium Direct CDP WASM, Canvas Semantic Tree, Worker Traps & CO
     }
   });
 });
+
+describe("WASM linear-memory snapshot/restore & cached compilation", () => {
+  test("restores mutated linear memory in-place between flows without recompiling", async () => {
+    // Minimal WASM module exporting 1 page of memory and `bump()` incrementing byte 0.
+    const validWasm = new Uint8Array([
+      0x00,
+      0x61,
+      0x73,
+      0x6d,
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x05,
+      0x01,
+      0x60,
+      0x00,
+      0x01,
+      0x7f, // type: () -> i32
+      0x03,
+      0x02,
+      0x01,
+      0x00, // func 0: type 0
+      0x05,
+      0x03,
+      0x01,
+      0x00,
+      0x01, // memory: min 1 page
+      0x07,
+      0x11,
+      0x02, // export 2 entries
+      0x06,
+      0x6d,
+      0x65,
+      0x6d,
+      0x6f,
+      0x72,
+      0x79,
+      0x02,
+      0x00, // "memory"
+      0x04,
+      0x62,
+      0x75,
+      0x6d,
+      0x70,
+      0x00,
+      0x00, // "bump"
+      0x0a,
+      0x16,
+      0x01,
+      0x14,
+      0x00, // code section (22 bytes), 1 body (20 bytes), 0 locals
+      0x41,
+      0x00, // i32.const 0
+      0x41,
+      0x00,
+      0x2d,
+      0x00,
+      0x00, // i32.load8_u (offset 0)
+      0x41,
+      0x01,
+      0x6a, // i32.add 1
+      0x3a,
+      0x00,
+      0x00, // i32.store8 (offset 0)
+      0x41,
+      0x00,
+      0x2d,
+      0x00,
+      0x00, // return updated byte 0
+      0x0b, // end
+    ]);
+
+    const driver = await runEffectPromise(
+      createWasmDriver({ wasmBytes: validWasm, snapshotMemory: true }),
+    );
+    await runEffectPromise(driver.launchApp("counter.wasm"));
+    const v1 = await runEffectPromise(
+      driver.evaluate<number>((ctx: { exports: WebAssembly.Instance["exports"] }) => {
+        const bump = ctx.exports["bump"];
+        return typeof bump === "function" ? Number(Reflect.apply(bump, undefined, [])) : -1;
+      }),
+    );
+    const v2 = await runEffectPromise(
+      driver.evaluate<number>((ctx: { exports: WebAssembly.Instance["exports"] }) => {
+        const bump = ctx.exports["bump"];
+        return typeof bump === "function" ? Number(Reflect.apply(bump, undefined, [])) : -1;
+      }),
+    );
+    expect(v1).toBe(1);
+    expect(v2).toBe(2);
+
+    // beginFlow restores initial linear memory snapshot so counter resets to 0.
+    await runEffectPromise(driver.beginFlow!("flow-2"));
+    const vAfterReset = await runEffectPromise(
+      driver.evaluate<number>((ctx: { exports: WebAssembly.Instance["exports"] }) => {
+        const bump = ctx.exports["bump"];
+        return typeof bump === "function" ? Number(Reflect.apply(bump, undefined, [])) : -1;
+      }),
+    );
+    expect(vAfterReset).toBe(1);
+    const metrics = await runEffectPromise(driver.getWasmMetrics!());
+    expect(metrics.moduleCount).toBe(1);
+    await runEffectPromise(driver.killApp("counter.wasm"));
+  });
+});

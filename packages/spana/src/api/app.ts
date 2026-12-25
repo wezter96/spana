@@ -105,6 +105,7 @@ import {
 import {
   buildDomEvalOnSelectorScript,
   buildDomFrameEvaluateScript,
+  type BatchStepOp,
   type DomClearStorageOptions,
   type DomIdleOptions,
   type DomStorageEntries,
@@ -272,6 +273,8 @@ export interface FrameScope<T extends string = string> {
 }
 
 export interface PromiseApp<T extends string = string, R extends string = string> {
+  /** Execute a compiled sequence of actions & assertions in 1 in-page CDP RTT (with cross-platform fallback). */
+  batch(ops: readonly BatchStepOp[], opts?: { timeout?: number }): Promise<void>;
   tap(selector: ExtendedSelector<T>, opts?: WaitOptions): Promise<void>;
   tapXY(x: number, y: number): Promise<void>;
   doubleTap(selector: ExtendedSelector<T>, opts?: WaitOptions): Promise<void>;
@@ -2941,6 +2944,112 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("switchToNativeApp", () =>
         runEffectPromise((driver.setContext ?? ((_id) => Effect.void))("NATIVE_APP")),
       ),
+
+    batch: async (ops, opts) => {
+      if (ops.length === 0) return;
+      const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
+      const domCh = driver.domChannel;
+      if (domCh?.isConnected() && domCh.runBatch) {
+        const res = await domCh.runBatch(ops, timeout);
+        recorder?.recordBatchSteps?.(
+          res.steps.map((s) => ({
+            command: s.command,
+            selector: s.selector,
+            status: s.status,
+            durationMs: s.durationMs,
+            error: s.error,
+          })),
+        );
+        if (!res.ok) {
+          const failed = res.failedIndex !== undefined ? res.steps[res.failedIndex] : undefined;
+          const cmd = failed?.command ?? "batch";
+          const idxLabel = res.failedIndex !== undefined ? `#${res.failedIndex} ` : "";
+          throw new Error(`batch step ${idxLabel}(${cmd}) failed: ${res.error ?? "unknown error"}`);
+        }
+        return;
+      }
+
+      const expectApi = createPromiseExpect<T, R>(
+        driver,
+        config,
+        recorder,
+        {
+          flowFilePath: "",
+          flowName: appId,
+          platform: platform ?? "web",
+          updateBaselines: false,
+        },
+        options.visualRegression,
+      );
+      for (const item of ops) {
+        const stepTimeout =
+          "timeoutMs" in item && item.timeoutMs !== undefined ? item.timeoutMs : timeout;
+        switch (item.op) {
+          case "evaluate":
+            await appObj.evaluate(item.expr);
+            break;
+          case "tap":
+            await appObj.tap(uncheckedCast<ExtendedSelector<T>>(item.selector), {
+              timeout: stepTimeout,
+            });
+            break;
+          case "fill":
+            await appObj.fill(uncheckedCast<ExtendedSelector<T>>(item.selector), item.text, {
+              timeout: stepTimeout,
+            });
+            break;
+          case "pressKey":
+            if (item.selector) {
+              await appObj.focus(uncheckedCast<ExtendedSelector<T>>(item.selector), {
+                timeout: stepTimeout,
+              });
+            }
+            await appObj.pressKey(item.key);
+            break;
+          case "expectVisible":
+            await expectApi(uncheckedCast<Selector<T>>(item.selector)).toBeVisible({
+              timeout: stepTimeout,
+            });
+            break;
+          case "expectHidden":
+            await expectApi(uncheckedCast<Selector<T>>(item.selector)).toBeHidden({
+              timeout: stepTimeout,
+            });
+            break;
+          case "expectText":
+            if (item.exact) {
+              await expectApi(uncheckedCast<Selector<T>>(item.selector)).toHaveText(item.text, {
+                timeout: stepTimeout,
+              });
+            } else {
+              await expectApi(uncheckedCast<Selector<T>>(item.selector)).toContainText(item.text, {
+                timeout: stepTimeout,
+              });
+            }
+            break;
+          case "expectEnabled":
+            await expectApi(uncheckedCast<Selector<T>>(item.selector)).toBeEnabled({
+              timeout: stepTimeout,
+            });
+            break;
+          case "expectDisabled":
+            await expectApi(uncheckedCast<Selector<T>>(item.selector)).toBeDisabled({
+              timeout: stepTimeout,
+            });
+            break;
+          case "expectValue":
+            await expectApi(uncheckedCast<Selector<T>>(item.selector)).toHaveValue(item.value, {
+              timeout: stepTimeout,
+            });
+            break;
+          case "expectCount":
+            await expectApi(uncheckedCast<Selector<T>>(item.selector)).toHaveCount(item.count, {
+              timeout: stepTimeout,
+            });
+            break;
+        }
+      }
+    },
   };
 
   return appObj;

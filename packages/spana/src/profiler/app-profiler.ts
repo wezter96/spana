@@ -33,6 +33,11 @@ function profilerOptions(
     const attach = opts.attach ?? ctx.appId;
     return { source, udid: deviceId, attach, template: opts.template, outputPath };
   }
+  if (source === "o-negative") {
+    throw new Error(
+      "O-negative frame profiling is exposed directly via driver.getNativeFrameProfile().",
+    );
+  }
   return { source, serial: deviceId, packageName: opts.packageName ?? ctx.appId, outputPath };
 }
 

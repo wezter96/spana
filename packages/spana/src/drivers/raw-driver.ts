@@ -430,6 +430,26 @@ export interface RawDriverService<_T extends string = string, R extends string =
     deltaY: number,
   ) => Effect.Effect<void, DriverError>;
   readonly hideKeyboard: Effect.Effect<void, DriverError>;
+  readonly waitForNativeIdle?: (timeoutMs?: number) => Effect.Effect<void, DriverError>;
+  /** Scroll a container natively until `selector` is fully visible (e.g. O-negative `reach`). */
+  readonly scrollToElement?: (
+    selector: Selector,
+    timeoutMs?: number,
+  ) => Effect.Effect<boolean, DriverError>;
+  /** Fast compositor/window frame capture for every-step filmstrips. */
+  readonly takeFastFrame?: (opts?: {
+    format?: "jpeg" | "png";
+    quality?: number;
+  }) => Effect.Effect<Uint8Array, DriverError>;
+  /** Toggle OS/app accessibility sight modes (e.g. O-negative `sight`: high contrast, bold text). */
+  readonly setAccessibilitySight?: (opts: {
+    contrast?: boolean;
+    bold?: boolean;
+  }) => Effect.Effect<void, DriverError>;
+  /** Begin native frame/timing telemetry capture (e.g. O-negative `pictures` warmup). */
+  readonly startNativeFrameProfile?: () => Effect.Effect<void, DriverError>;
+  /** Read native frame/timing telemetry (e.g. O-negative `pictures`). */
+  readonly getNativeFrameProfile?: () => Effect.Effect<unknown, DriverError>;
   readonly getWasmMetrics?: () => Effect.Effect<WasmMetrics, DriverError>;
   readonly getWasmTraps?: () => Effect.Effect<WasmTrap[], DriverError>;
 

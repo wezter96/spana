@@ -18,6 +18,8 @@ import {
   buildElectronRuntime,
   buildLocalAndroidRuntime,
   buildLocalIOSRuntime,
+  buildLocalLinuxRuntime,
+  buildLocalWasmRuntime,
   buildWebRuntime,
 } from "../runtime/local.js";
 import type { RuntimeResult } from "../runtime/types.js";
@@ -62,6 +64,8 @@ interface WorkerCliArgsInput {
   jsCoverage?: boolean;
   recordImpact?: boolean;
   trace?: boolean;
+  filmstrip?: boolean;
+  profile?: boolean;
   headed?: boolean;
   bail?: number;
   strictCache?: boolean;
@@ -84,6 +88,8 @@ function buildWorkerFlagArgs(input: WorkerCliArgsInput): string[] {
     ...whenItems(input.jsCoverage, ["--js-coverage"]),
     ...whenItems(input.recordImpact, ["--record-impact"]),
     ...whenItems(input.trace, ["--trace"]),
+    ...whenItems(input.filmstrip, ["--filmstrip"]),
+    ...whenItems(input.profile, ["--profile"]),
     ...whenItems(input.headed, ["--headed"]),
     ...whenItems(input.bail !== undefined, ["--bail", String(input.bail)]),
     ...whenItems(input.strictCache, ["--strict-cache"]),
@@ -130,6 +136,8 @@ async function buildParentHookRuntime(
       const { buildLocalWindowsRuntime } = await import("../runtime/local.js");
       return buildLocalWindowsRuntime(config, resolveFromConfig);
     },
+    linux: () => buildLocalLinuxRuntime(config, resolveFromConfig),
+    wasm: () => buildLocalWasmRuntime(config, resolveFromConfig),
     android: () => buildLocalAndroidRuntime(config, null, resolveFromConfig),
     "android-tv": async () => {
       const { buildLocalAndroidTvRuntime } = await import("../runtime/local.js");
@@ -293,15 +301,50 @@ async function mergeShardArtifactsAndRewriteResults(
       ),
     );
   }
-  return results.map((r) => ({
-    ...r,
-    ...ifTruthy(r.attachments, (v) => ({
-      attachments: v.map((a) => ({
-        ...a,
-        path: rewriteAttachmentPath(a.path, pathRewrites),
-      })),
-    })),
-  }));
+  const rewritten: TestResult[] = [];
+  for (const r of results) {
+    const nextAttachments = r.attachments
+      ? r.attachments.map((a) => ({
+          name: a.name,
+          contentType: a.contentType,
+          path: rewriteAttachmentPath(a.path, pathRewrites),
+        }))
+      : undefined;
+    const nextStepFrames = r.stepFrames
+      ? r.stepFrames.map((f) => {
+          const nextDiff = f.visualDiff
+            ? {
+                matched: f.visualDiff.matched,
+                diffPixelCount: f.visualDiff.diffPixelCount,
+                diffPixelRatio: f.visualDiff.diffPixelRatio,
+                baselinePath: f.visualDiff.baselinePath,
+                ...ifTruthy(f.visualDiff.diffPath, (dp) => ({
+                  diffPath: rewriteAttachmentPath(dp, pathRewrites),
+                })),
+              }
+            : undefined;
+          return {
+            stepIndex: f.stepIndex,
+            label: f.label,
+            command: f.command,
+            status: f.status,
+            durationMs: f.durationMs,
+            timestampMs: f.timestampMs,
+            framePath: rewriteAttachmentPath(f.framePath, pathRewrites),
+            hash: f.hash,
+            deduped: f.deduped,
+            ...ifTruthy(f.tapPoint, (v) => ({ tapPoint: v })),
+            ...whenObj(nextDiff, { visualDiff: nextDiff }),
+          };
+        })
+      : undefined;
+    rewritten.push({
+      ...r,
+      ...whenObj(nextAttachments, { attachments: nextAttachments }),
+      ...whenObj(nextStepFrames, { stepFrames: nextStepFrames }),
+    });
+  }
+  return rewritten;
 }
 
 async function persistMultiProcessArtifacts(params: {
@@ -475,9 +518,17 @@ async function executeMultiProcessRun(
     opts,
     mpFlowResult.filterSummaries,
   );
+  const flatFlows = orderedUnits.flat();
+  const affinityByFlow = new Map<string, string>();
+  for (const flow of flatFlows) {
+    if (flow.config.affinity) affinityByFlow.set(flow.name, flow.config.affinity);
+  }
   const queueServer = await startSharedFlowQueueServer(
     orderedUnits.map((unit) => unit.map((f) => f.name)),
-    { claimOf: queueClaimOf(orderedUnits.flat(), config.scheduling) },
+    {
+      claimOf: queueClaimOf(flatFlows, config.scheduling),
+      ...whenObj(affinityByFlow.size > 0, { affinityByFlow }),
+    },
   );
 
   const runTag = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
@@ -528,6 +579,8 @@ async function executeMultiProcessRun(
           jsCoverage: opts.jsCoverage,
           recordImpact: opts.recordImpact,
           trace: opts.trace,
+          filmstrip: opts.filmstrip,
+          profile: opts.profile,
           headed: opts.headed,
           bail: opts.bail,
           strictCache: opts.strictCache,
@@ -560,6 +613,19 @@ async function executeMultiProcessRun(
     );
     const redactedResults = mergedResults.map(createResultRedactor(redactor));
     notifyMultiProcessReporters(reporters, poolResult, redactedResults, platforms);
+
+    if (config.artifacts?.stepFrames?.enabled) {
+      const { writeSuiteFilmstrip } = await import("../core/step-filmstrip.js");
+      const written = await writeSuiteFilmstrip(redactedResults, outputDir, {
+        appLabel: config.artifacts.stepFrames.appLabel,
+        exportMp4: config.artifacts.stepFrames.exportMp4,
+      });
+      if (written) {
+        console.log(
+          `Filmstrip: ${written.manifest.totalFrames} frames (${written.manifest.dedupedFrames} deduped) → ${written.htmlPath}`,
+        );
+      }
+    }
 
     if (config.hooks?.afterAll) {
       try {

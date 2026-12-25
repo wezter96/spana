@@ -142,6 +142,14 @@ bun run benchmarks/mcp-agent-bench/benchmark.ts --model ollama/qwen2.5:1.5b
 bun run benchmarks/mcp-agent-bench/benchmark.ts --base-url http://127.0.0.1:8000/v1 --model openai/qwen3.8-27b
 ```
 
+### High-Scale Matrices, Blood / O-negative & Every-Step Filmstrip
+
+Inspired by agent-maintained interface test suites running hundreds of role/permission/data combinations against local stateful backends:
+
+- **Scale Matrix (`800 flows · 16,240 UI states` in `1,377 ms` median cold CLI / `1,046 ms` best / `687 ms` in-runner):** `flowMatrix()` / `s.matrix()` expands cartesian or 2-wise pairwise combinations with automatic tags and worker-affinity scheduling, running against Spana's built-in **SQLite API emulator** (`createApiEmulator` — CRUD, RBAC, per-worker slots, cached prepared statements, sub-ms snapshot/restore) and **deterministic AI chat emulator** (`createAiChatEmulator` — OpenAI/Anthropic/Vercel AI SSE, tool calls, citations). Paired 3-run medians on 32-core Linux x64 (`hydrated`): step-by-step native `6,486 ms` → step-by-step DOM `3,464 ms` → **compiled `app.batch()` `1,377 ms` (`4.71×` speedup; `581.0 flows/s · 11,793.8 states/s`; `1,164.5 flows/s` in-runner)**; `hot-cache` compiled: `7,169 ms` ([benchmarks/scale-matrix/](./benchmarks/scale-matrix/), demo recording [spana-ceiling-demo.mp4](./benchmarks/scale-matrix/spana-ceiling-demo.mp4)).
+- **First-class Blood / O-negative & WASM:** `--platform linux` and `engine: "o-negative"` speak O-negative's JSON-lines TCP protocol v1 (`ONEG_TEST`) with isolated `ONEG_DIR` state, shared headless `Xvfb`, native `reach` scrolling, `doubled` testID detection, and `EyeSeen` frame-phase profiling (`--platform wasm` adds cached module compilation and in-place linear-memory snapshot/restore; `bloodver.wasm` runs **576/576 SemVer flows in `236 ms` = `2,440.7 flows/s`**). See [examples/o-negative/](./examples/o-negative/) and [benchmarks/blood-oneg/](./benchmarks/blood-oneg/).
+- **Every-step `--filmstrip`, Raw-RGBA Native Kernels & NVENC Recording:** captures every action/assertion frame (`--filmstrip` / `--step-frames`), deduplicates identical frames via FNV-1a + dHash (`spana_frame_fingerprint` / zero-PNG `spana_fingerprint_rgba`), renders Profound-style dark HUD overlays and click rings (`spana_annotate_rgba` in **0.122 ms** on 1080p vs `25.4 ms` PNG; Blood v0.0.22 `101 KB` cdylib shootout in [blood-vs-rust.json](./benchmarks/scale-matrix/blood-vs-rust.json)), runs zero-PNG raw-RGBA diffs (**0.438 ms** on 1080p vs `36.5 ms` PNG), and streams raw RGBA directly to `ffmpeg` (`h264_nvenc` with `libx264` fallback).
+
 ---
 
 ## Quick Start

@@ -1,5 +1,11 @@
 /** Where a profile came from. */
-export type ProfileSource = "cdp" | "hermes" | "perfetto" | "gfxinfo" | "instruments";
+export type ProfileSource =
+  | "cdp"
+  | "hermes"
+  | "perfetto"
+  | "gfxinfo"
+  | "instruments"
+  | "o-negative";
 
 export interface FrameMetrics {
   total: number;

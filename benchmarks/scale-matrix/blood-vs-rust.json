@@ -1,0 +1,111 @@
+{
+  "recordedAt": "2026-12-25T23:13:54.501Z",
+  "resolution": {
+    "width": 1920,
+    "height": 1080,
+    "rgbaBytes": 8294400
+  },
+  "bloodCompiler": "blood 0.0.22 (--release --emit cdylib --opt 3 --lto full)",
+  "rustCompiler": "cargo build --release",
+  "bloodLibBytes": 101456,
+  "parity": {
+    "diffCountMatch": true,
+    "diffCountRust": 20271,
+    "diffCountBlood": 20271,
+    "diffCountJs": 20271,
+    "identicalDiffMatch": true,
+    "fnvMatch": true,
+    "dhashMatch": true,
+    "rustFnvHex": "2e15c97cd1e54c25",
+    "bloodFnvHex": "2e15c97cd1e54c25",
+    "rustDhashHex": "aebad73ce7bef7be",
+    "bloodDhashHex": "aebad73ce7bef7be",
+    "hudDotMatch": true
+  },
+  "benchmarks": [
+    {
+      "name": "diff_1080p_identical_rust_rgba",
+      "medianMs": 0.054,
+      "p95Ms": 0.065,
+      "iters": 30
+    },
+    {
+      "name": "diff_1080p_identical_blood_rgba",
+      "medianMs": 1.199,
+      "p95Ms": 1.227,
+      "iters": 30
+    },
+    {
+      "name": "diff_1080p_identical_js_rgba",
+      "medianMs": 1.246,
+      "p95Ms": 1.371,
+      "iters": 10
+    },
+    {
+      "name": "diff_1080p_1pct_rust_rgba",
+      "medianMs": 0.438,
+      "p95Ms": 0.458,
+      "iters": 30
+    },
+    {
+      "name": "diff_1080p_1pct_blood_rgba",
+      "medianMs": 1.277,
+      "p95Ms": 1.518,
+      "iters": 30
+    },
+    {
+      "name": "diff_1080p_1pct_rust_png",
+      "medianMs": 36.484,
+      "p95Ms": 37.939,
+      "iters": 10
+    },
+    {
+      "name": "diff_1080p_1pct_js_rgba",
+      "medianMs": 1.336,
+      "p95Ms": 1.39,
+      "iters": 10
+    },
+    {
+      "name": "fingerprint_1080p_rust_rgba",
+      "medianMs": 6.088,
+      "p95Ms": 7.037,
+      "iters": 30
+    },
+    {
+      "name": "fingerprint_1080p_blood_rgba",
+      "medianMs": 6.1,
+      "p95Ms": 6.145,
+      "iters": 30
+    },
+    {
+      "name": "fingerprint_1080p_rust_png",
+      "medianMs": 18.735,
+      "p95Ms": 19.493,
+      "iters": 10
+    },
+    {
+      "name": "fingerprint_1080p_js_rgba",
+      "medianMs": 237.982,
+      "p95Ms": 240.202,
+      "iters": 5
+    },
+    {
+      "name": "annotate_1080p_rust_rgba",
+      "medianMs": 0.122,
+      "p95Ms": 0.145,
+      "iters": 30
+    },
+    {
+      "name": "annotate_1080p_blood_rgba",
+      "medianMs": 0.188,
+      "p95Ms": 0.206,
+      "iters": 30
+    },
+    {
+      "name": "annotate_1080p_rust_png",
+      "medianMs": 25.405,
+      "p95Ms": 28.951,
+      "iters": 10
+    }
+  ]
+}

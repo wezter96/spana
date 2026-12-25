@@ -59,6 +59,8 @@ const driverNames: Record<Platform, string> = {
   electrobun: "Electrobun",
   macos: "macOS (JXA AX)",
   windows: "Windows (UIA)",
+  linux: "O-negative (Blood Native)",
+  wasm: "WASM",
   tvos: "tvOS (simctl/WDA)",
   "android-tv": "Android TV (adb/D-pad)",
 };

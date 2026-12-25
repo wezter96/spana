@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import type {
   ArtifactConfig as ArtifactConfigInput,
   HarArtifactOptions,
+  StepFramesConfig,
 } from "../schemas/config.js";
 import type { Attachment } from "../report/types.js";
 import { captureAndroidLogcat, captureIosSimulatorCrashLogs } from "../diagnostics/native-logs.js";
@@ -30,6 +31,7 @@ export interface ResolvedArtifactConfig {
   trace: boolean;
   domSnapshots: boolean;
   nativeLogs: boolean;
+  stepFrames?: StepFramesConfig;
 }
 
 const DEFAULT_ARTIFACT_CONFIG: ResolvedArtifactConfig = {

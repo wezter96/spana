@@ -1052,6 +1052,18 @@ export const scrollUntilVisibleEffect = Effect.fn("Spana.scrollUntilVisibleEffec
   } = params;
   const totalTimeout = opts?.timeout ?? defaults?.timeout ?? 5000;
   const deadline = Date.now() + totalTimeout;
+
+  // Native drivers such as O-negative implement exact container reach/scroll in-process.
+  if (driver.scrollToElement && !isRelativeSelectorLike(selector)) {
+    const reached = yield* driver.scrollToElement(selector, totalTimeout);
+    if (reached) return undefined;
+    return yield* new ElementNotFoundError({
+      message: `Element not found via native scrollToElement toward ${searchDirection} — selector: ${formatSelector(selector)}`,
+      selector,
+      timeoutMs: totalTimeout,
+    });
+  }
+
   const connected = isWebPlatform(configPlatform)
     ? getConnectedDomChannel(driver, selector)
     : undefined;

@@ -975,6 +975,35 @@ async function checkTvOSPlatform(ctx: PlatformCheckContext): Promise<PlatformChe
   return checkIOSPlatform(ctx);
 }
 
+async function checkLinuxPlatform(_ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
+  const ok = process.platform === "linux";
+  return {
+    ok,
+    checks: [
+      {
+        name: "linux-o-negative",
+        status: ok ? "ok" : "warn",
+        message: ok
+          ? "Linux native O-negative driver ready"
+          : "Linux native binaries run on Linux hosts",
+      },
+    ],
+  };
+}
+
+async function checkWasmPlatform(_ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
+  return {
+    ok: true,
+    checks: [
+      {
+        name: "wasm-runtime",
+        status: "ok",
+        message: "Headless WebAssembly runtime ready",
+      },
+    ],
+  };
+}
+
 const PLATFORM_CHECKERS: Record<
   Platform,
   (ctx: PlatformCheckContext) => Promise<PlatformCheckResult>
@@ -989,6 +1018,8 @@ const PLATFORM_CHECKERS: Record<
   electrobun: checkElectrobunPlatform,
   macos: checkMacOSPlatform,
   windows: checkWindowsPlatform,
+  linux: checkLinuxPlatform,
+  wasm: checkWasmPlatform,
 };
 
 async function checkBridgeReachability(

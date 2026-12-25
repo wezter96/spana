@@ -48,7 +48,24 @@ const STATIC_LOCAL_DEVICES = {
     type: "desktop",
     state: "available",
   },
-} satisfies Record<"web" | "electron" | "electrobun" | "macos" | "windows", DiscoveredDevice>;
+  linux: {
+    platform: "linux",
+    id: "linux-o-negative",
+    name: "Linux Native (O-negative)",
+    type: "desktop",
+    state: "available",
+  },
+  wasm: {
+    platform: "wasm",
+    id: "wasm-local",
+    name: "WebAssembly / WASI (In-Process)",
+    type: "emulator",
+    state: "available",
+  },
+} satisfies Record<
+  "web" | "electron" | "electrobun" | "macos" | "windows" | "linux" | "wasm",
+  DiscoveredDevice
+>;
 
 /**
  * Parse `agent-sim status` output (`<name>\t<state>\t<model>`) into `DiscoveredDevice` entries.
@@ -155,6 +172,10 @@ function discoverWindowsDevices(): DiscoveredDevice[] {
   return process.platform === "win32" ? [{ ...STATIC_LOCAL_DEVICES.windows }] : [];
 }
 
+function discoverLinuxDevices(): DiscoveredDevice[] {
+  return process.platform === "linux" ? [{ ...STATIC_LOCAL_DEVICES.linux }] : [];
+}
+
 function discoverTvOSDevices(): DiscoveredDevice[] {
   const devices: DiscoveredDevice[] = [];
   for (const s of listTvOSSimulators()) {
@@ -190,6 +211,8 @@ const PLATFORM_DISCOVERERS: ReadonlyArray<readonly [Platform, () => DiscoveredDe
   ["electrobun", () => [{ ...STATIC_LOCAL_DEVICES.electrobun }]],
   ["macos", discoverMacOSDevices],
   ["windows", discoverWindowsDevices],
+  ["linux", discoverLinuxDevices],
+  ["wasm", () => [{ ...STATIC_LOCAL_DEVICES.wasm }]],
   ["android", discoverAndroidDevices],
   ["android-tv", discoverAndroidTvDevices],
   ["ios", discoverIOSDevices],

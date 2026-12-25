@@ -1,0 +1,402 @@
+import { createRequire } from "node:module";
+import { Option, Schema } from "effect";
+import { isRecord } from "../core/type-guards.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
+
+export type SqlPrimitive = string | number | bigint | Uint8Array | null;
+export type SqlRow = Record<string, unknown>;
+
+export interface SqliteDb {
+  readonly backend: "bun:sqlite" | "node:sqlite" | "memory";
+  exec(sql: string): void;
+  run(sql: string, params?: readonly SqlPrimitive[]): { changes: number };
+  get(sql: string, params?: readonly SqlPrimitive[]): SqlRow | null;
+  all(sql: string, params?: readonly SqlPrimitive[]): SqlRow[];
+  serialize(): Uint8Array;
+  restore(bytes: Uint8Array): void;
+  close(): void;
+}
+
+interface RawBunStatement {
+  run(...params: readonly SqlPrimitive[]): { changes?: number };
+  get(...params: readonly SqlPrimitive[]): unknown;
+  all(...params: readonly SqlPrimitive[]): unknown[];
+}
+
+interface RawBunDatabase {
+  exec(sql: string): void;
+  query(sql: string): RawBunStatement;
+  serialize(): Uint8Array;
+  close(): void;
+}
+
+interface RawBunSqliteModule {
+  Database: {
+    new (filename: string): RawBunDatabase;
+    deserialize(bytes: Uint8Array): RawBunDatabase;
+  };
+}
+
+interface RawNodeStatement {
+  run(...params: readonly SqlPrimitive[]): { changes?: number };
+  get(...params: readonly SqlPrimitive[]): unknown;
+  all(...params: readonly SqlPrimitive[]): unknown[];
+}
+
+interface RawNodeDatabase {
+  exec(sql: string): void;
+  prepare(sql: string): RawNodeStatement;
+  close(): void;
+}
+
+interface RawNodeSqliteModule {
+  DatabaseSync: new (filename: string) => RawNodeDatabase;
+}
+
+const BunSqliteModuleSchema = Schema.declare((input): input is RawBunSqliteModule => {
+  return isRecord(input) && typeof input["Database"] === "function";
+});
+
+const NodeSqliteModuleSchema = Schema.declare((input): input is RawNodeSqliteModule => {
+  return isRecord(input) && typeof input["DatabaseSync"] === "function";
+});
+
+function loadBunSqlite(): RawBunSqliteModule | null {
+  try {
+    const req = createRequire(import.meta.url);
+    const modName = ["bun", "sqlite"].join(":");
+    const raw: unknown = req(modName);
+    return Option.getOrNull(Schema.decodeUnknownOption(BunSqliteModuleSchema)(raw));
+  } catch {
+    return null;
+  }
+}
+
+function loadNodeSqlite(): RawNodeSqliteModule | null {
+  try {
+    const req = createRequire(import.meta.url);
+    const modName = ["node", "sqlite"].join(":");
+    const raw: unknown = req(modName);
+    return Option.getOrNull(Schema.decodeUnknownOption(NodeSqliteModuleSchema)(raw));
+  } catch {
+    return null;
+  }
+}
+
+function normalizeRow(raw: unknown): SqlRow | null {
+  if (!isRecord(raw)) return null;
+  return { ...raw };
+}
+
+function openBunSqliteDb(): SqliteDb | null {
+  const mod = loadBunSqlite();
+  if (!mod) return null;
+  let db = new mod.Database(":memory:");
+  let stmtCache = new Map<string, RawBunStatement>();
+  const applyPragmas = (target: typeof db) => {
+    target.exec(
+      "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;",
+    );
+  };
+  applyPragmas(db);
+  const getStmt = (sql: string) => {
+    let stmt = stmtCache.get(sql);
+    if (!stmt) {
+      stmt = db.query(sql);
+      stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  };
+  return {
+    backend: "bun:sqlite",
+    exec(sql) {
+      db.exec(sql);
+    },
+    run(sql, params = []) {
+      const res = getStmt(sql).run(...params);
+      return { changes: res?.changes ?? 0 };
+    },
+    get(sql, params = []) {
+      return normalizeRow(getStmt(sql).get(...params));
+    },
+    all(sql, params = []) {
+      const rows = getStmt(sql).all(...params);
+      const out: SqlRow[] = [];
+      for (const r of rows) {
+        const norm = normalizeRow(r);
+        if (norm) out.push(norm);
+      }
+      return out;
+    },
+    serialize() {
+      return new Uint8Array(db.serialize()).slice();
+    },
+    restore(bytes) {
+      const next = mod.Database.deserialize(bytes);
+      applyPragmas(next);
+      stmtCache = new Map();
+      db.close();
+      db = next;
+    },
+    close() {
+      stmtCache.clear();
+      db.close();
+    },
+  };
+}
+
+/**
+ * Fallback wrapper for Node 22.5+ `node:sqlite`. Because `DatabaseSync` has no in-memory
+ * `serialize`/`deserialize`, callers snapshot/restore logical resource tables in `ApiEmulator`
+ * when `backend !== "bun:sqlite"`.
+ */
+function openNodeSqliteDb(): SqliteDb | null {
+  const mod = loadNodeSqlite();
+  if (!mod) return null;
+  const db = new mod.DatabaseSync(":memory:");
+  db.exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;");
+  let lastSnapshot = new Uint8Array();
+  return {
+    backend: "node:sqlite",
+    exec(sql) {
+      db.exec(sql);
+    },
+    run(sql, params = []) {
+      const res = db.prepare(sql).run(...params);
+      return { changes: res?.changes ?? 0 };
+    },
+    get(sql, params = []) {
+      return normalizeRow(db.prepare(sql).get(...params));
+    },
+    all(sql, params = []) {
+      const rows = db.prepare(sql).all(...params);
+      const out: SqlRow[] = [];
+      for (const r of rows) {
+        const norm = normalizeRow(r);
+        if (norm) out.push(norm);
+      }
+      return out;
+    },
+    serialize() {
+      // Snapshot logical JSON dump of all `_spana_res_*` tables for portable restore.
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '_spana_res_%'")
+        .all();
+      const dump: Record<
+        string,
+        Array<{ id: string; data: string; created_at: number; updated_at: number }>
+      > = {};
+      for (const rawTable of tables) {
+        if (!isRecord(rawTable) || typeof rawTable["name"] !== "string") continue;
+        const name = rawTable["name"];
+        const rows = db.prepare(`SELECT id, data, created_at, updated_at FROM "${name}"`).all();
+        dump[name] = rows.filter(isRecord).map((r) => ({
+          id: typeof r["id"] === "string" ? r["id"] : "",
+          data: typeof r["data"] === "string" ? r["data"] : "{}",
+          created_at: typeof r["created_at"] === "number" ? r["created_at"] : 0,
+          updated_at: typeof r["updated_at"] === "number" ? r["updated_at"] : 0,
+        }));
+      }
+      lastSnapshot = new TextEncoder().encode(JSON.stringify(dump));
+      return lastSnapshot.slice();
+    },
+    restore(bytes) {
+      const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+      if (!isRecord(parsed)) return;
+      for (const [tableName, rawRows] of Object.entries(parsed)) {
+        if (!/^_spana_res_[a-zA-Z0-9_]+$/.test(tableName) || !Array.isArray(rawRows)) continue;
+        db.exec(`DELETE FROM "${tableName}"`);
+        const stmt = db.prepare(
+          `INSERT INTO "${tableName}" (id, data, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+        );
+        for (const r of rawRows) {
+          if (!isRecord(r)) continue;
+          stmt.run(
+            typeof r["id"] === "string" ? r["id"] : "",
+            typeof r["data"] === "string" ? r["data"] : "{}",
+            typeof r["created_at"] === "number" ? r["created_at"] : 0,
+            typeof r["updated_at"] === "number" ? r["updated_at"] : 0,
+          );
+        }
+      }
+    },
+    close() {
+      db.close();
+    },
+  };
+}
+
+/**
+ * Minimal in-memory table engine fallback for runtimes lacking both `bun:sqlite` and `node:sqlite`.
+ * Supports the SQL patterns generated by `ApiEmulator` (`_spana_res_*` CRUD tables).
+ */
+function openMemoryFallbackDb(): SqliteDb {
+  const tables = new Map<string, Map<string, SqlRow>>();
+  const ensureTable = (name: string) => {
+    let t = tables.get(name);
+    if (!t) {
+      t = new Map();
+      tables.set(name, t);
+    }
+    return t;
+  };
+  const extractTableName = (sql: string): string | null => {
+    const m = /"(_spana_res_[a-zA-Z0-9_]+)"/.exec(sql);
+    return m?.[1] ?? null;
+  };
+  return {
+    backend: "memory",
+    exec(sql) {
+      for (const match of sql.matchAll(
+        /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"(_spana_res_[a-zA-Z0-9_]+)"/gi,
+      )) {
+        if (match[1]) ensureTable(match[1]);
+      }
+      if (/DELETE\s+FROM/i.test(sql)) {
+        const name = extractTableName(sql);
+        if (name) ensureTable(name).clear();
+      }
+    },
+    run(sql, params = []) {
+      const name = extractTableName(sql);
+      if (!name) return { changes: 0 };
+      const table = ensureTable(name);
+      if (/^INSERT/i.test(sql.trim())) {
+        const id = String(params[0] ?? "");
+        table.set(id, {
+          id,
+          data: typeof params[1] === "string" ? params[1] : "{}",
+          created_at: Number(params[2] ?? 0),
+          updated_at: Number(params[3] ?? 0),
+        });
+        return { changes: 1 };
+      }
+      if (/^UPDATE/i.test(sql.trim())) {
+        const id = String(params[2] ?? "");
+        const existing = table.get(id);
+        if (!existing) return { changes: 0 };
+        table.set(id, {
+          ...existing,
+          data: typeof params[0] === "string" ? params[0] : "{}",
+          updated_at: Number(params[1] ?? 0),
+        });
+        return { changes: 1 };
+      }
+      if (/^DELETE/i.test(sql.trim())) {
+        const id = String(params[0] ?? "");
+        return { changes: table.delete(id) ? 1 : 0 };
+      }
+      return { changes: 0 };
+    },
+    get(sql, params = []) {
+      const name = extractTableName(sql);
+      if (!name) return null;
+      const id = String(params[0] ?? "");
+      return tables.get(name)?.get(id) ?? null;
+    },
+    all(sql) {
+      const name = extractTableName(sql);
+      if (!name) return [];
+      return Array.from(tables.get(name)?.values() ?? []);
+    },
+    serialize() {
+      const dump: Record<string, SqlRow[]> = {};
+      for (const [k, t] of tables) dump[k] = Array.from(t.values());
+      return new TextEncoder().encode(JSON.stringify(dump));
+    },
+    restore(bytes) {
+      const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+      if (!isRecord(parsed)) return;
+      tables.clear();
+      for (const [k, rows] of Object.entries(parsed)) {
+        if (!Array.isArray(rows)) continue;
+        const t = ensureTable(k);
+        for (const r of rows) {
+          if (isRecord(r) && typeof r["id"] === "string") {
+            t.set(r["id"], uncheckedCast<SqlRow>({ ...r }));
+          }
+        }
+      }
+    },
+    close() {
+      tables.clear();
+    },
+  };
+}
+
+/** Open an isolated in-memory SQLite database using Bun/Node native SQLite when available. */
+export function openSqliteDb(): SqliteDb {
+  return openBunSqliteDb() ?? openNodeSqliteDb() ?? openMemoryFallbackDb();
+}
+
+/**
+ * Manages isolated per-worker SQLite databases (`default`, `worker-0`, `worker-1`, ...)
+ * with instant named snapshots and base-seed reset.
+ */
+export class SlotDbManager {
+  private readonly slots = new Map<string, SqliteDb>();
+  private readonly snapshots = new Map<string, Uint8Array>();
+  private readonly initDb: (db: SqliteDb) => void;
+  private baseSnapshot: Uint8Array | null = null;
+
+  constructor(initDb: (db: SqliteDb) => void) {
+    this.initDb = initDb;
+  }
+
+  getSlot(slotId = "default"): SqliteDb {
+    const existing = this.slots.get(slotId);
+    if (existing) return existing;
+    const db = openSqliteDb();
+    if (this.baseSnapshot && db.backend === "bun:sqlite") {
+      db.restore(this.baseSnapshot);
+    } else {
+      this.initDb(db);
+      if (this.baseSnapshot && db.backend !== "bun:sqlite") {
+        db.restore(this.baseSnapshot);
+      } else if (!this.baseSnapshot) {
+        this.baseSnapshot = db.serialize();
+      }
+    }
+    this.slots.set(slotId, db);
+    return db;
+  }
+
+  resetSlot(slotId = "default"): void {
+    const db = this.getSlot(slotId);
+    if (this.baseSnapshot) {
+      db.restore(this.baseSnapshot);
+    } else {
+      this.initDb(db);
+      this.baseSnapshot = db.serialize();
+    }
+  }
+
+  snapshot(name: string, slotId = "default"): void {
+    const db = this.getSlot(slotId);
+    this.snapshots.set(name, db.serialize());
+  }
+
+  restore(name: string, slotId = "default"): boolean {
+    const snap = this.snapshots.get(name);
+    if (!snap) return false;
+    const db = this.getSlot(slotId);
+    db.restore(snap);
+    return true;
+  }
+
+  hasSnapshot(name: string): boolean {
+    return this.snapshots.has(name);
+  }
+
+  listSlots(): string[] {
+    return Array.from(this.slots.keys());
+  }
+
+  closeAll(): void {
+    for (const db of this.slots.values()) {
+      db.close();
+    }
+    this.slots.clear();
+    this.snapshots.clear();
+  }
+}

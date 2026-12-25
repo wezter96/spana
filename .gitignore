@@ -67,6 +67,8 @@ apps/native/ios/
 # Studio embedded build & prebuilt Rust native binaries
 packages/spana/studio-dist/
 packages/spana/native/
+packages/spana-blood/build/
+packages/spana-blood/.blood/
 
 # Local-only agent skills
 .agents/skills/caveman/
@@ -102,6 +104,7 @@ benchmarks/cross-platform-suite/*.apk
 benchmarks/stress-profiles/.report-*.json
 benchmarks/stress-profiles/.stress-output/
 benchmarks/stress-profiles/projects-test/.auth-state.json
+benchmarks/scale-matrix/spana-ceiling-demo.mp4
 
 # component-testing browser test fixtures (removed after the run)
 packages/spana/.spana-ct-test-*/

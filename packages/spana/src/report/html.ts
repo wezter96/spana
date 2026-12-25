@@ -51,6 +51,7 @@ const DRIVER_TYPE_NAMES = new Map<string, string>([
   ["appium-mac2", "Appium Mac2"],
   ["windows-uia", "Windows UI Automation"],
   ["winappdriver", "WinAppDriver"],
+  ["o-negative", "O-negative (Blood Native)"],
   ["android-tv", "Android TV"],
   ["tvos-wda", "tvOS WebDriverAgent"],
   ["tvos-simctl", "tvOS Simulator"],
@@ -62,6 +63,8 @@ const PLATFORM_DRIVER_NAMES = new Map<string, string>([
   ["ios", "WebDriverAgent"],
   ["macos", "macOS Accessibility (JXA)"],
   ["windows", "Windows UI Automation"],
+  ["linux", "O-negative (Blood Native)"],
+  ["wasm", "WASM"],
   ["android-tv", "Android TV"],
   ["tvos", "tvOS Simulator"],
 ]);

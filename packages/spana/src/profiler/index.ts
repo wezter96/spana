@@ -28,6 +28,12 @@ export {
   type AndroidProfilerOptions,
 } from "./perfetto.js";
 
+export {
+  buildONegativeProfileReport,
+  type ONegativePhaseAverages,
+  type ONegativeProfileReport,
+} from "../drivers/o-negative/profiler.js";
+
 export type CreateProfilerOptions =
   | ({ source: "cdp" } & CdpProfilerOptions)
   | ({ source: "hermes" } & HermesProfilerOptions)

@@ -11,9 +11,13 @@ import {
   buildLocalAndroidTvRuntime,
   buildLocalHarmonyRuntime,
   buildLocalIOSRuntime,
+  buildLocalLinuxRuntime,
   buildLocalMacOSRuntime,
   buildLocalTvOSRuntime,
+  buildLocalWasmRuntime,
   buildLocalWindowsRuntime,
+  buildLinuxRuntimePool,
+  buildWasmRuntimePool,
   buildWebRuntime,
   buildWebRuntimePool,
   type PrelaunchedWebBrowser,
@@ -410,6 +414,58 @@ async function buildSingleParallelPlatformConfig(
       const built = await buildLocalWindowsRuntime(ctx.config, ctx.resolveFromConfig);
       return built ? toPlatformConfig("windows", built, ctx.opts, ctx.runtimes) : null;
     },
+    linux: async () => {
+      const count = Math.max(1, ctx.maxWorkers ?? 1);
+      if (count <= 1) {
+        const built = await buildLocalLinuxRuntime(ctx.config, ctx.resolveFromConfig);
+        return built ? toPlatformConfig("linux", built, ctx.opts, ctx.runtimes) : null;
+      }
+      const pool = await buildLinuxRuntimePool(ctx.config, count, ctx.resolveFromConfig);
+      const [primary, ...rest] = pool;
+      if (!primary) return null;
+      ctx.runtimes.push(primary.runtime);
+      const additionalWorkers: DeviceWorkerConfig[] = rest.map((r, idx) => {
+        ctx.runtimes.push(r.runtime);
+        return {
+          id: `linux-oneg-${idx + 2}`,
+          name: `O-negative #${idx + 2}`,
+          driver: r.runtime.driver,
+          engineConfig: withEngineOverrides(r.engineConfig, ctx.opts),
+        };
+      });
+      return {
+        platform: "linux",
+        driver: primary.runtime.driver,
+        engineConfig: withEngineOverrides(primary.engineConfig, ctx.opts),
+        additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+      };
+    },
+    wasm: async () => {
+      const count = Math.max(1, ctx.maxWorkers ?? 1);
+      if (count <= 1) {
+        const built = await buildLocalWasmRuntime(ctx.config, ctx.resolveFromConfig);
+        return toPlatformConfig("wasm", built, ctx.opts, ctx.runtimes);
+      }
+      const pool = await buildWasmRuntimePool(ctx.config, count, ctx.resolveFromConfig);
+      const [primary, ...rest] = pool;
+      if (!primary) return null;
+      ctx.runtimes.push(primary.runtime);
+      const additionalWorkers: DeviceWorkerConfig[] = rest.map((r, idx) => {
+        ctx.runtimes.push(r.runtime);
+        return {
+          id: `wasm-${idx + 2}`,
+          name: `WASM #${idx + 2}`,
+          driver: r.runtime.driver,
+          engineConfig: withEngineOverrides(r.engineConfig, ctx.opts),
+        };
+      });
+      return {
+        platform: "wasm",
+        driver: primary.runtime.driver,
+        engineConfig: withEngineOverrides(primary.engineConfig, ctx.opts),
+        additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+      };
+    },
     android: buildMobile,
     "android-tv": buildMobile,
     ios: buildMobile,
@@ -509,6 +565,8 @@ async function buildSerialPlatformConfig(
     electrobun: () => buildElectrobunRuntime(ctx.config, ctx.resolveFromConfig),
     macos: () => buildLocalMacOSRuntime(ctx.config, ctx.resolveFromConfig),
     windows: () => buildLocalWindowsRuntime(ctx.config, ctx.resolveFromConfig),
+    linux: () => buildLocalLinuxRuntime(ctx.config, ctx.resolveFromConfig),
+    wasm: () => buildLocalWasmRuntime(ctx.config, ctx.resolveFromConfig),
   };
   const builder = builders[platform];
   if (!builder) return null;

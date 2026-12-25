@@ -101,6 +101,11 @@ export interface FlowConfig<R extends string = string> {
    * beside them. E.g. `["instance:acme"]`. Also settable by tag: `scheduling.locks`.
    */
   locks?: string[];
+  /**
+   * Optional worker affinity hint (e.g. `"role=admin"`). Parallel workers prefer taking queued
+   * units matching their most recently completed affinity so auth/DB/persona states stay warm.
+   */
+  affinity?: string;
   /** Internal serial suite identifier (set by `suite.serial()` / `suite(name, { mode: "serial" })`). */
   serialGroup?: string;
 }

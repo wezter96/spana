@@ -1,6 +1,12 @@
 import { ifTruthy, optionalItems, whenObj } from "../core/compact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { FlowConfig, FlowContext, FlowDefinition, FlowFn, FlowSkipCondition } from "./flow.js";
+import {
+  flowMatrix,
+  type FlowMatrixOptions,
+  type MatrixAxes,
+  type MatrixFlowContext,
+} from "./matrix.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 
 const activeStepRecorderStorage = new AsyncLocalStorage<StepRecorder>();
@@ -61,6 +67,11 @@ export interface SuiteBuilder<T extends string = string, R extends string = stri
     name: string,
     config: SuiteConfig<R, T>,
     define: (nested: SuiteBuilder<T, R>) => void,
+  ): void;
+  matrix<A extends MatrixAxes>(
+    name: string,
+    options: FlowMatrixOptions<A, R>,
+    fn: (ctx: MatrixFlowContext<A, T, R>) => Promise<void>,
   ): void;
 }
 
@@ -268,6 +279,20 @@ export function suite<T extends string = string, R extends string = string>(
           ...nf,
           name: `${name} > ${nf.name}`,
           config: mergeFlowConfigs(baseFlowConfig, nf.config),
+        });
+      }
+    },
+    matrix<A extends MatrixAxes>(
+      matrixName: string,
+      options: FlowMatrixOptions<A, R>,
+      fn: (ctx: MatrixFlowContext<A, T, R>) => Promise<void>,
+    ) {
+      const generated = flowMatrix<A, T, R>(matrixName, options, fn);
+      for (const gf of generated) {
+        rawFlows.push({
+          ...gf,
+          name: `${name} > ${gf.name}`,
+          config: mergeFlowConfigs(baseFlowConfig, gf.config),
         });
       }
     },

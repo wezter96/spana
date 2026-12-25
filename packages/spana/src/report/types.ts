@@ -1,5 +1,6 @@
 import type { FlowTimings } from "../core/flow-timing.js";
 import type { WebPerfSnapshot } from "../diagnostics/web-perf.js";
+import type { StepFrameEntry } from "../core/step-filmstrip.js";
 import type { Platform } from "../schemas/selector.js";
 import type { TimeSinkReport } from "./time-sinks.js";
 
@@ -131,6 +132,8 @@ export interface FlowResult {
   timings?: FlowTimings;
   /** Web-app performance snapshot captured when `--profile` / `profiling.enabled` is active. */
   webPerf?: WebPerfSnapshot;
+  /** Every-step frame entries captured when `--filmstrip` / `artifacts.stepFrames.enabled` is active. */
+  stepFrames?: StepFrameEntry[];
 }
 
 /** Aggregate summary of a complete test run across all platforms. */

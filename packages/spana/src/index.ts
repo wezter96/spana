@@ -484,10 +484,27 @@ export {
   getNativeAcceleratorPath,
   comparePngNative,
   compareRgbaNative,
+  fingerprintPngNative,
+  annotateFrameNative,
   tokenizeXmlNative,
   type NativePngCompareResult,
   type NativeXmlRawNode,
 } from "./core/native-accel.js";
+export {
+  formatStepHudLabel,
+  createStepFilmstripRecorder,
+  buildSuiteFilmstripManifest,
+  writeSuiteFilmstrip,
+  exportFilmstripMp4,
+  exportRawRgbaVideo,
+  type StepVisualDiffSummary,
+  type StepFrameEntry,
+  type FilmstripFlowManifest,
+  type SuiteFilmstripManifest,
+  type StepFilmstripRecorder,
+  type WriteSuiteFilmstripOptions,
+  type WrittenSuiteFilmstrip,
+} from "./core/step-filmstrip.js";
 export {
   compareScreenshots,
   cropToElement,
@@ -621,6 +638,42 @@ export {
   type SuiteBuilder,
 } from "./api/suite.js";
 export {
+  SlotDbManager,
+  openSqliteDb,
+  createApiEmulator,
+  createAiChatEmulator,
+  type SqlPrimitive,
+  type SqlRow,
+  type SqliteDb,
+  type ApiEmulator,
+  type ApiEmulatorOptions,
+  type EmulatorActor,
+  type EmulatorPermissionOp,
+  type EmulatorPermissionRule,
+  type EmulatorRequest,
+  type EmulatorResourceSpec,
+  type EmulatorResponse,
+  type EmulatorRouteDef,
+  type RecordedApiRequest,
+  type StartedApiEmulator,
+  type AiChatCitation,
+  type AiChatHistoryEntry,
+  type AiChatEmulator,
+  type AiChatEmulatorOptions,
+  type AiChatRequest,
+  type AiChatToolCall,
+  type AiChatTurnSpec,
+  type AiChatWireFormat,
+} from "./emulator/index.js";
+export {
+  flowMatrix,
+  expandMatrixCases,
+  type MatrixAxes,
+  type MatrixCase,
+  type FlowMatrixOptions,
+  type MatrixFlowContext,
+} from "./api/matrix.js";
+export {
   matchDataSnapshot,
   assertDataSnapshot,
   type DataSnapshotOptions,
@@ -742,9 +795,34 @@ export {
   type WasmDriverOptions,
   type WasmEvalContext,
 } from "./drivers/wasm.js";
-export type { WasmAppConfig } from "./schemas/config.js";
+export type {
+  WasmAppConfig,
+  LinuxAppConfig,
+  ONegativeOptions,
+  StepFramesConfig,
+} from "./schemas/config.js";
+export {
+  O_NEGATIVE_PROTOCOL_VERSION,
+  ONegativeClient,
+  ONegativeProtocolError,
+  createONegativeDriver,
+  createONegativeDriverAdapter,
+  parseONegativeTree,
+  extractDoubledTestIds,
+  buildONegativeProfileReport,
+  mapKeyToONegative,
+  generateONegativeToken,
+  acquireSharedXvfb,
+  type ONegativeClientOptions,
+  type ONegativeDriverOptions,
+  type ONegativePlatform,
+  type ONegativeProfileReport,
+  type ONegativePhaseAverages,
+  type SharedXvfbLease,
+} from "./drivers/o-negative/index.js";
 
 // Programmatic in-process test runner & portable CI timings (lazy-loaded to keep `spana-test` import time minimal)
+export type { BatchRunResponse, BatchStepOp, BatchStepResult } from "./channels/dom-channel.js";
 export { readDurationHintsFile, writeDurationHintsFile } from "./cli/iteration.js";
 export type { TestCommandOptions, TestCommandResult } from "./cli/test-command.js";
 export async function runTestCommand(opts: TestCommandOptions): Promise<boolean> {

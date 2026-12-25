@@ -2828,6 +2828,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   };
 
   const navigate = async (rawUrl: string) => {
+    hydratedResetReadyOrigin = null;
     const target = await resolveUrlAsync(rawUrl);
     lastNavigationStatus = null;
     if (!useContexts) {
@@ -3789,6 +3790,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     tapAtCoordinate: (x, y) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           lastMouseX = x;
           lastMouseY = y;
           // Pipeline move + down + up on the FIFO-ordered CDP WebSocket (1 RTT instead of 3).
@@ -3832,6 +3834,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     doubleTapAtCoordinate: (x, y) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           lastMouseX = x;
           lastMouseY = y;
           // Pipeline all 5 events on the FIFO-ordered CDP WebSocket (1 RTT instead of 5).
@@ -3891,6 +3894,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     longPressAtCoordinate: (x, y, duration) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           lastMouseX = x;
           lastMouseY = y;
           await Promise.all([
@@ -3930,6 +3934,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     swipe: (startX, startY, endX, endY, duration) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           const totalSteps = Math.max(4, Math.min(20, Math.round((duration || 300) / 20)));
           const stepDelayMs = duration > 0 ? Math.max(0, Math.floor(duration / totalSteps)) : 0;
           if (stepDelayMs <= 0) {
@@ -4014,6 +4019,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     inputText: (text) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           await cdpChannel.sendCommand("Input.insertText", { text });
         },
         catch: (e) => new DriverError({ message: `CDP inputText failed: ${formatError(e)}` }),
@@ -4022,6 +4028,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     typeText: (text, opts) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           const delay = opts?.delay ?? 0;
           const chars = Array.from(text);
           if (delay <= 0) {
@@ -4044,6 +4051,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     pressKey: (key) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           const desc = parseCdpKeyDescriptor(key, heldModifiers);
           await Promise.all([
             cdpChannel.sendCommand("Input.dispatchKeyEvent", {
@@ -4447,6 +4455,8 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
           try {
             const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
               format: "png",
+              optimizeForSpeed: true,
+              fromSurface: true,
             });
             return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
           } catch (err) {
@@ -4467,6 +4477,21 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       },
       catch: (e) => new DriverError({ message: `CDP screenshot failed: ${formatError(e)}` }),
     }),
+
+    takeFastFrame: (frameOpts) =>
+      Effect.tryPromise({
+        try: async () => {
+          const format = frameOpts?.format ?? "jpeg";
+          const res = await cdpChannel.sendCommand<{ data?: string }>("Page.captureScreenshot", {
+            format,
+            ...(format === "jpeg" ? { quality: frameOpts?.quality ?? 72 } : {}),
+            optimizeForSpeed: true,
+            fromSurface: true,
+          });
+          return new Uint8Array(Buffer.from(res.data ?? "", "base64"));
+        },
+        catch: (e) => new DriverError({ message: `CDP fast frame failed: ${formatError(e)}` }),
+      }),
 
     takeFullPageScreenshot: () =>
       Effect.tryPromise({
@@ -4588,6 +4613,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         try: async () => {
           const target = opts?.deepLink || url || options.baseUrl || "about:blank";
           const skipReload = !opts?.clearState && hydratedPageReady(target, opts?.deepLink);
+          if (skipReload) return;
           hydratedResetReadyOrigin = null;
           if (opts?.clearState) {
             await cdpChannel.sendCommand("Network.clearBrowserCookies").catch(() => {});
@@ -4595,8 +4621,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
               "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
             );
           }
-          // The hydrated reset hook already put the live SPA back at its start on this origin.
-          if (skipReload) return;
           await navigate(target);
         },
         catch: (e) => new DriverError({ message: `CDP launchApp failed: ${formatError(e)}` }),
@@ -4656,6 +4680,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     clearAppState: () =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           await cdpChannel.sendCommand("Network.clearBrowserCookies").catch(() => {});
           await cdpChannel.evaluate(
             "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
@@ -4672,6 +4697,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
     back: Effect.tryPromise({
       try: async () => {
+        hydratedResetReadyOrigin = null;
         const targetSid = activeSlot?.sessionId;
         const history = await cdpChannel
           .sendCommand<{
@@ -4741,6 +4767,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     forward: () =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           const targetSid = activeSlot?.sessionId;
           const history = await cdpChannel
             .sendCommand<{
@@ -4810,6 +4837,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     evaluate: <T = unknown>(fn: string | ((...args: never[]) => T), ...args: unknown[]) =>
       Effect.tryPromise({
         try: async () => {
+          hydratedResetReadyOrigin = null;
           const expr =
             typeof fn === "string"
               ? fn

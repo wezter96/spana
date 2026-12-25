@@ -50,6 +50,7 @@ import {
 } from "./network-cassette.js";
 import { parseWebHierarchy } from "../drivers/playwright-parser.js";
 import { FlowTimer, type FlowTimings } from "./flow-timing.js";
+import type { StepFrameEntry } from "./step-filmstrip.js";
 import {
   buildPlaybackTraceFromSteps,
   startAndroidVideoRecorder,
@@ -183,6 +184,8 @@ export interface TestResult {
   timings?: FlowTimings;
   /** Web-app performance snapshot captured when `--profile` / `profiling.enabled` is active. */
   webPerf?: WebPerfSnapshot;
+  /** Every-step frame entries captured when `--filmstrip` / `artifacts.stepFrames.enabled` is active. */
+  stepFrames?: StepFrameEntry[];
 }
 
 export interface EngineConfig {
@@ -1032,12 +1035,14 @@ async function finalizePassedFlowResult(
   const durationMs = Date.now() - rt.start;
   await finalizeFlowRecording(rt, "passed", attachments, steps, durationMs);
   await captureFlowDiagnostics(rt, "passed", attachments, steps, durationMs);
+  const stepFrames = rt.stepRecorder.flushStepFrames ? await rt.stepRecorder.flushStepFrames() : [];
   rt.flowTimer.add("artifactsMs", performance.now() - artifactsStarted);
 
   return {
     ...buildBaseFlowFields(rt, steps, durationMs),
     status: "passed",
     attachments,
+    ...(stepFrames.length > 0 ? { stepFrames } : {}),
   };
 }
 
@@ -1125,6 +1130,7 @@ async function finalizeFailedFlowResult(
     message: flowError.message,
     stack: flowError.stack,
   });
+  const stepFrames = rt.stepRecorder.flushStepFrames ? await rt.stepRecorder.flushStepFrames() : [];
   rt.flowTimer.add("artifactsMs", performance.now() - failArtifactsStarted);
 
   const classifiedError = classifyError(flowError, {
@@ -1136,6 +1142,7 @@ async function finalizeFailedFlowResult(
     status: "failed",
     error: classifiedError,
     attachments,
+    ...(stepFrames.length > 0 ? { stepFrames } : {}),
   };
 
   writeFailureBundleBestEffort(rt, classifiedError, attachments);

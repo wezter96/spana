@@ -140,6 +140,8 @@ function toPlatform(value: string): Platform {
     case "electrobun":
     case "macos":
     case "windows":
+    case "linux":
+    case "wasm":
     case "tvos":
     case "android-tv":
       return value;
@@ -299,7 +301,11 @@ export function createCoordinator<T extends string = string, R extends string = 
 
   const idleWait = (): Effect.Effect<void> => {
     const ms = config.waitForIdleTimeout;
-    return ms && ms > 0 ? Effect.sleep(Duration.millis(ms)) : Effect.void;
+    if (!ms || ms <= 0) return Effect.void;
+    if (driver.waitForNativeIdle) {
+      return driver.waitForNativeIdle(ms).pipe(Effect.ignore);
+    }
+    return Effect.sleep(Duration.millis(ms));
   };
 
   /** Invalidate cache after any mutation action (and apply explicit waitForIdleTimeout if configured) */

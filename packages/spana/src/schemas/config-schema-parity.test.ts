@@ -36,6 +36,7 @@ describe("config schema parity with TypeScript types", () => {
       screenshotQuality: 80,
       reuseRunningApp: true,
       warmAgent: true,
+      oNegative: { reuseRunningApp: true },
       bridge: { enabled: true },
     } satisfies Required<AppConfig>;
 
