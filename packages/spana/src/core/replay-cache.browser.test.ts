@@ -38,14 +38,14 @@ test("checks the starting route before tapping and waits only for a new matching
     executor: {
       async act() {
         await app.tap({ testID: "go" });
-        await app.waitForFunction("document.querySelector('button').textContent === 'Done'");
         return { actions: [{ kind: "tap", selector: { testID: "go" } }] };
       },
     },
   });
-  await setup("login", "Done", 0);
+  await setup("login", "Done", 120);
   const outcome = await live.act("go");
-  live.markVerified("checked");
+  await app.waitForFunction("document.querySelector('button').textContent === 'Done'");
+  await live.verifyScreen("checked");
   expect(options.store.get(outcome.key)?.changedControls).toHaveLength(1);
   const replay = new ReplaySession({ ...options, mode: "strict" });
   await setup("wrong", "Done", 0);

@@ -211,7 +211,6 @@ export interface ReplaySessionOptions {
   store?: ReplayCacheStore;
   mode?: ReplayCacheMode;
   executor?: AgentActExecutor;
-  normalize?: (text: string) => string;
   /** Prepares each cached action before replay (e.g. fills in secrets); throwing counts as a mismatch. */
   resolveAction?: (action: RecordedAction) => RecordedAction;
 }
@@ -264,11 +263,11 @@ export class ReplaySession {
   private readonly store: ReplayCacheStore;
   private readonly mode: ReplayCacheMode;
   private readonly executor?: AgentActExecutor;
-  private readonly normalize: (text: string) => string;
   private readonly resolveAction?: (action: RecordedAction) => RecordedAction;
 
   private pendingWrites: Array<{
     entry: ReplayCacheEntry;
+    readChanges: () => Promise<string[]>;
     outcomeIndex: number;
     wasExisting: boolean;
   }> = [];
@@ -283,12 +282,14 @@ export class ReplaySession {
     this.mode = options.mode ?? "read-write";
     this.executor = options.executor;
     this.resolveAction = options.resolveAction;
-    this.normalize = options.normalize ?? ((value) => value);
   }
 
   /** Execute a natural-language goal using replay cache first, falling back to `executor`. */
-  async act(liveGoal: string): Promise<ReplayStepOutcome> {
-    const goal = this.normalize(liveGoal);
+  async act(
+    liveGoal: string,
+    normalize: (text: string) => string = (value) => value,
+  ): Promise<ReplayStepOutcome> {
+    const goal = normalize(liveGoal);
     const key = buildReplayCacheKey(this.flowName, this.platform, goal);
     const cached = this.mode === "off" || this.mode === "refresh" ? null : this.store.get(key);
 
@@ -299,7 +300,7 @@ export class ReplaySession {
         // Resolve every action first, so a missing secret fails before anything is typed.
         const resolve = this.resolveAction;
         const actions = resolve ? cached.actions.map((a) => resolve(a)) : cached.actions;
-        const read = () => readReplayState(this.app, this.normalize);
+        const read = () => readReplayState(this.app, normalize);
         const before =
           cached.startRoute || cached.changedControls?.length ? await read() : undefined;
         if (cached.startRoute && before?.route !== cached.startRoute) {
@@ -333,7 +334,7 @@ export class ReplaySession {
           });
         }
         // Hand off to executor for self-healing
-        return this.runLiveAndQueue(liveGoal, key, true, errMsg);
+        return this.runLiveAndQueue(liveGoal, normalize, key, true, errMsg);
       }
     }
 
@@ -349,7 +350,7 @@ export class ReplaySession {
       });
     }
 
-    return this.runLiveAndQueue(liveGoal, key, false);
+    return this.runLiveAndQueue(liveGoal, normalize, key, false);
   }
 
   private records(): boolean {
@@ -358,18 +359,19 @@ export class ReplaySession {
 
   private async runLiveAndQueue(
     liveGoal: string,
+    normalize: (text: string) => string,
     key: string,
     wasExisting: boolean,
     handoffReason?: string,
   ): Promise<ReplayStepOutcome> {
-    const goal = this.normalize(liveGoal);
+    const goal = normalize(liveGoal);
     if (!this.executor) {
       throw new Error(
         `No agent executor configured for goal "${goal}" and no cached replay exists.`,
       );
     }
 
-    const before = this.records() ? await readReplayState(this.app, this.normalize) : undefined;
+    const before = this.records() ? await readReplayState(this.app, normalize) : undefined;
     const result = await this.executor.act({
       goal: liveGoal,
       app: this.app,
@@ -386,9 +388,11 @@ export class ReplaySession {
     const idx = this.outcomes.push(outcome) - 1;
 
     if (before && result.cacheable !== false && result.actions.length > 0) {
-      const after = await readReplayState(this.app, this.normalize);
+      const after = await readReplayState(this.app, normalize);
       this.pendingWrites.push({
         wasExisting,
+        readChanges: async () =>
+          changedControls(before, await readReplayState(this.app, normalize)),
         outcomeIndex: idx,
         entry: {
           schemaVersion: 1,
@@ -406,6 +410,16 @@ export class ReplaySession {
     }
 
     return outcome;
+  }
+
+  async verifyScreen(check: string): Promise<void> {
+    // Only the most recent action can claim changes that appeared during the caller's wait.
+    const last = this.pendingWrites.at(-1);
+    if (last && last.outcomeIndex === this.outcomes.length - 1) {
+      const changes = await last.readChanges();
+      if (changes.length) last.entry.changedControls = changes;
+    }
+    this.markVerified(check);
   }
 
   /**

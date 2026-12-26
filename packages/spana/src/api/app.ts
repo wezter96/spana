@@ -1068,8 +1068,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
       );
     const result = recorder ? recorder.runStep(command, traced, opts) : traced();
     if (!command.startsWith("waitFor")) return result;
-    return result.then((value) => {
-      verifyPendingReplays(command.split("(")[0] ?? "waitFor");
+    return result.then(async (value) => {
+      await verifyPendingReplays(command.split("(")[0] ?? "waitFor");
       return value;
     });
   };

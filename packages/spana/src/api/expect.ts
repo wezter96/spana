@@ -454,7 +454,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
     action: () => Promise<void>,
   ) =>
     recordStep(command, action, selector).then(() => {
-      verifyPendingReplays(command.split("(")[0] ?? "expect");
+      return verifyPendingReplays(command.split("(")[0] ?? "expect");
     });
   const runSoftSelectorStep: typeof runSelectorStep = (command, selector, action) =>
     recordSoft(() => runSelectorStep(command, selector, action));

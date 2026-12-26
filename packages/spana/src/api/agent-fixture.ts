@@ -169,11 +169,12 @@ interface ReplayContext extends ActiveReplayCache {
 
 const activeReplayCacheStorage = new AsyncLocalStorage<ReplayContext>();
 
-export function verifyPendingReplays(check: string): void {
+export async function verifyPendingReplays(check: string): Promise<void> {
   const context = activeReplayCacheStorage.getStore();
   if (!context) return;
-  for (const session of context.pending) session.markVerified(check);
+  const sessions = [...context.pending];
   context.pending.clear();
+  for (const session of sessions) await session.verifyScreen(check);
 }
 
 /** Run a flow body so `createFlowAgent()` calls inside it inherit the run's replay-cache settings. */
@@ -599,8 +600,6 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
 
   let activeSecrets: Secrets | undefined;
   let exposedNames: string[] = [];
-  const normalize = (text: string) =>
-    activeSecrets ? maskSecrets(text, activeSecrets).text : text;
 
   // With secret names exposed, the model types `{{secret:NAME}}` and this app fills them in.
   const resolvingApp: PromiseApp = {
@@ -652,7 +651,6 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
     store,
     mode: resolveCacheMode(options.cacheMode, run?.mode),
     executor: secretAwareExecutor,
-    normalize,
     resolveAction: (a) =>
       a.kind === "inputText"
         ? { ...a, text: resolveSecretPlaceholders(a.text, a.secretRefs ?? [], activeSecrets) }
@@ -675,7 +673,7 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
     if (!passed) {
       throw new Error(`agent.verify("${assertion}") failed: ${reason}`);
     }
-    session.markVerified("agent.assert");
+    await session.verifyScreen("agent.assert");
     return { passed: true, reason };
   };
 
@@ -694,7 +692,8 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
       activeSecrets = { ...generatedBindings(goal), ...opts?.secrets };
       exposedNames = opts?.exposeSecretNamesToModel ? Object.keys(opts.secrets ?? {}) : [];
       try {
-        const outcome = await session.act(goal);
+        const bindings = activeSecrets;
+        const outcome = await session.act(goal, (text) => maskSecrets(text, bindings).text);
         activeReplayCacheStorage.getStore()?.pending.add(session);
         return outcome;
       } finally {
