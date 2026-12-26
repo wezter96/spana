@@ -316,7 +316,7 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     expect(events.filter((e) => e === "back")).toHaveLength(1);
 
     const url =
-      "https://test:example-password@example.test/?productKey=ABCDEFGHIJKLMNOP&apiKey=private";
+      "https://test:example-password@example.test/?productKey=ABCDEFGHIJKLMNOP&apiKey=private&resetKey=reset-credential#password_reset_key=second-credential";
     await server.callTool("spana_batch", { steps: [{ action: "open_link", url }] });
     const id = "token:abcdefghijklmno12345";
     await server.callTool("spana_batch", { steps: [{ action: "tap", selector: { testID: id } }] });
@@ -327,7 +327,9 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     expect(flow).toContain(id);
     expect(flow).toContain("https://***@example.test/");
     expect(flow).not.toContain("example-password");
-    expect(flow).toContain("?productKey=ABCDEFGHIJKLMNOP&apiKey=***");
+    expect(flow).toContain(
+      "?productKey=ABCDEFGHIJKLMNOP&apiKey=***&resetKey=***#password_reset_key=***",
+    );
     expect(flow).toContain("await app.back();");
     expect(flow).toContain('await app.tap({"testID":"row","nth":2});');
     expect(flow).toContain('await expect({"testID":"sku"}).toContainText("LC-1123");');

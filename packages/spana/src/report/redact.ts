@@ -87,7 +87,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
       return result
         .replaceAll(/(?<=\/\/)[^/?#\s@]+(?=@)/g, REDACTED)
         .replaceAll(
-          /([?&#](?:key|(?:api|access)[_-]?key|(?:[\w-]*token|[\w-]*secret|password))=)[^&#]*/gi,
+          /([?&#](?:key|(?:api|access|auth|session|recovery|(?:password[_-]?)?reset)[_-]?key|(?:[\w-]*token|[\w-]*secret|password))=)[^&#]*/gi,
           "$1" + REDACTED,
         );
     }
