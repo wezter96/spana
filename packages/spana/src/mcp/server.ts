@@ -746,7 +746,9 @@ export class SpanaMcpServer {
   private requireSession(): Session {
     if (!this.session) {
       throw new Error(
-        "No active Spana MCP session. Call `spana_session_start` first with a target platform.",
+        this.compact
+          ? "No active Spana MCP session. Pass platform to `spana_step` first."
+          : "No active Spana MCP session. Call `spana_session_start` first with a target platform.",
       );
     }
     return this.session;

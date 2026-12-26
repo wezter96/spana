@@ -372,6 +372,7 @@ test("compact step connects, recovers missed deltas and exports only verified st
   expect(list?.result).toMatchObject({ tools: [{ name: "spana_step" }] });
   expect((await server.callTool("spana_session_start", { platform: "ios" })).isError).toBe(true);
   const step = (args: Parameters<typeof server.callTool>[1]) => server.callTool("spana_step", args);
+  expect(getToolText(await step({}))).toContain("Pass platform");
   expect(getToolText(await step({ platform: "ios" }))).toContain('"kind":"full"');
   expect(getToolText(await step({ base: 1 }))).toBe('{"kind":"delta","base":1,"revision":2}');
   expect(getToolText(await step({ base: 1 }))).toContain('"kind":"full"');

@@ -305,6 +305,15 @@ export function resolveWebEngine(
 ): "playwright" | "cdp" | "lightpanda" | "bidi" | "safaridriver" {
   const webExecution = config.execution?.web;
   const requested = webExecution?.engine;
+  if (
+    webExecution?.cdpPipe &&
+    ((requested && requested !== "auto" && requested !== "cdp") ||
+      (webExecution.browser && webExecution.browser !== "chromium") ||
+      webExecution.wsEndpoint ||
+      webExecution.channel)
+  ) {
+    throw new Error("cdpPipe requires Direct CDP with Chromium");
+  }
   // obscura and blood-browser are driven over the Direct CDP path; only launch differs (launchWebCdpBrowser).
   if (requested === "obscura" || requested === "blood-browser") return "cdp";
   if (

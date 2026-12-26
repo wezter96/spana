@@ -627,8 +627,16 @@ async function launchDirectCdpBrowserUnlocked(
       }),
     ]);
   } catch (err) {
-    tryKillSignal(child, "SIGKILL");
+    await killAndWait(child, "SIGKILL", watchers.exitPromise, 150);
     rmSync(userDataDir, { recursive: true, force: true });
+    if (options.pipe) {
+      const { code, signal } = watchers.getExitState();
+      const tail = watchers.getStderr().trim();
+      throw new Error(
+        `Chromium pipe failed (code=${code}, signal=${signal}): ${String(err)}${formatPrematureExitHint(tail)}${tail ? "\nstderr:\n" + tail : ""}`,
+        { cause: err },
+      );
+    }
     throw err;
   } finally {
     activePortCancelled = true;
