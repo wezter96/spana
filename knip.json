@@ -18,7 +18,8 @@
     "benchmarks/cross-platform-suite/e2e/**/*.ts": ["unlisted"],
     "benchmarks/scale-matrix/**/*.ts": ["unlisted"],
     "benchmarks/platform-speedups/**/*.ts": ["unlisted", "binaries"],
-    "benchmarks/ftlc-ceiling/**/*.ts": ["unlisted", "binaries"]
+    "benchmarks/ftlc-ceiling/**/*.ts": ["unlisted", "binaries"],
+    "benchmarks/playwright-scale/**/*.ts": ["unlisted", "binaries"]
   },
   "workspaces": {
     ".": {

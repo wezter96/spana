@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Race video stage</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&display=block"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      body {
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #050506;
+        color: #f4f4f5;
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-variant-numeric: tabular-nums;
+      }
+      #race {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 48px;
+        padding: 84px 56px 48px;
+      }
+      h2 {
+        font-size: 30px;
+        font-weight: 500;
+      }
+      .top {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-top: 22px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid #2a2a2e;
+      }
+      .time {
+        font-size: 84px;
+        font-weight: 600;
+        letter-spacing: -0.04em;
+        line-height: 1;
+      }
+      small {
+        font-size: 24px;
+        font-weight: 400;
+        letter-spacing: 0;
+        color: #a1a1aa;
+      }
+      .count {
+        font-size: 40px;
+      }
+      .view {
+        position: relative;
+        margin-top: 24px;
+        aspect-ratio: 16 / 9;
+        border-radius: 12px;
+        overflow: hidden;
+        background: #101013;
+        outline: 1px solid #2a2a2e;
+      }
+      .view img,
+      .tiles img {
+        width: 100%;
+        height: 100%;
+        display: block;
+        object-fit: cover;
+      }
+      img:not([src]) {
+        visibility: hidden;
+      }
+      .cap {
+        height: 30px;
+        margin-top: 14px;
+        text-align: center;
+        font-size: 20px;
+        color: #a1a1aa;
+        white-space: pre;
+      }
+      .tiles {
+        display: grid;
+        grid-template-columns: repeat(var(--cols), 1fr);
+        gap: 8px;
+        margin-top: 14px;
+      }
+      .tiles div {
+        aspect-ratio: 16 / 9;
+        border-radius: 4px;
+        overflow: hidden;
+        background: #101013;
+      }
+      .bar {
+        height: 6px;
+        margin-top: 20px;
+        border-radius: 3px;
+        background: #1d1d21;
+      }
+      .bar i {
+        display: block;
+        height: 100%;
+        border-radius: 3px;
+        background: #f4f4f5;
+      }
+      .spana .bar i {
+        background: #ff4d3d;
+      }
+      .done .time {
+        color: #ff4d3d;
+      }
+      .playwright.done .time {
+        color: #f4f4f5;
+      }
+      #speed {
+        position: absolute;
+        right: 56px;
+        top: 36px;
+        font-size: 24px;
+        color: #a1a1aa;
+      }
+      .card {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: 0 140px;
+        background: #050506;
+      }
+      h1 {
+        font-size: 84px;
+        font-weight: 600;
+        letter-spacing: -0.045em;
+        line-height: 1.12;
+      }
+      #intro p {
+        margin-top: 40px;
+        font-size: 32px;
+        color: #a1a1aa;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 520px 1fr 230px;
+        align-items: center;
+        gap: 32px;
+        margin-top: 44px;
+        font-size: 34px;
+      }
+      .row b {
+        display: block;
+        height: 44px;
+        border-radius: 4px;
+        background: #f4f4f5;
+      }
+      .row.s b {
+        background: #ff4d3d;
+      }
+      .row span:last-child {
+        text-align: right;
+        font-weight: 600;
+      }
+      #note {
+        margin-top: 84px;
+        font-size: 22px;
+        line-height: 1.6;
+        color: #a1a1aa;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="race"></div>
+    <div id="speed"></div>
+    <div id="intro" class="card">
+      <h1>800 UI flows.<br />14,640 steps.<br />A screenshot after every one.</h1>
+      <p>
+        Same app, same machine, <span id="workers"></span> workers each, a new browser context per
+        test
+      </p>
+    </div>
+    <div id="outro" class="card">
+      <h1 id="verdict"></h1>
+      <div class="row p">
+        <span>Playwright</span>
+        <div><b></b></div>
+        <span></span>
+      </div>
+      <div class="row s">
+        <span>Spana + Blood Browser</span>
+        <div><b></b></div>
+        <span></span>
+      </div>
+      <p id="note"></p>
+    </div>
+    <script>
+      const $ = (s, root = document) => root.querySelector(s);
+      const ease = (x) => 1 - (1 - Math.min(1, Math.max(0, x))) ** 4;
+      let D;
+      let panes;
+
+      window.load = async (data) => {
+        D = data;
+        const names = ["Playwright", "Spana + Blood Browser"];
+        $("#race").innerHTML = names
+          .map(
+            (n, i) => `<section class="${i ? "spana" : "playwright"}"><h2>${n}</h2>
+              <div class="top"><div class="time"></div><div class="count"></div></div>
+              <div class="view"><img></div><div class="cap"></div>
+              <div class="tiles">${"<div><img></div>".repeat(D.workers)}</div>
+              <div class="bar"><i></i></div></section>`,
+          )
+          .join("");
+        $("#workers").textContent = D.workers;
+        document.body.style.setProperty("--cols", Math.ceil(D.workers / 2));
+        panes = [...document.querySelectorAll("section")];
+        const [p, s] = D.sides.map((x) => x.wallMs);
+        $("#verdict").textContent = `${(p / s).toFixed(1)}× faster.`;
+        $(".row.p span:last-child").textContent = `${(p / 1000).toFixed(1)} s`;
+        $(".row.s span:last-child").textContent = `${(s / 1000).toFixed(1)} s`;
+        $("#note").textContent =
+          "Wall time of one run each, browser launch included. One JPEG after every step. Playwright 1.66.1 on Chromium 161. A new browser context per test on both sides. Blood Browser 0.1.1 is a different, early engine, not Chromium.";
+        await document.fonts.load('600 84px "Geist Mono"');
+        await document.fonts.ready;
+      };
+
+      // Index of the last shot at or before `ms`.
+      function at(shots, ms) {
+        let lo = 0;
+        let hi = shots.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (shots[mid].t <= ms) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo - 1;
+      }
+
+      async function show(img, shot) {
+        const src = shot ? `file://${encodeURI(shot.file).replaceAll("#", "%23")}` : "";
+        if (img.dataset.src === src) return;
+        img.dataset.src = src;
+        if (!src) return img.removeAttribute("src");
+        img.src = src;
+        await img.decode();
+      }
+
+      window.seek = async (seconds) => {
+        const v = Math.max(0, seconds - D.intro);
+        const real = v <= D.fastFrom ? v : D.fastFrom + (v - D.fastFrom) * D.fast;
+        const end = D.sides[0].wallMs / 1000;
+        const raceVideo = D.fastFrom + (end - D.fastFrom) / D.fast;
+
+        $("#intro").style.display = seconds < D.intro ? "" : "none";
+        const out = v - raceVideo - 0.6;
+        $("#outro").style.display = out >= 0 ? "" : "none";
+        for (const [i, row] of [...document.querySelectorAll(".row")].entries()) {
+          const share = D.sides[i].wallMs / D.sides[0].wallMs;
+          $("b", row).style.width = `${share * 100 * ease(out / 0.9)}%`;
+        }
+        $("#speed").textContent = v > D.fastFrom && real < end ? `${D.fast}× speed` : "";
+
+        const work = [];
+        for (const [i, pane] of panes.entries()) {
+          const { shots, wallMs } = D.sides[i];
+          const ms = Math.min(real * 1000, wallMs);
+          const k = at(shots, ms);
+          // In the fast part pictures change 4 times per second, so that light and dark ones don't flash.
+          const slot = D.fast / 4;
+          const held = real >= end ? real : Math.max(D.fastFrom, Math.floor(real / slot) * slot);
+          const shownMs = Math.min(ms, (real > D.fastFrom ? held : real) * 1000);
+          pane.classList.toggle("done", real * 1000 >= wallMs);
+          $(".time", pane).innerHTML = `${(ms / 1000).toFixed(2)}<small> s</small>`;
+          $(".count", pane).innerHTML =
+            `${(k + 1).toLocaleString("en-US")}<small> / ${shots.length.toLocaleString("en-US")} steps</small>`;
+          $(".bar i", pane).style.width = `${((k + 1) / shots.length) * 100}%`;
+          const last = Array(D.workers).fill(undefined);
+          let missing = D.workers;
+          for (let j = at(shots, shownMs); j >= 0 && missing > 0; j--) {
+            if (last[shots[j].lane]) continue;
+            last[shots[j].lane] = shots[j];
+            missing--;
+          }
+          for (const [lane, img] of [...pane.querySelectorAll(".tiles img")].entries())
+            work.push(show(img, last[lane]));
+          // The large view follows one worker: jumping between all of them would flash.
+          const main = D.main[i][at(D.main[i], shownMs)];
+          $(".cap", pane).textContent = main
+            ? `worker 1  ${main.flow.replace(/^CM /, "")}`
+            : "Launching browsers";
+          work.push(show($(".view img", pane), main));
+        }
+        await Promise.all(work);
+        await new Promise((r) => requestAnimationFrame(() => r()));
+      };
+    </script>
+  </body>
+</html>

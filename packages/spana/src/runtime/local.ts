@@ -991,6 +991,7 @@ async function createSharedCdpGroup(
     const maxPerBrowser = resolveMaxContextsPerBrowser(
       webExecution?.maxContextsPerBrowser,
       isBloodBrowser(config) ? "blood-browser" : isObscura(config) ? "obscura" : "cdp",
+      config.execution?.web?.contextIsolation,
     );
     const browserCount = browserCountFor(maxWorkers, maxPerBrowser);
     const useWarm = resolveCdpWarmBrowser(config);
@@ -1380,6 +1381,7 @@ export async function buildWebRuntimePool(
   const maxPerBrowser = resolveMaxContextsPerBrowser(
     config.execution?.web?.maxContextsPerBrowser,
     isBloodBrowser(config) ? "blood-browser" : isObscura(config) ? "obscura" : engine,
+    config.execution?.web?.contextIsolation,
   );
 
   // Direct CDP multi-browser worker pool (zero Playwright Node client↔server pipe,

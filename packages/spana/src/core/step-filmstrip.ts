@@ -56,15 +56,20 @@ export interface SuiteFilmstripManifest {
   flows: FilmstripFlowManifest[];
 }
 
+interface StepFilmstripStep {
+  stepIndex: number;
+  command: string;
+  selector?: unknown;
+  status: "passed" | "failed";
+  durationMs: number;
+  isAction: boolean;
+}
+
 export interface StepFilmstripRecorder {
-  capture(step: {
-    stepIndex: number;
-    command: string;
-    selector?: unknown;
-    status: "passed" | "failed";
-    durationMs: number;
-    isAction: boolean;
-  }): Promise<void>;
+  /** Request this step's frame. Drivers with `takeFastFrame` return before the frame arrives. */
+  capture(step: StepFilmstripStep): Promise<void>;
+  /** Wait for every requested frame. Call before anything that can change the page. */
+  settle(): Promise<void>;
   flush(): Promise<StepFrameEntry[]>;
 }
 
@@ -205,110 +210,139 @@ export function createStepFilmstripRecorder(
     }
   };
 
-  return {
-    async capture(step) {
-      if (mode === "actions" && !step.isAction) return;
-      const bytes = await captureRawFrame();
-      if (!bytes) return;
+  // Frames are requested as each step ends and processed in step order. `tail` settles once every
+  // requested frame has been handled; the first failure is kept for `settle` to report.
+  let tail: Promise<void> = Promise.resolve();
+  let firstFailure: { error: unknown } | undefined;
+  const canOverlap = driver.takeFastFrame !== undefined;
 
-      const label = formatStepHudLabel(step.command, step.selector);
-      const tapPoint = extractTapPoint(step.selector);
-      const hash = hashBytesFast(bytes);
-      const timestampMs = Math.max(0, Date.now() - startedAt);
-      const isDuplicate = deduplicate && hash === lastHash && lastFramePath.length > 0;
+  const processFrame = async (
+    step: StepFilmstripStep,
+    frame: Promise<Uint8Array | null>,
+  ): Promise<void> => {
+    const bytes = await frame;
+    if (!bytes) return;
 
-      if (isDuplicate) {
-        entries.push({
-          stepIndex: step.stepIndex,
-          label,
-          command: step.command,
-          status: step.status,
-          durationMs: step.durationMs,
-          timestampMs,
-          framePath: lastFramePath,
-          hash,
-          deduped: true,
-          ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
-        });
-        return;
-      }
+    const label = formatStepHudLabel(step.command, step.selector);
+    const tapPoint = extractTapPoint(step.selector);
+    const hash = hashBytesFast(bytes);
+    const timestampMs = Math.max(0, Date.now() - startedAt);
+    const isDuplicate = deduplicate && hash === lastHash && lastFramePath.length > 0;
 
-      ensureDir();
-      const fileName = `step-${String(step.stepIndex).padStart(4, "0")}.${ext}`;
-      const framePath = join(framesDir, fileName);
-      lastHash = hash;
-      lastFramePath = framePath;
-
-      const entry: StepFrameEntry = {
+    if (isDuplicate) {
+      entries.push({
         stepIndex: step.stepIndex,
         label,
         command: step.command,
         status: step.status,
         durationMs: step.durationMs,
         timestampMs,
-        framePath,
+        framePath: lastFramePath,
         hash,
-        deduped: false,
+        deduped: true,
         ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
-      };
-      entries.push(entry);
+      });
+      return;
+    }
 
-      const work = (async () => {
-        let toWrite: Uint8Array = bytes;
-        if (wantAnnotate && format === "png") {
-          const hudText = `${appLabel} / ${flowName} / Step ${String(step.stepIndex).padStart(3, "0")}  ${label}`;
-          const annotated = annotateFrameNative(
-            bytes,
-            hudText,
-            step.status === "passed",
-            tapPoint?.x ?? -1,
-            tapPoint?.y ?? -1,
-          );
-          if (annotated) toWrite = annotated;
-        }
-        await writeFile(framePath, toWrite);
+    ensureDir();
+    const fileName = `step-${String(step.stepIndex).padStart(4, "0")}.${ext}`;
+    const framePath = join(framesDir, fileName);
+    lastHash = hash;
+    lastFramePath = framePath;
 
-        if (wantDiff && format === "png") {
-          const baselinePath = join(baselinesDir, fileName);
-          if (!existsSync(baselinePath)) {
-            mkdirSync(baselinesDir, { recursive: true });
-            await writeFile(baselinePath, bytes);
-            entry.visualDiff = {
-              matched: true,
-              diffPixelCount: 0,
-              diffPixelRatio: 0,
-              baselinePath,
-            };
-          } else {
-            const baseline = readFileSync(baselinePath);
-            const diff = comparePngNative(baseline, bytes, 0.2, 0.01, false);
-            if (diff) {
-              let diffPath: string | undefined;
-              if (!diff.match && diff.diffImage) {
-                diffPath = join(
-                  framesDir,
-                  `step-${String(step.stepIndex).padStart(4, "0")}.diff.png`,
-                );
-                await writeFile(diffPath, diff.diffImage);
-              }
-              entry.visualDiff = {
-                matched: diff.match,
-                diffPixelCount: diff.diffPixelCount,
-                diffPixelRatio: diff.diffPixelRatio,
-                baselinePath,
-                ...ifTruthy(diffPath, (v) => ({ diffPath: v })),
-              };
+    const entry: StepFrameEntry = {
+      stepIndex: step.stepIndex,
+      label,
+      command: step.command,
+      status: step.status,
+      durationMs: step.durationMs,
+      timestampMs,
+      framePath,
+      hash,
+      deduped: false,
+      ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
+    };
+    entries.push(entry);
+
+    const work = (async () => {
+      let toWrite: Uint8Array = bytes;
+      if (wantAnnotate && format === "png") {
+        const hudText = `${appLabel} / ${flowName} / Step ${String(step.stepIndex).padStart(3, "0")}  ${label}`;
+        const annotated = annotateFrameNative(
+          bytes,
+          hudText,
+          step.status === "passed",
+          tapPoint?.x ?? -1,
+          tapPoint?.y ?? -1,
+        );
+        if (annotated) toWrite = annotated;
+      }
+      await writeFile(framePath, toWrite);
+
+      if (wantDiff && format === "png") {
+        const baselinePath = join(baselinesDir, fileName);
+        if (!existsSync(baselinePath)) {
+          mkdirSync(baselinesDir, { recursive: true });
+          await writeFile(baselinePath, bytes);
+          entry.visualDiff = {
+            matched: true,
+            diffPixelCount: 0,
+            diffPixelRatio: 0,
+            baselinePath,
+          };
+        } else {
+          const baseline = readFileSync(baselinePath);
+          const diff = comparePngNative(baseline, bytes, 0.2, 0.01, false);
+          if (diff) {
+            let diffPath: string | undefined;
+            if (!diff.match && diff.diffImage) {
+              diffPath = join(
+                framesDir,
+                `step-${String(step.stepIndex).padStart(4, "0")}.diff.png`,
+              );
+              await writeFile(diffPath, diff.diffImage);
             }
+            entry.visualDiff = {
+              matched: diff.match,
+              diffPixelCount: diff.diffPixelCount,
+              diffPixelRatio: diff.diffPixelRatio,
+              baselinePath,
+              ...ifTruthy(diffPath, (v) => ({ diffPath: v })),
+            };
           }
         }
-      })();
-      pendingWrites.push(work);
-      if (pendingWrites.length >= 16) {
-        await Promise.all(pendingWrites.splice(0));
       }
+    })();
+    pendingWrites.push(work);
+    if (pendingWrites.length >= 16) {
+      await Promise.all(pendingWrites.splice(0));
+    }
+  };
+
+  const settle = async () => {
+    await tail;
+    const failure = firstFailure;
+    firstFailure = undefined;
+    if (failure) throw failure.error;
+  };
+
+  return {
+    async capture(step) {
+      if (mode === "actions" && !step.isAction) return;
+      const frame = captureRawFrame();
+      tail = tail
+        .then(() => processFrame(step, frame))
+        .catch((error: unknown) => {
+          firstFailure ??= { error };
+        });
+      if (!canOverlap) await settle();
     },
 
+    settle,
+
     async flush() {
+      await settle();
       if (screencastStarted && driver.stopFastScreencast) {
         screencastStarted = false;
         await Effect.runPromise(driver.stopFastScreencast()).catch(() => {});

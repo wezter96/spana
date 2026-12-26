@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.46.0
+
+**Faster web runs on Chromium. Measured against Playwright on the same 800 flows, Spana had three slow spots: many new contexts in one browser, software GL on every page, and a wait after every screenshot.**
+
+- **`contextIsolation: "fresh"`:** Direct CDP now puts 2 workers in a browser instead of 16. One browser makes new contexts one at a time, so 16 workers waited for each other. Set `execution.web.maxContextsPerBrowser` to choose yourself.
+- **Headless `gpu: "auto"`:** only WebGL runs on SwiftShader now, as in Playwright. Before, every new page also started a software GL context, about 40 ms of work in the browser's one GPU process. 200 `hydrated` flows went from 38 to 14 CPU-seconds, and 200 `fresh` flows from 83 to 61.
+  - **You may need new baselines** if you compare screenshots of a 2D `<canvas>`: curves and shadows inside it get slightly different pixels, the same ones Playwright draws. HTML and CSS are identical, and WebGL differs by at most one color level. `gpu: "swiftshader"` keeps the old pixels, and `webgpu: true` still uses it.
+- **`--filmstrip`:** an assertion no longer waits for the screenshot of the step before it. An action still does, so every frame shows its own step.
+- Fixed: a signal sent only to Spana, such as a cancelled CI job, left its Chromium, Firefox or Blood Browser running.
+- New benchmark `benchmarks/playwright-scale`: the same 800 flows in Playwright, Spana and Spana on Blood Browser, with a video of the two runs. The flows have 14,640 steps. Earlier notes say 16,240, because Spana also counts two launch steps per flow.
+
 ## 0.45.1
 
 **Release fix: guard the optional native Rust filmstrip unit test when `libspana_native` is not prebuilt on disk so CI and release test shards pass on fresh checkouts.**

@@ -523,10 +523,12 @@ export interface WebExecutionConfig {
   args?: string[];
   /**
    * GPU rendering mode for headless/headed Chromium:
-   * - `"auto"` (default): `"swiftshader"` in headless, `"hardware"` when headed.
+   * - `"auto"` (default): software WebGL in headless (WebGL runs on SwiftShader, everything else is
+   *   drawn on the CPU, like Playwright's default), `"hardware"` when headed. With `webgpu: true` it
+   *   is `"swiftshader"` in headless.
    * - `"swiftshader"`: deterministic software WebGL2/WebGPU via ANGLE SwiftShader (ideal for canvas/WASM CI).
-   *   Page compositing and raster stay on the CPU software path, so pages without a WebGL/WebGPU
-   *   canvas cost no more than `"disabled"`.
+   *   2D canvases also go through SwiftShader and every new page starts a GL context (about 40 ms of
+   *   GPU-process time), so many short flows run slower than with `"auto"`.
    * - `"hardware"`: use host GPU (omits `--disable-gpu`).
    * - `"disabled"`: pass `--disable-gpu` in headless mode (no WebGL).
    */

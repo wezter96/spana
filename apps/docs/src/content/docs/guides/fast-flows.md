@@ -33,7 +33,7 @@ test can control.
   the logical CPUs. Try more: on a 32-core machine a 468-flow suite kept getting faster up to 24
   workers (table below). A Spana worker costs less than a Playwright worker, because up to 16
   workers share one browser process (`execution.web.maxContextsPerBrowser`, 16 on Direct CDP
-  since 0.29).
+  since 0.29, 2 with `contextIsolation: "fresh"` since 0.46).
 - After the fixed sleeps are gone (section 4), the limit is usually your app server, its database
   or the machine's CPU, not Spana. Watch them while you raise the count. In the suite below the API,
   SSR server and Postgres together never used more than ~3 cores, even at 48 workers.
@@ -60,8 +60,11 @@ process**. Up to 0.28, `gpu: "swiftshader"` made that process composite every fr
 and it stopped at about **15 cores**: the 468-flow suite stopped scaling at ~16 workers (38 s) while
 half the machine was idle.
 
-- **0.29 and newer:** nothing to do. `gpu: "swiftshader"` (and `"auto"`, which is `"swiftshader"`
-  headless) keeps WebGL on SwiftShader but composites pages on the CPU, so a page without a WebGL
+- **0.46 and newer:** nothing to do. Headless `gpu: "auto"` runs only WebGL on SwiftShader. Up to
+  0.45 every new page also started a software GL context, about 40 ms of work in the one GPU
+  process. A 200-flow `hydrated` run went from 38 to 14 CPU-seconds. Don't set
+  `gpu: "swiftshader"` unless you need WebGPU or the old 2D canvas pixels.
+- **0.29 to 0.45:** `gpu: "swiftshader"` (and `"auto"`, which was `"swiftshader"` headless) keeps WebGL on SwiftShader but composites pages on the CPU, so a page without a WebGL
   canvas costs what `gpu: "disabled"` costs. On the same suite (before the sleep fixes) 24 workers
   took 21 s with every WebGL map flow passing.
 - **0.28 and older:** set `execution.web.gpu: "disabled"` for the suite and move the flows that need

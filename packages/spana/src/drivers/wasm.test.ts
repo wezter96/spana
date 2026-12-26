@@ -127,8 +127,10 @@ describe("WASM utilities (Pillar 1 & 4)", () => {
       "--disable-gpu-compositing",
       "--disable-gpu-rasterization",
     ];
-    // auto + headless: WebGL available (lazily, only pages that create a context pay for it).
-    expect(resolveChromiumGpuArgs({ headless: true })).toEqual(swiftshader);
+    // auto + headless: SwiftShader for WebGL only, so pages without a canvas get no GL context.
+    expect(resolveChromiumGpuArgs({ headless: true })).toEqual(
+      swiftshader.with(1, "--use-angle=swiftshader-webgl"),
+    );
     expect(resolveChromiumGpuArgs({ headless: false })).toEqual(["--enable-unsafe-swiftshader"]);
     expect(resolveChromiumGpuArgs({ headless: true, gpu: "disabled" })).toEqual(["--disable-gpu"]);
     expect(resolveChromiumGpuArgs({ headless: true, gpu: "swiftshader" })).toEqual(swiftshader);

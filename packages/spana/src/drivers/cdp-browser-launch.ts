@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { whenItems, whenItemsLazy, whenObj } from "../core/compact.js";
+import { trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { DriverError } from "../errors.js";
 import {
@@ -564,6 +565,11 @@ async function launchDirectCdpBrowserUnlocked(
     ...whenObj(safeTmpDir !== rawTmp, { env: { ...process.env, TMPDIR: safeTmpDir } }),
   });
 
+  // A signal sent to Spana alone (a cancelled CI job) must not leave the browser running.
+  if (!options.warmBrowser) {
+    trackLiveProcess(child);
+    child.once("exit", () => untrackLiveProcess(child));
+  }
   const watchers = attachChildProcessWatchers(child);
   let bound: BoundDevToolsEndpoint;
   let activePortCancelled = false;

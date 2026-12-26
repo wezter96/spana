@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Readable } from "node:stream";
 import { gunzipSync } from "node:zlib";
+import { trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
 import { isRecord } from "../core/type-guards.js";
 import { spanaBrowsersDir } from "./browser-install.js";
 import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
@@ -233,6 +234,9 @@ export async function launchBloodBrowser(
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
   );
+  // The `exit` hook of the closer does not run when a signal ends Spana; this does.
+  trackLiveProcess(child);
+  child.once("exit", () => untrackLiveProcess(child));
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
     stderr = (stderr + chunk.toString("utf8")).slice(-4000);

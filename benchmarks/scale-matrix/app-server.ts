@@ -450,6 +450,7 @@ async function bootCase(cfg) {
   $("chat-drawer").classList.remove("open");
   $("chat-log").textContent = "";
   $("toast").style.display = "none";
+  $("toast").textContent = "";
   document.documentElement.dataset.theme = "dark";
   applyRoleUi();
   applyHeader();
@@ -458,6 +459,7 @@ async function bootCase(cfg) {
 window.__spanaBoot = bootCase;
 window.__spanaReset = async () => {
   $("toast").style.display = "none";
+  $("toast").textContent = "";
   $("modal-backdrop").classList.remove("open");
   $("chat-drawer").classList.remove("open");
   $("search-input").value = "";

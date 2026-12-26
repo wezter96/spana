@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +167,20 @@ describe("webServer per worker", () => {
   );
 });
 
+/** Pids of the browsers a run in `dir` started. Reads /proc, so it finds none outside Linux. */
+function browsersIn(dir: string): string[] {
+  if (process.platform !== "linux") return [];
+  return readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      if (readlinkSync(`/proc/${pid}/cwd`) !== dir) return false;
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("--remote-debugging-port=");
+    } catch {
+      return false; // ended meanwhile, or not ours
+    }
+  });
+}
+
 describe.each([
   ["one process", ""],
   ["projects", `projects: [{ name: "a" }]`],
@@ -186,10 +208,12 @@ describe.each([
   });
   afterAll(() => child.kill("SIGKILL"));
 
-  test("stops the servers", async () => {
+  test("stops the servers and the browsers", async () => {
+    if (process.platform === "linux") await until(() => browsersIn(s.dir).length > 0);
     const exited = new Promise((r) => child.once("exit", r));
     child.kill("SIGINT");
     await exited;
     await until(async () => !(await isTcpPortOpen(s.base)) && !(await isTcpPortOpen(s.base + 1)));
+    await until(() => browsersIn(s.dir).length === 0);
   });
 });

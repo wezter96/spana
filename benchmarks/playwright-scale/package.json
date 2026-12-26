@@ -1,0 +1,9 @@
+{
+  "name": "spana-playwright-scale-benchmark",
+  "private": true,
+  "description": "The 800-flow scale matrix ported to Playwright Test, run against Spana on the same Chromium build.",
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

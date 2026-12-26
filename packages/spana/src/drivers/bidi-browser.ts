@@ -13,6 +13,7 @@ import {
 } from "../channels/bidi-client.js";
 import { buildDomAriaSnapshotScript } from "../channels/dom-channel.js";
 import { ifDefined, ifTruthy } from "../core/compact.js";
+import { trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { DriverError, formatError } from "../errors.js";
@@ -440,6 +441,11 @@ export async function launchDirectBidiFirefox(
       detached: Boolean(options.warmBrowser),
     });
     if (options.warmBrowser) child.unref();
+    else {
+      const firefox = child;
+      trackLiveProcess(firefox);
+      firefox.once("exit", () => untrackLiveProcess(firefox));
+    }
     const wsEndpoint = await waitForBidiEndpoint(
       child,
       options.launchTimeout ?? DEFAULT_LAUNCH_TIMEOUT_MS,

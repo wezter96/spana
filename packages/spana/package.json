@@ -1,6 +1,6 @@
 {
   "name": "spana-test",
-  "version": "0.45.1",
+  "version": "0.46.0",
   "description": "The fastest AI-native E2E framework — one TypeScript test across Web, iOS, Android, Electron, Electrobun, and WASM",
   "keywords": [
     "android",

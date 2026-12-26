@@ -16,6 +16,14 @@ import {
   type StepDomSnapshotRef,
 } from "./dom-snapshot.js";
 
+/**
+ * Assertions only read the page, so the previous steps' frames may still be in flight while one runs.
+ * Screenshot assertions are excluded: they take their own capture and can restyle the page for it.
+ */
+function isReadOnlyStep(command: string): boolean {
+  return command.startsWith("expect.") && !command.includes("Screenshot");
+}
+
 interface StepRecordOptions {
   selector?: unknown;
   captureScreenshot?: boolean;
@@ -178,6 +186,7 @@ export function createStepRecorder(
       // Capture call-site frames lazily; stringification happens only if the step throws.
       const callSiteHolder: { stack?: string } = {};
       Error.captureStackTrace(callSiteHolder);
+      if (filmstrip && !isReadOnlyStep(command)) await filmstrip.settle();
       const before = dom ? await runEffectPromise(dom.before(opts?.captureScreenshot)) : undefined;
       const startedAt = Date.now();
       const timings: Record<string, number> = {};
@@ -285,7 +294,16 @@ export function createStepRecorder(
       effect: Effect.Effect<A, E, R>,
       opts?: EffectStepRecordOptions,
     ): Effect.Effect<A, E, R> {
-      const before = dom ? dom.before(opts?.captureScreenshot) : Effect.undefined;
+      const settleFrames =
+        filmstrip && !isReadOnlyStep(command)
+          ? Effect.tryPromise({ try: () => filmstrip.settle(), catch: () => undefined }).pipe(
+              Effect.ignore,
+            )
+          : Effect.void;
+      const before = Effect.andThen(
+        settleFrames,
+        dom ? dom.before(opts?.captureScreenshot) : Effect.undefined,
+      );
       return Effect.flatMap(before, (domBefore) => {
         const startedAt = Date.now();
         const timings: Record<string, number> = {};
