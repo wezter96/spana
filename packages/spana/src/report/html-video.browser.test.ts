@@ -40,9 +40,9 @@ test("report steps seek a real video and follow video time with and without an o
           videoPath,
           videoOffsetMs,
           frames: i ? [] : [{ timestampMs: 0, mimeType: "image/png", dataBase64: "AA==" }],
-          steps: [0, 500].map((startedAtMs, index) => ({
+          steps: [0, 500, 350].map((startedAtMs, index) => ({
             index,
-            command: "tap",
+            command: index === 2 ? "step(group)" : "tap",
             startedAtMs,
             durationMs: 100,
             status: "passed",

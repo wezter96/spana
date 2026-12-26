@@ -729,7 +729,13 @@ ${platforms}
     function highlight(timestampMs) {
       var activeStepIdx = -1;
       for (var i = 0; i < steps.length; i++) {
-        if (steps[i].startedAtMs <= timestampMs) activeStepIdx = i;
+        var start = steps[i].startedAtMs;
+        if (start > timestampMs) continue;
+        // Groups are appended after their children. Prefer the most recent start.
+        if (activeStepIdx < 0 || start > steps[activeStepIdx].startedAtMs ||
+            (start === steps[activeStepIdx].startedAtMs && steps[i].command.indexOf('step(') !== 0)) {
+          activeStepIdx = i;
+        }
       }
       stepBtns.forEach(function(b, bi){ b.classList.toggle('active', bi === activeStepIdx); });
 
