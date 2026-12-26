@@ -182,4 +182,46 @@ describe("app.batch()", () => {
     expect(recorder.getSteps()[0]?.status).toBe("passed");
     expect(recorder.getSteps()[1]?.status).toBe("passed");
   });
+
+  test("dispatches driver.runBatch and supports fluent BatchBuilder callback", async () => {
+    let calls = 0;
+    let opsSeen: readonly BatchStepOp[] = [];
+    const driver: RawDriverService = {
+      ...makeDriver(undefined),
+      runBatch: (ops) => {
+        calls++;
+        opsSeen = ops;
+        return Effect.succeed({
+          ok: true,
+          steps: ops.map((op) => ({
+            command: op.op,
+            status: "passed" as const,
+            durationMs: 0.1,
+          })),
+        });
+      },
+    };
+    const app = createPromiseApp(
+      driver,
+      "native-batch",
+      { parse: (r) => JSON.parse(r) },
+      undefined,
+      {
+        platform: "linux",
+      },
+    );
+
+    await app.batch((b) =>
+      b
+        .tap({ testID: "dark" })
+        .fill({ testID: "search" }, "blood")
+        .expectVisible({ testID: "result" })
+        .expectText({ testID: "result" }, "ok", { exact: true }),
+    );
+
+    expect(calls).toBe(1);
+    expect(opsSeen).toHaveLength(4);
+    expect(opsSeen[0]?.op).toBe("tap");
+    expect(opsSeen[3]?.op).toBe("expectText");
+  });
 });

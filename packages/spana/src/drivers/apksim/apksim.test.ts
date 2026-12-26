@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { createServer } from "node:net";
+import { createInterface } from "node:readline";
 import { createApkSimDriver, parseApkSimHierarchy } from "./index.js";
+import { createApkSimTcpClient } from "./driver.js";
 
 describe("apksim driver & hierarchy parser", () => {
   test("parses Compose semantics, testTag, toggle, bounds, and Android View attributes", () => {
@@ -109,5 +112,30 @@ describe("apksim driver & hierarchy parser", () => {
       "back",
       "key ENTER",
     ]);
+  });
+
+  test("reuses one persistent TCP socket across multiple apksim commands", async () => {
+    let connections = 0;
+    const server = createServer((sock) => {
+      connections++;
+      const rl = createInterface({ input: sock });
+      rl.on("line", (line) => {
+        sock.write(`${JSON.stringify({ ok: true, echo: line })}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("no port");
+    const client = createApkSimTcpClient(addr.port);
+    try {
+      for (let i = 0; i < 5; i++) {
+        const reply = await client.send(`cmd-${i}`);
+        expect(reply).toContain(`cmd-${i}`);
+      }
+      expect(connections).toBe(1);
+    } finally {
+      client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

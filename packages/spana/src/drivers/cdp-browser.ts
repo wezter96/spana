@@ -458,6 +458,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   // `contextIsolation: "hydrated"`: the origin whose page the reset hook already put back at its
   // clean start, so the next launchApp to that origin skips the document reload.
   let hydratedResetReadyOrigin: string | null = null;
+  let fastScreencastUnsub: (() => void) | undefined;
+  let fastScreencastLatest: { bytes: Uint8Array; seq: number; timestampMs: number } | null = null;
+  let fastScreencastSeq = 0;
 
   const warmStats = { warmed: 0, assets: 0, totalMs: 0, waitedMs: 0 };
   let currentTopOrigin: string | undefined;
@@ -4493,6 +4496,49 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
         catch: (e) => new DriverError({ message: `CDP fast frame failed: ${formatError(e)}` }),
       }),
 
+    startFastScreencast: (scOpts) =>
+      Effect.tryPromise({
+        try: async () => {
+          fastScreencastUnsub?.();
+          fastScreencastLatest = null;
+          fastScreencastUnsub = cdpChannel.onEvent("Page.screencastFrame", (ev) => {
+            if (typeof ev.data === "string" && ev.data.length > 0) {
+              fastScreencastSeq += 1;
+              fastScreencastLatest = {
+                bytes: new Uint8Array(Buffer.from(ev.data, "base64")),
+                seq: fastScreencastSeq,
+                timestampMs: Date.now(),
+              };
+            }
+            if (typeof ev.sessionId === "number") {
+              void cdpChannel
+                .sendCommand("Page.screencastFrameAck", { sessionId: ev.sessionId })
+                .catch(ignoreBestEffortFailure);
+            }
+          });
+          await cdpChannel.sendCommand("Page.startScreencast", {
+            format: scOpts?.format ?? "jpeg",
+            quality: scOpts?.quality ?? 72,
+            everyNthFrame: 1,
+          });
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP startFastScreencast failed: ${formatError(e)}` }),
+      }),
+
+    getLatestFastFrame: () => fastScreencastLatest,
+
+    stopFastScreencast: () =>
+      Effect.tryPromise({
+        try: async () => {
+          fastScreencastUnsub?.();
+          fastScreencastUnsub = undefined;
+          await cdpChannel.sendCommand("Page.stopScreencast").catch(() => {});
+        },
+        catch: (e) =>
+          new DriverError({ message: `CDP stopFastScreencast failed: ${formatError(e)}` }),
+      }),
+
     takeFullPageScreenshot: () =>
       Effect.tryPromise({
         try: async () => {
@@ -4635,6 +4681,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     killApp: () =>
       Effect.tryPromise({
         try: async () => {
+          fastScreencastUnsub?.();
+          fastScreencastUnsub = undefined;
+          fastScreencastLatest = null;
           if (warmList && process.env["SPANA_DEBUG_CACHE_WARM"] === "1") {
             console.error(`[spana] fresh cache warm: ${JSON.stringify(warmStats)}`);
           }

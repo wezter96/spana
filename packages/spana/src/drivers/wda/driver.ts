@@ -1444,6 +1444,89 @@ function buildWdaService(state: WdaDriverState): RawDriverService {
             ? e
             : new DriverError({ message: `Set network conditions failed: ${formatError(e)}` }),
       }),
+
+    runBatch: (ops) =>
+      wdaEffect("runBatch failed", async () => {
+        const steps: Array<{
+          command: string;
+          status: "passed" | "failed";
+          durationMs: number;
+          error?: string;
+        }> = [];
+        const findViaWda = async (sel: Selector) => {
+          const pred =
+            typeof sel === "string"
+              ? `name == ${JSON.stringify(sel)} OR label == ${JSON.stringify(sel)}`
+              : "testID" in sel
+                ? `name == ${JSON.stringify(sel.testID)}`
+                : "text" in sel && typeof sel.text === "string"
+                  ? `label CONTAINS ${JSON.stringify(sel.text)} OR value CONTAINS ${JSON.stringify(sel.text)}`
+                  : null;
+          if (!pred) return null;
+          const matches = await client.findElementsByPredicate(pred);
+          return matches[0] ?? null;
+        };
+        for (let i = 0; i < ops.length; i++) {
+          const op = ops[i];
+          if (!op) continue;
+          const t0 = performance.now();
+          try {
+            if (op.op === "tap") {
+              const el = await findViaWda(op.selector);
+              if (!el) throw new Error(`iOS element not found: ${JSON.stringify(op.selector)}`);
+              const rect = el.rect;
+              const cx = rect ? rect.x + rect.width / 2 : 0;
+              const cy = rect ? rect.y + rect.height / 2 : 0;
+              if (state.hidClient?.isAlive() && rect) {
+                await state.hidClient.tap(cx, cy);
+              } else if (rect) {
+                await client.tap(cx, cy);
+              } else {
+                throw new Error(`iOS element missing bounds: ${JSON.stringify(op.selector)}`);
+              }
+            } else if (op.op === "expectVisible") {
+              const el = await findViaWda(op.selector);
+              if (!el || el.visible === false) {
+                throw new Error(`iOS element not visible: ${JSON.stringify(op.selector)}`);
+              }
+            } else if (op.op === "expectHidden") {
+              const el = await findViaWda(op.selector);
+              if (el && el.visible !== false) {
+                throw new Error(`iOS element still visible: ${JSON.stringify(op.selector)}`);
+              }
+            } else if (op.op === "fill") {
+              const el = await findViaWda(op.selector);
+              if (!el) throw new Error(`iOS element not found: ${JSON.stringify(op.selector)}`);
+              if (el.rect) {
+                const cx = el.rect.x + el.rect.width / 2;
+                const cy = el.rect.y + el.rect.height / 2;
+                if (state.hidClient?.isAlive()) await state.hidClient.tap(cx, cy);
+                else await client.tap(cx, cy);
+              }
+              const id = el["element-6066-11e4-a52e-4f735466cecf"] ?? el.ELEMENT;
+              if (id) await client.clearElement(id).catch(() => {});
+              await client.sendKeys(op.text, driverOptions?.typingFrequency ?? 25);
+            } else {
+              throw new Error(`Unsupported WDA batch op: ${op.op}`);
+            }
+            steps.push({
+              command: op.op,
+              status: "passed",
+              durationMs: performance.now() - t0,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            steps.push({
+              command: op.op,
+              status: "failed",
+              durationMs: performance.now() - t0,
+              error: msg,
+            });
+            return { ok: false, failedIndex: i, error: msg, steps };
+          }
+        }
+        return { ok: true, steps };
+      }),
   };
 }
 

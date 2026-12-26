@@ -12,9 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Effect } from "effect";
+import type { BatchRunResponse, BatchStepOp, BatchStepResult } from "../../channels/dom-channel.js";
 import { trackLiveProcess, untrackLiveProcess } from "../../core/live-processes.js";
 import { allocateFreePort } from "../../core/port-allocator.js";
 import { DriverError, formatError } from "../../errors.js";
+import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 import type { Element } from "../../schemas/element.js";
 import type { Selector } from "../../schemas/selector.js";
 import { defineDriverAdapter, type DriverAdapter } from "../adapter-registry.js";
@@ -73,6 +75,10 @@ export interface ONegativeDriverOptions {
   launchTimeoutMs?: number;
   /** Start O-negative's `pictures` frame metering immediately after connect/reset. */
   enableProfiling?: boolean;
+  /** Keep the O-negative binary alive across CLI runs via daemon registry (cuts ~2.35s launch to <30ms). */
+  warmApp?: boolean;
+  /** Optional isolation scope key for warm O-negative daemons (defaults to appPath/appId). */
+  warmAppScope?: string;
 }
 
 function parseOnegEnvSpec(raw: string | undefined): { port: number; token: string } | null {
@@ -192,6 +198,49 @@ async function captureX11FallbackPng(
   }
 }
 
+async function captureX11FastFrame(display: string | undefined, outPath: string): Promise<boolean> {
+  if (!display) return false;
+  try {
+    await execFileAsync("xwd", ["-root", "-silent", "-out", outPath], {
+      env: { ...process.env, DISPLAY: display },
+      timeout: 3_000,
+    });
+    return existsSync(outPath);
+  } catch {
+    return false;
+  }
+}
+
+function evaluateOnegAssertion(root: Element, op: BatchStepOp): { ok: boolean; error?: string } {
+  if (!("selector" in op) || !op.selector) return { ok: false, error: "missing selector" };
+  const el = findMatchingElementInTree(root, op.selector);
+  switch (op.op) {
+    case "expectVisible":
+      return el?.visible ? { ok: true } : { ok: false, error: "element not visible" };
+    case "expectHidden":
+      return !el?.visible ? { ok: true } : { ok: false, error: "element still visible" };
+    case "expectEnabled":
+      return el && el.enabled !== false ? { ok: true } : { ok: false, error: "element disabled" };
+    case "expectDisabled":
+      return el && el.enabled === false ? { ok: true } : { ok: false, error: "element enabled" };
+    case "expectText": {
+      const actual = el?.text ?? el?.value ?? "";
+      const matched = op.exact ? actual === op.text : actual.includes(op.text);
+      return matched
+        ? { ok: true }
+        : { ok: false, error: `expected "${op.text}", got "${actual}"` };
+    }
+    case "expectValue": {
+      const actual = el?.value ?? "";
+      return actual === op.value
+        ? { ok: true }
+        : { ok: false, error: `expected value "${op.value}", got "${actual}"` };
+    }
+    default:
+      return { ok: false, error: `unsupported assertion: ${op.op}` };
+  }
+}
+
 /**
  * Create a native Spana `RawDriverService` speaking O-negative protocol v1
  * (`ONEG_TEST="<port> <token>"` over persistent loopback TCP JSON-lines).
@@ -227,12 +276,25 @@ export function createONegativeDriver(
 
     const adbBaseArgs = () => (options.androidSerial ? ["-s", options.androidSerial] : []);
 
+    let reusedWarmDaemon = false;
+    const warmScope =
+      options.warmAppScope ??
+      `${options.platform}:${options.appPath ?? options.appId ?? "oneg"}:${viewport.width}x${viewport.height}`;
+
     const cleanupResources = async () => {
       const c = client;
       client = null;
       if (c) {
         await c.unwatch().catch(() => {});
         c.close();
+      }
+      // Keep warm O-negative daemons alive across CLI runs; `spana daemon stop` tears them down.
+      if (options.warmApp && (reusedWarmDaemon || child !== null)) {
+        child?.stdout?.destroy();
+        child?.stderr?.removeAllListeners();
+        child?.stderr?.destroy();
+        hasRunFlow = false;
+        return;
       }
       if (androidForwardedPort !== null) {
         await execFileAsync(
@@ -309,9 +371,14 @@ export function createONegativeDriver(
         cwd: options.cwd,
         env,
         stdio: ["ignore", "pipe", "pipe"],
+        detached: Boolean(options.warmApp),
       });
       child = spawned;
-      trackLiveProcess(spawned);
+      if (options.warmApp) {
+        spawned.unref();
+      } else {
+        trackLiveProcess(spawned);
+      }
       spawned.stderr?.on("data", (chunk: Buffer | string) => {
         const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
         for (const line of text.split("\n")) {
@@ -380,6 +447,31 @@ export function createONegativeDriver(
 
     const connectClient = async (target?: string) => {
       if (client) return client;
+      if (options.warmApp) {
+        const existing = await getHealthyWarmDaemon("o-negative", warmScope);
+        if (existing?.authToken) {
+          const warmClient = new ONegativeClient({
+            host: existing.host,
+            port: existing.port,
+            token: existing.authToken,
+            connectTimeoutMs: 2_000,
+            requestTimeoutMs: Math.max(15_000, idleTimeoutMs + 5_000),
+          });
+          try {
+            await warmClient.waitUntilReady(2_000);
+            await warmClient.reset(idleTimeoutMs);
+            client = warmClient;
+            activePort = existing.port;
+            activeToken = existing.authToken;
+            activeDisplay = existing.display ?? activeDisplay;
+            reusedWarmDaemon = true;
+            startedAtMs = Date.now();
+            return warmClient;
+          } catch {
+            warmClient.close();
+          }
+        }
+      }
       const attachOnly =
         !options.appPath &&
         !(options.appId && (options.platform === "ios" || options.platform === "android"));
@@ -415,6 +507,19 @@ export function createONegativeDriver(
         const detail =
           stderrTail.length > 0 ? `\nstderr: ${stderrTail.slice(-10).join(" | ")}` : "";
         throw new Error(`${formatError(err)}${detail}`, { cause: err });
+      }
+      if (options.warmApp && child?.pid) {
+        registerWarmDaemon({
+          kind: "o-negative",
+          deviceId: warmScope,
+          host,
+          port: activePort,
+          pid: child.pid,
+          authToken: activeToken,
+          ...(activeDisplay ? { display: activeDisplay } : {}),
+          bundleId: options.appPath ?? options.appId,
+          startedAt: new Date().toISOString(),
+        });
       }
       client = nextClient;
       startedAtMs = Date.now();
@@ -631,7 +736,127 @@ export function createONegativeDriver(
 
       takeScreenshot: onegEffect("shot", capturePng),
 
-      takeFastFrame: () => onegEffect("fastFrame", capturePng),
+      takeFastFrame: (frameOpts) =>
+        onegEffect("fastFrame", async () => {
+          if (frameOpts?.format !== "png" && options.platform === "linux" && activeDisplay) {
+            const xwdPath = join(
+              tmpdir(),
+              `spana-oneg-fast-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.xwd`,
+            );
+            try {
+              if (await captureX11FastFrame(activeDisplay, xwdPath)) {
+                return new Uint8Array(readFileSync(xwdPath));
+              }
+            } finally {
+              try {
+                if (existsSync(xwdPath)) unlinkSync(xwdPath);
+              } catch {
+                // ignore
+              }
+            }
+          }
+          return capturePng();
+        }),
+
+      runBatch: (ops: readonly BatchStepOp[], defaultTimeoutMs = 5_000) =>
+        onegEffect("runBatch", async (): Promise<BatchRunResponse> => {
+          const c = await requireClient();
+          const steps: BatchStepResult[] = [];
+          let cachedTree: Element | null = null;
+          const fetchTree = async (): Promise<Element> => {
+            const raw = await c.treeRaw();
+            const parsed = parseONegativeTree(raw);
+            lastWidth = parsed.bounds.width || lastWidth;
+            lastHeight = parsed.bounds.height || lastHeight;
+            cachedTree = parsed;
+            return parsed;
+          };
+
+          for (let i = 0; i < ops.length; i++) {
+            const op = ops[i];
+            if (!op) continue;
+            const t0 = performance.now();
+            const stepTimeout =
+              "timeoutMs" in op && op.timeoutMs !== undefined ? op.timeoutMs : defaultTimeoutMs;
+            try {
+              if (op.op === "tap") {
+                const name = extractSimpleName(op.selector);
+                if (name) {
+                  await c.tap({ name, times: 1 });
+                } else {
+                  const tree = cachedTree ?? (await fetchTree());
+                  const el = findMatchingElementInTree(tree, op.selector);
+                  if (!el) throw new Error(`element not found: ${JSON.stringify(op.selector)}`);
+                  await c.tap({
+                    x: el.bounds.x + el.bounds.width / 2,
+                    y: el.bounds.y + el.bounds.height / 2,
+                    times: 1,
+                  });
+                }
+                cachedTree = null;
+              } else if (op.op === "fill") {
+                const name = extractSimpleName(op.selector);
+                if (name) {
+                  await c.tap({ name, times: 1 });
+                } else {
+                  const tree = cachedTree ?? (await fetchTree());
+                  const el = findMatchingElementInTree(tree, op.selector);
+                  if (!el) throw new Error(`element not found: ${JSON.stringify(op.selector)}`);
+                  await c.tap({
+                    x: el.bounds.x + el.bounds.width / 2,
+                    y: el.bounds.y + el.bounds.height / 2,
+                    times: 1,
+                  });
+                }
+                await c.clear();
+                if (op.text.length > 0) await c.type(op.text);
+                cachedTree = null;
+              } else if (op.op === "pressKey") {
+                const mapped = mapKeyToONegative(op.key, options.platform);
+                await c.key(mapped.text, mapped.mods);
+                cachedTree = null;
+              } else if (
+                op.op === "expectVisible" ||
+                op.op === "expectHidden" ||
+                op.op === "expectText" ||
+                op.op === "expectEnabled" ||
+                op.op === "expectDisabled" ||
+                op.op === "expectValue"
+              ) {
+                const deadline = Date.now() + stepTimeout;
+                let tree = cachedTree ?? (await fetchTree());
+                let verdict = evaluateOnegAssertion(tree, op);
+                while (!verdict.ok && Date.now() < deadline) {
+                  await new Promise((r) => setTimeout(r, 25));
+                  tree = await fetchTree();
+                  verdict = evaluateOnegAssertion(tree, op);
+                }
+                if (!verdict.ok) {
+                  throw new Error(verdict.error ?? "assertion failed");
+                }
+              } else {
+                throw new Error(`unsupported O-negative batch op: ${op.op}`);
+              }
+              steps.push({
+                command: op.op,
+                selector: "selector" in op ? op.selector : undefined,
+                status: "passed",
+                durationMs: performance.now() - t0,
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              steps.push({
+                command: op.op,
+                selector: "selector" in op ? op.selector : undefined,
+                status: "failed",
+                durationMs: performance.now() - t0,
+                error: msg,
+              });
+              return { ok: false, failedIndex: i, error: msg, steps };
+            }
+          }
+          return { ok: true, steps };
+        }),
 
       startNativeFrameProfile: () =>
         onegEffect("pictures-start", async () => {

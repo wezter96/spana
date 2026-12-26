@@ -108,8 +108,8 @@ function shouldWarnDirectCdp(
 function resolveConsoleWebEngine(
   config: ProvConfig,
   quiet: boolean | undefined,
-): ReturnType<typeof resolveWebEngine> | "obscura" {
-  let effectiveWebEngine: ReturnType<typeof resolveWebEngine> | "obscura" =
+): ReturnType<typeof resolveWebEngine> | "obscura" | "blood-browser" {
+  let effectiveWebEngine: ReturnType<typeof resolveWebEngine> | "obscura" | "blood-browser" =
     resolveWebEngine(config);
   const firstProjEngine = config.projects?.find((p) => p.use?.engine)?.use?.engine;
   if (!config.execution?.web?.engine && firstProjEngine) {
@@ -127,7 +127,8 @@ function resolveConsoleWebEngine(
     );
   }
   const rawEngine = config.execution?.web?.engine ?? firstProjEngine;
-  return rawEngine === "obscura" ? "obscura" : effectiveWebEngine;
+  if (rawEngine === "obscura" || rawEngine === "blood-browser") return rawEngine;
+  return effectiveWebEngine;
 }
 
 interface BuiltinReporterDeps {

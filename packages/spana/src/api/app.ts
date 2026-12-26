@@ -1,3 +1,4 @@
+import { resolveBatchOps, type BatchInput } from "./batch.js";
 import {
   createRequestContext,
   parseSetCookieHeader,
@@ -105,7 +106,6 @@ import {
 import {
   buildDomEvalOnSelectorScript,
   buildDomFrameEvaluateScript,
-  type BatchStepOp,
   type DomClearStorageOptions,
   type DomIdleOptions,
   type DomStorageEntries,
@@ -273,8 +273,8 @@ export interface FrameScope<T extends string = string> {
 }
 
 export interface PromiseApp<T extends string = string, R extends string = string> {
-  /** Execute a compiled sequence of actions & assertions in 1 in-page CDP RTT (with cross-platform fallback). */
-  batch(ops: readonly BatchStepOp[], opts?: { timeout?: number }): Promise<void>;
+  /** Execute a compiled sequence of actions & assertions in 1 round-trip (with cross-platform fallback). */
+  batch(ops: BatchInput<T>, opts?: { timeout?: number }): Promise<void>;
   tap(selector: ExtendedSelector<T>, opts?: WaitOptions): Promise<void>;
   tapXY(x: number, y: number): Promise<void>;
   doubleTap(selector: ExtendedSelector<T>, opts?: WaitOptions): Promise<void>;
@@ -2945,14 +2945,20 @@ export function createPromiseApp<T extends string = string, R extends string = s
         runEffectPromise((driver.setContext ?? ((_id) => Effect.void))("NATIVE_APP")),
       ),
 
-    batch: async (ops, opts) => {
+    batch: async (input, opts) => {
+      const ops = resolveBatchOps<T>(input);
       if (ops.length === 0) return;
       const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
       const domCh = driver.domChannel;
-      if (domCh?.isConnected() && domCh.runBatch) {
-        const res = await domCh.runBatch(ops, timeout);
+      const batchRes =
+        domCh?.isConnected() && domCh.runBatch
+          ? await domCh.runBatch(ops, timeout)
+          : driver.runBatch
+            ? await runEffectPromise(driver.runBatch(ops, timeout))
+            : undefined;
+      if (batchRes) {
         recorder?.recordBatchSteps?.(
-          res.steps.map((s) => ({
+          batchRes.steps.map((s) => ({
             command: s.command,
             selector: s.selector,
             status: s.status,
@@ -2960,11 +2966,14 @@ export function createPromiseApp<T extends string = string, R extends string = s
             error: s.error,
           })),
         );
-        if (!res.ok) {
-          const failed = res.failedIndex !== undefined ? res.steps[res.failedIndex] : undefined;
+        if (!batchRes.ok) {
+          const failed =
+            batchRes.failedIndex !== undefined ? batchRes.steps[batchRes.failedIndex] : undefined;
           const cmd = failed?.command ?? "batch";
-          const idxLabel = res.failedIndex !== undefined ? `#${res.failedIndex} ` : "";
-          throw new Error(`batch step ${idxLabel}(${cmd}) failed: ${res.error ?? "unknown error"}`);
+          const idxLabel = batchRes.failedIndex !== undefined ? `#${batchRes.failedIndex} ` : "";
+          throw new Error(
+            `batch step ${idxLabel}(${cmd}) failed: ${batchRes.error ?? "unknown error"}`,
+          );
         }
         return;
       }

@@ -70,6 +70,10 @@ export interface ONegativeOptions {
   viewport?: { width: number; height: number };
   /** Use a shared headless `Xvfb` display on Linux: `"auto"` (default when headless and no DISPLAY/WAYLAND_DISPLAY), `true`, or `false`. */
   xvfb?: boolean | "auto";
+  /** Keep the O-negative binary alive across CLI runs via daemon registry. */
+  warmApp?: boolean;
+  /** Optional isolation scope key for warm O-negative daemons. */
+  warmAppScope?: string;
 }
 
 export interface LinuxAppConfig extends ONegativeOptions {
@@ -112,9 +116,27 @@ export interface AppConfig {
    * - iOS: `"auto"` (default, WDA on macOS or `agent-sim` on Linux when available), `"wda"`, or
    *   `"agent-sim"` (Linux iOS Simulator via `Developing-Gamer/agent-sim`).
    */
-  engine?: "auto" | "agent" | "uiautomator2" | "apksim" | "wda" | "agent-sim" | "o-negative";
+  engine?:
+    | "auto"
+    | "agent"
+    | "uiautomator2"
+    | "apksim"
+    | "wda"
+    | "agent-sim"
+    | "o-negative"
+    | "native-bridge";
   /** Options for `engine: "o-negative"` (Blood / O-negative protocol v1 apps). */
   oNegative?: ONegativeOptions;
+  /** Options for `engine: "native-bridge"` (in-app debug SwiftUI/Compose TCP bridge). */
+  nativeBridge?: {
+    host?: string;
+    port?: number;
+    token?: string;
+    reuseRunningApp?: boolean;
+    timeoutMs?: number;
+  };
+  /** Keep `apksim` running across CLI runs via daemon registry. */
+  warmApksim?: boolean;
   /** Path to the `apksim` binary for `engine: "apksim"` (default: `apksim` on PATH). */
   apksimBinaryPath?: string;
   /** Attach to an already-running `apksim --control <port>` instead of launching one. */
@@ -202,6 +224,10 @@ export interface ElectronAppConfig {
   url?: string;
   /** Optional spana-bridge config */
   bridge?: BridgeConfig;
+  /** Reuse a detached warm Electron process across CLI runs. */
+  warmApp?: boolean;
+  /** Optional isolation scope key for warm Electron daemons. */
+  warmAppScope?: string;
 }
 
 export type ElectrobunRenderer = "native" | "cef";
@@ -239,10 +265,11 @@ export interface MacOSAppConfig {
   /** Path to a `.app` bundle */
   appPath?: string;
   /**
-   * Driver engine: `"jxa"` (default, zero Appium), `"background"` (clicks and types without your
+   * Driver engine: `"auto"` (prefers persistent Swift AX/CGEvent daemon on macOS, else `"jxa"`),
+   * `"native"` (persistent Swift daemon), `"jxa"`, `"background"` (clicks and types without your
    * pointer, through `computer-use`; needs `appName`) or `"appium-mac2"` (W3C Appium Mac2 fallback)
    */
-  engine?: "jxa" | "background" | "appium-mac2" | "o-negative";
+  engine?: "auto" | "native" | "jxa" | "background" | "appium-mac2" | "o-negative";
   /** Options for `engine: "o-negative"` (Blood / O-negative protocol v1 apps). */
   oNegative?: ONegativeOptions;
   /** The `computer-use` program when `engine: "background"` (default: the one on `PATH`) */
@@ -260,8 +287,8 @@ export interface WindowsAppConfig {
   appId?: string;
   /** Target window title (substring or exact) for UI Automation tree attachment */
   windowTitle?: string;
-  /** Driver engine: `"uia"` (default, PowerShell UI Automation) or `"winappdriver"` (W3C WinAppDriver fallback) */
-  engine?: "uia" | "winappdriver";
+  /** Driver engine: `"auto"`, `"daemon"` (persistent PowerShell UIA worker), `"uia"`, or `"winappdriver"`. */
+  engine?: "auto" | "daemon" | "uia" | "winappdriver";
   /** WinAppDriver server URL when `engine: "winappdriver"` */
   appiumUrl?: string;
   /** Optional spana-bridge config */
@@ -309,6 +336,7 @@ export type WebBrowserEngine =
   | "cdp"
   | "lightpanda"
   | "obscura"
+  | "blood-browser"
   | "bidi"
   | "safaridriver";
 export type WebContextIsolation = "fresh" | "hot-cache" | "hydrated";
@@ -377,7 +405,8 @@ export interface WebExecutionConfig {
    * WebDriver BiDi for Firefox, no Playwright), "safaridriver" (standalone macOS Safari via
    * Apple's built-in `/usr/bin/safaridriver` W3C WebDriver, zero playwright-core), "playwright",
    * "lightpanda", "obscura" (Spana starts the obscura light engine and drives it over Direct CDP;
-   * install it with `spana install obscura`), or "auto". Omitted = "auto" since 0.22: "cdp" for
+   * install it with `spana install obscura`), "blood-browser" (Spana starts Blood Browser and
+   * drives it over Direct CDP; install it with `spana install blood-browser`), or "auto". Omitted = "auto" since 0.22: "cdp" for
    * Chromium, "safaridriver" for `browser: "safari"`, and "bidi" for Firefox when `playwright-core`
    * is not installed, unless `wsEndpoint` or `channel` need Playwright. HAR, ARIA snapshots and
    * setOrientation() work on "cdp" since 0.26.
@@ -625,6 +654,14 @@ interface ExecutionConfig {
   bridge?: BridgeConfig;
   /** Warm daemon & process reuse settings for fast repeated runs */
   warmDaemons?: WarmDaemonConfig;
+  /** Content-addressed fail-closed flow result caching (`--result-cache` / `--no-result-cache`). */
+  resultCache?: {
+    enabled?: boolean;
+    dir?: string;
+    maxAgeMs?: number;
+    seedKey?: string;
+    watchFiles?: string[];
+  };
 }
 
 /** `artifacts.har` options. Direct CDP honours them; the Playwright engine records metadata only. */
@@ -657,6 +694,8 @@ export interface StepFramesConfig {
   baselinesDir?: string;
   /** Export a compiled MP4 reel via `ffmpeg`. Default: false. */
   exportMp4?: boolean;
+  /** Capture mode: `"screenshot"` (default) or zero-RTT `"screencast"` ring buffer (Chromium CDP). */
+  captureMode?: "screenshot" | "screencast";
   /** App label displayed in the left HUD breadcrumb. */
   appLabel?: string;
 }
@@ -994,6 +1033,8 @@ const oNegativeOptionsSchema = z
       .strict()
       .optional(),
     xvfb: z.union([z.boolean(), z.literal("auto")]).optional(),
+    warmApp: z.boolean().optional(),
+    warmAppScope: z.string().min(1).optional(),
   })
   .strict();
 
@@ -1033,9 +1074,29 @@ const appConfigSchema = z
     cdpPort: z.number().int().positive().optional(),
     locale: z.string().min(1).optional(),
     engine: z
-      .enum(["auto", "agent", "uiautomator2", "apksim", "wda", "agent-sim", "o-negative"])
+      .enum([
+        "auto",
+        "agent",
+        "uiautomator2",
+        "apksim",
+        "wda",
+        "agent-sim",
+        "o-negative",
+        "native-bridge",
+      ])
       .optional(),
     oNegative: oNegativeOptionsSchema.optional(),
+    nativeBridge: z
+      .object({
+        host: z.string().min(1).optional(),
+        port: z.number().int().positive().optional(),
+        token: z.string().min(16).optional(),
+        reuseRunningApp: z.boolean().optional(),
+        timeoutMs: z.number().positive().optional(),
+      })
+      .strict()
+      .optional(),
+    warmApksim: z.boolean().optional(),
     apksimBinaryPath: z.string().min(1).optional(),
     apksimControlPort: z.number().int().positive().optional(),
     apksimHeadless: z.boolean().optional(),
@@ -1072,6 +1133,8 @@ const electronAppConfigSchema = z
     cdpPort: z.number().int().positive().optional(),
     url: z.string().url().optional(),
     bridge: bridgeConfigSchema.optional(),
+    warmApp: z.boolean().optional(),
+    warmAppScope: z.string().min(1).optional(),
   })
   .strict();
 
@@ -1088,6 +1151,8 @@ const electrobunAppConfigSchema = z
     webkitInspectorPort: z.number().int().positive().optional(),
     url: z.string().url().optional(),
     bridge: bridgeConfigSchema.optional(),
+    warmApp: z.boolean().optional(),
+    warmAppScope: z.string().min(1).optional(),
   })
   .strict();
 
@@ -1096,7 +1161,7 @@ const macosAppConfigSchema = z
     bundleId: z.string().min(1).optional(),
     appName: z.string().min(1).optional(),
     appPath: z.string().min(1).optional(),
-    engine: z.enum(["jxa", "background", "appium-mac2", "o-negative"]).optional(),
+    engine: z.enum(["auto", "native", "jxa", "background", "appium-mac2", "o-negative"]).optional(),
     oNegative: oNegativeOptionsSchema.optional(),
     computerUsePath: z.string().min(1).optional(),
     appiumUrl: z.string().url().optional(),
@@ -1109,7 +1174,7 @@ const windowsAppConfigSchema = z
     appPath: z.string().min(1).optional(),
     appId: z.string().min(1).optional(),
     windowTitle: z.string().min(1).optional(),
-    engine: z.enum(["uia", "winappdriver"]).optional(),
+    engine: z.enum(["auto", "daemon", "uia", "winappdriver"]).optional(),
     appiumUrl: z.string().url().optional(),
     bridge: bridgeConfigSchema.optional(),
   })
@@ -1245,7 +1310,16 @@ const webExecutionConfigSchema = z
   .object({
     browser: z.enum(["chromium", "firefox", "webkit", "safari"]).optional(),
     engine: z
-      .enum(["auto", "playwright", "cdp", "lightpanda", "obscura", "bidi", "safaridriver"])
+      .enum([
+        "auto",
+        "playwright",
+        "cdp",
+        "lightpanda",
+        "obscura",
+        "blood-browser",
+        "bidi",
+        "safaridriver",
+      ])
       .optional(),
     cdpUrl: z.string().url().optional(),
     wsEndpoint: z.string().url().optional(),
@@ -1346,6 +1420,16 @@ const executionConfigSchema = z
     appium: appiumExecutionConfigSchema.optional(),
     bridge: bridgeConfigSchema.optional(),
     warmDaemons: warmDaemonConfigSchema.optional(),
+    resultCache: z
+      .object({
+        enabled: z.boolean().optional(),
+        dir: z.string().min(1).optional(),
+        maxAgeMs: z.number().positive().optional(),
+        seedKey: z.string().min(1).optional(),
+        watchFiles: z.array(z.string().min(1)).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -1391,6 +1475,7 @@ const artifactConfigSchema = z
         visualDiff: z.boolean().optional(),
         baselinesDir: z.string().min(1).optional(),
         exportMp4: z.boolean().optional(),
+        captureMode: z.enum(["screenshot", "screencast"]).optional(),
         appLabel: z.string().min(1).optional(),
       })
       .strict()

@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Effect, Option, Predicate, Schema } from "effect";
+import { getHealthyWarmDaemon, registerWarmDaemon } from "../runtime/daemon-manager.js";
 import { DriverError, formatError } from "../errors.js";
 import { createLightweightCdpDriver } from "./cdp-browser.js";
 import type { ElectronDriverOptions } from "./electron.js";
@@ -200,20 +201,46 @@ export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(fu
   options: ElectronDriverOptions,
 ): Effect.fn.Return<RawDriverService, DriverError> {
   const attachUrl = resolveElectronAttachUrl(options);
-  if (!attachUrl && !options.entry && !options.executablePath) {
+  const warmScope =
+    options.warmAppScope ?? `electron:${options.entry ?? options.executablePath ?? "default"}`;
+  let warmAttachedUrl: string | undefined;
+  if (!attachUrl && options.warmApp) {
+    const existing = yield* Effect.tryPromise({
+      try: () => getHealthyWarmDaemon("electron", warmScope),
+      catch: (e) =>
+        new DriverError({ message: `Failed to inspect warm Electron daemon: ${formatError(e)}` }),
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (existing) {
+      warmAttachedUrl = `http://${existing.host}:${existing.port}`;
+    }
+  }
+  const effectiveAttach = attachUrl ?? warmAttachedUrl;
+  if (!effectiveAttach && !options.entry && !options.executablePath) {
     return yield* new DriverError({
       message:
         "Electron target requires `apps.electron.entry`, `apps.electron.executablePath`, or `apps.electron.cdpUrl`/`cdpPort`.",
     });
   }
-  const proc = attachUrl
+  const proc = effectiveAttach
     ? undefined
     : yield* Effect.tryPromise({
         try: () => launchElectronForCdp(options),
         catch: (e) =>
           new DriverError({ message: `Failed to launch Electron app: ${formatError(e)}` }),
       });
-  const rawEndpoint = attachUrl ?? proc?.endpoint;
+  if (proc && options.warmApp && proc.pid) {
+    const u = new URL(proc.endpoint);
+    registerWarmDaemon({
+      kind: "electron",
+      deviceId: warmScope,
+      host: u.hostname,
+      port: Number.parseInt(u.port, 10),
+      pid: proc.pid,
+      bundleId: options.entry ?? options.executablePath,
+      startedAt: new Date().toISOString(),
+    });
+  }
+  const rawEndpoint = effectiveAttach ?? proc?.endpoint;
   if (!rawEndpoint) {
     return yield* new DriverError({ message: "Failed to resolve Electron CDP endpoint." });
   }
@@ -261,8 +288,8 @@ export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(fu
           () => domChannel?.disconnect().catch(() => {}) ?? Promise.resolve(),
         );
         yield* base.killApp(appRef).pipe(Effect.ignore);
-        // Attached apps are not ours to stop.
-        if (proc) yield* runProcessCleanup(() => proc.close());
+        // Attached or warm Electron apps stay running (`spana daemon stop` tears warm apps down).
+        if (proc && !options.warmApp) yield* runProcessCleanup(() => proc.close());
       }),
   } satisfies RawDriverService;
 });

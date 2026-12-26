@@ -149,6 +149,7 @@ export function createStepFilmstripRecorder(
   const mode = config.mode ?? "all";
   const wantDiff = Boolean(config.visualDiff);
   const wantAnnotate = Boolean(config.annotate);
+  const captureMode = config.captureMode ?? "screenshot";
   const format: "jpeg" | "png" = wantDiff || wantAnnotate ? "png" : (config.format ?? "jpeg");
   const quality = config.quality ?? 72;
   const deduplicate = config.deduplicate !== false;
@@ -163,6 +164,8 @@ export function createStepFilmstripRecorder(
   let dirReady = false;
   let lastHash = "";
   let lastFramePath = "";
+  let screencastStarted = false;
+  let lastScreencastSeq = -1;
 
   const ensureDir = () => {
     if (dirReady) return;
@@ -170,7 +173,27 @@ export function createStepFilmstripRecorder(
     dirReady = true;
   };
 
+  const ensureScreencast = async () => {
+    if (captureMode !== "screencast" || screencastStarted || !driver.startFastScreencast) return;
+    screencastStarted = true;
+    await Effect.runPromise(driver.startFastScreencast({ format, quality })).catch(() => {
+      screencastStarted = false;
+    });
+  };
+
   const captureRawFrame = async (): Promise<Uint8Array | null> => {
+    if (captureMode === "screencast" && driver.getLatestFastFrame) {
+      await ensureScreencast();
+      const latest = driver.getLatestFastFrame();
+      if (latest && latest.bytes.byteLength > 0) {
+        if (latest.seq === lastScreencastSeq && entries.length > 0) {
+          // Return identical buffer so dedup marks it instantly without a CDP RTT.
+          return latest.bytes;
+        }
+        lastScreencastSeq = latest.seq;
+        return latest.bytes;
+      }
+    }
     try {
       const effect = driver.takeFastFrame
         ? driver.takeFastFrame({ format, quality })
@@ -286,6 +309,10 @@ export function createStepFilmstripRecorder(
     },
 
     async flush() {
+      if (screencastStarted && driver.stopFastScreencast) {
+        screencastStarted = false;
+        await Effect.runPromise(driver.stopFastScreencast()).catch(() => {});
+      }
       if (pendingWrites.length > 0) {
         await Promise.all(pendingWrites.splice(0));
       }

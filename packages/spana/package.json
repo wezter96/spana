@@ -34,6 +34,8 @@
     "dist",
     "drivers/android/spana-android-agent.jar",
     "ios-hid/SpanaIosHid.swift",
+    "macos-daemon/SpanaMacDaemon.swift",
+    "native-bridge",
     "LICENSE",
     "native",
     "README.md",

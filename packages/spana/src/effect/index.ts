@@ -17,6 +17,7 @@ export {
   type IsolatedContextOptions,
 } from "./session.js";
 export {
+  batch,
   clear,
   currentUrl,
   doubleTap,

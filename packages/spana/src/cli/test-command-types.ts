@@ -74,6 +74,8 @@ export interface TestCommandOptions {
   filmstrip?: boolean;
   /** Enable built-in browser web-app performance profiling (`--profile`). */
   profile?: boolean;
+  /** Override `execution.resultCache.enabled` (`--result-cache` / `--no-result-cache`). */
+  resultCache?: boolean;
   /** Named projects to run (expands transitive `dependencies`). */
   projects?: string[];
   /** Dry-run: list matching flows without launching browsers/devices. */
@@ -313,6 +315,15 @@ function applyWebAndCacheOverrides(config: ProvConfig, opts: TestCommandOptions)
       artifacts: {
         ...nextConfig.artifacts,
         stepFrames: { ...nextConfig.artifacts?.stepFrames, enabled: true },
+      },
+    };
+  }
+  if (opts.resultCache !== undefined) {
+    nextConfig = {
+      ...nextConfig,
+      execution: {
+        ...nextConfig.execution,
+        resultCache: { ...nextConfig.execution?.resultCache, enabled: opts.resultCache },
       },
     };
   }

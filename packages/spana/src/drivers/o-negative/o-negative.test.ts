@@ -376,4 +376,97 @@ describe("ONegativeClient & createONegativeDriver over persistent TCP", () => {
     expect(asks).toContain("sight");
     expect(asks).toContain("pictures");
   });
+
+  it("runBatch sends direct tap without tree dumps and coalesces consecutive assertions", async () => {
+    const token = generateONegativeToken();
+    const server = await startMockOnegServer(token, (req) => {
+      if (req["ask"] === "tree") {
+        return {
+          ok: true,
+          frame: 2,
+          moves: false,
+          w: 1280,
+          h: 800,
+          doubled: [],
+          nodes: [
+            {
+              name: "page",
+              role: "scroll",
+              text: "",
+              value: "",
+              x: 0,
+              y: 0,
+              w: 1280,
+              h: 800,
+              parent: -1,
+              seen: true,
+              on: true,
+              focused: false,
+              selected: false,
+              checked: false,
+            },
+            {
+              name: "badge",
+              role: "text",
+              text: "Ready",
+              value: "",
+              x: 10,
+              y: 10,
+              w: 80,
+              h: 20,
+              parent: 0,
+              seen: true,
+              on: true,
+              focused: false,
+              selected: false,
+              checked: false,
+            },
+            {
+              name: "save",
+              role: "button",
+              text: "Save",
+              value: "",
+              x: 100,
+              y: 10,
+              w: 80,
+              h: 30,
+              parent: 0,
+              seen: true,
+              on: true,
+              focused: false,
+              selected: false,
+              checked: false,
+            },
+          ],
+        };
+      }
+      return { ok: true, v: 1, frame: 2, used: true, x: 0, y: 0 };
+    });
+    cleanups.push(server.close);
+
+    const driver = await Effect.runPromise(
+      createONegativeDriver({
+        platform: "linux",
+        remotePort: server.port,
+        remoteToken: token,
+      }),
+    );
+    await Effect.runPromise(driver.launchApp("batch-test"));
+    const res = await Effect.runPromise(
+      driver.runBatch!([
+        { op: "tap", selector: { testID: "save" } },
+        { op: "expectVisible", selector: { testID: "badge" } },
+        { op: "expectText", selector: { testID: "badge" }, text: "Ready", exact: true },
+        { op: "expectEnabled", selector: { testID: "save" } },
+      ]),
+    );
+    await Effect.runPromise(driver.killApp("batch-test"));
+
+    expect(res.ok).toBe(true);
+    expect(res.steps).toHaveLength(4);
+    const treeCount = server.received.filter((r) => r["ask"] === "tree").length;
+    const tapCount = server.received.filter((r) => r["ask"] === "tap").length;
+    expect(tapCount).toBe(1);
+    expect(treeCount).toBe(1);
+  });
 });

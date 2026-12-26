@@ -1,7 +1,13 @@
 import { execFile } from "node:child_process";
 import { Effect } from "effect";
-import type { DomChannel } from "../../channels/dom-channel.js";
+import type {
+  BatchRunResponse,
+  BatchStepOp,
+  BatchStepResult,
+  DomChannel,
+} from "../../channels/dom-channel.js";
 import { DriverError, formatError } from "../../errors.js";
+import { spawnWindowsUiaDaemon, type WindowsUiaDaemonClient } from "./uia-daemon.js";
 import { W3CDesktopClient, type DesktopFetchFn } from "../common/w3c-desktop.js";
 import type { RawDriverService } from "../raw-driver.js";
 import { buildWindowsUIADumpScript, parseWindowsUIATree } from "./uia-tree.js";
@@ -19,8 +25,13 @@ export interface WindowsDriverOptions {
   appId?: string;
   /** Target window title filter for UI Automation attachment. */
   windowTitle?: string;
-  /** Driver engine: `"uia"` (default, PowerShell UI Automation) or `"winappdriver"` (W3C fallback). */
-  engine?: "uia" | "winappdriver";
+  /**
+   * Driver engine: `"auto"` (uses persistent PowerShell UIA daemon when available),
+   * `"daemon"` (requires persistent UIA daemon), `"uia"` (per-call PowerShell), or `"winappdriver"`.
+   */
+  engine?: "auto" | "daemon" | "uia" | "winappdriver";
+  /** Injectable persistent UIA daemon client for tests. */
+  uiaDaemon?: WindowsUiaDaemonClient;
   /** WinAppDriver server URL when `engine: "winappdriver"`. */
   appiumUrl?: string;
   /** PowerShell binary name (defaults to `"powershell.exe"` on win32, `"pwsh"` otherwise). */
@@ -166,6 +177,7 @@ function buildScreenshotScript(): string {
 function buildWindowsDriverService(
   options: WindowsDriverOptions,
   w3c: W3CDesktopClient | undefined,
+  uiaDaemon: WindowsUiaDaemonClient | undefined,
 ): RawDriverService {
   const run = options.runner ?? defaultExecRunner;
   const shellBinary =
@@ -202,19 +214,58 @@ function buildWindowsDriverService(
 
     takeScreenshot: winEffect("takeScreenshot", async () => {
       if (w3c) return w3c.takeScreenshot();
+      if (uiaDaemon) {
+        const res = await uiaDaemon.request<{ pngBase64: string }>({ op: "screenshot" });
+        return Buffer.from(res.pngBase64, "base64");
+      }
       const b64 = (await runPs(buildScreenshotScript())).trim();
       return Buffer.from(b64, "base64");
     }),
 
     tapAtCoordinate: (x, y) =>
       winEffect("tap", () =>
-        w3c ? w3c.tap(x, y) : runPs(buildInvokeOrClickScript(x, y)).then(() => undefined),
+        w3c
+          ? w3c.tap(x, y)
+          : uiaDaemon
+            ? uiaDaemon.request({ op: "tap", x, y, clicks: 1 }).then(() => undefined)
+            : runPs(buildInvokeOrClickScript(x, y)).then(() => undefined),
       ),
 
     doubleTapAtCoordinate: (x, y) =>
       winEffect("doubleTap", () =>
-        w3c ? w3c.doubleTap(x, y) : runPs(buildMouseClickScript(x, y, 2)).then(() => undefined),
+        w3c
+          ? w3c.doubleTap(x, y)
+          : uiaDaemon
+            ? uiaDaemon.request({ op: "tap", x, y, clicks: 2 }).then(() => undefined)
+            : runPs(buildMouseClickScript(x, y, 2)).then(() => undefined),
       ),
+
+    runBatch: uiaDaemon
+      ? (ops: readonly BatchStepOp[]) =>
+          winEffect("runBatch", async (): Promise<BatchRunResponse> => {
+            const mapped = ops.map((op) => {
+              if (op.op === "pressKey") {
+                return {
+                  op: "key",
+                  key: SENDKEYS_MAP.get(op.key.toLowerCase()) ?? escapeSendKeys(op.key),
+                };
+              }
+              return { op: op.op, ...(op.op === "fill" ? { text: op.text } : {}) };
+            });
+            const res = await uiaDaemon.request<{
+              ok: boolean;
+              failedIndex?: number;
+              error?: string;
+              steps?: BatchStepResult[];
+            }>({ op: "batch", ops: mapped });
+            return {
+              ok: res.ok,
+              failedIndex: res.failedIndex,
+              error: res.error,
+              steps: Array.isArray(res.steps) ? res.steps : [],
+            };
+          })
+      : undefined,
 
     longPressAtCoordinate: (x, y, durationMs) =>
       winEffect("longPress", async () => {
@@ -316,6 +367,7 @@ function buildWindowsDriverService(
       winEffect("killApp", async () => {
         if (!appId) {
           await w3c?.deleteSession();
+          await uiaDaemon?.close();
           await domChannel?.disconnect().catch(() => undefined);
           return;
         }
@@ -380,6 +432,15 @@ export function createWindowsDriver(
             fetchFn: options.fetchFn,
           })
         : undefined;
-    return buildWindowsDriverService(options, w3c);
+    let daemon = options.uiaDaemon;
+    if (
+      !daemon &&
+      !w3c &&
+      !options.runner &&
+      (options.engine === "daemon" || (options.engine === "auto" && process.platform === "win32"))
+    ) {
+      daemon = spawnWindowsUiaDaemon(options.shellBinary);
+    }
+    return buildWindowsDriverService(options, w3c, daemon);
   }).pipe(Effect.withSpan("Spana.createWindowsDriver"));
 }

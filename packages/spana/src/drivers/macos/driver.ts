@@ -3,8 +3,14 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import type { DomChannel } from "../../channels/dom-channel.js";
+import type {
+  BatchRunResponse,
+  BatchStepOp,
+  BatchStepResult,
+  DomChannel,
+} from "../../channels/dom-channel.js";
 import { DriverError, formatError } from "../../errors.js";
+import { createMacNativeDaemon, type MacNativeDaemonClient } from "./native-daemon.js";
 import { W3CDesktopClient, type DesktopFetchFn } from "../common/w3c-desktop.js";
 import type { RawDriverService } from "../raw-driver.js";
 import {
@@ -29,10 +35,13 @@ export interface MacOSDriverOptions {
   /** Path to `.app` bundle. */
   appPath?: string;
   /**
-   * Driver engine: `"jxa"` (default, zero Appium), `"background"` (clicks and types without the
-   * person's pointer, through `computer-use`) or `"appium-mac2"` (W3C fallback).
+   * Driver engine: `"auto"` (prefers persistent native Swift AX/CGEvent daemon on macOS,
+   * falls back to `"jxa"`), `"native"` (persistent Swift daemon), `"jxa"`, `"background"`
+   * (clicks and types without the person's pointer, through `computer-use`), or `"appium-mac2"`.
    */
-  engine?: "jxa" | "background" | "appium-mac2";
+  engine?: "auto" | "native" | "jxa" | "background" | "appium-mac2";
+  /** Injectable persistent native daemon client for tests. */
+  nativeDaemon?: MacNativeDaemonClient;
   /** The `computer-use` program for `engine: "background"` (default: the one on `PATH`). */
   computerUsePath?: string;
   /** Appium Mac2 server URL when `engine: "appium-mac2"`. */
@@ -190,6 +199,7 @@ function buildMacOSDriverService(
   options: MacOSDriverOptions,
   w3c: W3CDesktopClient | undefined,
   background: BackgroundInput | undefined,
+  nativeDaemon: MacNativeDaemonClient | undefined,
 ): RawDriverService {
   const run = options.runner ?? defaultExecRunner;
   const readBytes = options.readFile ?? ((p: string) => readFileSync(p));
@@ -227,11 +237,31 @@ function buildMacOSDriverService(
       isEmulator: false,
       screenWidth: screenSize.width,
       screenHeight: screenSize.height,
-      driverType: w3c ? "appium-mac2" : background ? "macos-background" : "macos-jxa",
+      driverType: w3c
+        ? "appium-mac2"
+        : background
+          ? "macos-background"
+          : nativeDaemon
+            ? "macos-native"
+            : "macos-jxa",
     })),
 
     dumpHierarchy: macEffect("dumpHierarchy", async () => {
       if (w3c) return w3c.getSource();
+      if (nativeDaemon) {
+        const res = await nativeDaemon.request<{ tree: unknown }>({
+          op: "tree",
+          appName: options.appName,
+          bundleId: options.bundleId ?? (currentTarget.includes(".") ? currentTarget : undefined),
+          maxDepth: options.maxDepth ?? 12,
+        });
+        const raw = JSON.stringify(res.tree);
+        const parsed = parseMacOSAXTree(raw);
+        if (parsed.bounds.width > 0 && parsed.bounds.height > 0) {
+          screenSize = { width: parsed.bounds.width, height: parsed.bounds.height };
+        }
+        return raw;
+      }
       const script = buildMacOSAXDumpScript({
         appName: options.appName,
         bundleId: options.bundleId ?? (currentTarget.includes(".") ? currentTarget : undefined),
@@ -257,6 +287,7 @@ function buildMacOSDriverService(
       macEffect("tap", async () => {
         if (w3c) await w3c.tap(x, y);
         else if (background) await background.tap(x, y);
+        else if (nativeDaemon) await nativeDaemon.request({ op: "tap", x, y, clicks: 1 });
         else await runJxa(buildCGClickScript(x, y, 1));
       }),
 
@@ -264,8 +295,33 @@ function buildMacOSDriverService(
       macEffect("doubleTap", async () => {
         if (w3c) await w3c.doubleTap(x, y);
         else if (background) await background.doubleTap(x, y);
+        else if (nativeDaemon) await nativeDaemon.request({ op: "tap", x, y, clicks: 2 });
         else await runJxa(buildCGClickScript(x, y, 2));
       }),
+
+    runBatch: nativeDaemon
+      ? (ops: readonly BatchStepOp[]) =>
+          macEffect("runBatch", async (): Promise<BatchRunResponse> => {
+            const mapped = ops.map((op) => {
+              if (op.op === "pressKey") {
+                return { op: "key", keyCode: MACOS_KEY_CODES.get(op.key.toLowerCase()) ?? 36 };
+              }
+              return { op: op.op, ...(op.op === "fill" ? { text: op.text } : {}) };
+            });
+            const res = await nativeDaemon.request<{
+              ok: boolean;
+              failedIndex?: number;
+              error?: string;
+              steps?: BatchStepResult[];
+            }>({ op: "batch", ops: mapped });
+            return {
+              ok: res.ok,
+              failedIndex: res.failedIndex,
+              error: res.error,
+              steps: Array.isArray(res.steps) ? res.steps : [],
+            };
+          })
+      : undefined,
 
     longPressAtCoordinate: (x, y, durationMs) =>
       macEffect("longPress", async () => {
@@ -307,6 +363,10 @@ function buildMacOSDriverService(
           await background.type(text);
           return;
         }
+        if (nativeDaemon) {
+          await nativeDaemon.request({ op: "type", text });
+          return;
+        }
         await runJxa(`Application("System Events").keystroke(${JSON.stringify(text)});`);
       }),
 
@@ -322,6 +382,11 @@ function buildMacOSDriverService(
           return;
         }
         const code = MACOS_KEY_CODES.get(lower);
+        if (nativeDaemon) {
+          if (code !== undefined) await nativeDaemon.request({ op: "key", keyCode: code });
+          else await nativeDaemon.request({ op: "type", text: key });
+          return;
+        }
         if (code !== undefined) {
           await runJxa(`Application("System Events").keyCode(${code});`);
           return;
@@ -364,6 +429,7 @@ function buildMacOSDriverService(
         if (!bundleId) {
           await w3c?.deleteSession();
           background?.close();
+          await nativeDaemon?.close();
           await domChannel?.disconnect().catch(() => undefined);
           return;
         }
@@ -427,18 +493,35 @@ export function createMacOSDriver(
             fetchFn: options.fetchFn,
           })
         : undefined;
-    if (options.engine !== "background") return buildMacOSDriverService(options, w3c, undefined);
-    if (!options.appName) {
-      return yield* new DriverError({
-        message: 'macOS engine "background" needs apps.macos.appName, the name in the menu bar',
-      });
+    if (options.engine === "background") {
+      if (!options.appName) {
+        return yield* new DriverError({
+          message: 'macOS engine "background" needs apps.macos.appName, the name in the menu bar',
+        });
+      }
+      const client =
+        options.computerUse ?? createComputerUseClient(options.computerUsePath ?? "computer-use");
+      return buildMacOSDriverService(
+        options,
+        undefined,
+        createBackgroundInput(client, options.appName),
+        undefined,
+      );
     }
-    const client =
-      options.computerUse ?? createComputerUseClient(options.computerUsePath ?? "computer-use");
-    return buildMacOSDriverService(
-      options,
-      undefined,
-      createBackgroundInput(client, options.appName),
-    );
+    let daemon = options.nativeDaemon;
+    const wantsNative =
+      !daemon &&
+      !w3c &&
+      !options.runner &&
+      (options.engine === "native" || (options.engine === "auto" && process.platform === "darwin"));
+    if (wantsNative) {
+      daemon = yield* Effect.tryPromise({
+        try: () => createMacNativeDaemon(),
+        catch: (e) => new DriverError({ message: `macOS native daemon failed: ${formatError(e)}` }),
+      }).pipe(
+        Effect.catch((err) => (options.engine === "native" ? Effect.fail(err) : Effect.undefined)),
+      );
+    }
+    return buildMacOSDriverService(options, w3c, undefined, daemon);
   }).pipe(Effect.withSpan("Spana.createMacOSDriver"));
 }

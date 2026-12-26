@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { resolveBatchOps, type BatchInput } from "../api/batch.js";
 import { formatEvaluateCommand, resolveFlowUrl } from "../api/app.js";
 import { withDriverSpan } from "../drivers/driver-tracing.js";
 import {
@@ -233,6 +234,97 @@ export const expectText = (
   });
 
 // ---- reusable selectors ----
+
+/** Execute a compiled batch of actions & assertions in 1 round-trip when the driver supports `runBatch`. */
+export const batch = (
+  input: BatchInput,
+  opts?: { timeout?: number },
+): Effect.Effect<void, LocateError | TextMismatchError, AppSession> => {
+  const ops = resolveBatchOps(input);
+  if (ops.length === 0) return Effect.void;
+  const timeout = opts?.timeout ?? 5_000;
+  return operation(
+    "batch",
+    (s) =>
+      Effect.gen(function* () {
+        const domCh = s.driver.domChannel;
+        const batchRes =
+          domCh?.isConnected() && domCh.runBatch
+            ? yield* Effect.tryPromise({
+                try: () => domCh.runBatch!(ops, timeout),
+                catch: (e) => new DriverError({ message: `batch failed: ${String(e)}` }),
+              })
+            : s.driver.runBatch
+              ? yield* s.driver.runBatch(ops, timeout)
+              : undefined;
+        if (batchRes) {
+          s.recorder?.recordBatchSteps?.(
+            batchRes.steps.map((st) => ({
+              command: st.command,
+              selector: st.selector,
+              status: st.status,
+              durationMs: st.durationMs,
+              error: st.error,
+            })),
+          );
+          if (!batchRes.ok) {
+            const failed =
+              batchRes.failedIndex !== undefined ? batchRes.steps[batchRes.failedIndex] : undefined;
+            const cmd = failed?.command ?? "batch";
+            const idxLabel = batchRes.failedIndex !== undefined ? `#${batchRes.failedIndex} ` : "";
+            return yield* new DriverError({
+              message: `batch step ${idxLabel}(${cmd}) failed: ${batchRes.error ?? "unknown error"}`,
+            });
+          }
+          return undefined;
+        }
+        for (const item of ops) {
+          const stepTimeout =
+            "timeoutMs" in item && item.timeoutMs !== undefined ? item.timeoutMs : timeout;
+          switch (item.op) {
+            case "evaluate":
+              yield* s.driver.evaluate(item.expr);
+              break;
+            case "tap":
+              yield* s.coordinator.tap(item.selector, { timeout: stepTimeout });
+              break;
+            case "fill":
+              yield* s.coordinator.fill(item.selector, item.text, { timeout: stepTimeout });
+              break;
+            case "pressKey":
+              if (item.selector) {
+                yield* s.coordinator.focus(item.selector, { timeout: stepTimeout });
+              }
+              yield* s.driver.pressKey(item.key);
+              break;
+            case "expectVisible":
+              yield* Effect.asVoid(
+                s.coordinator.assertVisible(item.selector, { timeout: stepTimeout }),
+              );
+              break;
+            case "expectHidden":
+              yield* s.coordinator.assertHidden(item.selector, { timeout: stepTimeout });
+              break;
+            case "expectText":
+              yield* s.coordinator.assertText(
+                item.selector,
+                item.exact
+                  ? item.text
+                  : new RegExp(item.text.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+                { timeout: stepTimeout },
+              );
+              break;
+            default:
+              return yield* new DriverError({
+                message: `Unsupported fallback batch op in effect API: ${item.op}`,
+              });
+          }
+        }
+        return undefined;
+      }),
+    { captureScreenshot: false },
+  );
+};
 
 /** A selector bound to the native operations, reusable across flows and sessions. */
 export interface Locator {

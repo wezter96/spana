@@ -15,11 +15,21 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { ifTruthy } from "../core/compact.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
 
-export type WarmDaemonKind = "wda" | "uiautomator2" | "android-agent" | "iproxy" | "chromium";
+export type WarmDaemonKind =
+  | "wda"
+  | "uiautomator2"
+  | "android-agent"
+  | "iproxy"
+  | "chromium"
+  | "o-negative"
+  | "electron"
+  | "apksim"
+  | "firefox";
 
 export const DEFAULT_WARM_DAEMON_IDLE_TTL_MS = 30 * 60 * 1000;
 
@@ -36,6 +46,12 @@ export interface WarmDaemonRecord {
   /** Optional reusable WDA/UiAutomator2 session ID persisted across runs */
   sessionId?: string;
   bundleId?: string;
+  /** Optional auth token for token-authenticated loopback daemons (e.g. O-negative). */
+  authToken?: string;
+  /** Optional X11 DISPLAY owned/shared by this daemon (e.g. Xvfb `:99`). */
+  display?: string;
+  /** Optional WebSocket path for BiDi/CDP daemons (e.g. `/session`). */
+  wsPath?: string;
   startedAt: string;
   /** Last timestamp this daemon was verified healthy / reused (used for idle TTL reaping). */
   lastUsedAt?: string;
@@ -52,6 +68,10 @@ const WarmDaemonKindSchema = Schema.Literals([
   "android-agent",
   "iproxy",
   "chromium",
+  "o-negative",
+  "electron",
+  "apksim",
+  "firefox",
 ]);
 
 const WarmDaemonRecordSchema = Schema.Struct({
@@ -65,6 +85,9 @@ const WarmDaemonRecordSchema = Schema.Struct({
   userDataDir: Schema.optional(Schema.String),
   sessionId: Schema.optional(Schema.String),
   bundleId: Schema.optional(Schema.String),
+  authToken: Schema.optional(Schema.String),
+  display: Schema.optional(Schema.String),
+  wsPath: Schema.optional(Schema.String),
   startedAt: Schema.String,
   lastUsedAt: Schema.optional(Schema.String),
 });
@@ -546,15 +569,38 @@ interface HealthyDaemonProbeOptions {
   nowMs?: number;
 }
 
+function probeTcpPort(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(ok);
+    };
+    const socket = createConnection({ host, port });
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
 function resolveHealthyProbeConfig(kind: WarmDaemonKind, options: HealthyDaemonProbeOptions) {
+  const timeoutMs = options.timeoutMs ?? 1500;
+  const usesTcpProbe = kind === "o-negative" || kind === "apksim" || kind === "firefox";
   return {
     stateFile: options.stateFile ?? defaultDaemonStatePath(),
-    statusPath: options.statusPath ?? (kind === "chromium" ? "/json/version" : "/status"),
+    statusPath:
+      options.statusPath ??
+      (kind === "chromium" || kind === "electron" ? "/json/version" : "/status"),
     fetchFn: options.fetchFn ?? fetch,
-    timeoutMs: options.timeoutMs ?? 1500,
+    timeoutMs,
     idleTtlMs: resolveIdleTtlMs(options.idleTtlMs),
     nowMs: options.nowMs ?? Date.now(),
-    probeHealth: options.probeHealth,
+    probeHealth:
+      options.probeHealth ??
+      (usesTcpProbe ? (record) => probeTcpPort(record.host, record.port, timeoutMs) : undefined),
   };
 }
 

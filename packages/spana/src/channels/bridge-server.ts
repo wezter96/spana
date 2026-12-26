@@ -9,12 +9,17 @@ import type {
   BrowserMockResponse,
   BrowserRouteMatcher,
 } from "../drivers/raw-driver.js";
-import type {
-  DomChannel,
-  DomClearStorageOptions,
-  DomElementMatch,
-  DomIdleOptions,
-  DomStorageEntries,
+import {
+  buildInjectedCallScript,
+  SPANA_INJECTED_RUNTIME_SCRIPT,
+  SPANA_RUNTIME_MISSING_SENTINEL,
+  type BatchRunResponse,
+  type BatchStepOp,
+  type DomChannel,
+  type DomClearStorageOptions,
+  type DomElementMatch,
+  type DomIdleOptions,
+  type DomStorageEntries,
 } from "./dom-channel.js";
 import { startMinimalWsServer, type MinimalWsServer, type WsConnection } from "./ws-server.js";
 
@@ -309,6 +314,16 @@ export class SpanaBridgeChannel implements DomChannel {
     return res;
   }
 
+  async runBatch(ops: readonly BatchStepOp[], defaultTimeoutMs = 5_000): Promise<BatchRunResponse> {
+    const callExpr = buildInjectedCallScript("runBatch", ops, defaultTimeoutMs);
+    const res = await this.evaluate<BatchRunResponse | typeof SPANA_RUNTIME_MISSING_SENTINEL>(
+      callExpr,
+    );
+    if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res;
+    await this.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+    return this.evaluate<BatchRunResponse>(callExpr);
+  }
+
   /**
    * Atomic fill in one round trip: the app-side bridge uses the prototype value
    * setter and dispatches real events, so controlled inputs (React, Leptos
@@ -453,6 +468,16 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
     tapDom: async (selector) => {
       const ch = await ensureOneConnected();
       return ch.tapDom(selector);
+    },
+    runBatch: async (ops, defaultTimeoutMs) => {
+      const ch = await ensureOneConnected(
+        channels.filter((c) => typeof c.runBatch === "function"),
+        "No DOM channel supporting runBatch() is connected",
+      );
+      if (!ch.runBatch) {
+        throw new Error(`DOM channel "${ch.kind}" does not support runBatch()`);
+      }
+      return ch.runBatch(ops, defaultTimeoutMs);
     },
     // Without these the composite drops back to tap-then-type, which cannot
     // drive a controlled input: the value lands but the app's state never does.

@@ -19,6 +19,8 @@ import {
   serializeEvaluateArg,
   SPANA_INJECTED_RUNTIME_SCRIPT,
   SPANA_RUNTIME_MISSING_SENTINEL,
+  type BatchRunResponse,
+  type BatchStepOp,
   type DomChannel,
   type DomElementMatch,
   type DomWaitForMatchResult,
@@ -2531,6 +2533,18 @@ export const makePlaywrightDriver: (
                 }
               }
               return false;
+            },
+            runBatch: async (
+              ops: readonly BatchStepOp[],
+              defaultTimeoutMs = 5_000,
+            ): Promise<BatchRunResponse> => {
+              const callExpr = buildInjectedCallScript("runBatch", ops, defaultTimeoutMs);
+              const res = await page.evaluate(callExpr);
+              if (res !== SPANA_RUNTIME_MISSING_SENTINEL) {
+                return uncheckedCast<BatchRunResponse>(res);
+              }
+              await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+              return uncheckedCast<BatchRunResponse>(await page.evaluate(callExpr));
             },
           };
 

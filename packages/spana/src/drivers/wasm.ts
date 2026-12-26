@@ -1,9 +1,12 @@
 import { ifDefined, optionalItems, whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Effect, Predicate, Schema } from "effect";
+import type { BatchRunResponse, BatchStepOp, BatchStepResult } from "../channels/dom-channel.js";
+import type { Selector } from "../schemas/selector.js";
 import { DriverError, formatError } from "../errors.js";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Element } from "../schemas/element.js";
@@ -104,6 +107,61 @@ function emptyRoot(): Element {
     clickable: false,
     children: [],
   };
+}
+
+const sharedWasmCompileCache = new Map<string, Promise<WebAssembly.Module>>();
+
+async function getSharedCompiledModule(
+  bytes: Uint8Array,
+  cacheKey: string,
+): Promise<WebAssembly.Module> {
+  const cached = sharedWasmCompileCache.get(cacheKey);
+  if (cached) return cached;
+  const compilePromise = WebAssembly.compile(bytes).catch((err) => {
+    sharedWasmCompileCache.delete(cacheKey);
+    throw err;
+  });
+  sharedWasmCompileCache.set(cacheKey, compilePromise);
+  return compilePromise;
+}
+
+async function computeWasmCacheKey(bytes: Uint8Array, modulePath?: string): Promise<string> {
+  if (modulePath) {
+    try {
+      const info = await stat(modulePath);
+      return `path:${modulePath}:${info.size}:${Math.trunc(info.mtimeMs)}`;
+    } catch {
+      // fall through to content hash
+    }
+  }
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  return `sha256:${digest}`;
+}
+
+function findElementForBatch(root: Element, selector: Selector): Element | null {
+  const stack: Element[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) continue;
+    const matched =
+      typeof selector === "string"
+        ? node.id === selector || node.text === selector
+        : "testID" in selector
+          ? node.id === selector.testID
+          : "text" in selector && typeof selector.text === "string"
+            ? node.text === selector.text || Boolean(node.text?.includes(selector.text))
+            : "accessibilityLabel" in selector
+              ? node.accessibilityLabel === selector.accessibilityLabel
+              : false;
+    if (matched) return node;
+    if (node.children) {
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        const child = node.children[i];
+        if (child) stack.push(child);
+      }
+    }
+  }
+  return null;
 }
 
 function isWasmMemory(val: WasmExportValue | undefined): val is WebAssembly.Memory {
@@ -340,7 +398,11 @@ export function createWasmDriver(
 
     const runInProcess = async (t0: number, bytes?: Uint8Array) => {
       try {
-        const mod = compiledModule ?? (bytes ? await WebAssembly.compile(bytes) : null);
+        let mod = compiledModule;
+        if (!mod && bytes) {
+          const cacheKey = await computeWasmCacheKey(bytes, options.modulePath);
+          mod = await getSharedCompiledModule(bytes, cacheKey);
+        }
         if (!mod) throw new Error("WASM module bytes unavailable");
         compiledModule = mod;
         const inst = await WebAssembly.instantiate(mod, toWebAssemblyImports(options.imports));
@@ -612,6 +674,90 @@ export function createWasmDriver(
       })),
       openLink: () => Effect.void,
       back: Effect.void,
+      runBatch: (ops: readonly BatchStepOp[]) =>
+        Effect.tryPromise({
+          try: async (): Promise<BatchRunResponse> => {
+            if (!instance && (options.modulePath || options.wasmBytes)) {
+              await instantiateNow();
+            }
+            const steps: BatchStepResult[] = [];
+            const evalCtx = buildEvalContext();
+            const readTree = async (): Promise<Element> => {
+              if (!instance) return emptyRoot();
+              const mem = findPrimaryMemory(instance.exports);
+              if (options.treeProvider) return options.treeProvider(instance.exports, mem);
+              if (typeof instance.exports["spana_tree"] !== "function") return emptyRoot();
+              const raw = await runEffectPromise(service.dumpHierarchy);
+              return jsonToElement(Schema.decodeSync(WasmJsonSchema)(raw));
+            };
+            let cachedTree: Element | null = null;
+            for (let i = 0; i < ops.length; i++) {
+              const op = ops[i];
+              if (!op) continue;
+              const t0 = performance.now();
+              try {
+                if (op.op === "evaluate") {
+                  await evaluateWasmExpression(op.expr, { ...evalCtx, memory: evalCtx.memory });
+                  cachedTree = null;
+                } else if (op.op === "expectVisible") {
+                  cachedTree ??= await readTree();
+                  if (!findElementForBatch(cachedTree, op.selector)?.visible) {
+                    throw new Error(`WASM element not visible: ${JSON.stringify(op.selector)}`);
+                  }
+                } else if (op.op === "expectHidden") {
+                  cachedTree ??= await readTree();
+                  if (findElementForBatch(cachedTree, op.selector)?.visible) {
+                    throw new Error(`WASM element still visible: ${JSON.stringify(op.selector)}`);
+                  }
+                } else if (op.op === "expectText") {
+                  cachedTree ??= await readTree();
+                  const el = findElementForBatch(cachedTree, op.selector);
+                  const actual = el?.text ?? el?.value ?? "";
+                  const matched = op.exact ? actual === op.text : actual.includes(op.text);
+                  if (!matched) {
+                    throw new Error(`expected "${op.text}", got "${actual}"`);
+                  }
+                } else if (op.op === "tap") {
+                  cachedTree ??= await readTree();
+                  const el = findElementForBatch(cachedTree, op.selector);
+                  if (!el)
+                    throw new Error(`WASM element not found: ${JSON.stringify(op.selector)}`);
+                  const fn = instance?.exports["spana_tap"];
+                  if (typeof fn === "function") {
+                    Reflect.apply(fn, undefined, [
+                      el.bounds.x + el.bounds.width / 2,
+                      el.bounds.y + el.bounds.height / 2,
+                    ]);
+                  }
+                  cachedTree = null;
+                } else if (op.op === "fill") {
+                  await runEffectPromise(service.inputText(op.text));
+                  cachedTree = null;
+                } else {
+                  throw new Error(`Unsupported WASM batch op: ${op.op}`);
+                }
+                steps.push({
+                  command: op.op,
+                  selector: "selector" in op ? op.selector : undefined,
+                  status: "passed",
+                  durationMs: performance.now() - t0,
+                });
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                steps.push({
+                  command: op.op,
+                  selector: "selector" in op ? op.selector : undefined,
+                  status: "failed",
+                  durationMs: performance.now() - t0,
+                  error: msg,
+                });
+                return { ok: false, failedIndex: i, error: msg, steps };
+              }
+            }
+            return { ok: true, steps };
+          },
+          catch: (e) => new DriverError({ message: `WASM runBatch failed: ${formatError(e)}` }),
+        }),
     };
 
     return service;

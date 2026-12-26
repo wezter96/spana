@@ -19,7 +19,11 @@ export interface AndroidAgentClientOptions {
   timeoutMs?: number;
 }
 
-type AndroidAgentParamValue = Schema.Json | ReadonlyArray<TouchSequence> | undefined;
+type AndroidAgentParamValue =
+  | Schema.Json
+  | ReadonlyArray<TouchSequence>
+  | ReadonlyArray<Record<string, unknown>>
+  | undefined;
 type AndroidAgentParams = Record<string, AndroidAgentParamValue>;
 
 const AgentResponseSchema = Schema.Struct({
@@ -207,6 +211,23 @@ export class AndroidAgentClient {
     };
     const res = await this.call<Element[]>("findElements", params);
     return Array.isArray(res) ? res : [];
+  }
+
+  async batch(
+    ops: ReadonlyArray<Record<string, unknown>>,
+    timeoutMs = 15_000,
+  ): Promise<{
+    ok: boolean;
+    failedIndex?: number;
+    error?: string;
+    steps: Array<{
+      command: string;
+      status: "passed" | "failed";
+      durationMs: number;
+      error?: string;
+    }>;
+  }> {
+    return this.call("batch", { ops }, timeoutMs);
   }
 
   async tap(x: number, y: number, sync = false): Promise<void> {

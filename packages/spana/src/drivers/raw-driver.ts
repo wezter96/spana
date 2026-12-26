@@ -3,7 +3,7 @@ import type { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
-import type { DomChannel } from "../channels/dom-channel.js";
+import type { BatchRunResponse, BatchStepOp, DomChannel } from "../channels/dom-channel.js";
 import type {
   BatteryOptions,
   BiometricOptions,
@@ -441,6 +441,24 @@ export interface RawDriverService<_T extends string = string, R extends string =
     format?: "jpeg" | "png";
     quality?: number;
   }) => Effect.Effect<Uint8Array, DriverError>;
+  /** Start background compositor screencast ring-buffer capture (zero RTT per step). */
+  readonly startFastScreencast?: (opts?: {
+    format?: "jpeg" | "png";
+    quality?: number;
+  }) => Effect.Effect<void, DriverError>;
+  /** Grab the most recent frame from the in-memory screencast ring buffer (non-blocking). */
+  readonly getLatestFastFrame?: () => {
+    bytes: Uint8Array;
+    seq: number;
+    timestampMs: number;
+  } | null;
+  /** Stop background compositor screencast ring-buffer capture. */
+  readonly stopFastScreencast?: () => Effect.Effect<void, DriverError>;
+  /** Execute a compiled batch of actions/assertions in 1 round-trip inside the driver/app. */
+  readonly runBatch?: (
+    ops: readonly BatchStepOp[],
+    defaultTimeoutMs?: number,
+  ) => Effect.Effect<BatchRunResponse, DriverError>;
   /** Toggle OS/app accessibility sight modes (e.g. O-negative `sight`: high contrast, bold text). */
   readonly setAccessibilitySight?: (opts: {
     contrast?: boolean;

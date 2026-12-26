@@ -286,6 +286,28 @@ async function checkWarmDaemonPort(options: {
   };
 }
 
+async function checkWebBloodBrowser(): Promise<PlatformCheckResult> {
+  const { findBloodBrowserBinary } = await import("../drivers/blood-browser.js");
+  const bin = findBloodBrowserBinary();
+  if (bin) {
+    return {
+      checks: [{ name: "web", status: "ok", message: `blood-browser found (${bin})` }],
+      ok: true,
+    };
+  }
+  return {
+    checks: [
+      {
+        name: "web",
+        status: "fail",
+        message: 'engine "blood-browser" is set, but the blood-browser binary was not found',
+        fix: "Run `npx spana install blood-browser` (or put `blood-browser` on PATH).",
+      },
+    ],
+    ok: false,
+  };
+}
+
 async function checkWebObscura(): Promise<PlatformCheckResult> {
   const { findObscuraBinary } = await import("../drivers/obscura.js");
   const bin = findObscuraBinary();
@@ -335,6 +357,9 @@ async function checkWebPlatform(ctx: PlatformCheckContext): Promise<PlatformChec
 
   if (webCfg?.engine === "obscura" && !webCfg.cdpUrl) {
     return checkWebObscura();
+  }
+  if (webCfg?.engine === "blood-browser" && !webCfg.cdpUrl) {
+    return checkWebBloodBrowser();
   }
 
   if (engine === "bidi") {

@@ -596,4 +596,31 @@ describe("WASM linear-memory snapshot/restore & cached compilation", () => {
     expect(metrics.moduleCount).toBe(1);
     await runEffectPromise(driver.killApp("counter.wasm"));
   });
+
+  test("shares compiled WebAssembly.Module across parallel isolated workers and supports runBatch", async () => {
+    const workers = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        runEffectPromise(createWasmDriver({ wasmBytes: REAL_WASM_BYTES, snapshotMemory: true })),
+      ),
+    );
+    await Promise.all(workers.map((w) => runEffectPromise(w.launchApp("shared.wasm"))));
+    const batchResults = await Promise.all(
+      workers.map((w, idx) =>
+        runEffectPromise(
+          w.runBatch!([
+            {
+              op: "evaluate",
+              expr: `(() => { if (exports.add(${idx}, 40) !== ${idx + 40}) throw new Error("mismatch"); return true; })()`,
+            },
+            { op: "expectVisible", selector: { testID: "wasm-root" } },
+          ]),
+        ),
+      ),
+    );
+    for (const res of batchResults) {
+      expect(res.ok).toBe(true);
+      expect(res.steps).toHaveLength(2);
+    }
+    await Promise.all(workers.map((w) => runEffectPromise(w.killApp("shared.wasm"))));
+  });
 });

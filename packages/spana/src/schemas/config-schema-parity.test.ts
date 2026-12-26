@@ -36,7 +36,9 @@ describe("config schema parity with TypeScript types", () => {
       screenshotQuality: 80,
       reuseRunningApp: true,
       warmAgent: true,
+      warmApksim: false,
       oNegative: { reuseRunningApp: true },
+      nativeBridge: { port: 48200, reuseRunningApp: true },
       bridge: { enabled: true },
     } satisfies Required<AppConfig>;
 
@@ -140,6 +142,18 @@ describe("config schema parity with TypeScript types", () => {
     expect(parsed.execution?.web?.engine).toBe("bidi");
     expect(parsed.execution?.web?.browser).toBe("firefox");
     expect(parsed.execution?.web?.contextIsolation).toBe("hot-cache");
+  });
+
+  test("accepts web execution engine: blood-browser", () => {
+    const parsed = validateConfig({
+      execution: {
+        web: {
+          engine: "blood-browser",
+          headless: true,
+        },
+      },
+    });
+    expect(parsed.execution?.web?.engine).toBe("blood-browser");
   });
 
   test("accepts every replayCache key and mode, rejects unknown ones", () => {

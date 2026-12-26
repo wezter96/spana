@@ -12,6 +12,11 @@ import {
   buildDomWaitForMatchScript,
   buildDomWaitForSelectorScript,
   buildEvaluateExpression,
+  buildInjectedCallScript,
+  SPANA_INJECTED_RUNTIME_SCRIPT,
+  SPANA_RUNTIME_MISSING_SENTINEL,
+  type BatchRunResponse,
+  type BatchStepOp,
   type DomChannel,
   type DomClearStorageOptions,
   type DomElementMatch,
@@ -719,6 +724,23 @@ function createSafariDomChannel(
     },
     reload: async (): Promise<void> => {
       await client.sessionRequest("POST", "/refresh");
+    },
+    runBatch: async (
+      ops: readonly BatchStepOp[],
+      batchTimeoutMs = defaultTimeoutMs,
+    ): Promise<BatchRunResponse> => {
+      const callExpr = buildInjectedCallScript("runBatch", ops, batchTimeoutMs);
+      const res = await client.executeAsync(
+        `var cb = arguments[arguments.length - 1]; Promise.resolve(${callExpr}).then(cb, function(e) { cb({ ok: false, failedIndex: 0, error: String(e), steps: [] }); });`,
+      );
+      if (res !== SPANA_RUNTIME_MISSING_SENTINEL) {
+        return uncheckedCast<BatchRunResponse>(res);
+      }
+      await client.executeSync(SPANA_INJECTED_RUNTIME_SCRIPT);
+      const retry = await client.executeAsync(
+        `var cb = arguments[arguments.length - 1]; Promise.resolve(${callExpr}).then(cb, function(e) { cb({ ok: false, failedIndex: 0, error: String(e), steps: [] }); });`,
+      );
+      return uncheckedCast<BatchRunResponse>(retry);
     },
   };
 }

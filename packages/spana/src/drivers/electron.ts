@@ -74,6 +74,10 @@ export interface ElectronDriverOptions {
   url?: string;
   /** Optional spana-bridge DOM channel */
   domChannel?: DomChannel;
+  /** Reuse a detached warm Electron process across CLI runs. */
+  warmApp?: boolean;
+  /** Optional isolation scope key for warm Electron daemons. */
+  warmAppScope?: string;
   /** Injectable launchers for unit testing */
   launchElectron?: (
     options?: Parameters<typeof _electron.launch>[0],

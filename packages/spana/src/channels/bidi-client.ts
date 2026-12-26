@@ -11,6 +11,11 @@ import {
   buildDomWaitForHiddenScript,
   buildDomWaitForMatchScript,
   buildDomWaitForSelectorScript,
+  buildInjectedCallScript,
+  SPANA_INJECTED_RUNTIME_SCRIPT,
+  SPANA_RUNTIME_MISSING_SENTINEL,
+  type BatchRunResponse,
+  type BatchStepOp,
   type DomChannel,
   type DomClearStorageOptions,
   type DomElementMatch,
@@ -922,6 +927,16 @@ export class BidiDomChannel implements DomChannel {
       })(${serialized})`,
       false,
     );
+  }
+
+  async runBatch(ops: readonly BatchStepOp[], defaultTimeoutMs = 5_000): Promise<BatchRunResponse> {
+    const callExpr = buildInjectedCallScript("runBatch", ops, defaultTimeoutMs);
+    const res = await this.client.evaluate<
+      BatchRunResponse | typeof SPANA_RUNTIME_MISSING_SENTINEL
+    >(callExpr, true);
+    if (res !== SPANA_RUNTIME_MISSING_SENTINEL) return res;
+    await this.client.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT, false);
+    return this.client.evaluate<BatchRunResponse>(callExpr, true);
   }
 
   async reload(): Promise<void> {

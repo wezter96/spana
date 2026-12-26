@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Match } from "effect";
+import { getHealthyWarmDaemon, registerWarmDaemon } from "../runtime/daemon-manager.js";
 import {
   BidiDomChannel,
   WebDriverBidiClient,
@@ -145,6 +146,10 @@ export interface DirectBidiFirefoxLaunchOptions {
   instantAnimations?: boolean;
   /** Preferred Accept-Languages locale string (e.g. `"sv-SE"`). */
   locale?: string;
+  /** Reuse a warm detached Firefox BiDi process across CLI runs (cuts ~1.5s startup to ~20ms). */
+  warmBrowser?: boolean;
+  /** Optional scope key for warm Firefox daemons. */
+  warmBrowserScope?: string;
 }
 
 export interface DirectBidiFirefoxHandle {
@@ -379,6 +384,23 @@ function waitForBidiEndpoint(child: ChildProcess, timeoutMs: number): Promise<st
 export async function launchDirectBidiFirefox(
   options: DirectBidiFirefoxLaunchOptions = {},
 ): Promise<DirectBidiFirefoxHandle> {
+  const scope =
+    options.warmBrowserScope ??
+    `firefox-bidi:${options.executablePath ?? "auto"}:${options.headless === false ? "headed" : "headless"}`;
+  if (options.warmBrowser) {
+    const existing = await getHealthyWarmDaemon("firefox", scope);
+    if (existing?.wsPath) {
+      const wsEndpoint = `ws://${existing.host}:${existing.port}${existing.wsPath}`;
+      return {
+        wsEndpoint,
+        ...(existing.pid ? { pid: existing.pid } : {}),
+        profileDir: existing.userDataDir ?? "",
+        close: async () => {
+          // Keep warm Firefox daemon running; `spana daemon stop` shuts it down.
+        },
+      };
+    }
+  }
   const executablePath = resolveFirefoxExecutable(options.executablePath);
   const profileDir = mkdtempSync(join(tmpdir(), "spana-firefox-"));
   let child: ChildProcess | undefined;
@@ -387,6 +409,7 @@ export async function launchDirectBidiFirefox(
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    if (options.warmBrowser) return;
     if (child && child.exitCode === null && child.signalCode === null) {
       try {
         child.kill("SIGTERM");
@@ -412,11 +435,28 @@ export async function launchDirectBidiFirefox(
       "--remote-debugging-port=0",
       ...(options.args ?? []),
     ];
-    child = spawn(executablePath, args, { stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(executablePath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: Boolean(options.warmBrowser),
+    });
+    if (options.warmBrowser) child.unref();
     const wsEndpoint = await waitForBidiEndpoint(
       child,
       options.launchTimeout ?? DEFAULT_LAUNCH_TIMEOUT_MS,
     );
+    if (options.warmBrowser && child.pid) {
+      const parsed = new URL(wsEndpoint);
+      registerWarmDaemon({
+        kind: "firefox",
+        deviceId: scope,
+        host: parsed.hostname,
+        port: Number.parseInt(parsed.port || "9222", 10),
+        wsPath: parsed.pathname,
+        pid: child.pid,
+        userDataDir: profileDir,
+        startedAt: new Date().toISOString(),
+      });
+    }
     return {
       wsEndpoint,
       ...ifDefined(child.pid, (pid) => ({ pid })),
@@ -424,7 +464,20 @@ export async function launchDirectBidiFirefox(
       close,
     };
   } catch (error) {
-    await close();
+    closed = false;
+    const oldChild = child;
+    if (oldChild && oldChild.exitCode === null && oldChild.signalCode === null) {
+      try {
+        oldChild.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      rmSync(profileDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
     throw error;
   }
 }

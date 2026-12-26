@@ -1,8 +1,15 @@
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { FlowDefinition } from "../api/flow.js";
 import type { TestResult } from "../core/engine.js";
 import { createFinalizerScope } from "../core/finalizer-scope.js";
 import { orchestrate, type PlatformConfig } from "../core/orchestrator.js";
+import {
+  computeFlowCacheKey,
+  createFlowCacheKeyMemo,
+  createFlowResultCache,
+  hashFileContent,
+} from "../core/result-cache.js";
 import { writeWorkerProcessReport } from "../core/worker-pool.js";
 import type { DiscoveredDevice } from "../device/discover.js";
 import { formatError } from "../errors.js";
@@ -211,6 +218,7 @@ function registerSignalCleanup(
 interface SingleProcessExecutionParams {
   opts: TestCommandOptions;
   config: ProvConfig;
+  configPath?: string;
   configDir: string;
   executionMode: string;
   resolveFromConfig: (p: string) => string;
@@ -272,11 +280,12 @@ function notifySingleProcessReporters(
   result: Awaited<ReturnType<typeof orchestrate>>,
   redactedResults: TestResult[],
   platforms: Platform[],
+  cachedPassedCount = 0,
 ): void {
   for (const reporter of reporters) {
     reporter.onRunComplete({
-      total: result.results.length,
-      passed: result.passed,
+      total: redactedResults.length,
+      passed: result.passed + cachedPassedCount,
       failed: result.failed,
       skipped: result.skipped,
       flaky: result.flaky,
@@ -331,7 +340,121 @@ async function executeSingleProcessRun(
   params: SingleProcessExecutionParams,
 ): Promise<RunTestCommandOnceResult> {
   const { opts, config, executionMode, platforms, selectedFlows, outputDir } = params;
-  console.log(`Running ${selectedFlows.length} flow(s) on ${platforms.join(", ")}...\n`);
+  const rcConfig = config.execution?.resultCache;
+  const useResultCache =
+    Boolean(rcConfig?.enabled) && !opts.updateBaselines && !process.env.SPANA_WORKER_PROCESS;
+  const resultCache = useResultCache ? createFlowResultCache(rcConfig) : null;
+  const cacheKeys = new Map<string, string>();
+  const cachedResults: TestResult[] = [];
+  let flowsToRun = selectedFlows;
+
+  if (resultCache) {
+    const configDigest = params.configPath ? hashFileContent(params.configPath) : "none";
+    const lockCandidates = ["bun.lock", "package-lock.json", "pnpm-lock.yaml"];
+    const lockPath = lockCandidates
+      .map((f) => resolve(params.configDir, f))
+      .find((p) => existsSync(p));
+    const lockfileDigest = lockPath ? hashFileContent(lockPath) : "none";
+    let spanaVersion = "0.0.0";
+    try {
+      const pkgRaw: unknown = JSON.parse(
+        readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+      );
+      if (
+        typeof pkgRaw === "object" &&
+        pkgRaw !== null &&
+        "version" in pkgRaw &&
+        typeof pkgRaw.version === "string"
+      ) {
+        spanaVersion = pkgRaw.version;
+      }
+    } catch {
+      // default version
+    }
+    const memo = createFlowCacheKeyMemo();
+    const flowPathByName = new Map<string, string>();
+    for (const src of params.selectedLoadedFlows) {
+      flowPathByName.set(src.flow.name, src.sourcePath);
+    }
+    const uncached: FlowDefinition[] = [];
+    for (const flow of selectedFlows) {
+      const flowFile = flowPathByName.get(flow.name) ?? "";
+      let allCached = true;
+      for (const platform of platforms) {
+        const key = computeFlowCacheKey(
+          {
+            flowName: flow.name,
+            flowFile,
+            platform,
+            engine: config.execution?.web?.engine,
+            browser: config.execution?.web?.browser,
+            configDigest,
+            lockfileDigest,
+            spanaVersion,
+            seedKey: rcConfig?.seedKey,
+            extraFiles: rcConfig?.watchFiles?.map((p) => params.resolveFromConfig(p)),
+          },
+          memo,
+        );
+        cacheKeys.set(`${platform}:${flow.name}`, key);
+        const hit = resultCache.get(key);
+        if (hit) {
+          cachedResults.push({
+            name: flow.name,
+            platform,
+            status: "passed",
+            durationMs: 0,
+            steps: [],
+          });
+        } else {
+          allCached = false;
+        }
+      }
+      if (!allCached) uncached.push(flow);
+    }
+    flowsToRun = uncached;
+    if (flowsToRun.length === 0) {
+      await closePrelaunchedWeb(params.prelaunchedWeb);
+      const { redactor, reporters } = await setupReporters(
+        params.reporterNames,
+        config,
+        params.resolveFromConfig,
+        undefined,
+        opts,
+        params.filterSummaries,
+      );
+      configureReporterFlowCounts(reporters, platforms, cachedResults.length);
+      const redactResult = createResultRedactor(redactor, true);
+      const redactedCached = cachedResults.map(redactResult);
+      for (const reporter of reporters) {
+        reporter.onRunComplete({
+          total: redactedCached.length,
+          passed: redactedCached.length,
+          failed: 0,
+          skipped: 0,
+          flaky: 0,
+          durationMs: 0,
+          results: redactedCached,
+          platforms,
+        });
+      }
+      console.log(
+        `Result cache: ${redactedCached.length}/${redactedCached.length} flow(s) unchanged — skipped launch (0 ms).`,
+      );
+      return {
+        success: true,
+        watchRoots: params.watchRoots,
+        summary: summarizeTestResults(redactedCached, 0, true),
+      };
+    }
+    if (cachedResults.length > 0) {
+      console.log(
+        `Result cache: ${cachedResults.length} hit(s), running ${flowsToRun.length} uncached flow(s)...\n`,
+      );
+    }
+  }
+
+  console.log(`Running ${flowsToRun.length} flow(s) on ${platforms.join(", ")}...\n`);
 
   const runtimes: RuntimeHandle[] = [];
   const cleanupScope = createFinalizerScope();
@@ -366,13 +489,13 @@ async function executeSingleProcessRun(
       opts,
       params.filterSummaries,
     );
-    configureReporterFlowCounts(reporters, platforms, selectedFlows.length);
+    configureReporterFlowCounts(reporters, platforms, flowsToRun.length);
 
     const redactResult = createResultRedactor(redactor, true);
     const result = await orchestrateSingleProcessFlows({
       opts,
       config,
-      selectedFlows,
+      selectedFlows: flowsToRun,
       platformConfigs,
       reporters,
       redactResult,
@@ -380,8 +503,22 @@ async function executeSingleProcessRun(
       durationHintsMs: params.durationHintsMs,
     });
 
-    const redactedResults = result.results.map(redactResult);
-    notifySingleProcessReporters(reporters, result, redactedResults, platforms);
+    if (resultCache) {
+      for (const r of result.results) {
+        const key = cacheKeys.get(`${r.platform}:${r.name}`);
+        if (key && r.status === "passed") resultCache.set(key, r);
+      }
+    }
+    const allResults =
+      cachedResults.length > 0 ? [...cachedResults, ...result.results] : result.results;
+    const redactedResults = allResults.map(redactResult);
+    notifySingleProcessReporters(
+      reporters,
+      result,
+      redactedResults,
+      platforms,
+      cachedResults.length,
+    );
     await writeWorkerProcessReport(redactedResults);
     const webPerfOutcome = await finalizeWebPerfProfile(redactedResults, config, outputDir);
     if (config.artifacts?.stepFrames?.enabled && !process.env.SPANA_WORKER_PROCESS) {
@@ -566,7 +703,9 @@ async function runStandardFlowExecution(params: {
   if (mpResult) return mpResult;
 
   const prelaunchedWeb =
-    executionMode === "local" && platforms.includes("web")
+    executionMode === "local" &&
+    platforms.includes("web") &&
+    !config.execution?.resultCache?.enabled
       ? speculativelyPrelaunchWebBrowser(config)
       : undefined;
   const discovered = await discoverSingleProcessInputs({
@@ -581,6 +720,7 @@ async function runStandardFlowExecution(params: {
   return executeSingleProcessRun({
     opts,
     config,
+    configPath,
     configDir,
     executionMode,
     resolveFromConfig,

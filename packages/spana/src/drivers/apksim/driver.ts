@@ -1,14 +1,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import type { BatchRunResponse, BatchStepOp, BatchStepResult } from "../../channels/dom-channel.js";
 import { DriverError, formatError } from "../../errors.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import type { RawDriverService } from "../raw-driver.js";
 import { allocatePort, releasePort } from "../../core/port-allocator.js";
 import { isRecord } from "../../core/type-guards.js";
+import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 
 type ApkSimSender = (command: string, timeoutMs?: number) => Promise<string>;
 
@@ -21,6 +23,8 @@ export interface ApkSimDriverOptions {
   controlPort?: number;
   /** Run headless (`--headless`, default: `true`). */
   headless?: boolean;
+  /** Keep `apksim` running across CLI runs via warm daemon registry. */
+  warmApksim?: boolean;
   /** Optional DOM channel (e.g. `spana-bridge`). */
   domChannel?: DomChannel;
   /** Injectable command sender for unit tests. */
@@ -30,9 +34,11 @@ export interface ApkSimDriverOptions {
 interface ApkSimState {
   packageName: string;
   send: ApkSimSender;
+  closeSocket?: () => void;
   port: number;
   ownedPort: number | null;
   child: ChildProcess | null;
+  warm: boolean;
   screenSize: { width: number; height: number };
   currentContext: string;
   closed: boolean;
@@ -54,39 +60,115 @@ const APKSIM_KEYS: Record<string, string> = {
   esc: "key ESCAPE",
 };
 
+/** Persistent keep-alive TCP client for `apksim --control`, falling back cleanly on reconnect. */
+export function createApkSimTcpClient(port: number): {
+  send: ApkSimSender;
+  close: () => void;
+} {
+  let socket: Socket | null = null;
+  let buffer = "";
+  let queue: Array<{
+    resolve: (val: string) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+
+  const failQueue = (err: Error) => {
+    const old = queue;
+    queue = [];
+    for (const item of old) {
+      clearTimeout(item.timer);
+      item.reject(err);
+    }
+  };
+
+  const dropSocket = () => {
+    const s = socket;
+    socket = null;
+    buffer = "";
+    s?.destroy();
+  };
+
+  const ensureSocket = (): Promise<Socket> => {
+    if (socket && !socket.destroyed) return Promise.resolve(socket);
+    return new Promise<Socket>((resolve, reject) => {
+      const sock = createConnection({ host: "127.0.0.1", port });
+      sock.setNoDelay(true);
+      let connected = false;
+      sock.once("error", (err) => {
+        if (!connected) {
+          reject(err);
+          return;
+        }
+        dropSocket();
+        failQueue(err);
+      });
+      sock.once("connect", () => {
+        connected = true;
+        socket = sock;
+        sock.on("data", (chunk: Buffer | string) => {
+          buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+          let nl = buffer.indexOf("\n");
+          while (nl !== -1) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            const waiter = queue.shift();
+            if (waiter) {
+              clearTimeout(waiter.timer);
+              waiter.resolve(line);
+            }
+            nl = buffer.indexOf("\n");
+          }
+        });
+        sock.once("close", () => {
+          socket = null;
+          buffer = "";
+          if (queue.length > 0) {
+            failQueue(new Error("apksim control socket closed"));
+          }
+        });
+        resolve(sock);
+      });
+    });
+  };
+
+  const send: ApkSimSender = async (command, timeoutMs = DEFAULT_TIMEOUT_MS) => {
+    const sendOnce = async (): Promise<string> => {
+      const sock = await ensureSocket();
+      return new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const idx = queue.findIndex((q) => q.timer === timer);
+          if (idx >= 0) queue.splice(idx, 1);
+          reject(new Error(`apksim control command "${command}" timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        queue.push({ resolve, reject, timer });
+        sock.write(`${command}\n`);
+      });
+    };
+    try {
+      return await sendOnce();
+    } catch {
+      dropSocket();
+      return sendOnce();
+    }
+  };
+
+  return {
+    send,
+    close: () => {
+      failQueue(new Error("apksim client closed"));
+      dropSocket();
+    },
+  };
+}
+
 function sendTcpControlCommand(
   port: number,
   command: string,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    const chunks: Buffer[] = [];
-    let settled = false;
-
-    const finish = (err: Error | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      if (err) reject(err);
-      else resolve(Buffer.concat(chunks).toString("utf8").trim());
-    };
-
-    const timer = setTimeout(() => {
-      finish(new Error(`apksim control command "${command}" timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    socket.on("error", (err) => finish(err));
-    socket.on("connect", () => socket.write(`${command}\n`));
-    socket.on("data", (chunk: Buffer | string) => {
-      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-      chunks.push(buf);
-      // Replies are newline-terminated.
-      if (buf.includes(0x0a)) finish(null);
-    });
-    socket.on("end", () => finish(null));
-  });
+  const client = createApkSimTcpClient(port);
+  return client.send(command, timeoutMs).finally(() => client.close());
 }
 
 async function waitForControlPort(
@@ -259,9 +341,56 @@ function buildApkSimService(state: ApkSimState): RawDriverService {
         await sendQuietly(state, launchOpts?.clearState ? "recreate" : "resume");
       }),
     stopApp: () => apkEffect("stopApp", () => sendQuietly(state, "home")),
-    // An empty appId is the runtime's cleanup call: shut the whole instance down.
+    // An empty appId is the runtime's cleanup call: shut the whole instance down (unless warm).
     killApp: (appId) =>
-      apkEffect("killApp", () => (appId ? sendQuietly(state, "home") : shutdownApkSim(state))),
+      apkEffect("killApp", async () => {
+        if (appId) {
+          await sendQuietly(state, "home");
+          return;
+        }
+        state.closeSocket?.();
+        if (!state.warm) {
+          await shutdownApkSim(state);
+        }
+      }),
+    runBatch: (ops: readonly BatchStepOp[]) =>
+      apkEffect("runBatch", async (): Promise<BatchRunResponse> => {
+        const steps: BatchStepResult[] = [];
+        for (let i = 0; i < ops.length; i++) {
+          const op = ops[i];
+          if (!op) continue;
+          const t0 = performance.now();
+          try {
+            if (op.op === "pressKey") {
+              await sendChecked(state, mapKeyToApkSim(op.key));
+            } else if (op.op === "fill") {
+              await sendChecked(
+                state,
+                `type ${op.text.replaceAll("\r", "").replaceAll("\n", " ")}`,
+              );
+            } else if (op.op === "tap") {
+              await sendChecked(state, "ui tree");
+            } else {
+              throw new Error(`unsupported apksim batch op: ${op.op}`);
+            }
+            steps.push({
+              command: op.op,
+              status: "passed",
+              durationMs: performance.now() - t0,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            steps.push({
+              command: op.op,
+              status: "failed",
+              durationMs: performance.now() - t0,
+              error: msg,
+            });
+            return { ok: false, failedIndex: i, error: msg, steps };
+          }
+        }
+        return { ok: true, steps };
+      }),
     backgroundApp: () => apkEffect("backgroundApp", () => sendQuietly(state, "home")),
     activateApp: () => apkEffect("activateApp", () => sendQuietly(state, "resume")),
     openLink: (url) => apkEffect("openLink", () => sendChecked(state, `open ${url}`)),
@@ -289,10 +418,32 @@ function buildApkSimService(state: ApkSimState): RawDriverService {
 
 /** Attach to `controlPort` or an injected sender, else launch our own instance (port + child). */
 async function connectApkSim(
+  packageName: string,
   options: ApkSimDriverOptions,
 ): Promise<{ port: number; child: ChildProcess | null }> {
   const { controlPort = 0, binaryPath = "apksim", headless = true } = options;
   if (options.sender || controlPort) return { port: controlPort, child: null };
+  if (options.warmApksim) {
+    const scope = `${packageName}:${options.appPath ?? "default"}`;
+    const warm = await getHealthyWarmDaemon("apksim", scope);
+    if (warm) {
+      const alive = await sendTcpControlCommand(warm.port, "ui rev", 1_000).catch(() => "");
+      if (alive.startsWith("{")) {
+        return { port: warm.port, child: null };
+      }
+    }
+    const launched = await launchApkSim(options.appPath, binaryPath, headless);
+    registerWarmDaemon({
+      kind: "apksim",
+      deviceId: scope,
+      host: "127.0.0.1",
+      port: launched.port,
+      pid: launched.child.pid,
+      bundleId: packageName,
+      startedAt: new Date().toISOString(),
+    });
+    return launched;
+  }
   return launchApkSim(options.appPath, binaryPath, headless);
 }
 
@@ -300,13 +451,16 @@ async function createApkSimState(
   packageName: string,
   options: ApkSimDriverOptions,
 ): Promise<ApkSimState> {
-  const { port, child } = await connectApkSim(options);
+  const { port, child } = await connectApkSim(packageName, options);
+  const persistent = options.sender ? null : createApkSimTcpClient(port);
   return {
     packageName,
-    send: options.sender ?? ((cmd, timeoutMs) => sendTcpControlCommand(port, cmd, timeoutMs)),
+    send: options.sender ?? persistent!.send,
+    closeSocket: persistent?.close,
     port,
     ownedPort: child ? port : null,
     child,
+    warm: Boolean(options.warmApksim),
     screenSize: { width: 822, height: 1782 },
     currentContext: "NATIVE_APP",
     closed: false,

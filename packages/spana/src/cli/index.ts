@@ -108,6 +108,10 @@ function printTestHelp(): void {
   console.log(
     "  --profile                  Profile web app performance (Web Vitals, LoAF, slow APIs) and write perf-report.json",
   );
+  console.log(
+    "  --result-cache             Replay unchanged passing flows from content-addressed cache",
+  );
+  console.log("  --no-result-cache          Bypass content-addressed flow result cache");
   console.log("  --quiet, -q                Only print failures and final summary");
   console.log("  --verbose                  Dump full failure diagnostics");
   console.log("  --watch                    Re-run on file changes");
@@ -163,6 +167,7 @@ if (command === "test") {
   let trace = false;
   let filmstrip = false;
   let profile = false;
+  let resultCache: boolean | undefined;
   let projects: string[] | undefined;
 
   for (let i = 1; i < args.length; i++) {
@@ -300,6 +305,10 @@ if (command === "test") {
       filmstrip = true;
     } else if (arg === "--profile") {
       profile = true;
+    } else if (arg === "--result-cache") {
+      resultCache = true;
+    } else if (arg === "--no-result-cache") {
+      resultCache = false;
     } else if (arg === "--project" && next) {
       projects = [...optionalItems(projects), ...next.split(",")];
       i++;
@@ -358,6 +367,7 @@ if (command === "test") {
     trace,
     filmstrip,
     profile,
+    ...(resultCache !== undefined ? { resultCache } : {}),
     projects,
   });
   process.exit(success ? 0 : 1);
@@ -487,7 +497,7 @@ if (command === "test") {
   }
   process.exit(0);
 } else if (command === "install") {
-  // spana install [headless-shell|chrome|all|obscura] [--with-deps]: Chrome for Testing, no Playwright needed.
+  // spana install [headless-shell|chrome|all|obscura|blood-browser] [--with-deps]
   const withDeps = args.includes("--with-deps");
   const which = args.slice(1).find((a) => !a.startsWith("--")) ?? "all";
   if (which === "obscura") {
@@ -507,6 +517,23 @@ if (command === "test") {
       process.exit(1);
     }
   }
+  if (which === "blood-browser") {
+    const { installBloodBrowser } = await import("../drivers/blood-browser.js");
+    try {
+      const r = await installBloodBrowser({ log: (m) => console.log(m) });
+      console.log(
+        r.alreadyInstalled
+          ? `blood-browser ${r.version} is already installed: ${r.executablePath}`
+          : `blood-browser ready: ${r.executablePath}`,
+      );
+      process.exit(0);
+    } catch (error) {
+      console.log(
+        `spana install failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exit(1);
+    }
+  }
   const kinds: readonly ("headless-shell" | "chrome")[] =
     which === "all"
       ? ["headless-shell", "chrome"]
@@ -515,7 +542,7 @@ if (command === "test") {
         : [];
   if (kinds.length === 0) {
     console.log(
-      `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all|obscura] [--with-deps]`,
+      `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all|obscura|blood-browser] [--with-deps]`,
     );
     process.exit(1);
   }
@@ -1079,6 +1106,9 @@ if (command === "test") {
   );
   console.log(
     '  spana install obscura          Download the obscura light engine (pinned, checksum-checked) for engine: "obscura"',
+  );
+  console.log(
+    '  spana install blood-browser    Download Blood Browser (pinned, checksum-checked) for engine: "blood-browser"',
   );
   console.log("  spana test --ui                Run flows and inspect video and traces in Studio");
   console.log("  spana studio                   Launch Spana Studio UI");

@@ -242,6 +242,65 @@ public final class SpanaAgent {
         return dumpHierarchy();
       case "findElements":
         return findElements(params);
+      case "batch": {
+        JSONArray ops = params.optJSONArray("ops");
+        if (ops == null) throw new IllegalArgumentException("batch requires ops array");
+        JSONArray steps = new JSONArray();
+        JSONObject out = new JSONObject();
+        for (int i = 0; i < ops.length(); i++) {
+          JSONObject sub = ops.getJSONObject(i);
+          String op = sub.optString("op");
+          long t0 = System.nanoTime();
+          boolean ok = true;
+          String err = "";
+          try {
+            if ("tap".equals(op)) {
+              JSONObject query = sub.optJSONObject("query");
+              if (query != null) {
+                JSONArray found = findElements(query);
+                if (found.length() == 0) throw new RuntimeException("element not found");
+                JSONObject b = found.getJSONObject(0).getJSONObject("bounds");
+                float cx = (float) (b.getDouble("x") + b.getDouble("width") / 2.0);
+                float cy = (float) (b.getDouble("y") + b.getDouble("height") / 2.0);
+                injectTap(cx, cy, 20, sub.optBoolean("sync", false));
+              } else {
+                injectTap((float) sub.getDouble("x"), (float) sub.getDouble("y"), 20, sub.optBoolean("sync", false));
+              }
+            } else if ("expectVisible".equals(op)) {
+              JSONArray found = findElements(sub.getJSONObject("query"));
+              if (found.length() == 0) throw new RuntimeException("element not visible");
+            } else if ("expectHidden".equals(op)) {
+              JSONArray found = findElements(sub.getJSONObject("query"));
+              if (found.length() > 0) throw new RuntimeException("element still visible");
+            } else if ("inputText".equals(op) || "fill".equals(op)) {
+              replaceFocusedText(sub.optString("text", ""));
+            } else if ("pressKey".equals(op)) {
+              pressKeyCode(sub.optInt("keyCode", 0));
+            } else {
+              throw new IllegalArgumentException("unsupported batch op: " + op);
+            }
+          } catch (Throwable t) {
+            ok = false;
+            err = t.getMessage() != null ? t.getMessage() : t.toString();
+          }
+          JSONObject step = new JSONObject();
+          step.put("command", op);
+          step.put("status", ok ? "passed" : "failed");
+          step.put("durationMs", (System.nanoTime() - t0) / 1_000_000.0);
+          if (!ok) step.put("error", err);
+          steps.put(step);
+          if (!ok) {
+            out.put("ok", false);
+            out.put("failedIndex", i);
+            out.put("error", err);
+            out.put("steps", steps);
+            return out;
+          }
+        }
+        out.put("ok", true);
+        out.put("steps", steps);
+        return out;
+      }
       case "tap":
         injectTap(
             (float) params.getDouble("x"),

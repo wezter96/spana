@@ -626,6 +626,34 @@ function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
             ? e
             : new DriverError({ message: `setNetworkConditions failed: ${formatError(e)}` }),
       }),
+
+    runBatch: (ops) =>
+      agentEffect("runBatch failed", async () => {
+        const serialized = ops.map((op) => {
+          const sel = "selector" in op ? op.selector : undefined;
+          const query =
+            sel && typeof sel === "object"
+              ? {
+                  ...("testID" in sel ? { id: sel.testID } : {}),
+                  ...("text" in sel && typeof sel.text === "string" ? { text: sel.text } : {}),
+                  ...("accessibilityLabel" in sel
+                    ? { accessibilityLabel: sel.accessibilityLabel }
+                    : {}),
+                }
+              : typeof sel === "string"
+                ? { id: sel }
+                : undefined;
+          if (op.op === "tap") return { op: "tap", query, sync: Boolean(driverOptions?.syncInput) };
+          if (op.op === "fill") return { op: "fill", text: op.text };
+          if (op.op === "pressKey") {
+            return { op: "pressKey", keyCode: resolveAndroidKeyCode(op.key) ?? 0 };
+          }
+          if (op.op === "expectVisible") return { op: "expectVisible", query };
+          if (op.op === "expectHidden") return { op: "expectHidden", query };
+          throw new Error(`Unsupported Android agent batch op: ${op.op}`);
+        });
+        return client.batch(serialized);
+      }),
   };
 }
 
