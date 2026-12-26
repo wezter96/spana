@@ -27,3 +27,25 @@ Read the numbers with this in mind:
 - Wall time includes starting the browsers. Rounds alternate the runners, because other work on the
   host changes the times.
 - Spana reports 16,240 steps, since it also counts two launch steps per flow.
+
+## Tune Blood Browser process sharing
+
+From this directory, build Spana as above and install Blood Browser. Run the same CLI and
+flow file with 8, 4 and 2 worker contexts per browser process. At 16 workers that starts
+2, 4 and 8 browser processes respectively.
+
+```bash
+bun native.mjs fresh 6 16
+bun native.mjs hydrated 6 16
+```
+
+The arguments select context isolation, rounds and workers. Each round rotates the order.
+The script starts each run with empty emulator slots and times the full CLI process,
+including launch and teardown. It stops on a nonzero exit, a failed flow or an incomplete
+step count. Each JSON line records elapsed milliseconds and the host's one-minute load
+average at launch. This measures headless web flows without screenshots.
+
+Compare medians within each isolation mode and check that the same setting wins across
+rounds under similar load. To apply a result locally, set
+`execution.web.maxContextsPerBrowser` in your Spana config. More browser processes cost
+memory and startup time, so repeat the sweep on the hardware that runs your tests.
