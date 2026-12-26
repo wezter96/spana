@@ -1,11 +1,10 @@
+import { createBrowserLogs } from "./browser-logs.js";
 import { ifTruthy, ifTruthyItems, optionalItems, whenItems, whenObj } from "../core/compact.js";
 import { Effect } from "effect";
 import type { _electron, Browser, ElectronApplication, Page } from "playwright-core";
 import { DriverError, formatError } from "../errors.js";
 import { serializeEvaluateArg, type DomChannel } from "../channels/dom-channel.js";
 import type {
-  BrowserConsoleLog,
-  BrowserJSError,
   BrowserMockResponse,
   BrowserRouteMatcher,
   LaunchOptions,
@@ -152,21 +151,20 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
   let context: ElectronContextLike | undefined;
   let page!: ElectronPageLike;
 
-  const consoleLogs: BrowserConsoleLog[] = [];
-  const jsErrors: BrowserJSError[] = [];
+  const browserLogs = createBrowserLogs();
   const appliedRoutes: Array<{ matcher: BrowserRouteMatcher }> = [];
 
   const attachDiagnostics = (targetPage: ElectronPageLike) => {
     targetPage.on("console", (msg) => {
       const loc = msg.location();
-      consoleLogs.push({
+      browserLogs.log({
         type: msg.type(),
         text: msg.text(),
         ...whenObj(loc.url, { location: loc }),
       });
     });
     targetPage.on("pageerror", (err) => {
-      jsErrors.push({ name: err.name, message: err.message, stack: err.stack });
+      browserLogs.error({ name: err.name, message: err.message, stack: err.stack });
     });
   };
 
@@ -291,8 +289,7 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
 
     beginFlow: () =>
       Effect.sync(() => {
-        consoleLogs.length = 0;
-        jsErrors.length = 0;
+        browserLogs.clear();
       }),
 
     dumpHierarchy: Effect.tryPromise({
@@ -516,8 +513,7 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
           new DriverError({ message: `Electron clearNetworkMocks failed: ${formatError(e)}` }),
       }),
 
-    getConsoleLogs: () => Effect.succeed([...consoleLogs]),
-    getJSErrors: () => Effect.succeed([...jsErrors]),
+    ...browserLogs.driver,
   };
 
   return service;

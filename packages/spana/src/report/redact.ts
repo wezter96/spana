@@ -116,3 +116,6 @@ export function registerUrlSecrets(redactor: Redactor, url: string): void {
     // Not a valid URL — nothing to redact
   }
 }
+
+/** Shared by secret() and browser event handlers, which run outside the flow context. */
+export const browserRedactor = createRedactor();

@@ -1,3 +1,4 @@
+import { browserRedactor } from "../report/redact.js";
 import { Option, Predicate, Schema } from "effect";
 import { ifDefined, whenObj } from "../core/compact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -38,6 +39,7 @@ export function secret(valueOrEnvName: string, opts?: { fromEnv?: boolean }): Se
       `secret("${valueOrEnvName}", { fromEnv: true }): environment variable is empty or unset.`,
     );
   }
+  if (resolved) browserRedactor.addSecret(resolved, true);
   return {
     __spanaSecret: true,
     ...whenObj(fromEnv, { envVar: valueOrEnvName }),

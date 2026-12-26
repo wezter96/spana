@@ -1,3 +1,5 @@
+import type { BrowserLogWatch } from "../drivers/raw-driver.js";
+import { browserRedactor } from "../report/redact.js";
 import { screenshotMime } from "../core/screenshot-format.js";
 import { Option, Predicate, Schema } from "effect";
 import { ifDefined, ifTruthy } from "../core/compact.js";
@@ -348,7 +350,13 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
       "Argent-inspired live runtime diagnostics: returns captured console logs, JS errors, element count, and platform metadata.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        watch: {
+          type: "boolean",
+          description:
+            "True starts a new log and JS error checkpoint for this session. Omit to read since that checkpoint, or pass false to restore full history.",
+        },
+      },
     },
   },
   {
@@ -635,6 +643,7 @@ async function executeBatchStep(app: BatchFlowApp, step: McpArgs, index: number)
 }
 
 export class SpanaMcpServer {
+  private logWatch: BrowserLogWatch | undefined;
   private session: Session | null = null;
   private recordedLines: string[] = [];
   private readonly connectFn: (opts: ConnectOptions) => Promise<Session>;
@@ -675,7 +684,7 @@ export class SpanaMcpServer {
       spana_back: (args) => this.handleBack(args),
       spana_batch: (args) => this.runBatch(this.requireSession(), args),
       spana_screenshot: () => this.handleScreenshot(),
-      spana_diagnostics: () => this.handleDiagnostics(),
+      spana_diagnostics: (args) => this.handleDiagnostics(args),
       spana_export_flow: (args) => Promise.resolve(this.handleExportFlow(args)),
       spana_run_flow: (args) => this.handleRunFlow(args),
       spana_network_logs: (args) => this.handleNetworkLogs(args),
@@ -698,6 +707,7 @@ export class SpanaMcpServer {
     if (!this.session) return;
     await this.session.disconnect().catch(() => undefined);
     this.session = null;
+    this.logWatch = undefined;
   }
 
   private async dispatchRpcMethod(
@@ -764,7 +774,7 @@ export class SpanaMcpServer {
       if (!handler) {
         return {
           isError: true,
-          content: [{ type: "text", text: `Unknown tool: ${name}` }],
+          content: [{ type: "text", text: browserRedactor.redact(`Unknown tool: ${name}`) }],
         };
       }
       return await handler(args);
@@ -774,7 +784,7 @@ export class SpanaMcpServer {
         content: [
           {
             type: "text",
-            text: Predicate.isError(err) ? err.message : String(err),
+            text: browserRedactor.redact(Predicate.isError(err) ? err.message : String(err)),
           },
         ],
       };
@@ -820,8 +830,9 @@ export class SpanaMcpServer {
       return this.textResult(await this.observeText(session, maxElements));
     }
     const elements = (await session.selectors()).slice(0, maxElements);
-    const consoleLogs = await session.getConsoleLogs().catch(() => []);
-    const jsErrors = await session.getJSErrors().catch(() => []);
+    const consoleLogs =
+      this.logWatch?.getConsoleLogs() ?? (await session.getConsoleLogs().catch(() => []));
+    const jsErrors = this.logWatch?.getJSErrors() ?? (await session.getJSErrors().catch(() => []));
     return this.jsonResult({
       platform: session.platform,
       elementCount: elements.length,
@@ -972,12 +983,14 @@ export class SpanaMcpServer {
     };
   }
 
-  private async handleDiagnostics(): Promise<McpToolResult> {
+  private async handleDiagnostics(args: McpArgs): Promise<McpToolResult> {
     const session = this.requireSession();
+    if (args["watch"] === true) this.logWatch = session.watch();
+    if (args["watch"] === false) this.logWatch = undefined;
     const [elements, consoleLogs, jsErrors] = await Promise.all([
       session.selectors().catch(() => []),
-      session.getConsoleLogs().catch(() => []),
-      session.getJSErrors().catch(() => []),
+      this.logWatch?.getConsoleLogs() ?? session.getConsoleLogs().catch(() => []),
+      this.logWatch?.getJSErrors() ?? session.getJSErrors().catch(() => []),
     ]);
     return this.jsonResult({
       platform: session.platform,
@@ -1061,12 +1074,22 @@ export class SpanaMcpServer {
   // Compact JSON: indentation costs agent tokens and carries no information.
   private jsonResult(payload: object): McpToolResult {
     return {
-      content: [{ type: "text", text: JSON.stringify(payload) }],
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(payload, (_key, value: unknown) =>
+            typeof value === "string" ? browserRedactor.redact(value) : value,
+          ),
+        },
+      ],
     };
   }
 
   private textResult(text: string, isError = false): McpToolResult {
-    return { content: [{ type: "text", text }], ...ifTruthy(isError, (v) => ({ isError: v })) };
+    return {
+      content: [{ type: "text", text: browserRedactor.redact(text) }],
+      ...ifTruthy(isError, (v) => ({ isError: v })),
+    };
   }
 
   private async actionResult(
@@ -1102,7 +1125,7 @@ export class SpanaMcpServer {
     head.push(
       `elements: ${all.length}${all.length > maxElements ? ` (first ${maxElements})` : ""}`,
     );
-    const jsErrors = await session.getJSErrors().catch(() => []);
+    const jsErrors = this.logWatch?.getJSErrors() ?? (await session.getJSErrors().catch(() => []));
     const tail =
       jsErrors.length > 0
         ? [
