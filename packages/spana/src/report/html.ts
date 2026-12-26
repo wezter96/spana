@@ -726,6 +726,7 @@ ${platforms}
       highlight(f.timestampMs);
     }
 
+    var selectedStepIdx = -1;
     function highlight(timestampMs) {
       var activeStepIdx = -1;
       for (var i = 0; i < steps.length; i++) {
@@ -736,6 +737,13 @@ ${platforms}
             (start === steps[activeStepIdx].startedAtMs && steps[i].command.indexOf('step(') !== 0)) {
           activeStepIdx = i;
         }
+      }
+      // A zero-duration action can share its start with the next action.
+      var selected = steps[selectedStepIdx];
+      if (selected && Math.abs(Math.max(offset, selected.startedAtMs) - timestampMs) < 0.001) {
+        activeStepIdx = selectedStepIdx;
+      } else {
+        selectedStepIdx = -1;
       }
       stepBtns.forEach(function(b, bi){ b.classList.toggle('active', bi === activeStepIdx); });
 
@@ -797,7 +805,8 @@ ${platforms}
           if (frames[j].timestampMs <= targetTs + 50) best = j;
         }
         render(best);
-        highlight(targetTs);
+        selectedStepIdx = si;
+        highlight(Math.max(offset, targetTs));
         if (video) video.currentTime = Math.max(0, (targetTs - offset) / 1000);
       });
     });

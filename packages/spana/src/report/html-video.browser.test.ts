@@ -40,7 +40,7 @@ test("report steps seek a real video and follow video time with and without an o
           videoPath,
           videoOffsetMs,
           frames: i ? [] : [{ timestampMs: 0, mimeType: "image/png", dataBase64: "AA==" }],
-          steps: [0, 500, 350].map((startedAtMs, index) => ({
+          steps: [0, 500, 350, 500].map((startedAtMs, index) => ({
             index,
             command: index === 2 ? "step(group)" : "tap",
             startedAtMs,
@@ -84,6 +84,9 @@ test("report steps seek a real video and follow video time with and without an o
       );
       await player.dispatchEvent("timeupdate");
       expect(await second.getAttribute("class")).toContain("active");
+      expect(await widget.locator('[data-step-idx="3"]').getAttribute("class")).not.toContain(
+        "active",
+      );
       await player.evaluate((video) => Reflect.set(video, "currentTime", 0.05));
       await player.dispatchEvent("timeupdate");
       expect(await first.getAttribute("class")).toContain("active");
