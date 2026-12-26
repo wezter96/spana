@@ -49,6 +49,23 @@ function createDriver(): RawDriverService {
 }
 
 describe("step recorder", () => {
+  test("compiled steps start at batch dispatch after a pause", () => {
+    const recorder = createStepRecorder(
+      createDriver(),
+      resolveArtifactConfig({ outputDir: tempDir }),
+      "batch",
+      "web",
+      1000,
+    );
+    recorder.recordBatchSteps?.(
+      [
+        { command: "tap", status: "passed", durationMs: 24 },
+        { command: "fill", status: "passed", durationMs: 4 },
+      ],
+      1800,
+    );
+    expect(recorder.getSteps().map((step) => step.startedAtMs)).toEqual([800, 824]);
+  });
   test("runStep records passed steps and optional screenshot attachments", async () => {
     const recorder = createStepRecorder(
       createDriver(),

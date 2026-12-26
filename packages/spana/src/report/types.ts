@@ -12,6 +12,8 @@ export interface StepResult {
   selector?: unknown;
   /** Whether this step passed or failed. */
   status: "passed" | "failed";
+  /** Start relative to the flow clock when recording playback. */
+  startedAtMs?: number;
   /** Wall-clock duration of this step in milliseconds. */
   durationMs: number;
   /**

@@ -2957,6 +2957,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       if (ops.length === 0) return;
       const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
       const domCh = driver.domChannel;
+      const batchStartedAt = Date.now();
       const batchRes =
         domCh?.isConnected() && domCh.runBatch
           ? await domCh.runBatch(ops, timeout)
@@ -2972,6 +2973,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             durationMs: s.durationMs,
             error: s.error,
           })),
+          batchStartedAt,
         );
         if (!batchRes.ok) {
           const failed =
