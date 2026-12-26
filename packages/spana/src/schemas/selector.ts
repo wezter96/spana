@@ -302,21 +302,30 @@ export function inFrame<T extends string = string>(
 export function nth<T extends string = string>(sel: Selector<T>, index: number): ObjectSelector<T> {
   const obj = toObjectSelector(sel);
   if ("point" in obj) return obj;
-  return { ...obj, nth: index, first: undefined, last: undefined };
+  const result = { ...obj, nth: index };
+  delete result.first;
+  delete result.last;
+  return result;
 }
 
 /** Narrow a selector to its first match (`.first()`). */
 export function first<T extends string = string>(sel: Selector<T>): ObjectSelector<T> {
   const obj = toObjectSelector(sel);
   if ("point" in obj) return obj;
-  return { ...obj, first: true, last: undefined, nth: undefined };
+  const result = { ...obj, first: true };
+  delete result.last;
+  delete result.nth;
+  return result;
 }
 
 /** Narrow a selector to its last match (`.last()`). */
 export function last<T extends string = string>(sel: Selector<T>): ObjectSelector<T> {
   const obj = toObjectSelector(sel);
   if ("point" in obj) return obj;
-  return { ...obj, last: true, first: undefined, nth: undefined };
+  const result = { ...obj, last: true };
+  delete result.first;
+  delete result.nth;
+  return result;
 }
 
 /** Filter a selector's matches by text or descendant selector (`locator.filter({ hasText, hasNotText, has, hasNot })`). */
@@ -353,7 +362,7 @@ export function isSystemUISelector<T extends string = string>(sel: ExtendedSelec
   if (isRelativeSelector(sel)) {
     return isSystemUISelector(sel.selector);
   }
-  return "systemUI" in sel && sel.systemUI === true;
+  return "systemUI" in sel && Object.is(sel.systemUI, true);
 }
 
 export function isTestIDSelector<T extends string = string>(

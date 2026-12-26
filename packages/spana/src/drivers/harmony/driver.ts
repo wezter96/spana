@@ -1,4 +1,4 @@
-import { ifTruthy } from "../../core/compact.js";
+import { ifDefined, ifTruthy } from "../../core/compact.js";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -464,7 +464,9 @@ export function createHarmonyDriver(
       abilityName: options?.abilityName ?? "EntryAbility",
       layoutCacheTtlMs: options?.layoutCacheTtlMs ?? 400,
       run: options?.runner ?? createHdcExecRunner(target),
-      domChannel: resolveHarmonyDomChannel(options?.domChannel, cdpChannel),
+      ...ifDefined(resolveHarmonyDomChannel(options?.domChannel, cdpChannel), (value) => ({
+        domChannel: value,
+      })),
       screenSize: options?.defaultScreenSize ?? DEFAULT_SCREEN,
       currentContext: "NATIVE_APP",
       cachedLayout: null,

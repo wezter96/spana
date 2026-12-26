@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { artifactResponse } from "./artifacts.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -16,10 +17,10 @@ export interface StudioOptions {
   port: number;
   open: boolean;
   config: ProvConfig;
-  configPath?: string;
-  runner?: boolean;
+  configPath?: string | undefined;
+  runner?: boolean | undefined;
 
-  staticDir?: string;
+  staticDir?: string | undefined;
 }
 
 export async function startStudio(options: StudioOptions) {
@@ -49,7 +50,11 @@ export async function startStudio(options: StudioOptions) {
 
   // RPC handler must come BEFORE static files to handle /rpc/* paths
   app.all("/rpc", async (c) => {
-    const context: StudioContext = { runtime, config, configPath: options.configPath };
+    const context: StudioContext = {
+      runtime,
+      config,
+      ...ifDefined(options.configPath, (value) => ({ configPath: value })),
+    };
     const result = await rpcHandler.handle(c.req.raw, {
       prefix: "/rpc",
       context,
@@ -61,7 +66,11 @@ export async function startStudio(options: StudioOptions) {
   });
 
   app.all("/rpc/*", async (c) => {
-    const context: StudioContext = { runtime, config, configPath: options.configPath };
+    const context: StudioContext = {
+      runtime,
+      config,
+      ...ifDefined(options.configPath, (value) => ({ configPath: value })),
+    };
     const result = await rpcHandler.handle(c.req.raw, {
       prefix: "/rpc",
       context,

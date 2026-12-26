@@ -68,15 +68,16 @@ const browserstackExecution = browserstackServerUrl
             buildName:
               process.env.BROWSERSTACK_BUILD_NAME ?? process.env.CI_BUILD_ID ?? "spana-local",
           },
-          ...whenObj(browserstackLocalEnabled || browserstackLocalBinary || browserstackLocalIdentifier, {
-                local: {
-                  enabled: browserstackLocalEnabled,
-                  ...ifTruthy(browserstackLocalBinary, (v) => ({ binary: v })),
-                  ...(browserstackLocalIdentifier
-                    ? { identifier: browserstackLocalIdentifier }
-                    : {}),
-                },
-              }),
+          ...whenObj(
+            browserstackLocalEnabled || browserstackLocalBinary || browserstackLocalIdentifier,
+            {
+              local: {
+                enabled: browserstackLocalEnabled,
+                ...ifTruthy(browserstackLocalBinary, (v) => ({ binary: v })),
+                ...(browserstackLocalIdentifier ? { identifier: browserstackLocalIdentifier } : {}),
+              },
+            },
+          ),
         },
       },
     }
@@ -113,5 +114,5 @@ export default defineConfig({
   platforms: ["web", "android", "ios"],
   flowDir: "./flows/framework-app",
   reporters: ["console", "junit", "html"],
-  execution: browserstackExecution,
+  ...ifTruthy(browserstackExecution, (execution) => ({ execution })),
 });

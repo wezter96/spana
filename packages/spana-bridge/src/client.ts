@@ -243,13 +243,13 @@ export interface BridgeDomWindowLike {
 
 export interface SpanaBridgeClientOptions {
   /** Runner WebSocket URL (default: `ws://127.0.0.1:9333`) */
-  url?: string;
+  url?: string | undefined;
   /** Port shorthand when url is omitted (default: 9333) */
   port?: number;
   /** Host shorthand when url is omitted (default: `127.0.0.1`) */
   host?: string;
   /** Test-only pre-shared token (32 random bytes encoded as lowercase hex). Without it, no socket opens. */
-  token?: string;
+  token?: string | undefined;
   /** Optional metadata sent during authentication (shell, appVersion, etc.) */
   meta?: BridgeMetadata;
   /** Reconnect delay in ms on disconnect (default: 500; 0 disables reconnect) */
@@ -411,8 +411,8 @@ function asBridgeMatcher(value: BridgeJsonValue | undefined): BridgeSerializedMa
   if (isBridgeJsonObject(value) && value["type"] === "regexp") {
     return {
       type: "regexp",
-      source: typeof value["source"] === "string" ? value["source"] : undefined,
-      flags: typeof value["flags"] === "string" ? value["flags"] : undefined,
+      ...(typeof value["source"] === "string" ? { source: value["source"] } : {}),
+      ...(typeof value["flags"] === "string" ? { flags: value["flags"] } : {}),
     };
   }
   return {
@@ -433,11 +433,11 @@ function asBridgeMockResponse(value: BridgeJsonValue | undefined): BridgeMockRes
     }
   }
   return {
-    status: typeof value["status"] === "number" ? value["status"] : undefined,
-    contentType: typeof value["contentType"] === "string" ? value["contentType"] : undefined,
-    body: typeof value["body"] === "string" ? value["body"] : undefined,
-    json: value["json"],
-    headers,
+    ...(typeof value["status"] === "number" ? { status: value["status"] } : {}),
+    ...(typeof value["contentType"] === "string" ? { contentType: value["contentType"] } : {}),
+    ...(typeof value["body"] === "string" ? { body: value["body"] } : {}),
+    ...(value["json"] !== undefined ? { json: value["json"] } : {}),
+    ...(headers ? { headers } : {}),
   };
 }
 
@@ -805,12 +805,14 @@ function hitToMatch(
   const testId = readElementAttr(el, "data-testid") || readElementAttr(el, "testID") || undefined;
   const ariaLabel = readElementAttr(el, "aria-label") || undefined;
   const text = (el.innerText ?? el.textContent ?? "").trim() || undefined;
+  const value = readElementValue(el, tag);
+  const attributes = readElementAttributes(el);
   const match: BridgeElementMatch = {
-    id: testId,
-    tag,
-    text,
-    value: readElementValue(el, tag),
-    accessibilityLabel: ariaLabel,
+    ...(testId ? { id: testId } : {}),
+    ...(tag ? { tag } : {}),
+    ...(text ? { text } : {}),
+    ...(value !== undefined ? { value } : {}),
+    ...(ariaLabel ? { accessibilityLabel: ariaLabel } : {}),
     rect,
     ...readScrollMetrics(win),
     ...readViewportSize(win, doc),
@@ -818,7 +820,7 @@ function hitToMatch(
     enabled: isElementEnabled(el),
     clickable: isElementClickable(el, tag, role, style),
     focused: doc?.activeElement === el,
-    attributes: readElementAttributes(el),
+    ...(attributes ? { attributes } : {}),
   };
   if (hit.inShadow) match.inShadowDom = true;
   if (hit.inIframe) match.inIframe = true;
@@ -912,19 +914,20 @@ function wasmNodeToMatch(
   const { ox, oy } = resolveCanvasOffset(doc, node.canvasSelector);
   const rect = buildWasmRect(bounds, ox, oy);
   const text = node.text ?? node.label ?? "";
+  const id = node.testID ?? node.id;
   return {
-    id: node.testID ?? node.id,
+    ...(id !== undefined ? { id } : {}),
     tag: "wasm-node",
-    role: node.role,
-    text: text || undefined,
-    value: node.value,
-    accessibilityLabel: node.label,
+    ...(node.role !== undefined ? { role: node.role } : {}),
+    ...(text ? { text } : {}),
+    ...(node.value !== undefined ? { value: node.value } : {}),
+    ...(node.label !== undefined ? { accessibilityLabel: node.label } : {}),
     rect,
     ...readWasmViewport(win),
     visible: node.visible !== false && rect.width > 0 && rect.height > 0,
     enabled: node.enabled !== false,
     clickable: node.clickable ?? node.role === "button",
-    attributes: node.attributes,
+    ...(node.attributes ? { attributes: node.attributes } : {}),
   };
 }
 
@@ -1089,7 +1092,7 @@ function recordWindowError(jsErrors: BridgeJSError[], event: BridgeErrorEventLik
   jsErrors.push({
     name: typeof errRec?.name === "string" ? errRec.name : "Error",
     message: toBridgeString(event.message ?? errRec?.message, "Unknown error"),
-    stack: typeof errRec?.stack === "string" ? errRec.stack : undefined,
+    ...(typeof errRec?.stack === "string" ? { stack: errRec.stack } : {}),
   });
 }
 
@@ -1099,7 +1102,7 @@ function recordUnhandledRejection(jsErrors: BridgeJSError[], event: BridgeErrorE
   jsErrors.push({
     name: typeof reasonRec?.name === "string" ? reasonRec.name : "UnhandledRejection",
     message: toBridgeString(reasonRec?.message ?? reason, "Unhandled rejection"),
-    stack: typeof reasonRec?.stack === "string" ? reasonRec.stack : undefined,
+    ...(typeof reasonRec?.stack === "string" ? { stack: reasonRec.stack } : {}),
   });
 }
 
@@ -1529,7 +1532,7 @@ function parseBridgeSocketMessage(
   return {
     id: parsedObj["id"],
     method: parsedObj["method"],
-    params: isBridgeJsonObject(params) ? params : undefined,
+    ...(isBridgeJsonObject(params) ? { params } : {}),
   };
 }
 
@@ -1544,10 +1547,10 @@ function toStringRecord(val: BridgeJsonValue | undefined): Record<string, string
 
 function asBridgeStorageEntries(params: BridgeRpcParams): BridgeStorageEntries {
   const result: BridgeStorageEntries = {};
-  const toStringMap = toStringRecord;
-  result.localStorage = toStringMap(params["localStorage"]);
-  result.sessionStorage = toStringMap(params["sessionStorage"]);
-  result.capacitorPreferences = toStringMap(params["capacitorPreferences"]);
+  for (const key of ["localStorage", "sessionStorage", "capacitorPreferences"] as const) {
+    const entries = toStringRecord(params[key]);
+    if (entries) result[key] = entries;
+  }
   if (Array.isArray(params["cookies"])) {
     const cookies: NonNullable<BridgeStorageEntries["cookies"]> = [];
     for (const item of params["cookies"]) {
@@ -1559,8 +1562,8 @@ function asBridgeStorageEntries(params: BridgeRpcParams): BridgeStorageEntries {
         cookies.push({
           name: item["name"],
           value: item["value"],
-          path: typeof item["path"] === "string" ? item["path"] : undefined,
-          domain: typeof item["domain"] === "string" ? item["domain"] : undefined,
+          ...(typeof item["path"] === "string" ? { path: item["path"] } : {}),
+          ...(typeof item["domain"] === "string" ? { domain: item["domain"] } : {}),
         });
       }
     }
@@ -1571,15 +1574,17 @@ function asBridgeStorageEntries(params: BridgeRpcParams): BridgeStorageEntries {
 
 function asBridgeClearStorageOptions(params: BridgeRpcParams): BridgeClearStorageOptions {
   return {
-    localStorage: typeof params["localStorage"] === "boolean" ? params["localStorage"] : undefined,
-    sessionStorage:
-      typeof params["sessionStorage"] === "boolean" ? params["sessionStorage"] : undefined,
-    cookies: typeof params["cookies"] === "boolean" ? params["cookies"] : undefined,
-    indexedDB: typeof params["indexedDB"] === "boolean" ? params["indexedDB"] : undefined,
-    capacitorPreferences:
-      typeof params["capacitorPreferences"] === "boolean"
-        ? params["capacitorPreferences"]
-        : undefined,
+    ...(typeof params["localStorage"] === "boolean"
+      ? { localStorage: params["localStorage"] }
+      : {}),
+    ...(typeof params["sessionStorage"] === "boolean"
+      ? { sessionStorage: params["sessionStorage"] }
+      : {}),
+    ...(typeof params["cookies"] === "boolean" ? { cookies: params["cookies"] } : {}),
+    ...(typeof params["indexedDB"] === "boolean" ? { indexedDB: params["indexedDB"] } : {}),
+    ...(typeof params["capacitorPreferences"] === "boolean"
+      ? { capacitorPreferences: params["capacitorPreferences"] }
+      : {}),
   };
 }
 
@@ -1642,9 +1647,10 @@ function buildRpcHandlers(
       "idle",
       async (params) => {
         await handle.idle({
-          timeout: typeof params["timeout"] === "number" ? params["timeout"] : undefined,
-          quietPeriodMs:
-            typeof params["quietPeriodMs"] === "number" ? params["quietPeriodMs"] : undefined,
+          ...(typeof params["timeout"] === "number" ? { timeout: params["timeout"] } : {}),
+          ...(typeof params["quietPeriodMs"] === "number"
+            ? { quietPeriodMs: params["quietPeriodMs"] }
+            : {}),
         });
         return true;
       },

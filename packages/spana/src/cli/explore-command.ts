@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { createPromiseApp } from "../api/app.js";
 import type { ExploreChanges, ExploreRunOptions, ExploreRunResult } from "../api/explore.js";
-import { ifTruthy, whenObj } from "../core/compact.js";
+import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type * as LocalRuntime from "../runtime/local.js";
 import type { Platform } from "../schemas/selector.js";
@@ -31,18 +31,18 @@ Exit code: 1 when an "issue" is found or the run fails, else 0.`;
 interface ExploreArgs {
   goal?: string;
   platform: Platform;
-  device?: string;
-  url?: string;
-  session?: string;
-  changedSince?: string;
-  context?: string;
+  device?: string | undefined;
+  url?: string | undefined;
+  session?: string | undefined;
+  changedSince?: string | undefined;
+  context?: string | undefined;
   maxSteps?: number;
   timeoutMs?: number;
-  outputDir?: string;
-  output?: string;
+  outputDir?: string | undefined;
+  output?: string | undefined;
   json: boolean;
   headed: boolean;
-  configPath?: string;
+  configPath?: string | undefined;
 }
 
 type ParsedExploreArgs = ExploreArgs & { goal: string };
@@ -220,7 +220,12 @@ async function collectChanges(baseRef: string, cwd: string): Promise<ExploreChan
     !gitLog.error && gitLog.status === 0
       ? gitLog.stdout.trim().slice(0, 4000) || undefined
       : undefined;
-  return { baseRef, files: changes.files, diff: changes.diff, description };
+  return {
+    baseRef,
+    files: changes.files,
+    diff: changes.diff,
+    ...ifDefined(description, (defined) => ({ description: defined })),
+  };
 }
 
 function printSummary(result: ExploreRunResult, reportPath: string): void {
@@ -448,7 +453,7 @@ export async function runExploreCommand(args: string[]): Promise<number> {
 
   const { loadConfig } = await import("./config-loader.js");
   const { config, configPath } = await loadConfig({
-    configPath: parsed.configPath,
+    ...ifDefined(parsed.configPath, (defined) => ({ configPath: defined })),
     allowMissing: true,
   });
   const configDir = configPath ? dirname(configPath) : process.cwd();

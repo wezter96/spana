@@ -26,7 +26,7 @@ export type RawHierarchy = string; // Raw XML (Android/iOS) or JSON (web) — pa
  */
 export interface DeviceStateConfig {
   language?: string;
-  locale?: string;
+  locale?: string | undefined;
   timeZone?: string;
 }
 
@@ -325,9 +325,9 @@ export interface CdpSessionHandle {
   /** Subscribe to a CDP event. Returns an unsubscribe function. */
   on(event: string, listener: (params: object) => void): () => void;
   /** Target session ID when attached to a flat CDP target session. */
-  readonly sessionId?: string;
+  readonly sessionId?: string | undefined;
   /** Browser context ID when running in an isolated CDP Target.createBrowserContext. */
-  readonly browserContextId?: string;
+  readonly browserContextId?: string | undefined;
 }
 
 export interface BrowserDialogInfo {
@@ -341,11 +341,11 @@ export interface BrowserDialogInfo {
 export type BrowserDialogHandler = (dialog: BrowserDialogInfo) => void | Promise<void>;
 
 export interface BrowserEmulationOptions {
-  colorScheme?: "light" | "dark" | "no-preference";
-  reducedMotion?: "reduce" | "no-preference";
-  locale?: string;
-  timezoneId?: string;
-  userAgent?: string;
+  colorScheme?: "light" | "dark" | "no-preference" | undefined;
+  reducedMotion?: "reduce" | "no-preference" | undefined;
+  locale?: string | undefined;
+  timezoneId?: string | undefined;
+  userAgent?: string | undefined;
 }
 
 export interface HttpCredentials {
@@ -365,7 +365,7 @@ export interface BrowserDownloadInfo {
 export interface RawDriverService<_T extends string = string, R extends string = string> {
   // Flow lifecycle
   readonly beginFlow?: (flowName: string) => Effect.Effect<void, DriverError>;
-  readonly getDriverLogs?: () => Effect.Effect<string[], DriverError>;
+  readonly getDriverLogs?: (() => Effect.Effect<string[], DriverError>) | undefined;
 
   // Hierarchy
   readonly dumpHierarchy: Effect.Effect<RawHierarchy, DriverError>;
@@ -397,19 +397,25 @@ export interface RawDriverService<_T extends string = string, R extends string =
   ) => Effect.Effect<void, DriverError>;
 
   // Multi-touch gestures (mobile only)
-  readonly pinch?: (
-    cx: number,
-    cy: number,
-    scale: number,
-    duration: number,
-  ) => Effect.Effect<void, DriverError>;
-  readonly zoom?: (
-    cx: number,
-    cy: number,
-    scale: number,
-    duration: number,
-  ) => Effect.Effect<void, DriverError>;
-  readonly multiTouch?: (sequences: TouchSequence[]) => Effect.Effect<void, DriverError>;
+  readonly pinch?:
+    | ((
+        cx: number,
+        cy: number,
+        scale: number,
+        duration: number,
+      ) => Effect.Effect<void, DriverError>)
+    | undefined;
+  readonly zoom?:
+    | ((
+        cx: number,
+        cy: number,
+        scale: number,
+        duration: number,
+      ) => Effect.Effect<void, DriverError>)
+    | undefined;
+  readonly multiTouch?:
+    | ((sequences: TouchSequence[]) => Effect.Effect<void, DriverError>)
+    | undefined;
 
   // Text input & keyboard / pointer primitives
   readonly inputText: (text: string) => Effect.Effect<void, DriverError>;
@@ -459,31 +465,33 @@ export interface RawDriverService<_T extends string = string, R extends string =
     timestampMs: number;
   } | null;
   /** Stop background compositor screencast ring-buffer capture. */
-  readonly stopFastScreencast?: () => Effect.Effect<void, DriverError>;
+  readonly stopFastScreencast?: (() => Effect.Effect<void, DriverError>) | undefined;
   /** Execute a compiled batch of actions/assertions in 1 round-trip inside the driver/app. */
-  readonly runBatch?: (
-    ops: readonly BatchStepOp[],
-    defaultTimeoutMs?: number,
-  ) => Effect.Effect<BatchRunResponse, DriverError>;
+  readonly runBatch?:
+    | ((
+        ops: readonly BatchStepOp[],
+        defaultTimeoutMs?: number,
+      ) => Effect.Effect<BatchRunResponse, DriverError>)
+    | undefined;
   /** Toggle OS/app accessibility sight modes (e.g. O-negative `sight`: high contrast, bold text). */
   readonly setAccessibilitySight?: (opts: {
-    contrast?: boolean;
+    contrast?: boolean | undefined;
     bold?: boolean;
   }) => Effect.Effect<void, DriverError>;
   /** Begin native frame/timing telemetry capture (e.g. O-negative `pictures` warmup). */
-  readonly startNativeFrameProfile?: () => Effect.Effect<void, DriverError>;
+  readonly startNativeFrameProfile?: (() => Effect.Effect<void, DriverError>) | undefined;
   /** Read native frame/timing telemetry (e.g. O-negative `pictures`). */
-  readonly getNativeFrameProfile?: () => Effect.Effect<unknown, DriverError>;
-  readonly getWasmMetrics?: () => Effect.Effect<WasmMetrics, DriverError>;
-  readonly getWasmTraps?: () => Effect.Effect<WasmTrap[], DriverError>;
+  readonly getNativeFrameProfile?: (() => Effect.Effect<unknown, DriverError>) | undefined;
+  readonly getWasmMetrics?: (() => Effect.Effect<WasmMetrics, DriverError>) | undefined;
+  readonly getWasmTraps?: (() => Effect.Effect<WasmTrap[], DriverError>) | undefined;
 
   // Queries
   readonly takeScreenshot: Effect.Effect<Uint8Array, DriverError>;
   /** Lossless capture for assertions when diagnostic screenshots can be JPEG. */
   readonly takeVisualScreenshot?: Effect.Effect<Uint8Array, DriverError>;
-  readonly takeFullPageScreenshot?: () => Effect.Effect<Uint8Array, DriverError>;
+  readonly takeFullPageScreenshot?: (() => Effect.Effect<Uint8Array, DriverError>) | undefined;
   /** Where screen point 0,0 lies in a screenshot, and the points it is wide, when it shows less than the screen. */
-  readonly captureMetrics?: Effect.Effect<CaptureMetrics, DriverError>;
+  readonly captureMetrics?: Effect.Effect<CaptureMetrics, DriverError> | undefined;
   readonly takeClippedScreenshot?: (clip: {
     x: number;
     y: number;
@@ -520,7 +528,7 @@ export interface RawDriverService<_T extends string = string, R extends string =
     endY: number,
     steps?: number,
   ) => Effect.Effect<void, DriverError>;
-  readonly getClipboard?: () => Effect.Effect<string, DriverError>;
+  readonly getClipboard?: (() => Effect.Effect<string, DriverError>) | undefined;
   readonly setClipboard?: (text: string) => Effect.Effect<void, DriverError>;
   readonly waitForDownload?: (
     trigger: () => Promise<unknown>,
@@ -534,8 +542,8 @@ export interface RawDriverService<_T extends string = string, R extends string =
   ) => Effect.Effect<void, DriverError>;
   readonly setBattery?: (options: BatteryOptions) => Effect.Effect<void, DriverError>;
   readonly setStatusBar?: (options: StatusBarOptions) => Effect.Effect<void, DriverError>;
-  readonly shake?: () => Effect.Effect<void, DriverError>;
-  readonly triggerMemoryWarning?: () => Effect.Effect<void, DriverError>;
+  readonly shake?: (() => Effect.Effect<void, DriverError>) | undefined;
+  readonly triggerMemoryWarning?: (() => Effect.Effect<void, DriverError>) | undefined;
   readonly pressHardwareKey?: (key: HardwareKey) => Effect.Effect<void, DriverError>;
 
   // App lifecycle
@@ -563,14 +571,14 @@ export interface RawDriverService<_T extends string = string, R extends string =
     DriverError
   >;
   /** Accept an OS system alert (e.g. SpringBoard permissions). Returns `false` if no alert was present. */
-  readonly acceptSystemAlert?: () => Effect.Effect<boolean, DriverError>;
+  readonly acceptSystemAlert?: (() => Effect.Effect<boolean, DriverError>) | undefined;
   /** Dismiss an OS system alert. Returns `false` if no alert was present. */
-  readonly dismissSystemAlert?: () => Effect.Effect<boolean, DriverError>;
+  readonly dismissSystemAlert?: (() => Effect.Effect<boolean, DriverError>) | undefined;
 
   // Navigation
   readonly openLink: (url: string) => Effect.Effect<void, DriverError>;
   readonly back: Effect.Effect<void, DriverError>;
-  readonly forward?: () => Effect.Effect<void, DriverError>;
+  readonly forward?: (() => Effect.Effect<void, DriverError>) | undefined;
   readonly reload?: (opts?: {
     waitUntil?: "load" | "domcontentloaded" | "networkidle";
   }) => Effect.Effect<void, DriverError>;
@@ -579,7 +587,7 @@ export interface RawDriverService<_T extends string = string, R extends string =
     y: number,
     opts?: { steps?: number },
   ) => Effect.Effect<void, DriverError>;
-  readonly getUrl?: () => Effect.Effect<string, DriverError>;
+  readonly getUrl?: (() => Effect.Effect<string, DriverError>) | undefined;
   readonly getNavigationUrls?: () => string[];
   /** HTTP status code of the most recent top-level document navigation (e.g. 200, 404, 500), or `null` for non-HTTP pages. */
   readonly getLastNavigationStatus?: () => number | null;
@@ -609,14 +617,14 @@ export interface RawDriverService<_T extends string = string, R extends string =
   ): Effect.Effect<void, DriverError>;
 
   // WebView / hybrid context switching (low-level escape hatch)
-  readonly getContexts?: () => Effect.Effect<string[], DriverError>;
-  readonly getCurrentContext?: () => Effect.Effect<string, DriverError>;
+  readonly getContexts?: (() => Effect.Effect<string[], DriverError>) | undefined;
+  readonly getCurrentContext?: (() => Effect.Effect<string, DriverError>) | undefined;
   readonly setContext?: (contextId: string) => Effect.Effect<void, DriverError>;
 
   // Web-first DOM channel (spana-bridge, CDP, or WebKit Remote Inspector)
-  readonly domChannel?: DomChannel;
+  readonly domChannel?: DomChannel | undefined;
   /** Fast reset via bridge storage clear + reload (avoids uninstall/reinstall) */
-  readonly resetFast?: () => Effect.Effect<void, DriverError>;
+  readonly resetFast?: (() => Effect.Effect<void, DriverError>) | undefined;
 
   // Network & browser state helpers
   readonly route?: (
@@ -632,18 +640,18 @@ export interface RawDriverService<_T extends string = string, R extends string =
     response: BrowserMockResponse,
   ) => Effect.Effect<void, DriverError>;
   readonly blockNetwork?: (matcher: BrowserRouteMatcher) => Effect.Effect<void, DriverError>;
-  readonly clearNetworkMocks?: () => Effect.Effect<void, DriverError>;
+  readonly clearNetworkMocks?: (() => Effect.Effect<void, DriverError>) | undefined;
   readonly setNetworkConditions?: (
     conditions: NetworkConditions,
   ) => Effect.Effect<void, DriverError>;
-  readonly saveCookies?: (path: string) => Effect.Effect<void, DriverError>;
+  readonly saveCookies?: ((path: string) => Effect.Effect<void, DriverError>) | undefined;
   readonly loadCookies?: (path: string) => Effect.Effect<void, DriverError>;
   readonly getCookies?: (urls?: string[]) => Effect.Effect<BrowserCookie[], DriverError>;
   readonly setCookies?: (cookies: BrowserCookie[]) => Effect.Effect<void, DriverError>;
-  readonly clearCookies?: () => Effect.Effect<void, DriverError>;
+  readonly clearCookies?: (() => Effect.Effect<void, DriverError>) | undefined;
   readonly saveAuthState?: (path: string) => Effect.Effect<void, DriverError>;
   readonly loadAuthState?: (path: string) => Effect.Effect<void, DriverError>;
-  readonly downloadFile?: (path: string) => Effect.Effect<void, DriverError>;
+  readonly downloadFile?: ((path: string) => Effect.Effect<void, DriverError>) | undefined;
   readonly uploadFile?: (
     selector: Selector,
     path: UploadFileInput,
@@ -659,8 +667,8 @@ export interface RawDriverService<_T extends string = string, R extends string =
   ) => Effect.Effect<BrowserResponseInfo, DriverError>;
   readonly createIsolatedContext?: (opts?: {
     url?: string;
-    locale?: string;
-    userAgent?: string;
+    locale?: string | undefined;
+    userAgent?: string | undefined;
     httpCredentials?: HttpCredentials;
     viewport?: {
       width: number;
@@ -675,14 +683,14 @@ export interface RawDriverService<_T extends string = string, R extends string =
     isMobile?: boolean;
     hasTouch?: boolean;
   }) => Effect.Effect<{ driver: RawDriverService; close: () => Promise<void> }, DriverError>;
-  readonly newTab?: (url?: string) => Effect.Effect<string, DriverError>;
+  readonly newTab?: ((url?: string) => Effect.Effect<string, DriverError>) | undefined;
   readonly switchToTab?: (index: number) => Effect.Effect<void, DriverError>;
-  readonly closeTab?: () => Effect.Effect<void, DriverError>;
-  readonly getTabIds?: () => Effect.Effect<string[], DriverError>;
-  readonly watch?: () => BrowserLogWatch;
-  readonly getConsoleLogs?: () => Effect.Effect<BrowserConsoleLog[], DriverError>;
-  readonly getJSErrors?: () => Effect.Effect<BrowserJSError[], DriverError>;
-  readonly getHAR?: () => Effect.Effect<BrowserHAR, DriverError>;
+  readonly closeTab?: (() => Effect.Effect<void, DriverError>) | undefined;
+  readonly getTabIds?: (() => Effect.Effect<string[], DriverError>) | undefined;
+  readonly watch?: (() => BrowserLogWatch) | undefined;
+  readonly getConsoleLogs?: (() => Effect.Effect<BrowserConsoleLog[], DriverError>) | undefined;
+  readonly getJSErrors?: (() => Effect.Effect<BrowserJSError[], DriverError>) | undefined;
+  readonly getHAR?: (() => Effect.Effect<BrowserHAR, DriverError>) | undefined;
 
   // Raw escape hatch & built-in WebAuthn virtual passkey support
   readonly getRawPage?: () => unknown;
@@ -690,8 +698,8 @@ export interface RawDriverService<_T extends string = string, R extends string =
     selector: Selector,
     timeout?: number,
   ) => Effect.Effect<string, DriverError>;
-  readonly startJSCoverage?: () => Effect.Effect<void, DriverError>;
-  readonly stopJSCoverage?: () => Effect.Effect<unknown[], DriverError>;
+  readonly startJSCoverage?: (() => Effect.Effect<void, DriverError>) | undefined;
+  readonly stopJSCoverage?: (() => Effect.Effect<unknown[], DriverError>) | undefined;
   readonly getCdpSession?: () => CdpSessionHandle | undefined;
   readonly enableVirtualAuthenticator?: (
     opts?: VirtualAuthenticatorOptions,

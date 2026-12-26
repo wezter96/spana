@@ -52,19 +52,19 @@ interface ExploreEvent {
 export interface ExploreRunOptions {
   goal: string;
   app: PromiseApp;
-  provider?: AgentProviderConfig;
+  provider?: AgentProviderConfig | undefined;
   /** Custom chat function (tests, custom LLM adapters). Defaults to the OpenAI-compatible provider. */
   chat?: AgentChatFn;
   /** Planning turns (default 8, max 100). */
-  maxSteps?: number;
+  maxSteps?: number | undefined;
   /** Wall-clock budget in ms (default 600000 = 10 min, max 7200000). */
-  timeoutMs?: number;
+  timeoutMs?: number | undefined;
   /** Domain vocabulary and known, already-reviewed findings the model should skip. */
-  context?: string;
+  context?: string | undefined;
   /** Explore what a branch changed (`--changed-since`). */
-  changes?: ExploreChanges;
+  changes?: ExploreChanges | undefined;
   /** Screen description for the model. Defaults to the web DOM summary. */
-  describeScreen?: () => Promise<string>;
+  describeScreen?: (() => Promise<string>) | undefined;
   /** Where finding screenshots and the report go. */
   outputDir?: string;
   flowName?: string;
@@ -125,15 +125,15 @@ type ExploreChatOutcome =
   | { kind: "error"; message: string };
 
 interface SummaryTreeNode {
-  readonly id?: string;
-  readonly resourceId?: string;
-  readonly text?: string;
-  readonly value?: string;
-  readonly accessibilityLabel?: string;
-  readonly elementType?: string;
-  readonly role?: string;
-  readonly enabled?: boolean;
-  readonly children?: readonly SummaryTreeNode[];
+  readonly id?: string | undefined;
+  readonly resourceId?: string | undefined;
+  readonly text?: string | undefined;
+  readonly value?: string | undefined;
+  readonly accessibilityLabel?: string | undefined;
+  readonly elementType?: string | undefined;
+  readonly role?: string | undefined;
+  readonly enabled?: boolean | undefined;
+  readonly children?: readonly SummaryTreeNode[] | undefined;
 }
 
 const ErrorUsageSchema = Schema.Struct({

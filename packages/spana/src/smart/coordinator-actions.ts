@@ -321,10 +321,12 @@ function runSingleGuardedPointerAttempt<T extends string, R extends string>(para
     y: number,
     resolved: { channel: string; element: Element },
   ) => Effect.Effect<void, DriverError>;
-  options?: {
-    allowDomTap?: boolean;
-    shouldSkip?: (element: Element) => boolean;
-  };
+  options?:
+    | {
+        allowDomTap?: boolean;
+        shouldSkip?: (element: Element) => boolean;
+      }
+    | undefined;
 }): Effect.Effect<
   "done" | "skipped" | "missed",
   ElementNotFoundError | WaitTimeoutError | DriverError
@@ -441,10 +443,12 @@ export const runGuardedPointerActionEffect = Effect.fn("Spana.runGuardedPointerA
       y: number,
       resolved: { channel: string; element: Element },
     ) => Effect.Effect<void, DriverError>;
-    options?: {
-      allowDomTap?: boolean;
-      shouldSkip?: (element: Element) => boolean;
-    };
+    options?:
+      | {
+          allowDomTap?: boolean;
+          shouldSkip?: (element: Element) => boolean;
+        }
+      | undefined;
   }): Effect.fn.Return<boolean, ElementNotFoundError | WaitTimeoutError | DriverError> {
     const {
       driver,
@@ -709,7 +713,7 @@ export const fillElementEffect = Effect.fn("Spana.fillElementEffect")(function* 
   afterMutation: () => Effect.Effect<void>;
   selector: ExtendedSelector;
   text: string;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
 }): Effect.fn.Return<void, ElementNotFoundError | WaitTimeoutError | DriverError> {
   const { driver, parse, cache, defaults, configPlatform, afterMutation, selector, text, opts } =
     params;
@@ -766,7 +770,7 @@ export const blurElementEffect = Effect.fn("Spana.blurElementEffect")(function* 
   configPlatform: Platform | undefined;
   afterMutation: () => Effect.Effect<void>;
   selector: ExtendedSelector;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
 }): Effect.fn.Return<void, ElementNotFoundError | WaitTimeoutError | DriverError> {
   const { driver, parse, cache, defaults, configPlatform, afterMutation, selector, opts } = params;
   const connected = getConnectedDomChannel(driver, selector);
@@ -864,7 +868,7 @@ export const selectOptionEffect = Effect.fn("Spana.selectOptionEffect")(function
   afterMutation: () => Effect.Effect<void>;
   selector: ExtendedSelector;
   option: SelectOptionInput;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
 }): Effect.fn.Return<string[], ElementNotFoundError | WaitTimeoutError | DriverError> {
   const { driver, parse, cache, defaults, configPlatform, afterMutation, selector, option, opts } =
     params;
@@ -930,7 +934,7 @@ export const focusElementEffect = Effect.fn("Spana.focusElementEffect")(function
   configPlatform: Platform | undefined;
   afterMutation: () => Effect.Effect<void>;
   selector: ExtendedSelector;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
 }): Effect.fn.Return<void, ElementNotFoundError | WaitTimeoutError | DriverError> {
   const { driver, parse, cache, defaults, configPlatform, afterMutation, selector, opts } = params;
   // Match Playwright's focus() semantics: on web DOM channels, focus requires the element
@@ -1031,7 +1035,7 @@ export const scrollUntilVisibleEffect = Effect.fn("Spana.scrollUntilVisibleEffec
   searchDirection: "up" | "down" | "left" | "right";
   gestureDirection: "up" | "down" | "left" | "right";
   maxScrolls: number;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
   probeVisible: (
     selector: ExtendedSelector,
     opts?: WaitOptions,

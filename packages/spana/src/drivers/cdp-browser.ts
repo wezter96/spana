@@ -114,14 +114,14 @@ interface CdpTabEntry {
   tabId: string;
   targetId: string;
   sessionId: string;
-  authenticatorId?: string;
+  authenticatorId?: string | undefined;
 }
 
 interface CdpContextSlot {
   browserContextId: string;
   targetId: string;
   sessionId: string;
-  authenticatorId?: string;
+  authenticatorId?: string | undefined;
   tabs: CdpTabEntry[];
 }
 
@@ -260,7 +260,10 @@ function buildRequestInfo(
     url: req.url,
     method: req.method ?? "GET",
     headers: normalizeCdpHeaders(req.headers),
-    resourceType: typeof resourceType === "string" ? resourceType.toLowerCase() : undefined,
+    ...ifDefined(
+      typeof resourceType === "string" ? resourceType.toLowerCase() : undefined,
+      (value) => ({ resourceType: value }),
+    ),
     postData: () => postDataStr,
     postDataJSON: () => uncheckedCast(parseJsonOrNull(postDataStr)),
   };
@@ -471,7 +474,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       type: WarmResourceType;
       lifetime?: number;
       varies?: boolean;
-      origin?: string;
+      origin?: string | undefined;
       setsCookie?: boolean;
     }
   >();
@@ -1657,8 +1660,10 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   ) => {
     const frameTargetId = typeof targetInfo.targetId === "string" ? targetInfo.targetId : undefined;
     cdpChannel.addChildSession(childSid, {
-      targetId: frameTargetId,
-      url: typeof targetInfo.url === "string" ? targetInfo.url : undefined,
+      ...ifDefined(frameTargetId, (defined) => ({ targetId: defined })),
+      ...ifDefined(typeof targetInfo.url === "string" ? targetInfo.url : undefined, (defined) => ({
+        url: defined,
+      })),
     });
     const origin = parseHttpOrigin(targetInfo.url);
     if (origin) observedOrigins.add(origin);
@@ -1906,7 +1911,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       );
       const boxParams = owner.backendNodeId
         ? { backendNodeId: owner.backendNodeId }
-        : { nodeId: owner.nodeId };
+        : ifDefined(owner.nodeId, (nodeId) => ({ nodeId }));
       // Prefer Runtime.callFunctionOn so CSS transform: scale(...) + border offsets are computed accurately
       const resolved = await cdpChannel
         .sendCommand<{ object?: { objectId?: string } }>("DOM.resolveNode", boxParams)
@@ -2418,7 +2423,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       url: state.curUrl,
       method: state.curMethod,
       headers: { ...state.curHeaders },
-      resourceType: state.resourceType,
+      ...ifDefined(state.resourceType, (value) => ({ resourceType: value })),
       postData: () => postDataSnapshot,
       postDataJSON: () => uncheckedCast(parseJsonOrNull(postDataSnapshot)),
     };
@@ -5176,7 +5181,10 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
                 status: resp.status ?? 0,
                 statusText: typeof resp.statusText === "string" ? resp.statusText : "",
                 headers: normalizeCdpHeaders(resp.headers),
-                method: explicitMethod ?? requestMethods.get(`${sid ?? ""}:${requestId}`),
+                ...ifDefined(
+                  explicitMethod ?? requestMethods.get(`${sid ?? ""}:${requestId}`),
+                  (defined) => ({ method: defined }),
+                ),
                 body: () => readNetworkResponseBodyWithRetry(requestId, responseSid),
                 json: async () => {
                   const text = info.body ? await info.body() : "";

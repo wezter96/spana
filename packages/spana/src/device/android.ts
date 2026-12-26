@@ -11,8 +11,8 @@ export const ADB_TIMEOUT_MS = 30_000;
 const ADB_INSTALL_TIMEOUT_MS = 300_000;
 
 export interface AdbCommandDeps {
-  readonly command?: (file: string, args: string[], input?: string) => string;
-  readonly adbPath?: () => string | null;
+  readonly command?: ((file: string, args: string[], input?: string) => string) | undefined;
+  readonly adbPath?: (() => string | null) | undefined;
 }
 
 const defaultAdbRun = (file: string, args: string[], input?: string): string =>

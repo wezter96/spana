@@ -208,11 +208,11 @@ export interface CreateFlowAgentOptions {
   flowName: string;
   platform: string;
   app: PromiseApp;
-  cacheDir?: string;
-  cacheMode?: ReplayCacheMode;
+  cacheDir?: string | undefined;
+  cacheMode?: ReplayCacheMode | undefined;
   store?: ReplayCacheStore;
   executor?: AgentActExecutor;
-  provider?: AgentProviderConfig;
+  provider?: AgentProviderConfig | undefined;
   /** Optional custom verify/extract runner (for tests or custom LLM adapters). */
   askFn?: (input: {
     kind: "verify" | "extract";
@@ -252,7 +252,7 @@ const JsonSelectorSchema = Schema.Union([
   Schema.Struct({ accessibilityLabel: Schema.String }),
   Schema.Struct({ label: Schema.String }),
   Schema.Struct({ placeholder: Schema.String }),
-  Schema.Struct({ role: Schema.String, name: Schema.optional(Schema.String) }),
+  Schema.Struct({ role: Schema.String, name: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ css: Schema.String }),
 ]);
 
@@ -476,7 +476,7 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     };
     const res = await fetchFn(`${baseUrl}/chat/completions`, {
       method: "POST",
-      signal,
+      ...ifDefined(signal, (value) => ({ signal: value })),
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${apiKey}`,
@@ -624,7 +624,9 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
           const result = await rawExecutor.act({
             ...input,
             app: expose ? resolvingApp : options.app,
-            secretNames: expose ? exposedNames : undefined,
+            ...ifDefined(expose ? exposedNames : undefined, (value) => ({
+              secretNames: value,
+            })),
           });
           const actions = result.actions.map((a): RecordedAction => {
             if (a.kind !== "inputText" || !secrets) return a;

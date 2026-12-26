@@ -33,17 +33,17 @@ export interface TvOSDriverOptions {
   /** tvOS application bundle identifier. */
   bundleId: string;
   /** tvOS Simulator UDID (optional when auto-detected). */
-  udid?: string;
+  udid?: string | undefined;
   /** Path to `.app` bundle for install. */
-  appPath?: string;
+  appPath?: string | undefined;
   /** WebDriverAgent base URL (e.g. `"http://127.0.0.1:8100"`). */
-  wdaUrl?: string;
+  wdaUrl?: string | undefined;
   /** Driver engine: `"wda"` (Siri Remote + hierarchy) or `"simctl"` (simctl lifecycle + screenshot only). */
-  engine?: "wda" | "simctl";
+  engine?: "wda" | "simctl" | undefined;
   /** Maximum D-pad steps during coordinate focus navigation (default: 12). */
   maxDpadSteps?: number;
   /** Optional DOM channel (e.g. `spana-bridge`). */
-  domChannel?: DomChannel;
+  domChannel?: DomChannel | undefined;
   /** Injectable command runner for unit tests. */
   runner?: TvOSCommandRunner;
   /** Injectable file reader for screenshot unit tests. */

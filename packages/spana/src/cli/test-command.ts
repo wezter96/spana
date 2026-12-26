@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { FlowDefinition } from "../api/flow.js";
@@ -86,8 +87,8 @@ async function closePrelaunchedWeb(
 async function discoverSingleProcessInputs(params: {
   discoveryInput: FlowDiscoveryInput;
   outputDir: string;
-  resolvedTimingsFile?: string;
-  prelaunchedWeb?: PrelaunchedWebBrowser;
+  resolvedTimingsFile?: string | undefined;
+  prelaunchedWeb?: PrelaunchedWebBrowser | undefined;
   runStartedAt: number;
 }) {
   let flowResult;
@@ -171,7 +172,7 @@ async function persistSingleProcessArtifacts(params: {
   platforms: Platform[];
   results: TestResult[];
   selectedLoadedFlows: LoadedFlowSource[];
-  resolvedWriteTimingsFile?: string;
+  resolvedWriteTimingsFile?: string | undefined;
 }): Promise<void> {
   const sourcePathsByFlowName = new Map(
     params.selectedLoadedFlows.map((loaded) => [loaded.flow.name, loaded.sourcePath]),
@@ -218,7 +219,7 @@ function registerSignalCleanup(
 interface SingleProcessExecutionParams {
   opts: TestCommandOptions;
   config: ProvConfig;
-  configPath?: string;
+  configPath?: string | undefined;
   configDir: string;
   executionMode: string;
   resolveFromConfig: (p: string) => string;
@@ -227,8 +228,8 @@ interface SingleProcessExecutionParams {
   flowDir: string;
   outputDir: string;
   reporterNames: string;
-  resolvedWriteTimingsFile?: string;
-  prelaunchedWeb?: PrelaunchedWebBrowser;
+  resolvedWriteTimingsFile?: string | undefined;
+  prelaunchedWeb?: PrelaunchedWebBrowser | undefined;
   selectedLoadedFlows: LoadedFlowSource[];
   selectedFlows: FlowDefinition[];
   watchRoots: string[];
@@ -248,7 +249,7 @@ async function buildSingleProcessPlatformConfigs(params: {
   cloudHelper: CloudHelper | undefined;
   targetDevice: DiscoveredDevice | null;
   resolveFromConfig: (p: string) => string;
-  prelaunchedWeb?: PrelaunchedWebBrowser;
+  prelaunchedWeb?: PrelaunchedWebBrowser | undefined;
 }): Promise<PlatformConfig[]> {
   if (params.opts.parallel || params.opts.workers || params.opts.devices) {
     return buildParallelPlatformConfigs(
@@ -290,12 +291,12 @@ function notifySingleProcessReporters(
       skipped: result.skipped,
       flaky: result.flaky,
       durationMs: result.totalDurationMs,
-      platformDurations: result.platformDurations,
+      ...ifDefined(result.platformDurations, (value) => ({ platformDurations: value })),
       results: redactedResults,
       platforms,
-      bailedOut: result.bailedOut,
-      bailLimit: result.bailLimit,
-      workerStats: result.workerStats,
+      ...ifDefined(result.bailedOut, (value) => ({ bailedOut: value })),
+      ...ifDefined(result.bailLimit, (value) => ({ bailLimit: value })),
+      ...ifDefined(result.workerStats, (value) => ({ workerStats: value })),
     });
   }
 }
@@ -320,10 +321,12 @@ async function orchestrateSingleProcessFlows(params: {
   return orchestrate(selectedFlows, platformConfigs, {
     retries: opts.retries ?? config.defaults?.retries ?? 0,
     retryDelay: config.defaults?.retryDelay ?? 0,
-    bail: opts.bail,
-    durationHintsMs:
+    ...ifDefined(opts.bail, (defined) => ({ bail: defined })),
+    ...ifDefined(
       Object.keys(params.durationHintsMs).length > 0 ? params.durationHintsMs : undefined,
-    claimNextWorkUnit: remoteQueue?.claim,
+      (defined) => ({ durationHintsMs: defined }),
+    ),
+    ...ifDefined(remoteQueue?.claim, (defined) => ({ claimNextWorkUnit: defined })),
     releaseWorkUnit: remoteQueue?.release,
     scheduling: config.scheduling,
     parallelPlatforms,
@@ -524,8 +527,8 @@ async function executeSingleProcessRun(
     if (config.artifacts?.stepFrames?.enabled && !process.env.SPANA_WORKER_PROCESS) {
       const { writeSuiteFilmstrip } = await import("../core/step-filmstrip.js");
       const written = await writeSuiteFilmstrip(redactedResults, outputDir, {
-        appLabel: config.artifacts.stepFrames.appLabel,
-        exportMp4: config.artifacts.stepFrames.exportMp4,
+        ...ifDefined(config.artifacts.stepFrames.appLabel, (defined) => ({ appLabel: defined })),
+        ...ifDefined(config.artifacts.stepFrames.exportMp4, (defined) => ({ exportMp4: defined })),
       });
       if (written) {
         console.log(
@@ -566,9 +569,9 @@ function buildFlowDiscoveryInput(params: {
   flowDir: string;
   flowDirs: string[];
   workDir: string;
-  configPath?: string;
+  configPath?: string | undefined;
   platforms: Platform[];
-  resolvedTimingsFile?: string;
+  resolvedTimingsFile?: string | undefined;
   outputDir: string;
 }): FlowDiscoveryInput {
   return {
@@ -647,7 +650,7 @@ async function resolveDeviceForStandardRun(
 async function runStandardFlowExecution(params: {
   opts: TestCommandOptions;
   config: ProvConfig;
-  configPath?: string;
+  configPath?: string | undefined;
   configDir: string;
   executionMode: string;
   resolveFromConfig: (p: string) => string;
@@ -661,7 +664,7 @@ async function runStandardFlowExecution(params: {
     opts,
     config,
     ...paths,
-    configPath,
+    ...ifDefined(configPath, (defined) => ({ configPath: defined })),
     platforms,
   });
 
@@ -694,7 +697,7 @@ async function runStandardFlowExecution(params: {
     config,
     platforms,
     ...paths,
-    configPath,
+    ...ifDefined(configPath, (value) => ({ configPath: value })),
     configDir,
     reporterNames,
     resolveFromConfig,
@@ -766,7 +769,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     return runProjectsPlan({
       opts: resolvedOpts,
       config,
-      configPath,
+      ...ifDefined(configPath, (value) => ({ configPath: value })),
       configDir,
       executionMode,
       resolveFromConfig,

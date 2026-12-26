@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { Effect, Predicate, Schema } from "effect";
 import { DriverError } from "../errors.js";
@@ -339,7 +340,9 @@ export function effectFlow<T extends string = string, R extends string = string,
   }
   const definition = flow<T, R>(name, config, async (ctx) => {
     // A runner timeout aborts the signal, interrupting the body (its finalizers run).
-    await runEffectPromise(body({ ...ctx, app: effectify(ctx.app) }), { signal: ctx.signal });
+    await runEffectPromise(body({ ...ctx, app: effectify(ctx.app) }), {
+      ...ifDefined(ctx.signal, (defined) => ({ signal: defined })),
+    });
   });
   markInterruptibleFlow(definition.fn);
   return definition;

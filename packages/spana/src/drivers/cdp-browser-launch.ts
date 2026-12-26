@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { whenItems, whenItemsLazy, whenObj } from "../core/compact.js";
+import { ifDefined, whenItems, whenItemsLazy, whenObj } from "../core/compact.js";
 import { trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { DriverError } from "../errors.js";
@@ -29,29 +29,29 @@ export interface DirectCdpBrowserLaunchOptions {
    * Explicit Chromium/Chrome binary path. Omitted: `chrome-headless-shell` for headless runs (see
    * `chromiumBinary`), else Playwright's cached Chromium or system Chrome.
    */
-  executablePath?: string;
+  executablePath?: string | undefined;
   /** Which Chromium binary to launch when `executablePath` is omitted (default `"auto"`). */
-  chromiumBinary?: ChromiumBinaryChoice;
+  chromiumBinary?: ChromiumBinaryChoice | undefined;
   /** Run headless (default: true). */
-  headless?: boolean;
+  headless?: boolean | undefined;
   /** Enable Chromium OS sandbox (default: false — passes `--no-sandbox` for Ubuntu 23.10+/CI compatibility). */
-  chromiumSandbox?: boolean;
+  chromiumSandbox?: boolean | undefined;
   /** Reuse a detached warm Chromium daemon across CLI runs. */
   warmBrowser?: boolean;
   /** Isolation scope key for warm Chromium daemon (defaults to cwd hash). */
   warmBrowserScope?: string;
   /** Optional custom daemon state file path. */
-  daemonStateFile?: string;
+  daemonStateFile?: string | undefined;
   /** Unpacked browser extension directories to load into Chromium. */
-  extensions?: string[];
+  extensions?: string[] | undefined;
   /** GPU rendering mode (`"auto" | "swiftshader" | "hardware" | "disabled"`). */
-  gpu?: WebGpuMode;
+  gpu?: WebGpuMode | undefined;
   /** Enable WebGPU flags (`--enable-unsafe-webgpu`, deterministic SwiftShader when headless). */
-  webgpu?: boolean;
+  webgpu?: boolean | undefined;
   /** Extra Chrome launch flags. */
-  args?: string[];
+  args?: string[] | undefined;
   /** Browser startup timeout in ms (default: 30_000). */
-  launchTimeout?: number;
+  launchTimeout?: number | undefined;
   /**
    * Open Chromium's startup `about:blank` window (default: false). Spana drives its own browser
    * contexts, so the extra window only cost a renderer (~25–50 MiB headed). Set true when another
@@ -399,7 +399,7 @@ async function tryAttachExistingWarmBrowser(
   if (!options.warmBrowser) return null;
   const existing = await getHealthyWarmDaemon("chromium", daemonKey, {
     statusPath: "/json/version",
-    stateFile: options.daemonStateFile,
+    ...ifDefined(options.daemonStateFile, (defined) => ({ stateFile: defined })),
   });
   if (!existing) return null;
   const httpEndpoint = `http://${existing.host}:${existing.port}`;
@@ -409,7 +409,7 @@ async function tryAttachExistingWarmBrowser(
     httpEndpoint,
     browserWsUrl: wsUrl.value,
     reused: true,
-    pid: existing.pid,
+    ...ifDefined(existing.pid, (defined) => ({ pid: defined })),
     close: startWarmKeepAlive(daemonKey),
   };
 }
@@ -501,7 +501,7 @@ function finalizeWarmChildProcess(
       deviceId: daemonKey,
       host: "127.0.0.1",
       port,
-      pid: child.pid,
+      ...ifDefined(child.pid, (value) => ({ pid: value })),
       userDataDir,
       startedAt: new Date().toISOString(),
     },
@@ -601,7 +601,7 @@ async function launchDirectCdpBrowserUnlocked(
     httpEndpoint: bound.httpEndpoint,
     browserWsUrl: bound.browserWsUrl,
     reused: Boolean(options.warmBrowser),
-    pid: child.pid,
+    ...ifDefined(child.pid, (defined) => ({ pid: defined })),
     close: createChildBrowserCloser(child, userDataDir, watchers, releaseWarm),
   };
 }

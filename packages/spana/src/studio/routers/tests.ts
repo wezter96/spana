@@ -1,3 +1,4 @@
+import { ifTruthy, ifDefined } from "../../core/compact.js";
 import { StringDecoder } from "node:string_decoder";
 import { Option, Predicate, Schema } from "effect";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -76,45 +77,45 @@ const AttachmentSchema = Schema.Struct({
 
 const StepResultSchema = Schema.Struct({
   command: Schema.String,
-  selector: Schema.optional(Schema.Unknown),
+  selector: Schema.optionalKey(Schema.Unknown),
   status: Schema.Literals(["passed", "failed"]),
   durationMs: Schema.Finite,
-  timings: Schema.optional(Schema.Record(Schema.String, Schema.Finite)),
-  error: Schema.optional(Schema.String),
-  attachments: Schema.optional(Schema.Array(AttachmentSchema)),
+  timings: Schema.optionalKey(Schema.Record(Schema.String, Schema.Finite)),
+  error: Schema.optionalKey(Schema.String),
+  attachments: Schema.optionalKey(Schema.Array(AttachmentSchema)),
 });
 
 const FlowErrorSchema = Schema.Struct({
   message: Schema.String,
-  stack: Schema.optional(Schema.String),
+  stack: Schema.optionalKey(Schema.String),
   category: FailureCategorySchema,
-  suggestion: Schema.optional(Schema.String),
-  errorCode: Schema.optional(Schema.String),
-  location: Schema.optional(
+  suggestion: Schema.optionalKey(Schema.String),
+  errorCode: Schema.optionalKey(Schema.String),
+  location: Schema.optionalKey(
     Schema.Struct({
       file: Schema.String,
       line: Schema.Finite,
       column: Schema.Finite,
     }),
   ),
-  codeFrame: Schema.optional(Schema.String),
+  codeFrame: Schema.optionalKey(Schema.String),
 });
 
 const StreamedFlowEventJsonSchema = Schema.fromJsonString(
   Schema.Struct({
-    event: Schema.optional(Schema.String),
-    name: Schema.optional(Schema.String),
-    platform: Schema.optional(PlatformSchema),
-    status: Schema.optional(Schema.Literals(["passed", "failed", "skipped"])),
-    durationMs: Schema.optional(Schema.Finite),
-    error: Schema.optional(FlowErrorSchema),
-    steps: Schema.optional(Schema.Array(StepResultSchema)),
-    attachments: Schema.optional(Schema.Array(AttachmentSchema)),
-    total: Schema.optional(Schema.Finite),
-    passed: Schema.optional(Schema.Finite),
-    failed: Schema.optional(Schema.Finite),
-    skipped: Schema.optional(Schema.Finite),
-    flaky: Schema.optional(Schema.Finite),
+    event: Schema.optionalKey(Schema.String),
+    name: Schema.optionalKey(Schema.String),
+    platform: Schema.optionalKey(PlatformSchema),
+    status: Schema.optionalKey(Schema.Literals(["passed", "failed", "skipped"])),
+    durationMs: Schema.optionalKey(Schema.Finite),
+    error: Schema.optionalKey(FlowErrorSchema),
+    steps: Schema.optionalKey(Schema.Array(StepResultSchema)),
+    attachments: Schema.optionalKey(Schema.Array(AttachmentSchema)),
+    total: Schema.optionalKey(Schema.Finite),
+    passed: Schema.optionalKey(Schema.Finite),
+    failed: Schema.optionalKey(Schema.Finite),
+    skipped: Schema.optionalKey(Schema.Finite),
+    flaky: Schema.optionalKey(Schema.Finite),
   }),
 );
 
@@ -124,8 +125,8 @@ const DiscoveredFlowsJsonSchema = Schema.fromJsonString(
   Schema.Array(
     Schema.Struct({
       name: Schema.String,
-      tags: Schema.optional(Schema.Array(Schema.String)),
-      platforms: Schema.optional(Schema.Array(Schema.String)),
+      tags: Schema.optionalKey(Schema.Array(Schema.String)),
+      platforms: Schema.optionalKey(Schema.Array(Schema.String)),
     }),
   ),
 );
@@ -155,13 +156,15 @@ interface ActiveRun {
 
 interface RunRequestInput {
   platforms: Array<"web" | "android" | "ios">;
-  flowDir?: string;
-  tags?: string[];
-  grep?: string;
-  captureScreenshots?: boolean;
-  captureSteps?: boolean;
-  record?: boolean;
-  devices?: Array<{ platform: "web" | "android" | "ios"; deviceId?: string }>;
+  flowDir?: string | undefined;
+  tags?: string[] | undefined;
+  grep?: string | undefined;
+  captureScreenshots?: boolean | undefined;
+  captureSteps?: boolean | undefined;
+  record?: boolean | undefined;
+  devices?:
+    | Array<{ platform: "web" | "android" | "ios"; deviceId?: string | undefined }>
+    | undefined;
 }
 
 const activeRuns = new Map<string, ActiveRun>();
@@ -181,7 +184,7 @@ function toPlatform(value: string): Platform | null {
 }
 
 export function buildDeviceSelectionArgs(
-  devices?: Array<{ platform: Platform; deviceId?: string }>,
+  devices?: Array<{ platform: Platform; deviceId?: string | undefined }>,
 ): string[] {
   if (!devices || devices.length === 0) {
     return [];
@@ -283,10 +286,10 @@ function toFlowError(err: StreamedFlowEvent["error"]): FlowError | undefined {
 }
 
 function toStepResults(root: string, steps: StreamedFlowEvent["steps"]): StepResult[] | undefined {
-  return steps?.map((step) => ({
+  return steps?.map(({ attachments, timings, ...step }) => ({
     ...step,
-    timings: step.timings ? { ...step.timings } : undefined,
-    attachments: mapAttachments(root, step.attachments),
+    ...ifTruthy(timings, (values) => ({ timings: { ...values } })),
+    ...ifTruthy(mapAttachments(root, attachments), (mapped) => ({ attachments: mapped })),
   }));
 }
 
@@ -296,8 +299,8 @@ function applyStreamedFlowResult(run: ActiveRun, event: StreamedFlowEvent): void
     platform: event.platform ?? "web",
     status: event.status ?? (event.event === "flowPass" ? "passed" : "failed"),
     durationMs: event.durationMs ?? 0,
-    error: toFlowError(event.error),
-    steps: toStepResults(run.root, event.steps),
+    ...ifDefined(toFlowError(event.error), (value) => ({ error: value })),
+    ...ifDefined(toStepResults(run.root, event.steps), (value) => ({ steps: value })),
     attachments: mapAttachments(run.root, event.attachments),
   });
 }

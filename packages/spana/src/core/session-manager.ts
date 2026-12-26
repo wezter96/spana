@@ -1,3 +1,4 @@
+import { ifDefined } from "./compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { createFinalizerScope, type FinalizerScope } from "./finalizer-scope.js";
 import { createPromiseApp } from "../api/app.js";
@@ -56,7 +57,7 @@ export function createSessions(
 
       const app = createPromiseApp(driver, baseUrl, coordConfig, undefined, {
         platform: "web",
-        flowContext,
+        ...ifDefined(flowContext, (defined) => ({ flowContext: defined })),
       });
       const expect = createPromiseExpect(driver, coordConfig, undefined, flowContext);
 

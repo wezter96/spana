@@ -9,7 +9,7 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { FlowResult } from "../report/types.js";
 import type { StepFramesConfig } from "../schemas/config.js";
 import { safeArtifactName } from "./artifacts.js";
-import { ifTruthy, whenObj } from "./compact.js";
+import { ifTruthy } from "./compact.js";
 import { annotateFrameNative, comparePngNative, fingerprintPngNative } from "./native-accel.js";
 import { isRecord } from "./type-guards.js";
 
@@ -424,7 +424,7 @@ export function buildSuiteFilmstripManifest(
         hash: f.hash,
         deduped: f.deduped,
         ...ifTruthy(f.tapPoint, (v) => ({ tapPoint: v })),
-        ...whenObj(relDiff, { visualDiff: relDiff }),
+        ...ifTruthy(relDiff, (visualDiff) => ({ visualDiff })),
       });
     }
     const perfSummary = res.webPerf

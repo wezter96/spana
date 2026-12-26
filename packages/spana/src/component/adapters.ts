@@ -4,7 +4,7 @@ import type { ComponentFramework, ComponentProps, InlineComponent } from "./type
 export interface HarnessSpec {
   readonly framework: ComponentFramework;
   /** URL of the component module. Absent when `template` or `factorySource` is set. */
-  readonly componentUrl?: string;
+  readonly componentUrl?: string | undefined;
   /** HTML only: template markup mounted as-is. */
   readonly template?: string;
   /** HTML only: `(props) => string | Node` source. */

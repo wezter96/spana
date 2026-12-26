@@ -14,6 +14,7 @@
  * stall: the browser reports the navigation's start long before the response.
  */
 
+import { ifDefined } from "../core/compact.js";
 import { isCdpJsonObject, type CdpJsonObject, type CdpJsonValue } from "../channels/cdp-client.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
@@ -25,9 +26,9 @@ function asCdpObject(value: CdpJsonValue): CdpJsonObject | undefined {
 function parseNavigateResult(value: CdpJsonValue): NavigateResult | null {
   if (!isRecord(value)) return null;
   return {
-    frameId: asOptString(value["frameId"]),
-    loaderId: asOptString(value["loaderId"]),
-    errorText: asOptString(value["errorText"]),
+    ...ifDefined(asOptString(value["frameId"]), (defined) => ({ frameId: defined })),
+    ...ifDefined(asOptString(value["loaderId"]), (defined) => ({ loaderId: defined })),
+    ...ifDefined(asOptString(value["errorText"]), (defined) => ({ errorText: defined })),
   };
 }
 
@@ -58,7 +59,7 @@ export interface NavigateOptions {
   /** Session that navigates (`undefined`: the channel's active session). */
   sessionId?: string;
   /** Session whose events count as progress (default `sessionId`; none: any session). */
-  eventSessionId?: string;
+  eventSessionId?: string | undefined;
   /** Total budget for the reply, as the plain `Page.navigate` timeout. */
   timeoutMs: number;
   /** Main frame id when known, so child-frame loads do not count as progress. */

@@ -37,7 +37,7 @@ export interface ComponentServerOptions {
   /** Project root: Vite and the framework packages are resolved from here. */
   readonly rootDir: string;
   /** Inline Vite config, a Vite config file path, or `false` to serve plain ESM without Vite. */
-  readonly viteConfig?: Record<string, unknown> | string | false;
+  readonly viteConfig?: Record<string, unknown> | string | false | undefined;
 }
 
 export interface ComponentServer {

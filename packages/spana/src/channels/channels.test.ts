@@ -216,7 +216,7 @@ describe("Android WebView CDP channel", () => {
     expect(sockets).toEqual([
       { socketName: "webview_devtools_remote_4321", pid: 4321 },
       { socketName: "webview_devtools_remote_9876", pid: 9876 },
-      { socketName: "chrome_devtools_remote", pid: undefined },
+      { socketName: "chrome_devtools_remote" },
     ]);
 
     expect(selectAndroidWebViewSocket(sockets, [9876])?.socketName).toBe(

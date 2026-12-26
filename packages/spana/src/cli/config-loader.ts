@@ -13,7 +13,7 @@ import {
 const DEFAULT_CONFIG_CANDIDATES = ["spana.config.ts", "packages/spana/spana.config.ts"];
 
 export interface LoadConfigOptions {
-  configPath?: string;
+  configPath?: string | undefined;
   cwd?: string;
   allowMissing?: boolean;
 }
@@ -23,7 +23,7 @@ export interface LoadedConfig {
   configPath?: string;
 }
 
-function resolveIfRelative(baseDir: string, value?: string): string | undefined {
+function resolveIfRelative(baseDir: string, value: string): string {
   if (!value) {
     return value;
   }

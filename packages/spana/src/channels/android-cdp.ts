@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { execFileSync } from "node:child_process";
 import { allocateFreePort, releasePort } from "../core/port-allocator.js";
 import { findADB, adbShell, ADB_TIMEOUT_MS } from "../device/android.js";
@@ -13,9 +14,9 @@ export interface AndroidWebViewSocket {
 
 export interface AndroidWebViewCdpOptions {
   serial: string;
-  packageName?: string;
+  packageName?: string | undefined;
   /** Optional explicit local TCP port to forward to */
-  localPort?: number;
+  localPort?: number | undefined;
   /** Optional explicit abstract socket name (skips /proc/net/unix discovery) */
   socketName?: string;
   timeoutMs?: number;
@@ -40,7 +41,7 @@ export function parseAndroidWebViewSockets(procNetUnixOutput: string): AndroidWe
     if (seen.has(socketName)) continue;
     seen.add(socketName);
     const pid = match[2] ? Number.parseInt(match[2], 10) : undefined;
-    sockets.push({ socketName, pid });
+    sockets.push({ socketName, ...ifDefined(pid, (value) => ({ pid: value })) });
   }
 
   return sockets;
@@ -126,7 +127,7 @@ export class AndroidWebViewCdpChannel implements DomChannel {
       body: string;
     };
   }> = [];
-  private enableInterception?: Promise<unknown>;
+  private enableInterception: Promise<unknown> | undefined;
 
   constructor(options: AndroidWebViewCdpOptions) {
     this.options = options;
@@ -327,14 +328,23 @@ export class AndroidWebViewCdpChannel implements DomChannel {
             })
             .join(""),
         );
-        this.routes.push({ matches: (url) => regex.test(url), response });
+        this.routes.push({
+          matches: (url) => regex.test(url),
+          ...ifDefined(response, (value) => ({ response: value })),
+        });
       } else {
-        this.routes.push({ matches: (url) => url.includes(matcher), response });
+        this.routes.push({
+          matches: (url) => url.includes(matcher),
+          ...ifDefined(response, (value) => ({ response: value })),
+        });
       }
       return;
     }
     const regex = new RegExp(matcher.source, matcher.flags.replaceAll(/[gy]/g, ""));
-    this.routes.push({ matches: (url) => regex.test(url), response });
+    this.routes.push({
+      matches: (url) => regex.test(url),
+      ...ifDefined(response, (value) => ({ response: value })),
+    });
   }
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {

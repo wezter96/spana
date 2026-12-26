@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Effect } from "effect";
@@ -16,7 +17,7 @@ const execFileAsync = promisify(execFile);
 export interface NativeBridgeDriverOptions extends NativeBridgeOptions {
   platform: "ios" | "android";
   appId?: string;
-  androidSerial?: string;
+  androidSerial?: string | undefined;
 }
 
 function parseBridgeNode(raw: unknown): Element {
@@ -254,8 +255,8 @@ export function createNativeBridgeDriver(
           );
           return {
             ok: res.ok,
-            failedIndex: res.failedIndex,
-            error: res.error,
+            ...ifDefined(res.failedIndex, (defined) => ({ failedIndex: defined })),
+            ...ifDefined(res.error, (defined) => ({ error: defined })),
             steps: Array.isArray(res.steps) ? res.steps : [],
           };
         }),

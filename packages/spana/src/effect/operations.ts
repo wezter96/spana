@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { Effect, Schema } from "effect";
 import { resolveBatchOps, type BatchInput } from "../api/batch.js";
 import { formatEvaluateCommand, resolveFlowUrl } from "../api/app.js";
@@ -60,7 +61,7 @@ export function operation<A, E, R = never>(
     const recorded = session.recorder?.recordEffect
       ? session.recorder.recordEffect(command, traced, {
           selector: opts.selector,
-          captureScreenshot: opts.captureScreenshot,
+          ...ifDefined(opts.captureScreenshot, (defined) => ({ captureScreenshot: defined })),
           callSite,
         })
       : traced;
@@ -174,7 +175,7 @@ export const waitForFunction = (
       () => (arg === undefined ? s.driver.evaluate(script) : s.driver.evaluate(script, arg)),
       {
         timeout: options.timeout ?? s.coordinatorConfig.defaults?.timeout ?? 5000,
-        pollInterval: options.pollInterval,
+        ...ifDefined(options.pollInterval, (defined) => ({ pollInterval: defined })),
       },
     ),
   );
@@ -265,7 +266,7 @@ export const batch = (
               selector: st.selector,
               status: st.status,
               durationMs: st.durationMs,
-              error: st.error,
+              ...ifDefined(st.error, (defined) => ({ error: defined })),
             })),
             batchStartedAt,
           );

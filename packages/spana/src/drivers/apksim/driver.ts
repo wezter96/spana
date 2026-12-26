@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
@@ -438,7 +439,7 @@ async function connectApkSim(
       deviceId: scope,
       host: "127.0.0.1",
       port: launched.port,
-      pid: launched.child.pid,
+      ...ifDefined(launched.child.pid, (value) => ({ pid: value })),
       bundleId: packageName,
       startedAt: new Date().toISOString(),
     });
@@ -456,7 +457,7 @@ async function createApkSimState(
   return {
     packageName,
     send: options.sender ?? persistent!.send,
-    closeSocket: persistent?.close,
+    ...ifDefined(persistent?.close, (defined) => ({ closeSocket: defined })),
     port,
     ownedPort: child ? port : null,
     child,

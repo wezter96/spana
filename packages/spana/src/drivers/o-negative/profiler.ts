@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import type { CpuHotspot, FrameMetrics, ProfileReport } from "../../profiler/types.js";
 import type { ONegativeEyeSeen, ONegativeEyeShot } from "./client.js";
 
@@ -123,7 +124,7 @@ export function buildONegativeProfileReport(
     platform,
     startedAtMs,
     durationMs,
-    frames,
+    ...ifDefined(frames, (value) => ({ frames: value })),
     memory: {
       rssMb: round2(seen.held.bytes / (1024 * 1024)),
       peakMb: round2(seen.held.limit / (1024 * 1024)),
@@ -134,9 +135,9 @@ export function buildONegativeProfileReport(
       maxLongTaskMs: totalsMs.at(-1) ?? 0,
       topFunctions: topHotspots,
     },
-    phaseAverages,
+    ...ifDefined(phaseAverages, (value) => ({ phaseAverages: value })),
     slowestFrames,
-    modelTrace: seen.model || undefined,
-    warnings: warnings.length > 0 ? warnings : undefined,
+    ...ifDefined(seen.model || undefined, (value) => ({ modelTrace: value })),
+    ...ifDefined(warnings.length > 0 ? warnings : undefined, (value) => ({ warnings: value })),
   };
 }

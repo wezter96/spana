@@ -3,6 +3,7 @@
  * headless browser that speaks CDP) itself and drives it over the Direct CDP path, like a Chromium
  * it launched. `spana install obscura` downloads a pinned release whose checksum is fixed here.
  */
+import { ifDefined } from "../core/compact.js";
 import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -312,7 +313,7 @@ export async function launchObscura(
       httpEndpoint: `http://127.0.0.1:${record.port}`,
       browserWsUrl: `ws://127.0.0.1:${record.port}${record.websocket_path}`,
       reused: false,
-      pid: child.pid,
+      ...ifDefined(child.pid, (defined) => ({ pid: defined })),
       close,
     };
   }

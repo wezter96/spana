@@ -293,7 +293,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
       const fx = bplistFixtures;
       let phase: 1 | 2 = 1;
       let socketDestroyed = false;
-      const receivedOuters: Array<{ method: string; targetId?: string }> = [];
+      const receivedOuters: Array<{ method: string; targetId?: string | undefined }> = [];
 
       class ModernWebInspectorSocket extends Socket {
         override write(data: string | Uint8Array): boolean {
@@ -482,7 +482,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
   });
 
   test("0006: UiAutomator2Client.setFocusedText sends POST /keys with replace: true", async () => {
-    const requests: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const requests: Array<{ url: string; method?: string | undefined; body?: unknown }> = [];
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (c) => chunks.push(c));

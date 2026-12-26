@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { BrowserRouteHandler, BrowserRouteMatcher } from "../drivers/raw-driver.js";
@@ -146,15 +147,27 @@ function defaultResolveActor(req: {
   const userHeader = req.headers["x-test-user"] ?? "test-user";
   const wsHeader = req.headers["x-test-workspace"] ?? req.query.get("workspaceId") ?? undefined;
   if (roleHeader) {
-    return { id: userHeader, role: roleHeader, workspaceId: wsHeader };
+    return {
+      id: userHeader,
+      role: roleHeader,
+      ...ifDefined(wsHeader, (defined) => ({ workspaceId: defined })),
+    };
   }
   const auth = req.headers["authorization"];
   if (auth?.startsWith("Bearer ")) {
     const token = auth.slice(7).trim();
     if (token.startsWith("role:")) {
-      return { id: userHeader, role: token.slice(5), workspaceId: wsHeader };
+      return {
+        id: userHeader,
+        role: token.slice(5),
+        ...ifDefined(wsHeader, (defined) => ({ workspaceId: defined })),
+      };
     }
-    return { id: token || userHeader, role: "member", workspaceId: wsHeader };
+    return {
+      id: token || userHeader,
+      role: "member",
+      ...ifDefined(wsHeader, (defined) => ({ workspaceId: defined })),
+    };
   }
   return null;
 }
@@ -200,7 +213,10 @@ function checkPermission(
     }
     return null;
   }
-  const verdict = typeof rule === "function" ? rule({ op, actor, record, req }) : true;
+  const verdict =
+    typeof rule === "function"
+      ? rule({ op, actor, ...ifDefined(record, (value) => ({ record: value })), req })
+      : true;
   if (verdict === true) return null;
   if (verdict === false) {
     return actor
@@ -532,7 +548,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
           path: reqCtx.path,
           slot,
           status: response.status,
-          actorRole: actor?.role,
+          ...ifDefined(actor?.role, (value) => ({ actorRole: value })),
         });
       }
       return response;
@@ -646,7 +662,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
           method: req.method,
           url: req.url,
           headers: req.headers,
-          bodyText: req.postData() ?? undefined,
+          ...ifDefined(req.postData() ?? undefined, (value) => ({ bodyText: value })),
         });
         const body = await webRes.text();
         const headers: Record<string, string> = {};

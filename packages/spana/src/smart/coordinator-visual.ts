@@ -158,17 +158,17 @@ export const runAxeAuditEffect = Effect.fn("Spana.runAxeAuditEffect")(function* 
 });
 
 interface ScreenshotOptions {
-  threshold?: number;
-  maxDiffPixelRatio?: number;
-  comparisonWorkers?: number;
+  threshold?: number | undefined;
+  maxDiffPixelRatio?: number | undefined;
+  comparisonWorkers?: number | undefined;
   mask?: Array<{ x: number; y: number; width: number; height: number }>;
-  maskSelectors?: ExtendedSelector[];
-  maskColor?: string;
-  fullPage?: boolean;
-  updateBaselines?: boolean;
-  missingBaseline?: "write" | "fail";
-  outputDir?: string;
-  baselinesDir?: string;
+  maskSelectors?: ExtendedSelector[] | undefined;
+  maskColor?: string | undefined;
+  fullPage?: boolean | undefined;
+  updateBaselines?: boolean | undefined;
+  missingBaseline?: "write" | "fail" | undefined;
+  outputDir?: string | undefined;
+  baselinesDir?: string | undefined;
 }
 
 type PixelBox = { x: number; y: number; width: number; height: number };

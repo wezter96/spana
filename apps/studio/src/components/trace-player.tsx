@@ -58,7 +58,7 @@ const VIEW_LABELS: Record<View, string> = {
   Frame: "Step frame",
 };
 
-function Player({ trace, video }: { trace?: Trace; video?: string }) {
+function Player({ trace, video }: { trace?: Trace | undefined; video?: string | undefined }) {
   const [index, setIndex] = useState(0);
   const [tab, setTab] = useState<(typeof tabs)[number]>("Action");
   const [picked, setView] = useState<View>();

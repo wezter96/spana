@@ -176,7 +176,10 @@ export class IosHidClient {
     const binaryPath =
       options?.binaryPath ??
       (envBinary && existsSync(envBinary) ? envBinary : undefined) ??
-      ensureIosHidBinary({ cacheDir: options?.cacheDir, sourcePath: options?.sourcePath });
+      ensureIosHidBinary({
+        ...ifDefined(options?.cacheDir, (defined) => ({ cacheDir: defined })),
+        ...ifDefined(options?.sourcePath, (defined) => ({ sourcePath: defined })),
+      });
     if (!binaryPath) {
       throw new Error("spana-ios-hid binary unavailable on this host");
     }

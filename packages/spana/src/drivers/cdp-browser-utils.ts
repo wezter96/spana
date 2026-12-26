@@ -166,26 +166,28 @@ export interface LightweightCdpDriverOptions {
   /** Record a HAR from Network events for `artifacts.har` and `app.getHAR()`. Default: false. */
   recordHar?: boolean | CdpHarOptions;
   /** Optional viewport dimensions & mobile metrics reported to coordinator (default: 1280×720). */
-  viewport?: {
-    width: number;
-    height: number;
-    deviceScaleFactor?: number;
-    mobile?: boolean;
-    isMobile?: boolean;
-    hasTouch?: boolean;
-  };
+  viewport?:
+    | {
+        width: number;
+        height: number;
+        deviceScaleFactor?: number;
+        mobile?: boolean;
+        isMobile?: boolean;
+        hasTouch?: boolean;
+      }
+    | undefined;
   /** Device pixel ratio override (default: `viewport.deviceScaleFactor ?? 1`). */
-  deviceScaleFactor?: number;
+  deviceScaleFactor?: number | undefined;
   /** Emulate mobile device metrics (`isMobile` alias also accepted). */
-  mobile?: boolean;
+  mobile?: boolean | undefined;
   /** Playwright-compatible alias for `mobile`. */
-  isMobile?: boolean;
+  isMobile?: boolean | undefined;
   /** Enable touch event emulation (`Emulation.setTouchEmulationEnabled`). */
-  hasTouch?: boolean;
+  hasTouch?: boolean | undefined;
   /** HTTP Basic/Digest authentication credentials answered via CDP `Fetch.authRequired`. */
-  httpCredentials?: HttpCredentials;
+  httpCredentials?: HttpCredentials | undefined;
   /** Evaluation timeout in ms (default: 10_000). */
-  evaluateTimeout?: number;
+  evaluateTimeout?: number | undefined;
   /** Navigation timeout in ms for `openLink`, `launchApp`, `reload`, `back`, `forward` (default: 30_000). */
   navigationTimeout?: number;
   /**
@@ -195,7 +197,7 @@ export interface LightweightCdpDriverOptions {
    */
   useBrowserContexts?: boolean;
   /** Pre-warm the next isolated CDP browser context while the current flow runs, and dispose old contexts asynchronously. */
-  freshContextPerFlow?: boolean;
+  freshContextPerFlow?: boolean | undefined;
   /**
    * Context isolation mode when `freshContextPerFlow` is enabled:
    * - `"hot-cache"` (default in v0.14+): keeps Chromium's HTTP & V8 bytecode caches warm while
@@ -210,7 +212,7 @@ export interface LightweightCdpDriverOptions {
    * Optional JS expression evaluated between flows when `contextIsolation: "hydrated"` is active
    * (e.g. `"window.__spanaReset?.()"`). When omitted, calls `window.__spanaReset()` if present.
    */
-  hydratedResetScript?: string;
+  hydratedResetScript?: string | undefined;
   /**
    * With `contextIsolation: "fresh"`, fill each pre-created context's own HTTP cache with the
    * cacheable static assets (scripts, styles, fonts, images with `immutable`/`max-age` or a
@@ -221,29 +223,29 @@ export interface LightweightCdpDriverOptions {
    * fresh is already as fast as hot-cache; on a loaded one this moves the downloads off the
    * flow's critical path but does not remove them, and measured no clear gain (0.27.1 notes).
    */
-  freshCacheWarm?: boolean;
+  freshCacheWarm?: boolean | undefined;
   /** Install persistent `window.__spanaRt` once per document to cut CDP wire payload ~100× (default: true on live sockets). */
   useInjectedRuntime?: boolean;
   /** Navigation wait condition (`"domcontentloaded"`, `"load"`, or `"commit"`). Default: `"domcontentloaded"` in browser-context mode. */
   waitUntil?: "domcontentloaded" | "load" | "networkidle" | "commit";
   /** Collapse CSS transitions & animations to 0.001ms via `Page.addScriptToEvaluateOnNewDocument`. */
-  instantAnimations?: boolean;
+  instantAnimations?: boolean | undefined;
   profiling?: boolean;
   /** Abort specified resource types before hitting the network. */
-  blockResources?: Array<"image" | "font" | "media" | "stylesheet">;
+  blockResources?: Array<"image" | "font" | "media" | "stylesheet"> | undefined;
   /** Automatically attach a CDP WebAuthn virtual authenticator (passkey) to every context. */
-  virtualAuthenticator?: boolean | VirtualAuthenticatorOptions;
+  virtualAuthenticator?: boolean | VirtualAuthenticatorOptions | undefined;
   /** Optional Playwright-compatible storageState JSON path to preload into contexts. */
-  storageState?: string;
+  storageState?: string | undefined;
   /** Emulate `prefers-color-scheme`, `prefers-reduced-motion`, `locale`, or `timezoneId` on every context. */
-  emulation?: BrowserEmulationOptions;
+  emulation?: BrowserEmulationOptions | undefined;
   /**
    * Sanitize Chromium's default `HeadlessChrome/` User-Agent token to `Chrome/` when no
    * explicit `emulation.userAgent` (or `--user-agent=` flag) is provided. Default: `true`.
    */
   sanitizeHeadlessUserAgent?: boolean;
   /** Optional JS expression evaluated before fail-fast idle checks (sets `window.__SPANA_APP_READY__`). */
-  readyExpression?: string;
+  readyExpression?: string | undefined;
   /** @internal Mark channel permanently closed on `killApp()` (used by `createIsolatedContext`). */
   _markClosedOnKill?: boolean;
   /** Injectable fetch & WebSocket factory for tests. */

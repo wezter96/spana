@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { Data, Predicate } from "effect";
 import type { Platform } from "../schemas/selector.js";
 import type { ArtifactConfig, WebViewportConfig } from "../schemas/config.js";
@@ -16,7 +17,10 @@ export class FlowSkippedError extends Data.TaggedError("FlowSkippedError")<{
   readonly message: string;
 }> {
   constructor(reason?: string) {
-    super({ reason, message: reason ? `Flow skipped: ${reason}` : "Flow skipped" });
+    super({
+      ...ifDefined(reason, (value) => ({ reason: value })),
+      message: reason ? `Flow skipped: ${reason}` : "Flow skipped",
+    });
     this.name = "FlowSkippedError";
   }
 }

@@ -94,8 +94,8 @@ function expandExampleTable(
     const expandedSteps: GherkinStep[] = scenario.steps.map((s) => ({
       keyword: s.keyword,
       text: replaceOutlinePlaceholders(s.text, replacements),
-      dataTable: s.dataTable,
-      docString: s.docString,
+      ...ifDefined(s.dataTable, (defined) => ({ dataTable: defined })),
+      ...ifDefined(s.docString, (defined) => ({ docString: defined })),
     }));
 
     flows.push(
@@ -273,8 +273,8 @@ function buildFlowDefinition(
   const { platforms, timeout, filteredTags } = extractFlowTags(tags);
 
   const config: FlowConfig = {
-    tags: filteredTags.length > 0 ? filteredTags : undefined,
-    platforms: platforms.length > 0 ? platforms : undefined,
+    ...ifDefined(filteredTags.length > 0 ? filteredTags : undefined, (value) => ({ tags: value })),
+    ...ifDefined(platforms.length > 0 ? platforms : undefined, (value) => ({ platforms: value })),
     autoLaunch: false, // Gherkin flows use Background/Given steps to navigate
     ...ifDefined(timeout, (v) => ({ timeout: v })),
   };
@@ -284,7 +284,7 @@ function buildFlowDefinition(
   return {
     name,
     config,
-    sourcePath: filePath,
+    ...ifDefined(filePath, (value) => ({ sourcePath: value })),
     fn: async (flowCtx) => {
       const matcher = createStepMatcher(globalRegistry.getSteps());
       const state = new Map<string, unknown>();

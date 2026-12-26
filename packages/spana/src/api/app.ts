@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { verifyPendingReplays } from "./agent-fixture.js";
 import { resolveBatchOps, type BatchInput } from "./batch.js";
 import {
@@ -1421,7 +1422,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     },
     evaluate: (expression) => runEffectPromise(driver.evaluate(expression)),
     cdp: () => driver.getCdpSession?.(),
-    registerCleanup: options.onRegisterCleanup,
+    ...ifDefined(options.onRegisterCleanup, (value) => ({ registerCleanup: value })),
   });
   const profilerClient: AppProfiler = {
     start: (opts) => runStep("profiler.start", () => profiler.start(opts)),
@@ -1716,12 +1717,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
       runStep("accessibilityAudit", () =>
         runEffectPromise(
           coord.runAccessibilityAudit(platform ?? "web", {
-            rules: auditOpts?.rules,
-            disableRules: auditOpts?.disableRules,
-            tags: auditOpts?.tags,
-            targetSelector: auditOpts?.targetSelector,
-            includeSelectors: auditOpts?.include,
-            excludeSelectors: auditOpts?.exclude,
+            ...ifDefined(auditOpts?.rules, (defined) => ({ rules: defined })),
+            ...ifDefined(auditOpts?.disableRules, (defined) => ({ disableRules: defined })),
+            ...ifDefined(auditOpts?.tags, (defined) => ({ tags: defined })),
+            ...ifDefined(auditOpts?.targetSelector, (defined) => ({ targetSelector: defined })),
+            ...ifDefined(auditOpts?.include, (defined) => ({ includeSelectors: defined })),
+            ...ifDefined(auditOpts?.exclude, (defined) => ({ excludeSelectors: defined })),
           }),
         ),
       ),
@@ -2037,7 +2038,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
               () => (arg === undefined ? evalEffect<Result>(fn) : evalEffect<Result>(fn, arg)),
               {
                 timeout: opts?.timeout ?? config.defaults?.timeout ?? 5000,
-                pollInterval: opts?.pollInterval,
+                ...ifDefined(opts?.pollInterval, (defined) => ({ pollInterval: defined })),
               },
             ),
           ),
@@ -2079,7 +2080,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
               ? driver.takeFullPageScreenshot()
               : driver.takeScreenshot,
           ),
-        { name },
+        { ...ifDefined(name, (defined) => ({ name: defined })) },
       ),
     boundingBox: (selector, opts) =>
       runStep(
@@ -2613,7 +2614,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             const resolved = yield* Effect.result(
               resolveElementAcrossChannels(driver, selector, config.parse, undefined, {
                 forAction: false,
-                platform: config.platform,
+                ...ifDefined(config.platform, (defined) => ({ platform: defined })),
               }),
             );
             return Result.isSuccess(resolved) && resolved.success !== undefined;
@@ -2977,7 +2978,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             selector: s.selector,
             status: s.status,
             durationMs: s.durationMs,
-            error: s.error,
+            ...ifDefined(s.error, (defined) => ({ error: defined })),
           })),
           batchStartedAt,
         );

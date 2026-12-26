@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { RuntimeResult } from "./types.js";
@@ -45,9 +46,9 @@ export async function buildAppiumAndroidRuntime(
       metadata: {
         platform: "android",
         mode: "appium",
-        sessionId,
+        ...ifDefined(sessionId, (defined) => ({ sessionId: defined })),
         sessionCaps,
-        provider: providerName,
+        ...ifDefined(providerName, (defined) => ({ provider: defined })),
       },
     },
     engineConfig: {
@@ -56,10 +57,12 @@ export async function buildAppiumAndroidRuntime(
       coordinatorConfig: {
         parse: parseAndroidHierarchy,
         defaults: {
-          timeout: config.defaults?.waitTimeout,
-          pollInterval: config.defaults?.pollInterval,
-          settleTimeout: config.defaults?.settleTimeout,
-          initialPollInterval: config.defaults?.initialPollInterval,
+          ...ifDefined(config.defaults?.waitTimeout, (defined) => ({ timeout: defined })),
+          ...ifDefined(config.defaults?.pollInterval, (defined) => ({ pollInterval: defined })),
+          ...ifDefined(config.defaults?.settleTimeout, (defined) => ({ settleTimeout: defined })),
+          ...ifDefined(config.defaults?.initialPollInterval, (defined) => ({
+            initialPollInterval: defined,
+          })),
         },
         waitForIdleTimeout: config.defaults?.waitForIdleTimeout,
         typingDelay: config.defaults?.typingDelay,
@@ -127,9 +130,9 @@ export async function buildAppiumIOSRuntime(
       metadata: {
         platform: "ios",
         mode: "appium",
-        sessionId,
+        ...ifDefined(sessionId, (defined) => ({ sessionId: defined })),
         sessionCaps,
-        provider: providerName,
+        ...ifDefined(providerName, (defined) => ({ provider: defined })),
       },
     },
     engineConfig: {
@@ -138,10 +141,12 @@ export async function buildAppiumIOSRuntime(
       coordinatorConfig: {
         parse: parseIOSHierarchy,
         defaults: {
-          timeout: config.defaults?.waitTimeout,
-          pollInterval: config.defaults?.pollInterval,
-          settleTimeout: config.defaults?.settleTimeout,
-          initialPollInterval: config.defaults?.initialPollInterval,
+          ...ifDefined(config.defaults?.waitTimeout, (defined) => ({ timeout: defined })),
+          ...ifDefined(config.defaults?.pollInterval, (defined) => ({ pollInterval: defined })),
+          ...ifDefined(config.defaults?.settleTimeout, (defined) => ({ settleTimeout: defined })),
+          ...ifDefined(config.defaults?.initialPollInterval, (defined) => ({
+            initialPollInterval: defined,
+          })),
         },
         waitForIdleTimeout: config.defaults?.waitForIdleTimeout,
         typingDelay: config.defaults?.typingDelay,

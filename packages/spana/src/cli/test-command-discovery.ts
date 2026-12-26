@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { Predicate } from "effect";
 import { dirname } from "node:path";
 import type { FlowDefinition } from "../api/flow.js";
@@ -30,18 +31,18 @@ export interface FlowDiscoveryInput {
   flowDir: string;
   flowDirs?: string[];
   cwd?: string;
-  configPath?: string;
-  tags?: string[];
-  grep?: string;
-  grepInvert?: string;
-  passWithNoTests?: boolean;
+  configPath?: string | undefined;
+  tags?: string[] | undefined;
+  grep?: string | undefined;
+  grepInvert?: string | undefined;
+  passWithNoTests?: boolean | undefined;
   platforms: Platform[];
-  shard?: ShardOptions;
-  timingsFile?: string;
-  lastFailed?: boolean;
-  changed?: boolean;
-  changedSince?: string;
-  filters?: TestFilter[];
+  shard?: ShardOptions | undefined;
+  timingsFile?: string | undefined;
+  lastFailed?: boolean | undefined;
+  changed?: boolean | undefined;
+  changedSince?: string | undefined;
+  filters?: TestFilter[] | undefined;
   outputDir: string;
 }
 
@@ -230,7 +231,7 @@ async function applyChangedSinceFilters(
     const result = await applyTestFilters(filteredLoadedFlows, candidates, input.filters, {
       cwd,
       changes,
-      configPath: input.configPath,
+      ...ifDefined(input.configPath, (value) => ({ configPath: value })),
       platforms: input.platforms,
     });
     const filterSummaries = formatFilterSummary(result.reports);

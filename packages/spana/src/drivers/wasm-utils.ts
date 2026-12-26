@@ -40,7 +40,7 @@ export interface WasmTrap {
   message: string;
   source: "main" | "worker" | "wasm";
   workerUrl?: string;
-  stack?: string;
+  stack?: string | undefined;
   timestamp: number;
 }
 
@@ -89,9 +89,9 @@ const softwareGlArgs = (angle: "swiftshader" | "swiftshader-webgl"): string[] =>
  *   it is `"swiftshader"`, which WebGPU needs.
  */
 export function resolveChromiumGpuArgs(options: {
-  headless?: boolean;
-  gpu?: WebGpuMode;
-  webgpu?: boolean;
+  headless?: boolean | undefined;
+  gpu?: WebGpuMode | undefined;
+  webgpu?: boolean | undefined;
 }): string[] {
   const headless = options.headless !== false;
   const webgpu = Boolean(options.webgpu);

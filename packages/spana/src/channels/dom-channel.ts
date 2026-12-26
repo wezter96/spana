@@ -77,14 +77,14 @@ export interface DomWaitForSelectorOptions {
   /** Bypass enabled, hit-test, view-transition, and stability checks while still scrolling into view. */
   force?: boolean;
   /** Fail early once the DOM stays quiet and document.readyState === "complete". */
-  failFastWhenIdle?: boolean;
+  failFastWhenIdle?: boolean | undefined;
   /**
    * Quiet window in ms before failFastWhenIdle resolves empty: no DOM mutation and no network
    * activity for this long. Default: 250.
    */
-  idleQuietMs?: number;
+  idleQuietMs?: number | undefined;
   /** How the host counts an open EventSource/WebSocket for failFastWhenIdle. Default: "busy". */
-  idleStreams?: "busy" | "quiet-after-message";
+  idleStreams?: "busy" | "quiet-after-message" | undefined;
   /**
    * The host watches network activity itself (Direct CDP `Network.*` events), so the page needs
    * no fetch/XHR wrapper. Without it, failFastWhenIdle installs one on first use.
@@ -93,7 +93,7 @@ export interface DomWaitForSelectorOptions {
   /** Consecutive requestAnimationFrame frames the bounding box must remain stable (≤ 1px) when `forAction: true`. Default: 2 (0 when instantAnimations active). */
   stableFrames?: number;
   /** Verify center point via deep `elementFromPoint` (piercing Shadow DOM & iframes) when `forAction: true`. Default: true. */
-  checkHitTest?: boolean;
+  checkHitTest?: boolean | undefined;
   /** Respect app-owned `window.__SPANA_APP_READY__` signal when defined. Default: true. */
   waitForAppReady?: boolean;
   /**
@@ -140,7 +140,7 @@ export interface DomWaitForMatchOptions {
     | "url"
     | "title";
   /** Expected value/substring (optional when `kind === "attribute"` or `"accessibilityLabel"` checks presence). */
-  expected?: string;
+  expected?: string | undefined;
   /** Expected JS property value (JSON-comparable) when `kind === "jsProperty"`. */
   expectedValue?: unknown;
   /** JS property name when `kind === "jsProperty"`. */
@@ -200,9 +200,9 @@ export interface DomClearStorageOptions {
 
 export interface DomTargetInfo {
   id: string;
-  title?: string;
-  url?: string;
-  type?: string;
+  title?: string | undefined;
+  url?: string | undefined;
+  type?: string | undefined;
 }
 
 /**

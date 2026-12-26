@@ -238,7 +238,9 @@ function toBundleStep(
     selector: entry.selector ?? null,
     durationMs: entry.durationMs,
   };
-  return includeError ? { ...base, error: entry.error } : base;
+  return includeError
+    ? { ...base, ...ifDefined(entry.error, (defined) => ({ error: defined })) }
+    : base;
 }
 
 function findStepPair(steps: StepResult[]): StepPair {
@@ -409,12 +411,12 @@ export function createFailureBundle(
     error: {
       message: error.message,
       category: error.category,
-      suggestion: error.suggestion,
-      errorCode: error.errorCode,
+      ...ifDefined(error.suggestion, (defined) => ({ suggestion: defined })),
+      ...ifDefined(error.errorCode, (defined) => ({ errorCode: defined })),
       ...ifTruthy(error.location, (v) => ({ location: v })),
       ...ifTruthy(error.codeFrame, (v) => ({ codeFrame: v })),
     },
-    selectorContext,
+    ...ifDefined(selectorContext, (value) => ({ selectorContext: value })),
     ...ifTruthy(runtimeDiagnostics, (v) => ({ runtimeDiagnostics: v })),
     artifacts: buildArtifactMap(attachments),
     reproCommand,

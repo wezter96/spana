@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -41,12 +42,12 @@ interface PlatformCheckContext {
 }
 
 export interface DoctorOptions {
-  configPath?: string;
+  configPath?: string | undefined;
   platforms: Platform[];
-  driver?: "local" | "appium";
-  appiumUrl?: string;
-  capsPath?: string;
-  capsJson?: string;
+  driver?: "local" | "appium" | undefined;
+  appiumUrl?: string | undefined;
+  capsPath?: string | undefined;
+  capsJson?: string | undefined;
   json: boolean;
   pretty: boolean;
   /** Injectable probes for unit testing */
@@ -211,7 +212,10 @@ async function checkDoctorConfig(
 ): Promise<{ check: DoctorCheck; config: ProvConfig; ok: boolean }> {
   try {
     const { loadConfig } = await import("./config-loader.js");
-    const loaded = await loadConfig({ configPath, allowMissing: true });
+    const loaded = await loadConfig({
+      ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+      allowMissing: true,
+    });
     return {
       config: loaded.config,
       ok: true,
@@ -253,9 +257,12 @@ function checkCapacitorConfig(
     message: hasAndroidDebug
       ? "Capacitor config enables webContentsDebuggingEnabled"
       : "Capacitor config detected without android.webContentsDebuggingEnabled: true",
-    fix: hasAndroidDebug
-      ? undefined
-      : "Set `android: { webContentsDebuggingEnabled: true }` in capacitor.config.ts (or include spana-bridge in test builds).",
+    ...ifDefined(
+      hasAndroidDebug
+        ? undefined
+        : "Set `android: { webContentsDebuggingEnabled: true }` in capacitor.config.ts (or include spana-bridge in test builds).",
+      (defined) => ({ fix: defined }),
+    ),
   };
 }
 
@@ -455,9 +462,12 @@ function checkAndroidDeviceWebView(serial: string, probes: DoctorProbes): Doctor
       message: hasSockets
         ? `${sockets.length} inspectable WebView socket(s): ${sockets.map((s) => s.socketName).join(", ")}`
         : "No webview_devtools_remote_* sockets currently open (launch app with setWebContentsDebuggingEnabled(true) or use spana-bridge)",
-      fix: hasSockets
-        ? undefined
-        : "Launch your debug build with WebView.setWebContentsDebuggingEnabled(true), or bundle spana-bridge.",
+      ...ifDefined(
+        hasSockets
+          ? undefined
+          : "Launch your debug build with WebView.setWebContentsDebuggingEnabled(true), or bundle spana-bridge.",
+        (value) => ({ fix: value }),
+      ),
     },
   ];
 }
@@ -596,9 +606,12 @@ function formatIOSWebViewCheck(udid: string, info: IOSWebViewInspectorInfo): Doc
     name: `ios-webview-inspectable (${udid})`,
     status: hasPages ? "ok" : "warn",
     message,
-    fix: hasPages
-      ? undefined
-      : "Launch your debug build with WKWebView.isInspectable = true (iOS 16.4+), or bundle spana-bridge.",
+    ...ifDefined(
+      hasPages
+        ? undefined
+        : "Launch your debug build with WKWebView.isInspectable = true (iOS 16.4+), or bundle spana-bridge.",
+      (value) => ({ fix: value }),
+    ),
   };
 }
 
@@ -652,9 +665,12 @@ function checkLinuxAgentSim(probes: DoctorProbes): DoctorCheck {
     message: hasAgentSim
       ? "agent-sim available for native iOS Simulators on Linux"
       : "agent-sim not found (install to run iOS Simulators on Linux without a Mac)",
-    fix: hasAgentSim
-      ? undefined
-      : "Install agent-sim (https://github.com/Developing-Gamer/agent-sim) and run `agent-sim setup`.",
+    ...ifDefined(
+      hasAgentSim
+        ? undefined
+        : "Install agent-sim (https://github.com/Developing-Gamer/agent-sim) and run `agent-sim setup`.",
+      (value) => ({ fix: value }),
+    ),
   };
 }
 
@@ -678,7 +694,10 @@ function checkIOSProxyTools(usbCount: number, probes: DoctorProbes): PlatformChe
       message: hasIproxy
         ? "iproxy available for physical iOS USB tunneling"
         : "iproxy not found (required for physical iPhones)",
-      fix: hasIproxy ? undefined : "Install via Homebrew: `brew install libimobiledevice`",
+      ...ifDefined(
+        hasIproxy ? undefined : "Install via Homebrew: `brew install libimobiledevice`",
+        (value) => ({ fix: value }),
+      ),
     },
     {
       name: "ios-webkit-inspector",
@@ -686,9 +705,12 @@ function checkIOSProxyTools(usbCount: number, probes: DoctorProbes): PlatformChe
       message: hasWebKitProxy
         ? "ios_webkit_debug_proxy available for WKWebView DOM inspection (iOS 16.4+ isInspectable = true)"
         : "ios_webkit_debug_proxy not installed (WKWebView direct DOM falls back to spana-bridge)",
-      fix: hasWebKitProxy
-        ? undefined
-        : "Install `brew install ios-webkit-debug-proxy` or include `spana-bridge` in test builds.",
+      ...ifDefined(
+        hasWebKitProxy
+          ? undefined
+          : "Install `brew install ios-webkit-debug-proxy` or include `spana-bridge` in test builds.",
+        (value) => ({ fix: value }),
+      ),
     },
   ];
   return { checks, ok: hasIproxy || usbCount === 0 };
@@ -737,10 +759,12 @@ function formatHarmonyTargetsCheck(
     name: "harmonyos-targets",
     status: targets.length > 0 ? "ok" : "warn",
     message,
-    fix:
+    ...ifDefined(
       targets.length > 0
         ? undefined
         : "Boot a HarmonyOS emulator in DevEco Studio or connect a phone with USB debugging enabled.",
+      (value) => ({ fix: value }),
+    ),
   };
 }
 
@@ -777,9 +801,12 @@ async function probeHarmonyArkWebDevTools(
     message: probeOk
       ? `ArkWeb CDP DevTools port ${devToolsPort} answered /json/version${browserVersion}`
       : `ArkWeb CDP DevTools port ${devToolsPort} configured, but /json/version did not answer on ${activeTarget} (launch the debug app first)`,
-    fix: probeOk
-      ? undefined
-      : "Launch your HarmonyOS debug build with ArkWeb debugging enabled on `webDebuggingPort`.",
+    ...ifDefined(
+      probeOk
+        ? undefined
+        : "Launch your HarmonyOS debug build with ArkWeb debugging enabled on `webDebuggingPort`.",
+      (defined) => ({ fix: defined }),
+    ),
   };
 }
 
@@ -861,11 +888,14 @@ async function checkElectronPlaywright(
       : hasConfig
         ? `Electron ready (${targetLabel})`
         : "Playwright _electron available, but `apps.electron` is not configured in spana.config.ts",
-    fix: !pw.hasElectron
-      ? 'Upgrade `playwright-core` to >= 1.49, or remove `engine: "playwright"` to use Direct CDP.'
-      : hasConfig
-        ? undefined
-        : "Add `apps.electron: { entry: './dist/main.js' }` or `{ cdpPort: 9222 }` to spana.config.ts.",
+    ...ifDefined(
+      !pw.hasElectron
+        ? 'Upgrade `playwright-core` to >= 1.49, or remove `engine: "playwright"` to use Direct CDP.'
+        : hasConfig
+          ? undefined
+          : "Add `apps.electron: { entry: './dist/main.js' }` or `{ cdpPort: 9222 }` to spana.config.ts.",
+      (defined) => ({ fix: defined }),
+    ),
   };
   return { checks: [check], ok: pw.hasElectron };
 }
@@ -949,9 +979,12 @@ async function checkElectrobunPlatform(ctx: PlatformCheckContext): Promise<Platf
         message: hasTarget
           ? `Electrobun target configured (${plan.engine} on ${plan.hostOs}, channels: ${plan.preferredChannels.join(", ")})`
           : `Electrobun target (${plan.engine} on ${plan.hostOs}) not configured in spana.config.ts yet`,
-        fix: hasTarget
-          ? undefined
-          : `Configure \`apps.electrobun\` (renderer: "native" | "cef") and include \`spana-bridge\` or CDP flags (${plan.notes}).`,
+        ...ifDefined(
+          hasTarget
+            ? undefined
+            : `Configure \`apps.electrobun\` (renderer: "native" | "cef") and include \`spana-bridge\` or CDP flags (${plan.notes}).`,
+          (value) => ({ fix: value }),
+        ),
       },
     ],
     ok: true,
@@ -968,7 +1001,10 @@ async function checkMacOSPlatform(): Promise<PlatformCheckResult> {
         message: isDarwin
           ? "macOS host available for JXA Accessibility driver"
           : `macOS Accessibility driver requires darwin (current: ${process.platform})`,
-        fix: isDarwin ? undefined : "Run on macOS or configure `apps.macos.appiumUrl`.",
+        ...ifDefined(
+          isDarwin ? undefined : "Run on macOS or configure `apps.macos.appiumUrl`.",
+          (value) => ({ fix: value }),
+        ),
       },
     ],
     ok: isDarwin,
@@ -985,7 +1021,10 @@ async function checkWindowsPlatform(): Promise<PlatformCheckResult> {
         message: isWin32
           ? "Windows host available for PowerShell UI Automation driver"
           : `Windows UI Automation driver requires win32 (current: ${process.platform})`,
-        fix: isWin32 ? undefined : "Run on Windows or configure `apps.windows.appiumUrl`.",
+        ...ifDefined(
+          isWin32 ? undefined : "Run on Windows or configure `apps.windows.appiumUrl`.",
+          (value) => ({ fix: value }),
+        ),
       },
     ],
     ok: isWin32,

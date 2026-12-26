@@ -12,7 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { whenObj } from "./compact.js";
+import { ifDefined, whenObj } from "./compact.js";
 import { isRecord } from "./type-guards.js";
 
 /** One place a flow lost idle time: a fixed sleep, a wait that ran to its timeout, a slow evaluate. */
@@ -469,7 +469,7 @@ export class FlowTimer {
   recordSleep(started: number, ended: number, delayMs: number, stack: CapturedStack) {
     this.sleepIntervals.push([started, ended]);
     addSite(this.sites, "sleep", ended - started, {
-      site: userFrame(stack.stack, this.sourcePath),
+      ...ifDefined(userFrame(stack.stack, this.sourcePath), (value) => ({ site: value })),
       delayMs,
     });
   }
@@ -505,13 +505,17 @@ export class FlowTimer {
       this.timedOutMs += ms;
       addSite(this.sites, "timeout", ms, {
         call: name,
-        site: userFrame(outcome.stack?.stack, this.sourcePath),
+        ...ifDefined(userFrame(outcome.stack?.stack, this.sourcePath), (value) => ({
+          site: value,
+        })),
       });
     } else if (name.endsWith(".evaluate") && ms >= this.slowEvaluateThreshold) {
       this.slowEvaluateMs += ms;
       addSite(this.sites, "evaluate", ms, {
         call: name,
-        site: userFrame(outcome?.stack?.stack, this.sourcePath),
+        ...ifDefined(userFrame(outcome?.stack?.stack, this.sourcePath), (value) => ({
+          site: value,
+        })),
       });
     } else {
       this.category[callCategory(name)] += ms;

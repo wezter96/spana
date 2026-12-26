@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import { killProcessTree, trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
@@ -271,8 +272,8 @@ async function tryReuseExistingServer(
   if (!(await checkServerReady(config))) return null;
   return {
     config,
-    url: settings.targetUrl,
-    port: config.port,
+    ...ifDefined(settings.targetUrl, (defined) => ({ url: defined })),
+    ...ifDefined(config.port, (defined) => ({ port: defined })),
     reused: true,
     stop: async () => {},
   };
@@ -306,7 +307,12 @@ export async function startWebServer(
   if (!config.url && !config.port) {
     await delay(Math.min(300, settings.timeoutMs));
     assertServerAlive(lifecycle, config.command, "exited immediately", outputTail);
-    return { config, reused: false, pid: child.pid, stop };
+    return {
+      config,
+      reused: false,
+      ...ifDefined(child.pid, (defined) => ({ pid: defined })),
+      stop,
+    };
   }
 
   const ready = await pollServerReady(
@@ -320,10 +326,10 @@ export async function startWebServer(
   if (ready) {
     return {
       config,
-      url: settings.targetUrl,
-      port: config.port,
+      ...ifDefined(settings.targetUrl, (defined) => ({ url: defined })),
+      ...ifDefined(config.port, (defined) => ({ port: defined })),
       reused: false,
-      pid: child.pid,
+      ...ifDefined(child.pid, (defined) => ({ pid: defined })),
       stop,
     };
   }
@@ -406,7 +412,7 @@ async function startWorkerServers(input: WebServerConfig | WebServerConfig[], cw
  * `beforeWorker` and stop before its last `afterWorker`. Projects that share a worker share its servers.
  */
 export function withWorkerServers(config: ProvConfig, cwd: string): ProvConfig {
-  const { webServer, hooks } = config;
+  const { webServer, hooks, ...rest } = config;
   if (typeof webServer !== "function") return config;
   const running = new Map<
     number,
@@ -414,8 +420,7 @@ export function withWorkerServers(config: ProvConfig, cwd: string): ProvConfig {
   >();
   const stopping = new Map<number, Promise<void>>();
   return {
-    ...config,
-    webServer: undefined,
+    ...rest,
     hooks: {
       ...hooks,
       beforeWorker: async (ctx) => {

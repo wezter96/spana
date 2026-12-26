@@ -39,7 +39,7 @@ interface Span {
   start: number;
   end: number;
   workerIndex: number;
-  env?: string;
+  env?: string | undefined;
 }
 
 /** A suite dir whose flows log `{name, start, end, workerIndex}` to `log.jsonl`. */

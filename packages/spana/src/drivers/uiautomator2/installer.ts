@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -173,7 +174,7 @@ async function tryReuseWarmUiAutomator2(
   options: UiAutomator2SetupOptions,
 ): Promise<UiAutomator2SetupResult | null> {
   const existing = await getHealthyWarmDaemon("uiautomator2", serial, {
-    stateFile: options.daemonStateFile,
+    ...ifDefined(options.daemonStateFile, (defined) => ({ stateFile: defined })),
   });
   if (!existing) return null;
   console.log(`Reusing warm UiAutomator2 daemon on ${existing.host}:${existing.port}`);

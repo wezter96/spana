@@ -105,16 +105,16 @@ interface AppliedRoute {
 }
 
 export interface PlaywrightConfig {
-  browser?: BrowserName;
+  browser?: BrowserName | undefined;
   headless?: boolean;
-  baseUrl?: string;
-  storageState?: string;
-  verboseLogging?: boolean;
+  baseUrl?: string | undefined;
+  storageState?: string | undefined;
+  verboseLogging?: boolean | undefined;
   /** Optional pre-launched Browser instance shared across parallel BrowserContext workers. */
-  sharedBrowser?: Browser;
+  sharedBrowser?: Browser | undefined;
   /** Optional browser channel (e.g. "chrome") or explicit executable path. */
-  channel?: string;
-  executablePath?: string;
+  channel?: string | undefined;
+  executablePath?: string | undefined;
   /** Which Chromium binary to launch when no `executablePath`/`channel` is given (default `"auto"`). */
   chromiumBinary?: ChromiumBinaryChoice;
   /** Extra browser launch arguments (forwarded to `browser.launch({ args })`). */
@@ -158,7 +158,7 @@ export interface PlaywrightConfig {
    * - `"hydrated"`: keeps the live SPA document and JS runtime across flows, clearing cookies,
    *   storage, and dirty emulation/routes, and running `hydratedResetScript` (or `window.__spanaReset()`).
    */
-  contextIsolation?: WebContextIsolation;
+  contextIsolation?: WebContextIsolation | undefined;
   /**
    * JS expression evaluated on the live page between flows under `contextIsolation: "hydrated"`
    * (e.g. `"window.__spanaReset?.()"`). Defaults to calling `window.__spanaReset()` when defined.
@@ -170,9 +170,9 @@ export interface PlaywrightConfig {
   /** Flashwright-inspired: abort specified resource types (e.g. ["image", "font", "media"]) before hitting the network. */
   blockResources?: Array<"image" | "font" | "media" | "stylesheet">;
   /** Connect to an already-running warm Chromium CDP endpoint instead of launching a new browser process. */
-  cdpEndpoint?: string;
+  cdpEndpoint?: string | undefined;
   /** Connect to a remote Playwright WebSocket server (e.g. BrowserStack Automate Web `wss://cdp.browserstack.com/playwright?...`). */
-  wsEndpoint?: string;
+  wsEndpoint?: string | undefined;
   /** Reuse a persistent detached headless Chromium daemon across CLI runs (Flashwright-style warm session). */
   warmBrowser?: boolean;
   /** Scope key for isolating warm Chromium daemons across concurrent repos/runs (defaults to cwd hash). */
@@ -280,7 +280,7 @@ export function resolvePlaywrightChromiumLaunch(
     };
   }
   const picked = resolveChromiumBinary({
-    chromiumBinary: config.chromiumBinary,
+    ...ifDefined(config.chromiumBinary, (value) => ({ chromiumBinary: value })),
     headless: config.headless ?? true,
   });
   if (picked.kind === "chrome") return { channel: "chromium" };
@@ -392,7 +392,7 @@ export async function ensureWarmBrowserDaemon(
     deviceId: daemonKey,
     host: "127.0.0.1",
     port,
-    pid: child.pid,
+    ...ifDefined(child.pid, (value) => ({ pid: value })),
     userDataDir,
     startedAt: new Date().toISOString(),
   });
@@ -425,7 +425,7 @@ export async function launchPlaywrightBrowser(
   return launcher.launch({
     headless: config.headless ?? true,
     ...resolvePlaywrightChromiumLaunch(config),
-    ...whenObj(config.args && config.args.length > 0, { args: config.args }),
+    ...ifTruthy(config.args, (args) => whenObj(args.length > 0, { args })),
   });
 }
 
@@ -758,7 +758,8 @@ function splitFrameSelector(selector: Selector): { frame: Selector; inner: Selec
   if (typeof selector !== "object" || !("frame" in selector) || !selector.frame) {
     return null;
   }
-  return { frame: selector.frame, inner: { ...selector, frame: undefined } };
+  const { frame, ...inner } = selector;
+  return { frame, inner };
 }
 
 function isDomElementMatch(value: unknown): value is DomElementMatch {
@@ -953,7 +954,7 @@ function acquirePlaywrightBrowser(
       (await getBrowserLauncher(browserName)).launch({
         headless: config.headless ?? true,
         ...resolvePlaywrightChromiumLaunch(config),
-        ...whenObj(config.args && config.args.length > 0, { args: config.args }),
+        ...ifTruthy(config.args, (args) => whenObj(args.length > 0, { args })),
       }),
     catch: (e) => new DriverError({ message: `Failed to launch browser: ${formatError(e)}` }),
   });
@@ -1295,8 +1296,8 @@ export const makePlaywrightDriver: (
       | Promise<{
           context: BrowserContext;
           page: Page;
-          cdpSession?: CDPSession;
-          authenticatorId?: string;
+          cdpSession?: CDPSession | undefined;
+          authenticatorId?: string | undefined;
         }>
       | undefined;
     const backgroundCloses: Array<Promise<unknown>> = [];
@@ -1410,7 +1411,7 @@ export const makePlaywrightDriver: (
           responseHeaders,
           sizes,
           httpVersion,
-          serverIp: serverAddr?.ipAddress,
+          ...ifDefined(serverAddr?.ipAddress, (value) => ({ serverIp: value })),
         }),
       );
 
@@ -1541,7 +1542,7 @@ export const makePlaywrightDriver: (
         };
 
         entry.location = {
-          url: location.url || undefined,
+          ...ifDefined(location.url || undefined, (value) => ({ url: value })),
           lineNumber: location.lineNumber,
           columnNumber: location.columnNumber,
         };
@@ -1554,7 +1555,7 @@ export const makePlaywrightDriver: (
         const masked = browserLogs.error({
           name: error.name,
           message: error.message,
-          stack: error.stack,
+          ...ifDefined(error.stack, (value) => ({ stack: value })),
         });
         debugLog("pageerror", masked.message);
       });
@@ -1757,7 +1758,9 @@ export const makePlaywrightDriver: (
       appliedRoutes.push({
         matcher: definition.matcher,
         handler,
-        userHandler: definition.kind === "handler" ? definition.handler : undefined,
+        ...ifDefined(definition.kind === "handler" ? definition.handler : undefined, (value) => ({
+          userHandler: value,
+        })),
         definition,
       });
     };
@@ -3043,7 +3046,7 @@ export const makePlaywrightDriver: (
             return page
               .getByLabel(selector, { exact: true })
               .or(page.getByText(selector, { exact: true }))
-              .ariaSnapshot({ timeout });
+              .ariaSnapshot({ ...ifDefined(timeout, (defined) => ({ timeout: defined })) });
           }
           if ("point" in selector) throw new Error("ARIA snapshots require a locator, not a point");
           return resolvePlaywrightLocator(
@@ -3051,7 +3054,7 @@ export const makePlaywrightDriver: (
             "text" in selector
               ? { ...selector, css: `text=${JSON.stringify(selector.text)}` }
               : selector,
-          ).ariaSnapshot({ timeout });
+          ).ariaSnapshot({ ...ifDefined(timeout, (defined) => ({ timeout: defined })) });
         }),
 
       ...whenObj(browserName === "chromium", {

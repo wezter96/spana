@@ -149,11 +149,11 @@ function buildEmulationOptions<R extends string>(
     options.userAgent !== undefined;
   if (!hasAny) return undefined;
   return {
-    colorScheme: options.colorScheme,
-    reducedMotion: options.reducedMotion,
-    locale: options.locale,
-    timezoneId: options.timezoneId,
-    userAgent: options.userAgent,
+    ...ifDefined(options.colorScheme, (defined) => ({ colorScheme: defined })),
+    ...ifDefined(options.reducedMotion, (defined) => ({ reducedMotion: defined })),
+    ...ifDefined(options.locale, (defined) => ({ locale: defined })),
+    ...ifDefined(options.timezoneId, (defined) => ({ timezoneId: defined })),
+    ...ifDefined(options.userAgent, (defined) => ({ userAgent: defined })),
   };
 }
 

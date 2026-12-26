@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { ifTruthy } from "../core/compact.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
 
 export type WarmDaemonKind =
@@ -79,17 +79,17 @@ const WarmDaemonRecordSchema = Schema.Struct({
   deviceId: Schema.String,
   host: Schema.String,
   port: Schema.Finite,
-  pid: Schema.optional(Schema.Finite),
-  tunnelPid: Schema.optional(Schema.Finite),
-  xctestrunPath: Schema.optional(Schema.String),
-  userDataDir: Schema.optional(Schema.String),
-  sessionId: Schema.optional(Schema.String),
-  bundleId: Schema.optional(Schema.String),
-  authToken: Schema.optional(Schema.String),
-  display: Schema.optional(Schema.String),
-  wsPath: Schema.optional(Schema.String),
+  pid: Schema.optionalKey(Schema.Finite),
+  tunnelPid: Schema.optionalKey(Schema.Finite),
+  xctestrunPath: Schema.optionalKey(Schema.String),
+  userDataDir: Schema.optionalKey(Schema.String),
+  sessionId: Schema.optionalKey(Schema.String),
+  bundleId: Schema.optionalKey(Schema.String),
+  authToken: Schema.optionalKey(Schema.String),
+  display: Schema.optionalKey(Schema.String),
+  wsPath: Schema.optionalKey(Schema.String),
   startedAt: Schema.String,
-  lastUsedAt: Schema.optional(Schema.String),
+  lastUsedAt: Schema.optionalKey(Schema.String),
 });
 
 const WarmDaemonRecordJsonSchema = Schema.fromJsonString(WarmDaemonRecordSchema);
@@ -873,8 +873,8 @@ export function stopAllWarmDaemons(
   if (profileDirs.size > 0 || options.scopeMarker || options.sweepAllHost) {
     stopped += sweepOrphanedSpanaBrowsers({
       profileDirs,
-      scopeMarker: options.scopeMarker,
-      sweepAllHost: options.sweepAllHost,
+      ...ifDefined(options.scopeMarker, (defined) => ({ scopeMarker: defined })),
+      ...ifDefined(options.sweepAllHost, (defined) => ({ sweepAllHost: defined })),
     });
   }
   return stopped;

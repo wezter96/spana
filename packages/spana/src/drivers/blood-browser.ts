@@ -4,6 +4,7 @@
  * accessibility trees, and screencasts) and drives it over the Direct CDP path.
  * `spana install blood-browser` downloads a pinned release verified against its SHA-256 checksum.
  */
+import { ifDefined } from "../core/compact.js";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -265,7 +266,7 @@ export async function launchBloodBrowser(
       httpEndpoint: endpoint.httpEndpoint,
       browserWsUrl: endpoint.browserWsUrl,
       reused: false,
-      pid: child.pid,
+      ...ifDefined(child.pid, (defined) => ({ pid: defined })),
       close,
     };
   }

@@ -20,7 +20,7 @@ export interface AndroidTvDriverOptions {
   /** Android TV application package name. */
   packageName: string;
   /** Optional launchable activity name. */
-  activity?: string;
+  activity?: string | undefined;
   /** Optional pre-built Android Lean Agent or UiAutomator2 driver to delegate hierarchy/screenshots to. */
   baseDriver?: RawDriverService;
   /** Optional hierarchy parser matching `baseDriver.dumpHierarchy` (defaults to `parseAndroidHierarchy`). */

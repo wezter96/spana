@@ -228,7 +228,7 @@ describe("Spana v0.8.0 pilot feedback suite — unit coverage", () => {
     ]);
     expect(store.has("alice")).toBe(true);
 
-    const added: Array<{ cred: { credentialId: string }; authId?: string }> = [];
+    const added: Array<{ cred: { credentialId: string }; authId?: string | undefined }> = [];
     const restoredCount = await store.restore("alice", {
       enableVirtualAuthenticator: async () => "auth-fresh-1",
       addVirtualCredential: async (cred, authId) => {

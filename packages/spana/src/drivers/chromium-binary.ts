@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -18,12 +19,12 @@ import { findSpanaInstalledBrowser } from "./browser-install.js";
 export type ChromiumBinaryChoice = "auto" | "headless-shell" | "chrome";
 
 export interface ChromiumBinaryRequest {
-  chromiumBinary?: ChromiumBinaryChoice;
-  executablePath?: string;
-  channel?: string;
-  headless?: boolean;
-  extensions?: readonly string[];
-  gpu?: WebGpuMode;
+  chromiumBinary?: ChromiumBinaryChoice | undefined;
+  executablePath?: string | undefined;
+  channel?: string | undefined;
+  headless?: boolean | undefined;
+  extensions?: readonly string[] | undefined;
+  gpu?: WebGpuMode | undefined;
 }
 
 export type ChromiumBinaryResolution =
@@ -231,7 +232,7 @@ export function resolveChromiumBinary(
   if (choice === "chrome") {
     return {
       kind: "chrome",
-      executablePath: findCachedChrome(),
+      ...ifDefined(findCachedChrome(), (value) => ({ executablePath: value })),
       reason: 'chromiumBinary: "chrome"',
     };
   }
@@ -245,7 +246,11 @@ export function resolveChromiumBinary(
         `execution.web.chromiumBinary is "headless-shell", but ${ineligible} needs full Chrome. Set chromiumBinary to "auto" or "chrome".`,
       );
     }
-    return { kind: "chrome", executablePath: findCachedChrome(), reason: ineligible };
+    return {
+      kind: "chrome",
+      ...ifDefined(findCachedChrome(), (value) => ({ executablePath: value })),
+      reason: ineligible,
+    };
   }
   const shell = findHeadlessShellExecutable();
   if (shell) return { kind: "headless-shell", executablePath: shell };
@@ -262,7 +267,7 @@ export function resolveChromiumBinary(
   }
   return {
     kind: "chrome",
-    executablePath: findCachedChrome(),
+    ...ifDefined(findCachedChrome(), (value) => ({ executablePath: value })),
     reason: "chrome-headless-shell not installed",
   };
 }

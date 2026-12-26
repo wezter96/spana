@@ -1,4 +1,4 @@
-import { ifTruthy, ifTruthyItems, optionalItems } from "../core/compact.js";
+import { ifDefined, ifTruthy, ifTruthyItems, optionalItems } from "../core/compact.js";
 /**
  * Electron over Direct CDP, without playwright-core: start the Electron binary with
  * `--remote-debugging-port`, wait for its first window, and drive that window with spana's
@@ -161,7 +161,7 @@ export async function launchElectronForCdp(
     // The first BrowserWindow shows up as a "page" target shortly after start.
     await waitForFirstElectronPage(endpoint, child, Date.now() + LAUNCH_TIMEOUT_MS, fetchFn);
     child.stderr?.resume();
-    return { endpoint, pid: child.pid, close };
+    return { endpoint, ...ifDefined(child.pid, (defined) => ({ pid: defined })), close };
   } catch (e) {
     await close();
     throw e;
@@ -236,7 +236,7 @@ export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(fu
       host: u.hostname,
       port: Number.parseInt(u.port, 10),
       pid: proc.pid,
-      bundleId: options.entry ?? options.executablePath,
+      ...ifDefined(options.entry ?? options.executablePath, (value) => ({ bundleId: value })),
       startedAt: new Date().toISOString(),
     });
   }

@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -416,7 +417,12 @@ describe("0.23 failFastWhenIdle sees streams on the Playwright engine (1.22)", (
       coordinatorConfig: {
         parse: parseWebHierarchy,
         platform: "web",
-        defaults: { timeout: 3_000, failFastWhenIdle: true, idleQuietMs: 250, idleStreams },
+        defaults: {
+          timeout: 3_000,
+          failFastWhenIdle: true,
+          idleQuietMs: 250,
+          ...ifDefined(idleStreams, (defined) => ({ idleStreams: defined })),
+        },
       },
       artifactConfig: {
         outputDir: join(tmpdir(), `spana-023-pw-${process.pid}`),

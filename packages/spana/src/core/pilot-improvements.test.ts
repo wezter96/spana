@@ -309,7 +309,11 @@ describe("in-page actionability & zero-polling DOM waits", () => {
 
 describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () => {
   test("creates isolated contexts, swaps pre-warmed context on beginFlow, and supports WebAuthn", async () => {
-    const sent: Array<{ method: string; params?: ParsedCdpReq["params"]; sessionId?: string }> = [];
+    const sent: Array<{
+      method: string;
+      params?: ParsedCdpReq["params"];
+      sessionId?: string | undefined;
+    }> = [];
     let ctxSeq = 1;
     let targetSeq = 1;
     let sessionSeq = 1;
@@ -420,7 +424,11 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
   });
 
   test("tracks virtual authenticator per tab across newTab, switchToTab, closeTab, and hot-cache beginFlow", async () => {
-    const sent: Array<{ method: string; params?: ParsedCdpReq["params"]; sessionId?: string }> = [];
+    const sent: Array<{
+      method: string;
+      params?: ParsedCdpReq["params"];
+      sessionId?: string | undefined;
+    }> = [];
     let ctxSeq = 1;
     let targetSeq = 1;
     let sessionSeq = 1;
@@ -584,7 +592,7 @@ describe("direct CDP driver isolated browser contexts, prefetch & WebAuthn", () 
 
 describe("API setup client & per-persona auth cache", () => {
   test("createApiClient executes HTTP calls and runs onCleanup hooks in strict LIFO order", async () => {
-    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const calls: Array<{ url: string; method: string; body?: string | undefined }> = [];
     const api = createApiClient({
       baseUrl: "http://localhost:3000/api",
       headers: { authorization: "Bearer secret" },

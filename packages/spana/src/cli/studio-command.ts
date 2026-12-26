@@ -4,7 +4,7 @@ export interface StudioCliOptions {
   port: number;
   open: boolean;
   config: ProvConfig;
-  configPath?: string;
+  configPath?: string | undefined;
   runner?: boolean;
 }
 

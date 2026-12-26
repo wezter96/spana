@@ -1,4 +1,4 @@
-import { ifTruthy } from "../core/compact.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
@@ -47,29 +47,29 @@ export type Direction = "up" | "down" | "left" | "right";
 
 export interface ConnectOptions {
   platform: Platform;
-  device?: string; // device ID override
-  baseUrl?: string; // for web
-  packageName?: string; // for android
-  bundleId?: string; // for ios
-  headless?: boolean; // for web (default true)
-  browser?: BrowserName; // for web (default chromium)
-  storageState?: string; // for web
-  verboseLogging?: boolean; // for web
+  device?: string | undefined; // device ID override
+  baseUrl?: string | undefined; // for web
+  packageName?: string | undefined; // for android
+  bundleId?: string | undefined; // for ios
+  headless?: boolean | undefined; // for web (default true)
+  browser?: BrowserName | undefined; // for web (default chromium)
+  storageState?: string | undefined; // for web
+  verboseLogging?: boolean | undefined; // for web
   storybook?: StorybookConfig; // for web
   entry?: string; // for electron
   executablePath?: string; // for electron / electrobun
-  cdpUrl?: string; // for electron / electrobun
+  cdpUrl?: string | undefined; // for electron / electrobun
   cdpPort?: number; // for electron / electrobun
   renderer?: "native" | "cef"; // for electrobun
 }
 
 export interface SuggestedSelector {
   suggestedSelector: Selector;
-  elementType?: string;
-  text?: string;
-  accessibilityLabel?: string;
+  elementType?: string | undefined;
+  text?: string | undefined;
+  accessibilityLabel?: string | undefined;
   bounds: { x: number; y: number; width: number; height: number };
-  id?: string;
+  id?: string | undefined;
 }
 
 type CleanupFn = () => void | Promise<void>;
@@ -80,7 +80,7 @@ export class Session {
   readonly platform: Platform;
   private parse: (raw: string) => Element;
   private cleanups: CleanupFn[];
-  private storybook?: StorybookConfig;
+  private storybook: StorybookConfig | undefined;
   private coordinatorPromise?: Promise<ReturnType<typeof createCoordinator>>;
 
   constructor(
@@ -126,7 +126,10 @@ export class Session {
         this.appId,
         { parse: this.parse, screenWidth: info.screenWidth, screenHeight: info.screenHeight },
         undefined,
-        { platform: this.platform, storybook: this.storybook },
+        {
+          platform: this.platform,
+          ...ifDefined(this.storybook, (defined) => ({ storybook: defined })),
+        },
       ),
     );
     return this.appPromise;
@@ -591,11 +594,11 @@ async function connectElectron(opts: ConnectOptions): Promise<Session> {
 async function connectElectrobun(opts: ConnectOptions): Promise<Session> {
   const driver = await runEffectPromise(
     createElectrobunDriver({
-      executablePath: opts.executablePath,
-      cdpUrl: opts.cdpUrl,
-      cdpPort: opts.cdpPort,
-      renderer: opts.renderer,
-      url: opts.baseUrl,
+      ...ifDefined(opts.executablePath, (value) => ({ executablePath: value })),
+      ...ifDefined(opts.cdpUrl, (value) => ({ cdpUrl: value })),
+      ...ifDefined(opts.cdpPort, (value) => ({ cdpPort: value })),
+      ...ifDefined(opts.renderer, (value) => ({ renderer: value })),
+      ...ifDefined(opts.baseUrl, (value) => ({ url: value })),
     }),
   );
   return new Session(driver, "electrobun", parseWebHierarchy, opts.baseUrl ?? "electrobun", []);

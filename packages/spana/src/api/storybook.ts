@@ -15,7 +15,7 @@ export interface StorybookOpenOptions {
 
 interface StorybookRuntimeOptions {
   appBaseUrl?: string;
-  storybook?: StorybookConfig;
+  storybook?: StorybookConfig | undefined;
 }
 
 function assertSafeStorybookToken(

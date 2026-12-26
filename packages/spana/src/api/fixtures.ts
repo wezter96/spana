@@ -1,4 +1,4 @@
-import { optionalItems } from "../core/compact.js";
+import { ifDefined, optionalItems } from "../core/compact.js";
 import type { DomClearStorageOptions, DomStorageEntries } from "../channels/dom-channel.js";
 import type {
   VirtualAuthenticatorOptions,
@@ -766,9 +766,9 @@ export class PersonaAuthCache {
             this.credentials.save(key, virtualCredentials);
           }
           const entry: CachedPersonaState = {
-            storage: produced.storage,
-            storageStatePath: produced.storageStatePath,
-            virtualCredentials,
+            ...ifDefined(produced.storage, (value) => ({ storage: value })),
+            ...ifDefined(produced.storageStatePath, (value) => ({ storageStatePath: value })),
+            ...ifDefined(virtualCredentials, (value) => ({ virtualCredentials: value })),
             cachedAt: Date.now(),
           };
           this.cache.set(key, entry);

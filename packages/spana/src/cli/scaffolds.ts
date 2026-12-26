@@ -20,7 +20,7 @@ export function isFlowStubPreset(value: string): value is FlowStubPreset {
 
 export function generateFlowTemplate(
   name: string,
-  opts: { platforms?: string[]; tags?: string[]; preset?: FlowStubPreset },
+  opts: { platforms?: string[]; tags?: string[] | undefined; preset?: FlowStubPreset | undefined },
 ): string {
   const preset = opts.preset ?? "smoke";
   const platforms = opts.platforms && opts.platforms.length > 0 ? opts.platforms : undefined;

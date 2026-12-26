@@ -1,4 +1,4 @@
-import { ifTruthy } from "../core/compact.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { randomUUID, createHash } from "node:crypto";
 import { writeFileSync, mkdirSync, copyFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -175,7 +175,7 @@ function buildStatusDetails(result: FlowResult): AllureStatusDetails | undefined
   if (result.error) {
     return {
       message: result.error.message,
-      trace: result.error.stack,
+      ...ifDefined(result.error.stack, (defined) => ({ trace: defined })),
     };
   }
   if (result.modifier) {

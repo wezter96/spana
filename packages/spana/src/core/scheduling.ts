@@ -1,4 +1,4 @@
-import { optionalItems, whenObj } from "./compact.js";
+import { ifTruthy, optionalItems, whenObj } from "./compact.js";
 /**
  * Flow scheduling constraints: exclusive flows, named resource locks and per-project worker caps.
  *
@@ -82,7 +82,7 @@ export function unitClaim(
   return {
     ...whenObj(exclusive, { exclusive: true }),
     ...whenObj(locks.size > 0, { locks: [...locks] }),
-    ...whenObj(slots && slots.length > 0, { slots }),
+    ...ifTruthy(slots?.length ? slots : undefined, (entries) => ({ slots: entries })),
   };
 }
 
@@ -242,7 +242,7 @@ export function createWorkScheduler<T>(
   units: T[][],
   options: {
     claimOf: (unit: T[]) => UnitClaim;
-    locks?: ScheduleLocks;
+    locks?: ScheduleLocks | undefined;
     /** Relative duration of a unit (default 1); locked chains and long units start first. */
     weightOf?: (unit: T[]) => number;
     exclusiveWindow?: ExclusiveWindow;

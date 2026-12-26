@@ -6,7 +6,7 @@ import {
   type DomWaitForMatchOptions,
   type DomWaitForMatchResult,
 } from "../channels/dom-channel.js";
-import { whenObj } from "../core/compact.js";
+import { ifDefined, whenObj } from "../core/compact.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError, ElementNotFoundError, TextMismatchError } from "../errors.js";
 import type { Element } from "../schemas/element.js";
@@ -24,7 +24,7 @@ import type { HierarchyCache } from "./hierarchy-cache.js";
 
 export type UrlExpectation = string | RegExp | ((url: URL) => boolean);
 
-export type PollMatchResult = { matched: boolean; actual?: string };
+export type PollMatchResult = { matched: boolean; actual?: string | undefined };
 
 const HIDDEN_DOM_MATCH_KINDS = new Set([
   "text",
@@ -178,8 +178,8 @@ export function pickLastPreferVisible(
 }
 
 export function isCheckedElement(el: {
-  checked?: boolean;
-  attributes?: Record<string, string>;
+  checked?: boolean | undefined;
+  attributes?: Record<string, string> | undefined;
 }): boolean {
   return el.checked === true || el.attributes?.["aria-checked"] === "true";
 }
@@ -400,7 +400,7 @@ function resolveElementForPoll<T extends string, R extends string>(params: {
     }
     const resolved = yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
       forAction: false,
-      platform,
+      ...ifDefined(platform, (defined) => ({ platform: defined })),
     });
     return resolved?.element;
   });
@@ -488,7 +488,7 @@ export const pollUntilMatchEffect = Effect.fn("Spana.pollUntilMatchEffect")(func
     actual: string | undefined,
     timeout: number,
   ) => { message: string; expected: string };
-  domMatchSpec?: Omit<DomWaitForMatchOptions, "timeoutMs">;
+  domMatchSpec?: Omit<DomWaitForMatchOptions, "timeoutMs"> | undefined;
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const {
@@ -584,7 +584,7 @@ export const countElementsEffect = Effect.fn("Spana.countElementsEffect")(functi
   configPlatform: Platform | undefined;
   selector: ExtendedSelector;
   effectiveSelector: ExtendedSelector;
-  opts?: WaitOptions & { visible?: boolean; includeHidden?: boolean };
+  opts?: (WaitOptions & { visible?: boolean; includeHidden?: boolean }) | undefined;
 }): Effect.fn.Return<number, DriverError> {
   const { driver, parse, cache, configPlatform, effectiveSelector, opts } = params;
   cache.invalidate();
@@ -601,7 +601,7 @@ export const countElementsEffect = Effect.fn("Spana.countElementsEffect")(functi
   if (isRelativeSelectorLike(effectiveSelector)) {
     const resolved = yield* resolveElementAcrossChannels(driver, effectiveSelector, parse, cache, {
       forAction: false,
-      platform: opts?.platform ?? configPlatform,
+      ...ifDefined(opts?.platform ?? configPlatform, (defined) => ({ platform: defined })),
     });
     return resolved ? 1 : 0;
   }
@@ -700,7 +700,7 @@ export const assertAttachedEffect = Effect.fn("Spana.assertAttachedEffect")(func
   defaults: WaitOptions | undefined;
   configPlatform: Platform | undefined;
   selector: ExtendedSelector;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const { driver, parse, cache, defaults, configPlatform, selector, opts, negate = false } = params;
@@ -774,7 +774,7 @@ export const waitForTitleEffect = Effect.fn("Spana.waitForTitleEffect")(function
   defaults: WaitOptions | undefined;
   configPlatform: Platform | undefined;
   expected: string | RegExp;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const { driver, defaults, configPlatform, expected, opts, negate = false } = params;
@@ -864,7 +864,7 @@ export const assertCountEffect = Effect.fn("Spana.assertCountEffect")(function* 
   configPlatform: Platform | undefined;
   selector: ExtendedSelector;
   expectedCount: number;
-  opts?: WaitOptions & { visible?: boolean };
+  opts?: (WaitOptions & { visible?: boolean }) | undefined;
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const {
@@ -1041,7 +1041,7 @@ function tryReactiveUrlOnce<T extends string, R extends string>(params: {
   checkRecentNavUrls: () => boolean;
   negate: boolean;
   deadline: number;
-}): Effect.Effect<{ matched: boolean; actual?: string }> {
+}): Effect.Effect<{ matched: boolean; actual?: string | undefined }> {
   const { driver, configPlatform, staticExpected, checkRecentNavUrls, negate, deadline } = params;
   const reactiveDom =
     staticExpected !== null ? getWebReactiveDomChannel(driver, configPlatform) : undefined;
@@ -1114,7 +1114,7 @@ export const waitForUrlEffect = Effect.fn("Spana.waitForUrlEffect")(function* <
   defaults: WaitOptions | undefined;
   configPlatform: Platform | undefined;
   expected: UrlExpectation;
-  opts?: WaitOptions;
+  opts?: WaitOptions | undefined;
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const { driver, defaults, configPlatform, expected, opts, negate = false } = params;

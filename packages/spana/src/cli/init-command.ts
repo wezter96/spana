@@ -4,7 +4,7 @@ import { stdin, stdout } from "node:process";
 
 interface InitOptions {
   force: boolean;
-  preset?: string;
+  preset?: string | undefined;
 }
 
 interface PlatformAnswers {

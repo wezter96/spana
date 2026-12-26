@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -116,7 +117,8 @@ describe("0.22 warm browser by default (item 2)", () => {
     } finally {
       if (saved.ci === undefined) delete process.env["CI"];
       else process.env["CI"] = saved.ci;
-      process.env["NODE_ENV"] = saved.env;
+      if (saved.env === undefined) delete process.env["NODE_ENV"];
+      else process.env["NODE_ENV"] = saved.env;
     }
   });
 
@@ -139,7 +141,7 @@ describe("0.22 warm browser by default (item 2)", () => {
       deviceId,
       host: "127.0.0.1",
       port: 1,
-      pid: requireInitialized(daemon, "daemon").pid,
+      ...ifDefined(requireInitialized(daemon, "daemon").pid, (value) => ({ pid: value })),
       startedAt: new Date().toISOString(),
     });
     try {

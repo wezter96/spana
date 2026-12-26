@@ -1,3 +1,4 @@
+import { ifDefined } from "./compact.js";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { FlowDefinition } from "../api/flow.js";
@@ -92,9 +93,10 @@ describe("orchestrate", () => {
             platform: "android",
             driver,
             engineConfig,
-            additionalWorkers: parallel
-              ? [{ id: "extra", name: "extra", driver, engineConfig }]
-              : undefined,
+            ...ifDefined(
+              parallel ? [{ id: "extra", name: "extra", driver, engineConfig }] : undefined,
+              (value) => ({ additionalWorkers: value }),
+            ),
           },
         ],
         { retries: 2 },

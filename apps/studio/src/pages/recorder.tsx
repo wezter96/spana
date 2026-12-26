@@ -641,7 +641,7 @@ export function RecorderPage() {
           sessionId,
           action: {
             type: actionType,
-            selector,
+            ...(selector !== undefined ? { selector } : {}),
             selectorAlternatives: [],
             params: { x: point.x, y: point.y },
             timestamp: Date.now(),

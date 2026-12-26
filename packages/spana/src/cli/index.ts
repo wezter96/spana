@@ -1,5 +1,5 @@
 import { Predicate } from "effect";
-import { optionalItems } from "../core/compact.js";
+import { ifDefined, optionalItems } from "../core/compact.js";
 import type { Platform } from "../schemas/selector.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { WebPerfReport } from "../diagnostics/web-perf.js";
@@ -342,7 +342,12 @@ if (command === "test") {
     noProviderReporting,
     validateConfigOnly,
     shard: shard
-      ? { ...shard, weights: shardWeights, planId: shardPlanId, planOnly: shardPlanOnly }
+      ? {
+          ...shard,
+          ...ifDefined(shardWeights, (weights) => ({ weights })),
+          ...ifDefined(shardPlanId, (planId) => ({ planId })),
+          planOnly: shardPlanOnly,
+        }
       : undefined,
     timingsFile,
     writeTimingsFile,
@@ -592,7 +597,9 @@ if (command === "test") {
   const { inspectReplayCache, clearReplayCache, formatCacheInspectTable } =
     await import("./cache-command.js");
   if (sub === "clear") {
-    const cleared = clearReplayCache(cacheDir, { match });
+    const cleared = clearReplayCache(cacheDir, {
+      ...ifDefined(match, (defined) => ({ match: defined })),
+    });
     if (jsonMode) {
       printMachinePayload(createMachineSuccess("cache", { ...cleared }));
     } else {
@@ -634,7 +641,12 @@ if (command === "test") {
   let config: ProvConfig;
   try {
     const { loadConfig } = await import("./config-loader.js");
-    config = (await loadConfig({ configPath, allowMissing: true })).config;
+    config = (
+      await loadConfig({
+        ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+        allowMissing: true,
+      })
+    ).config;
   } catch (error) {
     const message = normalizeErrorMessage(error);
     if (jsonMode) {
@@ -742,7 +754,10 @@ if (command === "test") {
     try {
       const { loadConfig } = await import("./config-loader.js");
       const { dirname, resolve } = await import("node:path");
-      const loaded = await loadConfig({ configPath, allowMissing: true });
+      const loaded = await loadConfig({
+        ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+        allowMissing: true,
+      });
       if (loaded.config.flowDir) {
         const cfgDir = dirname(loaded.configPath ?? resolve("spana.config.ts"));
         path = resolve(cfgDir, loaded.config.flowDir);
@@ -811,7 +826,9 @@ if (command === "test") {
   }
   const { loadConfig } = await import("./config-loader.js");
   try {
-    const result = await loadConfig({ configPath });
+    const result = await loadConfig({
+      ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+    });
     if (jsonMode) {
       printMachinePayload(
         createMachineSuccess("validate-config", {
@@ -894,7 +911,12 @@ if (command === "test") {
   let config: ProvConfig;
   try {
     const { loadConfig } = await import("./config-loader.js");
-    config = (await loadConfig({ configPath, allowMissing: true })).config;
+    config = (
+      await loadConfig({
+        ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+        allowMissing: true,
+      })
+    ).config;
   } catch (error) {
     console.log(Predicate.isError(error) ? error.message : String(error));
     process.exit(1);
@@ -1029,7 +1051,10 @@ if (command === "test") {
     try {
       const { loadConfig } = await import("./config-loader.js");
       const { resolve, dirname } = await import("node:path");
-      const loaded = await loadConfig({ configPath, allowMissing: true });
+      const loaded = await loadConfig({
+        ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+        allowMissing: true,
+      });
       const cfgStateFile = loaded.config.execution?.warmDaemons?.stateFile;
       if (cfgStateFile) {
         const cfgDir = dirname(loaded.configPath ?? resolve("spana.config.ts"));

@@ -28,12 +28,12 @@ type CdpEventListener = Parameters<CdpScreencastLike["onEvent"]>[1];
 
 interface MockCdpHandle {
   cdp: CdpScreencastLike & DomChannel;
-  commands: Array<{ method: string; params?: Record<string, Schema.Json> }>;
+  commands: Array<{ method: string; params?: Record<string, Schema.Json> | undefined }>;
   emit: (method: string, params: Schema.Json) => void;
 }
 
 function createMockCdp(): MockCdpHandle {
-  const commands: Array<{ method: string; params?: Record<string, Schema.Json> }> = [];
+  const commands: Array<{ method: string; params?: Record<string, Schema.Json> | undefined }> = [];
   const listeners = new Map<string, Set<CdpEventListener>>();
 
   const cdp: CdpScreencastLike & DomChannel = {

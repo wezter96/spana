@@ -7,7 +7,7 @@ export type DesktopFetchFn = (url: string, init?: RequestInit) => Promise<Respon
 export interface W3CDesktopClientOptions {
   baseUrl: string;
   capabilities: Record<string, unknown>;
-  fetchFn?: DesktopFetchFn;
+  fetchFn?: DesktopFetchFn | undefined;
 }
 
 const DEFAULT_FETCH: DesktopFetchFn = (url, init) => fetch(url, init);

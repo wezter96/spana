@@ -60,7 +60,7 @@ export interface DpadNavigationOps {
   dumpTree: () => Promise<Element>;
   move: (direction: DpadDirection) => Promise<void>;
   select: () => Promise<void>;
-  maxSteps?: number;
+  maxSteps?: number | undefined;
 }
 
 /**

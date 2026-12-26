@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { Option, Predicate, Schema } from "effect";
 import { isRecord } from "../core/type-guards.js";
@@ -80,11 +81,11 @@ function parseWebKitTargetRecord(obj: Schema.JsonObject): WebKitInspectorTarget 
   if (!resolvedId) return undefined;
   return {
     id: resolvedId,
-    title: asOptionalString(obj["title"]),
-    url: asOptionalString(obj["url"]),
+    ...ifDefined(asOptionalString(obj["title"]), (defined) => ({ title: defined })),
+    ...ifDefined(asOptionalString(obj["url"]), (defined) => ({ url: defined })),
     type: asOptionalString(obj["type"]) ?? "page",
-    webSocketDebuggerUrl: wsUrl,
-    appId: asOptionalString(obj["appId"]),
+    ...ifDefined(wsUrl, (defined) => ({ webSocketDebuggerUrl: defined })),
+    ...ifDefined(asOptionalString(obj["appId"]), (defined) => ({ appId: defined })),
   };
 }
 
@@ -180,9 +181,9 @@ export class WebKitInspectorChannel implements DomChannel {
   readonly kind = "webkit-inspector" as const;
 
   private readonly endpointUrl: string;
-  private readonly explicitWsUrl?: string;
-  private readonly udid?: string;
-  private readonly bundleId?: string;
+  private readonly explicitWsUrl: string | undefined;
+  private readonly udid: string | undefined;
+  private readonly bundleId: string | undefined;
   private readonly port: number;
   private readonly autoStartProxy: boolean;
   private readonly timeoutMs: number;

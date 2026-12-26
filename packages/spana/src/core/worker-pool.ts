@@ -4,7 +4,7 @@ import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
 import type { Platform } from "../schemas/selector.js";
-import { ifTruthy, optionalItems } from "./compact.js";
+import { ifDefined, ifTruthy, optionalItems } from "./compact.js";
 import type { TestResult } from "./engine.js";
 import { trackLiveProcess, untrackLiveProcess } from "./live-processes.js";
 import { missingResults, warnMissing } from "./result-invariant.js";
@@ -347,7 +347,7 @@ function decodeClaimResponse(text: string): DecodedClaimUnit {
   let unit: string[] | null = null;
   if (data.flowNames && data.flowNames.length > 0) unit = [...data.flowNames];
   else if (typeof data.flowName === "string") unit = [data.flowName];
-  return { wait: false, unit, leaseId: data.leaseId };
+  return { wait: false, unit, ...ifDefined(data.leaseId, (value) => ({ leaseId: value })) };
 }
 
 /** Client helper for a worker process to claim the next indivisible work unit (single flow or serial group) from `SPANA_QUEUE_URL`. */
@@ -527,7 +527,7 @@ export interface ProcessShardOutcome {
 
 export interface MultiProcessPoolOptions {
   totalWorkers: number;
-  maxWorkersPerProcess?: number;
+  maxWorkersPerProcess?: number | undefined;
   /** Explicit OS process count (`--processes M`). */
   processes?: number;
   buildShardCommand: (
@@ -543,7 +543,7 @@ export interface MultiProcessPoolOptions {
   /** Every flow name queued for this pool; each must come back with a result. */
   expectedFlowNames?: string[];
   /** Platform for results synthesized for flows that came back with none. Default: web. */
-  platform?: Platform;
+  platform?: Platform | undefined;
 }
 
 export interface MultiProcessPoolResult {

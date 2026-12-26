@@ -1,3 +1,4 @@
+import { whenObj, ifDefined } from "../core/compact.js";
 import type { Platform } from "../schemas/selector.js";
 import type { DeviceStateConfig, LaunchOptions } from "./raw-driver.js";
 
@@ -31,9 +32,9 @@ function resolveAndroidDeviceState(deviceState?: DeviceStateConfig): DeviceState
   if (!deviceState) return {};
   const split = splitLocale(deviceState.locale);
   return {
-    language: deviceState.language ?? split.language,
-    locale: split.remainder ?? deviceState.locale,
-    timeZone: deviceState.timeZone,
+    ...ifDefined(deviceState.language ?? split.language, (value) => ({ language: value })),
+    ...ifDefined(split.remainder ?? deviceState.locale, (value) => ({ locale: value })),
+    ...ifDefined(deviceState.timeZone, (value) => ({ timeZone: value })),
   };
 }
 
@@ -49,9 +50,9 @@ function resolveIOSDeviceState(deviceState?: DeviceStateConfig): DeviceStateConf
         : deviceState.locale?.replaceAll("-", "_");
 
   return {
-    language,
-    locale,
-    timeZone: deviceState.timeZone,
+    ...ifDefined(language, (value) => ({ language: value })),
+    ...ifDefined(locale, (value) => ({ locale: value })),
+    ...ifDefined(deviceState.timeZone, (value) => ({ timeZone: value })),
   };
 }
 
@@ -87,14 +88,12 @@ export function mergeLaunchOptions<R extends string = string>(
   return {
     ...base,
     ...override,
-    launchArguments:
-      base?.launchArguments || override?.launchArguments
-        ? { ...base?.launchArguments, ...override?.launchArguments }
-        : undefined,
-    deviceState:
-      base?.deviceState || override?.deviceState
-        ? { ...base?.deviceState, ...override?.deviceState }
-        : undefined,
+    ...whenObj(base?.launchArguments || override?.launchArguments, {
+      launchArguments: { ...base?.launchArguments, ...override?.launchArguments },
+    }),
+    ...whenObj(base?.deviceState || override?.deviceState, {
+      deviceState: { ...base?.deviceState, ...override?.deviceState },
+    }),
   };
 }
 
@@ -171,7 +170,9 @@ export function buildIOSLaunchConfiguration(
   }
 
   return {
-    arguments: argumentsList.length > 0 ? argumentsList : undefined,
-    environment: hasEnvironment ? environment : undefined,
+    ...ifDefined(argumentsList.length > 0 ? argumentsList : undefined, (defined) => ({
+      arguments: defined,
+    })),
+    ...ifDefined(hasEnvironment ? environment : undefined, (defined) => ({ environment: defined })),
   };
 }
