@@ -1,3 +1,4 @@
+import { verifyPendingReplays } from "./agent-fixture.js";
 import { assertWasmReplay, type WasmReplayExpectation } from "./wasm-replay.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -451,7 +452,10 @@ export function createPromiseExpect<T extends string = string, R extends string 
     command: string,
     selector: ExtendedSelector<T>,
     action: () => Promise<void>,
-  ) => recordStep(command, action, selector);
+  ) =>
+    recordStep(command, action, selector).then(() => {
+      verifyPendingReplays(command.split("(")[0] ?? "expect");
+    });
   const runSoftSelectorStep: typeof runSelectorStep = (command, selector, action) =>
     recordSoft(() => runSelectorStep(command, selector, action));
 

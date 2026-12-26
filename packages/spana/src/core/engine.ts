@@ -1107,7 +1107,7 @@ async function finalizeFailedFlowResult(
   error: Error,
   softFailureError: Error | undefined,
 ): Promise<TestResult> {
-  rt.createdAgent()?.finalize(false);
+  rt.createdAgent()?.finalize(false, error);
   const failArtifactsStarted = performance.now();
   const artifactDriver = getArtifactDriver(rt);
   const attachments = await captureArtifacts(
