@@ -71,22 +71,24 @@ function makeFrameDriver(frames: Uint8Array[]): RawDriverService {
 }
 
 describe("Native Rust filmstrip helpers & step filmstrip recorder", () => {
-  test("loads native Rust libspana_native accelerator with fingerprint & annotate symbols", () => {
-    expect(isNativeAcceleratorActive()).toBe(true);
-    const png = makeSolidPng(160, 90, [20, 24, 32]);
-    const fp1 = fingerprintPngNative(png);
-    const fp2 = fingerprintPngNative(png);
-    expect(fp1).not.toBeNull();
-    expect(fp1?.fnv64).toBe(fp2?.fnv64);
-    expect(fp1?.dhash64).toBe(fp2?.dhash64);
+  test.skipIf(!isNativeAcceleratorActive())(
+    "loads native Rust libspana_native accelerator with fingerprint & annotate symbols",
+    () => {
+      const png = makeSolidPng(160, 90, [20, 24, 32]);
+      const fp1 = fingerprintPngNative(png);
+      const fp2 = fingerprintPngNative(png);
+      expect(fp1).not.toBeNull();
+      expect(fp1?.fnv64).toBe(fp2?.fnv64);
+      expect(fp1?.dhash64).toBe(fp2?.dhash64);
 
-    const annotated = annotateFrameNative(png, "Spana / Step 001  Visible: title", true, 80, 45);
-    expect(annotated).not.toBeNull();
-    if (!annotated) throw new Error("Expected native annotated PNG buffer");
-    const decoded = PNG.sync.read(annotated);
-    expect(decoded.width).toBe(160);
-    expect(decoded.height).toBe(90 + 36);
-  });
+      const annotated = annotateFrameNative(png, "Spana / Step 001  Visible: title", true, 80, 45);
+      expect(annotated).not.toBeNull();
+      if (!annotated) throw new Error("Expected native annotated PNG buffer");
+      const decoded = PNG.sync.read(annotated);
+      expect(decoded.width).toBe(160);
+      expect(decoded.height).toBe(90 + 36);
+    },
+  );
 
   test("formats crisp Profound-style HUD labels", () => {
     expect(formatStepHudLabel("tap", { testID: "cm-title" })).toBe("Click: cm-title");

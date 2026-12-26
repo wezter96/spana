@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.45.1
+
+**Release fix: guard the optional native Rust filmstrip unit test when `libspana_native` is not prebuilt on disk so CI and release test shards pass on fresh checkouts.**
+
+- No runtime changes (`0.45.0` failed CI shard 5/6 before publishing). `release.yml` continues to compile and bundle prebuilt `spana-native` binaries for all 5 targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win32-x64`).
+
 ## 0.45.0
 
 - **Blood Browser engine (`engine: "blood-browser"` & `spana install blood-browser`):**
