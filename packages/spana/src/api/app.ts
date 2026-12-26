@@ -34,6 +34,7 @@ import type {
   BrowserRouteHandler,
   BrowserRouteMatcher,
   BrowserHAR,
+  BrowserLogWatch,
   BrowserConsoleLog,
   BrowserJSError,
   CdpSessionHandle,
@@ -525,6 +526,8 @@ export interface PromiseApp<T extends string = string, R extends string = string
   switchToTab(index: number): Promise<void>;
   closeTab(): Promise<void>;
   getTabIds(): Promise<string[]>;
+  /** Capture subsequent browser logs and uncaught errors, without clearing other watchers. */
+  watch(): BrowserLogWatch;
   getConsoleLogs(): Promise<BrowserConsoleLog[]>;
   getJSErrors(): Promise<BrowserJSError[]>;
   getHAR(): Promise<BrowserHAR>;
@@ -2269,6 +2272,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
       }),
     getTabIds: () =>
       runStep("getTabIds", () => runEffectPromise(optionalMethod("getTabIds", driver.getTabIds)())),
+    watch: () => {
+      if (!driver.watch) throw new Error("This driver does not support log checkpoints");
+      return driver.watch();
+    },
     getConsoleLogs: () =>
       runStep("getConsoleLogs", () =>
         runEffectPromise(optionalMethod("getConsoleLogs", driver.getConsoleLogs)()),

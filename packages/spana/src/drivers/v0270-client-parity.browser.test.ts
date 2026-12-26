@@ -1,3 +1,5 @@
+import { secret } from "../api/agent-fixture.js";
+import { createPromiseExpect } from "../api/expect.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -149,6 +151,35 @@ const engines = [
   ["Direct CDP", () => cdpDriver],
   ["Playwright", () => pwDriver],
 ] as const;
+
+describe.each(engines)("browser diagnostics — %s", (_name, driver) => {
+  test("watch excludes prior logs and masks secrets in logs, errors and assertions", async () => {
+    const app = appFor(driver());
+    const check = createPromiseExpect(driver(), { parse: parseWebHierarchy, platform: "web" });
+    await app.openLink(base + "/upload");
+    await app.evaluate("console.log('before')");
+    const watch = app.watch();
+    const value = secret("fixture-credential").reveal();
+    await app.evaluate(
+      `console.error("after " + ${JSON.stringify(value)}); setTimeout(() => { throw new Error(${JSON.stringify(value)}) }, 0); true`,
+    );
+    await check.poll(() => watch.getJSErrors().length).toBe(1);
+    await check.toHaveConsoleLog("after ***", watch);
+    expect(watch.getConsoleLogs().some((log) => log.text === "before")).toBe(false);
+    expect(JSON.stringify([await app.getConsoleLogs(), await app.getJSErrors()])).not.toContain(
+      value,
+    );
+    for (const failure of [
+      () => check.noJSErrors(watch),
+      () => check.noConsoleErrors(watch),
+      () => check.toHaveConsoleLog(value, watch),
+    ]) {
+      const message = await rejectionOf(failure());
+      expect(message).toContain("***");
+      expect(message).not.toContain(value);
+    }
+  });
+});
 
 describe.each(engines)(
   "uploadFile resolves labels, wrappers and buttons (3a) — %s",

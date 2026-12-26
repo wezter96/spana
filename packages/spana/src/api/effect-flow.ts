@@ -49,6 +49,7 @@ type SyncMethods<T> = {
 
 // Exhaustive: adding/removing a synchronous PromiseApp method is a type error here.
 const appSyncMethods = {
+  watch: true,
   lastNavigationStatus: true,
   onRequest: true,
   frame: true,

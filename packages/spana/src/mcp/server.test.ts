@@ -1,3 +1,5 @@
+import { createBrowserLogs } from "../drivers/browser-logs.js";
+import { secret } from "../api/agent-fixture.js";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { z } from "zod";
@@ -313,10 +315,21 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     expect(bad.content[0]?.text).toContain("failed at step 1 of 2 (assert_visible)");
     expect(events.filter((e) => e === "back")).toHaveLength(1);
 
+    const url =
+      "https://test:example-password@example.test/?productKey=ABCDEFGHIJKLMNOP&apiKey=private&resetKey=reset-credential#password_reset_key=second-credential";
+    await server.callTool("spana_batch", { steps: [{ action: "open_link", url }] });
+    const id = "token:abcdefghijklmno12345";
+    await server.callTool("spana_batch", { steps: [{ action: "tap", selector: { testID: id } }] });
     const flow = parseToolJson(
       await server.callTool("spana_export_flow", {}),
       ExportFlowSchema,
     ).code;
+    expect(flow).toContain(id);
+    expect(flow).toContain("https://***@example.test/");
+    expect(flow).not.toContain("example-password");
+    expect(flow).toContain(
+      "?productKey=ABCDEFGHIJKLMNOP&apiKey=***&resetKey=***#password_reset_key=***",
+    );
     expect(flow).toContain("await app.back();");
     expect(flow).toContain('await app.tap({"testID":"row","nth":2});');
     expect(flow).toContain('await expect({"testID":"sku"}).toContainText("LC-1123");');
@@ -326,4 +339,28 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     const code = buildFlowFileFromLines("simple", ['await app.tap({"testID":"go"});']);
     expect(code).toContain('import { flow } from "spana-test";');
   });
+});
+
+test("diagnostics checkpoint scopes logs and errors and masks secrets in MCP output", async () => {
+  const logs = createBrowserLogs();
+  const value = secret('private-"value').reveal();
+  const session = new StubSession({
+    watch: logs.driver.watch,
+    selectors: async () => [],
+    getConsoleLogs: async () => [{ type: "log", text: value }],
+    getJSErrors: async () => [{ message: value }],
+  });
+  const server = new SpanaMcpServer({ connectFn: async () => session });
+  const started = await server.callTool("spana_session_start", { platform: "ios" });
+  expect(getToolText(started)).not.toContain(value);
+  logs.error({ message: "old" });
+  await server.callTool("spana_diagnostics", { watch: true });
+  logs.error({ message: value });
+  logs.log({ type: "error", text: value });
+  const result = await server.callTool("spana_diagnostics", {});
+  expect(parseToolJson(result, DiagnosticsSchema).jsErrorCount).toBe(1);
+  expect(getToolText(result)).not.toContain("old");
+  expect(getToolText(result)).toContain("***");
+  const full = await server.callTool("spana_diagnostics", { watch: false });
+  expect(getToolText(full)).not.toContain("private-");
 });
