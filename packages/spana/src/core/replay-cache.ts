@@ -294,6 +294,7 @@ export class ReplaySession {
 
     // 1. Try deterministic replay first (zero LLM calls)
     if (cached && cached.actions.length > 0) {
+      let actionsCompleted = false;
       try {
         // Resolve every action first, so a missing secret fails before anything is typed.
         const resolve = this.resolveAction;
@@ -305,6 +306,7 @@ export class ReplaySession {
           throw new Error("Replay start route differs from recording");
         }
         await replayActionsSequentially(this.app, actions);
+        actionsCompleted = true;
         if (before) await checkReplayEnd(read, before, cached.changedControls ?? []);
         const outcome: ReplayStepOutcome = {
           goal,
@@ -318,14 +320,16 @@ export class ReplaySession {
         return outcome;
       } catch (err) {
         const errMsg = Predicate.isError(err) ? err.message : String(err);
-        if (this.mode === "strict") {
+        // A completed action may have submitted a purchase. Never retry it on an ambiguous result.
+        if (actionsCompleted && this.mode === "read-write") this.store.delete(key);
+        if (actionsCompleted || this.mode === "strict") {
           throw new ReplayCacheError({
             code: "REPLAY_STALE",
             goal,
             key,
             cacheDir: this.store.cacheDir,
             hint: STRICT_HINT,
-            message: `Strict replay cache mismatch for "${goal}" (${key}): ${errMsg}. ${STRICT_HINT}`,
+            message: `${this.mode === "strict" ? "Strict replay" : "Replay"} cache mismatch for "${goal}" (${key}): ${errMsg}. ${STRICT_HINT}`,
           });
         }
         // Hand off to executor for self-healing

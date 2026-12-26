@@ -55,5 +55,6 @@ test("checks the starting route before tapping and waits only for a new matching
   expect((await replay.act("go")).status).toBe("replayed");
   expect(await app.evaluate("document.querySelector('button').textContent")).toBe("Done");
   await setup("login", "Wrong screen", 0);
-  expect(await rejectionOf(replay.act("go"))).toContain("recorded control change");
+  expect(await rejectionOf(live.act("go"))).toContain("recorded control change");
+  expect(options.store.get(outcome.key)).toBeNull();
 });
