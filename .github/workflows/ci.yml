@@ -12,6 +12,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  MIMALLOC_ALLOW_THP: "0"
+
 jobs:
   lint:
     name: Lint
@@ -81,6 +84,19 @@ jobs:
           (cd packages/spana && bun run build)
           (cd packages/spana-bridge && bun run build)
 
+      - name: Read playwright-core version
+        id: pw-ver
+        run: >-
+          echo "version=$(bun -e "console.log(require('./packages/spana/node_modules/playwright-core/package.json').version)")"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright headless shell
+        id: pw-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-shell-${{ runner.os }}-${{ steps.pw-ver.outputs.version }}
+
       - name: Exercise Studio playback, trace import and test selection
         timeout-minutes: 3
         run: |
@@ -91,7 +107,9 @@ jobs:
           gunzip -c "$RUNNER_TEMP/ffmpeg.gz" > "$RUNNER_TEMP/bin/ffmpeg"
           chmod +x "$RUNNER_TEMP/bin/ffmpeg"
           export PATH="$RUNNER_TEMP/bin:$PATH"
-          ./packages/spana/node_modules/.bin/playwright-core install chromium-headless-shell
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            ./packages/spana/node_modules/.bin/playwright-core install chromium-headless-shell
+          fi
           node packages/spana/scripts/studio-smoke.mjs
 
   test:
