@@ -315,6 +315,8 @@ describe("Spana stdio MCP server (spana mcp)", () => {
     expect(bad.content[0]?.text).toContain("failed at step 1 of 2 (assert_visible)");
     expect(events.filter((e) => e === "back")).toHaveLength(1);
 
+    const url = "https://test:example-password@example.test/";
+    await server.callTool("spana_batch", { steps: [{ action: "open_link", url }] });
     const id = "token:abcdefghijklmno12345";
     await server.callTool("spana_batch", { steps: [{ action: "tap", selector: { testID: id } }] });
     const flow = parseToolJson(
@@ -322,6 +324,8 @@ describe("Spana stdio MCP server (spana mcp)", () => {
       ExportFlowSchema,
     ).code;
     expect(flow).toContain(id);
+    expect(flow).toContain("https://***@example.test/");
+    expect(flow).not.toContain("example-password");
     expect(flow).toContain("await app.back();");
     expect(flow).toContain('await app.tap({"testID":"row","nth":2});');
     expect(flow).toContain('await expect({"testID":"sku"}).toContainText("LC-1123");');

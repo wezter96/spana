@@ -595,7 +595,7 @@ const BATCH_ACTION_HANDLERS = {
     const rawUrl = step["url"] ?? step["value"];
     const url = typeof rawUrl === "string" ? rawUrl : "";
     await app.openLink(url);
-    return `await app.openLink(${JSON.stringify(url)});`;
+    return `await app.openLink(${JSON.stringify(browserRedactor.redact(url))});`;
   },
   back: async ({ app }) => {
     await app.back();
@@ -956,7 +956,7 @@ export class SpanaMcpServer {
     const session = this.requireSession();
     const url = asStringArg(args, "url");
     await session.openLink(url);
-    const codeLine = `await app.openLink(${JSON.stringify(url)});`;
+    const codeLine = `await app.openLink(${JSON.stringify(browserRedactor.redact(url))});`;
     this.recordedLines.push(codeLine);
     return this.actionResult(session, codeLine, args);
   }
