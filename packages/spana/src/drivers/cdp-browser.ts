@@ -1,3 +1,4 @@
+import { createBrowserLogs } from "./browser-logs.js";
 import { ifDefined, ifTruthy, optionalItems, whenItemsLazy, whenObj } from "../core/compact.js";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
@@ -14,13 +15,11 @@ import { fromListener } from "../channels/event-stream.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
-  BrowserConsoleLog,
   BrowserCookie,
   BrowserDialogHandler,
   BrowserDialogInfo,
   BrowserDownloadInfo,
   BrowserEmulationOptions,
-  BrowserJSError,
   BrowserMockResponse,
   BrowserRequestInfo,
   BrowserResponseInfo,
@@ -504,8 +503,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   };
   let dialogHandler: BrowserDialogHandler | null = null;
   const backgroundDisposals: Array<Promise<unknown>> = [];
-  const consoleLogs: BrowserConsoleLog[] = [];
-  const jsErrors: BrowserJSError[] = [];
+  const browserLogs = createBrowserLogs();
   const routeRules: CdpRouteRule[] = [];
   // route.fetch() continues a paused request with response interception and waits here for
   // its response stage (keyed by requestId).
@@ -1937,7 +1935,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     const isWorker = typeof sid === "string" && workerSessions.has(sid);
     if (!isWorker && activeSlot && sid && sid !== activeSlot.sessionId) return;
     const args = params.args ? params.args.map(formatConsoleArg).join(" ") : "";
-    consoleLogs.push({
+    browserLogs.log({
       type: params.type ?? "log",
       text: isWorker ? `[worker] ${args}` : args,
       timestampMs: Date.now(),
@@ -1967,7 +1965,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     const detail = params.exceptionDetails;
     const name = detail?.exception?.className ?? "Error";
     const message = detail?.exception?.description ?? detail?.text ?? "Uncaught exception";
-    jsErrors.push({
+    browserLogs.error({
       name,
       message: isWorker ? `[worker] ${message}` : message,
     });
@@ -3067,8 +3065,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       const origin = parseHttpOrigin(u);
       if (origin) visitedOrigins.add(origin);
     }
-    consoleLogs.length = 0;
-    jsErrors.length = 0;
+    browserLogs.clear();
     wasmTraps.length = 0;
     har.reset();
     navigationUrls.length = 0;
@@ -5485,8 +5482,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
           new DriverError({ message: `CDP clearVirtualCredentials failed: ${formatError(e)}` }),
       }),
 
-    getConsoleLogs: () => Effect.succeed([...consoleLogs]),
-    getJSErrors: () => Effect.succeed([...jsErrors]),
+    ...browserLogs.driver,
 
     getHAR: () => Effect.promise(() => har.flush()).pipe(Effect.map(() => har.toHAR())),
 

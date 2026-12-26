@@ -1,3 +1,4 @@
+import { createBrowserLogs } from "./browser-logs.js";
 import {
   ifDefined,
   ifTruthy,
@@ -11,8 +12,6 @@ import type { _electron, Browser, ElectronApplication, Page } from "playwright-c
 import { DriverError, formatError } from "../errors.js";
 import { serializeEvaluateArg, type DomChannel } from "../channels/dom-channel.js";
 import type {
-  BrowserConsoleLog,
-  BrowserJSError,
   BrowserMockResponse,
   BrowserRouteMatcher,
   LaunchOptions,
@@ -159,21 +158,20 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
   let context: ElectronContextLike | undefined;
   let page!: ElectronPageLike;
 
-  const consoleLogs: BrowserConsoleLog[] = [];
-  const jsErrors: BrowserJSError[] = [];
+  const browserLogs = createBrowserLogs();
   const appliedRoutes: Array<{ matcher: BrowserRouteMatcher }> = [];
 
   const attachDiagnostics = (targetPage: ElectronPageLike) => {
     targetPage.on("console", (msg) => {
       const loc = msg.location();
-      consoleLogs.push({
+      browserLogs.log({
         type: msg.type(),
         text: msg.text(),
         ...whenObj(loc.url, { location: loc }),
       });
     });
     targetPage.on("pageerror", (err) => {
-      jsErrors.push({
+      browserLogs.error({
         name: err.name,
         message: err.message,
         ...ifDefined(err.stack, (value) => ({ stack: value })),
@@ -302,8 +300,7 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
 
     beginFlow: () =>
       Effect.sync(() => {
-        consoleLogs.length = 0;
-        jsErrors.length = 0;
+        browserLogs.clear();
       }),
 
     dumpHierarchy: Effect.tryPromise({
@@ -527,8 +524,7 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
           new DriverError({ message: `Electron clearNetworkMocks failed: ${formatError(e)}` }),
       }),
 
-    getConsoleLogs: () => Effect.succeed([...consoleLogs]),
-    getJSErrors: () => Effect.succeed([...jsErrors]),
+    ...browserLogs.driver,
   };
 
   return service;

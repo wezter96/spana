@@ -66,7 +66,7 @@ export interface StepRecorder {
   /** Flush any pending async filmstrip frame writes and return recorded entries. */
   flushStepFrames?(): Promise<StepFrameEntry[]>;
   /** Append already-executed step results from an in-page compiled `app.batch(...)` call. */
-  recordBatchSteps?(batchSteps: readonly StepResult[]): void;
+  recordBatchSteps?(batchSteps: readonly StepResult[], startedAt: number): void;
 }
 
 export interface DomSnapshotTrace {
@@ -125,7 +125,8 @@ function errorMessage(error: unknown): string {
 
 function createStepResult(
   command: string,
-  durationMs: number,
+  startedAt: number,
+  flowStart: number | undefined,
   status: "passed" | "failed",
   selector?: unknown,
   error?: string,
@@ -136,7 +137,8 @@ function createStepResult(
     command,
     selector,
     status,
-    durationMs,
+    durationMs: Date.now() - startedAt,
+    ...ifDefined(flowStart, (start) => ({ startedAtMs: startedAt - start })),
     ...ifDefined(error, (value) => ({ error: value })),
     ...ifDefined(attachments && attachments.length > 0 ? attachments : undefined, (value) => ({
       attachments: value,
@@ -152,6 +154,7 @@ export function createStepRecorder(
   artifactConfig: ResolvedArtifactConfig,
   flowName: string,
   platform: string,
+  flowStart?: number,
 ): StepRecorder {
   const steps: StepResult[] = [];
   let lastFailureStack: string | undefined;
@@ -214,7 +217,8 @@ export function createStepRecorder(
         await record(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "passed",
             opts?.selector,
             undefined,
@@ -231,7 +235,8 @@ export function createStepRecorder(
         await record(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "failed",
             opts?.selector,
             errorMessage(error),
@@ -270,7 +275,8 @@ export function createStepRecorder(
         steps.push(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "passed",
             opts?.selector,
             undefined,
@@ -283,7 +289,8 @@ export function createStepRecorder(
         steps.push(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "failed",
             opts?.selector,
             errorMessage(error),
@@ -333,7 +340,8 @@ export function createStepRecorder(
             lastFailureStack = opts?.callSite?.stack;
             const step = createStepResult(
               command,
-              Date.now() - startedAt,
+              startedAt,
+              flowStart,
               "failed",
               opts?.selector,
               error,
@@ -373,7 +381,8 @@ export function createStepRecorder(
           }
           const step = createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "passed",
             opts?.selector,
             undefined,
@@ -412,8 +421,15 @@ export function createStepRecorder(
       return filmstrip ? filmstrip.flush() : [];
     },
 
-    recordBatchSteps(batchSteps) {
-      for (const s of batchSteps) steps.push(s);
+    recordBatchSteps(batchSteps, startedAt) {
+      let cursor = startedAt;
+      for (const step of batchSteps) {
+        steps.push({
+          ...step,
+          ...ifDefined(flowStart, (start) => ({ startedAtMs: cursor - start })),
+        });
+        cursor += step.durationMs;
+      }
     },
   };
 }

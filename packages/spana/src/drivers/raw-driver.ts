@@ -141,6 +141,12 @@ export interface BrowserConsoleLog {
   timestampMs?: number;
 }
 
+/** A live view of the retained diagnostics emitted after watch() was called. */
+export interface BrowserLogWatch {
+  getConsoleLogs(): BrowserConsoleLog[];
+  getJSErrors(): BrowserJSError[];
+}
+
 export interface BrowserJSError {
   name?: string;
   message: string;
@@ -681,6 +687,7 @@ export interface RawDriverService<_T extends string = string, R extends string =
   readonly switchToTab?: (index: number) => Effect.Effect<void, DriverError>;
   readonly closeTab?: (() => Effect.Effect<void, DriverError>) | undefined;
   readonly getTabIds?: (() => Effect.Effect<string[], DriverError>) | undefined;
+  readonly watch?: (() => BrowserLogWatch) | undefined;
   readonly getConsoleLogs?: (() => Effect.Effect<BrowserConsoleLog[], DriverError>) | undefined;
   readonly getJSErrors?: (() => Effect.Effect<BrowserJSError[], DriverError>) | undefined;
   readonly getHAR?: (() => Effect.Effect<BrowserHAR, DriverError>) | undefined;

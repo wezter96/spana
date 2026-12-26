@@ -1,3 +1,4 @@
+import { createBrowserLogs } from "./browser-logs.js";
 import { ifDefined, ifTruthy, ifTruthyItems, whenObj } from "../core/compact.js";
 import { spawn } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
@@ -84,7 +85,6 @@ import type {
   BrowserHAREntry,
   BrowserHARHeader,
   BrowserHARPage,
-  BrowserJSError,
   CdpSessionHandle,
   UploadFileInput,
   VirtualAuthenticatorOptions,
@@ -1305,8 +1305,7 @@ export const makePlaywrightDriver: (
     let appliedRoutes: AppliedRoute[] = [];
     let currentNetworkConditions: NetworkConditions = {};
     let currentFlowName = "unscoped";
-    let consoleLogs: BrowserConsoleLog[] = [];
-    let jsErrors: BrowserJSError[] = [];
+    const browserLogs = createBrowserLogs();
     let tabIds = new Map<Page, string>();
     let nextTabId = 1;
     let harEntries: BrowserHAREntry[] = [];
@@ -1325,8 +1324,7 @@ export const makePlaywrightDriver: (
     const requestListeners = new Set<(req: BrowserRequestInfo) => void>();
 
     const resetWebDiagnostics = () => {
-      consoleLogs = [];
-      jsErrors = [];
+      browserLogs.clear();
     };
 
     const debugLog = (...parts: Array<string | number | boolean | undefined>) => {
@@ -1549,17 +1547,17 @@ export const makePlaywrightDriver: (
           columnNumber: location.columnNumber,
         };
 
-        consoleLogs.push(entry);
-        debugLog("console", entry.type, entry.text);
+        const masked = browserLogs.log(entry);
+        debugLog("console", masked.type, masked.text);
       });
 
       activePage.on("pageerror", (error) => {
-        jsErrors.push({
+        const masked = browserLogs.error({
           name: error.name,
           message: error.message,
           ...ifDefined(error.stack, (value) => ({ stack: value })),
         });
-        debugLog("pageerror", error.message);
+        debugLog("pageerror", masked.message);
       });
 
       activePage.on("download", (download) => {
@@ -3777,9 +3775,7 @@ export const makePlaywrightDriver: (
           return ids;
         }),
 
-      getConsoleLogs: () => Effect.succeed([...consoleLogs]),
-
-      getJSErrors: () => Effect.succeed([...jsErrors]),
+      ...browserLogs.driver,
 
       getHAR: () =>
         Effect.sync<BrowserHAR>(() => ({

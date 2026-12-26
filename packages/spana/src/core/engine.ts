@@ -130,8 +130,8 @@ function toCoverageEntries(entries: unknown[]): CoverageEntry[] {
 function buildPlaybackStepMarkers(steps: StepResult[]): PlaybackStepMarker[] {
   let cursorMs = 0;
   return steps.map((step, index) => {
-    const startedAtMs = cursorMs;
-    cursorMs += Math.max(1, step.durationMs);
+    const startedAtMs = step.startedAtMs ?? cursorMs;
+    cursorMs = startedAtMs + Math.max(1, step.durationMs);
     const sel = isRecord(step.selector) ? step.selector : undefined;
     const pt = isRecord(sel?.["point"]) ? sel["point"] : undefined;
     const tapPoint =
@@ -255,6 +255,7 @@ interface FlowRuntime {
   readonly wantRecording: boolean;
   lastActiveDriver: RawDriverService;
   videoRecorder: VideoRecorderHandle | undefined;
+  videoOffsetMs?: number;
   collectingCoverage: boolean;
   recordingFinalized: boolean;
 }
@@ -391,7 +392,13 @@ function setupFlowSession(
     mergedCoordinatorConfig,
     effectiveAppId,
   } = settings;
-  const stepRecorder = createStepRecorder(driver, artifactConfig, flow.name, platform);
+  const stepRecorder = createStepRecorder(
+    driver,
+    artifactConfig,
+    flow.name,
+    platform,
+    artifactConfig.playback || artifactConfig.video !== "off" ? start : undefined,
+  );
 
   const softFailures: unknown[] = [];
   const extraCleanups: Array<() => Promise<void>> = [];
@@ -676,6 +683,8 @@ function appendRecordingAttachments(
     steps,
     ...ifDefined(viewport, (value) => ({ viewport: value })),
     ...ifDefined(stopRes?.videoPath, (value) => ({ videoPath: value })),
+    flowStart: rt.start,
+    ...ifDefined(rt.videoOffsetMs, (value) => ({ videoOffsetMs: value })),
   });
   if (fallbackTrace) {
     const playbackPath = join(outputDir, `${fileStem}-playback.json`);
@@ -893,6 +902,7 @@ async function startFlowRecording(rt: FlowRuntime): Promise<void> {
       rt.videoRecorder = await startCdpScreencastRecorder(rt.driver.domChannel, {
         flowName: rt.flow.name,
         platform: rt.platform,
+        flowStart: rt.start,
         exportMp4: rt.artifactConfig.video !== "off",
       });
       return;
@@ -906,6 +916,7 @@ async function startFlowRecording(rt: FlowRuntime): Promise<void> {
     if (!info?.deviceId) return;
     const outDir = flowArtifactDir(rt.artifactConfig, rt.flow.name, rt.platform);
     const videoOut = join(outDir, `${safeArtifactName(rt.flow.name)}.mp4`);
+    rt.videoOffsetMs = Date.now() - rt.start;
     rt.videoRecorder =
       rt.platform === "android"
         ? startAndroidVideoRecorder(info.deviceId, { outputPath: videoOut })

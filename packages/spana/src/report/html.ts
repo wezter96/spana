@@ -305,6 +305,7 @@ const RawPlaybackTraceFromJson = Schema.fromJsonString(
     steps: Schema.Array(Schema.Json),
     viewport: Schema.optional(Schema.Json),
     videoPath: Schema.optional(Schema.Json),
+    videoOffsetMs: Schema.optional(Schema.Json),
   }),
 );
 
@@ -365,6 +366,10 @@ function decodePlaybackTrace(rawText: string): Option.Option<FlowPlaybackTrace> 
       frames,
       steps,
       ...ifTruthy(viewport, (v) => ({ viewport: v })),
+      videoOffsetMs:
+        typeof trace.videoOffsetMs === "number" && Number.isFinite(trace.videoOffsetMs)
+          ? trace.videoOffsetMs
+          : 0,
       ...ifDefined(videoPath, (v) => ({ videoPath: v })),
     };
   });
@@ -406,6 +411,7 @@ function renderVideoSection(
 function serializePlaybackData(trace: FlowPlaybackTrace): string {
   return (
     JSON.stringify({
+      videoOffsetMs: trace.videoOffsetMs ?? 0,
       frames: trace.frames,
       steps: trace.steps,
       durationMs: trace.durationMs,
@@ -447,7 +453,7 @@ function renderVideoPlayback(
   );
 
   const firstFrame = trace?.frames[0];
-  if (!trace || !firstFrame) {
+  if (!trace || (!firstFrame && (!videoSection || !trace.steps.length))) {
     return videoSection
       ? `<div class="playback"><h3>Video recording</h3>${videoSection}</div>`
       : "";
@@ -457,6 +463,14 @@ function renderVideoPlayback(
   const widgetId = `spana-pb-${counter.value}`;
   const safeJson = serializePlaybackData(trace);
   const stepButtons = renderPlaybackStepButtons(trace.steps);
+
+  if (!firstFrame) {
+    return `<div class="playback" id="${widgetId}">
+      <h3>Video recording</h3>${videoSection}
+      <div class="pb-steps">${stepButtons}</div>
+      <script type="application/json" class="pb-data">${safeJson}</script>
+    </div>`;
+  }
 
   return `<div class="playback" id="${widgetId}">
   <div class="pb-head">
@@ -685,7 +699,8 @@ ${platforms}
     var frames = data.frames || [];
     var steps = data.steps || [];
     var vp = data.viewport || { width: 1280, height: 720 };
-    if (!frames.length) return;
+    var video = root.querySelector('video');
+    var offset = Number.isFinite(data.videoOffsetMs) ? data.videoOffsetMs : 0;
 
     var img = root.querySelector('.pb-img');
     var ripple = root.querySelector('.pb-ripple');
@@ -701,15 +716,34 @@ ${platforms}
     var timer = null;
 
     function render(nextIdx) {
+      if (!frames.length) return;
       idx = Math.max(0, Math.min(frames.length - 1, nextIdx));
       var f = frames[idx];
       if (img) img.src = 'data:' + f.mimeType + ';base64,' + f.dataBase64;
       if (scrubber) scrubber.value = String(idx);
       if (timeEl) timeEl.textContent = (f.timestampMs / 1000).toFixed(2) + 's / ' + ((data.durationMs || 1) / 1000).toFixed(2) + 's';
 
+      highlight(f.timestampMs);
+    }
+
+    var selectedStepIdx = -1;
+    function highlight(timestampMs) {
       var activeStepIdx = -1;
       for (var i = 0; i < steps.length; i++) {
-        if (steps[i].startedAtMs <= f.timestampMs) activeStepIdx = i;
+        var start = steps[i].startedAtMs;
+        if (start > timestampMs) continue;
+        // Groups are appended after their children. Prefer the most recent start.
+        if (activeStepIdx < 0 || start > steps[activeStepIdx].startedAtMs ||
+            (start === steps[activeStepIdx].startedAtMs && steps[i].command.indexOf('step(') !== 0)) {
+          activeStepIdx = i;
+        }
+      }
+      // A zero-duration action can share its start with the next action.
+      var selected = steps[selectedStepIdx];
+      if (selected && Math.abs(Math.max(offset, selected.startedAtMs) - timestampMs) < 0.001) {
+        activeStepIdx = selectedStepIdx;
+      } else {
+        selectedStepIdx = -1;
       }
       stepBtns.forEach(function(b, bi){ b.classList.toggle('active', bi === activeStepIdx); });
 
@@ -738,7 +772,14 @@ ${platforms}
       timer = setTimeout(function(){ render(idx + 1); tick(); }, delay);
     }
 
+    if (video) {
+      video.addEventListener('play', stop);
+      video.addEventListener('timeupdate', function(){
+        highlight(video.currentTime * 1000 + offset);
+      });
+    }
     if (playBtn) playBtn.addEventListener('click', function(){
+      if (video) video.pause();
       if (playing) { stop(); return; }
       if (idx >= frames.length - 1) render(0);
       playing = true;
@@ -764,6 +805,9 @@ ${platforms}
           if (frames[j].timestampMs <= targetTs + 50) best = j;
         }
         render(best);
+        selectedStepIdx = si;
+        highlight(Math.max(offset, targetTs));
+        if (video) video.currentTime = Math.max(0, (targetTs - offset) / 1000);
       });
     });
 

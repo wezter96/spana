@@ -1,4 +1,7 @@
 import { ifDefined } from "../core/compact.js";
+import type { BrowserLogWatch } from "../drivers/raw-driver.js";
+import { maskLog, maskError } from "../drivers/browser-logs.js";
+import { browserRedactor } from "../report/redact.js";
 import { assertWasmReplay, type WasmReplayExpectation } from "./wasm-replay.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -187,18 +190,25 @@ export interface PollExpectation<V> extends PollMatchers<V> {
 }
 
 /** Callable `expect(selector)` / `expect(fn).toPass()` helper with `expect.poll(...)` and `expect.toHaveURL(...)`. */
-export interface PromiseExpectFn<T extends string = string> {
+interface LogExpectations {
+  toHaveConsoleLog(expected: string | RegExp, since?: BrowserLogWatch): Promise<void>;
+  noConsoleErrors(since?: BrowserLogWatch): Promise<void>;
+  noJSErrors(since?: BrowserLogWatch): Promise<void>;
+}
+
+export interface PromiseExpectFn<T extends string = string> extends LogExpectations {
   (selector: ExtendedSelector<T>): PromiseExpectation<T>;
   (fn: () => unknown): ToPassExpectation;
-  soft: ((selector: ExtendedSelector<T>) => PromiseExpectation<T>) & {
-    toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
-    toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
-    wasmReplay(report: unknown, expected: WasmReplayExpectation): Promise<void>;
-    noWasmTraps(): Promise<void>;
-    wasmMemoryBelow(limit: number | string): Promise<void>;
-    minFps(minFps: number, opts?: { durationMs?: number }): Promise<void>;
-    profile(report: ProfileReport): ProfileExpectation;
-  };
+  soft: ((selector: ExtendedSelector<T>) => PromiseExpectation<T>) &
+    LogExpectations & {
+      toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
+      toHaveTitle(expected: string | RegExp, opts?: WaitOptions): Promise<void>;
+      wasmReplay(report: unknown, expected: WasmReplayExpectation): Promise<void>;
+      noWasmTraps(): Promise<void>;
+      wasmMemoryBelow(limit: number | string): Promise<void>;
+      minFps(minFps: number, opts?: { durationMs?: number }): Promise<void>;
+      profile(report: ProfileReport): ProfileExpectation;
+    };
   /** Assert that the current page URL matches a substring/exact string or RegExp. */
   toHaveURL(expected: UrlExpectation, opts?: WaitOptions): Promise<void>;
   /** Assert that the current document title matches exact string or RegExp. */
@@ -946,6 +956,45 @@ export function createPromiseExpect<T extends string = string, R extends string 
   };
   const wasmReplay = (report: unknown, expected: WasmReplayExpectation) =>
     recordStep("expect.wasmReplay()", async () => assertWasmReplay(report, expected));
+  const readLogs = async (since?: BrowserLogWatch) => {
+    if (since) return since.getConsoleLogs();
+    if (!driver.getConsoleLogs) throw new Error("Console capture is unavailable");
+    return runEffectPromise(driver.getConsoleLogs());
+  };
+  const logExpectations: LogExpectations = {
+    toHaveConsoleLog: (expected, since) =>
+      recordStep("expect.toHaveConsoleLog", async () => {
+        const logs = (await readLogs(since)).map(maskLog);
+        const matches =
+          typeof expected === "string"
+            ? (text: string) => text.includes(expected)
+            : (text: string) => new RegExp(expected).test(text);
+        if (!logs.some((log) => matches(log.text))) {
+          throw new Error(
+            "Missing console log matching " + browserRedactor.redact(String(expected)),
+          );
+        }
+      }),
+    noConsoleErrors: (since) =>
+      recordStep("expect.noConsoleErrors", async () => {
+        const errors = (await readLogs(since)).filter(
+          (log) => log.type === "error" || log.type === "assert",
+        );
+        if (errors.length)
+          throw new Error("Console errors: " + errors.map((log) => maskLog(log).text).join("\n"));
+      }),
+    noJSErrors: (since) =>
+      recordStep("expect.noJSErrors", async () => {
+        const errors =
+          since?.getJSErrors() ??
+          (driver.getJSErrors && (await runEffectPromise(driver.getJSErrors())));
+        if (!errors) throw new Error("JS error capture is unavailable");
+        if (errors.length)
+          throw new Error(
+            "JS errors: " + errors.map((error) => maskError(error).message).join("\n"),
+          );
+      }),
+  };
   const noWasmTraps = () =>
     recordStep("expect.noWasmTraps()", async () => {
       let traps: WasmTrap[] = [];
@@ -968,7 +1017,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
         );
       }
       if (traps.length > 0) {
-        const summary = traps.map((t) => `[${t.source}] ${t.name}: ${t.message}`).join("\n  - ");
+        const summary = browserRedactor.redact(
+          traps.map((t) => `[${t.source}] ${t.name}: ${t.message}`).join("\n  - "),
+        );
         throw new Error(
           `Expected zero WebAssembly traps, but captured ${traps.length}:\n  - ${summary}`,
         );
@@ -1042,6 +1093,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
         matchScreenshot(undefined, name, options),
       ),
     wasmReplay,
+    ...logExpectations,
     noWasmTraps,
     wasmMemoryBelow,
     minFps,
@@ -1055,6 +1107,12 @@ export function createPromiseExpect<T extends string = string, R extends string 
           recordSoft(() => toHaveTitle(expected, opts)),
         wasmReplay: (report: unknown, expected: WasmReplayExpectation) =>
           recordSoft(() => wasmReplay(report, expected)),
+        toHaveConsoleLog: (expected: string | RegExp, since?: BrowserLogWatch) =>
+          recordSoft(() => logExpectations.toHaveConsoleLog(expected, since)),
+        noConsoleErrors: (since?: BrowserLogWatch) =>
+          recordSoft(() => logExpectations.noConsoleErrors(since)),
+        noJSErrors: (since?: BrowserLogWatch) =>
+          recordSoft(() => logExpectations.noJSErrors(since)),
         noWasmTraps: () => recordSoft(() => noWasmTraps()),
         wasmMemoryBelow: (limit: number | string) => recordSoft(() => wasmMemoryBelow(limit)),
         minFps: (requiredFps: number, opts?: { durationMs?: number }) =>

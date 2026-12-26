@@ -35,6 +35,7 @@ import type {
   BrowserRouteHandler,
   BrowserRouteMatcher,
   BrowserHAR,
+  BrowserLogWatch,
   BrowserConsoleLog,
   BrowserJSError,
   CdpSessionHandle,
@@ -526,6 +527,8 @@ export interface PromiseApp<T extends string = string, R extends string = string
   switchToTab(index: number): Promise<void>;
   closeTab(): Promise<void>;
   getTabIds(): Promise<string[]>;
+  /** Capture subsequent browser logs and uncaught errors, without clearing other watchers. */
+  watch(): BrowserLogWatch;
   getConsoleLogs(): Promise<BrowserConsoleLog[]>;
   getJSErrors(): Promise<BrowserJSError[]>;
   getHAR(): Promise<BrowserHAR>;
@@ -2270,6 +2273,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
       }),
     getTabIds: () =>
       runStep("getTabIds", () => runEffectPromise(optionalMethod("getTabIds", driver.getTabIds)())),
+    watch: () => {
+      if (!driver.watch) throw new Error("This driver does not support log checkpoints");
+      return driver.watch();
+    },
     getConsoleLogs: () =>
       runStep("getConsoleLogs", () =>
         runEffectPromise(optionalMethod("getConsoleLogs", driver.getConsoleLogs)()),
@@ -2951,6 +2958,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
       if (ops.length === 0) return;
       const timeout = opts?.timeout ?? config.defaults?.timeout ?? 5_000;
       const domCh = driver.domChannel;
+      const batchStartedAt = Date.now();
       const batchRes =
         domCh?.isConnected() && domCh.runBatch
           ? await domCh.runBatch(ops, timeout)
@@ -2966,6 +2974,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
             durationMs: s.durationMs,
             ...ifDefined(s.error, (defined) => ({ error: defined })),
           })),
+          batchStartedAt,
         );
         if (!batchRes.ok) {
           const failed =

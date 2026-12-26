@@ -379,6 +379,11 @@ export class Session {
     await runEffectPromise(effect);
   }
 
+  watch() {
+    if (!this.driver.watch) throw new Error("This driver does not support log checkpoints");
+    return this.driver.watch();
+  }
+
   async getConsoleLogs(): Promise<BrowserConsoleLog[]> {
     const effect =
       this.driver.getConsoleLogs?.() ??

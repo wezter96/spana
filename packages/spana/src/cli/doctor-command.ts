@@ -776,8 +776,8 @@ async function probeHarmonyArkWebDevTools(
 ): Promise<DoctorCheck> {
   let probeOk = false;
   let browserVersion = "";
-  const { allocatePort, releasePort } = await import("../core/port-allocator.js");
-  const localProbePort = allocatePort(9350);
+  const { allocateFreePort, releasePort } = await import("../core/port-allocator.js");
+  const localProbePort = await allocateFreePort(9350);
   try {
     hdcFport(activeTarget, localProbePort, devToolsPort);
     const res = await fetch(`http://127.0.0.1:${localProbePort}/json/version`, {
