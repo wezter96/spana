@@ -307,12 +307,12 @@ describe("first-class agent fixture, secrets, explore & cache CLI", () => {
           },
         },
       });
-      const opts = { secrets: { password: "hunter2-long" }, exposeSecretNamesToModel: true };
+      const opts = { secrets: { password: "pass" }, exposeSecretNamesToModel: true };
       await agent1.act("log in", opts);
       agent1.markVerified("checked input");
       agent1.finalize(true);
       expect(seenNames).toEqual(["password"]);
-      expect(calls1).toEqual(["input:hunter2-long"]);
+      expect(calls1).toEqual(["input:pass"]);
 
       const calls2: string[] = [];
       const agent2 = createFlowAgent({

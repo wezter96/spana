@@ -281,7 +281,11 @@ const revealSecret = (val: SecretValue | string): string =>
  * Replace raw secret values with `{{secret:name}}` so recordings never hold them, and list the
  * names Spana masked: only those may be filled in again on replay.
  */
-function maskSecrets(text: string, secrets: Secrets): { text: string; masked: string[] } {
+function maskSecrets(
+  text: string,
+  secrets: Secrets,
+  exposed: readonly string[] = [],
+): { text: string; masked: string[] } {
   // Longest first, so a secret that contains another is masked whole.
   const entries = Object.entries(secrets)
     .map(([name, val]) => [name, revealSecret(val)] as const)
@@ -292,7 +296,10 @@ function maskSecrets(text: string, secrets: Secrets): { text: string; masked: st
   let rest = text;
   let out = "";
   while (rest.length > 0) {
-    let offset = rest.length;
+    const placeholder = exposed.length
+      ? [...rest.matchAll(SECRET_PLACEHOLDER)].find((match) => exposed.includes(match[1] ?? ""))
+      : undefined;
+    let offset = placeholder?.index ?? rest.length;
     let replacement = "";
     let length = 0;
     for (const [name, raw] of entries) {
@@ -303,7 +310,12 @@ function maskSecrets(text: string, secrets: Secrets): { text: string; masked: st
       replacement = name;
     }
     out += rest.slice(0, offset);
-    if (!length) break;
+    if (!length) {
+      if (!placeholder) break;
+      out += placeholder[0];
+      rest = rest.slice(offset + placeholder[0].length);
+      continue;
+    }
     masked.add(replacement);
     out += "{{secret:" + replacement + "}}";
     rest = rest.slice(offset + length);
@@ -610,7 +622,7 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
           });
           const actions = result.actions.map((a): RecordedAction => {
             if (a.kind !== "inputText" || !secrets) return a;
-            const { text, masked } = maskSecrets(a.text, secrets);
+            const { text, masked } = maskSecrets(a.text, secrets, exposedNames);
             // A placeholder the model wrote counts only when the caller exposed the names.
             const written = expose
               ? [...a.text.matchAll(SECRET_PLACEHOLDER)].flatMap((m) => m[1] ?? [])
