@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Replay cache writes now require a successful check after `agent.act()`. Flows that only complete will call the model again on the next run. Add a locator assertion such as `await expect({ testID: "welcome" }).toBeVisible()`, a condition wait such as `await app.waitForURL("/home")`, or `await agent.assert("Welcome screen is visible")` before recording again for strict replay.
+
 ## 0.46.0
 
 **Faster web runs on Chromium. Measured against Playwright on the same 800 flows, Spana had three slow spots: many new contexts in one browser, software GL on every page, and a wait after every screenshot.**
