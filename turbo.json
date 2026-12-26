@@ -1,5 +1,6 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalPassThroughEnv": ["MIMALLOC_ALLOW_THP"],
   "remoteCache": { "signature": true },
   "ui": "tui",
   "tasks": {
