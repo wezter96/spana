@@ -39,7 +39,10 @@ export function secret(valueOrEnvName: string, opts?: { fromEnv?: boolean }): Se
       `secret("${valueOrEnvName}", { fromEnv: true }): environment variable is empty or unset.`,
     );
   }
-  if (resolved) browserRedactor.addSecret(resolved, true);
+  if (resolved) {
+    browserRedactor.addSecret(resolved, true);
+    browserRedactor.addSecret(JSON.stringify(resolved).slice(1, -1), true);
+  }
   return {
     __spanaSecret: true,
     ...whenObj(fromEnv, { envVar: valueOrEnvName }),

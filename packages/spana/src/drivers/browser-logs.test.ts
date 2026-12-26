@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { secret } from "../api/agent-fixture.js";
 import { createBrowserLogs } from "./browser-logs.js";
 
 test("console levels and uncaught errors evict independently in arrival order", () => {
@@ -27,4 +28,12 @@ test("console levels and uncaught errors evict independently in arrival order", 
   logs.error({ message: "new" });
   expect(checkpoint.getConsoleLogs()).toEqual([]);
   expect(checkpoint.getJSErrors()).toEqual([{ message: "new" }]);
+});
+
+test("JSON-encoded credentials are masked before reaching console assertions", () => {
+  const logs = createBrowserLogs();
+  const credential = secret('test-"quoted"\\credential').reveal();
+  const text = JSON.stringify({ credential });
+  expect(logs.log({ type: "error", text }).text).toBe('{"credential":"***"}');
+  expect(logs.error({ message: text }).message).toBe('{"credential":"***"}');
 });
