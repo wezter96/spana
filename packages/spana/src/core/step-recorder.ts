@@ -66,7 +66,7 @@ export interface StepRecorder {
   /** Flush any pending async filmstrip frame writes and return recorded entries. */
   flushStepFrames?(): Promise<StepFrameEntry[]>;
   /** Append already-executed step results from an in-page compiled `app.batch(...)` call. */
-  recordBatchSteps?(batchSteps: readonly StepResult[]): void;
+  recordBatchSteps?(batchSteps: readonly StepResult[], startedAt: number): void;
 }
 
 export interface DomSnapshotTrace {
@@ -417,8 +417,15 @@ export function createStepRecorder(
       return filmstrip ? filmstrip.flush() : [];
     },
 
-    recordBatchSteps(batchSteps) {
-      for (const s of batchSteps) steps.push(s);
+    recordBatchSteps(batchSteps, startedAt) {
+      let cursor = startedAt;
+      for (const step of batchSteps) {
+        steps.push({
+          ...step,
+          ...ifDefined(flowStart, (start) => ({ startedAtMs: cursor - start })),
+        });
+        cursor += step.durationMs;
+      }
     },
   };
 }

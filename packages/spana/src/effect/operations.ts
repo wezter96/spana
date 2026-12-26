@@ -248,6 +248,7 @@ export const batch = (
     (s) =>
       Effect.gen(function* () {
         const domCh = s.driver.domChannel;
+        const batchStartedAt = Date.now();
         const batchRes =
           domCh?.isConnected() && domCh.runBatch
             ? yield* Effect.tryPromise({
@@ -266,6 +267,7 @@ export const batch = (
               durationMs: st.durationMs,
               error: st.error,
             })),
+            batchStartedAt,
           );
           if (!batchRes.ok) {
             const failed =
