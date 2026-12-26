@@ -362,7 +362,7 @@ export function isSystemUISelector<T extends string = string>(sel: ExtendedSelec
   if (isRelativeSelector(sel)) {
     return isSystemUISelector(sel.selector);
   }
-  return "systemUI" in sel && sel.systemUI;
+  return "systemUI" in sel && Object.is(sel.systemUI, true);
 }
 
 export function isTestIDSelector<T extends string = string>(

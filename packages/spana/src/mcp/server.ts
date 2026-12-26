@@ -4,7 +4,7 @@ import { ifDefined, ifTruthy } from "../core/compact.js";
 import { createInterface } from "node:readline";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { WebPerfReport } from "../diagnostics/web-perf.js";
-import type { ExtendedSelector, Platform } from "../schemas/selector.js";
+import { isSystemUISelector, type ExtendedSelector, type Platform } from "../schemas/selector.js";
 import type { ConnectOptions, Session } from "../agent/session.js";
 import {
   buildComponentTreeScript,
@@ -123,7 +123,7 @@ export function formatSelectorCode(selector: ExtendedSelector): string {
   if (typeof selector === "string") {
     return JSON.stringify(selector);
   }
-  if ("systemUI" in selector && selector.systemUI) {
+  if ("systemUI" in selector && isSystemUISelector(selector)) {
     const rest = Object.fromEntries(Object.entries(selector).filter(([k]) => k !== "systemUI"));
     return `systemUI(${JSON.stringify(rest)})`;
   }
