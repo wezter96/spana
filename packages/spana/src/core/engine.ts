@@ -445,7 +445,9 @@ function setupFlowSession(
     flowMeta,
     config.visualRegression,
   );
+  const flowAbort = new AbortController();
   const replayCache: ActiveReplayCache = {
+    signal: flowAbort.signal,
     ...ifDefined(config.strictCache ? "strict" : config.replayCache?.mode, (value) => ({
       mode: value,
     })),
@@ -459,6 +461,7 @@ function setupFlowSession(
       flowName: flow.name,
       platform,
       app,
+      signal: flowAbort.signal,
       cacheDir: replayCache.dir,
       cacheMode: replayCache.mode,
       provider: replayCache.provider,
@@ -467,7 +470,6 @@ function setupFlowSession(
   const flowTimer = new FlowTimer({
     ...ifDefined(flow.sourcePath, (defined) => ({ sourcePath: defined })),
   });
-  const flowAbort = new AbortController();
   const sessionManager = new SessionManager();
   const sessions = createFlowSessions(sessionManager, flowMeta);
 
@@ -1128,7 +1130,7 @@ async function finalizeFailedFlowResult(
   error: Error,
   softFailureError: Error | undefined,
 ): Promise<TestResult> {
-  rt.createdAgent()?.finalize(false);
+  rt.createdAgent()?.finalize(false, error);
   const failArtifactsStarted = performance.now();
   const artifactDriver = getArtifactDriver(rt);
   const attachments = await captureArtifacts(

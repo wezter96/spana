@@ -1,4 +1,5 @@
 import { ifDefined } from "./compact.js";
+import { readReplayState, changedControls, checkReplayEnd } from "./replay-state.js";
 import { Option, Predicate, Result, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,6 +15,14 @@ function isReplayCacheEntry(value: unknown): value is ReplayCacheEntry {
     isRecord(value) &&
     value["schemaVersion"] === 1 &&
     Array.isArray(value["actions"]) &&
+    (value["startRoute"] === undefined || typeof value["startRoute"] === "string") &&
+    (value["verificationMs"] === undefined ||
+      (typeof value["verificationMs"] === "number" &&
+        Number.isFinite(value["verificationMs"]) &&
+        value["verificationMs"] >= 0)) &&
+    (value["changedControls"] === undefined ||
+      (Array.isArray(value["changedControls"]) &&
+        value["changedControls"].every((id: unknown) => typeof id === "string"))) &&
     asOptString(value["key"]) !== undefined &&
     asOptString(value["goal"]) !== undefined &&
     asOptString(value["flowName"]) !== undefined &&
@@ -48,6 +57,10 @@ export interface ReplayCacheEntry {
   actions: RecordedAction[];
   recordedAt: string;
   verifiedBy: string;
+  startRoute?: string;
+  changedControls?: string[];
+  /** Elapsed time from live execution to a verified screen. */
+  verificationMs?: number;
 }
 
 /**
@@ -105,7 +118,7 @@ export interface AgentActExecutor {
     handoffReason?: string;
     /** Secrets the executor may type as `{{secret:NAME}}`; their values are never sent. */
     secretNames?: readonly string[];
-  }): Promise<{ actions: RecordedAction[] }>;
+  }): Promise<{ actions: RecordedAction[]; cacheable?: boolean }>;
 }
 
 /** Compute a stable cache key for a `(flowName, platform, goal)` tuple. */
@@ -199,6 +212,7 @@ async function replayActionsSequentially(
 }
 
 export interface ReplaySessionOptions {
+  signal?: AbortSignal | undefined;
   flowName: string;
   platform: string;
   app: PromiseApp;
@@ -235,6 +249,21 @@ const WRITE_STATUS_SUMMARY_FIELD: Record<CacheWriteStatus, keyof ReplayCacheSumm
   skipped: undefined,
 };
 
+export class ProviderUnavailableError extends Error {
+  override readonly name = "ProviderUnavailableError";
+}
+
+function isProviderUnavailable(error: unknown): boolean {
+  if (error instanceof ProviderUnavailableError) return true;
+  if (error instanceof AggregateError) return error.errors.some(isProviderUnavailable);
+  return (
+    error instanceof Error &&
+    error.cause !== undefined &&
+    error.cause !== error &&
+    isProviderUnavailable(error.cause)
+  );
+}
+
 export class ReplaySession {
   private readonly flowName: string;
   private readonly platform: string;
@@ -246,13 +275,18 @@ export class ReplaySession {
 
   private pendingWrites: Array<{
     entry: ReplayCacheEntry;
+    completedAt: number;
+    readChanges: () => Promise<string[]>;
     outcomeIndex: number;
     wasExisting: boolean;
   }> = [];
   private replayedKeys: Array<{ key: string; outcomeIndex: number }> = [];
   private outcomes: ReplayStepOutcome[] = [];
 
+  private readonly signal: AbortSignal | undefined;
+
   constructor(options: ReplaySessionOptions) {
+    this.signal = options.signal;
     this.flowName = options.flowName;
     this.platform = options.platform;
     this.app = options.app;
@@ -263,17 +297,39 @@ export class ReplaySession {
   }
 
   /** Execute a natural-language goal using replay cache first, falling back to `executor`. */
-  async act(goal: string): Promise<ReplayStepOutcome> {
+  async act(
+    liveGoal: string,
+    normalize: (text: string) => string = (value) => value,
+  ): Promise<ReplayStepOutcome> {
+    this.signal?.throwIfAborted();
+    const goal = normalize(liveGoal);
     const key = buildReplayCacheKey(this.flowName, this.platform, goal);
     const cached = this.mode === "off" || this.mode === "refresh" ? null : this.store.get(key);
 
     // 1. Try deterministic replay first (zero LLM calls)
     if (cached && cached.actions.length > 0) {
+      let actionsCompleted = false;
       try {
         // Resolve every action first, so a missing secret fails before anything is typed.
         const resolve = this.resolveAction;
         const actions = resolve ? cached.actions.map((a) => resolve(a)) : cached.actions;
+        const read = () => readReplayState(this.app, normalize);
+        const before =
+          cached.startRoute || cached.changedControls?.length ? await read() : undefined;
+        if (cached.startRoute && before?.route !== cached.startRoute) {
+          throw new Error("Replay start route differs from recording");
+        }
+        this.signal?.throwIfAborted();
         await replayActionsSequentially(this.app, actions);
+        actionsCompleted = true;
+        if (before)
+          await checkReplayEnd(
+            read,
+            before,
+            cached.changedControls ?? [],
+            cached.verificationMs,
+            this.signal,
+          );
         const outcome: ReplayStepOutcome = {
           goal,
           key,
@@ -285,19 +341,22 @@ export class ReplaySession {
         this.replayedKeys.push({ key, outcomeIndex: idx });
         return outcome;
       } catch (err) {
+        this.signal?.throwIfAborted();
         const errMsg = Predicate.isError(err) ? err.message : String(err);
-        if (this.mode === "strict") {
+        // A completed action may have submitted a purchase. Never retry it on an ambiguous result.
+        if (actionsCompleted && this.mode === "read-write") this.store.delete(key);
+        if (actionsCompleted || this.mode === "strict") {
           throw new ReplayCacheError({
             code: "REPLAY_STALE",
             goal,
             key,
             cacheDir: this.store.cacheDir,
             hint: STRICT_HINT,
-            message: `Strict replay cache mismatch for "${goal}" (${key}): ${errMsg}. ${STRICT_HINT}`,
+            message: `${this.mode === "strict" ? "Strict replay" : "Replay"} cache mismatch for "${goal}" (${key}): ${errMsg}. ${STRICT_HINT}`,
           });
         }
         // Hand off to executor for self-healing
-        return this.runLiveAndQueue(goal, key, true, errMsg);
+        return this.runLiveAndQueue(liveGoal, normalize, key, true, errMsg);
       }
     }
 
@@ -313,7 +372,7 @@ export class ReplaySession {
       });
     }
 
-    return this.runLiveAndQueue(goal, key, false);
+    return this.runLiveAndQueue(liveGoal, normalize, key, false);
   }
 
   private records(): boolean {
@@ -321,19 +380,22 @@ export class ReplaySession {
   }
 
   private async runLiveAndQueue(
-    goal: string,
+    liveGoal: string,
+    normalize: (text: string) => string,
     key: string,
     wasExisting: boolean,
     handoffReason?: string,
   ): Promise<ReplayStepOutcome> {
+    const goal = normalize(liveGoal);
     if (!this.executor) {
       throw new Error(
         `No agent executor configured for goal "${goal}" and no cached replay exists.`,
       );
     }
 
+    const before = this.records() ? await readReplayState(this.app, normalize) : undefined;
     const result = await this.executor.act({
-      goal,
+      goal: liveGoal,
       app: this.app,
       ...ifDefined(handoffReason, (value) => ({ handoffReason: value })),
     });
@@ -342,14 +404,19 @@ export class ReplaySession {
       goal,
       key,
       status: wasExisting ? "handed-off" : this.mode === "read-write" ? "missed" : "live",
-      writeStatus: this.mode === "off" ? "skipped" : "unconfirmed",
+      writeStatus: this.mode === "off" || result.cacheable === false ? "skipped" : "unconfirmed",
       actionCount: result.actions.length,
     };
     const idx = this.outcomes.push(outcome) - 1;
 
-    if (this.records() && result.actions.length > 0) {
+    if (before && result.cacheable !== false && result.actions.length > 0) {
+      const completedAt = performance.now();
+      const after = await readReplayState(this.app, normalize);
       this.pendingWrites.push({
         wasExisting,
+        completedAt,
+        readChanges: async () =>
+          changedControls(before, await readReplayState(this.app, normalize)),
         outcomeIndex: idx,
         entry: {
           schemaVersion: 1,
@@ -358,6 +425,8 @@ export class ReplaySession {
           flowName: this.flowName,
           platform: this.platform,
           actions: result.actions,
+          ...ifDefined(before.route, (startRoute) => ({ startRoute })),
+          changedControls: changedControls(before, after),
           recordedAt: new Date().toISOString(),
           verifiedBy: "",
         },
@@ -365,6 +434,19 @@ export class ReplaySession {
     }
 
     return outcome;
+  }
+
+  async verifyScreen(check: string): Promise<void> {
+    // Only the most recent action can claim changes that appeared during the caller's wait.
+    const last = this.pendingWrites.at(-1);
+    if (last && last.outcomeIndex === this.outcomes.length - 1) {
+      const changes = await last.readChanges();
+      if (changes.length) {
+        last.entry.changedControls = changes;
+        last.entry.verificationMs = Math.ceil(performance.now() - last.completedAt);
+      }
+    }
+    this.markVerified(check);
   }
 
   /**
@@ -397,9 +479,9 @@ export class ReplaySession {
    * failure (in `read-write` mode) and discards unconfirmed recordings so broken paths
    * are never persisted.
    */
-  markFailed(): number {
+  markFailed(error?: unknown): number {
     let evicted = 0;
-    if (this.mode === "read-write") {
+    if (this.mode === "read-write" && !isProviderUnavailable(error)) {
       for (const replayed of this.replayedKeys) {
         if (this.evictEntry(replayed.key, replayed.outcomeIndex)) evicted += 1;
       }
@@ -409,9 +491,13 @@ export class ReplaySession {
         }
       }
     }
+    this.discardPending();
+    return evicted;
+  }
+
+  discardPending(): void {
     this.pendingWrites = [];
     this.replayedKeys = [];
-    return evicted;
   }
 
   getOutcomes(): ReplayStepOutcome[] {

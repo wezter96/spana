@@ -1,4 +1,5 @@
 import { ifDefined } from "../core/compact.js";
+import { verifyPendingReplays } from "./agent-fixture.js";
 import type { BrowserLogWatch } from "../drivers/raw-driver.js";
 import { maskLog, maskError } from "../drivers/browser-logs.js";
 import { browserRedactor } from "../report/redact.js";
@@ -462,7 +463,10 @@ export function createPromiseExpect<T extends string = string, R extends string 
     command: string,
     selector: ExtendedSelector<T>,
     action: () => Promise<void>,
-  ) => recordStep(command, action, selector);
+  ) =>
+    recordStep(command, action, selector).then(() => {
+      return verifyPendingReplays(command.split("(")[0] ?? "expect");
+    });
   const runSoftSelectorStep: typeof runSelectorStep = (command, selector, action) =>
     recordSoft(() => runSelectorStep(command, selector, action));
 

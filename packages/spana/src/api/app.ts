@@ -1,4 +1,5 @@
 import { ifDefined } from "../core/compact.js";
+import { verifyPendingReplays } from "./agent-fixture.js";
 import { resolveBatchOps, type BatchInput } from "./batch.js";
 import {
   createRequestContext,
@@ -1069,7 +1070,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
           },
         ),
       );
-    return recorder ? recorder.runStep(command, traced, opts) : traced();
+    const result = recorder ? recorder.runStep(command, traced, opts) : traced();
+    if (!command.startsWith("waitFor")) return result;
+    return result.then(async (value) => {
+      await verifyPendingReplays(command.split("(")[0] ?? "waitFor");
+      return value;
+    });
   };
 
   const runDeviceStep = <A extends unknown[]>(
