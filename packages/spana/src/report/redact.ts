@@ -45,7 +45,7 @@ export interface RedactorConfig {
 
 export interface Redactor {
   /** Redact sensitive content from a string. */
-  redact(input: string, mode?: "literals"): string;
+  redact(input: string, mode?: "literals" | "url"): string;
   /** Register an additional literal secret to redact. Set force to skip length check. */
   addSecret(secret: string, force?: boolean): void;
 }
@@ -68,7 +68,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
     }
   }
 
-  function redact(input: string, mode?: "literals"): string {
+  function redact(input: string, mode?: "literals" | "url"): string {
     let result = input;
 
     // Redact literal secrets (longest first to avoid partial matches)
@@ -80,6 +80,17 @@ export function createRedactor(config?: RedactorConfig): Redactor {
     }
 
     if (mode === "literals") return result;
+
+    // Recorded links are executable inputs. Match whole parameter names so public
+    // identifiers like productKey survive while credentials stay out of the export.
+    if (mode === "url") {
+      return result
+        .replaceAll(/(?<=\/\/)[^/?#\s@]+(?=@)/g, REDACTED)
+        .replaceAll(
+          /([?&#](?:key|(?:api|access)[_-]?key|(?:[\w-]*token|[\w-]*secret|password))=)[^&#]*/gi,
+          "$1" + REDACTED,
+        );
+    }
 
     // Apply built-in patterns
     for (const pattern of builtinPatterns) {
