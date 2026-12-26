@@ -172,8 +172,10 @@ to the next one only when the "Does not apply when" column matches you.
 | 6   | Keep drivers warm between runs                           | Web: `execution.web.warmBrowser: true` (Chromium only). Mobile: `execution.warmDaemons.enabled: true` (6 ms warm Android agent reconnect)                                                                                                                                                   | Not Chromium. `cdpUrl` or `wsEndpoint` is set.                                                                                               |
 | 7   | Fast mobile simulators & emulators (99% of runs)         | Android: `apps.android.engine: "auto"` (lean `app_process` agent, `syncInput: false`, `screenshotFormat: "jpeg"`). iOS macOS: `inputEngine: "auto"` (`spana-ios-hid`, 38 ms taps) + `reduceMotion: true`. iOS Linux CI: `apps.ios.engine: "agent-sim"` ([guide](/guides/linux-mobile-ci/)). | You need a real physical phone for hardware-specific checks (1% gate).                                                                       |
 | 8   | Physical devices or device cloud (1% gate)               | USB: `spana test --platform android,ios` (direct lean agent / WDA). Cloud: `--driver appium --appium-url <url>`, or [BrowserStack / Sauce Labs](/guides/cloud-providers/)                                                                                                                   | —                                                                                                                                            |
-| 9   | High-scale combinatorial suites (100s–1,000s of flows)   | `flowMatrix()` with `affinityBy`, compiled `app.batch()` (1 CDP RTT/flow), `contextIsolation: "hydrated"`, and built-in SQLite/AI emulators ([guide](/guides/scale-matrices-and-emulators/))                                                                                                | You need strict cold-browser isolation (`"fresh"`) or non-batchable dynamic waits on every step.                                             |
-| 10  | Blood / O-negative & Blood WASM apps                     | `--platform linux` (`engine: "o-negative"`, shared `Xvfb`, `reuseRunningApp: true`) or `--platform wasm` (`snapshotMemory: true`) ([guide](/guides/blood-and-onegative/))                                                                                                                   | You are targeting standard web or OS-accessibility-only binaries.                                                                            |
+| 9   | High-scale combinatorial suites (100s–1,000s of flows)   | `flowMatrix()` with `affinityBy`, compiled `app.batch()` (1 CDP RTT/flow), `contextIsolation: "hydrated"`, `execution.web.engine: "blood-browser"` (`spana install blood-browser`), `--result-cache`, and built-in SQLite/AI emulators ([guide](/guides/scale-matrices-and-emulators/))     | You need strict cold-browser isolation (`"fresh"`), full Chrome-only pixel parity, or non-batchable dynamic waits on every step.             |
+| 10  | Blood / O-negative & Blood WASM apps                     | `--platform linux` (`engine: "o-negative"`, `warmApp: true`, shared `Xvfb`, `reuseRunningApp: true`, coalesced `app.batch()`) or `--platform wasm` (`snapshotMemory: true`) ([guide](/guides/blood-and-onegative/))                                                                         | You are targeting standard web or OS-accessibility-only binaries.                                                                            |
+| 11  | Sub-second web smoke checks (zero Chromium)              | `execution.web.engine: "blood-browser"` (`spana install blood-browser`, ~26 MB Blood binary, 91% less RAM than Chromium) or `engine: "obscura"` (`spana install obscura`)                                                                                                                   | You test audio/video, Chrome-specific rendering parity, or sites with bot protection.                                                        |
+| 12  | Zero-wait unchanged replays                              | `spana test --result-cache` (fail-closed SHA-256 content-addressed cache; skips browser launch on 100% hit)                                                                                                                                                                                 | You want to re-verify live backend flakiness or pass `--update-baselines`.                                                                   |
 
 The bridge listens on loopback only (`127.0.0.1` by default, or `::1`) and both sides
 authenticate before RPCs can run. Launch Electron with `initElectronSpanaBridge()`
@@ -751,9 +753,13 @@ export default defineConfig({
     har: true,
   },
   execution: {
+    resultCache: {
+      enabled: false, // or pass --result-cache / --no-result-cache
+      dir: ".spana/result-cache",
+    },
     web: {
       browser: "chromium",
-      engine: "playwright", // default; or "auto" | "cdp" | "lightpanda" | "obscura"
+      engine: "playwright", // default; or "auto" | "cdp" | "blood-browser" | "obscura" | "bidi" | "lightpanda" | "safaridriver"
       cdpUrl: undefined, // e.g. "http://127.0.0.1:9222" for Lightpanda or an existing CDP browser
       wsEndpoint: undefined, // e.g. BrowserStack Automate Web Playwright wsEndpoint
       headless: true,
@@ -822,7 +828,7 @@ apps: {
     appName?: string;
     bundleId?: string;
     appPath?: string;
-    engine?: "jxa" | "background" | "appium-mac2" | "o-negative";
+    engine?: "jxa" | "native" | "auto" | "background" | "appium-mac2" | "o-negative";
     oNegative?: ONegativeOptions;
     computerUsePath?: string;
     appiumUrl?: string;
@@ -837,6 +843,8 @@ apps: {
     headless?: boolean;
     xvfb?: boolean | "auto";
     reuseRunningApp?: boolean;
+    warmApp?: boolean;
+    warmAppScope?: string;
     dataDir?: string;
     remoteHost?: string;
     remotePort?: number;
@@ -2621,6 +2629,54 @@ _(Different app types and protocols — compare O-negative to OS AX drivers to u
 ceiling, not feature parity. See [Blood & O-negative Apps](/guides/blood-and-onegative/) for setup
 and reproduction steps.)_
 
+## 4. Cross-Platform Speedups & Blood Browser v0.1.1 (`v0.45.0`)
+
+Beyond Direct CDP Chromium, Spana `0.45.0` adds first-class **Blood Browser** support
+(`engine: "blood-browser"`, `spana install blood-browser`), push-based **screencast filmstrips**
+(`captureMode: "screencast"`), fail-closed content-addressed **`--result-cache`**, warm **Firefox
+BiDi** & **O-negative** daemons, and universal **`app.batch()`** across all web/native drivers.
+
+Measured on Linux x64 (`AMD Ryzen 9 9950X3D`, 32 threads, Bun 1.5.0; raw data in
+[`benchmarks/platform-speedups/`](https://github.com/wezter96/spana/tree/main/benchmarks/platform-speedups)):
+
+| Surface                                                             |                        Baseline |                                                Optimized |                Speedup |
+| ------------------------------------------------------------------- | ------------------------------: | -------------------------------------------------------: | ---------------------: |
+| Chromium `--filmstrip` (50 flows / 1,015 steps)                     |         4,656 ms (`screenshot`) |                              **1,333 ms** (`screencast`) |              **3.49×** |
+| `--result-cache` (800-flow compiled)                                |                 1,123 ms (cold) |                                        **114 ms** (warm) |              **9.85×** |
+| Blood Browser vs Chromium `app.batch()` (800 flows / 16,240 states) |             1,123 ms (Chromium) |                               **555 ms** (Blood Browser) |              **2.02×** |
+| Blood Browser vs Chromium step-by-step (800 flows / 16,240 states)  |             8,586 ms (Chromium) |                             **1,808 ms** (Blood Browser) |              **4.75×** |
+| Blood Browser vs Chromium `--filmstrip` `screencast` (16,240 steps) |            13,007 ms (Chromium) |                             **4,147 ms** (Blood Browser) |              **3.14×** |
+| Blood Browser vs Chromium mini app (20 flows × 12 steps)            | 406 ms · 486.6 MiB · 400 ms CPU |                        **108 ms · 43.5 MiB · 70 ms CPU** | **3.76× · −91.1% RAM** |
+| Firefox Direct W3C BiDi (20 flows × 12 steps)                       |    2,607 ms (cold step-by-step) |                        **572 ms** (warm + `app.batch()`) |              **4.56×** |
+| Playwright WebKit (20 flows × 12 steps)                             |           761 ms (step-by-step) |                               **455 ms** (`app.batch()`) |              **1.67×** |
+| Blood WASM `bloodver.wasm` (576 / 10,000 isolated flows)            |    1,015 ms / ~19,349 ms (cold) | **22.04 ms / 220.25 ms** (`snapshotMemory` + `runBatch`) |     **46.1× / ~87.9×** |
+| Blood / O-negative `gallery` launch                                 |                 2,348 ms (cold) |                               **6 ms** (`warmApp: true`) |             **391.3×** |
+| Blood / O-negative `gallery` (3 consecutive assertions)             |          3.02 ms (step-by-step) |                       **0.77 ms** (coalesced `runBatch`) |              **3.92×** |
+| Desktop persistent NDJSON daemon (50 ops, mock worker)              |         207.14 ms (cold spawns) |                                             **12.67 ms** |             **16.35×** |
+| `apksim` keep-alive TCP (100 cmds, mock server)                     |             6.66 ms (ephemeral) |                                              **1.38 ms** |              **4.83×** |
+
+## 5. FTLC `0.4.22` Optional Static Accelerator & Ceiling Ladder
+
+Spana tested [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) (`packages/spana-ftlc/`, wrapped
+optionally by `src/core/ftlc-accel.ts`). Raw data in
+[`benchmarks/ftlc-ceiling/`](https://github.com/wezter96/spana/tree/main/benchmarks/ftlc-ceiling):
+
+- **Compile time:** FTLC compiled the full C++23 accelerator in **44 ms** (251 KB static ELF), vs
+  Clang++ `2,570 ms` (58.4× slower) and G++ `3,245 ms` (73.8× slower).
+- **1080p raw-RGBA diff (~1% changed):** FTLC AVX-512 **`0.161 ms`** / FTLC-PGO AVX2 **`0.208 ms`**
+  vs Clang++ `0.761–1.064 ms`, G++ `0.557–0.631 ms`, and Rust `spana-native` **`0.400 ms`** (down
+  from `0.438 ms` after backporting the 64-byte chunk skip into `packages/spana-native`).
+- **800-flow cold-process cache check (80 unique files):** **`9.24 ms`** median wall (`6.41 ms`
+  internal, `800/800 allHit: true`) via parallel `<ftl/sha256.h>`, vs `114 ms` in Bun CLI.
+- **800-flow / 16,240-state Blood Browser ceiling ladder** (same run, shared-host `loadAvg 78 → 70`):
+  - Bun Spana CLI (`w=16, ctx=8`): **`1,582 ms`** (`800/800`).
+  - FTLC `cdp-batch` + Bun SQLite/SSE server (`b=4, w=16`): **`854.08 ms`** (`17,141.3 ops/s`).
+  - FTLC `cdp-batch` + FTLC native HTTP/CRUD/SSE server (`b=1, w=16`): **`768.07 ms`**
+    (`19,060.7 ops/s`, `launchMs: 8.84 ms`).
+- **Why FTLC is an optional sidecar (not replacing Rust):** FTLC produces static executables only
+  (no `.so`/`.dylib`/`.dll` for `bun:ffi`), and only `x64-linux` is marked stable. Spana keeps Rust
+  for cross-platform in-process FFI and uses FTLC strictly as an optional accelerator.
+
 ---
 
 ## Flows
@@ -4061,19 +4117,21 @@ spana test [path] [options]
 | `--strict-cache`        | Replay `agent.act()` steps from the cache only: fail on a missing or stale recording, never call the model (see [Replay Cache](/cli/agent-commands/)) |
 | `--no-cache`            | Ignore replay recordings and run `agent.act()` steps live; they are recorded again once verified                                                      |
 | `--cache-dir <path>`    | Replay cache directory (default `.spana/cache`)                                                                                                       |
+| `--result-cache`        | Replay unchanged passing flows from the fail-closed content-addressed result cache (skips browser launch when every flow hits)                        |
+| `--no-result-cache`     | Bypass the content-addressed flow result cache for this run                                                                                           |
 
 ### Output and configuration
 
-| Flag                 | Description                                                                                                                    |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--reporter <names>` | Comma-separated reporters: `console`, `json`, `junit`, `html`, `allure`, `github`, or a custom module path (default `console`) |
-| `--js-coverage`      | Save JavaScript coverage for Chromium web flows                                                                                |
-| `--filmstrip`        | Capture every-step frames (actions + assertions) and write suite-wide `filmstrip.html` (alias `--step-frames`)                 |
-| `--profile`          | Collect performance profile metrics and emit budget summaries                                                                  |
-| `--config <path>`    | Use a non-default config file                                                                                                  |
-| `--validate-config`  | Validate config and exit before discovery                                                                                      |
-| `--quiet`, `-q`      | Suppress pass output and show failures plus summary                                                                            |
-| `--verbose`          | Print detailed failure diagnostics and hierarchy                                                                               |
+| Flag                 | Description                                                                                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--reporter <names>` | Comma-separated reporters: `console`, `json`, `junit`, `html`, `allure`, `github`, or a custom module path (default `console`)                                                                               |
+| `--js-coverage`      | Save JavaScript coverage for Chromium web flows                                                                                                                                                              |
+| `--filmstrip`        | Capture every-step frames (actions + assertions) and write suite-wide `filmstrip.html` (alias `--step-frames`; set `artifacts.stepFrames.captureMode: "screencast"` for push-based JPEG ring-buffer capture) |
+| `--profile`          | Collect performance profile metrics and emit budget summaries                                                                                                                                                |
+| `--config <path>`    | Use a non-default config file                                                                                                                                                                                |
+| `--validate-config`  | Validate config and exit before discovery                                                                                                                                                                    |
+| `--quiet`, `-q`      | Suppress pass output and show failures plus summary                                                                                                                                                          |
+| `--verbose`          | Print detailed failure diagnostics and hierarchy                                                                                                                                                             |
 
 ### Appium and cloud overrides
 
@@ -4257,6 +4315,16 @@ spana devices [--json]
 ```
 
 Spana checks web, Android, iOS, Electron, and Electrobun targets. Output includes platform, device name, device type, and connection state. This is the fastest way to confirm the IDs you should pass to `--device` or `--devices`.
+
+## `spana install`
+
+Download Chrome for Testing (`headless-shell`, `chrome`, or `all`), the pinned `obscura` light
+engine, or the pinned **Blood Browser** binary (`v0.1.1`, ~26 MB MIT-licensed browser written from
+scratch in Blood, verified by SHA-256 checksum):
+
+```bash
+spana install [headless-shell|chrome|all|obscura|blood-browser] [--with-deps]
+```
 
 ## `spana daemon`
 
@@ -5982,12 +6050,15 @@ graph LR
 
 The web engine is selected with `execution.web.engine` (`resolveWebEngine()` in `src/runtime/local.ts`):
 
-| Engine                   | Driver                       | Notes                                                                                                                                                                                         |
-| ------------------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"playwright"` (default) | `src/drivers/playwright.ts`  | Uses `playwright-core`. Supports `chromium`, `firefox`, `webkit`, `channel`, `wsEndpoint`, and HAR recording.                                                                                 |
-| `"cdp"`                  | `src/drivers/cdp-browser.ts` | Launches Chromium itself (or attaches to `execution.web.cdpUrl`) and talks to it over a raw CDP WebSocket, with no Playwright client. Auto-attaches to cross-origin (out-of-process) iframes. |
-| `"lightpanda"`           | `src/drivers/cdp-browser.ts` | Connects over CDP to an already-running Lightpanda server at `execution.web.cdpUrl` (default `http://127.0.0.1:9222`). spana does not start Lightpanda.                                       |
-| `"auto"`                 | —                            | Picks `"cdp"` when the browser is Chromium and neither `wsEndpoint` nor `channel` is set; otherwise `"playwright"`.                                                                           |
+| Engine                   | Driver                         | Notes                                                                                                                                                                                                                                                            |
+| ------------------------ | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"playwright"` (default) | `src/drivers/playwright.ts`    | Uses `playwright-core`. Supports `chromium`, `firefox`, `webkit`, `channel`, `wsEndpoint`, and HAR recording.                                                                                                                                                    |
+| `"cdp"`                  | `src/drivers/cdp-browser.ts`   | Launches Chromium itself (or attaches to `execution.web.cdpUrl`) and talks to it over a raw CDP WebSocket, with no Playwright client. Auto-attaches to cross-origin (out-of-process) iframes. Supports push-based `Page.startScreencast` ring-buffer filmstrips. |
+| `"blood-browser"`        | `src/drivers/blood-browser.ts` | Downloads (`spana install blood-browser`, pinned SHA-256) and launches Blood Browser (~26 MB MIT browser written in Blood, zero Chromium), driven over Direct CDP. Defaults to `8` targets per front process.                                                    |
+| `"obscura"`              | `src/drivers/obscura.ts`       | Downloads (`spana install obscura`, pinned SHA-256) and launches the obscura light engine over Direct CDP.                                                                                                                                                       |
+| `"bidi"`                 | `src/drivers/bidi-browser.ts`  | Standalone direct W3C WebDriver BiDi client for Firefox (zero `playwright-core`), with optional `warmBrowser: true` daemon reuse and `app.batch()`.                                                                                                              |
+| `"lightpanda"`           | `src/drivers/cdp-browser.ts`   | Connects over CDP to an already-running Lightpanda server at `execution.web.cdpUrl` (default `http://127.0.0.1:9222`). spana does not start Lightpanda.                                                                                                          |
+| `"auto"`                 | —                              | Picks `"cdp"` when the browser is Chromium and neither `wsEndpoint` nor `channel` is set; otherwise `"playwright"`.                                                                                                                                              |
 
 - The `playwright` and `cdp` engines launch the browser (or attach to `cdpUrl` / `wsEndpoint`); all engines navigate to `apps.web.url` (default `http://localhost:3000`) and expose the page via the `RawDriverService` interface.
 - `dumpHierarchy()` walks the DOM inside the page (`page.evaluate` on Playwright, `Runtime.evaluate` on CDP) and returns it as structured JSON.
@@ -6042,6 +6113,13 @@ Without `signing`, spana assumes WDA is already running on the device and only o
 - `GET /source` — returns the full accessibility tree as XML
 - `POST /wda/tap` — taps at coordinates
 - `POST /wda/apps/launch` — launches the app by bundle ID
+
+## In-app native bridge & persistent desktop/mobile daemons
+
+- **`native-bridge` (`src/drivers/native-bridge/` + `native-bridge/SpanaNativeBridge.{swift,kt}`):** optional debug loopback TCP NDJSON bridge for iOS (SwiftUI/UIKit) and Android (Compose/View) delivering sub-millisecond hierarchy walks and 1-RTT `runBatch` without OS AX/XML dumps.
+- **Persistent desktop daemons:** `src/drivers/macos/native-daemon.ts` (`macos-daemon/SpanaMacDaemon.swift`) and `src/drivers/windows/uia-daemon.ts` replace cold `osascript` / PowerShell subprocess spawns with persistent JSON-lines stdio workers (`macos.engine: "auto" | "native"`, `windows.engine: "auto" | "daemon"`).
+- **Persistent `apksim` TCP & `android-agent` batching:** `src/drivers/apksim/driver.ts` reuses a keep-alive TCP socket (`warmApksim: true`), and `SpanaAgent.java` / `drivers/android-agent/` support 1-RTT `batch` RPCs.
+- **Optional static FTLC accelerator (`packages/spana-ftlc/`):** `src/core/ftlc-accel.ts` wraps the optional zero-dependency static C++23 `spana-ftlc` binary (compiled in ~44 ms with FTLC `0.4.22`) for parallel `<ftl/sha256.h>` cache verification (`checkResultCacheWithFtlc`) and native multi-threaded Direct CDP batch execution (`runCdpBatchWithFtlc`), falling back cleanly when absent.
 
 ## O-negative native driver (Blood / Linux / macOS / mobile)
 
@@ -6634,6 +6712,39 @@ binaries (`gallery`, `notes`, `workbench`) and `bloodver.wasm` (raw output in
 | `gallery.flow.ts`                    | `linux`, `1w`, `--filmstrip`         |         3 / 4 |     4,565 ms | 28 PNG frames (6 deduped), Rust HUD annotated           |
 | `bloodver.flow.ts` (`bloodver.wasm`) | `wasm`, `1w`, `snapshotMemory: true` | **576 / 576** |   **236 ms** | **2,440.7 flows/s** (`bv_tag`, `bv_compare`, `bv_test`) |
 
+## Warm O-negative Daemons & Coalesced `runBatch`
+
+Set `warmApp: true` (and optional `warmAppScope`) on `apps.linux` (`engine: "o-negative"`) to keep
+the Blood / O-negative binary running across CLI invocations via Spana's daemon registry (`probeTcpPort`
+health checks; tear down with `spana daemon stop`). On `gallery`, launch dropped from **2,348 ms**
+(cold) to **6 ms** (**391.3× faster**), and coalesced 3-assertion `app.batch()` dropped from
+**3.02 ms** to **0.77 ms** (**3.92× faster**).
+
+## Web Apps on Blood Browser (`engine: "blood-browser"`)
+
+You can also run standard web tests inside **Blood Browser** (`context-dot-dev/blood-browser`
+`v0.1.1`, MIT, ~26 MB browser written from scratch in Blood, zero Chromium):
+
+```bash
+npx spana install blood-browser
+```
+
+```ts
+export default defineConfig({
+  execution: {
+    web: { engine: "blood-browser", headless: true }, // defaults to maxContextsPerBrowser: 8
+  },
+});
+```
+
+On the 800-flow / 16,240-state matrix, Blood Browser completed in **555 ms** (`app.batch()`,
+**2.02× faster** than Chromium's `1,123 ms`), **1,808 ms** step-by-step (**4.75× faster** than
+Chromium's `8,586 ms`), and **4,147 ms** with full every-step `--filmstrip` `screencast` (**3.14×
+faster** than Chromium's `13,007 ms`). On the 20-flow mini app, peak RSS dropped from `486.6 MiB`
+to **`43.5 MiB`** (**91.1% less RAM**) with **4.64 ms** PNG screenshots (`10×` faster). Note that
+`blood-browser v0.1.1` is early-stage (no audio/video, no bot-evasion, no Windows/Intel Mac builds,
+no security audit yet), so keep Chromium for full Chrome pixel parity and media tests.
+
 :::note[Single-worker reset caveat]
 In the `gallery` 1-worker `reuseRunningApp: true` run, 3 of 4 flows passed (the 4th looked for
 `icon-Check` while a search filter from flow 3 remained active). With isolated per-worker processes
@@ -6736,8 +6847,19 @@ command details.
 
 On our 800-flow / 16,240-state benchmark (32-core Linux, `hydrated`), `app.batch()` cut median
 suite wall time from **6,486 ms** (`native`) and **3,464 ms** (`dom`) down to **1,377 ms** median
-(**1,046 ms** best cold CLI / **687 ms** in-runner). See
-[High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).
+(**1,046 ms** best cold CLI / **687 ms** in-runner) on Chromium, and down to **555 ms** on Blood
+Browser (`engine: "blood-browser"`). `app.batch()` also accepts a fluent `BatchBuilder` callback
+(`app.batch((b) => b.tap(...).expectText(...))`), works with `spana-test/effect`, and dispatches
+natively on Direct CDP, Firefox BiDi, Safari WebDriver, Playwright WebKit, Blood WASM, O-negative,
+`android-agent`, `apksim`, `wda`, `native-bridge`, and desktop persistent daemons.
+
+For zero-wait unchanged reruns, enable fail-closed content-addressed caching via
+`execution.resultCache: { enabled: true }` or `--result-cache` (`--no-result-cache` bypasses it),
+dropping warm 800-flow reruns from **1,123 ms** to **114 ms** in Bun (or **9.24 ms** with the
+optional static `spana-ftlc` sidecar). For every-step filmstrips, set
+`artifacts.stepFrames.captureMode: "screencast"` to use push-based JPEG ring-buffer capture
+(**3.49× faster** on Chromium 50-flow slices; **4,147 ms** for all 16,240 steps on Blood Browser).
+See [High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).
 
 ## 3. Zero-dependency SQLite API & AI chat emulators
 

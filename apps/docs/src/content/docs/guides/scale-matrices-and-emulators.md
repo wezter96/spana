@@ -89,8 +89,19 @@ command details.
 
 On our 800-flow / 16,240-state benchmark (32-core Linux, `hydrated`), `app.batch()` cut median
 suite wall time from **6,486 ms** (`native`) and **3,464 ms** (`dom`) down to **1,377 ms** median
-(**1,046 ms** best cold CLI / **687 ms** in-runner). See
-[High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).
+(**1,046 ms** best cold CLI / **687 ms** in-runner) on Chromium, and down to **555 ms** on Blood
+Browser (`engine: "blood-browser"`). `app.batch()` also accepts a fluent `BatchBuilder` callback
+(`app.batch((b) => b.tap(...).expectText(...))`), works with `spana-test/effect`, and dispatches
+natively on Direct CDP, Firefox BiDi, Safari WebDriver, Playwright WebKit, Blood WASM, O-negative,
+`android-agent`, `apksim`, `wda`, `native-bridge`, and desktop persistent daemons.
+
+For zero-wait unchanged reruns, enable fail-closed content-addressed caching via
+`execution.resultCache: { enabled: true }` or `--result-cache` (`--no-result-cache` bypasses it),
+dropping warm 800-flow reruns from **1,123 ms** to **114 ms** in Bun (or **9.24 ms** with the
+optional static `spana-ftlc` sidecar). For every-step filmstrips, set
+`artifacts.stepFrames.captureMode: "screencast"` to use push-based JPEG ring-buffer capture
+(**3.49× faster** on Chromium 50-flow slices; **4,147 ms** for all 16,240 steps on Blood Browser).
+See [High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).
 
 ## 3. Zero-dependency SQLite API & AI chat emulators
 

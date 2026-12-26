@@ -77,12 +77,15 @@ graph LR
 
 The web engine is selected with `execution.web.engine` (`resolveWebEngine()` in `src/runtime/local.ts`):
 
-| Engine                   | Driver                       | Notes                                                                                                                                                                                         |
-| ------------------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"playwright"` (default) | `src/drivers/playwright.ts`  | Uses `playwright-core`. Supports `chromium`, `firefox`, `webkit`, `channel`, `wsEndpoint`, and HAR recording.                                                                                 |
-| `"cdp"`                  | `src/drivers/cdp-browser.ts` | Launches Chromium itself (or attaches to `execution.web.cdpUrl`) and talks to it over a raw CDP WebSocket, with no Playwright client. Auto-attaches to cross-origin (out-of-process) iframes. |
-| `"lightpanda"`           | `src/drivers/cdp-browser.ts` | Connects over CDP to an already-running Lightpanda server at `execution.web.cdpUrl` (default `http://127.0.0.1:9222`). spana does not start Lightpanda.                                       |
-| `"auto"`                 | —                            | Picks `"cdp"` when the browser is Chromium and neither `wsEndpoint` nor `channel` is set; otherwise `"playwright"`.                                                                           |
+| Engine                   | Driver                         | Notes                                                                                                                                                                                                                                                            |
+| ------------------------ | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"playwright"` (default) | `src/drivers/playwright.ts`    | Uses `playwright-core`. Supports `chromium`, `firefox`, `webkit`, `channel`, `wsEndpoint`, and HAR recording.                                                                                                                                                    |
+| `"cdp"`                  | `src/drivers/cdp-browser.ts`   | Launches Chromium itself (or attaches to `execution.web.cdpUrl`) and talks to it over a raw CDP WebSocket, with no Playwright client. Auto-attaches to cross-origin (out-of-process) iframes. Supports push-based `Page.startScreencast` ring-buffer filmstrips. |
+| `"blood-browser"`        | `src/drivers/blood-browser.ts` | Downloads (`spana install blood-browser`, pinned SHA-256) and launches Blood Browser (~26 MB MIT browser written in Blood, zero Chromium), driven over Direct CDP. Defaults to `8` targets per front process.                                                    |
+| `"obscura"`              | `src/drivers/obscura.ts`       | Downloads (`spana install obscura`, pinned SHA-256) and launches the obscura light engine over Direct CDP.                                                                                                                                                       |
+| `"bidi"`                 | `src/drivers/bidi-browser.ts`  | Standalone direct W3C WebDriver BiDi client for Firefox (zero `playwright-core`), with optional `warmBrowser: true` daemon reuse and `app.batch()`.                                                                                                              |
+| `"lightpanda"`           | `src/drivers/cdp-browser.ts`   | Connects over CDP to an already-running Lightpanda server at `execution.web.cdpUrl` (default `http://127.0.0.1:9222`). spana does not start Lightpanda.                                                                                                          |
+| `"auto"`                 | —                              | Picks `"cdp"` when the browser is Chromium and neither `wsEndpoint` nor `channel` is set; otherwise `"playwright"`.                                                                                                                                              |
 
 - The `playwright` and `cdp` engines launch the browser (or attach to `cdpUrl` / `wsEndpoint`); all engines navigate to `apps.web.url` (default `http://localhost:3000`) and expose the page via the `RawDriverService` interface.
 - `dumpHierarchy()` walks the DOM inside the page (`page.evaluate` on Playwright, `Runtime.evaluate` on CDP) and returns it as structured JSON.
@@ -137,6 +140,13 @@ Without `signing`, spana assumes WDA is already running on the device and only o
 - `GET /source` — returns the full accessibility tree as XML
 - `POST /wda/tap` — taps at coordinates
 - `POST /wda/apps/launch` — launches the app by bundle ID
+
+## In-app native bridge & persistent desktop/mobile daemons
+
+- **`native-bridge` (`src/drivers/native-bridge/` + `native-bridge/SpanaNativeBridge.{swift,kt}`):** optional debug loopback TCP NDJSON bridge for iOS (SwiftUI/UIKit) and Android (Compose/View) delivering sub-millisecond hierarchy walks and 1-RTT `runBatch` without OS AX/XML dumps.
+- **Persistent desktop daemons:** `src/drivers/macos/native-daemon.ts` (`macos-daemon/SpanaMacDaemon.swift`) and `src/drivers/windows/uia-daemon.ts` replace cold `osascript` / PowerShell subprocess spawns with persistent JSON-lines stdio workers (`macos.engine: "auto" | "native"`, `windows.engine: "auto" | "daemon"`).
+- **Persistent `apksim` TCP & `android-agent` batching:** `src/drivers/apksim/driver.ts` reuses a keep-alive TCP socket (`warmApksim: true`), and `SpanaAgent.java` / `drivers/android-agent/` support 1-RTT `batch` RPCs.
+- **Optional static FTLC accelerator (`packages/spana-ftlc/`):** `src/core/ftlc-accel.ts` wraps the optional zero-dependency static C++23 `spana-ftlc` binary (compiled in ~44 ms with FTLC `0.4.22`) for parallel `<ftl/sha256.h>` cache verification (`checkResultCacheWithFtlc`) and native multi-threaded Direct CDP batch execution (`runCdpBatchWithFtlc`), falling back cleanly when absent.
 
 ## O-negative native driver (Blood / Linux / macOS / mobile)
 

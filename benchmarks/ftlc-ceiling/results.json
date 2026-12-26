@@ -1,0 +1,459 @@
+{
+  "recordedAt": "2026-12-26T01:00:34.072Z",
+  "host": {
+    "cpus": 32,
+    "runtime": "bun 1.5.0",
+    "os": "linux",
+    "loadAverageStart": 78.56,
+    "loadAverageEnd": 70.34
+  },
+  "rgbaCompilers": {
+    "ftlc": {
+      "parityOk": true,
+      "hasFtlSha256": true,
+      "hasAvx512": true,
+      "diffCount": 20271,
+      "fnvHex": "2e15c97cd1e54c25",
+      "dhashHex": "aebad73ce7bef7be",
+      "iters": 40,
+      "benchmarks": [
+        {
+          "name": "diff_1080p_identical_avx2",
+          "medianMs": 0.134,
+          "p95Ms": 0.233
+        },
+        {
+          "name": "diff_1080p_identical_avx512",
+          "medianMs": 0.056,
+          "p95Ms": 0.078
+        },
+        {
+          "name": "diff_1080p_1pct_scalar",
+          "medianMs": 1.532,
+          "p95Ms": 1.961
+        },
+        {
+          "name": "diff_1080p_1pct_avx2",
+          "medianMs": 0.274,
+          "p95Ms": 1.056
+        },
+        {
+          "name": "diff_1080p_1pct_avx512",
+          "medianMs": 0.161,
+          "p95Ms": 0.277
+        },
+        {
+          "name": "fingerprint_1080p_fnv1a_dhash",
+          "medianMs": 6.385,
+          "p95Ms": 6.51
+        },
+        {
+          "name": "fingerprint_1080p_fast4_avx2_dhash",
+          "medianMs": 0.429,
+          "p95Ms": 0.47
+        },
+        {
+          "name": "fingerprint_1080p_sha256_dhash",
+          "medianMs": 18.955,
+          "p95Ms": 19.994
+        },
+        {
+          "name": "annotate_1080p_rgba",
+          "medianMs": 0.489,
+          "p95Ms": 0.805
+        }
+      ]
+    },
+    "ftlcPgo": {
+      "parityOk": true,
+      "hasFtlSha256": true,
+      "hasAvx512": true,
+      "diffCount": 20271,
+      "fnvHex": "2e15c97cd1e54c25",
+      "dhashHex": "aebad73ce7bef7be",
+      "iters": 40,
+      "benchmarks": [
+        {
+          "name": "diff_1080p_identical_avx2",
+          "medianMs": 0.163,
+          "p95Ms": 0.311
+        },
+        {
+          "name": "diff_1080p_identical_avx512",
+          "medianMs": 0.067,
+          "p95Ms": 0.091
+        },
+        {
+          "name": "diff_1080p_1pct_scalar",
+          "medianMs": 0.538,
+          "p95Ms": 1.074
+        },
+        {
+          "name": "diff_1080p_1pct_avx2",
+          "medianMs": 0.208,
+          "p95Ms": 0.261
+        },
+        {
+          "name": "diff_1080p_1pct_avx512",
+          "medianMs": 0.198,
+          "p95Ms": 0.238
+        },
+        {
+          "name": "fingerprint_1080p_fnv1a_dhash",
+          "medianMs": 6.408,
+          "p95Ms": 6.599
+        },
+        {
+          "name": "fingerprint_1080p_fast4_avx2_dhash",
+          "medianMs": 0.426,
+          "p95Ms": 0.439
+        },
+        {
+          "name": "fingerprint_1080p_sha256_dhash",
+          "medianMs": 19.029,
+          "p95Ms": 20.227
+        },
+        {
+          "name": "annotate_1080p_rgba",
+          "medianMs": 0.414,
+          "p95Ms": 0.821
+        }
+      ]
+    },
+    "clang": {
+      "parityOk": true,
+      "hasFtlSha256": false,
+      "hasAvx512": true,
+      "diffCount": 20271,
+      "fnvHex": "2e15c97cd1e54c25",
+      "dhashHex": "aebad73ce7bef7be",
+      "iters": 40,
+      "benchmarks": [
+        {
+          "name": "diff_1080p_identical_avx2",
+          "medianMs": 0.1,
+          "p95Ms": 0.156
+        },
+        {
+          "name": "diff_1080p_identical_avx512",
+          "medianMs": 0.081,
+          "p95Ms": 0.089
+        },
+        {
+          "name": "diff_1080p_1pct_scalar",
+          "medianMs": 1.234,
+          "p95Ms": 2.069
+        },
+        {
+          "name": "diff_1080p_1pct_avx2",
+          "medianMs": 0.761,
+          "p95Ms": 1.662
+        },
+        {
+          "name": "diff_1080p_1pct_avx512",
+          "medianMs": 1.064,
+          "p95Ms": 1.582
+        },
+        {
+          "name": "fingerprint_1080p_fnv1a_dhash",
+          "medianMs": 6.405,
+          "p95Ms": 6.596
+        },
+        {
+          "name": "fingerprint_1080p_fast4_avx2_dhash",
+          "medianMs": 0.272,
+          "p95Ms": 0.411
+        },
+        {
+          "name": "fingerprint_1080p_sha256_dhash",
+          "medianMs": 27.899,
+          "p95Ms": 30.501
+        },
+        {
+          "name": "annotate_1080p_rgba",
+          "medianMs": 0.229,
+          "p95Ms": 0.5
+        }
+      ]
+    },
+    "gcc": {
+      "parityOk": true,
+      "hasFtlSha256": false,
+      "hasAvx512": true,
+      "diffCount": 20271,
+      "fnvHex": "2e15c97cd1e54c25",
+      "dhashHex": "aebad73ce7bef7be",
+      "iters": 40,
+      "benchmarks": [
+        {
+          "name": "diff_1080p_identical_avx2",
+          "medianMs": 0.146,
+          "p95Ms": 0.157
+        },
+        {
+          "name": "diff_1080p_identical_avx512",
+          "medianMs": 0.074,
+          "p95Ms": 0.089
+        },
+        {
+          "name": "diff_1080p_1pct_scalar",
+          "medianMs": 1.285,
+          "p95Ms": 3.134
+        },
+        {
+          "name": "diff_1080p_1pct_avx2",
+          "medianMs": 0.631,
+          "p95Ms": 1.111
+        },
+        {
+          "name": "diff_1080p_1pct_avx512",
+          "medianMs": 0.557,
+          "p95Ms": 1.349
+        },
+        {
+          "name": "fingerprint_1080p_fnv1a_dhash",
+          "medianMs": 6.346,
+          "p95Ms": 6.422
+        },
+        {
+          "name": "fingerprint_1080p_fast4_avx2_dhash",
+          "medianMs": 0.434,
+          "p95Ms": 0.48
+        },
+        {
+          "name": "fingerprint_1080p_sha256_dhash",
+          "medianMs": 24.642,
+          "p95Ms": 26.984
+        },
+        {
+          "name": "annotate_1080p_rgba",
+          "medianMs": 1.049,
+          "p95Ms": 1.766
+        }
+      ]
+    },
+    "rust64bSkip": {
+      "diffCount": 20271,
+      "identical": {
+        "medianMs": 0.077,
+        "p95Ms": 0.117
+      },
+      "diff1Pct": {
+        "medianMs": 0.4,
+        "p95Ms": 0.48
+      },
+      "fingerprint": {
+        "medianMs": 6.451,
+        "p95Ms": 6.937
+      }
+    }
+  },
+  "ftlcFactsSummary": {
+    "userFunctions": 44,
+    "keyFunctions": [
+      {
+        "name": "diff_rgba_scalar",
+        "irBefore": 75,
+        "irAfter": 125,
+        "codeBytes": 444,
+        "spillSlots": 0,
+        "loops": [
+          {
+            "vectorized": false,
+            "why": "control flow in its body (7 blocks; the vectorizers take one block, or one if under AVX2)",
+            "at": "packages/spana-ftlc/src/main.cpp:492"
+          }
+        ]
+      }
+    ]
+  },
+  "cacheCheck": {
+    "ftlcColdProcessMs": [7.26, 7.69, 9.56, 13.61, 9.24],
+    "ftlcMedianWallMs": 9.24,
+    "sample": {
+      "ok": true,
+      "allHit": true,
+      "hits": 800,
+      "misses": 0,
+      "total": 800,
+      "uniqueFiles": 80,
+      "elapsedMs": 6.411
+    }
+  },
+  "bloodBrowserBunSweep": [
+    {
+      "workers": 16,
+      "maxContextsPerBrowser": 8,
+      "wallMs": 1582,
+      "passed": 800,
+      "failed": 0,
+      "totalSteps": 16240,
+      "flowsPerSec": 505.7,
+      "statesPerSec": 10265.5
+    },
+    {
+      "workers": 16,
+      "maxContextsPerBrowser": 16,
+      "wallMs": 1702,
+      "passed": 800,
+      "failed": 0,
+      "totalSteps": 16240,
+      "flowsPerSec": 470,
+      "statesPerSec": 9541.7
+    },
+    {
+      "workers": 32,
+      "maxContextsPerBrowser": 8,
+      "wallMs": 1614,
+      "passed": 800,
+      "failed": 0,
+      "totalSteps": 16240,
+      "flowsPerSec": 495.7,
+      "statesPerSec": 10062
+    },
+    {
+      "workers": 32,
+      "maxContextsPerBrowser": 32,
+      "wallMs": 1705,
+      "passed": 800,
+      "failed": 0,
+      "totalSteps": 16240,
+      "flowsPerSec": 469.2,
+      "statesPerSec": 9524.9
+    }
+  ],
+  "ftlcCdpBatchRungB": [
+    {
+      "ok": true,
+      "passed": 800,
+      "failed": 0,
+      "totalFlows": 800,
+      "totalSteps": 14640,
+      "browsers": 1,
+      "workers": 16,
+      "launchMs": 4.59,
+      "runMs": 852.84,
+      "wallMs": 875.03,
+      "flowsPerSec": 914.3,
+      "statesPerSec": 16730.8,
+      "p50FlowMs": 14.69,
+      "p95FlowMs": 31.82,
+      "maxFlowMs": 49.51,
+      "firstError": "",
+      "extraArgs": []
+    },
+    {
+      "ok": true,
+      "passed": 800,
+      "failed": 0,
+      "totalFlows": 800,
+      "totalSteps": 14640,
+      "browsers": 2,
+      "workers": 16,
+      "launchMs": 4.74,
+      "runMs": 879.07,
+      "wallMs": 899.19,
+      "flowsPerSec": 889.7,
+      "statesPerSec": 16281.4,
+      "p50FlowMs": 14.99,
+      "p95FlowMs": 31.58,
+      "maxFlowMs": 66.99,
+      "firstError": "",
+      "extraArgs": []
+    },
+    {
+      "ok": true,
+      "passed": 800,
+      "failed": 0,
+      "totalFlows": 800,
+      "totalSteps": 14640,
+      "browsers": 4,
+      "workers": 16,
+      "launchMs": 5.2,
+      "runMs": 832.2,
+      "wallMs": 854.08,
+      "flowsPerSec": 936.7,
+      "statesPerSec": 17141.3,
+      "p50FlowMs": 13.37,
+      "p95FlowMs": 32.86,
+      "maxFlowMs": 70.13,
+      "firstError": "",
+      "extraArgs": []
+    },
+    {
+      "ok": true,
+      "passed": 800,
+      "failed": 0,
+      "totalFlows": 800,
+      "totalSteps": 14640,
+      "browsers": 4,
+      "workers": 32,
+      "launchMs": 8.43,
+      "runMs": 886.41,
+      "wallMs": 912.27,
+      "flowsPerSec": 876.9,
+      "statesPerSec": 16047.8,
+      "p50FlowMs": 28.58,
+      "p95FlowMs": 62.52,
+      "maxFlowMs": 112.8,
+      "firstError": "",
+      "extraArgs": []
+    }
+  ],
+  "ftlcCdpBatchRungC": [
+    {
+      "ok": true,
+      "passed": 800,
+      "failed": 0,
+      "totalFlows": 800,
+      "totalSteps": 14640,
+      "browsers": 1,
+      "workers": 16,
+      "launchMs": 8.84,
+      "runMs": 740.59,
+      "wallMs": 768.07,
+      "flowsPerSec": 1041.6,
+      "statesPerSec": 19060.7,
+      "p50FlowMs": 11,
+      "p95FlowMs": 28.18,
+      "maxFlowMs": 72.31,
+      "firstError": ""
+    },
+    {
+      "ok": true,
+      "passed": 800,
+      "failed": 0,
+      "totalFlows": 800,
+      "totalSteps": 14640,
+      "browsers": 2,
+      "workers": 16,
+      "launchMs": 5.99,
+      "runMs": 884.37,
+      "wallMs": 920.94,
+      "flowsPerSec": 868.7,
+      "statesPerSec": 15896.7,
+      "p50FlowMs": 14.77,
+      "p95FlowMs": 35.28,
+      "maxFlowMs": 118.49,
+      "firstError": ""
+    },
+    {
+      "ok": true,
+      "passed": 800,
+      "failed": 0,
+      "totalFlows": 800,
+      "totalSteps": 14640,
+      "browsers": 4,
+      "workers": 32,
+      "launchMs": 5.24,
+      "runMs": 957.9,
+      "wallMs": 988.94,
+      "flowsPerSec": 809,
+      "statesPerSec": 14803.8,
+      "p50FlowMs": 24.69,
+      "p95FlowMs": 93.47,
+      "maxFlowMs": 206.32,
+      "firstError": ""
+    }
+  ]
+}

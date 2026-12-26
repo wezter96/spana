@@ -159,6 +159,39 @@ binaries (`gallery`, `notes`, `workbench`) and `bloodver.wasm` (raw output in
 | `gallery.flow.ts`                    | `linux`, `1w`, `--filmstrip`         |         3 / 4 |     4,565 ms | 28 PNG frames (6 deduped), Rust HUD annotated           |
 | `bloodver.flow.ts` (`bloodver.wasm`) | `wasm`, `1w`, `snapshotMemory: true` | **576 / 576** |   **236 ms** | **2,440.7 flows/s** (`bv_tag`, `bv_compare`, `bv_test`) |
 
+## Warm O-negative Daemons & Coalesced `runBatch`
+
+Set `warmApp: true` (and optional `warmAppScope`) on `apps.linux` (`engine: "o-negative"`) to keep
+the Blood / O-negative binary running across CLI invocations via Spana's daemon registry (`probeTcpPort`
+health checks; tear down with `spana daemon stop`). On `gallery`, launch dropped from **2,348 ms**
+(cold) to **6 ms** (**391.3× faster**), and coalesced 3-assertion `app.batch()` dropped from
+**3.02 ms** to **0.77 ms** (**3.92× faster**).
+
+## Web Apps on Blood Browser (`engine: "blood-browser"`)
+
+You can also run standard web tests inside **Blood Browser** (`context-dot-dev/blood-browser`
+`v0.1.1`, MIT, ~26 MB browser written from scratch in Blood, zero Chromium):
+
+```bash
+npx spana install blood-browser
+```
+
+```ts
+export default defineConfig({
+  execution: {
+    web: { engine: "blood-browser", headless: true }, // defaults to maxContextsPerBrowser: 8
+  },
+});
+```
+
+On the 800-flow / 16,240-state matrix, Blood Browser completed in **555 ms** (`app.batch()`,
+**2.02× faster** than Chromium's `1,123 ms`), **1,808 ms** step-by-step (**4.75× faster** than
+Chromium's `8,586 ms`), and **4,147 ms** with full every-step `--filmstrip` `screencast` (**3.14×
+faster** than Chromium's `13,007 ms`). On the 20-flow mini app, peak RSS dropped from `486.6 MiB`
+to **`43.5 MiB`** (**91.1% less RAM**) with **4.64 ms** PNG screenshots (`10×` faster). Note that
+`blood-browser v0.1.1` is early-stage (no audio/video, no bot-evasion, no Windows/Intel Mac builds,
+no security audit yet), so keep Chromium for full Chrome pixel parity and media tests.
+
 :::note[Single-worker reset caveat]
 In the `gallery` 1-worker `reuseRunningApp: true` run, 3 of 4 flows passed (the 4th looked for
 `icon-Check` while a search filter from flow 3 remained active). With isolated per-worker processes

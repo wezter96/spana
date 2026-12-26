@@ -1,0 +1,323 @@
+{
+  "recordedAt": "2026-12-26T00:38:34.970Z",
+  "host": {
+    "cpus": 32,
+    "runtime": "bun 1.5.0",
+    "os": "linux",
+    "loadAverageStart": 1.67,
+    "loadAverageEnd": 7.48
+  },
+  "benchmarks": {
+    "chromiumFilmstrip": {
+      "slice50Screenshot": {
+        "engine": "cdp",
+        "flowFile": "scale-matrix.flow.ts",
+        "captureMode": "screenshot",
+        "workers": 12,
+        "maxContextsPerBrowser": 12,
+        "wallMs": 4656,
+        "passed": 50,
+        "failed": 0,
+        "totalFlows": 50,
+        "totalSteps": 1015,
+        "stepsPerSec": 218,
+        "status": 0
+      },
+      "slice50Screencast": {
+        "engine": "cdp",
+        "flowFile": "scale-matrix.flow.ts",
+        "captureMode": "screencast",
+        "workers": 12,
+        "maxContextsPerBrowser": 12,
+        "wallMs": 1333,
+        "passed": 50,
+        "failed": 0,
+        "totalFlows": 50,
+        "totalSteps": 1015,
+        "stepsPerSec": 761.4,
+        "status": 0
+      },
+      "slice50Speedup": 3.49,
+      "full800Screencast": {
+        "engine": "cdp",
+        "flowFile": "scale-matrix.flow.ts",
+        "captureMode": "screencast",
+        "workers": 16,
+        "maxContextsPerBrowser": 16,
+        "wallMs": 13007,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800,
+        "totalSteps": 16240,
+        "stepsPerSec": 1248.6,
+        "status": 0
+      }
+    },
+    "resultCache": {
+      "cold800": {
+        "wallMs": 1123,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800
+      },
+      "warm800": {
+        "wallMs": 114,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800
+      },
+      "speedup800": 9.85,
+      "partial10ColdMs": 294,
+      "partial10OneChangedMs": 250,
+      "partial10OneChangedPassed": 10,
+      "partial10OneChangedTotal": 10,
+      "partial10StdoutHits": true
+    },
+    "bloodBrowserMatrix": {
+      "binary": "blood-browser v0.1.1",
+      "chromiumBatch800": {
+        "wallMs": 1123,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800
+      },
+      "chromiumStep800": {
+        "engine": "cdp",
+        "flowFile": "scale-matrix.flow.ts",
+        "captureMode": "none",
+        "workers": 16,
+        "maxContextsPerBrowser": 16,
+        "wallMs": 8586,
+        "passed": 799,
+        "failed": 1,
+        "totalFlows": 800,
+        "totalSteps": 16238,
+        "stepsPerSec": 1891.2,
+        "firstError": "Element not found within 5000ms — selector: testID: \"btn-save-context\"\nMatched 1 element(s) (0 visible); picked match is hidden (ancestor has display: none)\nActionability check failed: ancestor has display: none\nElement exists but is not visible.\nElement matches selector but has visible=false (1 match(es))\n(66 elements in hierarchy)",
+        "status": 1
+      },
+      "bloodBrowserBatch800Max16": {
+        "engine": "blood-browser",
+        "flowFile": "scale-matrix-compiled.flow.ts",
+        "captureMode": "none",
+        "workers": 16,
+        "maxContextsPerBrowser": 16,
+        "wallMs": 555,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800,
+        "totalSteps": 16240,
+        "stepsPerSec": 29261.3,
+        "status": 0
+      },
+      "bloodBrowserBatch800Max1": {
+        "engine": "blood-browser",
+        "flowFile": "scale-matrix-compiled.flow.ts",
+        "captureMode": "none",
+        "workers": 16,
+        "maxContextsPerBrowser": 1,
+        "wallMs": 622,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800,
+        "totalSteps": 16240,
+        "stepsPerSec": 26109.3,
+        "status": 0
+      },
+      "bloodBrowserStep800": {
+        "engine": "blood-browser",
+        "flowFile": "scale-matrix.flow.ts",
+        "captureMode": "none",
+        "workers": 16,
+        "maxContextsPerBrowser": 16,
+        "wallMs": 1808,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800,
+        "totalSteps": 16240,
+        "stepsPerSec": 8982.3,
+        "status": 0
+      },
+      "bloodBrowserFilmstripScreenshot800": {
+        "engine": "blood-browser",
+        "flowFile": "scale-matrix.flow.ts",
+        "captureMode": "screenshot",
+        "workers": 16,
+        "maxContextsPerBrowser": 16,
+        "wallMs": 7990,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800,
+        "totalSteps": 16240,
+        "stepsPerSec": 2032.5,
+        "status": 0
+      },
+      "bloodBrowserFilmstripScreencast800": {
+        "engine": "blood-browser",
+        "flowFile": "scale-matrix.flow.ts",
+        "captureMode": "screencast",
+        "workers": 16,
+        "maxContextsPerBrowser": 16,
+        "wallMs": 4147,
+        "passed": 800,
+        "failed": 0,
+        "totalFlows": 800,
+        "totalSteps": 16240,
+        "stepsPerSec": 3916.1,
+        "status": 0
+      },
+      "batchSpeedupVsChromium": 1.81,
+      "stepSpeedupVsChromium": 4.75,
+      "screencastFilmstripSpeedupVsChromium": 3.14
+    },
+    "firefoxBidi": {
+      "executable": "/home/anton/.cache/ms-playwright/firefox-1572/firefox/firefox",
+      "coldStepByStep": {
+        "wallMs": 2607,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 14.5,
+        "screenshotBytes": 12992
+      },
+      "warmSeedMs": 872,
+      "warmBatch": {
+        "wallMs": 572,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 7.93,
+        "screenshotBytes": 12992
+      },
+      "speedup": 4.56
+    },
+    "playwrightWebkit": {
+      "stepByStep": {
+        "wallMs": 761,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 23.22,
+        "screenshotBytes": 12761
+      },
+      "batch": {
+        "wallMs": 455,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 20.46,
+        "screenshotBytes": 12761
+      },
+      "speedup": 1.67
+    },
+    "bloodBrowserMiniApp": {
+      "bloodBrowserLaunchMs": 6,
+      "chromiumStep": {
+        "wallMs": 406,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 46.63,
+        "screenshotBytes": 22553,
+        "peakRssMb": 486.6,
+        "cpuMs": 400
+      },
+      "chromiumBatch": {
+        "wallMs": 174,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 43.17,
+        "screenshotBytes": 22553,
+        "peakRssMb": 493.8,
+        "cpuMs": 240
+      },
+      "bloodBrowserStep": {
+        "wallMs": 108,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 4.64,
+        "screenshotBytes": 11063,
+        "peakRssMb": 43.5,
+        "cpuMs": 70
+      },
+      "bloodBrowserBatch": {
+        "wallMs": 71,
+        "passed": 20,
+        "failed": 0,
+        "totalFlows": 20,
+        "totalSteps": 240,
+        "screenshotMs": 4.14,
+        "screenshotBytes": 11063,
+        "peakRssMb": 47.9,
+        "cpuMs": 70
+      },
+      "stepSpeedup": 3.76,
+      "batchSpeedup": 2.45,
+      "memoryReductionPct": 91.1
+    },
+    "bloodWasm": {
+      "wasmPath": "bloodver.wasm",
+      "shared16WorkersCreateLaunchMs": 71,
+      "flows576ColdIsolated": {
+        "flows": 576,
+        "wallMs": 1015.29,
+        "flowsPerSec": 567.3
+      },
+      "flows576SnapshotBatch": {
+        "flows": 576,
+        "wallMs": 22.04,
+        "flowsPerSec": 26134.3
+      },
+      "speedup576": 46.07,
+      "flows2000ColdIsolated": {
+        "flows": 2000,
+        "wallMs": 3869.88,
+        "flowsPerSec": 516.8
+      },
+      "flows10kSnapshotBatch": {
+        "flows": 10000,
+        "wallMs": 220.25,
+        "flowsPerSec": 45403
+      },
+      "estimatedSpeedup10k": 87.85,
+      "note": "Single-process JS event loop; pair with multi-process --workers for multi-core WASM compute."
+    },
+    "oNegative": {
+      "app": "gallery",
+      "coldLaunchMs": 2348,
+      "warmAttachMs": 6,
+      "launchSpeedup": 391.33,
+      "targetElementId": "dark",
+      "assertionsStepByStepMedianMs": 3.02,
+      "assertionsBatchMedianMs": 0.77,
+      "assertionsBatchSpeedup": 3.92
+    },
+    "nativeBridgeTransport": {
+      "caveat": "Loopback NDJSON TypeScript driver benchmark only (Swift/Kotlin adapters not compiled on Linux)",
+      "treeMedianMs": 0.02,
+      "tapMedianMs": 0.01,
+      "batch10MedianMs": 0.02
+    },
+    "desktopPersistentDaemon": {
+      "caveat": "Mock NDJSON stdio worker on Linux (SpanaMacDaemon.swift and Windows PowerShell UIA require macOS/Windows)",
+      "cold50SubprocessSpawnsMs": 207.14,
+      "persistentDaemon50OpsMs": 12.67,
+      "speedup": 16.35
+    },
+    "apksimTcp": {
+      "caveat": "Loopback mock TCP server on Linux (apksim binary not installed on Linux)",
+      "ephemeral100CmdsMs": 6.66,
+      "persistent100CmdsMs": 1.38,
+      "speedup": 4.83
+    }
+  }
+}

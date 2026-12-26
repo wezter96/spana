@@ -59,9 +59,13 @@ export default defineConfig({
     har: true,
   },
   execution: {
+    resultCache: {
+      enabled: false, // or pass --result-cache / --no-result-cache
+      dir: ".spana/result-cache",
+    },
     web: {
       browser: "chromium",
-      engine: "playwright", // default; or "auto" | "cdp" | "lightpanda" | "obscura"
+      engine: "playwright", // default; or "auto" | "cdp" | "blood-browser" | "obscura" | "bidi" | "lightpanda" | "safaridriver"
       cdpUrl: undefined, // e.g. "http://127.0.0.1:9222" for Lightpanda or an existing CDP browser
       wsEndpoint: undefined, // e.g. BrowserStack Automate Web Playwright wsEndpoint
       headless: true,
@@ -130,7 +134,7 @@ apps: {
     appName?: string;
     bundleId?: string;
     appPath?: string;
-    engine?: "jxa" | "background" | "appium-mac2" | "o-negative";
+    engine?: "jxa" | "native" | "auto" | "background" | "appium-mac2" | "o-negative";
     oNegative?: ONegativeOptions;
     computerUsePath?: string;
     appiumUrl?: string;
@@ -145,6 +149,8 @@ apps: {
     headless?: boolean;
     xvfb?: boolean | "auto";
     reuseRunningApp?: boolean;
+    warmApp?: boolean;
+    warmAppScope?: string;
     dataDir?: string;
     remoteHost?: string;
     remotePort?: number;

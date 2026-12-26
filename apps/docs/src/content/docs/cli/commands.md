@@ -51,19 +51,21 @@ spana test [path] [options]
 | `--strict-cache`        | Replay `agent.act()` steps from the cache only: fail on a missing or stale recording, never call the model (see [Replay Cache](/cli/agent-commands/)) |
 | `--no-cache`            | Ignore replay recordings and run `agent.act()` steps live; they are recorded again once verified                                                      |
 | `--cache-dir <path>`    | Replay cache directory (default `.spana/cache`)                                                                                                       |
+| `--result-cache`        | Replay unchanged passing flows from the fail-closed content-addressed result cache (skips browser launch when every flow hits)                        |
+| `--no-result-cache`     | Bypass the content-addressed flow result cache for this run                                                                                           |
 
 ### Output and configuration
 
-| Flag                 | Description                                                                                                                    |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--reporter <names>` | Comma-separated reporters: `console`, `json`, `junit`, `html`, `allure`, `github`, or a custom module path (default `console`) |
-| `--js-coverage`      | Save JavaScript coverage for Chromium web flows                                                                                |
-| `--filmstrip`        | Capture every-step frames (actions + assertions) and write suite-wide `filmstrip.html` (alias `--step-frames`)                 |
-| `--profile`          | Collect performance profile metrics and emit budget summaries                                                                  |
-| `--config <path>`    | Use a non-default config file                                                                                                  |
-| `--validate-config`  | Validate config and exit before discovery                                                                                      |
-| `--quiet`, `-q`      | Suppress pass output and show failures plus summary                                                                            |
-| `--verbose`          | Print detailed failure diagnostics and hierarchy                                                                               |
+| Flag                 | Description                                                                                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--reporter <names>` | Comma-separated reporters: `console`, `json`, `junit`, `html`, `allure`, `github`, or a custom module path (default `console`)                                                                               |
+| `--js-coverage`      | Save JavaScript coverage for Chromium web flows                                                                                                                                                              |
+| `--filmstrip`        | Capture every-step frames (actions + assertions) and write suite-wide `filmstrip.html` (alias `--step-frames`; set `artifacts.stepFrames.captureMode: "screencast"` for push-based JPEG ring-buffer capture) |
+| `--profile`          | Collect performance profile metrics and emit budget summaries                                                                                                                                                |
+| `--config <path>`    | Use a non-default config file                                                                                                                                                                                |
+| `--validate-config`  | Validate config and exit before discovery                                                                                                                                                                    |
+| `--quiet`, `-q`      | Suppress pass output and show failures plus summary                                                                                                                                                          |
+| `--verbose`          | Print detailed failure diagnostics and hierarchy                                                                                                                                                             |
 
 ### Appium and cloud overrides
 
@@ -247,6 +249,16 @@ spana devices [--json]
 ```
 
 Spana checks web, Android, iOS, Electron, and Electrobun targets. Output includes platform, device name, device type, and connection state. This is the fastest way to confirm the IDs you should pass to `--device` or `--devices`.
+
+## `spana install`
+
+Download Chrome for Testing (`headless-shell`, `chrome`, or `all`), the pinned `obscura` light
+engine, or the pinned **Blood Browser** binary (`v0.1.1`, ~26 MB MIT-licensed browser written from
+scratch in Blood, verified by SHA-256 checksum):
+
+```bash
+spana install [headless-shell|chrome|all|obscura|blood-browser] [--with-deps]
+```
 
 ## `spana daemon`
 
