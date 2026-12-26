@@ -160,7 +160,11 @@ const header = `# spana — One test. Every screen. TypeScript E2E testing (Web,
 
 `;
 
-const sections: string[] = [header];
+const skillPath = ".agents/skills/spana-testing/SKILL.md";
+const root = resolve(SCRIPT_DIR, "../../..");
+const skill = readFileSync(join(root, skillPath), "utf-8");
+writeFileSync(join(root, "packages/spana", skillPath), skill);
+const sections: string[] = [header, skill + "\n"];
 const sitemapUrls: string[] = [`${SITE_URL}/`];
 const searchEntries: SearchEntry[] = [];
 

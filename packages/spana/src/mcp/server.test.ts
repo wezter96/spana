@@ -364,3 +364,36 @@ test("diagnostics checkpoint scopes logs and errors and masks secrets in MCP out
   const full = await server.callTool("spana_diagnostics", { watch: false });
   expect(getToolText(full)).not.toContain("private-");
 });
+
+test("compact step connects, recovers missed deltas and exports only verified steps", async () => {
+  const { session } = createStubSession();
+  const server = new SpanaMcpServer({ compact: true, connectFn: async () => session });
+  const list = await server.handleRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  expect(list?.result).toMatchObject({ tools: [{ name: "spana_step" }] });
+  expect((await server.callTool("spana_session_start", { platform: "ios" })).isError).toBe(true);
+  const step = (args: Parameters<typeof server.callTool>[1]) => server.callTool("spana_step", args);
+  expect(getToolText(await step({ platform: "ios" }))).toContain('"kind":"full"');
+  expect(getToolText(await step({ base: 1 }))).toBe('{"kind":"delta","base":1,"revision":2}');
+  expect(getToolText(await step({ base: 1 }))).toContain('"kind":"full"');
+  expect((await step({ steps: [null] })).isError).toBe(true);
+  expect(getToolText(await step({ steps: [{ action: "back" }], observe: "none" }))).toBe(
+    '{"ok":true}',
+  );
+  expect(getToolText(await step({ base: 3 }))).toContain('"base":3');
+  expect(getToolText(await step({ stop: true }))).toContain('"stepCount":1');
+  expect(getToolText(await step({ platform: "ios" }))).toContain('"revision":1');
+});
+
+test("observation modes on the standard tools do not change the default text screen", async () => {
+  const { session } = createStubSession();
+  const server = new SpanaMcpServer({ connectFn: async () => session });
+  await server.callTool("spana_session_start", { platform: "ios" });
+  expect(getToolText(await server.callTool("spana_observe", {}))).toContain("elements: 2");
+  expect(getToolText(await server.callTool("spana_observe", { observe: "delta" }))).toContain(
+    '"kind":"full"',
+  );
+  expect(
+    getToolText(await server.callTool("spana_batch", { steps: [], observe: "delta" })),
+  ).toContain('"base":1');
+  expect((await server.callTool("spana_observe", { observe: "bad" })).isError).toBe(true);
+});

@@ -12,7 +12,32 @@ Full online docs & LLM reference: `https://spana.antonwester.se/llms-full.txt`
 
 ## Preferred Agent Workflow: `spana mcp` (Model-Free Stdio MCP Server)
 
-When connected to `spana mcp` (`npx spana mcp` / `bunx spana mcp`), drive live sessions directly at sub-5 ms tool latency instead of shelling out repeatedly:
+Use `spana mcp --compact` for one tool, `spana_step`. Start with
+`{"platform":"web","baseUrl":"http://localhost:3000"}`, then send
+`{"base":1,"steps":[{"action":"tap","selector":{"testID":"save"}}]}`.
+Use the latest revision as the next base. Send `{"stop":true}` separately to export the flow and disconnect.
+
+The default compact reply uses `observe: "delta"`. Standard `spana_observe` and
+`spana_batch` also accept this mode. Read the first content block as JSON.
+A full screen replaces the previous head, elements and tail. For a delta,
+delete removed refs, merge upsert rows by ref, apply order if present, and
+replace any supplied head or tail. Refs identify display rows. Use the selector
+in the line for actions. A mismatched base returns a full screen.
+Use `observe: "full"` to resync or `observe: "none"` to skip the final screen.
+The first full screen can cost more bytes than plain text.
+
+For fresh managed Chromium set `execution.web.cdpPipe: true` with `engine: "cdp"`
+to avoid a listening debug port. This disables warm reuse. External CDP URLs
+still use their own transport.
+
+To test keyboard focus, capture equal-size PNGs before and after a real key press
+on a still page. Call `assertFocusRing(before, after, { bounds, scale: 2, offset: 1, width: 2 })`
+from `spana-test`. Use the focused border box in screenshot-relative CSS pixels
+and the actual device scale, outline offset and width. `measureFocusRing` reports
+each edge's changed fraction. At least 90% of each edge must change by default.
+These helpers only read supplied PNGs. Animation or unrelated changes can affect results.
+
+The standard server exposes these tools:
 
 | MCP Tool                                                       | Purpose                                                                                                                                                                                                       |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

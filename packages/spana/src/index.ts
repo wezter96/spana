@@ -875,3 +875,5 @@ export async function runTestCommandWithResult(
 
 // Native profiling (Hermes, Android gfxinfo/Perfetto, iOS Instruments, Chromium CDP) and gray-box idle sync
 export * from "./profiler/index.js";
+
+export { measureFocusRing, assertFocusRing, type FocusRingOptions } from "./core/focus-ring.js";

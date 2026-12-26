@@ -412,6 +412,8 @@ export interface WebExecutionConfig {
    * setOrientation() work on "cdp" since 0.26.
    */
   engine?: WebBrowserEngine;
+  /** Use private inherited pipes for Spana-managed Chromium. Disables warm reuse. */
+  cdpPipe?: boolean;
   /** Connect to an existing CDP browser / Lightpanda endpoint (e.g. "http://127.0.0.1:9222"). */
   cdpUrl?: string;
   /** Connect to a remote Playwright server WebSocket (e.g. BrowserStack Automate Web `wss://cdp.browserstack.com/playwright?...`). */
@@ -1308,6 +1310,7 @@ const webExecutionConfigSchema = configObject({
   instantAnimations: z.boolean().exactOptional(),
   profiling: z.boolean().exactOptional(),
   blockResources: z.array(z.enum(["image", "font", "media", "stylesheet"])).exactOptional(),
+  cdpPipe: z.boolean().exactOptional(),
   warmBrowser: z.boolean().exactOptional(),
   warmBrowserScope: z.string().min(1).exactOptional(),
   freshContextPerFlow: z.boolean().exactOptional(),

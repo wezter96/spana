@@ -1,3 +1,4 @@
+import { ObservationHistory, type Screen } from "./observations.js";
 import type { BrowserLogWatch } from "../drivers/raw-driver.js";
 import { browserRedactor } from "../report/redact.js";
 import { screenshotMime } from "../core/screenshot-format.js";
@@ -53,6 +54,7 @@ export interface JsonRpcResponse {
 }
 
 export interface SpanaMcpServerOptions {
+  compact?: boolean;
   /** Custom session connector (defaults to `connect()` from `agent/session.js`). */
   connectFn?: (opts: ConnectOptions) => Promise<Session>;
   /** Custom flow runner for `spana_run_flow` (defaults to `runTestCommand`). */
@@ -143,6 +145,82 @@ export function buildFlowFileFromLines(flowName: string, lines: string[]): strin
   return `${imports}\n\nexport default flow(${JSON.stringify(flowName)}, async ({ app, expect }) => {\n${body}\n});\n`;
 }
 
+const batchSteps = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "tap",
+          "fill",
+          "input_text",
+          "press_key",
+          "open_link",
+          "back",
+          "assert_visible",
+          "assert_text",
+          "observe",
+        ],
+      },
+      selector: { type: "object" },
+      value: { type: "string" },
+      url: { type: "string" },
+    },
+    required: ["action"],
+  },
+};
+const connectionOptions = {
+  platform: {
+    type: "string",
+    enum: ["web", "android", "ios", "electron", "electrobun"],
+  },
+  baseUrl: { type: "string" },
+  packageName: { type: "string" },
+  bundleId: { type: "string" },
+  device: { type: "string" },
+  headless: { type: "boolean" },
+  cdpUrl: { type: "string" },
+};
+const observationOptions = {
+  observe: { type: "string", enum: ["full", "delta", "none"] },
+  base: { type: "integer", minimum: 0 },
+  maxElements: { type: "integer", minimum: 0 },
+};
+const compactTool: McpToolDefinition = {
+  name: "spana_step",
+  description:
+    "Pass platform once to connect. Run steps in order using selector {testID, nth?} or {text}. Default delta from last screen. Pass base revision for automatic full recovery. stop returns recorded flow.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      ...connectionOptions,
+      steps: batchSteps,
+      ...observationOptions,
+      stop: { type: "boolean" },
+      flowName: { type: "string" },
+    },
+  },
+};
+
+function checkObservation(args: McpArgs, allowBoolean = false) {
+  const mode = args["observe"];
+  if (
+    mode !== undefined &&
+    !(allowBoolean && typeof mode === "boolean") &&
+    mode !== "full" &&
+    mode !== "delta" &&
+    mode !== "none"
+  )
+    throw new Error("Invalid observe mode");
+  for (const key of ["base", "maxElements"]) {
+    const n = args[key];
+    if (n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0))
+      throw new Error("Invalid " + key);
+  }
+}
+
 export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "spana_session_start",
@@ -150,18 +228,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
       "Connect Spana to a live target (web, android, ios, electron, electrobun) and begin recording verified .flow.ts lines. Web: launches the browser from spana.config.ts (Direct CDP), or with cdpUrl attaches to an already open browser and drives its current tab. Returns a compact observation of the first screen.",
     inputSchema: {
       type: "object",
-      properties: {
-        platform: {
-          type: "string",
-          enum: ["web", "android", "ios", "electron", "electrobun"],
-        },
-        baseUrl: { type: "string" },
-        packageName: { type: "string" },
-        bundleId: { type: "string" },
-        device: { type: "string" },
-        headless: { type: "boolean" },
-        cdpUrl: { type: "string" },
-      },
+      properties: connectionOptions,
       required: ["platform"],
     },
   },
@@ -183,7 +250,7 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        maxElements: { type: "number" },
+        ...observationOptions,
         format: {
           type: "string",
           enum: ["compact", "json"],
@@ -223,33 +290,9 @@ export const SPANA_MCP_TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        steps: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              action: {
-                type: "string",
-                enum: [
-                  "tap",
-                  "fill",
-                  "input_text",
-                  "press_key",
-                  "open_link",
-                  "back",
-                  "assert_visible",
-                  "assert_text",
-                  "observe",
-                ],
-              },
-              selector: { type: "object" },
-              value: { type: "string" },
-              url: { type: "string" },
-            },
-            required: ["action"],
-          },
-        },
-        observe: { type: "boolean" },
+        steps: batchSteps,
+        ...observationOptions,
+        observe: { anyOf: [{ type: "boolean" }, observationOptions.observe] },
       },
       required: ["steps"],
     },
@@ -643,6 +686,8 @@ async function executeBatchStep(app: BatchFlowApp, step: McpArgs, index: number)
 }
 
 export class SpanaMcpServer {
+  private history = new ObservationHistory();
+  private readonly compact: boolean;
   private logWatch: BrowserLogWatch | undefined;
   private session: Session | null = null;
   private recordedLines: string[] = [];
@@ -654,6 +699,7 @@ export class SpanaMcpServer {
   private readonly toolHandlers: Record<string, McpToolHandler>;
 
   constructor(options: SpanaMcpServerOptions = {}) {
+    this.compact = options.compact ?? false;
     this.connectFn =
       options.connectFn ??
       (async (opts) => {
@@ -726,13 +772,17 @@ export class SpanaMcpServer {
             protocolVersion: "2024-11-05",
             capabilities: { tools: {} },
             serverInfo: { name: "spana-mcp", version: "1.0.0" },
-            instructions: SPANA_MCP_INSTRUCTIONS,
+            instructions: this.compact ? compactTool.description : SPANA_MCP_INSTRUCTIONS,
           },
         };
       case "ping":
         return { jsonrpc: "2.0", id, result: {} };
       case "tools/list":
-        return { jsonrpc: "2.0", id, result: { tools: SPANA_MCP_TOOLS } };
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { tools: this.compact ? [compactTool] : SPANA_MCP_TOOLS },
+        };
       case "tools/call": {
         const name = typeof req.params?.["name"] === "string" ? req.params["name"] : "";
         const rawArgs = req.params?.["arguments"];
@@ -773,6 +823,24 @@ export class SpanaMcpServer {
 
   async callTool(name: string, args: McpArgs): Promise<McpToolResult> {
     try {
+      if (this.compact) {
+        if (name !== compactTool.name) throw new Error("Unknown tool: " + name);
+        checkObservation(args);
+        if (args["stop"] === true) {
+          if (args["platform"] !== undefined || args["steps"] !== undefined)
+            throw new Error("Send stop separately");
+          return await this.handleSessionStop(args);
+        }
+        const request: McpArgs = {
+          ...Object.fromEntries(Object.entries(args)),
+          observe: args["observe"] ?? "delta",
+        };
+        if (args["steps"] !== undefined) this.validateSteps(args);
+        if (args["platform"] !== undefined) await this.startSession(args);
+        return await (args["steps"] === undefined
+          ? this.handleObserve(request)
+          : this.runBatch(this.requireSession(), request));
+      }
       const handler = Object.hasOwn(this.toolHandlers, name) ? this.toolHandlers[name] : undefined;
       if (!handler) {
         return {
@@ -794,14 +862,15 @@ export class SpanaMcpServer {
     }
   }
 
-  private async handleSessionStart(args: McpArgs): Promise<McpToolResult> {
-    await this.disconnectSession();
+  private async startSession(args: McpArgs) {
     if (!isPlatform(args["platform"])) {
       const rawPlatform = args["platform"];
       const label = typeof rawPlatform === "string" ? rawPlatform : JSON.stringify(rawPlatform);
       throw new Error(`Invalid platform: ${label}`);
     }
     const platform = args["platform"];
+    await this.disconnectSession();
+    this.history = new ObservationHistory();
     this.session = await this.connectFn({
       platform,
       baseUrl: asOptString(args["baseUrl"]),
@@ -812,7 +881,13 @@ export class SpanaMcpServer {
       cdpUrl: asOptString(args["cdpUrl"]),
     });
     this.recordedLines = [];
-    return this.textResult(`connected: ${platform}\n${await this.observeText(this.session)}`);
+    return this.session;
+  }
+
+  private async handleSessionStart(args: McpArgs): Promise<McpToolResult> {
+    const session = await this.startSession(args);
+    const platform = session.platform;
+    return this.textResult(`connected: ${platform}\n${await this.observeText(session)}`);
   }
 
   private async handleSessionStop(args: McpArgs): Promise<McpToolResult> {
@@ -828,7 +903,14 @@ export class SpanaMcpServer {
 
   private async handleObserve(args: McpArgs): Promise<McpToolResult> {
     const session = this.requireSession();
+    checkObservation(args);
+    const mode = args["observe"];
+    if (mode === "none") return this.jsonResult({ ok: true });
     const maxElements = asOptNumber(args["maxElements"]) ?? 60;
+    if (mode === "full" || mode === "delta") {
+      const screen = await this.readScreen(session, maxElements);
+      return this.jsonResult(this.history.observe(screen, mode, asOptNumber(args["base"])));
+    }
     if (args["format"] !== "json") {
       return this.textResult(await this.observeText(session, maxElements));
     }
@@ -1113,6 +1195,11 @@ export class SpanaMcpServer {
 
   /** One line per element, e.g. `link "Kestrel Lamp" {"testID":"result-link","nth":2}`; repeated testIDs get nth. */
   private async observeText(session: Session, maxElements = 60): Promise<string> {
+    const { head, lines, tail } = await this.readScreen(session, maxElements);
+    return [...head, ...lines, ...tail].join("\n");
+  }
+
+  private async readScreen(session: Session, maxElements: number): Promise<Screen> {
     if (session.platform === "web") {
       // A tap that navigates returns before the next page has loaded; observe that page, not the old one.
       const app = await session.flowApp();
@@ -1145,7 +1232,7 @@ export class SpanaMcpServer {
               .join(" | ")}`,
           ]
         : [];
-    return [...head, ...lines, ...tail].join("\n");
+    return { head, lines, tail };
   }
 
   private async runBatchFrom(
@@ -1182,15 +1269,30 @@ export class SpanaMcpServer {
     return this.runBatchFrom(session, app, steps, index + 1, done);
   }
 
+  private validateSteps(args: McpArgs) {
+    const steps = args["steps"];
+    if (
+      !Array.isArray(steps) ||
+      !steps.every(
+        (step): step is Schema.JsonObject => isRecord(step) && typeof step["action"] === "string",
+      )
+    )
+      throw new Error("Expected an array of steps with actions");
+    return steps;
+  }
+
   private async runBatch(session: Session, args: McpArgs): Promise<McpToolResult> {
-    const rawSteps = args["steps"];
-    const steps: McpArgs[] = Array.isArray(rawSteps)
-      ? rawSteps.filter((step): step is Schema.JsonObject => isRecord(step))
-      : [];
+    checkObservation(args, true);
+    const steps = this.validateSteps(args);
     const app = await session.flowApp();
     const done: string[] = [];
     const failure = await this.runBatchFrom(session, app, steps, 0, done);
     if (failure) return failure;
+    if (typeof args["observe"] === "string") {
+      const result = await this.handleObserve(args);
+      if (done.length) result.content.push(...this.textResult(done.join("\n")).content);
+      return result;
+    }
     if (args["observe"] === false) return this.textResult(done.join("\n"));
     return this.textResult([...done, await this.observeText(session)].join("\n"));
   }

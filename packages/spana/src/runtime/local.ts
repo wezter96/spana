@@ -370,7 +370,8 @@ function buildCdpLaunchOptions(
     extensions: webExecution?.extensions,
     args: webExecution?.args,
     launchTimeout: webExecution?.launchTimeout,
-    warmBrowser: overrides.warmBrowser,
+    pipe: webExecution?.cdpPipe ?? false,
+    warmBrowser: !webExecution?.cdpPipe && overrides.warmBrowser,
     ...(overrides.warmBrowserScope !== undefined
       ? { warmBrowserScope: overrides.warmBrowserScope }
       : {}),
@@ -393,6 +394,7 @@ export interface PrelaunchedWebBrowser {
  * the idle TTL (`SPANA_DAEMON_IDLE_TTL_MS`, default 30 min).
  */
 export function resolveCdpWarmBrowser(config: ProvConfig): boolean {
+  if (config.execution?.web?.cdpPipe) return false;
   if (isObscura(config) || isBloodBrowser(config)) return false; // started per run and always stopped by its owner
   const explicit = config.execution?.web?.warmBrowser ?? config.execution?.warmDaemons?.enabled;
   if (explicit !== undefined) return explicit;
@@ -691,12 +693,12 @@ function freshCdpLaunchOptions(config: ProvConfig) {
 function recoverLostBrowser(
   config: ProvConfig,
   driver: RawDriverService,
-  makeDriver: (cdpUrl: string) => Promise<RawDriverService>,
+  makeDriver: (cdpUrl: string, mux?: CdpWebSocketMultiplexer) => Promise<RawDriverService>,
 ) {
   return withBrowserRecovery(driver, async () => {
     const handle = await launchWebCdpBrowser(config, freshCdpLaunchOptions(config));
     try {
-      const next = await makeDriver(handle.browserWsUrl);
+      const next = await makeDriver(handle.browserWsUrl, handle.pipeMux);
       return {
         driver: next,
         close: async () => {
@@ -741,16 +743,20 @@ async function buildWebCdpDriver(
   }
   const webDeviceOpts = resolveWebDeviceOptions(webExecution);
   const emulation = buildCdpEmulation(config, webDeviceOpts);
-  const makeCdpDriver = (cdpUrl: string) =>
+  const makeCdpDriver = (cdpUrl: string, mux?: CdpWebSocketMultiplexer) =>
     createConfiguredCdpDriver(config, {
       cdpUrl,
       baseUrl: webUrl,
+      mux,
       engineLabel: engine,
       useBrowserContexts: engine === "cdp",
       webDeviceOpts,
       emulation,
     });
-  const initialDriver = await makeCdpDriver(targetCdpUrl ?? "http://127.0.0.1:9222");
+  const initialDriver = await makeCdpDriver(
+    targetCdpUrl ?? "http://127.0.0.1:9222",
+    launchedDirectCdp?.pipeMux,
+  );
   // A browser spana launched can be relaunched when its connection is lost; a user's cdpUrl can't.
   if (!launchedDirectCdp) {
     return { rawDriver: initialDriver };
@@ -934,6 +940,7 @@ export function getWebLaunchGroupKey(config: ProvConfig): string {
     webgpu: orNull(web?.webgpu),
     extensions: orNull(web?.extensions),
     args: orNull(web?.args),
+    cdpPipe: web?.cdpPipe ?? false,
     cdpUrl: orNull(web?.cdpUrl),
     wsEndpoint: orNull(web?.wsEndpoint),
     warmBrowser: resolveCdpWarmBrowser(config),
@@ -999,7 +1006,8 @@ function attachBucketMultiplexers<T extends CdpBucket>(
   shouldAttach: (b: T) => boolean,
 ): void {
   for (const bucket of buckets) {
-    if (shouldAttach(bucket) && isWebSocketUrl(bucket.cdpUrl)) {
+    if (bucket.handle?.pipeMux) bucket.mux = bucket.handle.pipeMux;
+    else if (shouldAttach(bucket) && isWebSocketUrl(bucket.cdpUrl)) {
       bucket.mux = new CdpWebSocketMultiplexer(bucket.cdpUrl);
     }
   }
@@ -1052,23 +1060,25 @@ async function createRecoveredBucketDriver(
   webDeviceOpts: WebDeviceOptions,
   emulation: ReturnType<typeof buildCdpEmulation>,
 ): Promise<{ driver: RawDriverService; recoveryClose?: () => Promise<void> }> {
-  const makeCdpDriver = (cdpUrl: string, shared = true) =>
+  const makeCdpDriver = (cdpUrl: string, mux?: CdpWebSocketMultiplexer) =>
     createConfiguredCdpDriver(config, {
       cdpUrl,
       baseUrl: workerWebUrl,
       engineLabel: "cdp",
       useBrowserContexts: true,
       useInjectedRuntime: true,
-      mux: shared ? bucket.mux : undefined,
+      mux,
       webDeviceOpts,
       emulation,
     });
   // Spana-launched buckets get a new browser of their own if theirs is lost mid-run.
   if (!bucket.handle) {
-    return { driver: await makeCdpDriver(bucket.cdpUrl) };
+    return { driver: await makeCdpDriver(bucket.cdpUrl, bucket.mux) };
   }
-  const recovery = recoverLostBrowser(config, await makeCdpDriver(bucket.cdpUrl), (url) =>
-    makeCdpDriver(url, false),
+  const recovery = recoverLostBrowser(
+    config,
+    await makeCdpDriver(bucket.cdpUrl, bucket.mux),
+    makeCdpDriver,
   );
   return { driver: recovery.driver, recoveryClose: recovery.close };
 }

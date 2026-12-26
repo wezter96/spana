@@ -1082,7 +1082,7 @@ if (command === "test") {
   }
 } else if (command === "mcp") {
   const { SpanaMcpServer } = await import("../mcp/server.js");
-  const server = new SpanaMcpServer();
+  const server = new SpanaMcpServer({ compact: args.includes("--compact") });
   await server.runStdio();
 } else if (command === "version" || args.includes("--version") || args.includes("-v")) {
   const { readFileSync } = await import("node:fs");
@@ -1120,7 +1120,7 @@ if (command === "test") {
   console.log(
     "  spana explore <goal>           Explore toward a goal, report findings, emit a .flow.ts draft",
   );
-  console.log("  spana mcp                      Start stdio MCP server for coding agents");
+  console.log("  spana mcp [--compact]          Start stdio MCP server for coding agents");
   console.log("  spana hierarchy --platform <p> Dump element hierarchy as JSON");
   console.log("  spana selectors --platform <p> List actionable elements with suggested selectors");
   console.log("  spana validate [path]          Validate flow files without device connection");

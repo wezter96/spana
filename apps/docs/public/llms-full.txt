@@ -7,6 +7,247 @@
 > Generated from source docs — do not edit manually.
 
 
+# Writing spana Tests
+
+## When to use
+
+Use this skill when setting up, writing, debugging, or iterating on **spana (`spana-test`)** E2E tests across **Web, Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun**. Spana uses pure TypeScript `flow()` files (plus optional Gherkin `.feature` files) with a dual-channel web-first engine — zero Appium required locally.
+
+For a **bug bash** (find defects across an app or a branch with `spana explore`), go to [Bug bash](#bug-bash-spana-explore).
+
+Full online docs & LLM reference: `https://spana.antonwester.se/llms-full.txt`
+
+---
+
+## Preferred Agent Workflow: `spana mcp` (Model-Free Stdio MCP Server)
+
+Use `spana mcp --compact` for one tool, `spana_step`. Start with
+`{"platform":"web","baseUrl":"http://localhost:3000"}`, then send
+`{"base":1,"steps":[{"action":"tap","selector":{"testID":"save"}}]}`.
+Use the latest revision as the next base. Send `{"stop":true}` separately to export the flow and disconnect.
+
+The default compact reply uses `observe: "delta"`. Standard `spana_observe` and
+`spana_batch` also accept this mode. Read the first content block as JSON.
+A full screen replaces the previous head, elements and tail. For a delta,
+delete removed refs, merge upsert rows by ref, apply order if present, and
+replace any supplied head or tail. Refs identify display rows. Use the selector
+in the line for actions. A mismatched base returns a full screen.
+Use `observe: "full"` to resync or `observe: "none"` to skip the final screen.
+The first full screen can cost more bytes than plain text.
+
+For fresh managed Chromium set `execution.web.cdpPipe: true` with `engine: "cdp"`
+to avoid a listening debug port. This disables warm reuse. External CDP URLs
+still use their own transport.
+
+To test keyboard focus, capture equal-size PNGs before and after a real key press
+on a still page. Call `assertFocusRing(before, after, { bounds, scale: 2, offset: 1, width: 2 })`
+from `spana-test`. Use the focused border box in screenshot-relative CSS pixels
+and the actual device scale, outline offset and width. `measureFocusRing` reports
+each edge's changed fraction. At least 90% of each edge must change by default.
+These helpers only read supplied PNGs. Animation or unrelated changes can affect results.
+
+The standard server exposes these tools:
+
+| MCP Tool                                                       | Purpose                                                                                                                                                                                                       |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spana_session_start`                                          | Start a live session (`web`, `android`, `ios`, `electron`, `electrobun`); web uses `spana.config.ts`, `cdpUrl` attaches to an open browser; returns the first screen                                          |
+| `spana_observe`                                                | Compact screen: `url`, `title`, one line per element with its selector (`nth` for repeated `testID`s); `format: "json"` for the old full objects                                                              |
+| `spana_tap` / `spana_fill` / `spana_input_text` / `spana_back` | Verified actions; `observe: true` returns the next screen in the same call                                                                                                                                    |
+| `spana_batch`                                                  | Several steps in one call (`tap`, `fill`, `input_text`, `press_key`, `open_link`, `back`, `assert_visible`, `assert_text`, `observe` for a screen on the way), flow waits between steps, ends with the screen |
+| `spana_assert_visible`                                         | Check an element is visible now (`assert_text` is a `spana_batch` step)                                                                                                                                       |
+| `spana_assert_accessible`                                      | Run live `axe-core` WCAG accessibility audit on the current screen                                                                                                                                            |
+| `spana_assert_screenshot`                                      | Run Rust-accelerated visual regression diff against saved baselines                                                                                                                                           |
+| `spana_diagnostics`                                            | Fetch browser console logs & uncaught JS errors (~0.8 ms)                                                                                                                                                     |
+| `spana_screenshot`                                             | Capture PNG screenshot when visual inspection is needed                                                                                                                                                       |
+| `spana_export_flow`                                            | Export the verified action trace as a deterministic `.flow.ts` file                                                                                                                                           |
+| `spana_run_flow` / `spana_session_stop`                        | Execute existing `.flow.ts` files and cleanly tear down                                                                                                                                                       |
+
+---
+
+## CLI Discovery & Execution Loop
+
+```bash
+# 1. Check environment readiness (web, Android/iOS WebView, WDA/UA2, Electron, Electrobun)
+spana doctor --json
+
+# 2. Discover interactable elements with suggested selectors
+spana selectors --platform web
+spana selectors --platform android
+spana selectors --platform ios
+spana hierarchy --platform web --pretty
+
+# 3. Validate flows without a device/browser
+spana validate-config
+spana validate flows/
+
+# 4. Run tests (fast parallel + structured output)
+spana test flows/login.flow.ts --reporter json
+spana test --platform web --parallel --workers 4
+spana test --changed-since origin/main --reporter console,github
+spana test --last-failed
+spana test --strict-cache   # 0-LLM verified replay cache in CI
+
+# 5. Manage persistent warm daemons (Chromium / WDA / UiAutomator2)
+spana daemon status
+spana daemon stop
+```
+
+---
+
+## Writing Flows
+
+### Standard `.flow.ts`
+
+```ts
+import { flow, systemUI } from "spana-test";
+
+export default flow(
+  "SSO sign-in across WebView and native sheet",
+  { tags: ["smoke", "auth"], platforms: ["web", "android", "ios"], timeout: 30_000 },
+  async ({ app, expect, platform }) => {
+    await app.tap({ testID: "sign-in" }); // ~1 ms DOM lookup -> real native touch
+    if (platform !== "web") {
+      await app.tap(systemUI({ text: "Continue" })); // SFSafariViewController / Chrome Custom Tabs
+    }
+    await expect({ testID: "profile-id" }).toBeVisible();
+  },
+);
+```
+
+### Composable Lazy Fixtures & Named Setups
+
+```ts
+import { createFlowWithFixtures, defineSetup } from "spana-test";
+
+const adminSetup = defineSetup("admin", {
+  storage: { localStorage: { auth_token: "test-admin-jwt" } },
+});
+
+const testFlow = createFlowWithFixtures({
+  setups: { admin: adminSetup },
+  fixtures: {
+    seededOrder: async ({ app }, use) => {
+      const orderId = "ord_123";
+      await use(orderId);
+    },
+  },
+});
+
+export default testFlow(
+  "admin inspects order",
+  { setup: "admin" },
+  async ({ app, expect, seededOrder }) => {
+    await app.openLink(`/orders/${seededOrder}`);
+    await expect({ testID: "order-status" }).toContainText("Paid");
+  },
+);
+```
+
+---
+
+## Selector Priority & Dual-Channel Rules
+
+1. **`{ testID: "..." }`** (preferred) — maps to `data-testid` / `testID` (Web, Shadow DOM, same-origin `<iframe>`, Capacitor WebView, Electron, Electrobun), `resource-id` (Android), and `accessibilityIdentifier` (iOS).
+2. **`systemUI({ text: "..." })` / `systemUI({ accessibilityLabel: "..." })`** — routes straight to native OS UI (permission sheets, OAuth `SFSafariViewController`, Chrome Custom Tabs) and skips DOM channels.
+3. **`{ accessibilityLabel: "..." }`** — OS accessibility label / `aria-label`.
+4. **`{ text: "..." }`** — visible text match.
+5. **Relative selectors:** `{ selector: { text: "Edit" }, below: { testID: "user-row-1" } }` (`below`, `above`, `leftOf`, `rightOf`, `childOf`).
+6. **`{ point: { x, y } }`** — last resort only.
+
+### Common `app` & `expect` APIs
+
+- **Actions:** `app.tap()`, `app.doubleTap()`, `app.longPress()`, `app.inputText()`, `app.pressKey()`, `app.dismissKeyboard()`, `app.scrollUntilVisible()`, `app.backUntilVisible()`, `app.openLink()`, `app.takeScreenshot()`, `app.evaluate()`
+- **Network mocks:** `app.mockNetwork()` and `app.blockNetwork()` work on the web, in debuggable Android WebViews, and in WebViews using `spana-bridge`. They do not intercept native HTTP clients.
+- **Web helpers:** `app.setNetworkConditions()`, `app.saveAuthState()`, `app.loadAuthState()`, `app.getConsoleLogs()`, `app.getJSErrors()`, `app.openStory()`
+- **Assertions (auto-waiting with MutationObserver reactive waits on web):** `toBeVisible()`, `toBeHidden()`, `toHaveText()`, `toContainText()`, `toMatchText()`, `toHaveValue()`, `toBeEnabled()`, `toBeDisabled()`, `toHaveAttribute()`, `toMatchScreenshot({ mode: "layout-tolerant" })`, `toPassAccessibilityAudit()`
+- **Flow modifiers:** use `skip` or `fixme` with `{ platform, reason }`, `flow.only()` to focus local runs, and `retries` to override the project or CLI repeat count.
+- **Custom checks:** `expect.soft(selector)` collects failures, `expect.poll(fn, options).toBe(value)` retries a returned value, and `expect(fn).toPass(options)` retries a throwing assertion callback. On Playwright web use `toMatchAriaSnapshot()` for ARIA YAML; use `--js-coverage` for Chromium coverage artifacts.
+- **Device emulation:** use `app.setGeolocation()`, `app.grantPermission()` (one name or a list; grants add up per origin) / `app.denyPermission()`, and `app.setOrientation()` on supported targets. Use `app.setSystemTime()` on Playwright, `app.simulateBiometric()` on supported emulators/simulators, and `app.sendPushNotification()` on iOS simulators.
+
+---
+
+## Fast Configuration & CI Filters (`spana.config.ts`)
+
+```ts
+import {
+  defineConfig,
+  decisionFilter,
+  createLogprobDecisionJudge,
+  pathRuleFilter,
+} from "spana-test";
+
+export default defineConfig({
+  apps: {
+    web: { url: "http://localhost:3000" },
+    android: { packageName: "com.example.app", appPath: "./builds/app.apk" },
+    ios: { bundleId: "com.example.app", appPath: "./builds/MyApp.app" },
+  },
+  execution: {
+    web: {
+      browser: "chromium", // or engine: "cdp" | "lightpanda" with cdpUrl, or wsEndpoint for BrowserStack Automate Web
+      headless: true,
+      warmBrowser: true,
+      instantAnimations: true,
+      blockResources: ["image", "font", "media"],
+    },
+  },
+  defaults: {
+    waitTimeout: 5000,
+    failFastWhenIdle: false, // set true on web to fail missing selectors once page is idle
+  },
+  filters: [
+    pathRuleFilter({
+      rules: [{ matchFlow: { tag: "billing" }, watchPaths: ["src/billing/"] }],
+    }),
+    decisionFilter({
+      alwaysRunTags: ["smoke"],
+      judge: createLogprobDecisionJudge({
+        provider: "openai",
+        baseUrl: "http://127.0.0.1:8000/v1",
+        model: "typesafe-ai/jev",
+      }),
+    }),
+  ],
+  reporters: ["console", "html"],
+});
+```
+
+---
+
+## Failure Investigation & Fixing Application Bugs
+
+When a flow fails, decide first whether the bug is in the **test** or in the **application under test** — never paper over real app bugs with `sleep()` or loosened assertions:
+
+1. **Inspect `failure-bundle.json` and `report.html` playback** in `.spana/artifacts/` (or `spana-output/`): check the visual timeline frames + click-ripple position, failed step, nearby selectors, inline `consoleLogs`, and uncaught `jsErrors`.
+2. **Fix missing `data-testid` / `testID` in the app** when an interactive control has no stable selector (`spana_observe` shows unlabelled buttons/inputs) — add `data-testid` to the component rather than relying on fragile text/coordinate selectors.
+3. **Fix hydration / overlay races in the app** when taps wait on obscured overlays or fire before client state boots — set `window.__SPANA_APP_READY__ = true` once hydration/auth settles (Spana automatically awaits it) and guard async tab/filter fetches with `AbortController` or a request sequence counter so stale responses cannot overwrite newer UI state.
+4. **Fix accessibility violations in the app** when `spana_assert_accessible` / `toPassAccessibilityAudit()` reports WCAG failures — repair missing `aria-label`s, `<label htmlFor>`, button semantics, and color contrast in the component source rather than excluding rules.
+5. **Eliminate flaky test setup** — use `app.fill()` (atomic 1-RTT clear+type), `definePersona()` / `PersonaAuthCache` / `createApiFixture()` instead of repeated UI login, `execution.web.engine: "auto"` (Direct CDP with automatic OOPIF iframe support), `artifacts.video: "retain-on-failure"` + `artifacts.playback: true` for visual debugging, and always run `spana validate` before `spana test`.
+
+---
+
+## Bug bash (`spana explore`)
+
+A bug bash runs many `spana explore` sessions, one per **charter**, and turns each finding into a **repro** flow. A finding counts as a bug only when its repro goes red on the defect.
+
+`spana explore` needs a model: `agent` in `spana.config.ts`, or `SPANA_AGENT_API_KEY` (plus `SPANA_AGENT_BASE_URL` / `SPANA_AGENT_MODEL` for a non-OpenAI provider).
+
+1. **Write 5–10 charters.** Read the routes/screens and, for a branch, `git diff <base>...HEAD`. A charter is one sentence: an area plus a posture ("Check out as a first-time buyer with an expired card"; postures: first-time user, power user, edge input, slow network, interrupted flow). Done when every changed screen (or every top-level route) is in at least one charter.
+2. **Run the explores**, at most 4 at a time, each with its own `--output-dir`. On iOS/Android each parallel run needs its own `--device`; with one device, run them in sequence.
+
+   ```bash
+   spana explore "<charter>" --output-dir .spana/bugbash/<n> --max-steps 20 [--changed-since origin/main] [--session auth.json] [--platform ios --device <udid>]
+   ```
+
+   Each run writes `report.md` + `report.json` (findings with severity, URL, screenshot) and exits 1 when it found an `issue`. Pass already-reviewed findings with `--context` so later runs skip them.
+
+3. **Triage.** Merge findings across reports and drop duplicates. Reject a finding with a known cause: an explorer limit (it mis-tapped or misread), the local environment, intended design, or seed data. Record the reason.
+4. **Write a repro per remaining finding**: a normal `.flow.ts` with `tags: ["bugbash"]` that asserts the correct behaviour. Run it (`spana test <file>`). Red on the defect → confirmed bug. Green → reject the finding.
+5. **Report** in this order: confirmed bugs (repro path, screenshot, steps), unverifiable risks, rejected findings with reasons, warnings.
+
+Keep repros out of the merge gate until the bug is fixed: `spana test --grep-invert @bugbash`.
+
+
 ---
 
 ## Introduction
@@ -218,7 +459,7 @@ it turns off.
 | `defaults.failFastWhenIdle: true`                              | Fails a web element wait early when the page is idle and loaded, instead of waiting the full timeout.                                                                                                                                           | Elements appear late without network or DOM activity.      |
 | `defaults.tapMode: "dom"`                                      | Taps found in the DOM use a synthetic click instead of a real native touch.                                                                                                                                                                     | You need real touch events (gestures, native sheets).      |
 | `execution.web.contextIsolation`                               | `"hot-cache"` (default on Direct CDP) wipes cookies/storage/OPFS/IDB/permissions/geolocation/WebAuthn/flow hooks across visited, iframe, and fetch origins while keeping HTTP & V8 caches warm; `"fresh"` creates a brand-new context per flow. | You need strict per-flow cache cold-starts (`"fresh"`).    |
-| `execution.web.maxContextsPerBrowser`                          | Contexts sharing one multiplexed browser process under parallel runs (default 16 with `engine: "cdp"`, else 2).                                                                                                                                 | —                                                          |
+| `execution.web.maxContextsPerBrowser`                          | Contexts sharing one multiplexed browser process under parallel runs (default 16 with `engine: "cdp"`, 2 with `"fresh"`).                                                                                                                       | —                                                          |
 | `defaults.actionStableFrames`                                  | Consecutive animation frames an element's rect must stay still before clicking (default `2`; set `0` for static UIs).                                                                                                                           | Elements slide/animate into place before clicks.           |
 | `defaults.fillVerifyMs`                                        | Post-fill remount verification delay in ms (default `12`; set `0` for synchronous verify on static forms).                                                                                                                                      | Controlled inputs remount right after input events.        |
 | `--timings <path>` / `--write-timings <path>`                  | Feeds portable per-flow durations into LPT balanced `--shard i/N` across CI runners (accepts a JSON file or directory of shard files). Pass the same file to every shard: `--shard` balances only from this file.                               | Single-machine runs without `--shard`.                     |
@@ -298,7 +539,7 @@ test can control.
   the logical CPUs. Try more: on a 32-core machine a 468-flow suite kept getting faster up to 24
   workers (table below). A Spana worker costs less than a Playwright worker, because up to 16
   workers share one browser process (`execution.web.maxContextsPerBrowser`, 16 on Direct CDP
-  since 0.29).
+  since 0.29, 2 with `contextIsolation: "fresh"` since 0.46).
 - After the fixed sleeps are gone (section 4), the limit is usually your app server, its database
   or the machine's CPU, not Spana. Watch them while you raise the count. In the suite below the API,
   SSR server and Postgres together never used more than ~3 cores, even at 48 workers.
@@ -325,8 +566,11 @@ process**. Up to 0.28, `gpu: "swiftshader"` made that process composite every fr
 and it stopped at about **15 cores**: the 468-flow suite stopped scaling at ~16 workers (38 s) while
 half the machine was idle.
 
-- **0.29 and newer:** nothing to do. `gpu: "swiftshader"` (and `"auto"`, which is `"swiftshader"`
-  headless) keeps WebGL on SwiftShader but composites pages on the CPU, so a page without a WebGL
+- **0.46 and newer:** nothing to do. Headless `gpu: "auto"` runs only WebGL on SwiftShader. Up to
+  0.45 every new page also started a software GL context, about 40 ms of work in the one GPU
+  process. A 200-flow `hydrated` run went from 38 to 14 CPU-seconds. Don't set
+  `gpu: "swiftshader"` unless you need WebGPU or the old 2D canvas pixels.
+- **0.29 to 0.45:** `gpu: "swiftshader"` (and `"auto"`, which was `"swiftshader"` headless) keeps WebGL on SwiftShader but composites pages on the CPU, so a page without a WebGL
   canvas costs what `gpu: "disabled"` costs. On the same suite (before the sleep fixes) 24 workers
   took 21 s with every WebGL map flow passing.
 - **0.28 and older:** set `execution.web.gpu: "disabled"` for the suite and move the flows that need
@@ -1040,33 +1284,33 @@ execution?: {
 
 Use `execution.web` to configure the local browser runtime for web flows.
 
-| Field                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `browser`               | Browser for local web runs: `chromium` (default), `firefox`, or `webkit`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `engine`                | `"playwright"` (default), `"cdp"` (direct CDP to Chromium, no Playwright pipe), `"lightpanda"` (connects to `cdpUrl`, default `http://127.0.0.1:9222`), `"obscura"` (Spana starts the [obscura](https://github.com/h4ckf0r0day/obscura) light engine from `spana install obscura` and drives it over direct CDP; see [light engines](/guides/fast-flows/)), or `"auto"` (see below)                                                                                                                                                                                   |
-| `cdpUrl`                | Connect to an existing CDP browser or Lightpanda endpoint instead of launching one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `wsEndpoint`            | Connect to a remote Playwright server (e.g. BrowserStack Automate)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `executablePath`        | Explicit browser binary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `caCertPath`            | Path to a PEM CA certificate bundle trusted by `engine: "obscura"` (forwarded via `SSL_CERT_FILE` to the obscura child process, since obscura's rustls stack has no CDP Security domain for ignoring certificate errors)                                                                                                                                                                                                                                                                                                                                              |
-| `channel`               | Playwright browser channel such as `"chrome"` or `"msedge"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `chromiumBinary`        | Chromium binary when `executablePath`/`channel` are unset. `"auto"` (default since 0.24): `chrome-headless-shell` for headless runs, full Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a one-line warning when the shell is not installed. `"chrome"` pins full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH` points at a shell outside Playwright's cache                                                                                                                        |
-| `headless`              | Run without a visible browser window (default `true`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `chromiumSandbox`       | Enable Chromium's OS sandbox in Direct CDP mode (default `false`, passing `--no-sandbox` like Playwright so Ubuntu 23.10+ and GitHub Actions AppArmor userns runners work out of the box)                                                                                                                                                                                                                                                                                                                                                                             |
-| `waitUntil`             | Navigation readiness event for launch / `openLink` — defaults to `"domcontentloaded"` in Direct CDP browser-context mode and `"load"` on Playwright                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `readyExpression`       | Optional JS expression injected before page load to set `window.__SPANA_APP_READY__` (evaluated before fail-fast idle checks and DOM actions, e.g. `"document.documentElement.dataset.hydrated === '1'"`)                                                                                                                                                                                                                                                                                                                                                             |
-| `instantAnimations`     | Collapse CSS transitions and animations for faster, deterministic runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `blockResources`        | Abort `image`, `font`, `media`, or `stylesheet` requests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `warmBrowser`           | Reuse a persistent warm Chromium process across runs (Chromium only; falls back to `warmDaemons.enabled`)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `freshContextPerFlow`   | Isolate browser state between flows; defaults to `"hot-cache"` on Direct CDP (resets cookies, storage, OPFS, IDB, CacheStorage, service workers, permissions, geolocation, WebAuthn credentials, and flow-scoped init scripts/clock/bindings across visited & iframe/fetch origins while keeping HTTP/V8 caches warm)                                                                                                                                                                                                                                                 |
-| `contextIsolation`      | Direct CDP isolation strategy when `freshContextPerFlow` is enabled: `"hot-cache"` (default, ~4 ms reset) or `"fresh"` (brand-new `Target.createBrowserContext` per flow for strict cold caches)                                                                                                                                                                                                                                                                                                                                                                      |
-| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel` (default `16` for `cdp` with multiplexed WebSocket since 0.29, was `4`; `2` otherwise). With software compositing one browser is not the bottleneck, and every extra browser adds its own GPU, network and browser processes                                                                                                                                                                                                                                                                       |
-| `gpu`                   | `"auto"` (default): `"swiftshader"` headless, `"hardware"` headed. `"swiftshader"`: WebGL/WebGPU on deterministic ANGLE SwiftShader while page compositing and raster stay on Chromium's CPU software path, so pages without a WebGL canvas cost what `"disabled"` costs (since 0.29; before, it also GPU-composited every frame through software GL, which made Chrome's single GPU process the bottleneck of a parallel run). `"disabled"`: `--disable-gpu`, no WebGL. `"hardware"`: the host GPU (full Chrome), with software WebGL as fallback when there is none |
-| `virtualAuthenticator`  | Attach a WebAuthn virtual authenticator (passkeys) to each new context; `true` or an options object                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `storageState`          | Preload Playwright cookies and storage state from a JSON file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `verboseLogging`        | Print verbose Playwright browser/page diagnostics to stdout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `storybook.url`         | Dedicated Storybook origin for `app.openStory()` / `Session.openStory()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `storybook.iframePath`  | Override Storybook's preview iframe path, default `/iframe.html`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Field                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `browser`               | Browser for local web runs: `chromium` (default), `firefox`, or `webkit`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `engine`                | `"playwright"` (default), `"cdp"` (direct CDP to Chromium, no Playwright pipe), `"lightpanda"` (connects to `cdpUrl`, default `http://127.0.0.1:9222`), `"obscura"` (Spana starts the [obscura](https://github.com/h4ckf0r0day/obscura) light engine from `spana install obscura` and drives it over direct CDP; see [light engines](/guides/fast-flows/)), or `"auto"` (see below)                                                                                                                                                                                                  |
+| `cdpUrl`                | Connect to an existing CDP browser or Lightpanda endpoint instead of launching one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `wsEndpoint`            | Connect to a remote Playwright server (e.g. BrowserStack Automate)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `executablePath`        | Explicit browser binary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `caCertPath`            | Path to a PEM CA certificate bundle trusted by `engine: "obscura"` (forwarded via `SSL_CERT_FILE` to the obscura child process, since obscura's rustls stack has no CDP Security domain for ignoring certificate errors)                                                                                                                                                                                                                                                                                                                                                             |
+| `channel`               | Playwright browser channel such as `"chrome"` or `"msedge"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `chromiumBinary`        | Chromium binary when `executablePath`/`channel` are unset. `"auto"` (default since 0.24): `chrome-headless-shell` for headless runs, full Chrome for headed runs, `extensions` and `gpu: "hardware"`, and full Chrome with a one-line warning when the shell is not installed. `"chrome"` pins full Chrome (`--headless=new`); `"headless-shell"` requires the shell. `SPANA_HEADLESS_SHELL_PATH` points at a shell outside Playwright's cache                                                                                                                                       |
+| `headless`              | Run without a visible browser window (default `true`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `chromiumSandbox`       | Enable Chromium's OS sandbox in Direct CDP mode (default `false`, passing `--no-sandbox` like Playwright so Ubuntu 23.10+ and GitHub Actions AppArmor userns runners work out of the box)                                                                                                                                                                                                                                                                                                                                                                                            |
+| `waitUntil`             | Navigation readiness event for launch / `openLink` — defaults to `"domcontentloaded"` in Direct CDP browser-context mode and `"load"` on Playwright                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `readyExpression`       | Optional JS expression injected before page load to set `window.__SPANA_APP_READY__` (evaluated before fail-fast idle checks and DOM actions, e.g. `"document.documentElement.dataset.hydrated === '1'"`)                                                                                                                                                                                                                                                                                                                                                                            |
+| `instantAnimations`     | Collapse CSS transitions and animations for faster, deterministic runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `blockResources`        | Abort `image`, `font`, `media`, or `stylesheet` requests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `warmBrowser`           | Reuse a persistent warm Chromium process across runs (Chromium only; falls back to `warmDaemons.enabled`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `freshContextPerFlow`   | Isolate browser state between flows; defaults to `"hot-cache"` on Direct CDP (resets cookies, storage, OPFS, IDB, CacheStorage, service workers, permissions, geolocation, WebAuthn credentials, and flow-scoped init scripts/clock/bindings across visited & iframe/fetch origins while keeping HTTP/V8 caches warm)                                                                                                                                                                                                                                                                |
+| `contextIsolation`      | Direct CDP isolation strategy when `freshContextPerFlow` is enabled: `"hot-cache"` (default, ~4 ms reset) or `"fresh"` (brand-new `Target.createBrowserContext` per flow for strict cold caches)                                                                                                                                                                                                                                                                                                                                                                                     |
+| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel`. Default: `16` for `cdp`, or `2` for `cdp` with `contextIsolation: "fresh"` (since 0.46: one browser makes new contexts one at a time, so more browsers are faster there); `8` for `blood-browser`; `2` for `playwright`; `1` for `obscura`                                                                                                                                                                                                                                                                       |
+| `gpu`                   | `"auto"` (default): software WebGL headless, `"hardware"` headed. Since 0.46 headless `"auto"` runs only WebGL on SwiftShader and draws the rest on the CPU, like Playwright's default, so a new page costs what `"disabled"` costs. `"swiftshader"`: WebGL, WebGPU and 2D canvas on deterministic ANGLE SwiftShader; each new page costs about 40 ms more GPU-process time (this was `"auto"` before 0.46, and still is with `webgpu: true`). `"disabled"`: `--disable-gpu`, no WebGL. `"hardware"`: the host GPU (full Chrome), with software WebGL as fallback when there is none |
+| `virtualAuthenticator`  | Attach a WebAuthn virtual authenticator (passkeys) to each new context; `true` or an options object                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `storageState`          | Preload Playwright cookies and storage state from a JSON file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `verboseLogging`        | Print verbose Playwright browser/page diagnostics to stdout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `storybook.url`         | Dedicated Storybook origin for `app.openStory()` / `Session.openStory()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `storybook.iframePath`  | Override Storybook's preview iframe path, default `/iframe.html`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 Headless Chromium runs use `chrome-headless-shell` by default (0.24+): it starts in about 60% of the time of full Chrome `--headless=new` and runs a parallel suite about 18% faster. Screencast video, PDF, downloads, permissions, service workers, WebGL/WebGPU through SwiftShader and Document Picture-in-Picture behave the same in both. Install it with `npx spana install headless-shell` (spana downloads it from Google's Chrome for Testing into its own cache; no Playwright needed). A shell from `npx playwright install chromium` is also found. To keep full Chrome for a suite, set `execution: { web: { chromiumBinary: "chrome" } }`.
 
@@ -1170,7 +1414,14 @@ Before 0.29 a run without `--workers` or `defaults.workers` ran one flow at a ti
 headless web-only run uses half the logical CPUs, on CI machines too. If your flows share state
 that one changes and another reads (one test account, the same database rows, server-side
 settings), set `defaults: { workers: 1 }` or give each flow its own data. Also new in 0.29:
-`gpu: "auto"` is `"swiftshader"` in headless runs (set `"disabled"` for the old behaviour).
+`gpu: "auto"` gives software WebGL in headless runs (set `"disabled"` for the old behaviour).
+:::
+
+:::caution[Upgrading to 0.46: 2D canvas screenshots]
+Headless `gpu: "auto"` now draws 2D canvases on the CPU, the same way Playwright does. Curves and
+shadows inside a `<canvas>` get slightly different pixels. HTML and CSS are identical and WebGL
+differs by at most one color level. If you compare screenshots of a 2D canvas, update those
+baselines or set `gpu: "swiftshader"` to keep the old pixels.
 :::
 
 ## `artifacts`
@@ -5915,7 +6166,7 @@ graph TD
 
 Workers share a single atomic index into the flow array. Because Bun is single-threaded, the increment is naturally safe with no mutex. A faster device finishes sooner and picks up the next flow immediately, draining the queue at the speed of the fastest workers. When a previous run recorded flow durations (`spana-output/.spana/last-run.json`), the queue is ordered longest-first.
 
-For web, `--workers <n>` creates `n` isolated browser contexts spread across `ceil(n / execution.web.maxContextsPerBrowser)` browser processes (default: 16 multiplexed contexts per browser for the `cdp` engine, 2 for `playwright`). Android and iOS get one worker per discovered device.
+For web, `--workers <n>` creates `n` isolated browser contexts spread across `ceil(n / execution.web.maxContextsPerBrowser)` browser processes (default: 16 multiplexed contexts per browser for the `cdp` engine, 2 with `contextIsolation: "fresh"`, 8 for `blood-browser`, 2 for `playwright`). Android and iOS get one worker per discovered device.
 
 - `parallel.ts` — `runParallel()` launches all workers with `Promise.all`, each looping over the queue until exhausted.
 - `orchestrator.ts` — `orchestrate()` runs each platform (single worker or `runParallel()` pool). Platforms run serially unless `parallelPlatforms` is enabled.

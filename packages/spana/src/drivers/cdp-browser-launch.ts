@@ -1,3 +1,5 @@
+import { chromiumPipe } from "../channels/cdp-pipe.js";
+import { CdpDomChannel, CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
 import { Effect, Option, Schedule, Schema } from "effect";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -25,6 +27,7 @@ import {
 import { resolveChromiumGpuArgs, type WebGpuMode } from "./wasm-utils.js";
 
 export interface DirectCdpBrowserLaunchOptions {
+  pipe?: boolean;
   /**
    * Explicit Chromium/Chrome binary path. Omitted: `chrome-headless-shell` for headless runs (see
    * `chromiumBinary`), else Playwright's cached Chromium or system Chrome.
@@ -61,6 +64,7 @@ export interface DirectCdpBrowserLaunchOptions {
 }
 
 export interface DirectCdpBrowserHandle {
+  pipeMux?: CdpWebSocketMultiplexer;
   /** HTTP debugging endpoint, e.g. `http://127.0.0.1:9322`. */
   httpEndpoint: string;
   /** Browser-level CDP WebSocket URL (`ws://127.0.0.1:.../devtools/browser/...`). */
@@ -270,7 +274,7 @@ async function pollActivePortEndpoint(ctx: ActivePortWaitContext): Promise<Bound
 
 export interface DirectChromiumLaunchArgsOptions extends Pick<
   DirectCdpBrowserLaunchOptions,
-  "headless" | "chromiumSandbox" | "gpu" | "webgpu" | "args" | "startupWindow"
+  "headless" | "chromiumSandbox" | "gpu" | "webgpu" | "args" | "startupWindow" | "pipe"
 > {
   /** Fresh throwaway profile directory path. */
   userDataDir: string;
@@ -305,8 +309,12 @@ export function buildDirectChromiumLaunchArgs(options: DirectChromiumLaunchArgsO
     ]),
     ...whenItems(isHeadless && !extraArgs.includes("--hide-scrollbars"), ["--hide-scrollbars"]),
     ...whenItems(isHeadless && !extraArgs.includes("--mute-audio"), ["--mute-audio"]),
-    `--remote-debugging-port=${options.remoteDebuggingPort ?? 0}`,
-    "--remote-debugging-address=127.0.0.1",
+    ...(options.pipe
+      ? ["--remote-debugging-pipe"]
+      : [
+          `--remote-debugging-port=${options.remoteDebuggingPort ?? 0}`,
+          "--remote-debugging-address=127.0.0.1",
+        ]),
     `--user-data-dir=${options.userDataDir}`,
     ...BASE_AUTOMATION_FLAGS,
     ...resolveChromiumGpuArgs(options),
@@ -347,6 +355,11 @@ export async function resolveDirectCdpExecutable(
 export async function launchDirectCdpBrowser(
   options: DirectCdpBrowserLaunchOptions = {},
 ): Promise<DirectCdpBrowserHandle> {
+  if (
+    options.pipe &&
+    (options.warmBrowser || options.args?.some((arg) => arg.startsWith("--remote-debugging-")))
+  )
+    throw new Error("Chromium pipe requires a fresh browser without debugging flags");
   if (!options.warmBrowser) return launchDirectCdpBrowserUnlocked(options);
   const { daemonKey } = await warmLaunchIdentity(options);
   // Processes starting together must share one warm browser rather than race to register theirs.
@@ -561,7 +574,9 @@ async function launchDirectCdpBrowserUnlocked(
   const { rawTmp, safeTmpDir, userDataDir, chromeArgs } = prepareLaunchProfile(options, execPath);
   const child: ChildProcess = spawn(execPath, chromeArgs, {
     detached: Boolean(options.warmBrowser),
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: options.pipe
+      ? ["ignore", "ignore", "pipe", "pipe", "pipe"]
+      : ["ignore", "ignore", "pipe"],
     ...whenObj(safeTmpDir !== rawTmp, { env: { ...process.env, TMPDIR: safeTmpDir } }),
   });
 
@@ -574,6 +589,32 @@ async function launchDirectCdpBrowserUnlocked(
   let bound: BoundDevToolsEndpoint;
   let activePortCancelled = false;
   try {
+    if (options.pipe) {
+      const socket = chromiumPipe(child);
+      // The URL only selects browser-level session routing. No network listener exists.
+      const browserWsUrl = "ws://pipe.invalid/devtools/browser/pipe";
+      const pipeMux = new CdpWebSocketMultiplexer(browserWsUrl, () => socket);
+      // Keep the pipe open across worker waves and verify readiness before returning.
+      const control = new CdpDomChannel({
+        endpointUrl: "",
+        webSocketUrl: browserWsUrl,
+        createWebSocket: () => pipeMux.createVirtualSocket(),
+        timeoutMs: launchTimeoutMs,
+      });
+      await control.connect();
+      await control.sendCommand("Browser.getVersion");
+      const shutdown = createChildBrowserCloser(child, userDataDir, watchers, undefined);
+      return {
+        browserWsUrl,
+        httpEndpoint: "",
+        pipeMux,
+        reused: false,
+        ...ifDefined(child.pid, (pid) => ({ pid })),
+        close: async () => {
+          await control.disconnect().finally(shutdown);
+        },
+      };
+    }
     bound = await Promise.race([
       watchers.stderrWsPromise,
       pollActivePortEndpoint({

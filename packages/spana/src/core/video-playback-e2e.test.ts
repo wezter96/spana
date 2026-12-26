@@ -1,3 +1,4 @@
+import { resolveDirectCdpExecutable } from "../drivers/cdp-browser-launch.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
@@ -11,22 +12,6 @@ import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../drivers/cdp
 import { buildWebRuntime, resolveWebEngine } from "../runtime/local.js";
 import { isRecord } from "./type-guards.js";
 import type { ProvConfig } from "../schemas/config.js";
-
-function hasLocalChrome(): boolean {
-  const candidates =
-    process.platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ]
-      : [
-          "/usr/bin/google-chrome",
-          "/usr/bin/google-chrome-stable",
-          "/usr/bin/chromium",
-          "/usr/bin/chromium-browser",
-        ];
-  return candidates.some((p) => existsSync(p));
-}
 
 function startStaticServer(html: string): Promise<{ server: Server; port: number }> {
   return new Promise((resolve, reject) => {
@@ -50,7 +35,9 @@ function closeServer(server: Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
-const describeWithChrome = hasLocalChrome() ? describe : describe.skip;
+const describeWithChrome = (await resolveDirectCdpExecutable({}).catch(() => undefined))
+  ? describe
+  : describe.skip;
 
 describeWithChrome("E2E: Video Playback, Cross-Origin Iframe (OOPIF) & engine: auto", () => {
   it("records live Chromium CDP screencast frames and embeds interactive player in report.html", async () => {

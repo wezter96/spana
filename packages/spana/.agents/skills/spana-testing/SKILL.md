@@ -4,13 +4,40 @@
 
 Use this skill when setting up, writing, debugging, or iterating on **spana (`spana-test`)** E2E tests across **Web, Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun**. Spana uses pure TypeScript `flow()` files (plus optional Gherkin `.feature` files) with a dual-channel web-first engine — zero Appium required locally.
 
+For a **bug bash** (find defects across an app or a branch with `spana explore`), go to [Bug bash](#bug-bash-spana-explore).
+
 Full online docs & LLM reference: `https://spana.antonwester.se/llms-full.txt`
 
 ---
 
 ## Preferred Agent Workflow: `spana mcp` (Model-Free Stdio MCP Server)
 
-When connected to `spana mcp` (`npx spana mcp` / `bunx spana mcp`), drive live sessions directly at sub-5 ms tool latency instead of shelling out repeatedly:
+Use `spana mcp --compact` for one tool, `spana_step`. Start with
+`{"platform":"web","baseUrl":"http://localhost:3000"}`, then send
+`{"base":1,"steps":[{"action":"tap","selector":{"testID":"save"}}]}`.
+Use the latest revision as the next base. Send `{"stop":true}` separately to export the flow and disconnect.
+
+The default compact reply uses `observe: "delta"`. Standard `spana_observe` and
+`spana_batch` also accept this mode. Read the first content block as JSON.
+A full screen replaces the previous head, elements and tail. For a delta,
+delete removed refs, merge upsert rows by ref, apply order if present, and
+replace any supplied head or tail. Refs identify display rows. Use the selector
+in the line for actions. A mismatched base returns a full screen.
+Use `observe: "full"` to resync or `observe: "none"` to skip the final screen.
+The first full screen can cost more bytes than plain text.
+
+For fresh managed Chromium set `execution.web.cdpPipe: true` with `engine: "cdp"`
+to avoid a listening debug port. This disables warm reuse. External CDP URLs
+still use their own transport.
+
+To test keyboard focus, capture equal-size PNGs before and after a real key press
+on a still page. Call `assertFocusRing(before, after, { bounds, scale: 2, offset: 1, width: 2 })`
+from `spana-test`. Use the focused border box in screenshot-relative CSS pixels
+and the actual device scale, outline offset and width. `measureFocusRing` reports
+each edge's changed fraction. At least 90% of each edge must change by default.
+These helpers only read supplied PNGs. Animation or unrelated changes can affect results.
+
+The standard server exposes these tools:
 
 | MCP Tool                                                       | Purpose                                                                                                                                                                                                       |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -121,8 +148,12 @@ export default testFlow(
 ### Common `app` & `expect` APIs
 
 - **Actions:** `app.tap()`, `app.doubleTap()`, `app.longPress()`, `app.inputText()`, `app.pressKey()`, `app.dismissKeyboard()`, `app.scrollUntilVisible()`, `app.backUntilVisible()`, `app.openLink()`, `app.takeScreenshot()`, `app.evaluate()`
-- **Web helpers:** `app.mockNetwork()`, `app.blockNetwork()`, `app.setNetworkConditions()`, `app.saveAuthState()`, `app.loadAuthState()`, `app.getConsoleLogs()`, `app.getJSErrors()`, `app.openStory()`
+- **Network mocks:** `app.mockNetwork()` and `app.blockNetwork()` work on the web, in debuggable Android WebViews, and in WebViews using `spana-bridge`. They do not intercept native HTTP clients.
+- **Web helpers:** `app.setNetworkConditions()`, `app.saveAuthState()`, `app.loadAuthState()`, `app.getConsoleLogs()`, `app.getJSErrors()`, `app.openStory()`
 - **Assertions (auto-waiting with MutationObserver reactive waits on web):** `toBeVisible()`, `toBeHidden()`, `toHaveText()`, `toContainText()`, `toMatchText()`, `toHaveValue()`, `toBeEnabled()`, `toBeDisabled()`, `toHaveAttribute()`, `toMatchScreenshot({ mode: "layout-tolerant" })`, `toPassAccessibilityAudit()`
+- **Flow modifiers:** use `skip` or `fixme` with `{ platform, reason }`, `flow.only()` to focus local runs, and `retries` to override the project or CLI repeat count.
+- **Custom checks:** `expect.soft(selector)` collects failures, `expect.poll(fn, options).toBe(value)` retries a returned value, and `expect(fn).toPass(options)` retries a throwing assertion callback. On Playwright web use `toMatchAriaSnapshot()` for ARIA YAML; use `--js-coverage` for Chromium coverage artifacts.
+- **Device emulation:** use `app.setGeolocation()`, `app.grantPermission()` (one name or a list; grants add up per origin) / `app.denyPermission()`, and `app.setOrientation()` on supported targets. Use `app.setSystemTime()` on Playwright, `app.simulateBiometric()` on supported emulators/simulators, and `app.sendPushNotification()` on iOS simulators.
 
 ---
 
@@ -183,3 +214,26 @@ When a flow fails, decide first whether the bug is in the **test** or in the **a
 3. **Fix hydration / overlay races in the app** when taps wait on obscured overlays or fire before client state boots — set `window.__SPANA_APP_READY__ = true` once hydration/auth settles (Spana automatically awaits it) and guard async tab/filter fetches with `AbortController` or a request sequence counter so stale responses cannot overwrite newer UI state.
 4. **Fix accessibility violations in the app** when `spana_assert_accessible` / `toPassAccessibilityAudit()` reports WCAG failures — repair missing `aria-label`s, `<label htmlFor>`, button semantics, and color contrast in the component source rather than excluding rules.
 5. **Eliminate flaky test setup** — use `app.fill()` (atomic 1-RTT clear+type), `definePersona()` / `PersonaAuthCache` / `createApiFixture()` instead of repeated UI login, `execution.web.engine: "auto"` (Direct CDP with automatic OOPIF iframe support), `artifacts.video: "retain-on-failure"` + `artifacts.playback: true` for visual debugging, and always run `spana validate` before `spana test`.
+
+---
+
+## Bug bash (`spana explore`)
+
+A bug bash runs many `spana explore` sessions, one per **charter**, and turns each finding into a **repro** flow. A finding counts as a bug only when its repro goes red on the defect.
+
+`spana explore` needs a model: `agent` in `spana.config.ts`, or `SPANA_AGENT_API_KEY` (plus `SPANA_AGENT_BASE_URL` / `SPANA_AGENT_MODEL` for a non-OpenAI provider).
+
+1. **Write 5–10 charters.** Read the routes/screens and, for a branch, `git diff <base>...HEAD`. A charter is one sentence: an area plus a posture ("Check out as a first-time buyer with an expired card"; postures: first-time user, power user, edge input, slow network, interrupted flow). Done when every changed screen (or every top-level route) is in at least one charter.
+2. **Run the explores**, at most 4 at a time, each with its own `--output-dir`. On iOS/Android each parallel run needs its own `--device`; with one device, run them in sequence.
+
+   ```bash
+   spana explore "<charter>" --output-dir .spana/bugbash/<n> --max-steps 20 [--changed-since origin/main] [--session auth.json] [--platform ios --device <udid>]
+   ```
+
+   Each run writes `report.md` + `report.json` (findings with severity, URL, screenshot) and exits 1 when it found an `issue`. Pass already-reviewed findings with `--context` so later runs skip them.
+
+3. **Triage.** Merge findings across reports and drop duplicates. Reject a finding with a known cause: an explorer limit (it mis-tapped or misread), the local environment, intended design, or seed data. Record the reason.
+4. **Write a repro per remaining finding**: a normal `.flow.ts` with `tags: ["bugbash"]` that asserts the correct behaviour. Run it (`spana test <file>`). Red on the defect → confirmed bug. Green → reject the finding.
+5. **Report** in this order: confirmed bugs (repro path, screenshot, steps), unverifiable risks, rejected findings with reasons, warnings.
+
+Keep repros out of the merge gate until the bug is fixed: `spana test --grep-invert @bugbash`.
