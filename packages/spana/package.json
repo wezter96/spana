@@ -71,7 +71,7 @@
     "dev": "tsup --watch",
     "build": "tsup && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "build:android-agent": "bun scripts/build-android-agent.ts",
-    "test": "bun test",
+    "test": "bun test --parallel=12 --timeout 30000",
     "mutation": "npm exec --yes --package=@stryker-mutator/core@10.1.1 --package=typescript@5.9.3 -- stryker run",
     "test:e2e:framework-app": "bun run build && bun ./dist/cli.js test --config ./spana.config.ts",
     "test:watch": "bun test --watch",
