@@ -37,11 +37,29 @@ function median(values: number[]): number {
   return ((values[mid] ?? 0) + (values[Math.floor((values.length - 1) / 2)] ?? 0)) / 2;
 }
 
-function interval(samples: number[]) {
+function interval(samples: number[], observed: number[]) {
   samples.sort((a, b) => a - b);
-  // Split the nominal 5% error budget across both measures and all planned looks.
-  const tail = Math.floor((samples.length * 0.025) / (2 * (maxPairs - minPairs + 1)));
-  return { low: samples[tail] ?? 0, high: samples[samples.length - tail - 1] ?? 0 };
+  observed.sort((a, b) => a - b);
+  // Split 5% across both tails, both measures and all planned looks.
+  const risk = 0.025 / (2 * (maxPairs - minPairs + 1));
+  const tail = Math.floor(samples.length * risk);
+
+  // A percentile bootstrap can be too narrow for small samples. Enclose the
+  // exact median interval as well. Rank k is usable only when P(X < k) <= risk
+  // for X ~ Binomial(n, 1/2). Without a usable rank, keep sampling.
+  const n = observed.length;
+  let mass = 0.5 ** n;
+  let cumulative = mass;
+  let rank = 0;
+  while (cumulative <= risk) {
+    rank++;
+    mass *= (n - rank + 1) / rank;
+    cumulative += mass;
+  }
+  return {
+    low: Math.min(samples[tail] ?? -Infinity, observed[rank - 1] ?? -Infinity),
+    high: Math.max(samples[samples.length - tail - 1] ?? Infinity, observed[n - rank] ?? Infinity),
+  };
 }
 
 export function bootstrap(pairs: readonly Pair[], seed: number) {
@@ -63,8 +81,14 @@ export function bootstrap(pairs: readonly Pair[], seed: number) {
     gains.push(median(deltas));
     percentages.push(median(relative));
   }
-  const ms = interval(gains);
-  const percent = interval(percentages);
+  const ms = interval(
+    gains,
+    pairs.map(({ base, current }) => base - current),
+  );
+  const percent = interval(
+    percentages,
+    pairs.map(({ base, current }) => (100 * (base - current)) / base),
+  );
   let verdict = "inconclusive";
   if (ms.low > 10 && percent.low > 5) verdict = "faster";
   if (ms.high < -10 && percent.high < -5) verdict = "slower";
