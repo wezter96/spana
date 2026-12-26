@@ -436,7 +436,9 @@ function setupFlowSession(
     flowMeta,
     config.visualRegression,
   );
+  const flowAbort = new AbortController();
   const replayCache: ActiveReplayCache = {
+    signal: flowAbort.signal,
     mode: config.strictCache ? "strict" : config.replayCache?.mode,
     dir: config.replayCache?.dir,
     provider: config.agent,
@@ -448,13 +450,13 @@ function setupFlowSession(
       flowName: flow.name,
       platform,
       app,
+      signal: flowAbort.signal,
       cacheDir: replayCache.dir,
       cacheMode: replayCache.mode,
       provider: replayCache.provider,
     }));
 
   const flowTimer = new FlowTimer({ sourcePath: flow.sourcePath });
-  const flowAbort = new AbortController();
   const sessionManager = new SessionManager();
   const sessions = createFlowSessions(sessionManager, flowMeta);
 

@@ -157,6 +157,7 @@ export interface FlowAgent {
 
 /** Replay-cache settings of the running flow (`replayCache` config plus `--strict-cache` / `--no-cache` / `--cache-dir`). */
 export interface ActiveReplayCache {
+  signal?: AbortSignal;
   mode?: ReplayCacheMode;
   dir?: string;
   provider?: AgentProviderConfig;
@@ -198,6 +199,7 @@ function resolveCacheMode(
 }
 
 export interface CreateFlowAgentOptions {
+  signal?: AbortSignal;
   flowName: string;
   platform: string;
   app: PromiseApp;
@@ -645,6 +647,7 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
     : undefined;
 
   const session = new ReplaySession({
+    signal: run?.signal ?? options.signal,
     flowName: options.flowName,
     platform: options.platform,
     app: options.app,

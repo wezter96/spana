@@ -211,6 +211,7 @@ async function replayActionsSequentially(
 }
 
 export interface ReplaySessionOptions {
+  signal?: AbortSignal | undefined;
   flowName: string;
   platform: string;
   app: PromiseApp;
@@ -281,7 +282,10 @@ export class ReplaySession {
   private replayedKeys: Array<{ key: string; outcomeIndex: number }> = [];
   private outcomes: ReplayStepOutcome[] = [];
 
+  private readonly signal: AbortSignal | undefined;
+
   constructor(options: ReplaySessionOptions) {
+    this.signal = options.signal;
     this.flowName = options.flowName;
     this.platform = options.platform;
     this.app = options.app;
@@ -296,6 +300,7 @@ export class ReplaySession {
     liveGoal: string,
     normalize: (text: string) => string = (value) => value,
   ): Promise<ReplayStepOutcome> {
+    this.signal?.throwIfAborted();
     const goal = normalize(liveGoal);
     const key = buildReplayCacheKey(this.flowName, this.platform, goal);
     const cached = this.mode === "off" || this.mode === "refresh" ? null : this.store.get(key);
@@ -313,10 +318,17 @@ export class ReplaySession {
         if (cached.startRoute && before?.route !== cached.startRoute) {
           throw new Error("Replay start route differs from recording");
         }
+        this.signal?.throwIfAborted();
         await replayActionsSequentially(this.app, actions);
         actionsCompleted = true;
         if (before)
-          await checkReplayEnd(read, before, cached.changedControls ?? [], cached.verificationMs);
+          await checkReplayEnd(
+            read,
+            before,
+            cached.changedControls ?? [],
+            cached.verificationMs,
+            this.signal,
+          );
         const outcome: ReplayStepOutcome = {
           goal,
           key,
@@ -328,6 +340,7 @@ export class ReplaySession {
         this.replayedKeys.push({ key, outcomeIndex: idx });
         return outcome;
       } catch (err) {
+        this.signal?.throwIfAborted();
         const errMsg = Predicate.isError(err) ? err.message : String(err);
         // A completed action may have submitted a purchase. Never retry it on an ambiguous result.
         if (actionsCompleted && this.mode === "read-write") this.store.delete(key);

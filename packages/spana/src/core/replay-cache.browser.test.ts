@@ -72,3 +72,19 @@ test("rejects a wrong screen without repeating the action", async () => {
   expect(await rejectionOf(live.act("go"))).toContain("recorded control change");
   expect(options.store.get(outcome.key)).toBeNull();
 });
+
+test("a cancelled flow interrupts the end check and preserves the recording", async () => {
+  const { live, options } = createRecording("cancelled");
+  await setup("login", "Done", 0);
+  const outcome = await live.act("go");
+  await app.waitForFunction("document.querySelector('button').textContent === 'Done'");
+  await live.verifyScreen("checked");
+  await setup("login", "Wrong screen", 0);
+  const controller = new AbortController();
+  const replay = new ReplaySession({ ...options, signal: controller.signal });
+  const pending = rejectionOf(replay.act("go"));
+  await app.waitForFunction("document.querySelector('button').textContent === 'Wrong screen'");
+  controller.abort(new Error("Flow deadline reached"));
+  expect(await pending).toContain("Flow deadline reached");
+  expect(options.store.get(outcome.key)).not.toBeNull();
+});
