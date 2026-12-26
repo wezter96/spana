@@ -69,6 +69,8 @@ packages/spana/studio-dist/
 packages/spana/native/
 packages/spana-blood/build/
 packages/spana-blood/.blood/
+packages/spana-ftlc/build/
+packages/spana-ftlc/bin/
 
 # Local-only agent skills
 .agents/skills/caveman/

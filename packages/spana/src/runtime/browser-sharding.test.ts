@@ -16,6 +16,7 @@ describe("browser sharding defaults", () => {
     expect(resolveMaxContextsPerBrowser(0, "cdp")).toBe(1);
     expect(resolveMaxContextsPerBrowser(undefined, "obscura")).toBe(1);
     expect(resolveMaxContextsPerBrowser(4, "obscura")).toBe(4);
+    expect(resolveMaxContextsPerBrowser(undefined, "blood-browser")).toBe(8);
     expect(browserCountFor(0, 16)).toBe(1);
   });
 });

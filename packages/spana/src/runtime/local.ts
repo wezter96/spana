@@ -63,6 +63,7 @@ import {
 } from "../drivers/cdp-browser.js";
 import { createBidiBrowserDriver } from "../drivers/bidi-browser.js";
 import { CdpWebSocketMultiplexer } from "../channels/cdp-client.js";
+import { launchBloodBrowser } from "../drivers/blood-browser.js";
 import { launchObscura } from "../drivers/obscura.js";
 import { resolveChromiumGpuArgs } from "../drivers/wasm-utils.js";
 import { browserCountFor, resolveMaxContextsPerBrowser } from "./browser-sharding.js";
@@ -302,8 +303,8 @@ export function resolveWebEngine(
 ): "playwright" | "cdp" | "lightpanda" | "bidi" | "safaridriver" {
   const webExecution = config.execution?.web;
   const requested = webExecution?.engine;
-  // obscura is driven over the Direct CDP path; only its launch differs (launchWebCdpBrowser).
-  if (requested === "obscura") return "cdp";
+  // obscura and blood-browser are driven over the Direct CDP path; only launch differs (launchWebCdpBrowser).
+  if (requested === "obscura" || requested === "blood-browser") return "cdp";
   if (
     requested === "cdp" ||
     requested === "lightpanda" ||
@@ -326,12 +327,20 @@ export function resolveWebEngine(
 }
 
 const isObscura = (config: ProvConfig) => config.execution?.web?.engine === "obscura";
+const isBloodBrowser = (config: ProvConfig) => config.execution?.web?.engine === "blood-browser";
 
-/** Launch the browser behind the Direct CDP engine: obscura for `engine: "obscura"`, else Chromium. */
+/** Launch the browser behind the Direct CDP engine: blood-browser, obscura, or Chromium. */
 function launchWebCdpBrowser(
   config: ProvConfig,
   options: NonNullable<Parameters<typeof launchDirectCdpBrowser>[0]>,
 ): Promise<DirectCdpBrowserHandle> {
+  if (isBloodBrowser(config)) {
+    return launchBloodBrowser({
+      launchTimeout: options.launchTimeout,
+      executablePath: options.executablePath,
+      args: options.args,
+    });
+  }
   return isObscura(config)
     ? launchObscura({
         launchTimeout: options.launchTimeout,
@@ -382,7 +391,7 @@ export interface PrelaunchedWebBrowser {
  * the idle TTL (`SPANA_DAEMON_IDLE_TTL_MS`, default 30 min).
  */
 export function resolveCdpWarmBrowser(config: ProvConfig): boolean {
-  if (isObscura(config)) return false; // started per run and always stopped by its owner
+  if (isObscura(config) || isBloodBrowser(config)) return false; // started per run and always stopped by its owner
   const explicit = config.execution?.web?.warmBrowser ?? config.execution?.warmDaemons?.enabled;
   if (explicit !== undefined) return explicit;
   // Headed runs stay cold: a warm window would stay open on screen for the idle TTL.
@@ -742,6 +751,8 @@ async function buildWebBidiDriver(config: ProvConfig, webUrl: string): Promise<R
       wsEndpoint: webExecution?.wsEndpoint,
       executablePath: webExecution?.executablePath,
       headless: webExecution?.headless ?? true,
+      warmBrowser: webExecution?.warmBrowser ?? config.execution?.warmDaemons?.enabled,
+      warmBrowserScope: webExecution?.warmBrowserScope,
       args: webExecution?.args,
       launchTimeout: webExecution?.launchTimeout,
       evaluateTimeout: webExecution?.evaluateTimeout,
@@ -882,8 +893,8 @@ export function getWebLaunchGroupKey(config: ProvConfig): string {
   const web = config.execution?.web;
   const engine = resolveWebEngine(config);
   return JSON.stringify({
-    // Raw engine, so an obscura project never shares a Chromium launch group (and vice versa).
-    engine: web?.engine === "obscura" ? "obscura" : engine,
+    // Raw engine, so obscura and blood-browser never share a Chromium launch group.
+    engine: web?.engine === "obscura" || web?.engine === "blood-browser" ? web.engine : engine,
     browser: web?.browser ?? "chromium",
     executablePath: orNull(web?.executablePath),
     caCertPath: orNull(web?.caCertPath),
@@ -979,7 +990,7 @@ async function createSharedCdpGroup(
   } else {
     const maxPerBrowser = resolveMaxContextsPerBrowser(
       webExecution?.maxContextsPerBrowser,
-      isObscura(config) ? "obscura" : "cdp",
+      isBloodBrowser(config) ? "blood-browser" : isObscura(config) ? "obscura" : "cdp",
     );
     const browserCount = browserCountFor(maxWorkers, maxPerBrowser);
     const useWarm = resolveCdpWarmBrowser(config);
@@ -1368,7 +1379,7 @@ export async function buildWebRuntimePool(
   const workerOffset = getWorkerOffset();
   const maxPerBrowser = resolveMaxContextsPerBrowser(
     config.execution?.web?.maxContextsPerBrowser,
-    isObscura(config) ? "obscura" : engine,
+    isBloodBrowser(config) ? "blood-browser" : isObscura(config) ? "obscura" : engine,
   );
 
   // Direct CDP multi-browser worker pool (zero Playwright Node client↔server pipe,
@@ -1734,6 +1745,7 @@ async function buildApksimAndroidRuntime(
       binaryPath: android?.apksimBinaryPath,
       controlPort: android?.apksimControlPort,
       headless: android?.apksimHeadless,
+      warmApksim: android?.warmApksim,
       domChannel: bridge,
     }),
   );
@@ -1781,6 +1793,36 @@ export async function buildLocalAndroidRuntime(
   }
   if (config.apps?.android?.engine === "apksim") {
     return buildApksimAndroidRuntime(config, resolveFromConfig);
+  }
+  if (config.apps?.android?.engine === "native-bridge") {
+    const { createNativeBridgeDriver, parseNativeBridgeTree } =
+      await import("../drivers/native-bridge/index.js");
+    const nb = config.apps.android.nativeBridge ?? {};
+    const driver = await runEffectPromise(
+      createNativeBridgeDriver({
+        platform: "android",
+        appId: packageName,
+        androidSerial: targetDevice?.platform === "android" ? targetDevice.id : undefined,
+        ...nb,
+      }),
+    );
+    const info = await runEffectPromise(driver.getDeviceInfo);
+    return {
+      runtime: {
+        driver,
+        cleanup: cleanupOnce(() => runEffectPromise(driver.killApp(packageName))),
+        metadata: {
+          platform: "android",
+          mode: "local",
+          adapter: "native-bridge",
+          deviceId: info.deviceId,
+        },
+      },
+      engineConfig: buildEngineConfig(packageName, "android", parseNativeBridgeTree, config, {
+        width: info.screenWidth,
+        height: info.screenHeight,
+      }),
+    };
   }
   if (config.apps?.android?.engine === "o-negative") {
     return buildONegativeRuntime(
@@ -2087,6 +2129,36 @@ export async function buildLocalIOSRuntime(
   const agentSimRuntime = await tryBuildAgentSimRuntime(ctx, targetDevice);
   if (agentSimRuntime) return agentSimRuntime;
 
+  if (config.apps?.ios?.engine === "native-bridge") {
+    await disconnectBridgeQuietly(bridge);
+    const { createNativeBridgeDriver, parseNativeBridgeTree } =
+      await import("../drivers/native-bridge/index.js");
+    const nb = config.apps.ios.nativeBridge ?? {};
+    const driver = await runEffectPromise(
+      createNativeBridgeDriver({
+        platform: "ios",
+        appId: bundleId,
+        ...nb,
+      }),
+    );
+    const info = await runEffectPromise(driver.getDeviceInfo);
+    return {
+      runtime: {
+        driver,
+        cleanup: cleanupOnce(() => runEffectPromise(driver.killApp(bundleId))),
+        metadata: {
+          platform: "ios",
+          mode: "local",
+          adapter: "native-bridge",
+          deviceId: info.deviceId,
+        },
+      },
+      engineConfig: buildEngineConfig(bundleId, "ios", parseNativeBridgeTree, config, {
+        width: info.screenWidth,
+        height: info.screenHeight,
+      }),
+    };
+  }
   if (config.apps?.ios?.engine === "o-negative") {
     await disconnectBridgeQuietly(bridge);
     return buildONegativeRuntime(
@@ -2477,6 +2549,8 @@ async function buildONegativeRuntime(
         reuseRunningApp?: boolean;
         viewport?: { width: number; height: number };
         xvfb?: boolean | "auto";
+        warmApp?: boolean;
+        warmAppScope?: string;
         headless?: boolean;
         args?: string[];
         cwd?: string;
@@ -2506,6 +2580,8 @@ async function buildONegativeRuntime(
       reuseRunningApp: opts?.reuseRunningApp,
       viewport: opts?.viewport,
       xvfb: opts?.xvfb,
+      warmApp: opts?.warmApp,
+      warmAppScope: opts?.warmAppScope,
       headless: opts?.headless,
       androidSerial,
       iosUdid,

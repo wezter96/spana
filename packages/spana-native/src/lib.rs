@@ -242,9 +242,25 @@ fn compare_rgba_buffers(
 
     let max_delta = (35215.0 * threshold * threshold) as f32;
 
-    // Fast path: u32 pixel equality skip + f32 YIQ perceptual diff.
+    // Fast path: skip identical 64-byte (16-pixel) chunks via u64 loads before f32 YIQ diff.
     let mut diff_count = 0u32;
-    for (ca, cb) in exp_rgba.chunks_exact(4).zip(act_rgba.chunks_exact(4)) {
+    let chunks_a = exp_rgba.chunks_exact(64);
+    let chunks_b = act_rgba.chunks_exact(64);
+    let rem_a = chunks_a.remainder();
+    let rem_b = chunks_b.remainder();
+    for (ba, bb) in chunks_a.zip(chunks_b) {
+        if ba == bb {
+            continue;
+        }
+        for (ca, cb) in ba.chunks_exact(4).zip(bb.chunks_exact(4)) {
+            let a = [ca[0], ca[1], ca[2], ca[3]];
+            let b = [cb[0], cb[1], cb[2], cb[3]];
+            if u32::from_ne_bytes(a) != u32::from_ne_bytes(b) && color_delta_yiq_f32(a, b) > max_delta {
+                diff_count += 1;
+            }
+        }
+    }
+    for (ca, cb) in rem_a.chunks_exact(4).zip(rem_b.chunks_exact(4)) {
         let a = [ca[0], ca[1], ca[2], ca[3]];
         let b = [cb[0], cb[1], cb[2], cb[3]];
         if u32::from_ne_bytes(a) != u32::from_ne_bytes(b) && color_delta_yiq_f32(a, b) > max_delta {
@@ -639,7 +655,25 @@ pub unsafe extern "C" fn spana_diff_rgba(
             }
         }
     } else if a != b {
-        for (ca, cb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        let chunks_a = a.chunks_exact(64);
+        let chunks_b = b.chunks_exact(64);
+        let rem_a = chunks_a.remainder();
+        let rem_b = chunks_b.remainder();
+        for (ba, bb) in chunks_a.zip(chunks_b) {
+            if ba == bb {
+                continue;
+            }
+            for (ca, cb) in ba.chunks_exact(4).zip(bb.chunks_exact(4)) {
+                let pa = [ca[0], ca[1], ca[2], ca[3]];
+                let pb = [cb[0], cb[1], cb[2], cb[3]];
+                if u32::from_ne_bytes(pa) != u32::from_ne_bytes(pb)
+                    && color_delta_yiq_f32(pa, pb) > max_delta
+                {
+                    diff_count += 1;
+                }
+            }
+        }
+        for (ca, cb) in rem_a.chunks_exact(4).zip(rem_b.chunks_exact(4)) {
             let pa = [ca[0], ca[1], ca[2], ca[3]];
             let pb = [cb[0], cb[1], cb[2], cb[3]];
             if u32::from_ne_bytes(pa) != u32::from_ne_bytes(pb)

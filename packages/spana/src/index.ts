@@ -795,6 +795,36 @@ export {
   type WasmDriverOptions,
   type WasmEvalContext,
 } from "./drivers/wasm.js";
+export {
+  createFlowResultCache,
+  createFlowCacheKeyMemo,
+  computeFlowCacheKey,
+  hashFileContent,
+  type ResultCacheConfig,
+  type FlowCacheKeyInput,
+  type FlowCacheKeyMemo,
+  type CachedFlowEntry,
+  type FlowResultCache,
+} from "./core/result-cache.js";
+export {
+  findFtlcBinary,
+  checkResultCacheWithFtlc,
+  runCdpBatchWithFtlc,
+  type FtlcCacheManifest,
+  type FtlcCacheCheckResult,
+  type FtlcCdpBatchPlan,
+  type FtlcCdpBatchResult,
+} from "./core/ftlc-accel.js";
+export {
+  createNativeBridgeDriver,
+  createNativeBridgeDriverAdapter,
+  generateNativeBridgeToken,
+  parseNativeBridgeTree,
+  NATIVE_BRIDGE_PROTOCOL_VERSION,
+  type NativeBridgeOptions,
+  type NativeBridgeDriverOptions,
+  type NativeBridgeBatchOp,
+} from "./drivers/native-bridge/index.js";
 export type {
   WasmAppConfig,
   LinuxAppConfig,
@@ -822,6 +852,12 @@ export {
 } from "./drivers/o-negative/index.js";
 
 // Programmatic in-process test runner & portable CI timings (lazy-loaded to keep `spana-test` import time minimal)
+export {
+  createBatchBuilder,
+  resolveBatchOps,
+  type BatchBuilder,
+  type BatchInput,
+} from "./api/batch.js";
 export type { BatchRunResponse, BatchStepOp, BatchStepResult } from "./channels/dom-channel.js";
 export { readDurationHintsFile, writeDurationHintsFile } from "./cli/iteration.js";
 export type { TestCommandOptions, TestCommandResult } from "./cli/test-command.js";

@@ -8,6 +8,8 @@
  * 16 keeps runs up to 16 workers in one browser and splits larger ones.
  * Playwright: 2 (each context costs a Node↔browser pipe round trip).
  * obscura: 1 (its CDP connections run in parallel, the contexts of one connection do not).
+ * blood-browser: 8 (each target runs in its own OS page process; 8 per front process balances
+ * front-process WebSocket multiplexing against front-process startup overhead).
  */
 export function resolveMaxContextsPerBrowser(
   configured: number | undefined,
@@ -17,6 +19,7 @@ export function resolveMaxContextsPerBrowser(
   // obscura runs each CDP connection on its own thread, but Spana multiplexes a browser's contexts
   // over one WebSocket: one obscura per worker keeps workers parallel (8 flows: 1.03 s -> 0.5 s).
   if (engine === "obscura") return 1;
+  if (engine === "blood-browser") return 8;
   return engine === "playwright" ? 2 : 16;
 }
 
