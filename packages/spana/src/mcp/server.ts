@@ -1005,11 +1005,15 @@ export class SpanaMcpServer {
 
   private handleExportFlow(args: McpArgs): McpToolResult {
     const flowName = asOptString(args["flowName"]) ?? "recorded flow";
-    return this.jsonResult({
-      flowName,
-      stepCount: this.recordedLines.length,
-      code: buildFlowFileFromLines(flowName, this.recordedLines),
-    });
+    // Generated source may contain selectors resembling tokens. Mask registered literals only.
+    return this.jsonResult(
+      {
+        flowName,
+        stepCount: this.recordedLines.length,
+        code: buildFlowFileFromLines(flowName, this.recordedLines),
+      },
+      "literals",
+    );
   }
 
   private async handleRunFlow(args: McpArgs): Promise<McpToolResult> {
@@ -1072,13 +1076,13 @@ export class SpanaMcpServer {
   }
 
   // Compact JSON: indentation costs agent tokens and carries no information.
-  private jsonResult(payload: object): McpToolResult {
+  private jsonResult(payload: object, mode?: "literals"): McpToolResult {
     return {
       content: [
         {
           type: "text",
           text: JSON.stringify(payload, (_key, value: unknown) =>
-            typeof value === "string" ? browserRedactor.redact(value) : value,
+            typeof value === "string" ? browserRedactor.redact(value, mode) : value,
           ),
         },
       ],

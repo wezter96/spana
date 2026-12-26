@@ -45,7 +45,7 @@ export interface RedactorConfig {
 
 export interface Redactor {
   /** Redact sensitive content from a string. */
-  redact(input: string): string;
+  redact(input: string, mode?: "literals"): string;
   /** Register an additional literal secret to redact. Set force to skip length check. */
   addSecret(secret: string, force?: boolean): void;
 }
@@ -68,7 +68,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
     }
   }
 
-  function redact(input: string): string {
+  function redact(input: string, mode?: "literals"): string {
     let result = input;
 
     // Redact literal secrets (longest first to avoid partial matches)
@@ -78,6 +78,8 @@ export function createRedactor(config?: RedactorConfig): Redactor {
         result = result.replaceAll(secret, REDACTED);
       }
     }
+
+    if (mode === "literals") return result;
 
     // Apply built-in patterns
     for (const pattern of builtinPatterns) {
