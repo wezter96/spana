@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { allocatePort, releasePort } from "../../core/port-allocator.js";
+import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
 import { CdpDomChannel } from "../../channels/cdp-client.js";
 import { createCompositeDomChannel } from "../../channels/bridge-server.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
@@ -175,15 +175,26 @@ interface ForwardedArkWebCdp {
   cdpChannel?: CdpDomChannel;
 }
 
-function setupArkWebCdp(target: string, options?: HarmonyDriverOptions): ForwardedArkWebCdp {
+const setupArkWebCdp = Effect.fn("Spana.setupArkWebCdp")(function* (
+  target: string,
+  options?: HarmonyDriverOptions,
+): Effect.fn.Return<ForwardedArkWebCdp> {
   if (!options?.webDebuggingPort || options.runner) {
     return { forwarded: null };
   }
-  const hostPort = options.localCdpPort ?? allocatePort(9300);
+  const hostPort = options.localCdpPort ?? (yield* Effect.promise(() => allocateFreePort(9300)));
+  return forwardArkWebCdp(target, hostPort, options.webDebuggingPort);
+});
+
+function forwardArkWebCdp(
+  target: string,
+  hostPort: number,
+  devicePort: number,
+): ForwardedArkWebCdp {
   try {
-    hdcFport(target, hostPort, options.webDebuggingPort);
+    hdcFport(target, hostPort, devicePort);
     return {
-      forwarded: { hostPort, devicePort: options.webDebuggingPort },
+      forwarded: { hostPort, devicePort },
       cdpChannel: new CdpDomChannel({ endpointUrl: `http://127.0.0.1:${hostPort}` }),
     };
   } catch {
@@ -445,8 +456,8 @@ export function createHarmonyDriver(
   bundleName: string,
   options?: HarmonyDriverOptions,
 ): Effect.Effect<RawDriverService, DriverError> {
-  return Effect.sync(() => {
-    const { forwarded, cdpChannel } = setupArkWebCdp(target, options);
+  return Effect.gen(function* () {
+    const { forwarded, cdpChannel } = yield* setupArkWebCdp(target, options);
     const state: HarmonyDriverState = {
       target,
       bundleName,
