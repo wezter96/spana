@@ -58,6 +58,7 @@ const option = (name: string) =>
 const only = option("only")?.split(",").filter(Boolean);
 const allowDirty = flag("allow-dirty");
 const skipBuild = flag("no-build");
+const freshInstall = flag("fresh-install");
 const useLock = !flag("no-lock");
 /** Worktree, install and candidate swap only: checks the plumbing without running suites. */
 const setupOnly = flag("setup-only");
@@ -126,13 +127,15 @@ async function packCandidate(
 ): Promise<PackedCandidate> {
   const pkgDir = join(repoRoot, "packages/spana");
   if (!skipBuild) {
-    await mustRun(
-      "build studio",
-      "bun run build",
-      join(repoRoot, "apps/studio"),
-      join(runDir, "build.log"),
-    );
-    await mustRun("build spana-test", "bun run build", pkgDir, join(runDir, "build.log"));
+    await Promise.all([
+      mustRun(
+        "build studio",
+        "bun run build",
+        join(repoRoot, "apps/studio"),
+        join(runDir, "build-studio.log"),
+      ),
+      mustRun("build spana-test", "bun run build", pkgDir, join(runDir, "build-spana.log")),
+    ]);
   }
   const packOut = spawnSync("npm", ["pack", "--json", "--pack-destination", runDir], {
     cwd: pkgDir,
@@ -240,11 +243,11 @@ async function main(): Promise<number> {
   // 1. Pack the candidate exactly as `npm publish` would.
   const { packed, sha512, extracted } = await packCandidate(runId, runDir, gitSha, digest);
 
-  // 2. Each client in a clean worktree, one after the other.
-  const results: ClientResult[] = [];
-  for (const client of selected) {
-    results.push(await runClient(client, { runId, runDir, extracted }));
-  }
+  // 2. Run clients concurrently: setup (checkout, install, db migrate/seed, builds) overlaps across
+  // clients while browser steps still serialize on the shared bench lock (`flock`).
+  const results: ClientResult[] = await Promise.all(
+    selected.map((client) => runClient(client, { runId, runDir, extracted })),
+  );
 
   // 3. The result: always kept under the run dir; signed into the repo when releasable.
   const finishedAt = new Date();
@@ -339,7 +342,7 @@ async function runClient(client: CanaryClient, run: RunHandle): Promise<ClientRe
   log(`${client.name}: ${client.repo} ${client.ref}`);
   try {
     sha = checkoutClientWorktree(client, worktree);
-    await mustRun("bun install", "bun install --frozen-lockfile", worktree, logPath);
+    await ensureInstalled(client, worktree, logPath);
     for (const consumer of client.consumers) {
       installCandidate(worktree, consumer, run.extracted);
       assertResolvesCandidate(worktree, consumer, run.runId);
@@ -353,6 +356,49 @@ async function runClient(client: CanaryClient, run: RunHandle): Promise<ClientRe
     return finish("fail", { summary: `setup failed: ${message}` });
   } finally {
     await client.cleanup?.(ctx).catch(() => {});
+  }
+}
+
+function computeInstallFingerprint(worktree: string, consumers: readonly string[]): string {
+  const hash = createHash("sha256");
+  const manifestPaths = new Set<string>([
+    "bun.lock",
+    "bun.lockb",
+    "package.json",
+    ...consumers.map((c) => (c === "." ? "package.json" : join(c, "package.json"))),
+  ]);
+  for (const rel of [...manifestPaths].toSorted()) {
+    const abs = join(worktree, rel);
+    hash.update(rel);
+    hash.update("\0");
+    if (existsSync(abs)) {
+      hash.update(readFileSync(abs));
+    }
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function hasInstalledConsumers(worktree: string, consumers: readonly string[]): boolean {
+  return consumers.every((c) => existsSync(join(worktree, c, "node_modules/spana-test")));
+}
+
+async function ensureInstalled(client: CanaryClient, worktree: string, logPath: string) {
+  const stampFile = join(worktree, "node_modules/.spana-canary-install.sha256");
+  const wanted = computeInstallFingerprint(worktree, client.consumers);
+  if (
+    !freshInstall &&
+    existsSync(stampFile) &&
+    readFileSync(stampFile, "utf8").trim() === wanted &&
+    hasInstalledConsumers(worktree, client.consumers)
+  ) {
+    appendLog(logPath, `\n[canary] ── bun install: cached (${wanted.slice(0, 12)})\n`);
+    log(`  ${client.name}: bun install cached`);
+    return;
+  }
+  await mustRun("bun install", "bun install --frozen-lockfile", worktree, logPath);
+  if (existsSync(join(worktree, "node_modules"))) {
+    writeFileSync(stampFile, `${wanted}\n`);
   }
 }
 
