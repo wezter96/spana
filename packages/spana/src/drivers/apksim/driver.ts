@@ -8,7 +8,7 @@ import type { BatchRunResponse, BatchStepOp, BatchStepResult } from "../../chann
 import { DriverError, formatError } from "../../errors.js";
 import type { DomChannel } from "../../channels/dom-channel.js";
 import type { RawDriverService } from "../raw-driver.js";
-import { allocatePort, releasePort } from "../../core/port-allocator.js";
+import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
 import { isRecord } from "../../core/type-guards.js";
 import { getHealthyWarmDaemon, registerWarmDaemon } from "../../runtime/daemon-manager.js";
 
@@ -205,7 +205,7 @@ async function launchApkSim(
       "apksim engine requires `apps.android.appPath` (path to .apk) or `apps.android.apksimControlPort`",
     );
   }
-  const port = allocatePort(7420);
+  const port = await allocateFreePort(7420);
   const args = [...(headless ? ["--headless"] : []), "--control", String(port), appPath];
   const child = spawn(binaryPath, args, { stdio: ["ignore", "ignore", "pipe"] });
   try {

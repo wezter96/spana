@@ -160,6 +160,7 @@ export {
   type BrowserCookie,
   type BrowserResponseInfo,
   type BrowserNetworkConditions,
+  type BrowserLogWatch,
   type BrowserConsoleLog,
   type BrowserHAR,
   type BrowserJSError,

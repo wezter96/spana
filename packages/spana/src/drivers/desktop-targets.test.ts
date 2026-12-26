@@ -1,3 +1,4 @@
+import { secret } from "../api/agent-fixture.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import {
@@ -61,7 +62,7 @@ function createFakePage() {
     reload: async () => events.push(["reload"]),
     goBack: async () => events.push(["goBack"]),
   };
-  return { page, events };
+  return { page, events, listeners };
 }
 
 describe("Electron target driver", () => {
@@ -114,7 +115,7 @@ describe("Electron target driver", () => {
   });
 
   test("attaches to existing Electron app over CDP when cdpUrl is provided", async () => {
-    const { page } = createFakePage();
+    const { page, listeners } = createFakePage();
     let attachedUrl = "";
     let closed = false;
 
@@ -133,6 +134,20 @@ describe("Electron target driver", () => {
       }),
     );
 
+    const sensitive = secret("small").reveal();
+    const watch = driver.watch?.();
+    for (const emit of listeners.get("console") ?? [])
+      emit({
+        text: () => sensitive,
+        type: () => "warn",
+        location: () => ({ url: sensitive }),
+      });
+    for (const emit of listeners.get("pageerror") ?? []) emit(new Error(sensitive));
+    expect(watch?.getConsoleLogs()[0]?.text).toBe("***");
+    expect(watch?.getJSErrors()[0]?.message).toBe("***");
+    expect(JSON.stringify([watch?.getConsoleLogs(), watch?.getJSErrors()])).not.toContain(
+      sensitive,
+    );
     expect(attachedUrl).toBe("http://127.0.0.1:9222");
     const shot = await runEffectPromise(driver.takeScreenshot);
     expect(Array.from(shot)).toEqual([137, 80, 78, 71]);
